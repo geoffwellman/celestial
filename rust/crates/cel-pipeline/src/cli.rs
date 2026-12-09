@@ -5,7 +5,9 @@
 //! runs it); `adopt` makes a run of an open PR ([`crate::adopt`]); `key`
 //! gives an agent step's agent its step key; `verdict` writes a plain
 //! reviewer's verdict into the PR's run, and `verdicts` reads what a PR's
-//! runs hold at a head ([`crate::verdicts`]).
+//! runs hold at a head ([`crate::verdicts`]); `review` asks the product's
+//! repo reviewer for a PR at a head, and `resume` is the owner's: a
+//! recurring job whose agent he stopped runs again ([`crate::recurring`]).
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,9 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline verdict <product> <repo>#<n> <approved|changes> --head <sha> --by <alias>
                             [--note <text>] [--scope-drift <word>] [--json]
        cel pipeline verdicts <product> <repo>#<n> --head <sha> [--json]
+       cel pipeline review <product> <repo>#<n> --head <sha> [--base <ref>] [--title <text>] [--author <alias>]
+       cel pipeline review <product> <repo>#<n> --dry-run
+       cel pipeline resume <product> <job>
 
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
@@ -96,12 +101,25 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   verdicts says what a PR's runs hold at <sha>: its runs, the latest
   review verdict there (with its scope drift) and the latest QA outcome
   there (the risk checkpoint reads it).
+  review asks the product's repo reviewer (its pipeline's recurring job
+  with role: reviewer, docs/pipelines.md \"The repo reviewer\") for
+  <repo>#<n> at <sha>: queued as one of its jobs, a fresh session of its
+  own, as its pr_head trigger queues a new head - a head reviewed already
+  is reviewed again. `cel agent start reviewer` runs it; --base and
+  --title go into the job's handover, and --author (the agent whose PR
+  it is) is who its findings go to. --dry-run says whether the product
+  has a repo reviewer, and queues nothing.
+  resume starts the jobs of a recurring job whose agent the owner stopped
+  again: its next job starts it, in a fresh session. The owner's alone: an
+  agent is refused.
   --json prints JSON instead.
   Exit 0: every file is valid (saved, for save), the runs were read, every
-  run was passed over, every PR was adopted or had a run, or a verdict was
-  written (or had no run to go to); 1: a file is not valid, an agent asked
-  to save, a run or file cannot be read or written, a PR was not adopted,
-  or a run refused a verdict; 2: a usage error.
+  run was passed over, every PR was adopted or had a run, a verdict was
+  written (or had no run to go to), or a review was queued (or was waiting
+  already); 1: a file is not valid, an agent asked to save or resume, a run
+  or file cannot be read or written, a PR was not adopted, or a run refused
+  a verdict; 2: a usage error; 3 (review): the product has no repo
+  reviewer, said why.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -118,6 +136,8 @@ pub fn main(args: &[String]) -> i32 {
         "key" => key(rest),
         "verdict" => verdict(rest),
         "verdicts" => verdicts(rest),
+        "review" => review(rest),
+        "resume" => resume(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -1033,6 +1053,160 @@ fn verdicts(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("cel pipeline verdicts: {e}");
+            1
+        }
+    }
+}
+
+/// `cel pipeline review <product> <repo>#<n> --head <sha> [--base <ref>]
+/// [--title <text>] [--author <alias>] | --dry-run`: the PR asked of the
+/// product's repo reviewer ([`recurring::ask`]). Exit 3 when the product
+/// has none, saying why, so `cel agent start reviewer` opens the PR's own
+/// reviewer instead.
+fn review(args: &[String]) -> i32 {
+    let mut words: Vec<&str> = Vec::new();
+    let (mut head, mut base, mut title, mut author, mut dry) = (None, "", "", "", false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            flag @ ("--head" | "--base" | "--title" | "--author") => {
+                let Some(v) = it.next() else {
+                    eprint!("cel pipeline review: {flag} needs a value\n\n{USAGE}");
+                    return 2;
+                };
+                match flag {
+                    "--head" => head = Some(v.as_str()),
+                    "--base" => base = v.as_str(),
+                    "--author" => author = v.as_str(),
+                    _ => title = v.as_str(),
+                }
+            }
+            "--dry-run" => dry = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s if s.starts_with('-') => {
+                eprint!("cel pipeline review: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+            s => words.push(s),
+        }
+    }
+    let [product, pr] = words.as_slice() else {
+        eprint!("cel pipeline review: it takes a product and a PR (<repo>#<n>)\n\n{USAGE}");
+        return 2;
+    };
+    if !pr
+        .rsplit_once('#')
+        .is_some_and(|(r, n)| !r.is_empty() && !r.starts_with('-') && n.parse::<u64>().is_ok())
+    {
+        eprint!("cel pipeline review: '{pr}' is not a PR: <repo>#<n>\n\n{USAGE}");
+        return 2;
+    }
+    let head = match (head, dry) {
+        (Some(h), false)
+            if h.len() == 40
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            h
+        }
+        (Some(h), false) => {
+            eprint!("cel pipeline review: --head is a full 40-character commit id, not '{h}'\n\n{USAGE}");
+            return 2;
+        }
+        (None, false) => {
+            eprint!(
+                "cel pipeline review: --head <sha> is required: a review is of one head\n\n{USAGE}"
+            );
+            return 2;
+        }
+        (_, true) => "",
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!("cel pipeline review: not in a workspace - its pipeline file is a workspace's");
+        return 2;
+    };
+    let job = match recurring::reviewer_job(&ws, product) {
+        Ok(j) => j,
+        Err(why) => {
+            eprintln!("cel pipeline review: {why}");
+            return 3;
+        }
+    };
+    if dry {
+        println!(
+            "{pr} would be queued for {}, {product}'s repo reviewer: a job of its own, in a fresh session",
+            recurring::agent_name(product, &job.id)
+        );
+        return 0;
+    }
+    match recurring::ask(
+        &ws,
+        product,
+        &job,
+        pr,
+        head,
+        base,
+        title,
+        author,
+        time::epoch_secs(),
+    ) {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cel pipeline review: {e}");
+            1
+        }
+    }
+}
+
+/// `cel pipeline resume <product> <job>`: the owner starts the jobs of a
+/// recurring job whose agent he stopped again ([`recurring::resume`]). An
+/// agent is refused, as for `save`: a stop is the owner's to lift.
+fn resume(args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let [product, id] = words.as_slice() else {
+        eprint!(
+            "cel pipeline resume: it takes a product and one of its recurring jobs' ids\n\n{USAGE}"
+        );
+        return 2;
+    };
+    if let Some(own) = cel_inbox::agent_mailbox() {
+        eprintln!(
+            "cel pipeline resume: starting {product}'s job {id} again is the owner's, and this is an agent ({own}) - nothing done"
+        );
+        return 1;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!("cel pipeline resume: not in a workspace - its pipeline file is a workspace's");
+        return 2;
+    };
+    let job = match recurring::jobs_of(&ws, product) {
+        Ok(jobs) => match jobs.into_iter().find(|j| j.id == *id) {
+            Some(j) => j,
+            None => {
+                eprintln!("cel pipeline resume: {product}'s pipeline has no recurring job {id}");
+                return 1;
+            }
+        },
+        Err(why) => {
+            eprintln!("cel pipeline resume: {why}");
+            return 1;
+        }
+    };
+    match recurring::resume(&ws, product, &job, time::epoch_secs()) {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cel pipeline resume: {e}");
             1
         }
     }

@@ -20,6 +20,11 @@ model: gpt-6.1-sol }` or `cel agent start reviewer ... --model gpt-6.1-sol`. The
 refuses when the gateway does not publish that id or holds no usable codex
 account; an id is never substituted.
 
+A product whose pipeline declares a repo reviewer (a recurring job with
+`role: reviewer`, [pipelines.md](pipelines.md#the-repo-reviewer)) reviews
+each PR in a fresh session of that one reviewer instead of a pane per PR:
+`cel agent start reviewer --repo r --pr n` queues the PR for it.
+
 
 A product agent starts one reviewer pane per PR (`cel agent start reviewer --repo r
 --pr n`, or `/cel-review`). Its inbox extension wakes the idle reviewer when

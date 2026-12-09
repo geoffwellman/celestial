@@ -18,7 +18,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::load::{bash_in, READ_SECS};
-use crate::recurring::{AgentNow, JobAgent, JobStart, Jobs};
+use crate::recurring::{AgentNow, Head, JobAgent, JobStart, Jobs, Review, Reviewed, Runtime};
 use crate::steps::{
     lane, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
     SHUTDOWN_SECS,
@@ -345,13 +345,27 @@ fn pairs(out: &str, a: &str, b: &str) -> Result<Vec<(String, String)>, String> {
 
 /// A recurring job's hands (src/recurring.rs), through `lib/pipeline.sh`.
 impl Jobs for Host {
-    fn heads(&mut self, product: &str) -> Result<Vec<(String, String)>, String> {
+    fn heads(&mut self, product: &str) -> Result<Vec<Head>, String> {
         let ws = self.ws.display().to_string();
-        pairs(
-            &self.lib(READ_SECS, "pipeline_job_heads", &[&ws, product])?,
-            "pr",
-            "head",
-        )
+        let out = self.lib(READ_SECS, "pipeline_job_heads", &[&ws, product])?;
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("its forge's answer does not parse: {e}"))?;
+        let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(String::from);
+        v.as_array()
+            .ok_or("its forge's answer is not a list")?
+            .iter()
+            .map(|x| match (s(x, "pr"), s(x, "head")) {
+                (Some(pr), Some(head)) => Ok(Head {
+                    pr,
+                    head,
+                    base: s(x, "base").unwrap_or_default(),
+                    title: s(x, "title").unwrap_or_default(),
+                }),
+                _ => Err(format!(
+                    "its forge's answer has an entry with no pr or head: {x}"
+                )),
+            })
+            .collect()
     }
 
     fn issues(&mut self, product: &str) -> Result<Vec<(String, String)>, String> {
@@ -396,7 +410,7 @@ impl Jobs for Host {
         }
     }
 
-    fn runtime(&mut self, a: &JobAgent) -> Option<(i64, String)> {
+    fn runtime(&mut self, a: &JobAgent) -> Option<Runtime> {
         let ws = self.ws.display().to_string();
         let out = self
             .lib(
@@ -405,8 +419,17 @@ impl Jobs for Host {
                 &[&ws, &a.product, &a.lane],
             )
             .ok()?;
-        let (pid, start) = out.trim().split_once('\t')?;
-        Some((pid.parse().ok()?, start.to_string()))
+        let mut f = out.trim_end_matches('\n').split('\t');
+        let pid = f.next()?.parse().ok()?;
+        let start = f.next().filter(|x| !x.is_empty())?.to_string();
+        let inbox = f.next().filter(|x| !x.is_empty())?.to_string();
+        let session = f.next().filter(|x| !x.is_empty()).map(String::from);
+        Some(Runtime {
+            pid,
+            start,
+            inbox,
+            session,
+        })
     }
 
     fn read(&mut self, to: &str, fp: &str) -> Option<bool> {
@@ -424,23 +447,42 @@ impl Jobs for Host {
 
     fn start(&mut self, s: &JobStart) -> Result<(), String> {
         let (ws, dir) = (self.ws.display().to_string(), s.dir.display().to_string());
-        self.lib(
-            READ_SECS,
-            "pipeline_detach",
-            &[
-                &s.unit,
-                &dir,
-                &ws,
-                "launch",
-                &LAUNCH_SECS.to_string(),
-                &s.product,
-                &s.lane,
-                s.profile.as_deref().unwrap_or(""),
-                s.sandbox.as_deref().unwrap_or(""),
-                "--restart",
-                "--fresh",
-            ],
-        )
+        let secs = LAUNCH_SECS.to_string();
+        let profile = s.profile.as_deref().unwrap_or("");
+        match &s.review {
+            // the repo reviewer: a fresh reviewer session for this PR's head
+            Some(r) => {
+                let pr = r.pr.to_string();
+                let job = s
+                    .lane
+                    .strip_prefix(crate::recurring::JOB_LANE_PREFIX)
+                    .unwrap_or(&s.lane);
+                self.lib(
+                    READ_SECS,
+                    "pipeline_detach",
+                    &[
+                        &s.unit, &dir, &ws, "review", &secs, &s.product, job, &r.repo, &pr, profile,
+                    ],
+                )
+            }
+            None => self.lib(
+                READ_SECS,
+                "pipeline_detach",
+                &[
+                    &s.unit,
+                    &dir,
+                    &ws,
+                    "launch",
+                    &secs,
+                    &s.product,
+                    &s.lane,
+                    profile,
+                    s.sandbox.as_deref().unwrap_or(""),
+                    "--restart",
+                    "--fresh",
+                ],
+            ),
+        }
         .map(|_| ())
     }
 
@@ -457,6 +499,42 @@ impl Jobs for Host {
 
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
         Hands::mail(self, to, text)
+    }
+
+    fn reviewed(&mut self, r: &Review, base: &str, since: i64) -> Result<Reviewed, String> {
+        let ws = self.ws.display().to_string();
+        let out = self.lib(
+            READ_SECS,
+            "pipeline_job_reviewed",
+            &[
+                &ws,
+                &r.repo,
+                &r.pr.to_string(),
+                &r.head,
+                base,
+                &since.to_string(),
+            ],
+        )?;
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("what it left does not parse: {e}"))?;
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+        };
+        Ok(Reviewed {
+            verdict: s("verdict"),
+            head: s("head"),
+            note: s("note").unwrap_or_default(),
+            text: v
+                .get("text")
+                .and_then(Value::as_array)
+                .ok_or("what it left names no text of its PR")?
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
+        })
     }
 
     fn late(&mut self) -> bool {

@@ -482,6 +482,7 @@ fresh session for each job. A long-lived step names one as its `owner`.
 | `id` | required | Unique; not `product-agent` (the product's own agent is built in). |
 | `trigger` | required | `pr_head` (each new head of each open PR), `issue_opened` (each new issue) or `cron <minute hour day month weekday>`. |
 | `about` | | One line on what it does; its agent is given it with each job. |
+| `role` | default `solo` | `solo` (a lane of the product's agent) or `reviewer` (the product's repo reviewer: [The repo reviewer](#the-repo-reviewer)). |
 | `runs_on`, `env` | | As a step's; `runs_on` defaults to `host`. |
 | `profile` | | Its profile; without one, the profile workspace.yaml gives its role. |
 | `budget_usd` | | The most one job may spend. |
@@ -546,7 +547,70 @@ beside it.
 Not yet applied: a job's `env` and `budget_usd` are checked by validate,
 but its agent is started with the lane's own environment, and what a job
 spends is not capped. A long-lived step owned by a recurring job does not
-run yet either (factory plan P6, the repo reviewer).
+run yet either.
+
+### The repo reviewer
+
+A product's **repo reviewer** is a recurring job with `role: reviewer`:
+one reviewer for all its repos' PRs, with a memory it keeps, and a fresh
+session for each PR's review - where a product without one has a reviewer
+pane per PR.
+
+```yaml
+recurring:
+  - id: review
+    trigger: pr_head
+    role: reviewer
+    about: Reviews each PR at its new head.
+```
+
+A pipeline has at most one; its trigger is `pr_head` and it runs on this
+host (`runs_on: host`, the default). Its agent is `<product>-job-<id>`.
+
+**Each new head of each PR is one job, and each job is one fresh session**,
+started by `cel agent start reviewer --repo <repo> --pr <n> --job <id>`,
+which starts only the review the job's record is launching. The session
+replaces the last review's runtime (never resumes it) and stands in
+`.cel/solo/<product>/lane-job-<id>/review`, a checkout detached at that
+head and made new for this review: the last review's checkout, of whatever
+PR, is removed first. It reads and signs as that PR's review alias,
+`<repo>-pr-<n>-review`, which its Rex receipt records, so only it can
+record that PR's verdict.
+
+**Its handover is that PR's alone**: the PR, its head, base and title, and
+its own earlier verdicts on that PR from the job's record. It records its
+verdict with `cel pr review` (the record `cel pr land` checks) and mails
+its findings to the PR's author by inbox, as a PR's own reviewer does.
+
+**Its memory** is `MEMORY.md` in its job's folder, made with three
+sections - *Conventions*, *Recurring findings*, *Known flakes* - and
+written by the reviewer alone, in its own words: what holds for the repos
+beyond any one PR. It never holds a PR's diff, title, findings or its
+author's mail: when a review ends, each line the review added that copies
+a line of that PR's diff (added or removed, against its merge base with
+the base branch), its title or its verdict's note - one of at least 20
+characters, whitespace aside - is taken out, and said so. When the PR's
+text cannot be read, every line the review added is taken out. Lines it
+held before the review stay.
+
+**Each job's record says the session it ran in**, from the runtime's Rex
+receipt; a job whose session an earlier job ran in was resumed, not fresh,
+and ends so instead of done.
+
+**Asking for a review by hand** queues a job too:
+`cel agent start reviewer --repo <repo> --pr <n>`, for a PR whose product
+has a repo reviewer, asks it for the PR at its current head (`cel pipeline
+review`) and opens no pane - a head reviewed already is reviewed again.
+Extra reviewers and QA agents still start as their own. A PR whose own
+reviewer is still live (started before its product had a repo reviewer)
+keeps it until it is retired. **Re-review** is a new job: a new head is one
+as soon as the steward sees it, and the author's mail to the PR's review
+alias waits for that PR's next session; a re-review of the same head is
+asked for by hand.
+
+A repo reviewer the owner stopped has its triggers skipped, as any job's;
+`cel pipeline resume <product> <job>` (the owner's alone) lets its next job
+start it, in a fresh session.
 
 ### Cards
 
