@@ -75,6 +75,17 @@ from the strings of the omp 19.4.9 binary (its bundled tool sources), not
 confirmed by a live call; the adapter reads both `path` and `paths` for
 either tool.
 
+omp's and pi's path-bearing fields must each be a string when given - each
+tool's `path`, `grep`'s `glob`, `glob`'s and `find`'s `pattern`, and the
+read, edit and write tools' `path`, `file_path` and `filePath` - and
+`ast_grep`'s and `ast_edit`'s `paths` a list of strings; so must the bash and
+powershell tools' `command`. A list where a string is expected, a number, an
+object or null, a call whose input is not an object, or a read, edit or
+write giving more than one of `path`, `file_path` and `filePath` (only one
+is judged) is refused with a one-line reason rather than read as left out
+(for a search, the session's folder). A path left out still means the
+session's folder.
+
 Refused, in every role the read rule judges:
 
 - a root that is a store, or in one: the bridge's folder, core's A2A folder,

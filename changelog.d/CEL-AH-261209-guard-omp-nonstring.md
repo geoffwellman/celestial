@@ -1,0 +1,2 @@
+### Fixed
+- The guard on omp's and pi's own tools no longer lets a path through when it is not a string: a search tool's `path`, `grep`'s `glob`, `glob`'s or `find`'s `pattern`, or a read, edit or write tool's `path`, `file_path` or `filePath` given as a list, a number, an object or null - or `ast_grep`'s and `ast_edit`'s `paths` given as anything but a list of strings, or a call whose input is not an object - is refused with a one-line reason, where before it read as "no path" (for a search, the session's folder). A path left out still means the session's folder.

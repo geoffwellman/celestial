@@ -19,8 +19,10 @@
 // codemode, tool_search and omp's tool commands reach here under the same
 // names) is refused too when the classifier cannot run: only a working guard
 // tells one that runs a program (judged as a shell line) from one that does
-// not. All of those fail closed. The event contract is pi's
-// ToolCallEvent / ToolCallEventResult ({ block, reason }).
+// not. All of those fail closed, as does a shell call whose command, or a
+// search, read, edit or write whose path, is not one string (JUDGED_FIELDS).
+// The event contract is pi's ToolCallEvent / ToolCallEventResult
+// ({ block, reason }).
 // @ts-nocheck
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -83,13 +85,48 @@ function pieces(value: unknown): string[] {
   const all = (Array.isArray(value) ? value : [value]).filter((v) => typeof v === "string" && v.length > 0) as string[];
   return [...new Set(all.flatMap((v) => [v, ...v.split(/[;,\s]+/).filter((p) => p.length > 0)]))];
 }
+// The fields this adapter judges for each tool: a shell's command and every
+// path-bearing field. Each must be one string when given, and `paths` a list
+// of strings; anything else (a list where a string is expected, a number, an
+// object, null) is refused rather than read as left out (for a search, the
+// session's folder; for a command, an empty one), and so is an input that is
+// not an object. read, edit and write are judged on one path, so a call
+// giving more than one of path, file_path and filePath is refused too. A
+// field left out keeps its old meaning. The same check as
+// orchestrator-guard.sh's for Claude's tools.
+const JUDGED_FIELDS: Record<string, string[]> = {
+  bash: ["command"],
+  powershell: ["command"],
+  grep: ["path", "glob"],
+  glob: ["path", "pattern"],
+  find: ["path", "pattern"],
+  ast_grep: ["path", "paths"],
+  ast_edit: ["path", "paths"],
+  ls: ["path"],
+  read: ["path", "file_path", "filePath"],
+  edit: ["path", "file_path", "filePath"],
+  write: ["path", "file_path", "filePath"],
+};
+function notJudgeable(tool: string, input: unknown): string | undefined {
+  const fields = JUDGED_FIELDS[tool];
+  if (!fields) return undefined;
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return "input is not an object";
+  const given = fields.filter((f) => Object.hasOwn(input, f) && input[f] !== undefined);
+  const bad = given.flatMap((f) => {
+    const v = input[f];
+    if (f === "paths") return Array.isArray(v) && v.every((p) => typeof p === "string") ? [] : ["paths is not a list of strings"];
+    return typeof v === "string" ? [] : [f + " is not a string"];
+  });
+  if (fields.includes("file_path") && given.length > 1) bad.push(`path is given more than once (${given.join(", ")})`);
+  return bad.length > 0 ? bad.join(", ") : undefined;
+}
 function searchArgs(tool: string, input): string[] | undefined {
   let what = "contents", depth = "all", roots: string[], patterns: string[] = [];
   switch (tool) {
     case "grep": roots = pieces(input.path); patterns = pieces(input.glob); break;
     case "glob": what = "names"; roots = pieces(input.path); patterns = pieces(input.pattern); break;
     case "find": roots = pieces(input.path); patterns = pieces(input.pattern); break;
-    case "ast_grep": case "ast_edit": roots = pieces([input.path, ...(Array.isArray(input.paths) ? input.paths : [])]); break;
+    case "ast_grep": case "ast_edit": roots = pieces([input.path, ...(input.paths ?? [])]); break;
     case "ls": what = "names"; depth = "1"; roots = pieces(input.path); break;
     default: return undefined;
   }
@@ -104,6 +141,13 @@ export default function celestialGuard(pi): void {
   // and no one-off is offered.
   const member = process.env.CEL_ROLE === "member" || process.env.CEL_ROLE === "lead";
   pi.on("tool_call", (event) => {
+    const tool = event && event.toolName;
+    const wrong = typeof tool === "string" ? notJudgeable(tool, event.input) : undefined;
+    if (wrong)
+      return {
+        block: true,
+        reason: `celestial guard: ${tool}'s ${wrong}, so the guard cannot judge it and nothing ran - give each as one string`,
+      };
     const input = (event && event.input) || {};
     let mode: "command" | "path" | "read" | "search" | "mcp";
     let args: string[];
