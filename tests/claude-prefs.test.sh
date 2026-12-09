@@ -134,7 +134,7 @@ _cp_installed() { # <root> -> an installed plane at <root>, its cel first on PAT
   printf '#!/bin/sh\n' > "$1/bin/cel"; chmod +x "$1/bin/cel"
   : > "$1/tools/hooks/orchestrator-guard.sh"
 }
-_CP_MATCHER='^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$'
+_CP_MATCHER='^(Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$'
 _cp_guard_entry() { # <root> -> the exact entry, compact and key-sorted
   local cmd; printf -v cmd 'bash %q' "$1/tools/hooks/orchestrator-guard.sh"
   jq -cS -n --arg c "$cmd" --arg m "$_CP_MATCHER" '{matcher: $m, hooks: [{type: "command", command: $c, timeout: 10}]}'
@@ -205,22 +205,25 @@ test_prefs_guard_replaces_a_stale_celestial_entry_only() {
   assert_eq "$(jq '.hooks.PreToolUse | length' "$s")" 2
   rm -rf "$T"
 }
-# The matcher reaches REA's MCP tools (mcp__rea__<tool>) and nothing else
-# beyond the native tools; an entry the previous install wrote under the old
-# matcher is ours, and is replaced, never left beside the new one.
-test_prefs_guard_matcher_reaches_rea_tools_and_replaces_the_old_matcher() {
-  local T s n; T="$(mktemp -d)"; _cp_installed "$T/installed"; s="$T/home/.claude/settings.json"
-  for n in Bash Edit Write MultiEdit NotebookEdit mcp__rea__capture_process_scenario mcp__rea__open_binary; do
+# The matcher reaches the native read and search tools (Read, Grep, Glob) and
+# REA's MCP tools (mcp__rea__<tool>), and nothing else beyond the native
+# shell, edit and write tools; an entry an earlier install wrote under an
+# earlier matcher is ours, and is replaced, never left beside the new one.
+test_prefs_guard_matcher_reaches_read_search_and_rea_tools_and_replaces_older_matchers() {
+  local T s n old; T="$(mktemp -d)"; _cp_installed "$T/installed"; s="$T/home/.claude/settings.json"
+  for n in Bash Read Grep Glob Edit Write MultiEdit NotebookEdit mcp__rea__capture_process_scenario mcp__rea__open_binary; do
     jq -en --arg m "$_CP_MATCHER" --arg n "$n" '$n | test($m)' >/dev/null || { echo "matcher misses $n"; rm -rf "$T"; return 1; }
   done
-  for n in Read Glob mcp__hindsight__recall mcp__reader__x xBash; do
+  for n in LS ReadX Agent WebFetch mcp__hindsight__recall mcp__reader__x xBash; do
     jq -en --arg m "$_CP_MATCHER" --arg n "$n" '$n | test($m) | not' >/dev/null || { echo "matcher reaches $n"; rm -rf "$T"; return 1; }
   done
   mkdir -p "$T/home/.claude"
-  jq -n --arg c "bash $T/installed/tools/hooks/orchestrator-guard.sh" \
-    '{hooks: {PreToolUse: [{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $c, timeout: 10}]}]}}' > "$s"
-  HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_prefs >/dev/null
-  assert_eq "$(jq -cS '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed")]" || { rm -rf "$T"; return 1; }
+  for old in 'Bash|Edit|Write|MultiEdit|NotebookEdit' '^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$'; do
+    jq -n --arg c "bash $T/installed/tools/hooks/orchestrator-guard.sh" --arg m "$old" \
+      '{hooks: {PreToolUse: [{matcher: $m, hooks: [{type: "command", command: $c, timeout: 10}]}]}}' > "$s"
+    HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_prefs >/dev/null
+    assert_eq "$(jq -cS '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed")]" || { echo "kept the entry under $old"; rm -rf "$T"; return 1; }
+  done
   rm -rf "$T"
 }
 # Only our exact shape is ours: another project's guard, ours with extra args,

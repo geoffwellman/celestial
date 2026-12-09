@@ -82,6 +82,17 @@ case "$tool" in
       *) _broken "the classifier failed" <<<"$in" ;;
     esac ;;
   Read) verdict="$(guard_classify_read "$role" "$path")" ;;
+  Grep|Glob)
+    # Claude's own search tools (sdk-tools.d.ts GrepInput, GlobInput): `path`
+    # the folder searched (the session's when absent), and Grep's `glob` or
+    # Glob's `pattern` what narrows it. Grep reads the files it finds; Glob
+    # lists their names. Judged by the read tool's rules (guard_classify_search).
+    root="$(printf '%s' "$in" | jq -r '.tool_input.path // empty | strings' 2>/dev/null)"
+    if [ "$tool" = Grep ]; then what=contents key=glob; else what=names key=pattern; fi
+    pat="$(printf '%s' "$in" | jq -r --arg k "$key" '.tool_input[$k] // empty | strings' 2>/dev/null)"
+    roots=(); [ -z "$root" ] || roots=("$root")
+    pats=(); [ -z "$pat" ] || pats=("$pat")
+    verdict="$(guard_classify_search "$role" "$what" all "${#roots[@]}" "${roots[@]}" "${pats[@]}")" ;;
   Edit|Write|MultiEdit|NotebookEdit) verdict="$(guard_classify_path "$role" "$path")" ;;
   mcp__rea__*)
     # REA's tools that run a program are judged as the shell line they

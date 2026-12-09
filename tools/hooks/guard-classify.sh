@@ -6,6 +6,10 @@
 #                     refused first, whatever the role - guard_omp_own_process)
 #   guard-classify.sh path    <cwd> <file path>       -> allow | deny <reason>  (a write)
 #   guard-classify.sh read    <cwd> <file path>       -> allow | deny <reason>
+#   guard-classify.sh search  <cwd> <contents|names> <depth: all or N> <root count> <root>... [<pattern>...]
+#                                                    -> allow | deny <reason>
+#                     (a runtime's own search or list tool, judged by the read
+#                     tool's rules - guard_classify_search)
 #   guard-classify.sh mcp     <cwd> <tool name> <arguments JSON> -> allow | deny <reason>
 #                     (an MCP call: REA's tools that run a program are judged
 #                     as the shell line they amount to, the rest allowed)
@@ -23,8 +27,8 @@ CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
 . "$CEL_ROOT/lib/guard.sh" 2>/dev/null || { printf 'guard-classify: cannot load %s/lib/guard.sh\n' "$CEL_ROOT" >&2; exit 2; }
 mode="${1:-}"; cwd="${2:-$PWD}"; arg="${3:-}"
 case "$mode" in
-  command|path|read|mcp) ;;
-  *) printf 'guard-classify: unknown mode %q (want command, path, read or mcp)\n' "$mode" >&2; exit 2 ;;
+  command|path|read|search|mcp) ;;
+  *) printf 'guard-classify: unknown mode %q (want command, path, read, search or mcp)\n' "$mode" >&2; exit 2 ;;
 esac
 role="$(guard_role_of "$cwd")"
 # Where the pane stands: a builder's bare `git push` and a relative edit path
@@ -39,6 +43,7 @@ case "$mode" in
     else guard_classify "$role" "$arg"; fi ;;
   path)    guard_classify_path "$role" "$arg" ;;
   read)    guard_classify_read "$role" "$arg" ;;
+  search)  shift 2; guard_classify_search "$role" "$@" ;;
   mcp)     guard_classify_mcp "$role" "$arg" "${4:-}" ;;
 esac
 exit 0

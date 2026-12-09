@@ -773,10 +773,12 @@ Coverage differs by runtime. omp and pi load the guard (`agents.yaml`
 included), member and reviewer; a role-less `direct` launch gets none.
 Claude's adapter (`tools/hooks/orchestrator-guard.sh`) is registered by
 `cel setup`/`cel update` (`link_claude_prefs`) as one PreToolUse entry in
-`~/.claude/settings.json` for Bash, Edit, Write, MultiEdit, NotebookEdit and
-REA's tools (`mcp__rea__*`), naming the installed plane; Claude reads are
-not checked. OpenCode's adapter classifies shell, write, edit, patch and
-REA calls but not reads. Codex has no hook API, so no guard adapter at all.
+`~/.claude/settings.json` for Bash, Read, Grep, Glob, Edit, Write,
+MultiEdit, NotebookEdit and REA's tools (`mcp__rea__*`), naming the
+installed plane. OpenCode's adapter classifies shell, write, edit, patch,
+read, grep, glob and REA calls. Each runtime's own search and list tools
+are judged by the read tool's rules (docs/runtimes.md, "A runtime's own
+search and list tools"). Codex has no guard adapter at all.
 
 **REA's tools that run a program are judged as a shell line.** REA
 (`externals.yaml` `npm_tools`), the reverse-engineering MCP server every

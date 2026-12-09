@@ -3,8 +3,10 @@
 // Loaded on root, product-agent and team-member launches (agents.yaml guard_hook, via
 // cel agent start). Fires before every tool call; asks the plane's classifier
 // (tools/hooks/guard-classify.sh) whether this pane's role may do this, and
-// blocks with the reason when it may not. The rules live in lib/guard.sh and
-// nowhere else - this file is an adapter, not a policy.
+// blocks with the reason when it may not: the shell, edit, write and read
+// tools, the runtime's own search and list tools (searchArgs below) and REA's.
+// The rules live in lib/guard.sh and nowhere else - this file is an adapter,
+// not a policy.
 //
 // Fails OPEN on any error of its own: a guard that cannot run must never take
 // an agent down with it - except a team member's (CEL_ROLE=member), whose
@@ -39,9 +41,9 @@ function timeoutMs(): number {
   return (Number.isFinite(s) && s > 0 ? s : 10) * 1000;
 }
 
-function classify(mode: "command" | "path" | "read" | "mcp", arg: string, input?: string): string {
+function classify(mode: "command" | "path" | "read" | "search" | "mcp", args: string[]): string {
   try {
-    return execFileSync("bash", [path.join(celRoot(), "tools/hooks/guard-classify.sh"), mode, process.cwd(), arg, ...(input === undefined ? [] : [input])], {
+    return execFileSync("bash", [path.join(celRoot(), "tools/hooks/guard-classify.sh"), mode, process.cwd(), ...args], {
       encoding: "utf8",
       timeout: timeoutMs(),
       stdio: ["ignore", "pipe", "ignore"],
@@ -53,12 +55,45 @@ function classify(mode: "command" | "path" | "read" | "mcp", arg: string, input?
       return "deny the guard could not classify this call, and a team member's scope is the guard - nothing ran";
     if (process.env.CEL_ROLE === "lead")
       return "deny the guard could not classify this call, and a product lead's scope is the guard - nothing ran";
-    if (mode === "command" && VERDICT_SHAPED.test(arg))
+    if (mode === "command" && VERDICT_SHAPED.test(args[0]))
       return "deny the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers this";
     if (mode === "mcp")
       return "deny the guard could not classify this REA call, and one that runs a program is judged as a shell line - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers a REA call";
     return "allow";
   }
+}
+
+// THE RUNTIMES' OWN SEARCH AND LIST TOOLS, as guard-classify.sh search takes
+// them: what they read (file contents, or names only), how deep, their roots
+// and the patterns that narrow them (lib/guard.sh guard_classify_search). Read
+// in omp 19.4.9 (packages/coding-agent/src/tools/{grep,glob,ast-grep}.ts and
+// search-approval-targets.ts in its binary) and pi 1.8.0
+// (dist/core/tools/{grep,find,ls}.js):
+//   grep      omp {pattern, path, glob?}: path a `;`/`,`/space list of files,
+//             folders and globs, the workspace root when absent; pi {pattern,
+//             path?, glob?}. `pattern` is a regex over contents, not a path.
+//   glob      omp {path, pattern?}: names; pattern joined onto each path
+//   find      omp {query, path}: reads whole files; pi {pattern, path?}: a
+//             glob over names. Both judged as reading contents.
+//   ast_grep, ast_edit   omp {path, paths?}: read (and rewrite) what matches
+//   ls        pi {path?}: names, one folder
+// Every piece of a list is judged as well as the whole text, so a split the
+// guard does not make the way the tool does is judged both ways.
+function pieces(value: unknown): string[] {
+  const all = (Array.isArray(value) ? value : [value]).filter((v) => typeof v === "string" && v.length > 0) as string[];
+  return [...new Set(all.flatMap((v) => [v, ...v.split(/[;,\s]+/).filter((p) => p.length > 0)]))];
+}
+function searchArgs(tool: string, input): string[] | undefined {
+  let what = "contents", depth = "all", roots: string[], patterns: string[] = [];
+  switch (tool) {
+    case "grep": roots = pieces(input.path); patterns = pieces(input.glob); break;
+    case "glob": what = "names"; roots = pieces(input.path); patterns = pieces(input.pattern); break;
+    case "find": roots = pieces(input.path); patterns = pieces(input.pattern); break;
+    case "ast_grep": case "ast_edit": roots = pieces([input.path, ...(Array.isArray(input.paths) ? input.paths : [])]); break;
+    case "ls": what = "names"; depth = "1"; roots = pieces(input.path); break;
+    default: return undefined;
+  }
+  return [what, depth, String(roots.length), ...roots, ...patterns];
 }
 
 export default function celestialGuard(pi): void {
@@ -70,34 +105,36 @@ export default function celestialGuard(pi): void {
   const member = process.env.CEL_ROLE === "member" || process.env.CEL_ROLE === "lead";
   pi.on("tool_call", (event) => {
     const input = (event && event.input) || {};
-    let mode: "command" | "path" | "read" | "mcp";
-    let arg: string;
-    let mcpInput: string | undefined;
+    let mode: "command" | "path" | "read" | "search" | "mcp";
+    let args: string[];
     switch (event.toolName) {
       case "bash":
       case "powershell":
         mode = "command";
-        arg = String(input.command ?? "");
+        args = [String(input.command ?? "")];
         // the human-approved one-off (CEL_GUARD_ALLOW_ONCE=1 <command>) is the
         // classifier's to honour: never for a member, never for a forge verdict
         break;
       case "edit":
       case "write":
         mode = "path";
-        arg = String(input.path ?? input.file_path ?? input.filePath ?? "");
+        args = [String(input.path ?? input.file_path ?? input.filePath ?? "")];
         break;
       case "read":
         mode = "read";
-        arg = String(input.path ?? input.file_path ?? input.filePath ?? "");
+        args = [String(input.path ?? input.file_path ?? input.filePath ?? "")];
         break;
-      default:
+      default: {
+        // the runtime's own search and list tools, judged by the read tool's rules
+        const search = typeof event.toolName === "string" ? searchArgs(event.toolName, input) : undefined;
+        if (search) { mode = "search"; args = search; break; }
         // REA's tools: the classifier judges the ones that run a program
         if (typeof event.toolName !== "string" || !event.toolName.startsWith("mcp__rea_")) return;
         mode = "mcp";
-        arg = event.toolName;
-        mcpInput = JSON.stringify(event.input === undefined ? {} : event.input);
+        args = [event.toolName, JSON.stringify(event.input === undefined ? {} : event.input)];
+      }
     }
-    const verdict = classify(mode, arg, mcpInput);
+    const verdict = classify(mode, args);
     if (verdict.startsWith("deny")) {
       return {
         block: true,

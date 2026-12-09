@@ -74,8 +74,8 @@ test_a_recursive_search_over_the_data_folder_is_refused() {
   for role in core orchestrator reviewer; do
     _bg_refused "$role" "grep -rl ff- $s" || rc=1
   done
-  # the refusal says what to write instead, and that it judges shell
-  # commands only (a runtime's own search tools never reach the guard)
+  # the refusal says what to write instead, and that this shell rule is a
+  # tripwire (the runtimes' own search tools: tests/guard-search.test.sh)
   local c v
   for c in 'rg tok ~' "grep -r tok $s" "cat $s/\$x/token"; do
     v="$(guard_classify solo "$c")"

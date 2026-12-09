@@ -14,7 +14,7 @@ status and injection strategy.
 | **Skills** (core / workspace sets) | `~/.claude/skills` / `--add-dir` | `~/.omp/agent/skills` / `--plugin-dir` | `~/.pi/agent/skills` / `--skill` | `~/.codex/skills` / linked there disabled, enabled per launch with `-c skills.config=[…]` | `~/.config/opencode/skills` / `OPENCODE_CONFIG` | `~/.gemini/antigravity-cli/skills` / the agent file's `skills:` list |
 | **Restart (`--restart`)** | `--resume <session id>` | `--resume <session file>` | `--session <session file>` | cannot resume: starts fresh and says so | `--session ses_…` (an existing native v2 root with the same directory and agent); another runtime's history moves over only with `--fresh --handoff <file>` | `--conversation <id>`, refused unless that conversation exists |
 | **Woken by idle mail** | Rex only: a watcher notifies over Claude's native peer socket. In Herdr, mail is read when a turn is submitted and continues an active turn, but an idle agent is **not** woken | inbox extension (`inbox.omp.ts`): when idle with an empty composer it starts a turn with the mail | same extension | **no**: mail waits until the agent runs `cel inbox read` | the celestial plugin hands mail to the idle session as native input | its hooks keep a `cel inbox wait` running as an agy background task; its exit on new mail is the wake |
-| **Guard** | `tools/hooks/orchestrator-guard.sh` as a `PreToolUse` hook (Bash, Edit, Write, MultiEdit, NotebookEdit and REA's `mcp__rea__*` tools; reads are not checked), registered in `~/.claude/settings.json` by `cel setup`/`cel update` against the installed plane | `orchestrator-guard.omp.ts` on core, root, product-agent, member and reviewer launches (not a Direct pane): bash, edit, write, read and REA's `mcp__rea_*` tools | same, via `--extension` (REA's tools are `mcp__rea__*`) | **none** (codex has no hook API; its own workspace-write sandbox only); REA's tools that run a program are switched off in its config instead | plugin hooks: shell, write, edit, patch and REA's `rea_*` tools; reads are not checked | `agy-guard.sh` (`PreToolUse` in `~/.gemini/config/hooks.json`, every agy session), REA's tools direct or through `call_mcp_tool` included; fails closed for an agent cel launched |
+| **Guard** | `tools/hooks/orchestrator-guard.sh` as a `PreToolUse` hook (Bash, Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit and REA's `mcp__rea__*` tools), registered in `~/.claude/settings.json` by `cel setup`/`cel update` against the installed plane | `orchestrator-guard.omp.ts` on core, root, product-agent, member and reviewer launches (not a Direct pane): bash, edit, write, read, its search tools (grep, glob, find, ast_grep, ast_edit) and REA's `mcp__rea_*` tools | same, via `--extension`: also pi's grep, find and ls (REA's tools are `mcp__rea__*`) | **none**: cel registers no hook (its own workspace-write sandbox limits writes only); REA's tools that run a program are switched off in its config instead | plugin hooks: shell, write, edit, patch, read, grep, glob and REA's `rea_*` tools | `agy-guard.sh` (`PreToolUse` in `~/.gemini/config/hooks.json`, every agy session): its run, write, edit and read tools, grep_search, find_by_name and list_dir, and REA's tools direct or through `call_mcp_tool`; fails closed for an agent cel launched |
 | **Roles** | any but reviewer; the default `runtime:` for root and product agents | any but reviewer; core's default (`defaults.core`) | every role; the only reviewer runtime; core when the box config's `core:` says so | any but reviewer | product agent (solo or lane) only | root, product agent, lane, member |
 
 **Of MCP tool calls, only REA's that run a program are guarded.** REA's
@@ -48,6 +48,74 @@ files is otherwise outside every guard.
   already there; if it cannot, nothing is launched.
 - **Missing workspace skills.** A launch that cannot carry its workspace's
   [skill sets](skills.md#vendored-skills) is refused.
+
+## A runtime's own search and list tools
+
+A runtime's own tools that search or list a folder read what the read tool
+may not: pointed at the cel data folder, they reach the decide bridge's
+token, core's A2A state and the sandbox key files. Every adapter hands such a
+call to one decision, `guard_classify_search` in `lib/guard.sh`, which judges
+it by the read tool's rules and refuses it with the read tool's own reason:
+
+| Runtime | Tools judged | What each is given |
+|---|---|---|
+| Claude Code | `Grep` (reads files), `Glob` (lists names); `Read` | `path`, the session's folder when absent; Grep's `glob`, Glob's `pattern` |
+| omp | `grep`, `find`, `ast_grep`, `ast_edit` (read files); `glob` (lists names); `read` | `path`, a `;`-list of files, folders and globs, the session's folder when absent; `ast_edit`'s `paths`; `grep`'s `glob` and `glob`'s `pattern` |
+| pi | `grep` (reads files); `find` (lists names, judged as reading); `ls` (one folder); `read` | `path`, the session's folder when absent; `grep`'s `glob`, `find`'s `pattern` |
+| OpenCode | `grep` (reads files), `glob` (lists names), `read` | `path`, the session's folder when absent; `grep`'s `include`, `glob`'s `pattern` |
+| agy | `grep_search` (reads files), `find_by_name` (lists names), `list_dir` (one folder), `read_file` | `SearchPath`, `SearchDirectory`, `DirectoryPath`; `Includes`, `Pattern` (not with `FullPath`), `MaxDepth`. A cel agent is not granted the three search tools; the guard judges them for every agy session |
+| codex | **none** | codex has no search or list tool of its own: it searches with its shell, which has no guard either |
+
+Refused, in every role the read rule judges:
+
+- a root that is a store, or in one: the bridge's folder, core's A2A folder,
+  the sandbox key files' folder, the pipeline's step keys, the forge token's
+  folder, a team's launch folder, a process's `environ` or `cmdline`;
+- a root ABOVE such a folder, so the walk would enter it: the cel data
+  folder, `~/.local/share`, `~/.local`, the home folder and `/`;
+  `~/.local/share/cel/sandbox`; `~/.config/cel` and `~/.config`; `/proc`
+  and `/proc/<pid>` (a search of contents only: a listing of names never
+  reads a single file). It stays open only where the call keeps out of
+  every store for certain: it lists one folder (`ls`, `list_dir`, and a
+  `find_by_name` `MaxDepth` that stops above the store - the folder above
+  is listed, as the read tool lists it), or every pattern is anchored at
+  the root with a part the store's path does not match (`logs/**`,
+  `inbox/*.jsonl` from the cel data folder). A pattern with no `/` matches
+  a name at any depth and keeps nothing out, and neither does `**`, a `!`
+  exclusion or no pattern at all;
+- a pattern that reaches a store from any root: an absolute one
+  (`<data>/*/token`), or one whose `..` climbs out of its root.
+
+Paths are taken as the tools take them: relative and missing ones against
+the session's folder, `~`, pi's `@path` and a `file://` URL (the read and
+edit tools are judged on those spellings too), omp's `:raw` and line-range
+selectors dropped, `{a,b}` spread out, `..` folded, and a symlink at the
+root followed. A search of the repo, its worktrees, the notes, `/tmp`,
+`~/ws` and the cel data folder's open parts (`logs/`, `inbox/`,
+`sandbox/receipts/`) works as before.
+
+**What a runtime's own tools can still reach.** These are tripwires, like
+the rest of the guard, not a wall:
+
+- **codex** reaches everything the user can: it has no search or list tool
+  of its own (none in codex 0.174), and its shell runs past no guard,
+  because cel registers no codex hook. codex 0.174 has a `PreToolUse` hook
+  (its `hooks` feature, on by default); a codex adapter on it would guard
+  its shell as a whole, a follow-up worth doing rather than part of this.
+- **omp's `eval`** runs Python or JavaScript in the agent's process: what
+  that code opens is not judged, so one call can read the token. omp's
+  `--tools` at launch could leave `eval` out of an agent's set; a follow-up
+  to weigh against what agents use it for.
+- **A symlink below a root** is not followed by the guard: Claude's, pi's
+  and OpenCode's walks do not follow one either, but omp's does under
+  `skill://`, so a link made inside a skills folder and searched as
+  `skill://...` reaches what it points to.
+- **A team's launch folder** is judged as a root, not when a search of its
+  workspace walks into it (its tokens are one-time and spent at launch).
+- **An internal URL** (omp's `local://`, `skill://`, `ssh://`) is judged as
+  the read tool judges it, as a name the guard cannot place.
+- **Any tool with no adapter**: an MCP server's own file tools, omp's `lsp`
+  and `debug`.
 
 ## OpenCode: the scoped gateway launch
 

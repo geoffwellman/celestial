@@ -44,8 +44,19 @@
 #                          guard_classify_mcp); every other MCP call passes.
 #                          A REA call the guard cannot judge is refused in
 #                          every session.
-#   send_message, search_web, ask_question, read_url_content, list_dir,
-#   grep_search, find_by_name   carry no command or write the guard judges
+#   grep_search            SearchPath, Includes[]: reads the files it finds
+#   find_by_name           SearchDirectory, Pattern, Includes[], MaxDepth,
+#                          FullPath: lists names
+#   list_dir               DirectoryPath: lists one folder
+#                          All three are judged by the read tool's rules
+#                          (lib/guard.sh guard_classify_search). A cel agent
+#                          is not granted them (lib/agy.sh); the names are
+#                          the agy 1.5.14 binary's (its cortex step getters
+#                          and "SearchPath is required"), checked against
+#                          no live call. A FullPath Pattern is matched
+#                          against the whole path, so it narrows nothing.
+#   send_message, search_web, ask_question, read_url_content
+#                          carry no command or write the guard judges
 set -uo pipefail
 pass() { exit 0; }
 deny() { # <reason>
@@ -81,6 +92,17 @@ IFS=$'\t' read -r tool cwd <<<"$fields"
 [ -n "$tool" ] || _broken "the tool call names no tool"
 [ -n "$cwd" ] || cwd="$PWD"
 arg() { jq -r --arg k "$1" '.toolCall.args[$k] // empty | tostring' <<<"$in" 2>/dev/null; }
+strs() { # <arg name> -> each string it holds (one, or an array of them), NUL-terminated
+  jq -j --arg k "$1" '.toolCall.args[$k] // empty | if type == "array" then .[] else . end | strings | ., "\u0000"' <<<"$in" 2>/dev/null
+}
+search() { # <contents|names> <depth> <root arg> [<pattern arg>...] -> the verdict
+  local what="$1" depth="$2" root="$3" k
+  local -a roots=() pats=() p
+  shift 3
+  mapfile -d '' roots < <(strs "$root")
+  for k in "$@"; do mapfile -d '' p < <(strs "$k"); pats+=("${p[@]}"); done
+  guard_classify_search "$role" "$what" "$depth" "${#roots[@]}" "${roots[@]}" "${pats[@]}"
+}
 role="$(guard_role_of "$cwd")"
 _GUARD_CWD="$cwd"   # a builder's bare `git push` and relative paths resolve here (lib/guard.sh)
 
@@ -130,7 +152,13 @@ case "$tool" in
     [ "$cel_agent" = 0 ] && [ "$role" = other ] \
       || verdict="deny $tool runs code, a later prompt or another agent that the guard cannot follow - do the step yourself with run_command" ;;
   mcp_rea_*|call_mcp_tool) verdict="$(classify_mcp)" ;;
-  send_message|search_web|ask_question|read_url_content|list_dir|grep_search|find_by_name) ;;
+  grep_search) verdict="$(search contents all SearchPath Includes)" ;;
+  find_by_name)
+    d="$(arg MaxDepth)"; [[ "$d" =~ ^[1-9][0-9]*$ ]] || d=all
+    if [ "$(arg FullPath)" = true ]; then verdict="$(search names "$d" SearchDirectory Includes)"
+    else verdict="$(search names "$d" SearchDirectory Pattern Includes)"; fi ;;
+  list_dir) verdict="$(search names 1 DirectoryPath)" ;;
+  send_message|search_web|ask_question|read_url_content) ;;
   *) [ "$cel_agent" = 0 ] || verdict="deny $tool is a tool the celestial guard does not know" ;;
 esac
 # classify_command and path_of answered (and exited) inside $(...) themselves

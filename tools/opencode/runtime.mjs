@@ -225,12 +225,12 @@ export async function createPlugin(context, deps = {}) {
     assertModel(event.model);
     await admitSession(event.sessionID);
   }
-  async function classify(mode, arg, input) {
+  async function classify(mode, ...args) {
     if (env.CEL_GUARD === '0') return;
-    if (typeof arg !== 'string' || !arg.trim()) throw new Error(`celestial guard: cannot classify ${mode}`);
+    if (mode !== 'search' && (typeof args[0] !== 'string' || !args[0].trim())) throw new Error(`celestial guard: cannot classify ${mode}`);
     // The human's CEL_GUARD_ALLOW_ONCE=1 one-off is decided by the shared
     // classifier, as in the other adapters: never for a member or a forge verdict.
-    if (mode === 'path') arg = path.resolve(directory, arg);
+    if (mode === 'path') args[0] = path.resolve(directory, args[0]);
     let verdict;
     // Exit 2 is the classifier reporting its own error (bad mode or policy).
     // It used to print `allow` instead, so allow here keeps OpenCode's behaviour
@@ -240,14 +240,23 @@ export async function createPlugin(context, deps = {}) {
     // of the classifier itself still refuses, and so does its own error on a
     // REA call (mode mcp): only a working guard tells one that runs a program
     // (judged as a shell line) from one that does not.
-    try { verdict = (await run('bash', [path.join(root, 'tools/hooks/guard-classify.sh'), mode, directory, arg, ...(mode === 'mcp' ? [input] : [])])).trim(); }
+    try { verdict = (await run('bash', [path.join(root, 'tools/hooks/guard-classify.sh'), mode, directory, ...args])).trim(); }
     catch (error) {
       if (error?.code !== 2) throw error;
-      if (mode === 'command' && VERDICT_SHAPED.test(arg)) throw new Error('celestial guard: the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran');
+      if (mode === 'command' && VERDICT_SHAPED.test(args[0])) throw new Error('celestial guard: the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran');
       if (mode === 'mcp') throw new Error('celestial guard: the guard could not classify this REA call, and one that runs a program is judged as a shell line - nothing ran');
       return;
     }
     if (verdict.startsWith('deny')) throw new Error(`celestial guard: ${verdict.slice(4).trim()}`);
+  }
+  // OpenCode's own search tools (2.2.5: opencode.tool.grep {pattern, path?,
+  // include?} reads the files it finds; opencode.tool.glob {pattern, path?}
+  // lists their names), judged by the read tool's rules (lib/guard.sh
+  // guard_classify_search). `path` is the folder searched, the session's when
+  // absent; grep's `include` and glob's `pattern` narrow it.
+  function search(what, root, pattern) {
+    const roots = typeof root === 'string' && root ? [root] : [];
+    return classify('search', what, 'all', String(roots.length), ...roots, ...(typeof pattern === 'string' && pattern ? [pattern] : []));
   }
   // A MAILBOX THAT DOES NOT PARSE is said once per file in this session: its
   // mail is unknown, and saying so every idle tick would wake the agent forever.
@@ -439,6 +448,9 @@ export async function createPlugin(context, deps = {}) {
       const input = event.input ?? {};
       if (event.tool === 'shell') await classify('command', input.command);
       else if (event.tool === 'write' || event.tool === 'edit') await classify('path', input.path);
+      else if (event.tool === 'read') await classify('read', input.path);
+      else if (event.tool === 'grep') await search('contents', input.path, input.include);
+      else if (event.tool === 'glob') await search('names', input.path, input.pattern);
       else if (event.tool === 'patch') {
         const patch = typeof input.patchText === 'string' ? input.patchText : '';
         const paths = [...patch.matchAll(/^[\t ]*\*\*\* (?:Add File: |Update File: |Delete File: |Move to: )(.+)$/gm)].map((match) => match[1].trim());
