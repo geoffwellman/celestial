@@ -431,14 +431,36 @@ _update_held() { # <agent>
   return 1
 }
 
-_update_agents_check() { # read-only: installed vs latest per installed agent; 1 when any is behind
-  local a inst latest rc=0 shown=0
+# A pin in the repo: an agent agents.yaml keeps at `version` on purpose
+# (`update.pinned` says why; its updater reinstalls that release). Its pin, or
+# empty for an agent that follows the newest release.
+_update_agent_pin() { # <agent>
+  [ -n "$(agent_update_get "$1" pinned)" ] || return 0
+  agent_get "$1" version
+}
+
+# A third-party CLI that did not update, with the version it stayed on (? when
+# it cannot be read): the update's last line names each (_update_finish).
+_update_cli_behind() { # <agent> <version>
+  _UPDATE_CLIS+="$1 $2"$'\n'
+}
+
+# read-only: installed vs latest per installed agent, a pinned one vs its pin;
+# 1 when any is behind
+_update_agents_check() {
+  local a inst latest pin note rc=0 shown=0
   for a in $(agent_names); do
     [ -n "$(agent_update_get "$a" command)" ] || continue
     inst="$(_update_agent_version "$a")" || continue
     [ "$shown" -eq 1 ] || { c_hd "Agents"; shown=1; }
     latest="$(_update_agent_latest "$a")"
-    if [ -z "$latest" ]; then
+    pin="$(_update_agent_pin "$a")"
+    if [ -n "$pin" ] && [ "$inst" != "$pin" ]; then
+      printf '  %s %s (pin %s)\n' "$a" "$inst" "$pin"; rc=1
+    elif [ -n "$pin" ]; then
+      note=""; ! cel_version_lt "$pin" "$latest" || note="; $latest published"
+      printf '  %s %s (pin %s: current%s)\n' "$a" "$inst" "$pin" "$note"
+    elif [ -z "$latest" ]; then
       printf '  %s %s (latest unknown)\n' "$a" "$inst"
     elif cel_version_lt "$inst" "$latest"; then
       printf '  %s %s (latest %s)\n' "$a" "$inst" "$latest"; rc=1
@@ -472,8 +494,12 @@ _update_record_previous() { # <agent> <old version>
   _update_previous_edit '.[$a] = (.[$a] // $v)' --arg a "$1" --arg v "$2"
 }
 
-_update_agents() { # returns 1 when any component failed or is still behind
-  local a bin cmd old new latest out rc=0 shown=0 held="" f
+# 0; 2 when only third-party CLIs did not update (each recorded with the
+# version it stayed on, _update_cli_behind); 1 when Celestial's own part of
+# this step failed (the rollback record could not be written).
+_update_agents() {
+  local a bin cmd old new latest pin lead side out rc=0 shown=0 held="" pinned="" f why
+  _UPDATE_CLIS=""
   c_hd "Agents"
   for a in $(agent_names); do
     cmd="$(agent_update_get "$a" command)"
@@ -492,8 +518,8 @@ _update_agents() { # returns 1 when any component failed or is still behind
     install_agent_revive "$a" || vrc=$?
     case "$vrc" in
       0) ;;
-      2) rc=1; shown=1; c_err "$a NOT updated: mise did not settle whether $bin runs - rerun cel update once mise answers"; continue ;;
-      *) rc=1; shown=1; continue ;;
+      2) shown=1; _update_cli_behind "$a" "?"; c_err "$a NOT updated: mise did not settle whether $bin runs - rerun cel update once mise answers"; continue ;;
+      *) shown=1; _update_cli_behind "$a" "?"; continue ;;
     esac
     shown=1
     old="$(_update_agent_version "$a")" || old="?"
@@ -510,15 +536,29 @@ _update_agents() { # returns 1 when any component failed or is still behind
     fi
     if [ "$ok" -eq 0 ]; then
       c_err "$a $old: update FAILED${new:+ (now $new)} - $(printf '%s' "$out" | tail -1 | cut -c1-160)"
-      rc=1; continue
+      if [ "$new" != "?" ]; then _update_cli_behind "$a" "$new"; else _update_cli_behind "$a" "$old"; fi
+      continue
     fi
     if [ "$new" = "?" ]; then
-      c_err "$a: the updater succeeded but the installed version cannot be read ($bin --version)"; rc=1; continue
+      c_err "$a: the updater succeeded but the installed version cannot be read ($bin --version)"
+      _update_cli_behind "$a" "?"; continue
     fi
     latest="$(_update_agent_latest "$a")"
-    if [ -n "$latest" ] && cel_version_lt "$new" "$latest"; then
+    pin="$(_update_agent_pin "$a")"
+    # A pinned agent is current AT its pin: a newer release upstream is named
+    # under Pinned exceptions below, never a failure. Off its pin, it failed.
+    if [ -n "$pin" ] && [ "$new" != "$pin" ]; then
+      lead="$a still $new" side=below
+      cel_version_lt "$new" "$pin" || { lead="$a $new" side=above; }
+      c_err "$lead after its updater ran, $side its pin $pin - NOT current (an updater that exits 0 is not proof)"
+      _update_cli_behind "$a" "$new"
+    elif [ -n "$pin" ]; then
+      if [ "$old" != "$new" ]; then printf '  %s %s -> %s (pin %s)\n' "$a" "$old" "$new" "$pin"
+      else printf '  %s %s (pin %s: current)\n' "$a" "$new" "$pin"; fi
+      pinned+="$a $pin $latest"$'\n'
+    elif [ -n "$latest" ] && cel_version_lt "$new" "$latest"; then
       c_err "$a still $new after its updater ran, latest $latest - NOT current (an updater that exits 0 is not proof)"
-      rc=1
+      _update_cli_behind "$a" "$new"
     elif [ "$old" != "$new" ]; then
       printf '  %s %s -> %s%s\n' "$a" "$old" "$new" "${latest:+ (latest $latest)}"
     else
@@ -529,15 +569,27 @@ _update_agents() { # returns 1 when any component failed or is still behind
   [ "$shown" -eq 1 ] || printf '  no coding agent with an update command is installed\n'
   # Pins are reported by name, never folded into "current".
   f="$(agent_get pi extensions_file)"
-  if [ -n "$held" ] || { have pi && [ -n "$f" ] && [ -s "$CEL_ROOT/$f" ]; }; then
+  if [ -n "$held$pinned" ] || { have pi && [ -n "$f" ] && [ -s "$CEL_ROOT/$f" ]; }; then
     c_hd "Pinned exceptions"
     for a in $held; do printf '  %s held by update.hold - remove it from the box config to update\n' "$a"; done
+    while read -r a pin latest; do
+      [ -n "$a" ] || continue
+      why="$(agent_update_get "$a" pinned)"
+      if cel_version_lt "$pin" "$latest"; then
+        printf '  %s pinned at %s on purpose (%s); %s is published - to move it, bump agents.%s.version and its assets in agents.yaml\n' \
+          "$a" "$pin" "$why" "$latest" "$a"
+      else
+        printf '  %s pinned at %s on purpose (%s) - the pin is agents.%s.version in agents.yaml\n' "$a" "$pin" "$why" "$a"
+      fi
+    done <<<"$pinned"
     if have pi && [ -n "$f" ] && [ -s "$CEL_ROOT/$f" ]; then
       printf '  pi extensions pinned by %s (%s) - raised to the pin, never downgraded, in the Pi extensions step; bump the pin in the repo\n' \
         "$f" "$(extension_names pi 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
     fi
   fi
-  return "$rc"
+  [ "$rc" -eq 0 ] || return 1
+  [ -z "$_UPDATE_CLIS" ] || return 2
+  return 0
 }
 
 # --- pi extensions and built-in MCP ------------------------------------------
@@ -732,12 +784,14 @@ _update_agents_rollback() {
 }
 
 # Everything the update owns beyond Celestial's own git. Never short-circuited
-# by "already current".
+# by "already current". 0; 2 when the only misses are third-party CLIs (the
+# coding agents); 1 when any other step - Celestial's own part - failed.
 _update_components() {
-  local rc=0
+  local rc=0 arc=0
   # one private shim-check record for the whole run (lib/common.sh)
   shim_record_open || true
-  _update_agents || rc=1
+  _update_agents || arc=$?
+  [ "$arc" -ne 1 ] || rc=1
   _update_pi_extensions || rc=1
   _update_pi_mcp || rc=1
   # npm tools follow the active node, as cel setup installs them
@@ -749,6 +803,7 @@ _update_components() {
     c_err "gateway registration refresh FAILED - cel gateway status, then rerun cel update"
     rc=1
   fi
+  [ "$rc" -ne 0 ] || [ "$arc" -eq 0 ] || rc=2
   return "$rc"
 }
 
@@ -799,12 +854,42 @@ _update_stale_gateway_env() {
   return 0
 }
 
-_update_finish() { # <components-rc> -> the exit code of the whole update
-  if [ "$1" -ne 0 ]; then
-    c_err "update incomplete: a component above did not complete. cel update is idempotent - fix the cause and rerun it, or cel update --rollback"
-    return 1
+# THE UPDATE'S LAST WORD, and its exit status. 0: complete. 2: Celestial
+# itself completed and only third-party CLIs did not update - one plain line
+# names each with the version it stayed on. 1: part of Celestial's own update
+# did not complete (a CLI that also did not update is named the line before).
+# Every non-zero status means "not done, rerun cel update"; 2 lets a caller
+# tell a current plane with a CLI behind from a plane that is not current.
+_update_finish() { # <status of the update's steps: 0, 1 or 2>
+  [ "$1" -ne 0 ] || return 0
+  local a v n=0 list="" what them
+  while read -r a v; do
+    [ -n "$a" ] || continue
+    n=$((n + 1))
+    if [ "$v" = "?" ]; then list+="${list:+, }$a (its version could not be read)"
+    else list+="${list:+, }$a stayed on $v"; fi
+  done <<<"${_UPDATE_CLIS:-}"
+  if [ "$n" -gt 0 ]; then
+    what="a third-party CLI that did not update" them=it
+    [ "$n" -eq 1 ] || { what="third-party CLIs that did not update"; them=they; }
+    if [ "$1" -eq 2 ]; then
+      c_warn "$list - $what (see Agents above); Celestial itself completed. cel update is idempotent - rerun it once $them can update"
+      return 2
+    fi
+    c_err "$list - $what (see Agents above)"
   fi
-  return 0
+  c_err "update incomplete: a component above did not complete. cel update is idempotent - fix the cause and rerun it, or cel update --rollback"
+  return 1
+}
+
+# Two steps' statuses as one: 1 when either is a Celestial failure (anything
+# but 0 or 2), else 2 when either is 2, else 0.
+_update_status_join() { # <status> <status>
+  case "$1:$2" in
+    0:0) printf 0 ;;
+    0:2 | 2:0 | 2:2) printf 2 ;;
+    *) printf 1 ;;
+  esac
 }
 
 _update_verify() {
@@ -944,13 +1029,19 @@ _update_rollback() {
 # the process running this function holds the OLD code, and an update that
 # brought a new component list (or a new safety setting) would otherwise only
 # take effect on the next run. A child `cel update --components` loads the new
-# lib/.
+# lib/. It says no last word of its own: it hands back its status and, in
+# CEL_UPDATE_CLIS_FILE, the CLIs that did not update, and this update ends
+# with one summary line (_update_finish).
 _update_components_fresh() { # [--skip-agents]
   if [ -x "$CEL_ROOT/bin/cel" ] && [ -z "${CEL_UPDATE_INPROC:-}" ]; then
-    "$CEL_ROOT/bin/cel" update --components "$@"
-  else
-    _update_agent_side "$@"
+    local f rc=0
+    f="$(mktemp -t cel-update-clis.XXXXXX)" || return 1
+    CEL_UPDATE_CLIS_FILE="$f" "$CEL_ROOT/bin/cel" update --components "$@" || rc=$?
+    _UPDATE_CLIS="$(cat "$f")"
+    rm -f "$f"
+    return "$rc"
   fi
+  _update_agent_side "$@"
 }
 
 # AN UPDATE OUTLIVES WHATEVER READS ITS OUTPUT. It moves the plane first and
@@ -1052,6 +1143,10 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
     _update_stale_agents
     _update_stale_gateway_env
+    if [ -n "${CEL_UPDATE_CLIS_FILE:-}" ]; then # run by an update, which says the last word
+      printf '%s' "${_UPDATE_CLIS:-}" >"$CEL_UPDATE_CLIS_FILE"
+      return "$crc"
+    fi
     _update_finish "$crc"; return $?
   fi
 
@@ -1087,8 +1182,9 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     c_ok "$n commits applied - now $(cel_build_line)"
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
-    _update_components_fresh ${agents[@]+"${agents[@]}"} || crc=$?
+    _update_components_fresh ${agents[@]+"${agents[@]}"} || crc="$(_update_status_join "$crc" "$?")"
     if ! _update_verify; then
+      [ "$crc" -eq 0 ] || _update_finish 1 || true
       c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
       return 1
     fi
@@ -1125,8 +1221,9 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
   _update_reconcile_fresh || crc=1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
-  _update_components_fresh ${agents[@]+"${agents[@]}"} || crc=$?
+  _update_components_fresh ${agents[@]+"${agents[@]}"} || crc="$(_update_status_join "$crc" "$?")"
   if ! _update_verify; then
+    [ "$crc" -eq 0 ] || _update_finish 1 || true
     c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
     return 1
   fi

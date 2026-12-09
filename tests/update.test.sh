@@ -774,6 +774,54 @@ test_update_on_main_channel_pulls_the_tip_and_records_previous() {
   _upd_cleanup
 }
 
+# A PULLED UPDATE runs its agent step in a child (`cel update --components`,
+# the code it just pulled). When that child's only failures are third-party
+# CLIs, the update still ends with ONE line naming each with the version it
+# stayed on and saying Celestial itself completed, and exits 2 - the child
+# says no last word of its own. A red doctor is a Celestial failure: exit 1,
+# "update incomplete", and nothing claims Celestial completed.
+_upd_pull_brings_a_child() { # origin main gains a bin/cel whose agent step left widget on 1.0.0
+  git clone -q -b main "$ORIGIN" "$T/dev"
+  git -C "$T/dev" config user.email t@example.com; git -C "$T/dev" config user.name tester
+  mkdir -p "$T/dev/bin"
+  cat >"$T/dev/bin/cel" <<'EOS'
+#!/bin/sh
+case "$*" in
+  "update --reconcile") exit 0 ;;
+  "update --components")
+    echo "  x widget still 1.0.0 after its updater ran, latest 1.1.0 - NOT current"
+    [ -z "$CEL_UPDATE_CLIS_FILE" ] || echo "widget 1.0.0" >"$CEL_UPDATE_CLIS_FILE"
+    exit 2 ;;
+esac
+exit 1
+EOS
+  chmod +x "$T/dev/bin/cel"
+  git -C "$T/dev" add -A; git -C "$T/dev" commit -qm 'the pulled cel'; git -C "$T/dev" push -q origin main
+}
+
+test_update_after_a_pull_names_the_cli_its_agent_step_left_behind_once() {
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  _upd_pull_brings_a_child
+  local out rc=0
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | grep -c 'Celestial itself completed')" 1 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$(printf '%s\n' "$out" | grep 'Celestial itself completed')" 'widget stayed on 1.0.0' || { echo "$out"; _upd_cleanup; return 1; }
+  case "$out" in *'update incomplete'*) echo "called a CLI-only miss a Celestial failure"; echo "$out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  _upd_pull_brings_a_child
+  rc=0; out="$(VERIFY_RC=1 cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" 'doctor is red' || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" 'widget stayed on 1.0.0' || { echo "$out"; _upd_cleanup; return 1; }
+  case "$out" in *'Celestial itself completed'*) echo "claimed Celestial completed under a red doctor"; echo "$out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+}
+
 # THE CALLER STOPPING READING DOES NOT STOP THE UPDATE. A land helper ran
 # `cel update | grep ... | head -2`; once head had its two lines every write
 # failed (SIGPIPE, or EPIPE and set -e in an agent's shell, which ignores

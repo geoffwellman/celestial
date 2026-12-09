@@ -100,7 +100,8 @@ makes it exit non-zero.
 The current pins are Claude Code 2.1.300, omp 18.14.0, pi 1.4.0, codex
 0.154.0, OpenCode 2.2.5 and agy 1.5.14 ([Runtimes](runtimes.md#runtimes)). `cel
 setup` keeps installed runtime versions; `cel update` moves pi to the latest
-release, beside the one running. To put a box on a given pi release, run
+release, beside the one running, and keeps OpenCode and agy at their pins on
+purpose (`update.pinned` in `agents.yaml` says why). To put a box on a given pi release, run
 `tools/pi/install.sh install <version>` from the plane checkout: running
 panes keep theirs until they restart. Do not install the unrelated bare `pi`
 npm package.
