@@ -66,6 +66,15 @@ it by the read tool's rules and refuses it with the read tool's own reason:
 | agy | `grep_search` (reads files), `find_by_name` (lists names), `list_dir` (one folder), `read_file` | `SearchPath`, `SearchDirectory`, `DirectoryPath`; `Includes`, `Pattern` (not with `FullPath`), `MaxDepth`. A cel agent is not granted the three search tools; the guard judges them for every agy session |
 | codex | **none** | codex has no search or list tool of its own: it searches with its shell, which has no guard either |
 
+Claude Code's `path`, `glob`, `pattern`, `file_path` and `notebook_path` must
+each be a string when given: a list, a number, an object or null is refused
+with a one-line reason rather than read as left out (for a search, the
+session's folder). omp's argument shapes - `find` `{query, grep_keywords,
+path?}`, `ast_grep` `{pat, path?}`, `ast_edit` `{pat, out, paths}` - are read
+from the strings of the omp 19.4.9 binary (its bundled tool sources), not
+confirmed by a live call; the adapter reads both `path` and `paths` for
+either tool.
+
 Refused, in every role the read rule judges:
 
 - a root that is a store, or in one: the bridge's folder, core's A2A folder,
@@ -110,12 +119,31 @@ the rest of the guard, not a wall:
   and OpenCode's walks do not follow one either, but omp's does under
   `skill://`, so a link made inside a skills folder and searched as
   `skill://...` reaches what it points to.
+- **A symlink inside a pattern** is not followed either: with `ln` a link
+  to a store, `ln/**` or `ln/*` from the folder holding it passes, where a
+  root of `ln` itself, or a pattern naming a file outright (`ln/token`), is
+  followed and refused.
 - **A team's launch folder** is judged as a root, not when a search of its
   workspace walks into it (its tokens are one-time and spent at launch).
 - **An internal URL** (omp's `local://`, `skill://`, `ssh://`) is judged as
   the read tool judges it, as a name the guard cannot place.
-- **Any tool with no adapter**: an MCP server's own file tools, omp's `lsp`
-  and `debug`.
+- **Any tool with no adapter**: an MCP server's own file tools, and these
+  of omp's (checked in omp 19.4.9's `--help` tool list and its binary's
+  strings):
+  - `lsp` takes a path: `file` (a file, a glob, or `*` for the workspace;
+    `rename_file` moves the file).
+  - `debug` takes paths: `program`, `cwd` and `file`.
+  - `security_scan` (off by default, and it needs `security.enabled`) takes paths:
+    `include_paths` and `exclude_paths` (what a scan reads),
+    `knowledge_base_paths`, and `output_root` (where it writes).
+  - `memory_edit` takes no path: `{op, id, content?, importance?,
+    replacement_id?}` edits a memory by its id.
+  - The PDF, DOCX, PPTX and EPUB readers are not tools of their own: they
+    are how omp's `read` opens those files, and `read` is judged by its
+    path like any other.
+  - `delete` is not a tool in omp 19.4.9: `/delete` is a slash command that
+    deletes the current session (no path), and `manage_skill`'s `delete`
+    action removes a managed skill by name.
 
 ## OpenCode: the scoped gateway launch
 

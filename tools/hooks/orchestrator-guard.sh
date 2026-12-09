@@ -13,7 +13,8 @@
 # command the classifier did not finish in CEL_GUARD_TIMEOUT seconds (default
 # 10, as omp), and for any call to a REA tool (mcp__rea__<tool>, which the
 # matcher cel registers reaches): only a working guard tells one that runs a
-# program (judged as a shell line) from one that does not. Those fail closed.
+# program (judged as a shell line) from one that does not. Those fail closed,
+# as does a search, read or edit whose path is not a string.
 set -uo pipefail
 # A pane that lives in a workspace directory but is NOT an orchestrator - the
 # owner's own assistant, a scratch session - opts out for its whole life with
@@ -62,6 +63,25 @@ role="$(guard_role_of "$cwd")"
 _GUARD_CWD="$cwd"   # a builder's bare `git push` and relative paths resolve here (lib/guard.sh)
 cmd="$(printf '%s' "$in" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 path="$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)"
+# A path-bearing field the guard cannot read as one path - a list, a number,
+# an object, null - is refused, never taken as left out (which would be the
+# session's folder, or no path at all); so is an input that is not an object.
+case "$tool" in
+  Grep) keys='["path","glob"]' ;;
+  Glob) keys='["path","pattern"]' ;;
+  Read|Edit|Write|MultiEdit) keys='["file_path"]' ;;
+  NotebookEdit) keys='["notebook_path"]' ;;
+  *) keys= ;;
+esac
+if [ -n "$keys" ]; then
+  bad="$(printf '%s' "$in" | jq -r --argjson k "$keys" '.tool_input as $i
+    | if ($i | type) != "object" then "input is not an object"
+      else [$k[] | select(. as $f | $i | has($f) and (.[$f] | type) != "string") | "\(.) is not a string"] | join(", ") end' 2>/dev/null)"
+  if [ -n "$bad" ]; then
+    printf 'celestial guard (%s pane): %s'"'"'s %s, so the guard cannot judge it as a path and nothing ran - give each path as one string\n' "$role" "$tool" "$bad" >&2
+    exit 2
+  fi
+fi
 
 # Panes outside the plane (`other`: a reviewer, a scratch session) go through
 # the same classifiers, which refuse them only the tokens, `cel agent start member`
@@ -87,9 +107,9 @@ case "$tool" in
     # the folder searched (the session's when absent), and Grep's `glob` or
     # Glob's `pattern` what narrows it. Grep reads the files it finds; Glob
     # lists their names. Judged by the read tool's rules (guard_classify_search).
-    root="$(printf '%s' "$in" | jq -r '.tool_input.path // empty | strings' 2>/dev/null)"
+    root="$(printf '%s' "$in" | jq -r '.tool_input.path // empty' 2>/dev/null)"
     if [ "$tool" = Grep ]; then what=contents key=glob; else what=names key=pattern; fi
-    pat="$(printf '%s' "$in" | jq -r --arg k "$key" '.tool_input[$k] // empty | strings' 2>/dev/null)"
+    pat="$(printf '%s' "$in" | jq -r --arg k "$key" '.tool_input[$k] // empty' 2>/dev/null)"
     roots=(); [ -z "$root" ] || roots=("$root")
     pats=(); [ -z "$pat" ] || pats=("$pat")
     verdict="$(guard_classify_search "$role" "$what" all "${#roots[@]}" "${roots[@]}" "${pats[@]}")" ;;
