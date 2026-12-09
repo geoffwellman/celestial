@@ -75,7 +75,8 @@ cel inbox - messages between agents that never type into a pane
       one per line: any kind but an update or a resolution, from <who> and
       to <to> when given (any reader else) - how a sender finds the
       condition it raised, to take every copy of it down. Ids, never a
-      message, so any agent may ask. A mailbox that does not parse fails
+      message; an agent may ask only with --from steward or --from itself.
+      A mailbox that does not parse fails
       naming the file, as `open` does.
   cel inbox resolve <id> [--by <who>] [--workspace w]  close a decision/blocker
       an id that is already resolved is refused, naming who closed it.

@@ -1611,6 +1611,11 @@ test_inbox_open_fp_lists_every_open_item_of_one_condition() {
   assert_eq "$(_cel_inbox open --fp none --workspace demo)" "" || return 1
   assert_eq "$(_inbox_as widget-orch open --fp k --from steward --for root --workspace demo)" $'101\n102\nrc=0' || return 1
   assert_contains "$(_inbox_as widget-orch open --for root --workspace demo)" "mailbox root is not this agent's (widget-orch)" || return 1
+  # An agent looks only at what the steward raised, or what it raised
+  # itself: not another sender's conditions, and not every sender's at once.
+  assert_contains "$(_inbox_as widget-orch open --fp k --from other --workspace demo)" "an agent (widget-orch) looks only at the open items the steward raised" || return 1
+  assert_contains "$(_inbox_as widget-orch open --fp k --workspace demo)" "an agent (widget-orch) looks only at the open items the steward raised" || return 1
+  assert_eq "$(_inbox_as widget-orch open --fp k --from widget-orch --workspace demo)" 'rc=0' || return 1
   assert_contains "$(_cel_inbox open --from steward --workspace demo 2>&1)" "--from goes with --fp" || return 1
   assert_contains "$(_cel_inbox open --fp k --json --workspace demo 2>&1)" "not with --ranked, --all-workspaces or --json" || return 1
   rm -rf "$CEL_INBOX_DIR"
