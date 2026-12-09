@@ -503,15 +503,16 @@ test_prune_dry_run_changes_nothing() {
 # cel_agent_list, which lists both, and honours a roster its caller already
 # holds.
 _inbox_rex_reader() { # <name> -> a live Rex receipt for it in $T/rex (CEL_REX_STATE); its process in REXP
+  local name="$1" s
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
   sleep 60 & REXP=$!
-  local s; s="$(cat "/proc/$REXP/stat")"; s="${s##*) }"
+  s="$(cat "/proc/$REXP/stat")"; s="${s##*) }"
   # shellcheck disable=SC2086 # the stat fields, split
   set -- $s
-  jq -n --arg n "$1" --argjson pid "$REXP" --arg start "${20}" --arg d "$T" \
+  jq -n --arg n "$name" --argjson pid "$REXP" --arg start "${20}" --arg d "$T" \
     '{name: $n, pid: $pid, pid_start: $start, cwd: $d, agent: "omp", agent_status: "idle", role: "solo",
       workspace: $d, backend: "rex", rex_session: "session:fixture", rex_block: "block:fixture",
-      pane_id: "rex/session:fixture/block:fixture"}' > "$CEL_REX_STATE/$1.json"
+      pane_id: "rex/session:fixture/block:fixture"}' > "$CEL_REX_STATE/$name.json"
 }
 test_inbox_discovers_both_backends_and_prune_keeps_rex_mail() {
   _prune_fixture

@@ -124,7 +124,8 @@ command in a child.
   <who>…` gives each recipient's unread, count, open, oldest wait and live
   reader as one JSON line - counts, never a message; and `cel inbox open
   --fp <key>` lists the ids of every open item carrying a condition key, so
-  the sender of a condition can take every copy of it down.
+  the sender of a condition can take every copy of it down (`--from` and
+  `--for` narrow it; ids, never a message, so any agent may ask).
 
 - **`cel inbox watch … --parent N` is one process** with no children. It
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it

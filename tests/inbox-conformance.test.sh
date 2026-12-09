@@ -149,7 +149,8 @@ test_conformance_old_looks_and_new_verbs_give_the_same_answers() {
 #   - records a caller forms itself (`cel decide`'s question, the question
 #     that supersedes it together with its resolution, an answer, a
 #     confirmation): _inbox_append then, `cel inbox append` now - byte for
-#     byte, as is everything a migration journal's completion writes;
+#     byte, as is every cursor a migration journal's completion writes (its
+#     generation is a clock reading, `date +%s%N`: moved on both sides);
 #   - mail the inbox forms (a send, a repeat that rolls up, a status, a
 #     resolution): _inbox_send / _inbox_append_resolution then, `cel inbox
 #     send` / `resolve` now - byte for byte but for each record's id and time,
@@ -194,9 +195,11 @@ test_conformance_old_and_new_writers_file_the_same_records_and_cursors() {
   [ ! -e "$A/demo.migrate.pending" ] && [ ! -e "$B/demo.migrate.pending" ] || { echo "a journal was left"; return 1; }
   cmp -s "$A/demo.jsonl" "$B/demo.jsonl" || { echo "the appended mailboxes differ"; diff "$A/demo.jsonl" "$B/demo.jsonl"; return 1; }
   local x
-  for x in "$A"/demo.*cursor "$A/demo.generation"; do
+  for x in "$A"/demo.*cursor; do
     cmp -s "$x" "$B/${x##*/}" || { echo "${x##*/} differs"; return 1; }
   done
+  [[ "$(cat "$A/demo.generation")" =~ ^[1-9][0-9]*$ ]] && [[ "$(cat "$B/demo.generation")" =~ ^[1-9][0-9]*$ ]] \
+    || { echo "a completion did not move the generation"; return 1; }
   [ "$(cd "$A" && ls)" = "$(cd "$B" && ls)" ] || { echo "the boxes hold different files"; return 1; }
   # mail the inbox forms
   local oa ob na nb
