@@ -33,7 +33,7 @@ YAML
   # `. version.sh` from putting the real one back over this
   cat > "$SP_STUBS" <<'EOF'
 _steward_launch_orch() { printf '%s %s\n' "$1" "$2" >> "$SP_FX/steward/launched"; [ ! -e "$SP_FX/launch-fails" ]; }
-_steward_launch_lead() { printf '%s %s\n' "$1" "$2" >> "$SP_FX/steward/leads"; }
+_steward_launch_lead() { printf '%s %s\n' "$1" "$2" >> "$SP_FX/steward/leads"; [ ! -e "$SP_FX/lead-fails" ]; }
 _sub_omp_usage() { cat "$SP_FX/omp-usage.json"; }
 run_stale_orchestrators() { cat "$SP_FX/stale.tsv" 2>/dev/null; return 0; }
 _CEL_VERSION=1
@@ -50,7 +50,7 @@ _ob() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step "$1
 _open() { cmd_inbox open --for root --workspace alpha 2>/dev/null; }
 _rows() { jq -c 'select(.from == "steward")' "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null | wc -l | tr -d ' '; }
 _launched() { cat "$SP_FX/steward/launched" 2>/dev/null; }
-_window_passed() { sed -i '/^orch-ensure-/d' "$CEL_STEWARD_STATE" 2>/dev/null || true; }
+_window_passed() { sed -i '/^orch-ensure-/d; /^lead-ensure-/d' "$CEL_STEWARD_STATE" 2>/dev/null || true; }
 _raise() { # <fp> <message>: an item the steward raised earlier
   cmd_inbox send root "$2" --from steward --workspace alpha --kind blocked --fp "$1" >/dev/null 2>&1
 }
@@ -90,20 +90,83 @@ test_steward_leaves_live_manual_and_unknown_orchestrators_alone() {
   sp_teardown
 }
 
-# The step keeps an opted-in product's lead up too, once the products' agents
-# are done (_steward_leads, bash; steward.test.sh covers its rules) - and not
-# on an empty roster.
+# --- a product's lead ---------------------------------------------------------
+# The step keeps a product's lead up once the products' agents are done, where
+# the product opts in (lead: true) and its agent is one the steward keeps up
+# (orchestrator: auto) - and nowhere else, and not on an empty roster.
+_leads() { cat "$SP_FX/steward/leads" 2>/dev/null; }
+_lead_box() { # bundle (auto) and lone (manual) both opt in; bundle-orch is up
+  _ob_box || return 1
+  sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true}/; s/orchestrator: manual}/orchestrator: manual, lead: true}/' "$W/workspace.yaml"
+  _ob_roster bundle-orch
+}
+
 test_steward_orchestrators_step_keeps_an_opted_in_lead_up() {
   _ob_box || { sp_teardown; return 1; }
-  sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true}/' "$W/workspace.yaml"
+  _ob_roster bundle-orch
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(_leads)" "" || { echo "started a lead no product asked for"; sp_teardown; return 1; }
+  sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true}/; s/orchestrator: manual}/orchestrator: manual, lead: true}/' "$W/workspace.yaml"
   _ob_roster
   _ob orchestrators >/dev/null 2>&1
-  assert_eq "$(cat "$SP_FX/steward/leads" 2>/dev/null)" "" || { sp_teardown; return 1; }
+  assert_eq "$(_leads)" "" || { echo "an empty roster started a lead"; sp_teardown; return 1; }
   _ob_roster bundle-orch
   local out; out="$(_ob orchestrators 2>/dev/null)"
-  assert_eq "$(cat "$SP_FX/steward/leads" 2>/dev/null)" "bundle alpha" || { sp_teardown; return 1; }
-  assert_contains "$out" "started bundle-lead" || { sp_teardown; return 1; }
+  # only the auto product's lead is the steward's to start
+  assert_eq "$(_leads)" "bundle alpha" || { sp_teardown; return 1; }
+  assert_contains "$out" "started bundle-lead - alpha/bundle has lead: true and orchestrator: auto" || { sp_teardown; return 1; }
   assert_eq "$(_launched)" "" || { sp_teardown; return 1; }
+  # once per half hour, like the product's agent
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(_leads)" "bundle alpha" || { sp_teardown; return 1; }
+  # a live lead is left alone
+  _window_passed; : > "$SP_FX/steward/leads"
+  _ob_roster bundle-orch bundle-lead
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(_leads)" "" || { echo "started a second lead over a live one"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# The lead step is the native step's own: no bash function runs it. A bash
+# _steward_leads put in the bridge shell is never asked, and the lead still
+# starts.
+test_steward_lead_step_runs_with_no_bridge_call() {
+  _lead_box || { sp_teardown; return 1; }
+  printf '%s\n' '_steward_leads() { printf "%s\n" "$*" >> "$SP_FX/steward/bridged"; }' >> "$SP_STUBS"
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(cat "$SP_FX/steward/bridged" 2>/dev/null)" "" || { echo "the step asked bash for the lead step"; sp_teardown; return 1; }
+  assert_eq "$(_leads)" "bundle alpha" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# One that will not start is raised to root once per change; an owner card
+# naming it holds the alert and takes it down; and once the product no longer
+# asks for a lead, an open fault comes down.
+test_steward_lead_alert_is_raised_once_held_by_a_card_and_comes_down() {
+  _lead_box || { sp_teardown; return 1; }
+  touch "$SP_FX/lead-fails"
+  local out; out="$(_ob orchestrators 2>/dev/null)"
+  assert_contains "$out" "could not start bundle-lead for alpha/bundle - cel agent start lead --product bundle --workspace alpha" || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "bundle-lead will not start" || { sp_teardown; return 1; }
+  local rows; rows="$(_rows)"
+  _window_passed
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(_leads | wc -l | tr -d ' ')" 2 || { sp_teardown; return 1; }
+  assert_eq "$(_rows)" "$rows" || { echo "the unchanged fault was said again"; sp_teardown; return 1; }
+  _card 1700000000000000001 "bundle-lead credentials" "bundle-lead taking turns"
+  _window_passed
+  out="$(_ob orchestrators 2>/dev/null)"
+  assert_contains "$out" "bundle-lead will not start for alpha/bundle and waits on owner decision 1700000000000000001" || { sp_teardown; return 1; }
+  assert_eq "$(_open)" "" || { sp_teardown; return 1; }
+  _answer 1700000000000000001
+  _window_passed
+  _ob orchestrators >/dev/null 2>&1
+  assert_contains "$(_open)" "bundle-lead will not start" || { sp_teardown; return 1; }
+  sed -i 's/, lead: true//' "$W/workspace.yaml"
+  _window_passed; : > "$SP_FX/steward/leads"
+  _ob orchestrators >/dev/null 2>&1
+  assert_eq "$(_leads)" "" || { sp_teardown; return 1; }
+  assert_eq "$(_open)" "" || { echo "the lead start fault stayed open after lead: true went"; sp_teardown; return 1; }
   sp_teardown
 }
 
@@ -493,5 +556,62 @@ test_stale_orchestrators_rust_matches_the_bash() {
   assert_contains "$(sp_got fresh mail)" "after the update to abc1234, bundle-orch runs an older launch line (model differs); lone-orch" || { sp_teardown; return 1; }
   assert_contains "$(sp_got covered out)" "bundle-orch waits on owner decision" || { sp_teardown; return 1; }
   assert_contains "$(sp_got all_covered mail)" "cleared: stale launch differences in alpha" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# THE LEAD STEP, against the bash function the orchestrators step asked
+# through the bridge until it was ported (SP_BASE here is the last commit
+# that did). The products' agent is up on every case, so the native step's
+# own half says and records nothing: what each side said, mailed and
+# recorded (the lead launch log with it) is the lead step's alone.
+_lead_case() { # <name>
+  sp_restore; sp_old "$T/old.r/$1" leads
+  sp_restore; sp_new "$T/new.r/$1" orchestrators
+}
+test_lead_step_rust_matches_the_bash() {
+  local SP_BASE=7ee06031bf44e430c14be701c1e896b2728e604e
+  _lead_box || { sp_teardown; return 1; }
+  # started: no live lead and the launch works; lone is manual
+  sp_save; _lead_case started
+  # window: started inside the last half hour, nothing again
+  sp_restore; _ob orchestrators >/dev/null 2>&1
+  sp_save; _lead_case window
+  # failed: the launch fails and no card covers it - raised to root
+  sp_restore; touch "$SP_FX/lead-fails"; _window_passed
+  sp_save; _lead_case failed
+  # unchanged: failing again past the window, the same word is not said twice
+  sp_restore; _ob orchestrators >/dev/null 2>&1; _window_passed
+  sp_save; _lead_case unchanged
+  # carded: a card covers it, and the alert raised earlier comes down
+  sp_restore; _card 1700000000000000001 "bundle-lead credentials" "bundle-lead taking turns"
+  sp_save; _lead_case carded
+  # back: the lead is on the roster again, the fault comes down
+  sp_restore; sed -i '/1700000000000000001/d' "$CEL_INBOX_DIR/alpha.jsonl"; _ob_roster bundle-orch bundle-lead
+  sp_save; _lead_case back
+  # unwanted: the product no longer asks for a lead, the fault comes down
+  sp_restore; _ob_roster bundle-orch; sed -i 's/, lead: true//' "$W/workspace.yaml"
+  sp_save; _lead_case unwanted
+  # homed: the product runs on another login, the fault comes down
+  sp_restore; sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true, home: sam}/' "$W/workspace.yaml"
+  printf 'people:\n  - {id: sam, login: sam-example}\n' >> "$W/workspace.yaml"
+  printf 'me: jo\n' > "$W/workspace.local.yaml"
+  sp_save; _lead_case homed
+  # empty: herdr named nobody
+  sp_restore; _ob_roster
+  sp_save; _lead_case empty
+  local c
+  for c in started window failed unchanged carded back unwanted homed empty; do
+    sp_same "$c" || { sp_teardown; return 1; }
+    printf 'lead parity %s: rc %s, %s out, %s mail, %s state lines - same\n' "$c" "$(sp_got "$c" rc)" \
+      "$(sp_got "$c" out | wc -l)" "$(sp_got "$c" mail | wc -l)" "$(sp_got "$c" state | wc -l)" >&2
+  done
+  assert_contains "$(sp_got started out)" "started bundle-lead" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got started state)" "bundle alpha" || { sp_teardown; return 1; }
+  assert_eq "$(sp_got window out)" "" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got failed mail)" '"fp":"lead-ensure-bundle"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got carded mail)" "waits on open owner decision <id" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got back mail)" "bundle-lead is back on the roster" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got unwanted mail)" "lead is not this box's to keep up" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got homed mail)" "lead is not this box's to keep up" || { sp_teardown; return 1; }
   sp_teardown
 }

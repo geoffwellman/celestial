@@ -96,8 +96,8 @@ AFK, the update check, subscriptions and the usage pace, review sweep,
 stale mailboxes, ready tickets, CI runners, API balances, inbox hooks,
 unledgered servers, the Rex restart, upgrade and agents-down checks, dead
 agents, the
-orchestrators' pool, starting `orchestrator: auto` products (their
-`lead: true` leads are still bash, asked at the end of that step), older
+orchestrators' pool, starting `orchestrator: auto` products (and their
+`lead: true` leads, at the end of that step), older
 launch lines, box memory, orphans, declared services, the suite lock, the
 box's own servers, orphaned test servers, the serve and preview sweeps,
 idle build daemons, the orchestrators' saved sessions and the fleet cache

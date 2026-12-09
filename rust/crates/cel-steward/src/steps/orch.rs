@@ -1,14 +1,16 @@
 //! `orchestrators`, `orch_pool` and `stale_orchestrators` (were lib/steward.sh
 //! `_steward_orchestrators`, `_steward_orch_pool` and
-//! `_steward_stale_orchestrators`).
+//! `_steward_stale_orchestrators`); the orchestrators step keeps a product's
+//! lead up at its end (was `_steward_leads`).
 //!
 //! Through the bridge, because the rules live in other bash: the registry and
 //! the workspace's products, their resolved `orchestrator:` mode and home
 //! (`ws_product_names`, `ws_orchestrator_mode`, `ws_product_home_check`,
-//! `ws_product_home`), agent names (`_run_agent_name`), the launch itself
-//! (`_steward_launch_orch`, its own function so a suite can replace it), the
-//! owner cards that cover an agent (`_steward_owner_card`), a product's lead
-//! (`_steward_leads`, kept up once the products' agents are), omp's usage
+//! `ws_product_home`), whether a product's lead is this box's to keep up
+//! (`ws_lead_wanted`, the rule `cel ws up` follows too), agent names
+//! (`_run_agent_name`), the launches themselves (`_steward_launch_orch`,
+//! `_steward_launch_lead`, their own functions so a suite can replace them),
+//! the owner cards that cover an agent (`_steward_owner_card`), omp's usage
 //! document (`_sub_omp_usage`), the launch-line comparison
 //! (`run_stale_orchestrators`) and the build (`cel_build_sha`).
 
@@ -194,11 +196,91 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
             }
         }
     }
-    // A product's lead is kept up beside its agent (`_steward_leads`, still
-    // bash): a plain statement at the end of the step, as it was.
-    let agents = t.agents.clone();
-    t.b.run(&["_steward_leads", &agents])
-        .map_err(|e| End::Fail(crate::died(e)))
+    // A product's lead is kept up beside its agent, once the products'
+    // agents are done.
+    leads(t, &roster)
+}
+
+/// A PRODUCT'S LEAD IS KEPT UP THE SAME WAY, beside its product's agent:
+/// where the product opts in (products[].lead: true) AND its agent is one the
+/// steward keeps up (orchestrator: auto, on this login) - `ws_lead_wanted`.
+/// Every other product is left alone: nothing is started, said or raised, and
+/// a start fault raised while it had a lead comes down. The same half-hour
+/// retry window and owner-card quiet as the product's agent. The roster is
+/// the orchestrators step's, never empty here.
+fn leads(t: &mut Tick, roster: &[Value]) -> Step<()> {
+    for ws in t.registry_names()? {
+        let Some(wsdir) = t.registry_path(&ws)? else {
+            continue;
+        };
+        if !std::path::Path::new(&wsdir)
+            .join("workspace.yaml")
+            .is_file()
+        {
+            continue;
+        }
+        for p in t.words(&["ws_product_names", &wsdir])? {
+            let r = t.ask(&["_run_agent_name", &format!("{p}-lead")])?;
+            if !r.ok() {
+                return Err(End::Fail(r.status));
+            }
+            let want = r.out;
+            let key = format!("lead-ensure-{p}");
+            if !t.ok(&["ws_lead_wanted", &wsdir, &p])? {
+                t.inbox.clear(
+                    &ws,
+                    &key,
+                    &format!("{ws}/{p}'s lead is not this box's to keep up (no lead: true, its agent is not orchestrator: auto, or it runs on another login) - nothing starts {want}"),
+                    "root",
+                );
+                continue;
+            }
+            let mut live = 0;
+            for a in roster {
+                match a {
+                    Value::Obj(_) | Value::Null => {}
+                    _ => return Err(End::Fail(5)),
+                }
+                if a.get("name") == Some(&Value::str(want.as_str())) {
+                    live += 1;
+                }
+            }
+            if live != 0 {
+                t.inbox
+                    .clear(&ws, &key, &format!("{want} is back on the roster"), "root");
+                continue;
+            }
+            if !t.state.due(&format!("lead-ensure-{ws}-{p}"), 1800) {
+                continue;
+            }
+            if t.ok(&["_steward_launch_lead", &p, &ws])? {
+                ok(&format!("started {want} - {ws}/{p} has lead: true and orchestrator: auto, and its lead had no live pane (retried at most every 30m)"));
+                t.inbox
+                    .clear(&ws, &key, &format!("{want} was started again"), "root");
+                continue;
+            }
+            let card = owner_card(t, &ws, &want, &p)?;
+            if !card.is_empty() {
+                let (id, title) = card_parts(&card);
+                warn(&format!("{want} will not start for {ws}/{p} and waits on owner decision {id} - no alert while that card is open"));
+                t.inbox.clear(
+                    &ws,
+                    &key,
+                    &format!("{want} will not start, and that waits on open owner decision {id} ({title}) - no alert while the card is open"),
+                    "root",
+                );
+            } else {
+                err(&format!("could not start {want} for {ws}/{p} - cel agent start lead --product {p} --workspace {ws} (retried at most every 30m)"));
+                t.inbox.raise_on_change(
+                    &ws,
+                    &key,
+                    "blocked",
+                    &format!("steward: {ws}/{p} has lead: true and orchestrator: auto, and {want} will not start - cel agent start lead --product {p} --workspace {ws}"),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `a // b` along a path: the value when every step indexes an object (or
