@@ -1036,6 +1036,77 @@ test_regression_steward_tick_does_not_claim_without_the_flock() {
   rm -rf "$T"
 }
 
+# GC ON ITS OWN TIMER: while cel-steward-gc.timer is installed and active a
+# tick passes gc by, and says so; with none - or one installed but stopped -
+# the tick runs gc itself, as it always did, so gc never runs less often than
+# before. gc's own run (`--step gc --wait`, what that timer runs) is never
+# passed by.
+test_steward_tick_leaves_gc_to_its_own_timer_and_runs_it_without_one() {
+  local T rc=0; T="$(mktemp -d)"
+  _stk_fixture
+  # the box sweep is not due: gc's gate is all that differs between the ticks
+  printf 'box-sweep %s\n' "$EPOCHSECONDS" > "$CEL_STEWARD_STATE"
+  "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step gc [0-9]+ms$' "$T/err" || { echo "no gc timer, and the tick did not run gc:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  mkdir -p "$CEL_SYSTEMD_DIR"; printf '[Timer]\nOnActiveSec=3min\n' > "$CEL_SYSTEMD_DIR/cel-steward-gc.timer"
+  printf '#!/usr/bin/env bash\n[ "$*" = "--user is-active --quiet cel-steward-gc.timer" ]\n' > "$T/bin/systemctl"
+  rc=0; "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  grep -qx 'steward step gc skipped (cel-steward-gc.timer runs it)' "$T/err" || { echo "no skip line:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  if grep -qE '^steward step gc [0-9]+ms' "$T/err"; then echo "the tick ran gc beside its own timer"; cat "$T/err"; rm -rf "$T"; return 1; fi
+  grep -qE '^steward step box [0-9]+ms$' "$T/err" || { echo "the box step went with gc"; cat "$T/err"; rm -rf "$T"; return 1; }
+  # the timer's own run is the step itself, ungated
+  rc=0; "$CEL_ROOT/bin/cel" steward --step gc --wait > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step gc [0-9]+ms$' "$T/err" || { echo "gc's own run did not run gc:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  # installed but stopped: gc is back in the tick
+  printf '#!/usr/bin/env bash\nexit 3\n' > "$T/bin/systemctl"
+  rc=0; "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step gc [0-9]+ms$' "$T/err" || { echo "a stopped gc timer, and the tick did not run gc:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ...AND NEVER AT THE SAME MOMENT AS A TICK: gc's own run holds the tick's
+# claim. A tick that finds it running waits for it, says so once, and then
+# runs every step - it is not skipped. A gc run that outlasts the wait
+# (CEL_STEWARD_CLAIM_WAIT) ends the tick before it touches anything, as a
+# tick that finds another tick does.
+test_steward_tick_waits_for_gc_on_its_own_timer_then_runs_every_step() {
+  local T rc=0 gc t0 out; T="$(mktemp -d)"
+  _stk_fixture
+  bash -c 'exec -a "cel steward --step gc --wait" sleep 2' &
+  gc=$!
+  until grep -qa -- '--step gc' "/proc/$gc/cmdline" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$gc" > "$CEL_STEWARD_LOCK"
+  t0="$(date +%s%N)"
+  "$CEL_ROOT/bin/cel" steward --no-gc > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "steward: \`cel steward --step gc\` is already running (pid $gc) - this one waits for it, up to 300s" \
+    || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'waits for it' "$T/out")" 1 || { rm -rf "$T"; return 1; }
+  [ $(( ($(date +%s%N) - t0) / 1000000 )) -ge 1500 ] || { echo "the tick did not wait for gc"; rm -rf "$T"; return 1; }
+  # the wait comes first: the tick begins only once gc has given the claim back
+  [ "$(grep -n 'waits for it' "$T/out" | cut -d: -f1)" -lt "$(grep -n 'steward tick ' "$T/out" | cut -d: -f1)" ] \
+    || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_stk_steps "$T/err")" "$_STK_STEPS" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  wait "$gc"
+  bash -c 'exec -a "cel steward --step gc --wait" sleep 30' &
+  gc=$!
+  until grep -qa -- '--step gc' "/proc/$gc/cmdline" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$gc" > "$CEL_STEWARD_LOCK"; rm -f "$T/herdr.calls"
+  rc=0; out="$(CEL_STEWARD_CLAIM_WAIT=1 "$CEL_ROOT/bin/cel" steward --no-gc 2>&1)" || rc=$?
+  kill "$gc"; wait "$gc" 2>/dev/null || true
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "steward: \`cel steward --step gc\` is still running (pid $gc) after 1s - this one exits" || { rm -rf "$T"; return 1; }
+  if printf '%s' "$out" | grep -q 'steward tick\|steward step'; then echo "a tick ran beside gc: $out"; rm -rf "$T"; return 1; fi
+  [ ! -e "$T/herdr.calls" ] || { echo "a tick that never had the claim ran herdr"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # WHAT A TICK COSTS, STEP BY STEP: every step that runs logs `steward step
 # <name> <ms>ms` on stderr (the journal under the timer), in the tick's order;
 # --no-gc runs neither gc nor box. On the next tick a stamp-gated step inside

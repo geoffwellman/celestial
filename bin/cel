@@ -527,16 +527,25 @@ cel - the celestial plane
                                 evidence is read from git and the PR, never
                                 passed in
 
-  cel steward [--no-gc]         one proactive tick: gc (--no-gc skips it), the
-                                review, solo and team PR sweeps, unread mail,
-                                AFK lands, quota, memory, orphans, services,
-                                servers, and orchestrator and Rex liveness
-  cel steward --install         run it every 5 min via a systemd user timer -
-                                without this NOTHING is proactive; --interval
-                                <min> to retune, --remove to stop. Three
-                                failed ticks in a row file one notice to root
-                                (cel-steward-failed.service runs the internal
-                                cel steward failed <counter-file>)
+  cel steward [--no-gc]         one proactive tick: gc (--no-gc skips it; with
+                                gc's own timer active, the tick leaves gc to
+                                it), the review, solo and team PR sweeps,
+                                unread mail, AFK lands, quota, memory,
+                                orphans, services, servers, and orchestrator
+                                and Rex liveness
+  cel steward --step <name> [--wait]
+                                run one step now, under the tick's claim; with
+                                --wait it waits for a running tick rather than
+                                exiting 75 (gc's own timer runs --step gc --wait)
+  cel steward --install         run it every 5 min via a systemd user timer,
+                                and gc on a timer of its own at the same
+                                interval, between ticks - without this NOTHING
+                                is proactive; --interval <min> to retune,
+                                --remove to stop both. Three failed ticks (or
+                                gc runs) in a row file one notice to root
+                                (cel-steward-failed.service and
+                                cel-steward-gc-failed.service run the internal
+                                cel steward failed <counter-file> [gc])
   cel steward guard [status|print|install|uninstall]
                                 root's system timer (cel-steward-guard) that
                                 restarts this user's systemd manager (then dash

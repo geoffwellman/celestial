@@ -1364,13 +1364,15 @@ cmd_doctor() {
   check_workspaces || fail=1
   check_externals || fail=1
 
-  # THE STEWARD IS WHAT RUNS GC. A timer can lose its next trigger after a
-  # user-manager restart, leaving the box without a tick while every other
-  # line here stays green. An old unit is rewritten in place (this is also how
-  # `cel update` repairs it, since it ends in doctor); a stale tick is a
-  # failure carrying the repair command. Only the installed plane rewrites it:
-  # a doctor run from any other checkout says so (2), a warning.
-  local stline strc
+  # THE STEWARD IS WHAT RUNS GC - its tick, or gc's own timer beside it. A
+  # timer can lose its next trigger after a user-manager restart, leaving the
+  # box without a tick while every other line here stays green. An old unit
+  # is rewritten in place, and gc's own units written beside an installed
+  # tick (this is also how `cel update` repairs them, since it ends in
+  # doctor); a stale tick or gc run is a failure carrying the repair command.
+  # Only the installed plane rewrites them: a doctor run from any other
+  # checkout says so (2), a warning.
+  local stline strc stwhich
   strc=0; stline="$(steward_timer_upgrade)" || strc=$?
   case "$strc" in
     0) [ -z "$stline" ] || c_ok "$stline" ;;
@@ -1379,12 +1381,14 @@ cmd_doctor() {
   esac
   doctor_unit_roots_lines
   # unknown (systemd answered nothing about the timer) is a warning
-  strc=0; stline="$(steward_timer_health)" || strc=$?
-  case "$strc" in
-    0) [ -z "$stline" ] || c_ok "$stline" ;;
-    2) c_warn "$stline" ;;
-    *) c_err "$stline"; fail=1 ;;
-  esac
+  for stwhich in tick gc; do
+    strc=0; stline="$(steward_timer_health "${stwhich#tick}")" || strc=$?
+    case "$strc" in
+      0) [ -z "$stline" ] || c_ok "$stline" ;;
+      2) c_warn "$stline" ;;
+      *) c_err "$stline"; fail=1 ;;
+    esac
+  done
 
   # THE DECIDE BRIDGE (lib/decide_bridge.sh): configured or not, its last
   # pass and its last error. A warning at worst - the decisions are all

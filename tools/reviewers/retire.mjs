@@ -1209,9 +1209,17 @@ export async function retire(options) {
   }
 }
 
-export function checkoutPreserved(checkout, state) {
+// The checkouts a retained prepared packet cites: its checkout, its
+// identity's cwd and its artifacts' cwd all one path, and its receipt this
+// state's. One read of the packets answers a whole gc pass (rather than one
+// read per checkout); checkoutPreserved asks it about one checkout. A packet
+// that cannot be read is passed over; anything else that stops the scan stops
+// it there, and what it found before stands - exactly what the one-checkout
+// lookup answered, which returned at its first match.
+export function preservedCheckouts(state) {
+  const cited = new Set();
   try {
-    requireProof(path.isAbsolute(checkout) && path.isAbsolute(state), 'invalid_preservation_lookup');
+    requireProof(path.isAbsolute(state), 'invalid_preservation_lookup');
     const directory = path.join(state, 'retirements');
     noSymlinks(directory);
     const stat = fs.lstatSync(directory);
@@ -1222,16 +1230,22 @@ export function checkoutPreserved(checkout, state) {
       if (!filename.endsWith('.json') || filename.endsWith('.retired.json')) continue;
       let packet;
       try { packet = jsonFile(path.join(directory, filename), true).value; } catch { continue; }
-      const r = packet.identity;
-      if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && packet.checkout?.path === checkout && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) return true;
+      const r = packet.identity, checkout = packet.checkout?.path;
+      if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && typeof checkout === 'string' && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) cited.add(checkout);
     }
   } catch { /* An unknown lookup is not close authority. */ }
-  return false;
+  return cited;
+}
+
+export function checkoutPreserved(checkout, state) {
+  return typeof checkout === 'string' && path.isAbsolute(checkout) && preservedCheckouts(state).has(checkout);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--checkout-preserved') {
     process.exitCode = checkoutPreserved(process.argv[3], process.argv[4]) ? 0 : 1;
+  } else if (process.argv[2] === '--checkouts-preserved') {
+    process.stdout.write(`${JSON.stringify([...preservedCheckouts(process.argv[3])])}\n`);
   } else {
     const [repo, pr, pane, agent, dry, receipt, wsname, slug, helpers = '', githubUser = '', repodir = '', ghBin = '', toolPath = '', forge = ''] = process.argv.slice(2);
     const result = await retire({ repo, pr, pane, agent, dry: dry === '1', receipt, wsname, slug, forge, declared: helpers.split('\n').filter(Boolean).map(line => line.split('\t')), githubUser, repodir, ghBin, toolPath });

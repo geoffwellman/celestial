@@ -4,6 +4,7 @@
 # `show` output; nothing here touches the live user manager.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward_timer.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"   # `cel steward --install` is the runtime's
 
 _st_setup() {
   T="$(mktemp -d)"
@@ -164,6 +165,104 @@ test_upgrade_rewrites_a_service_without_its_failure_notice() {
   : > "$ST_LOG"
   assert_eq "$(steward_timer_upgrade)" ""
   assert_eq "$(cat "$ST_LOG")" ""
+  _st_teardown
+}
+
+# GC'S OWN TIMER IS INSTALLED, STARTED AND REMOVED WITH THE TICK'S, at the
+# tick's interval: gc runs as often as it did inside every tick.
+test_install_writes_gc_units_beside_the_tick_at_its_interval_and_remove_takes_both() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" out rc=0 u
+  export XDG_DATA_HOME="$T/data"; rt_fixture_install || { _st_teardown; return 1; }
+  out="$("$CEL_ROOT/bin/cel" steward --install --interval 7 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  for u in cel-steward.service cel-steward.timer cel-steward-failed.service \
+      cel-steward-gc.service cel-steward-gc.timer cel-steward-gc-failed.service; do
+    [ -e "$d/$u" ] || { echo "no $u: $out"; _st_teardown; return 1; }
+  done
+  assert_eq "$(steward_timer_interval "$d/cel-steward.timer")" 7 || { _st_teardown; return 1; }
+  assert_eq "$(steward_timer_interval "$d/cel-steward-gc.timer")" 7 || { _st_teardown; return 1; }
+  steward_timer_rearms "$d/cel-steward-gc.timer" || { echo "gc's timer would not rearm"; _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward-gc.service")" "$(steward_gc_service_unit)" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$d/cel-steward-gc.service")" "exec \"$CEL_ROOT/bin/cel\" steward --step gc --wait'" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user enable --now cel-steward-gc.timer" || { _st_teardown; return 1; }
+  assert_contains "$out" "gc timer installed - every 7m, between ticks" || { _st_teardown; return 1; }
+  : > "$ST_LOG"
+  rc=0; out="$("$CEL_ROOT/bin/cel" steward --install --remove 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  assert_eq "$(ls -A "$d")" "" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user disable --now cel-steward-gc.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user disable --now cel-steward.timer" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A BOX WITH THE TICK'S UNITS ONLY - current ones - gets gc's own beside them
+# from `cel update` (it ends in doctor, which runs this): written at the
+# tick's interval, the manager reloaded, gc's timer enabled and started, the
+# tick's timer not restarted (that would move its next tick). Run again,
+# nothing is written. A gc timer at another interval than the tick's is
+# brought back to it. From a checkout that is not the installed plane,
+# nothing is written.
+test_upgrade_writes_gc_units_beside_a_tick_that_has_none() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" out rc=0
+  steward_timer_unit 10 > "$d/cel-steward.timer"
+  steward_service_unit > "$d/cel-steward.service"; steward_failed_unit > "$d/cel-steward-failed.service"
+  CEL_INSTALLED_ROOT="$T/plane" steward_timer_upgrade >/dev/null || rc=$?
+  assert_eq "$rc" 2 || { _st_teardown; return 1; }
+  [ ! -e "$d/cel-steward-gc.timer" ] || { echo "a worktree checkout wrote gc's timer"; _st_teardown; return 1; }
+  out="$(steward_timer_upgrade)" || { echo "upgrade failed: $out"; _st_teardown; return 1; }
+  assert_eq "$out" "wrote $d/cel-steward-gc.service, $d/cel-steward-gc.timer and $d/cel-steward-gc-failed.service so gc runs on its own timer, between ticks" \
+    || { _st_teardown; return 1; }
+  assert_eq "$(steward_timer_interval "$d/cel-steward-gc.timer")" 10 || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward-gc.service")" "$(steward_gc_service_unit)" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward-gc-failed.service")" "$(steward_gc_failed_unit)" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG")" "$(printf -- '--user daemon-reload\n--user enable cel-steward-gc.timer\n--user restart cel-steward-gc.timer')" \
+    || { _st_teardown; return 1; }
+  : > "$ST_LOG"
+  assert_eq "$(steward_timer_upgrade)" "" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG")" "" || { _st_teardown; return 1; }
+  steward_gc_timer_unit 5 > "$d/cel-steward-gc.timer"
+  assert_contains "$(steward_timer_upgrade)" "rewrote $d/cel-steward-gc.service" || { _st_teardown; return 1; }
+  assert_eq "$(steward_timer_interval "$d/cel-steward-gc.timer")" 10 || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# Three failed gc runs in a row file one notice, on gc's own count: a tick
+# that succeeds in between does not clear it.
+test_gc_service_counts_its_own_failures() {
+  _st_setup
+  local s; s="$(steward_gc_service_unit)"
+  assert_contains "$s" "OnFailure=cel-steward-gc-failed.service" || { _st_teardown; return 1; }
+  assert_contains "$s" "ExecStartPost=-/bin/rm -f %S/cel/steward-gc-failures" || { _st_teardown; return 1; }
+  assert_contains "$(steward_gc_failed_unit)" "steward failed %S/cel/steward-gc-failures gc" || { _st_teardown; return 1; }
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
+  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
+  [ ! -e "$T/notices" ] || { echo "a notice before the third failure"; _st_teardown; return 1; }
+  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
+  assert_eq "$(cat "$T/notices")" "steward-gc-failing|steward: its last 3 gc runs failed in a row - read journalctl --user -u cel-steward-gc. The next gc run that succeeds clears the count." \
+    || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# doctor reads gc's timer as it reads the tick's: a last run three intervals
+# old is a failure carrying the repair; a recent one is fine; none installed
+# says nothing.
+test_doctor_judges_gc_timer_by_its_last_run() {
+  _st_setup
+  local out rc=0
+  assert_eq "$(steward_timer_health gc)" "" || { _st_teardown; return 1; }
+  steward_gc_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward-gc.timer"
+  export CEL_STEWARD_NOW="$(TZ=UTC date -d '2026-10-03 09:00:00' +%s)"
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nNextElapseUSecMonotonic=1d 2h\n' > "$ST_SHOW"
+  out="$(TZ=UTC steward_timer_health gc)" || rc=$?
+  assert_eq "$rc" 1 || { _st_teardown; return 1; }
+  assert_eq "$out" "steward gc last run 20m ago (interval 5m) - the timer is not firing. Repair: systemctl --user start cel-steward-gc.service && systemctl --user restart cel-steward-gc.timer" \
+    || { _st_teardown; return 1; }
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:58:00 UTC\nNextElapseUSecMonotonic=1d 2h\n' > "$ST_SHOW"
+  assert_eq "$(TZ=UTC steward_timer_health gc)" "steward gc last run 2m ago, timer armed" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user show cel-steward-gc.timer" || { _st_teardown; return 1; }
   _st_teardown
 }
 

@@ -44,7 +44,16 @@
 //! [--remove]` runs lib/steward.sh's _steward_install through the bridge;
 //! `--step <name>` runs that one step now, ungated and unstamped, under the
 //! tick's claim (after the roster and PR-listing loads it reads), to run or
-//! time it by hand.
+//! time it by hand; with `--wait` it waits for a steward run holding the
+//! claim to finish instead of exiting 75 (see [`claim`]).
+//!
+//! GC RUNS ON ITS OWN TIMER: `cel-steward-gc.timer` runs `--step gc --wait`
+//! at the tick's interval, two minutes out of phase with it, and while that
+//! timer is active the tick passes gc by ([`Gate::GcHere`]). Without it - not
+//! installed yet, stopped, a box with no systemd - the tick runs gc as it
+//! always did. Either way gc runs under the tick's claim: no step of a tick
+//! ever runs at the same moment as gc, and a tick that finds gc running
+//! waits for it.
 
 pub mod claim;
 mod forge;
@@ -67,6 +76,10 @@ pub enum Gate {
     Always,
     /// Only without --no-gc.
     Gc,
+    /// Only without --no-gc, and while gc has no timer of its own: with
+    /// cel-steward-gc.timer installed and active (`steward_gc_timer_active`,
+    /// lib/steward_timer.sh), its own run does it.
+    GcHere,
     /// `_STEWARD_WINDOW=<secs> _steward_due <key>` says it is due.
     Due(&'static str, &'static str),
     /// `_steward_every_due` (lib/steward.sh): at most every
@@ -219,7 +232,7 @@ pub const STEPS: &[Step] = {
             .uses(&[Config, Rex, Agents, Procs], &[Shell, Mail]),
         n("reap_window", Native::ReapWindow).uses(&[], &[Reap]),
         // gc asks a bash shell of its own, not the tick's
-        gated(n("gc", Native::Gc), Gate::Gc).uses(
+        gated(n("gc", Native::Gc), Gate::GcHere).uses(
             &[Reap, Config, Forge, Procs],
             &[Worktrees, Agents, Mail, Caches],
         ),
@@ -427,11 +440,13 @@ pub fn main(args: &[String]) -> i32 {
         };
     }
     let mut gc = true;
+    let mut wait = false;
     let mut only: Option<&'static Step> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-gc" => gc = false,
+            "--wait" => wait = true,
             "--step" => {
                 let Some(name) = it.next() else {
                     return die("cel steward: --step needs a step name");
@@ -453,12 +468,25 @@ pub fn main(args: &[String]) -> i32 {
             }
             _ => {
                 return die(&format!(
-                    "cel steward: unknown argument '{a}' (want --no-gc, --step <name> or --install)"
+                    "cel steward: unknown argument '{a}' (want --no-gc, --step <name> [--wait] or --install)"
                 ))
             }
         }
     }
-    let _held = match claim::take(&claim::path(), std::time::Duration::from_secs(5)) {
+    if wait && only.is_none() {
+        return die("cel steward: --wait goes with --step <name>");
+    }
+    // Who a run waits for, rather than exiting: a tick waits for a run of
+    // one step (gc on its own timer), never for another tick; `--step
+    // --wait` waits for whatever holds the claim; a plain `--step` for none.
+    let tick_run = only.is_none();
+    let _held = match claim::take_waiting(
+        &claim::path(),
+        std::time::Duration::from_secs(5),
+        claim_wait(),
+        |h| wait || (tick_run && matches!(h, claim::Holder::Step(_))),
+        &mut |m| out(m),
+    ) {
         claim::Claim::Held(h) => {
             h.release_on_signal();
             Some(h)
@@ -466,9 +494,9 @@ pub fn main(args: &[String]) -> i32 {
         claim::Claim::Unclaimed => None,
         claim::Claim::Refused(m) => {
             out(&m);
-            // A step asked for by hand that did not run says so in its
-            // status too (EX_TEMPFAIL): `cel agent rex-upgrade` refused by a
-            // running tick did nothing. A timer's tick refused is no failure.
+            // A step asked for that did not run says so in its status too
+            // (EX_TEMPFAIL): `cel agent rex-upgrade` refused by a running
+            // tick did nothing. A timer's tick refused is no failure.
             return if only.is_some() { 75 } else { 0 };
         }
     };
@@ -525,10 +553,19 @@ pub(crate) enum End {
 }
 
 fn step_line(name: &str, ms: u128, end: &End) {
-    let line = match end {
+    step_said(&match end {
         End::Ok => format!("steward step {name} {ms}ms\n"),
         End::Fail(c) => format!("steward step {name} {ms}ms failed (exit {c})\n"),
-    };
+    });
+}
+
+/// A step its gate passed by, said where its timing would have been.
+fn skip_line(name: &str, why: &str) {
+    step_said(&format!("steward step {name} skipped ({why})\n"));
+}
+
+/// A step's line, on stderr after what the tick said before it on stdout.
+fn step_said(line: &str) {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
@@ -607,6 +644,18 @@ fn blocked_agents(roster: &str) -> End {
         out(&cel_format::term::warn(&l));
     }
     end
+}
+
+/// How long a steward run that waits for the claim waits for it:
+/// CEL_STEWARD_CLAIM_WAIT seconds, default 300. gc on its own timer takes
+/// seconds to a couple of minutes; a tick at most its unit's 600s.
+fn claim_wait() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("CEL_STEWARD_CLAIM_WAIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300),
+    )
 }
 
 pub(crate) fn bridged(r: Result<(), BridgeError>) -> End {
@@ -759,6 +808,21 @@ impl Tick {
         let r = match s.gate {
             Gate::Always => return Ok(true),
             Gate::Gc => return Ok(self.gc),
+            Gate::GcHere => {
+                if !self.gc {
+                    return Ok(false);
+                }
+                // said here, on the tick's thread before the step's turn, as
+                // a stamp-gated step's `skipped (runs every Ns)` is
+                return match self.b.cond(&["steward_gc_timer_active"]) {
+                    Ok(0) => {
+                        skip_line(s.name, "cel-steward-gc.timer runs it");
+                        Ok(false)
+                    }
+                    Ok(_) => Ok(true),
+                    Err(e) => Err(died(e)),
+                };
+            }
             Gate::Due(window, key) => self
                 .b
                 .cond_env(&[("_STEWARD_WINDOW", window)], &["_steward_due", key]),

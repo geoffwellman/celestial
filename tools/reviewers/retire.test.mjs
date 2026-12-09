@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, validateNativeResponse, validateExitCommitment, validateArchivedRole, validatedProcessEvidence, sessionTopology, selectedRound, durableRound, githubBinary, githubEnv, artifacts } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, validatedProcessEvidence, sessionTopology, selectedRound, durableRound, githubBinary, githubEnv, artifacts } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -760,6 +760,43 @@ test('private prepared evidence vetoes deletion without granting retirement', ()
     assert.equal(checkoutPreserved('/tmp/other-review', state), false);
     fs.chmodSync(filename, 0o666);
     assert.equal(checkoutPreserved(cwd, state), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// gc reads every retained packet once per sweep, not once per checkout, and
+// must count exactly the checkouts the one-checkout lookup counted: a packet
+// that cannot be read is passed over; one that stops the scan (JSON null)
+// leaves counted what came before it (Node lists the directory sorted by
+// name) and nothing after; a directory others can read counts nothing.
+test('one read of the retained packets counts the checkouts the one-checkout lookup counted', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-retirements-'));
+  try {
+    const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.chmodSync(state, 0o700);
+    const at = n => path.join(root, `widget-pr-${n}`);
+    const packet = (c, edit = p => p) => edit({ version: 1, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: c }, checkout: { path: c }, artifacts: { cwd: c }, receipt: { path: path.join(state, 'widget-review.json') } });
+    const write = (name, value, mode = 0o600) => {
+      fs.writeFileSync(path.join(directory, name), typeof value === 'string' ? value : JSON.stringify(value));
+      fs.chmodSync(path.join(directory, name), mode);
+    };
+    write('a-1.json', packet(at(1)));
+    write('b-2.json', packet(at(2), p => ({ ...p, identity: { ...p.identity, agent: 'claude' } })));
+    write('b-3.json', packet(at(3), p => ({ ...p, artifacts: { cwd: '/elsewhere' } })));
+    write('b-4.json', packet(at(4)), 0o640);
+    write('b-5.retired.json', packet(at(5)));
+    write('c-bad.json', 'not json');
+    write('d-6.json', packet(at(6)));
+    write('m-null.json', 'null');
+    write('z-7.json', packet(at(7)));
+    assert.deepEqual([...preservedCheckouts(state)].sort(), [at(1), at(6)]);
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.equal(checkoutPreserved(at(n), state), n === 1 || n === 6, `widget-pr-${n}`);
+    fs.rmSync(path.join(directory, 'm-null.json'));
+    assert.deepEqual([...preservedCheckouts(state)].sort(), [at(1), at(6), at(7)]);
+    assert.equal(checkoutPreserved('widget-pr-1', state), false);
+    fs.chmodSync(directory, 0o755);
+    assert.deepEqual([...preservedCheckouts(state)], []);
+    assert.equal(checkoutPreserved(at(1), state), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
