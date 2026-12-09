@@ -99,3 +99,12 @@ rex_reviewer_checkout_preserved() (
   [ $# -eq 1 ] || return 1
   exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)"
 )
+
+# The same veto for every checkout at once: the paths a retained packet cites,
+# one JSON array (empty when none, or when the lookup is unknown). One read of
+# the packets for a whole gc pass, where asking per checkout read them all
+# once per checkout.
+rex_reviewer_checkouts_preserved() (
+  [ $# -eq 0 ] || return 1
+  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkouts-preserved "$(_rex_state)"
+)

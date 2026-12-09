@@ -22,7 +22,9 @@
 //!     output is not), no commit only it has, and a private clone proves it
 //!     is the PR's - one that cannot is kept and named;
 //!   - no retained Rex retirement packet cites it (#284's evidence rule,
-//!     rex_reviewer_checkout_preserved, through the bridge).
+//!     through the bridge: every packet read once for the pass,
+//!     rex_reviewer_checkouts_preserved, and the one checkout asked again
+//!     before its removal, rex_reviewer_checkout_preserved).
 //!
 //! The pass reads all this once to choose; then, under the agent launch lock
 //! a reviewer's start holds, [`Gc::rc_final`] asks every question again right
@@ -41,7 +43,7 @@ use crate::procs::{self, overlaps, Open};
 use crate::sys::{self, git, ok, out, readlink_f, warn};
 use crate::{lines, BridgeShares, Gc, R};
 use cel_format::json::{self, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
@@ -78,6 +80,15 @@ struct Ident {
 /// A keep the final check or [`Gc::rc_holds`] gives: its reason and, when
 /// it names something the owner may want, a detail listed at the end.
 type Veto = (&'static str, String);
+
+/// Where [`Gc::rc_holds`] reads the retirement-evidence veto from.
+enum Cited<'a> {
+    /// One lookup for this checkout, now: the final check before a removal.
+    Fresh,
+    /// The pass's one read of every retained packet ([`Gc::rc_cited`]), made
+    /// the first time a checkout needs it.
+    Pass(&'a mut Option<HashSet<String>>),
+}
 
 #[derive(Default)]
 struct Tally {
@@ -156,6 +167,7 @@ impl Gc {
             ..Tally::default()
         };
         let (mut removed, mut kib_total, mut looked) = (0u64, 0u64, 0u64);
+        let mut cited = None;
         // Oldest first: the longest-settled checkouts go first under the cap.
         let items = items(&dir);
         for d in &items {
@@ -194,7 +206,7 @@ impl Gc {
             // is asked again, so a checkout kept for its own files spends no
             // lookup per pass.
             if old {
-                if let Some(v) = self.rc_holds(d)? {
+                if let Some(v) = self.rc_holds(d, Cited::Pass(&mut cited))? {
                     t.note(d, v);
                     continue;
                 }
@@ -351,7 +363,7 @@ impl Gc {
     /// modified file (ignored build output is not its own), or a retained Rex
     /// retirement packet citing it. An unreadable status is a veto too.
     /// GIT_OPTIONAL_LOCKS=0: reading the status must not write the index.
-    fn rc_holds(&mut self, d: &str) -> R<Option<Veto>> {
+    fn rc_holds(&mut self, d: &str, cited: Cited) -> R<Option<Veto>> {
         let st = Command::new("git")
             .args(["-C", d, "status", "--porcelain", "--untracked-files=all"])
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -366,10 +378,36 @@ impl Gc {
         if !st.is_empty() {
             return Ok(Some(("unique", unique_detail(d, st))));
         }
-        if self.b.call(&["rex_reviewer_checkout_preserved", d])?.ok() {
+        let preserved = match cited {
+            Cited::Fresh => self.b.call(&["rex_reviewer_checkout_preserved", d])?.ok(),
+            Cited::Pass(c) => {
+                if c.is_none() {
+                    *c = Some(self.rc_cited()?);
+                }
+                c.as_ref().is_some_and(|s| s.contains(d))
+            }
+        };
+        if preserved {
             return Ok(Some(("evidence", String::new())));
         }
         Ok(None)
+    }
+
+    /// Every checkout a retained Rex retirement packet cites, from one read
+    /// of the packets (`rex_reviewer_checkouts_preserved`): reading them all
+    /// once per checkout was most of a sweep. A lookup that fails cites
+    /// nothing, as a failed lookup of one checkout did.
+    fn rc_cited(&mut self) -> R<HashSet<String>> {
+        let r = self.b.call(&["rex_reviewer_checkouts_preserved"])?;
+        let mut set = HashSet::new();
+        if let (true, Ok(Value::Arr(a))) = (r.ok(), json::parse(&r.out)) {
+            for v in a {
+                if let Value::Str(s) = v {
+                    set.insert(s);
+                }
+            }
+        }
+        Ok(set)
     }
 
     /// `_gc_rc_clone_is_pr`: a private clone is named by its directory
@@ -434,7 +472,7 @@ impl Gc {
             Some(o) if o.paths.is_empty() && o.shares.is_empty() => {}
             _ => return v("live"),
         }
-        if let Some(h) = self.rc_holds(d)? {
+        if let Some(h) = self.rc_holds(d, Cited::Fresh)? {
             return Ok(Err(h));
         }
         match own_commits(d, head, &id.common) {
