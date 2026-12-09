@@ -223,6 +223,41 @@ _gs_hook_reason() { # <hook stderr or reason> -> 0 when it carries a store's rea
   return 1
 }
 
+# A FIELD THE GUARD CANNOT READ AS ONE STRING is refused, not taken as "no
+# path" (the session's folder) or "nothing to judge": a Grep or Glob `path`,
+# Grep's `glob`, Glob's `pattern`, Read's and the edit tools' `file_path`,
+# Bash's `command`, and the call's own `cwd`, given as a list, a number, an
+# object or null. A path left out still means the session's folder.
+test_claude_a_path_that_is_not_a_string_is_refused() {
+  _gs
+  local c t v out rc=0
+  for c in "Grep path" "Glob path" "Grep glob" "Glob pattern" "Read file_path" "Edit file_path" "Write file_path" "NotebookEdit notebook_path" "Bash command"; do
+    t="${c% *}"
+    for v in "[\"$BR\"]" 7 "{\"p\":\"$BR\"}" null; do
+      _hook "$R" "$t" "$(jq -cn --arg k "${c#* }" --argjson v "$v" '{pattern: "tok"} + {($k): $v}')" \
+        && { echo "Claude $c as $v ran"; rc=1; continue; }
+      assert_contains "$HOOK_ERR" "${c#* } is not a string" || { echo "Claude $c as $v: $HOOK_ERR"; rc=1; }
+    done
+  done
+  _hook "$R" Grep '{"pattern":"tok","path":7}' && { echo "a number path in the repo ran"; rc=1; }
+  _hook "$R" Glob '"*"' && { echo "an input that is not an object ran"; rc=1; }
+  # a Bash command given as an object would read as no command at all
+  _hook "$R" Bash '{"command":{"a":"gh pr review 1 --approve"}}' && { echo "a Bash command object ran"; rc=1; }
+  # the call's cwd decides the pane: one that is not a string is refused
+  for v in "[\"$R\"]" 7 '{"a":1}' null; do
+    out="$(printf '{"tool_name":"Grep","cwd":%s,"tool_input":{"pattern":"tok"}}' "$v" | bash "$HOOK" 2>&1 >/dev/null)" \
+      && { echo "a cwd of $v ran"; rc=1; continue; }
+    assert_contains "$out" "cwd is not a string" || { echo "cwd $v: $out"; rc=1; }
+  done
+  # left out, the path is the session's folder: open in the repo, shut in the data folder
+  for t in Grep Glob; do
+    _hook "$R" "$t" '{"pattern":"tok"}' || { echo "Claude $t refused with no path in the repo: $HOOK_ERR"; rc=1; }
+    _hook "$D" "$t" '{"pattern":"tok"}' && { echo "Claude $t with no path in the data folder ran"; rc=1; }
+  done
+  _hook "$R" Grep "$(jq -cn --arg p "$R" '{pattern: "tok", path: $p, glob: "*.ts"}')" || { echo "Claude Grep refused string fields: $HOOK_ERR"; rc=1; }
+  rm -rf "$T"; return "$rc"
+}
+
 # omp and pi share one adapter (orchestrator-guard.omp.ts): each case is a
 # tool call, run through it in one node process; a line per call, `pass` or
 # `block <reason>`.
