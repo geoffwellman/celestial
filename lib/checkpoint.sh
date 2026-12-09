@@ -75,8 +75,15 @@ _ck_timed() { # <function> <args...>
 # (lib/solo.sh): whose PR it is, its checks and approvals at this head, the
 # QA word, review rounds and CI failures on the branch. A fact that cannot be
 # read is null - unknown, never a guess.
+#
+# AND FROM THE PR'S RUN, when it has one (docs/pipelines.md "Review and QA
+# in a run"; `cel pipeline verdicts`): QA's outcome there at this head - a
+# `fail` is QA failing the head, the gate the qa-fail block floor reads -
+# and the review's scope_drift at this head, kept as a signal (`runs`,
+# `scope_drift`). A PR with no run, or whose run cannot be read, has these
+# null and is judged exactly as before.
 checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
-  local wsdir="$1" repo="$2" num="$3" pr="$4" author head ref me kind checks approval extra qa reviews runs
+  local wsdir="$1" repo="$2" num="$3" pr="$4" author head ref me kind checks approval extra qa reviews runs inrun product
   author="$(jq -r '.author // ""' <<<"$pr")" head="$(jq -r '.head_sha // ""' <<<"$pr")"
   ref="$(jq -r '.head_ref // ""' <<<"$pr")"
   me="$(_ck_timed _solo_forge forge_whoami "$wsdir" "$repo" 2>/dev/null | jq -r '.login // ""' 2>/dev/null)" || me=""
@@ -106,16 +113,25 @@ checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
       else {rounds: ([$r[].head_sha] | unique | length),
             changes: ([$r[] | select(.state == "changes_requested") | .head_sha] | unique | length)} end' 2>/dev/null)" \
     || reviews='{"rounds":null,"changes":null}'
-  runs="null"
+  runs="null" inrun=null product="$(ws_product_of_repo "$wsdir" "$repo")"
+  if [ -d "$wsdir/.cel/runs/$product" ]; then
+    inrun="$(cd "$wsdir" && timeout -k 2 "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$CEL_ROOT/bin/cel" pipeline verdicts \
+      "$product" "$repo#$num" --head "$head" --json 2>/dev/null \
+      | jq -ce 'if (.runs | length) > 0 then {runs, qa: (.qa.outcome // null), scope_drift: (.review.scope_drift // null)} else null end' 2>/dev/null)" \
+      || inrun=null
+    [ -n "$inrun" ] || inrun=null
+  fi
   [ -z "$ref" ] || runs="$(_ck_timed _solo_forge forge_run_list "$wsdir" "$repo" --branch "$ref" --limit 50 2>/dev/null \
     | jq -c '[.[] | select(.state == "failure")] | length' 2>/dev/null)" || runs="null"
   [ -n "$runs" ] || runs=null
   jq -nc --arg author "$author" --arg kind "$kind" --arg checks "$checks" --arg approval "$approval" \
-    --arg qa "$qa" --argjson rv "${reviews:-null}" --argjson fails "$runs" --argjson afk "$(afk_active && echo true || echo false)" '
+    --arg qa "$qa" --argjson rv "${reviews:-null}" --argjson fails "$runs" --argjson afk "$(afk_active && echo true || echo false)" \
+    --argjson run "$inrun" '
     def n: if . == "" then null else . end;
     {author: ($author | n), author_kind: ($kind | n), checks: ($checks | n), approval: ($approval | n),
-     qa: ($qa | n), review_rounds: ($rv.rounds // null), changes_rounds: ($rv.changes // null),
-     gate_failures: $fails, afk: $afk}'
+     qa: (if $run.qa == "fail" then "changes" else ($qa | n) end),
+     review_rounds: ($rv.rounds // null), changes_rounds: ($rv.changes // null),
+     gate_failures: $fails, afk: $afk, runs: ($run.runs // null), scope_drift: ($run.scope_drift // null)}'
 }
 
 # git never asks for a password here (GIT_TERMINAL_PROMPT=0), and every call
@@ -198,12 +214,13 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
   jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ws "$(ws_name "$wsdir")" --arg product "$product" \
     --arg repo "$repo" --argjson pr "$num" --arg head "$head" --arg base "$base" --arg base_sha "$base_sha" \
     --arg mb "$mb" --arg via "$via" --arg by "${CEL_INBOX_ME:-}" --arg role "${CEL_ROLE:-}" \
-    --arg author "$(jq -r '.author // ""' <<<"$pr")" --arg title "$(jq -r '.title // ""' <<<"$pr")" '
+    --arg author "$(jq -r '.author // ""' <<<"$pr")" --arg title "$(jq -r '.title // ""' <<<"$pr")" \
+    --argjson runs "$(jq -c '.runs // null' <<<"$facts")" '
     def n: if . == "" then null else . end;
     {kind: "call", id: "\($repo)#\($pr)@\($head)", at: $at, workspace: $ws, product: $product,
      repo: $repo, pr: $pr, head: $head, base: $base, base_sha: $base_sha, merge_base: $mb,
      author: ($author | n), title: ($title | n), mode: "record", via: $via, by: ($by | n),
-     role: (if $role == "" then "person" else $role end)}
+     role: (if $role == "" then "person" else $role end), runs: $runs}
     + .' <<<"$out"
 }
 

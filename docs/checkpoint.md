@@ -433,6 +433,15 @@ the screen draws the newest 100 calls with the rest a click away.
 - **Facts from the forge**: whose PR it is, its checks and approvals at this
   head, a QA agent's verdict, review rounds, and failed CI runs on the branch.
   These follow the same rules `cel pr land` uses.
+- **The PR's run**, when it has one ([pipelines.md](pipelines.md#review-and-qa-in-a-run),
+  `cel pipeline verdicts`): a QA step's outcome at this head, and the
+  review's `scope_drift` at this head. A QA step that returned `fail` at
+  the head called is QA failing it: the `qa-fail` block floor below, as a
+  QA agent's `changes` is. The scope drift is recorded with the call's
+  signals (`signals.scope_drift`), and the call names the PR's runs
+  (`runs`). A verdict in the run for another head counts for nothing, and
+  a PR with no run - or whose runs cannot be read - is judged exactly as
+  before, its `runs` and `signals.scope_drift` null.
 
 Inline suppression comments are **ignored**: `gitleaks:allow`, `nosec`,
 `noqa`, `pragma: allowlist secret`, `cel-checkpoint: ignore` and the like. A
@@ -598,7 +607,8 @@ any build starts. The record keeps that mode as `t0.mode`.
 Three floors come from the gates rather than from the change, and only when
 the gate has definitely failed at this head: `checks-red` (a check failed),
 `review-changes` (the reviewer asked for changes), `qa-fail` (a QA agent
-failed it). All three are blocks. A review or check that has not finished
+failed it, or a QA step of the PR's run returned `fail` at this head). All
+three are blocks. A review or check that has not finished
 yet is not a floor. It is recorded under `gates`, and `cel pr land` enforces
 it as it always has.
 
@@ -677,6 +687,11 @@ Each one raises a land call to ask, whatever the area:
 - `review-disagreement`: three or more rounds of changes requested;
 - `gate-failed`: CI failed more than twice on the PR's branch.
 
+A reviewer's `scope_drift` other than `none` is a process signal in the
+plan, and is read from the PR's run and recorded, but rules r1 have no rule
+for it: making it one changes what the rules decide, so it comes with a new
+rules version, replayed as [above](#rules-versions-and-replay).
+
 ## What is recorded
 
 One JSON line per call in `<ws>/.cel/checkpoint/<product>.jsonl`. The file is
@@ -696,7 +711,8 @@ nothing new. A new push is a new head and gets its own line.
 | `process` | each process signal and why |
 | `t0` | the T0 mode (`ask` or `decide-first`) and the T0 cases hit |
 | `overlay` | whether the product has an overlay |
-| `gates` | checks, approval and QA as they stood at the call |
+| `gates` | checks, approval and QA as they stood at the call (QA `changes` too when the PR's run has a QA step's `fail` at this head) |
+| `runs` | the ids of the PR's runs, or null when it has none |
 | `signals` | every raw signal, including suppression comments added; the ones not read yet are `null` (below) |
 | `tested` | what `untested-area` read (from r2): `files`, each changed code file some test cleared as `{file, by}`, `by` listing every ground that held (`name`, `crate`, `module`), fewest grounds first, at most 20; `more`, how many cleared files are past those 20; `tests`, the test files of the change that were counted, at most 20. A file no test cleared is not here: it is in `process` |
 | `machine_written` | what the machine-written rule read (from r2): `read`, how many machine-written files had no source of their build in the change and were read in full; `skipped`, how many were not read; `by`, for the first 20 of those, `{file, source}`: the file and the changed source file of the same build that stood for it |
@@ -704,8 +720,9 @@ nothing new. A new push is a new head and gets its own line.
 
 Not read yet, and recorded as `null` until the work that provides them lands:
 coverage, CI reruns at the head, flaky tests, blocking findings fixed, the
-author's owned files, the handover's assumptions and size estimate, a
-contradicted decision, and `scope_drift`.
+author's owned files, the handover's assumptions and size estimate, and a
+contradicted decision. `scope_drift` is read from the PR's run (null with no
+run, or none there at this head).
 
 Later lines in the same file, never editing a call ([Labels](#labels)):
 `outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,

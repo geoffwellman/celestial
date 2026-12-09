@@ -17,7 +17,10 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               (own | listed | other), reverted_files, review_rounds,
               changes_rounds, gate_failures, checks (green | red | pending |
               unknown), approval (approved | changes | pending | unknown),
-              qa (approved | changes | blocked | pending | none), afk
+              qa (approved | changes | blocked | pending | none; changes too
+              when the PR's run has QA failing this head), afk, and from the
+              PR's run: runs (its ids, or null) and scope_drift (the review's
+              at this head, or null)
   repo_dir,   the checkout and the base commit: the base's test files are read
   base_sha    from there for the helpers they define and call (a new call
               stands in for removed assertions only when it is one of those)
@@ -910,7 +913,9 @@ def evaluate(inp):
             "owned_files": None,
             "handover_assumptions": None,
             "contradicts_decision": None,
-            "scope_drift": None,
+            # read from the PR's run (lib/checkpoint.sh); no rule of r1 reads
+            # it: making it a process signal is a rules change (a new version)
+            "scope_drift": facts.get("scope_drift"),
         },
         "gates": seen["gates"],
         # what the machine-written rule read: how many machine-written files

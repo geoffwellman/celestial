@@ -3,6 +3,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/checkpoint.sh"
 source "$CEL_ROOT/lib/gc.sh"
 source "$CEL_ROOT/tests/lib/outside-suite.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"  # the PR's run is read through the real cel pipeline
 # A land retires its PR's reviewer through gc.sh's shared target; these
 # fixtures own no reviewer (the real proof runs in gc-rex-reviewer-retirement).
 reviewer_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
@@ -656,6 +657,102 @@ PY
   rm -rf "$T/.git" "$T/.cel/checkpoint/bundle.jsonl"
   ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r .overlay)" true || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ------------------------------------------------- the PR's run (pipelines)
+# A run of widget#7 in product bundle, as the run engine writes one: the
+# change made at <head>, then at review (not started), or further - review
+# returned approved with scope_drift <drift> and its verdict at <head>, QA
+# returned <outcome> with its verdict at <head>.
+_ck_run() { # <head> review|qa [drift] [outcome]
+  CK_RUN=261209-100000-a1b2
+  mkdir -p "$T/.cel/runs/bundle/$CK_RUN" || return 1
+  jq -cn --arg h "$1" --arg upto "$2" --arg d "${3:-none}" --arg o "${4:-pass}" '
+    def at: "2026-12-09T10:00:00+00:00";
+    {pipeline: "bundle", version: 1, start: ["owner"], limits: {budget_usd: 5, active_time: "2h", back_edges: 3},
+     steps: [
+       {id: "implement", kind: "agent", lifespan: "long-lived", owner: "product-agent",
+        takes: {request: "text"}, returns: {pr: "pr", head: "sha"}},
+       {id: "review", kind: "agent", lifespan: "long-lived", owner: "product-agent",
+        takes: {pr: "pr", head: "sha"},
+        returns: {verdict: "approved|changes", scope_drift: "none|scope|size|non_convergence"},
+        next: [{if: "verdict=changes", to: "implement"}]},
+       {id: "qa", kind: "agent", lifespan: "long-lived", owner: "product-agent",
+        takes: {head: "sha"}, returns: {outcome: "pass|fail|untraceable"}},
+       {id: "land", kind: "script", run: "cel pr land {pr}", takes: {pr: "pr"}}]} as $p
+    | [{event: "run_created", by: "owner", pipeline: $p, start: "owner", input: {request: "Change 7"}},
+       {event: "step_started", by: "steward", step: "implement"},
+       {event: "step_returned", by: "steward", step: "implement", handover: {pr: "widget#7", head: $h}},
+       {event: "moved", by: "steward", from: "implement", to: "review"}]
+      + (if $upto == "qa" then
+       [{event: "step_started", by: "steward", step: "review"},
+        {event: "step_returned", by: "steward", step: "review", handover: {verdict: "approved", scope_drift: $d}},
+        {event: "verdict", by: "widget-pr-7-review", step: "review", verdict: "approved", head: $h, scope_drift: $d},
+        {event: "moved", by: "steward", from: "review", to: "qa"},
+        {event: "step_started", by: "steward", step: "qa"},
+        {event: "step_returned", by: "steward", step: "qa", handover: {outcome: $o}},
+        {event: "verdict", by: "bundle-orch", step: "qa", verdict: $o, head: $h}] else [] end)
+    | to_entries[] | {seq: (.key + 1), at: at} + .value' >"$T/.cel/runs/bundle/$CK_RUN/events.jsonl"
+}
+_ck_run_show() { ( cd "$T" && "$CEL_ROOT/bin/cel" pipeline run show bundle "$CK_RUN" --json ); }
+
+# THE PR'S REVIEWER'S VERDICT REACHES ITS RUN, FIRST: with the PR's run at
+# its review step, `cel pr review` writes the verdict (and its scope drift)
+# into the run's record at the run's head, and into its own record; a
+# verdict for any other head than the run's is refused by the run, and then
+# recorded nowhere - neither record moves.
+test_pr_review_writes_its_verdict_into_the_prs_run_at_its_head() {
+  _ck_git_ws "docs/guide.md=x"
+  rt_fixture_install || { rm -rf "$T"; return 1; }
+  _ck_run "$STUB_HEAD" review || { rm -rf "$T"; return 1; }
+  local out h1="$STUB_HEAD"
+  out="$(_ck_review widget#7 approved --head "$h1" --by widget-pr-7-review --scope-drift size --note "it grew" 2>&1)" \
+    || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_run_show | jq -c '.steps[1].verdicts | map({verdict, head, scope_drift, by, note})')" \
+    "[{\"verdict\":\"approved\",\"head\":\"$h1\",\"scope_drift\":\"size\",\"by\":\"widget-pr-7-review\",\"note\":\"it grew\"}]" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '."widget#7" | [.verdict, .head, .scope_drift]' "$T/.cel/solo-reviews.json")" "[\"approved\",\"$h1\",\"size\"]" || { rm -rf "$T"; return 1; }
+  # the PR moves on; the run still holds h1: a verdict at the new head is
+  # refused by the run, and neither record changes
+  _ck_push "src/app.ts=export const app = 9;"
+  local log reviews rc=0
+  log="$(cat "$T/.cel/runs/bundle/$CK_RUN/events.jsonl")" reviews="$(cat "$T/.cel/solo-reviews.json")"
+  out="$(_ck_review widget#7 changes --head "$STUB_HEAD" --by widget-pr-7-review 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a verdict at a head the run does not hold was recorded"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "run $CK_RUN of widget#7 refuses it: a verdict on review is at the run's current head, ${h1:0:12}" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/.cel/runs/bundle/$CK_RUN/events.jsonl")" "$log" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/.cel/solo-reviews.json")" "$reviews" || { rm -rf "$T"; return 1; }
+  # a scope drift is the plain reviewer's word only
+  rc=0; out="$(_ck_review widget#7 changes --head "$STUB_HEAD" --by widget-pr-7-review --qa browser --scope-drift size 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "--scope-drift is the PR's reviewer's word" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE CHECKPOINT READS THE PR'S RUN: QA failing the head called is the
+# qa-fail block floor, and the review's scope drift at that head is
+# recorded with the call's signals, the run named; at a head the run's
+# verdicts are not at, and for a PR with no run, the call is made exactly
+# as before (no floor, scope_drift null, no run).
+test_checkpoint_reads_qa_fail_and_scope_drift_from_the_prs_run_at_its_head() {
+  _ck_git_ws "docs/guide.md=x"
+  rt_fixture_install || { rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  local rec; rec="$(_ck_records)"
+  assert_eq "$(jq -c '[.call, .gates.qa, .signals.scope_drift, .runs, (.floors | map(.case))]' <<<"$rec")" '["land","none",null,null,[]]' \
+    || { rm -rf "$T"; return 1; }
+  rm -f "$T/.cel/checkpoint/bundle.jsonl"
+  _ck_run "$STUB_HEAD" qa size fail || { rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  rec="$(_ck_records)"
+  assert_eq "$(jq -c '[.call, .gates.qa, .signals.scope_drift, .runs]' <<<"$rec")" "[\"block\",\"changes\",\"size\",[\"$CK_RUN\"]]" \
+    || { jq -c '[.call, .gates, .signals.scope_drift, .runs, .reasons]' <<<"$rec"; rm -rf "$T"; return 1; }
+  assert_eq "$(_floor_of "$rec" qa-fail)" block || { rm -rf "$T"; return 1; }
+  # a new head: the run's verdicts are for the old one
+  _ck_push "docs/guide.md=y"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  rec="$(_ck_records | tail -n 1)"
+  assert_eq "$(jq -c '[.call, .gates.qa, .signals.scope_drift, .runs]' <<<"$rec")" "[\"land\",\"none\",null,[\"$CK_RUN\"]]" \
+    || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
