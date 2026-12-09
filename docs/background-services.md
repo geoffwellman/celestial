@@ -105,11 +105,30 @@ warm-up. The rest run as bash functions in one bridge shell per tick, in
 the same order.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
-runs, and the service exits N. To find slow or failing steps:
+starts, and the service exits N (a step already running beside it, below,
+finishes, and its lines are said too). To find slow or failing steps:
 
 ```bash
 journalctl --user -u cel-steward -o cat | grep '^steward step'
 ```
+
+**Steps that share nothing run side by side.** Each step declares, beside
+its entry in the tick, what it reads and what it writes - the steward's
+state file, the mailboxes (root's mail and the owner's decisions are in
+them), the tick's one bash shell, the roster, live agents, servers, the
+forge and the rest (`rust/crates/cel-steward/src/uses.rs`). A step marked to
+run beside the one before it runs at the same time, on a thread of its own,
+and a tick in which two steps that run together share anything one of them
+writes does not build. What such a step says is held, and said after the
+step before it with its own `steward step` line, so the journal and every
+mailbox read as they did when each step ran in turn. Few steps qualify:
+nearly every step writes the state file or a mailbox, or asks the tick's
+bash shell, and those keep their order. Today the dashboard's samples run
+beside the dead-agents check, and the blocked-agents lines beside the AFK
+sweep. `CEL_STEWARD_SERIAL=1` in the steward's environment runs every step
+one after another, as before - by hand, `CEL_STEWARD_SERIAL=1 cel steward`;
+for the timer's ticks, `systemctl --user set-environment
+CEL_STEWARD_SERIAL=1` (and `unset-environment` to go back).
 
 To run or time one step by hand, under the tick's claim and without its
 interval stamp: `cel steward --step <name>` (the names are the ones on

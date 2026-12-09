@@ -46,8 +46,9 @@ pub(crate) fn yaml_warm(t: &mut Tick) -> End {
 pub(crate) fn box_sweep(t: &mut Tick) -> End {
     done(sweep(t))
 }
-pub(crate) fn sample(t: &mut Tick) -> End {
-    take_sample(&t.agents);
+/// Over the tick's roster alone, so it can run beside another step.
+pub(crate) fn sample(roster: &str) -> End {
+    take_sample(roster);
     End::Ok
 }
 pub(crate) fn update_check(t: &mut Tick) -> End {
