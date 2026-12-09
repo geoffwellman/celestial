@@ -58,15 +58,23 @@ tool="$(printf '%s' "$in" | jq -r '.tool_name // empty' 2>/dev/null)"
 #   CEL_GUARD_ALLOW_ONCE=1 <the command>
 # Not standing authority - it is read from the tool call's own environment
 # and covers nothing but the call it was set on.
+# The session folder decides whose pane this is: one the guard cannot read as
+# a folder (a list, a number, an object, null) is refused before anything else.
+if printf '%s' "$in" | jq -e 'has("cwd") and (.cwd | type) != "string"' >/dev/null 2>&1; then
+  printf 'celestial guard: the call'"'"'s cwd is not a string, so the guard cannot tell whose pane this is and nothing ran\n' >&2
+  exit 2
+fi
 cwd="$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)"; [ -n "$cwd" ] || cwd="$PWD"
 role="$(guard_role_of "$cwd")"
 _GUARD_CWD="$cwd"   # a builder's bare `git push` and relative paths resolve here (lib/guard.sh)
 cmd="$(printf '%s' "$in" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 path="$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)"
-# A path-bearing field the guard cannot read as one path - a list, a number,
-# an object, null - is refused, never taken as left out (which would be the
-# session's folder, or no path at all); so is an input that is not an object.
+# A field the guard judges - a path, or Bash's command - that it cannot read
+# as one string (a list, a number, an object, null) is refused, never taken as
+# left out (which would be the session's folder, or nothing to judge); so is
+# an input that is not an object.
 case "$tool" in
+  Bash) keys='["command"]' ;;
   Grep) keys='["path","glob"]' ;;
   Glob) keys='["path","pattern"]' ;;
   Read|Edit|Write|MultiEdit) keys='["file_path"]' ;;
@@ -78,7 +86,7 @@ if [ -n "$keys" ]; then
     | if ($i | type) != "object" then "input is not an object"
       else [$k[] | select(. as $f | $i | has($f) and (.[$f] | type) != "string") | "\(.) is not a string"] | join(", ") end' 2>/dev/null)"
   if [ -n "$bad" ]; then
-    printf 'celestial guard (%s pane): %s'"'"'s %s, so the guard cannot judge it as a path and nothing ran - give each path as one string\n' "$role" "$tool" "$bad" >&2
+    printf 'celestial guard (%s pane): %s'"'"'s %s, so the guard cannot judge it and nothing ran - give each as one string\n' "$role" "$tool" "$bad" >&2
     exit 2
   fi
 fi

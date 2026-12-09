@@ -130,8 +130,8 @@ the rest of the guard, not a wall:
 - **Any tool with no adapter**: an MCP server's own file tools, and these
   of omp's (checked in omp 19.4.9's `--help` tool list and its binary's
   strings):
-  - `lsp` takes a path: `file` (a file, a glob, or `*` for the workspace;
-    `rename_file` moves the file).
+  - `lsp` takes paths: `file` (a file, a glob, or `*` for the workspace),
+    and for `rename_file` also `new_name`, the path it moves the file to.
   - `debug` takes paths: `program`, `cwd` and `file`.
   - `security_scan` (off by default, and it needs `security.enabled`) takes paths:
     `include_paths` and `exclude_paths` (what a scan reads),
@@ -144,6 +144,8 @@ the rest of the guard, not a wall:
   - `delete` is not a tool in omp 19.4.9: `/delete` is a slash command that
     deletes the current session (no path), and `manage_skill`'s `delete`
     action removes a managed skill by name.
+  - `github`, `gitlab`, `task` and `web_search` take no local path: they
+    reach the network or start subagents, which are guarded as themselves.
 
 ## OpenCode: the scoped gateway launch
 
