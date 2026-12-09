@@ -909,20 +909,35 @@ Nothing merged."
 # unknown) is retried by every `cel gc` sweep. An unknown answer here is the
 # first attempt of the count gc carries on: a reason that keeps coming back
 # reaches the product agent, once. A Herdr reviewer, or none, is left to that
-# sweep as before.
+# sweep as before. A retirement that could not run at all - no runtime
+# built, or one that is not this checkout's - says so and why: the merge
+# stands, and `cel gc` retires the reviewer once it runs.
+_solo_retire_target() { # <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]
+  "$CEL_ROOT/bin/cel" gc retire-target "$@"
+}
 _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
-  local out rc reason pane slot who focus kind owner
+  local out rc reason pane slot who focus kind owner errf err status
   local -a slots=("")
   while IFS= read -r slot; do [ -z "$slot" ] || slots+=("$slot"); done <<<"${4:-}"
   for slot in "${slots[@]}"; do
     rc=0 focus="" kind=""
     [ -z "$slot" ] || { kind="$(review_slot_kind "$slot")"; focus="$(review_slot_focus "$slot")"; }
     who="$2#$3${slot:+ ($([ "$kind" = qa ] && printf 'qa ')$focus)}"
+    errf="$(mktemp)" || errf=/dev/null
     if [ -n "$slot" ]; then
-      out="$("$CEL_ROOT/bin/cel" gc retire-target "$1" "$2" "$3" 0 "$focus" "$kind")" || rc=$?
+      out="$(_solo_retire_target "$1" "$2" "$3" 0 "$focus" "$kind" 2>"$errf")" || rc=$?
     else
-      out="$("$CEL_ROOT/bin/cel" gc retire-target "$1" "$2" "$3" 0)" || rc=$?
+      out="$(_solo_retire_target "$1" "$2" "$3" 0 2>"$errf")" || rc=$?
     fi
+    err="$(head -n1 "$errf" 2>/dev/null)" || err=""
+    status="$(printf '%s' "$out" | jq -r '.status // empty | strings' 2>/dev/null)" || status=""
+    if [ -z "$status" ]; then
+      [ "$errf" = /dev/null ] || rm -f "$errf"
+      c_warn "reviewer retirement for $who could not run: ${err:-it gave no answer} - \`cel gc\` retires it once it can"
+      continue
+    fi
+    [ ! -s "$errf" ] || cat "$errf" >&2
+    [ "$errf" = /dev/null ] || rm -f "$errf"
     reason="$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null)" || reason=""
     pane="$(printf '%s' "$out" | jq -r '.pane // empty' 2>/dev/null)" || pane=""
     case "$rc" in

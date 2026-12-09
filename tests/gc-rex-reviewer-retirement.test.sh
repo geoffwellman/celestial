@@ -4,7 +4,7 @@
 # descendants, receipts, verdicts and registry updates are real private files.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
-source "$CEL_ROOT/lib/gc.sh"
+for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
 source "$CEL_ROOT/lib/reviewer-retirement.sh"
 source "$CEL_ROOT/lib/solo.sh"
 RR_SOURCE_ROOT="$CEL_ROOT"

@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/checkpoint.sh"
-source "$CEL_ROOT/lib/gc.sh"
+for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
 source "$CEL_ROOT/tests/lib/outside-suite.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"  # the PR's run is read through the real cel pipeline
-# A land retires its PR's reviewer through gc.sh's shared target; these
+# A land retires its PR's reviewer through cel gc retire-target; these
 # fixtures own no reviewer (the real proof runs in gc-rex-reviewer-retirement).
-reviewer_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
+_solo_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
 
 # ---------------------------------------------------------------- the rules
 # A diff, written the way git writes one. _ck_new adds a file with the given

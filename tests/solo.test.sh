@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/solo.sh"
-source "$CEL_ROOT/lib/gc.sh"
-# A land retires its PR's reviewer through gc.sh's shared target. These
+for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
+# A land retires its PR's reviewer through cel gc retire-target. These
 # fixtures own no reviewer and must never read the box's roster; the real
 # proof runs in gc-rex-reviewer-retirement.test.sh.
-reviewer_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
+_solo_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
 
 # A products workspace with `bundle` (widget+gadget) in solo mode and merge:
 # self; `lone` stays fleet. GitHub is a stub: PR #7 on widget, head H, opened
@@ -86,7 +86,7 @@ test_solo_land_refuses_without_approval() {
 test_solo_land_retires_the_prs_reviewer_after_the_merge() {
   _solo_setup
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
-  reviewer_retire_target() {
+  _solo_retire_target() {
     { printf '%s ' "$2" "$3" "$4"; if _merged; then echo merged; else echo unmerged; fi; } >> "$T/retire.log"
     printf '%s\n' '{"status":"retired","reason":"runtime_exited_session_absent_evidence_preserved","pane":"rex/review/terminal"}'
   }
@@ -101,7 +101,7 @@ test_solo_land_succeeds_when_its_reviewer_must_be_kept() {
     _solo_setup
     _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
     export STUB_RETIRE_RC="$rc"
-    reviewer_retire_target() {
+    _solo_retire_target() {
       if [ "$STUB_RETIRE_RC" = 3 ]; then printf '%s\n' '{"status":"protected","reason":"native_retirement_work_owed"}'
       else printf '%s\n' '{"status":"unknown","reason":"native_inventory_unreadable"}'; fi
       return "$STUB_RETIRE_RC"
@@ -115,9 +115,22 @@ test_solo_land_succeeds_when_its_reviewer_must_be_kept() {
     rm -rf "$T"
   done
 }
+# A retirement that cannot run at all - here no runtime is built for the
+# checkout, so `cel gc retire-target` is refused - never fails the land: the
+# PR is merged, and the land says why its reviewer was not retired.
+test_solo_land_says_when_the_retirement_could_not_run() {
+  _solo_setup
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  _solo_retire_target() { XDG_DATA_HOME="$T/no-runtime" "$CEL_ROOT/bin/cel" gc retire-target "$@"; }
+  local out; out="$(_land widget#7 2>&1)" || { echo "land failed: $out"; rm -rf "$T"; return 1; }
+  _merged || { echo "not merged: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "reviewer retirement for widget#7 could not run: cel: runtime not built: run cel update" \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_solo_land_refused_never_retires_a_reviewer() {
   _solo_setup
-  reviewer_retire_target() { : > "$T/retired"; return 0; }
+  _solo_retire_target() { : > "$T/retired"; return 0; }
   ! _land widget#7 >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
   [ ! -e "$T/retired" ] || { echo "retired the reviewer of an unmerged PR"; rm -rf "$T"; return 1; }
   rm -rf "$T"

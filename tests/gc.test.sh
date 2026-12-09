@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
-source "$CEL_ROOT/lib/gc.sh"
+for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 cmd_gc() { "$CEL_ROOT/bin/cel" gc "$@"; }
@@ -218,7 +218,7 @@ test_gc_a_real_zombie_does_not_veto() {
     echo "$!" > "$1"; exec sleep infinity' _ "$T/zombie.pid" & local p=$! z="" s="" i
   for ((i=0; i<50; i++)); do
     [ -n "$z" ] || read -r z 2>/dev/null < "$T/zombie.pid" || z=""
-    if [ -n "$z" ]; then s="$(_gc_state_of "$z")" || s=""; [ "$s" = Z ] && break; fi
+    if [ -n "$z" ]; then s=""; { read -r s < "/proc/$z/stat"; } 2>/dev/null; s="${s##*) }"; s="${s%% *}"; [ "$s" = Z ] && break; fi
     sleep 0.1
   done
   if [ "$s" != Z ]; then
@@ -257,83 +257,6 @@ test_gc_merged_and_closed_prs_do_not_erase_dirty_or_new_commits() {
   rm -rf "$T"
 }
 
-_gc_idle_fixture() {
-  _gc_managed_fixture
-  # Control only the uptime read. A fresh CI host may not yet have two
-  # hours of uptime to backdate into; process ownership stays real /proc.
-  GC_UPTIME=10000
-  read() {
-    if [[ "$(readlink /proc/self/fd/0)" == /proc/uptime ]]; then
-      builtin read "$@" <<< "$GC_UPTIME 0"
-    else
-      builtin read "$@"
-    fi
-  }
-  CEL_MANIFEST="$T/agents.yaml"
-  printf 'agents:\n  bash:\n    role_injection: {strategy: append_flag_file, flag: --role-file}\n' > "$CEL_MANIFEST"
-  printf 'reviewer role\n' > "$GC_WS/.cel/role-reviewer.md"
-  # The test owns this process. It blocks on a FIFO without a busy loop or
-  # descendants; production identity reads its real /proc argv/env/stat.
-  mkfifo "$T/input"
-  exec {GC_INPUT}<>"$T/input"
-  printf 'read -r line\n' > "$T/agent.sh"
-  HERDR_PANE_ID=w1:p1 bash "$T/agent.sh" --role-file "$GC_WS/.cel/role-reviewer.md" < "$T/input" &
-  GC_PID=$!
-  # -9, and no bare `wait`: a fixture that ignores TERM (the pi case this
-  # ticket is about) would otherwise hang the whole suite - it hung it for
-  # three hours once.
-  trap 'builtin kill -9 "$GC_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
-  GC_AGENTS="$(jq -n --arg d "$PWD" '{result:{agents:[{pane_id:"w1:p1",name:"widget-task",agent:"bash",cwd:$d,agent_status:"idle",terminal_id:"term-1",state_change_seq:4,agent_session:{value:"session-1"}}]}}')"
-  pgrep() { printf '%s\n' "$GC_PID"; }
-  kill() { printf '%s\n' "$*" >> "$GC_SINK"; }
-  reaped=0
-}
-
-_gc_age_observation() {
-  GC_UPTIME=$((GC_UPTIME + 7200))
-}
-
-test_gc_reaps_only_after_observed_idle_duration_for_exact_owned_process() {
-  _gc_idle_fixture
-  # Wait for the child to exec bash without using elapsed time as evidence.
-  local i identity=""
-  for ((i=0;i<100;i++)); do
-    identity="$(_gc_process_identity "$GC_PID" "$GC_AGENTS" demo)" && break
-    sleep 0.01
-  done
-  [ -n "$identity" ] || { echo "test process did not start"; return 1; }
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(cat "$GC_SINK")" ""
-  _gc_age_observation
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(cat "$GC_SINK")" "-TERM $GC_PID"
-}
-
-test_gc_old_working_process_never_loses_its_veto() {
-  _gc_idle_fixture
-  local i
-  for ((i=0;i<100;i++)); do _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null && break; sleep 0.01; done
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  _gc_age_observation
-  GC_AGENTS="$(printf '%s' "$GC_AGENTS" | jq '.result.agents[0].agent_status = "working"')"
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_eq "$(jq '.idle | length' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle.json")" 0
-}
-
-test_gc_resume_sequence_and_unknown_identity_reset_idle_observation() {
-  _gc_idle_fixture
-  local i
-  for ((i=0;i<100;i++)); do _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null && break; sleep 0.01; done
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  _gc_age_observation
-  GC_AGENTS="$(printf '%s' "$GC_AGENTS" | jq '.result.agents[0].state_change_seq += 2')"
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(cat "$GC_SINK")" ""
-  GC_AGENTS="$(printf '%s' "$GC_AGENTS" | jq '.result.agents[0].pane_id = "different-pane"')"
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(jq '.idle | length' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle.json")" 0
-}
 
 # A real hand-started process in a /tmp directory, the only one the reap pass
 # is shown (a pgrep on PATH), under a working agent's pane: it is never
@@ -354,17 +277,6 @@ test_gc_never_reaps_day_old_working_or_hand_started_tmp_processes() {
   rm -rf "$T"
 }
 
-test_gc_unknown_ownership_does_not_reuse_an_old_idle_clock() {
-  _gc_idle_fixture
-  local i
-  for ((i=0;i<100;i++)); do _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null && break; sleep 0.01; done
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  _gc_age_observation
-  rm "$GC_WS/.cel/role-reviewer.md"
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_eq "$(jq '.idle | length' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle.json")" 0
-}
 
 test_gc_squash_merge_accepts_only_the_exact_clean_merged_head() {
   _gc_managed_fixture
@@ -391,179 +303,6 @@ test_gc_names_preserved_unlanded_work() {
   rm -rf "$T"
 }
 
-# --- the launch environment, not argv -------------------------------------
-# pi rewrites its own argv (process.title): /proc/<pid>/cmdline of a live pi
-# worker is `pi` and padding, so the role path the old identity gate looked
-# for is never there and every pi worker on the box read as unidentified -
-# 0 reaped, 0 removed, for weeks. The launcher's own variables survive that
-# rewrite because /proc/<pid>/environ is fixed at exec.
-_gc_env_fixture() {
-  _gc_managed_fixture
-  GC_UPTIME=10000
-  read() {
-    if [[ "$(readlink /proc/self/fd/0)" == /proc/uptime ]]; then
-      builtin read "$@" <<< "$GC_UPTIME 0"
-    else
-      builtin read "$@"
-    fi
-  }
-  CEL_MANIFEST="$T/agents.yaml"
-  { printf 'agents:\n'
-    printf '  bash:\n    role_injection: {strategy: append_flag_file, flag: --role-file}\n'
-    printf '  pi:\n    role_injection: {strategy: append_flag_file, flag: --append-system-prompt}\n    signal: int\n'
-  } > "$CEL_MANIFEST"
-  printf 'reviewer role\n' > "$GC_WS/.cel/role-reviewer.md"
-  # A real process whose comm is `pi` and whose argv holds no role path: a
-  # copy of bash under that name reproduces the rewrite without pi installed.
-  mkdir -p "$T/bin"
-  cp "$(command -v bash)" "$T/bin/pi"
-  mkfifo "$T/input"
-  exec {GC_INPUT}<>"$T/input"
-  printf 'read -r line\n' > "$T/agent.sh"
-  GC_AGENTS="$(jq -n --arg d "$PWD" '{result:{agents:[{pane_id:"w1:p1",name:"widget-task",agent:"pi",cwd:$d,agent_status:"idle",terminal_id:"term-1",state_change_seq:4,agent_session:{value:"session-1"}}]}}')"
-  pgrep() { printf '%s\n' "$GC_PID"; }
-  reaped=0
-}
-
-_gc_spawn_pi() { # <marked 0|1>
-  # --default-signal=INT: the runner starts each test asynchronously, so this
-  # shell has SIGINT IGNORED and every child would inherit that. The fixture
-  # would then survive the INT the reap depends on for a reason that has
-  # nothing to do with the code under test.
-  if [ "$1" -eq 1 ]; then
-    env --default-signal=INT HERDR_PANE_ID=w1:p1 CEL_ROLE=reviewer \
-        CEL_ROLE_FILE="$GC_WS/.cel/role-reviewer.md" CEL_WORKSPACE="$GC_WS" \
-        "$T/bin/pi" "$T/agent.sh" < "$T/input" &
-  else
-    env --default-signal=INT HERDR_PANE_ID=w1:p1 "$T/bin/pi" "$T/agent.sh" < "$T/input" &
-  fi
-  GC_PID=$!
-  trap 'builtin kill -9 "$GC_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
-  local i
-  for ((i=0;i<200;i++)); do
-    [ "$(cat "/proc/$GC_PID/comm" 2>/dev/null)" = pi ] && return 0
-    sleep 0.01
-  done
-  echo "test process did not start"; return 1
-}
-
-test_gc_identity_accepts_the_launch_environment_when_argv_is_rewritten() {
-  _gc_env_fixture
-  _gc_spawn_pi 1 || return 1
-  local identity; identity="$(_gc_process_identity "$GC_PID" "$GC_AGENTS" demo)" \
-    || { echo "an environment-marked pi reviewer was not identified"; return 1; }
-  assert_contains "$identity" "$GC_WS/.cel/role-reviewer.md"
-}
-
-test_gc_identity_rejects_a_runtime_carrying_neither_marker() {
-  _gc_env_fixture
-  _gc_spawn_pi 0 || return 1
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
-}
-
-# The environment is evidence only when it MATCHES: a role file outside the
-# registered workspace, an orchestrator role, or a workspace the registry
-# does not know proves nothing, and the argv fallback finds nothing either.
-_gc_spawn_pi_env() { # <role-file> <workspace>
-  env --default-signal=INT HERDR_PANE_ID=w1:p1 CEL_ROLE=reviewer \
-      CEL_ROLE_FILE="$1" CEL_WORKSPACE="$2" \
-      "$T/bin/pi" "$T/agent.sh" < "$T/input" &
-  GC_PID=$!
-  trap 'builtin kill -9 "$GC_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
-  local i
-  for ((i=0;i<200;i++)); do
-    [ "$(cat "/proc/$GC_PID/comm" 2>/dev/null)" = pi ] && return 0
-    sleep 0.01
-  done
-  echo "test process did not start"; return 1
-}
-
-test_gc_identity_rejects_a_mismatched_launch_environment() {
-  _gc_env_fixture
-  mkdir -p "$T/elsewhere/.cel"
-  printf 'reviewer role\n' > "$T/elsewhere/.cel/role-reviewer.md"
-  _gc_spawn_pi_env "$T/elsewhere/.cel/role-reviewer.md" "$GC_WS" || return 1
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo || return 1
-  builtin kill -9 "$GC_PID" 2>/dev/null || true
-  _gc_spawn_pi_env "$GC_WS/.cel/role-reviewer.md" "$T/elsewhere" || return 1
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
-}
-
-# Older omp and claude panes were launched before the variables existed and
-# must keep working until they restart, so the argv scan stays as a fallback.
-test_gc_identity_still_accepts_the_legacy_argv_stamp() {
-  _gc_idle_fixture
-  local i identity=""
-  for ((i=0;i<200;i++)); do
-    identity="$(_gc_process_identity "$GC_PID" "$GC_AGENTS" demo)" && break
-    sleep 0.01
-  done
-  assert_contains "$identity" "$GC_WS/.cel/role-reviewer.md"
-}
-
-# A live agent whose herdr session id is null (observed on two omp panes)
-# could never pass the gate. The environment proof stands in for it; nothing
-# stands in for it when there is no proof.
-test_gc_null_agent_session_passes_only_with_the_launch_environment() {
-  _gc_env_fixture
-  GC_AGENTS="$(printf '%s' "$GC_AGENTS" | jq '.result.agents[0].agent_session.value = null')"
-  _gc_spawn_pi 1 || return 1
-  _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null \
-    || { echo "a null session refused an environment-marked worker"; return 1; }
-  builtin kill -9 "$GC_PID" 2>/dev/null || true
-  _gc_spawn_pi 0 || return 1
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
-}
-
-# pi ignores SIGTERM, so an identified idle pi would have been "reaped" and
-# still be running. INT first, then TERM after the grace, and never -9: a
-# worker holding a half-written commit is worth more than a tidy process list.
-test_gc_reaps_a_pi_that_ignores_term_but_exits_on_int() {
-  _gc_env_fixture
-  CEL_GC_GRACE=1
-  printf 'trap "" TERM\nread -r line\n' > "$T/agent.sh"
-  _gc_spawn_pi 1 || return 1
-  local i
-  for ((i=0;i<200;i++)); do _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null && break; sleep 0.01; done
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  _gc_age_observation
-  # NOT in a command substitution: _gc_reap's counters are what is asserted,
-  # and a subshell would throw them away.
-  _gc_reap 1 0 "$GC_AGENTS" demo > "$T/reap.out"
-  assert_contains "$(cat "$T/reap.out")" "reaped idle plane pid $GC_PID"
-  assert_eq "$reaped" 1
-}
-
-test_gc_reports_a_stubborn_worker_rather_than_killing_it() {
-  _gc_env_fixture
-  CEL_GC_GRACE=1
-  printf 'trap "" TERM INT\nwhile :; do read -r line; done\n' > "$T/agent.sh"
-  _gc_spawn_pi 1 || return 1
-  local i
-  for ((i=0;i<200;i++)); do _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null && break; sleep 0.01; done
-  _gc_reap 1 0 "$GC_AGENTS" demo
-  _gc_age_observation
-  _gc_reap 1 0 "$GC_AGENTS" demo > "$T/reap.out" 2>&1
-  assert_contains "$(cat "$T/reap.out")" "did not exit"
-  assert_eq "$reaped" 0
-  assert_eq "${GC_KEPT[stubborn]:-0}" 1
-  [ -d "/proc/$GC_PID" ] || { echo "GC killed a worker it could not stop politely"; return 1; }
-}
-
-# One number for every kept row made a completely blind GC print the same
-# line as an idle one, which is why the argv breakage ran for weeks.
-test_gc_kept_line_renders_reasons_in_order_and_omits_zeros() {
-  _gc_keep_reset
-  GC_KEPT=([live]=12 [unlanded]=9 [unidentified]=12)
-  assert_eq "$(_gc_kept_line summary)" " (12 live, 9 unlanded, 12 unidentified)"
-  _gc_keep_reset
-  assert_eq "$(_gc_kept_line summary)" ""
-  _gc_keep_reset
-  GC_KEPT=([unidentified]=3)
-  assert_eq "$(_gc_kept_line doctor)" "gc: 3 worktrees unidentified - cel gc --dry-run to see them"
-  _gc_keep_reset
-  assert_eq "$(_gc_kept_line doctor)" ""
-}
 
 test_gc_names_the_directories_it_could_not_identify() {
   _gc_managed_fixture
@@ -824,9 +563,9 @@ test_gc_targeted_retirement_ignores_a_workspace_less_row_another_workspace_may_o
   export CEL_REGISTRY="$T/registry.yaml"
   registry_add alpha "$a" ""; registry_add beta "$b" ""
   printf '%s\n' '[{"repo":"widget","pr":12,"pane":"rex/s/b","agent":"widget-pr-12-review","backend":"rex"}]' > "$CEL_REVIEWERS_STATE"
-  cel_agent_list() { printf '%s\n' '{"result":{"agents":[]}}'; }
-  rex_reviewer_retire() { printf 'retire %s\n' "$*" >> "$GC_SINK"; printf '{"status":"eligible"}\n'; }
-  out="$(reviewer_retire_target "$b" widget 12 1)" || rc=$?
+  _gc_rv_stub 'cel_agent_list() { printf "%s\n" "{\"result\":{\"agents\":[]}}"; }'
+  _gc_rv_stub 'rex_reviewer_retire() { printf "retire %s\n" "$*" >> "$GC_SINK"; printf "{\"status\":\"eligible\"}\n"; }'
+  out="$("$CEL_ROOT/bin/cel" gc retire-target "$b" widget 12 1)" || rc=$?
   assert_eq "$rc" 4 || { rm -rf "$T"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .reason)" no_reviewer_for_pull_request || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$GC_SINK")" ''
@@ -980,24 +719,6 @@ test_gc_does_not_erase_a_reviewer_recorded_while_it_was_sweeping() {
   assert_eq "$(cat "$GC_SINK")" "close w1:p3"
   assert_eq "$(reviewers_find "$T/ws" gadget 99 | jq -r .pane)" w1:p9
   assert_fails reviewers_find "$T/ws" widget 71
-  rm -rf "$T"
-}
-
-# A Rex agent in a checkout is a veto until Rex has a backend-specific
-# retirement proof: herdr is never asked about its pane.
-test_gc_rex_presence_vetoes_checkout_removal_without_herdr_process_info() {
-  T="$(mktemp -d)"
-  GC_WT="$T/wt"; mkdir -p "$GC_WT"
-  GC_SINK="$T/sink"; : > "$GC_SINK"
-  GC_AGENTS="$(jq -nc --arg w "$GC_WT" \
-    '{result:{agents:[{pane_id:"rex/session:fixture/block:fixture",backend:"rex",name:"widget-task",cwd:$w,agent_status:"idle"}]}}')"
-  herdr() { printf '%s\n' "$*" >> "$GC_SINK"; return 1; }
-  assert_fails _gc_agents_removable "$GC_AGENTS" "$GC_WT" demo
-  assert_eq "$(cat "$GC_SINK")" ''
-  # A descendant cwd protects the parent checkout too.
-  GC_AGENTS="$(printf '%s' "$GC_AGENTS" | jq '.result.agents[0].cwd += "/src"')"
-  assert_fails _gc_agents_removable "$GC_AGENTS" "$GC_WT" demo
-  assert_eq "$(cat "$GC_SINK")" ''
   rm -rf "$T"
 }
 
@@ -1482,170 +1203,6 @@ test_an_adopted_rows_checkout_is_released_when_its_pane_is_gone() {
   rm -rf "$T"
 }
 
-# THE PROCESS TABLE `cel gc` judges worktrees and review checkouts by is read
-# by the runtime itself (rust/crates/cel-gc/src/procs.rs, cel-proc/src/
-# procfs.rs): its rules - who may be unreadable, what an smbd occupies - are
-# cargo-tested there and driven outside-in above and in
-# tests/gc-review-checkouts.test.sh. What stays bash is the liveness the reap
-# asks (_gc_alive), shown on one fake pid.
-_gc_fake_proc() { # <comm> [state] - one fake pid
-  eval "_gc_state_of() { printf '%s' '${2:-S}'; }"
-  _gc_pid_exists() { return 0; }
-  eval "_gc_task_states() { printf '%s\n' '${2:-S}'; }"
-}
-# A thread-group leader that called pthread_exit shows Z while its other
-# threads still run: the process is live.
-test_gc_zombie_leader_with_a_running_thread_is_alive() {
-  _gc_fake_proc herdr-core Z
-  _gc_task_states() { printf '%s\n' Z S; }
-  _gc_alive 999001 || { echo "zombie leader with a live thread reported dead"; return 1; }
-  _gc_task_states() { printf '%s\n' Z X Z; }
-  _gc_alive 999001 && { echo "zombie with only dead threads reported alive"; return 1; }
-  return 0
-}
-test_gc_a_real_zombie_leader_with_a_live_thread_is_alive() {
-  command -v python3 >/dev/null || return 0
-  python3 -c 'import threading,time,ctypes
-threading.Thread(target=time.sleep,args=(5,)).start()
-ctypes.CDLL(None).pthread_exit(None)' & local p=$! i s=""
-  for ((i=0; i<50; i++)); do s="$(_gc_state_of "$p")"; [ "$s" = Z ] && break; sleep 0.1; done
-  [ "$s" = Z ] || { kill "$p"; echo "leader never became Z (state $s)"; return 1; }
-  local rc=0; _gc_alive "$p" || rc=$?
-  kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
-  [ "$rc" -eq 0 ] || { echo "real zombie leader $p with a live thread reported dead"; return 1; }
-}
-# A pid that still exists but whose state cannot be read is kept (fail
-# closed); a pid that is gone is dead.
-test_gc_unreadable_state_of_an_existing_pid_is_alive() {
-  _gc_fake_proc herdr-core
-  _gc_state_of() { return 1; }
-  _gc_alive 999001 || { echo "existing pid with unreadable state reported dead"; return 1; }
-  _gc_pid_exists() { return 1; }
-  _gc_alive 999001 && { echo "gone pid reported alive"; return 1; }
-  return 0
-}
-# A SAMBA SERVER is an own-uid process (smbd forks one per client, running as
-# the connecting user) whose cwd and fd table are unreadable. It may hold files
-# open anywhere under what it exports, and nowhere else: so `cel gc` lets it
-# occupy every exported path - a worktree inside, equal to, or containing one
-# is kept - and nothing else. Unknown exports keep everything. The shares are
-# named in bash, which `cel gc` asks through the bridge (gc_bridge_samba_shares).
-_gc_smb_fixture() { # -> T with share at $T/srv/share, smb.conf stubs
-  T="$(mktemp -d)"; mkdir -p "$T/srv/share/wt" "$T/srv/other" "$T/link-target"
-  ln -s "$T/link-target" "$T/srv/linked"
-  eval "_gc_testparm() { printf '[global]\n\tworkgroup = WG\n\n[s1]\n\tpath = %s\n\tread only = No\n\n[s2]\n\tpath = %s\n' '$T/srv/share' '$T/srv/linked'; }"
-  eval "_gc_smb_conf() { printf '%s' '$T/none.conf'; }"
-  # usershares: disabled, in a directory of the fixture's own
-  mkdir -p "$T/us"; GC_US_MAX=0
-  eval "_gc_testparm_param() { case \"\$1\" in 'usershare path') printf '%s' '$T/us';; 'usershare max shares') printf '%s' \"\$GC_US_MAX\";; *) return 1;; esac; }"
-  _gc_pw_home() { printf '%s' /home/pw-owner; }
-}
-# 0 when an smbd would keep <dir>: inside, equal to or containing a share
-# named afresh - or the shares cannot be named.
-_gc_smb_occupied() { # <dir>
-  local s shares
-  shares="$(gc_bridge_samba_shares)" || return 0
-  while IFS= read -r s; do
-    [ -n "$s" ] || continue
-    case "$s" in / | "$1" | "$1"/*) return 0 ;; esac
-    case "$1" in "$s"/*) return 0 ;; esac
-  done <<< "$shares"
-  return 1
-}
-# A header may carry text after its `]`; a line that is neither a comment,
-# a header nor key = value makes the list unknown.
-test_gc_smb_share_paths_headers_with_trailing_text() {
-  local out
-  out="$(printf '[global]\n[a]\n path=/srv/a\n[b] ; note\n path=/srv/b\n[c]#x\n path=/srv/c\n' | _gc_smb_share_paths)" \
-    || { echo "valid conf failed"; return 1; }
-  assert_eq "$out" $'/srv/a\n/srv/b\n/srv/c'
-  assert_fails eval "printf '[a]\n path=/srv/a\nstray words\n' | _gc_smb_share_paths >/dev/null"
-}
-# [homes] is the passwd home, as Samba reads it - not $HOME.
-test_gc_smb_homes_is_the_passwd_home() {
-  _gc_pw_home() { printf '%s' /home/pw-owner; }
-  assert_eq "$(printf '[homes]\n browseable = no\n' | HOME=/elsewhere _gc_smb_share_paths)" /home/pw-owner
-}
-# `net usershare` exports are not in smb.conf: each file's path= is a share;
-# a file that cannot be read or parsed, or an unlistable directory while
-# usershares are enabled, keeps everything.
-test_gc_smbd_occupies_usershares() {
-  _gc_smb_fixture
-  printf '#VERSION 2\npath=%s\ncomment=\n' "$T/srv/other" > "$T/us/one"
-  _gc_smb_occupied "$T/srv/other" || { echo "usershare not occupied"; return 1; }
-  _gc_smb_occupied "$T/link-target/y" || { echo "smb.conf share lost beside usershares"; return 1; }
-  printf 'comment=no path\n' > "$T/us/two"
-  _gc_smb_occupied "$T/elsewhere" || { echo "usershare without a path did not keep everything"; return 1; }
-  rm -f "$T/us/two"
-  if [ "$(id -u)" -ne 0 ]; then
-    printf 'path=/x\n' > "$T/us/three"; chmod 000 "$T/us/three"
-    _gc_smb_occupied "$T/elsewhere" || { echo "unreadable usershare did not keep everything"; return 1; }
-    rm -f "$T/us/three"
-    rm -f "$T/us/one"; chmod 000 "$T/us"
-    _gc_smb_occupied "$T/elsewhere" && { chmod 755 "$T/us"; echo "unlistable dir with usershares disabled vetoed"; return 1; }
-    GC_US_MAX=100
-    _gc_smb_occupied "$T/elsewhere" || { chmod 755 "$T/us"; echo "unlistable dir with usershares enabled did not keep everything"; return 1; }
-    chmod 755 "$T/us"
-  fi
-  rm -rf "$T"
-}
-# The live check right before a removal asks the bridge again, and it names
-# the shares afresh - whatever the shell already read: a share added since
-# the sweep's first read is seen.
-test_gc_live_recheck_rereads_the_shares() {
-  _gc_smb_fixture
-  _gc_samba_shares || { echo "the shares were not named"; return 1; }
-  _gc_smb_occupied "$T/srv/other" && { echo "outside path occupied"; return 1; }
-  printf 'path=%s\n' "$T/srv/other" > "$T/us/late"
-  _gc_smb_occupied "$T/srv/other" || { echo "live recheck used the cached share list"; return 1; }
-  rm -rf "$T"
-}
-test_gc_smbd_occupies_only_exported_paths() {
-  _gc_smb_fixture
-  _gc_smb_occupied "$T/srv/share/wt" || { echo "worktree inside a share removable"; return 1; }
-  _gc_smb_occupied "$T/srv/share" || { echo "worktree equal to a share removable"; return 1; }
-  _gc_smb_occupied "$T/srv" || { echo "worktree containing a share removable"; return 1; }
-  _gc_smb_occupied "$T/link-target/x" || { echo "symlinked share not resolved"; return 1; }
-  _gc_smb_occupied "$T/srv/other" && { echo "worktree outside every share vetoed"; return 1; }
-  _gc_smb_occupied "$T/srv/share-wt" && { echo "sibling with a share's prefix vetoed"; return 1; }
-  rm -rf "$T"
-}
-test_gc_smbd_with_unknown_shares_keeps_everything() {
-  _gc_smb_fixture
-  _gc_testparm() { return 1; }
-  _gc_smb_occupied "$T/srv/other" || { echo "unknown share list did not keep everything"; return 1; }
-  # A path Samba substitutes per connection names no fixed directory.
-  _gc_testparm() { printf '[s]\n\tpath = /srv/%%U\n'; }
-  _gc_smb_occupied "$T/srv/other" || { echo "macro share path did not keep everything"; return 1; }
-  _gc_testparm() { printf '[s]\n\tread only = No\n'; }
-  _gc_smb_occupied "$T/srv/other" || { echo "share without a path did not keep everything"; return 1; }
-  rm -rf "$T"
-}
-test_gc_smbd_shares_fall_back_to_smb_conf_and_includes() {
-  _gc_smb_fixture
-  _gc_testparm() { return 1; }
-  printf '[global]\n  workgroup = WG\n  include = %s\n' "$T/inc.conf" > "$T/smb.conf"
-  printf '; comment\n[s1]\n  Path = %s\n' "$T/srv/share" > "$T/inc.conf"
-  eval "_gc_smb_conf() { printf '%s' '$T/smb.conf'; }"
-  _gc_smb_occupied "$T/srv/other" && { echo "smb.conf fallback not used"; return 1; }
-  _gc_smb_occupied "$T/srv/share/wt" || { echo "share from an include not occupied"; return 1; }
-  rm -f "$T/inc.conf"
-  _gc_smb_occupied "$T/srv/other" || { echo "unreadable include did not keep everything"; return 1; }
-  rm -rf "$T"
-}
-# The reap wait is bounded: a pid whose state stays unreadable is waited
-# for the grace, then reported still alive (kept), never looped on forever.
-test_gc_reap_wait_on_an_unreadable_pid_is_bounded() {
-  agent_get() { printf int; }
-  kill() { return 0; }
-  _gc_state_of() { return 1; }
-  _gc_pid_exists() { return 0; }
-  local rc=0 start=$SECONDS
-  CEL_GC_GRACE=1 _gc_reap_signal 999001 pi || rc=$?
-  unset -f kill
-  [ "$rc" -eq 1 ] || { echo "unreadable pid reported reaped (rc=$rc)"; return 1; }
-  [ $((SECONDS-start)) -le 5 ] || { echo "reap wait took $((SECONDS-start))s"; return 1; }
-}
 
 # ------------------------------------- finished reviewers
 # A reviewer whose approval (`cel pr review`, .cel/solo-reviews.json) is
@@ -1810,120 +1367,3 @@ test_gc_keeps_a_reviewer_whose_verdict_is_changes_even_for_the_current_head() {
   assert_eq "$(reviewers_rows | jq -r length)" 1
   rm -rf "$T"
 }
-
-# ----------------------------------- retirement ownership
-# The root is proven by exact pid/birth/pane/role; the only widening is a declared
-# helper (agents.yaml `owned_children`) that is a DIRECT child of that root,
-# born after it, in the same pane, with the exact declared argv.
-_gc_claude_fixture() { # <child-kind: mcp|other|wrongscript|elsewhere|grandchild|none>
-  _gc_managed_fixture
-  GC_UPTIME=10000
-  CEL_MANIFEST="$T/agents.yaml"
-  cat > "$CEL_MANIFEST" <<'YML'
-agents:
-  claude:
-    role_injection: {strategy: append_flag_file, flag: --append-system-prompt-file}
-    owned_children:
-      - {argv0: node, argv_suffix: /.hindsight/coding-agents/dist/mcp-server.js}
-YML
-  printf 'reviewer role\n' > "$GC_WS/.cel/role-reviewer.md"
-  mkdir -p "$T/bin" "$HOME/.hindsight/coding-agents/dist"
-  cp "$(command -v bash)" "$T/bin/claude"
-  cp "$(command -v bash)" "$T/bin/node"
-  cp "$(command -v bash)" "$T/bin/vite"
-  printf 'read -r x <> "$T_BLK"\n' > "$HOME/.hindsight/coding-agents/dist/mcp-server.js"
-  printf 'read -r x <> "$T_BLK"\n' > "$T/preview.js"
-  mkfifo "$T/blk"
-  # The runtime blocks in `wait` (no stray child of its own): the only
-  # children are the ones a case creates on purpose.
-  case "$1" in
-    mcp)         printf '"$T_BIN/node" "$T_MCP" &\nwait\n' > "$T/agent.sh" ;;
-    other)       printf '"$T_BIN/vite" "$T_PREVIEW" &\nwait\n' > "$T/agent.sh" ;;
-    wrongscript) printf '"$T_BIN/node" "$T_PREVIEW" &\nwait\n' > "$T/agent.sh" ;;
-    elsewhere)   mkdir -p "$T/.hindsight/coding-agents/dist"
-                 printf 'read -r x <> "$T_BLK"\n' > "$T/.hindsight/coding-agents/dist/mcp-server.js"
-                 printf '"$T_BIN/node" "$T/.hindsight/coding-agents/dist/mcp-server.js" &\nwait\n' > "$T/agent.sh" ;;
-    grandchild)  printf '( "$T_BIN/node" "$T_MCP" & wait ) &\nwait\n' > "$T/agent.sh" ;;
-    none)        printf 'exec 3<>"$T_BLK"; read -r -u 3 x\n' > "$T/agent.sh" ;;
-  esac
-  env --default-signal=INT HERDR_PANE_ID=w1:p1 CEL_ROLE=reviewer \
-      CEL_ROLE_FILE="$GC_WS/.cel/role-reviewer.md" CEL_WORKSPACE="$GC_WS" \
-      T="$T" T_BIN="$T/bin" T_BLK="$T/blk" T_MCP="$HOME/.hindsight/coding-agents/dist/mcp-server.js" T_PREVIEW="$T/preview.js" \
-      "$T/bin/claude" "$T/agent.sh" </dev/null &
-  GC_PID=$!
-  trap 'builtin kill -9 "$GC_PID" 2>/dev/null || true; pkill -9 -f "$T/" 2>/dev/null || true; rm -rf "$T"' EXIT
-  local i
-  for ((i=0;i<300;i++)); do
-    [ "$(cat "/proc/$GC_PID/comm" 2>/dev/null)" = claude ] || { sleep 0.01; continue; }
-    [ "$1" = none ] && break
-    pgrep -f "$T/bin/(node|vite) " >/dev/null 2>&1 && break
-    sleep 0.01
-  done
-  sleep 0.3
-  # the foreground group herdr would report for the pane
-  GC_FG="$GC_PID"
-  case "$1" in
-    grandchild) GC_FG="$GC_PID $(pgrep -f "$T/bin/node " | head -1)" ;;
-    none) ;;
-    *) GC_FG="$GC_PID $(pgrep -P "$GC_PID" | tr '\n' ' ')" ;;
-  esac
-  GC_AGENTS="$(jq -n --arg d "$PWD" '{result:{agents:[{pane_id:"w1:p1",name:"widget-task",agent:"claude",cwd:$d,agent_status:"idle",terminal_id:"term-1",state_change_seq:4,agent_session:{value:"session-1"}}]}}')"
-  herdr() {
-    case "$1 $2" in
-      "pane process-info")
-        jq -nc --arg fg "$GC_FG" --argjson shell "$$" --argjson pg "$GC_PID" \
-          '{result:{process_info:{pane_id:"w1:p1",shell_pid:$shell,foreground_process_group_id:$pg,
-            foreground_processes:[$fg | split(" ")[] | select(length > 0) | {pid: tonumber}]}}}';;
-      *) return 1;;
-    esac
-  }
-}
-
-test_gc_identity_accepts_a_verified_runtime_with_its_declared_direct_child() {
-  _gc_claude_fixture mcp
-  local identity; identity="$(_gc_process_identity "$GC_PID" "$GC_AGENTS" demo)" \
-    || { echo "verified Claude plus its direct Hindsight MCP child was refused"; return 1; }
-  assert_contains "$identity" "\"pid\":\"$GC_PID\""
-  assert_contains "$identity" "$GC_WS/.cel/role-reviewer.md"
-  # the removable-agents gate reads the same foreground group
-  _gc_agents_removable "$GC_AGENTS" "$PWD" demo \
-    || { echo "removable gate refused the same pair"; return 1; }
-}
-
-test_gc_identity_still_accepts_a_runtime_that_has_no_helper() {
-  _gc_claude_fixture none
-  _gc_process_identity "$GC_PID" "$GC_AGENTS" demo >/dev/null
-}
-
-# A running preview/dev server or any tool child is NOT a declared helper: it
-# stays an explicit veto - the widening is a name list, never "any child".
-test_gc_identity_refuses_an_undeclared_child_such_as_a_preview() {
-  _gc_claude_fixture other
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo || return 1
-  assert_fails _gc_agents_removable "$GC_AGENTS" "$PWD" demo
-}
-
-# A declared helper that is not the root's DIRECT child (grandchild of the
-# runtime through another process) is not owned evidence.
-test_gc_identity_refuses_a_declared_helper_that_is_not_a_direct_child() {
-  _gc_claude_fixture grandchild
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
-}
-
-# A declared name with the wrong argv (same argv0, other script) is refused.
-test_gc_identity_refuses_a_helper_with_the_right_name_and_the_wrong_script() {
-  _gc_claude_fixture wrongscript
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
-}
-
-# F4: the helper is the declared path under THIS user's home, not anything that
-# ends with the same suffix. `node <elsewhere>/.hindsight/.../mcp-server.js` is
-# another program with the same tail and is a veto.
-test_gc_identity_refuses_a_look_alike_helper_outside_home() {
-  _gc_claude_fixture elsewhere
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo || return 1
-  assert_fails _gc_agents_removable "$GC_AGENTS" "$PWD" demo
-}
-
-# the control: the same shape under $HOME passes (see the accepts-a-verified-
-# runtime test above), so the veto above is about provenance and nothing else.
