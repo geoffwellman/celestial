@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/solo.sh"
 for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
+source "$CEL_ROOT/tests/lib/mail-record.sh"
 # A land retires its PR's reviewer through cel gc retire-target. These
 # fixtures own no reviewer and must never read the box's roster; the real
 # proof runs in gc-rex-reviewer-retirement.test.sh.
@@ -895,7 +896,7 @@ test_steward_land_nudge_agrees_with_land_on_every_required_review() {
   _solo_setup; _solo_policy
   export CEL_REGISTRY="$T/registry.yaml"; registry_add demo "$T" ""
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
+  mail_record_to "$T/mail"
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   # the security review missing: not ready, no nudge, and land refuses
   assert_eq "$(solo_ready_prs "$T" bundle)" "" || { rm -rf "$T"; return 1; }

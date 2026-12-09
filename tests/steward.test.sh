@@ -4,6 +4,7 @@ source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"   # sp_snapshot
 source "$CEL_ROOT/tests/lib/ports.sh"
+source "$CEL_ROOT/tests/lib/mail-record.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # THE STEP AS THE TICK RUNS IT. The subscription, usage-pace, root-mail and
@@ -1485,10 +1486,7 @@ _solo_changes_fixture() {
   mkdir -p "$CEL_INBOX_DIR"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   : > "$T/mail"; : > "$T/gh.log"
-  # mail is recorded, not sent; a look (where a mailbox is, an open condition)
-  # is the inbox's own answer
-  declare -F _real_cmd_inbox >/dev/null || eval "$(declare -f cmd_inbox | sed '1s/^cmd_inbox /_real_cmd_inbox /')"
-  cmd_inbox() { case "$1" in send|resolve) printf '%s\n' "$*" >> "$T/mail" ;; *) _real_cmd_inbox "$@" ;; esac; }
+  mail_record_to "$T/mail"
   solo_ready_prs() { :; }   # the approved half: tests/solo-visibility.test.sh
   _sc_head "$SC_A"
   cat > "$T/gh" <<EOF

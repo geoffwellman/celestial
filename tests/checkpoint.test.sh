@@ -3,7 +3,10 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/checkpoint.sh"
 for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads
 source "$CEL_ROOT/tests/lib/outside-suite.sh"
-source "$CEL_ROOT/tests/lib/rt-fixture.sh"  # the PR's run is read through the real cel pipeline
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+# the PR's run is read through the real cel pipeline, and the labelling cards
+# are filed and read through `cel inbox` (decide): the Rust runtime
+rt_fixture_install
 # A land retires its PR's reviewer through cel gc retire-target; these
 # fixtures own no reviewer (the real proof runs in gc-rex-reviewer-retirement).
 _solo_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
@@ -747,7 +750,6 @@ _ck_run_show() { ( cd "$T" && "$CEL_ROOT/bin/cel" pipeline run show bundle "$CK_
 # recorded nowhere - neither record moves.
 test_pr_review_writes_its_verdict_into_the_prs_run_at_its_head() {
   _ck_git_ws "docs/guide.md=x"
-  rt_fixture_install || { rm -rf "$T"; return 1; }
   _ck_run "$STUB_HEAD" review || { rm -rf "$T"; return 1; }
   local out h1="$STUB_HEAD"
   out="$(_ck_review widget#7 approved --head "$h1" --by widget-pr-7-review --scope-drift size --note "it grew" 2>&1)" \
@@ -778,7 +780,6 @@ test_pr_review_writes_its_verdict_into_the_prs_run_at_its_head() {
 # as before (no floor, scope_drift null, no run).
 test_checkpoint_reads_qa_fail_and_scope_drift_from_the_prs_run_at_its_head() {
   _ck_git_ws "docs/guide.md=x"
-  rt_fixture_install || { rm -rf "$T"; return 1; }
   ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
   local rec; rec="$(_ck_records)"
   assert_eq "$(jq -c '[.call, .gates.qa, .signals.scope_drift, .runs, (.floors | map(.case))]' <<<"$rec")" '["land","none",null,null,[]]' \

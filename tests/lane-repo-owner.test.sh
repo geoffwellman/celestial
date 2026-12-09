@@ -7,6 +7,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/lib/doctor.sh"
+source "$CEL_ROOT/tests/lib/mail-record.sh"
 
 LO_H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 LO_H2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -24,7 +25,7 @@ _lo_ws() {
   mkdir -p "$CEL_INBOX_DIR"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   : > "$T/mail"
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
+  mail_record_to "$T/mail"
   LANE_UP="$(jq -nc --arg c "$T/.cel/solo/bundle/lane-ui" '{result: {agents: [
     {name: "bundle-orch", agent_status: "idle", pane_id: "w:p2", cwd: "/elsewhere"},
     {name: "bundle-ui", agent_status: "idle", pane_id: "w:p3", cwd: $c}]}}')"

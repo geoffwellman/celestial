@@ -2,6 +2,8 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/team.sh"
 source "$CEL_ROOT/tests/lib/launch-mirror.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # a team's mail is `cel inbox`'s, the Rust runtime (lib/rt.sh)
 # cel team's writing verbs check the caller against its launch: every call
 # gets one that carries exactly its identity, unless a test builds its own.
 launch_mirror_wrap cmd_team
