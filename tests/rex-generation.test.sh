@@ -82,10 +82,12 @@ SH
 #!/bin/bash
 # `cel pr view <repo>#<n> ...`: what the forge says, from $REXT_SRV/pr-<n>
 # (none: unreadable). `cel inbox send ...`: recorded in $REXT_SRV/briefs, and
-# refused while $REXT_SRV/inbox-fails exists. Neither is a launch.
+# refused while $REXT_SRV/inbox-fails exists. Neither is a launch. `cel gc
+# retire-target ...`: the real one, the restore's reconcile.
 case "$1 $2" in
   'pr view') n="${3#*#}"; [ -f "$REXT_SRV/pr-$n" ] || exit 1; cat "$REXT_SRV/pr-$n"; exit 0 ;;
   'inbox send') printf '%s\n' "$*" >> "$REXT_SRV/briefs"; [ ! -e "$REXT_SRV/inbox-fails" ] || { echo 'cel inbox: mailbox unavailable' >&2; exit 1; }; exit 0 ;;
+  'gc retire-target') exec "$CEL_SUITE_RT_BIN" "$@" ;;
 esac
 printf '%s|%s\n' "${REX_AUTOSTART:-}" "$*" >> "$REXT_LOG"
 # `cel agent start reviewer --repo r --pr n ...`: the canonical door, played.

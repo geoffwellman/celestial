@@ -1749,7 +1749,7 @@ _rex_restore_reviewers() { # <names, one per line>
     [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
     if [ "$again" = 0 ]; then
       _rex_close_dead_reviewer_terminal "$f" || true
-      rc=0; rr="$("$CEL_ROOT/bin/cel" gc retire-target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
+      rc=0; rr="$(_rex_cel gc retire-target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
         0:reconciled|0:retired) ;;
