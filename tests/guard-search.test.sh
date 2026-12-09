@@ -322,6 +322,56 @@ test_omp_and_pi_search_tools_reach_no_store() {
   rm -rf "$T"; return "$rc"
 }
 
+# A PATH THE ADAPTER CANNOT READ AS ONE is refused, not taken as "no path"
+# (for a search, the session's folder): every path-bearing field it reads -
+# omp's grep, glob, find, ast_grep and ast_edit, pi's grep, find and ls, and
+# both runtimes' read, edit and write - given as a list, a number, an object
+# or null; ast_grep's and ast_edit's `paths` as anything but a list of
+# strings; and an input that is not an object. A path left out still means
+# the session's folder.
+test_omp_and_pi_a_path_that_is_not_a_string_is_refused() {
+  _gs
+  local cases out line n=0 rc=0
+  local -a want
+  cases="$(jq -cn --arg b "$BR" --arg r "$R" '
+    [["grep","path"], ["grep","glob"], ["glob","path"], ["glob","pattern"], ["find","path"], ["find","pattern"],
+     ["ast_grep","path"], ["ast_edit","path"], ["ls","path"],
+     ["read","path"], ["read","file_path"], ["read","filePath"], ["edit","path"], ["edit","file_path"],
+     ["edit","filePath"], ["write","path"], ["write","file_path"], ["write","filePath"]] as $f
+    | [$f[] as [$t, $k] | ([$b], 7, {p: $b}, null) as $v | [$t, ({pattern: "tok"} + {($k): $v}), "\($k) is not a string"]]
+    + [("ast_grep", "ast_edit") as $t | ($b, 7, {p: $b}, null, [7], [null], [$r, [$b]]) as $v
+       | [$t, {pat: "x", paths: $v}, "paths is not a list of strings"]]
+    + [("grep", "glob", "find", "ast_grep", "ast_edit", "ls", "read", "edit", "write") as $t | ("*", [$b], 7, null) as $v
+       | [$t, $v, "input is not an object"]]')"
+  mapfile -t want < <(jq -r '.[] | "block celestial guard: \(.[0])\u0027s \(.[2]), so the guard cannot judge it as a path and nothing ran - give each path as one string"' <<<"$cases")
+  out="$(_gs_omp "$R" "$(jq -c '[.[] | .[0:2]]' <<<"$cases")")"
+  while IFS= read -r line; do
+    assert_eq "$line" "${want[$n]}" || { echo "omp/pi bad path case $n"; rc=1; }
+    n=$((n + 1))
+  done <<<"$out"
+  assert_eq "$n" "${#want[@]}" || rc=1
+  assert_eq "$n" 122 || rc=1
+  # left out, a path is the session's folder: open in the repo, shut in the data folder
+  out="$(_gs_omp "$R" "$(jq -cn --arg r "$R" '[["grep",{pattern:"tok"}], ["glob",{}], ["find",{query:"where"}],
+    ["find",{pattern:"*"}], ["ast_grep",{pat:"x"}], ["ast_edit",{pat:"x",out:"y"}], ["ls",{}],
+    ["grep",{pattern:"tok",path:$r,glob:"*.ts"}], ["glob",{path:$r,pattern:"**/*"}], ["find",{pattern:"*",path:"src"}],
+    ["ast_grep",{pat:"x",path:$r}], ["ast_edit",{pat:"x",out:"y",paths:[$r,"src"]}], ["ast_edit",{pat:"x",out:"y",paths:[]}],
+    ["ls",{path:$r}], ["read",{path:($r+"/src/a.ts")}], ["read",{file_path:($r+"/src/a.ts")}],
+    ["edit",{path:($r+"/src/a.ts")}], ["write",{filePath:($r+"/src/b.ts")}]]')")"
+  n=0
+  while IFS= read -r line; do
+    n=$((n + 1)); assert_eq "$line" pass || { echo "omp/pi string or missing path case $n"; rc=1; }
+  done <<<"$out"
+  assert_eq "$n" 18 || rc=1
+  out="$(_gs_omp "$D" '[["grep",{"pattern":"tok"}], ["glob",{}], ["find",{"query":"where"}], ["ast_grep",{"pat":"x"}]]')"
+  n=0
+  while IFS= read -r line; do
+    n=$((n + 1)); _gs_hook_reason "$line" || { echo "omp/pi no path in the data folder, case $n: $line"; rc=1; }
+  done <<<"$out"
+  assert_eq "$n" 4 || rc=1
+  rm -rf "$T"; return "$rc"
+}
+
 # agy: grep_search reads, find_by_name and list_dir list (agy-guard.sh). A
 # refusal is {"decision":"deny"}; a pass is silence.
 _gs_agy() { # <cwd> <tool> <args-json> -> the hook's stdout

@@ -19,7 +19,8 @@
 // codemode, tool_search and omp's tool commands reach here under the same
 // names) is refused too when the classifier cannot run: only a working guard
 // tells one that runs a program (judged as a shell line) from one that does
-// not. All of those fail closed. The event contract is pi's
+// not. All of those fail closed, as does a search, read, edit or write whose
+// path is not a string (PATH_FIELDS below). The event contract is pi's
 // ToolCallEvent / ToolCallEventResult ({ block, reason }).
 // @ts-nocheck
 import { execFileSync } from "node:child_process";
@@ -83,13 +84,42 @@ function pieces(value: unknown): string[] {
   const all = (Array.isArray(value) ? value : [value]).filter((v) => typeof v === "string" && v.length > 0) as string[];
   return [...new Set(all.flatMap((v) => [v, ...v.split(/[;,\s]+/).filter((p) => p.length > 0)]))];
 }
+// The path-bearing fields this adapter reads for each tool. Each must be one
+// string when given, and `paths` a list of strings; anything else (a list
+// where a string is expected, a number, an object, null) is refused rather
+// than read as left out (for a search, the session's folder), and so is an
+// input that is not an object. A field left out keeps its old meaning. The
+// same check as orchestrator-guard.sh's for Claude's tools.
+const PATH_FIELDS: Record<string, string[]> = {
+  grep: ["path", "glob"],
+  glob: ["path", "pattern"],
+  find: ["path", "pattern"],
+  ast_grep: ["path", "paths"],
+  ast_edit: ["path", "paths"],
+  ls: ["path"],
+  read: ["path", "file_path", "filePath"],
+  edit: ["path", "file_path", "filePath"],
+  write: ["path", "file_path", "filePath"],
+};
+function notAPath(tool: string, input: unknown): string | undefined {
+  const fields = PATH_FIELDS[tool];
+  if (!fields) return undefined;
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return "input is not an object";
+  const bad = fields.flatMap((f) => {
+    const v = input[f];
+    if (!Object.hasOwn(input, f) || v === undefined) return [];
+    if (f === "paths") return Array.isArray(v) && v.every((p) => typeof p === "string") ? [] : ["paths is not a list of strings"];
+    return typeof v === "string" ? [] : [f + " is not a string"];
+  });
+  return bad.length > 0 ? bad.join(", ") : undefined;
+}
 function searchArgs(tool: string, input): string[] | undefined {
   let what = "contents", depth = "all", roots: string[], patterns: string[] = [];
   switch (tool) {
     case "grep": roots = pieces(input.path); patterns = pieces(input.glob); break;
     case "glob": what = "names"; roots = pieces(input.path); patterns = pieces(input.pattern); break;
     case "find": roots = pieces(input.path); patterns = pieces(input.pattern); break;
-    case "ast_grep": case "ast_edit": roots = pieces([input.path, ...(Array.isArray(input.paths) ? input.paths : [])]); break;
+    case "ast_grep": case "ast_edit": roots = pieces([input.path, ...(input.paths ?? [])]); break;
     case "ls": what = "names"; depth = "1"; roots = pieces(input.path); break;
     default: return undefined;
   }
@@ -104,6 +134,13 @@ export default function celestialGuard(pi): void {
   // and no one-off is offered.
   const member = process.env.CEL_ROLE === "member" || process.env.CEL_ROLE === "lead";
   pi.on("tool_call", (event) => {
+    const tool = event && event.toolName;
+    const wrong = typeof tool === "string" ? notAPath(tool, event.input) : undefined;
+    if (wrong)
+      return {
+        block: true,
+        reason: `celestial guard: ${tool}'s ${wrong}, so the guard cannot judge it as a path and nothing ran - give each path as one string`,
+      };
     const input = (event && event.input) || {};
     let mode: "command" | "path" | "read" | "search" | "mcp";
     let args: string[];
