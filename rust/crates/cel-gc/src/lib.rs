@@ -276,6 +276,17 @@ fn lines(s: &str) -> impl Iterator<Item = &str> {
     s.split('\n').filter(|l| !l.is_empty())
 }
 
+/// `~/.herdr/worktrees/*/*` that are directories, in bash's glob order (the
+/// locale's collation, sorted), as the bash walk that chose this pass's row
+/// order gave them. The bridge globs, so the order is bash's own in every
+/// locale; a directory listing's order is the filesystem's and differs
+/// from box to box.
+fn worktree_dirs(b: &mut Bridge, home: &str) -> R<Vec<String>> {
+    let root = format!("{home}/.herdr/worktrees");
+    let r = b.call(&["cel_bridge_dirs", &root, "*/*"])?;
+    Ok(lines(&r.out).map(str::to_string).collect())
+}
+
 /// jq's `.a.b` on a value, null when a step is absent or not an object.
 fn path<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().try_fold(v, |v, k| v.get(k))
@@ -543,15 +554,11 @@ impl Gc {
                 repo: false,
             });
         }
-        // herdr's worktree folders, in the shell's glob order (its locale's)
-        let pat = format!("{}/.herdr/worktrees/*/*", self.home);
-        let dirs = self.b.call_quiet(&["compgen", "-G", &pat])?.out;
-        let dirs: Vec<&str> = lines(&dirs).filter(|d| Path::new(d).is_dir()).collect();
-        let dirs = dirs.join("\n");
-        for d in lines(&dirs) {
+        let dirs = worktree_dirs(&mut self.b, &self.home)?;
+        for d in &dirs {
             if !self.managed.iter().any(|m| m == d) {
                 self.cands.push(Cand {
-                    dir: d.to_string(),
+                    dir: d.clone(),
                     ws: String::new(),
                     solo: false,
                     repo: false,

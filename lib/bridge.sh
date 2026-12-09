@@ -55,6 +55,15 @@ cel_bridge_in() { # <dir> <fn> [args...]
   local _b_d="$1"; shift
   cd -- "$_b_d" && "$@"
 }
+# The directories `"$dir"/<pattern>` names, one per line, in the shell's glob
+# order - sorted by the locale's collation, as `for d in "$dir"/*/*` gives
+# them - for a job whose bash walked a glob. `compgen -G` is no substitute:
+# bash 5.2 leaves its matches in the directory's own order.
+cel_bridge_dirs() { # <dir> <pattern, no spaces>
+  local _b_d
+  # shellcheck disable=SC2086 # the pattern is globbed, as the job's was
+  for _b_d in "$1"/$2; do [ ! -d "$_b_d" ] || printf '%s\n' "$_b_d"; done
+}
 
 cel_bridge_serve() {
   local _b_mode _b_n _b_c _b_x _b_out _b_rc

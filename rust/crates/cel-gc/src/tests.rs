@@ -117,3 +117,55 @@ fn only_the_exact_merged_head_is_attested() {
     assert_eq!(merged_head("[]", "abc"), None);
     assert_eq!(merged_head("", "abc"), None);
 }
+
+// The worktree pass lists its rows in bash's glob order, never the
+// filesystem's: the folders are made in an order a directory listing keeps
+// (or scrambles), and the walk still comes back sorted, folders only.
+#[test]
+fn the_worktree_walk_is_in_glob_order_not_listing_order() {
+    let root = std::env::temp_dir().join(format!("cel-gc-glob-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    let home = root.join("home");
+    let wt = home.join(".herdr/worktrees");
+    let order = ["q", "c", "x", "a", "m", "z", "b", "y", "k"];
+    for r in order {
+        for c in order {
+            std::fs::create_dir_all(wt.join(r).join(format!("w{c}"))).unwrap();
+        }
+    }
+    std::fs::write(wt.join("q/a-file"), "").unwrap();
+    std::fs::create_dir_all(wt.join(".hidden/wa")).unwrap();
+    let listed: Vec<String> = std::fs::read_dir(&wt)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    let mut sorted = order.map(String::from).to_vec();
+    sorted.sort();
+    // without this the test could not tell a sort from a listing
+    assert_ne!(listed, sorted, "this filesystem lists in sorted order");
+    let home = home.to_str().unwrap().to_string();
+    let want: Vec<String> = sorted
+        .iter()
+        .flat_map(|r| {
+            let w = format!("{home}/.herdr/worktrees/{r}");
+            sorted.iter().map(move |c| format!("{w}/w{c}"))
+        })
+        .collect();
+    let mut b = Bridge::spawn(&root, &[]).unwrap();
+    assert_eq!(worktree_dirs(&mut b, &home).unwrap(), want);
+    b.close();
+    // no worktrees at all: no rows, not the pattern itself
+    std::fs::remove_dir_all(&wt).unwrap();
+    let mut b = Bridge::spawn(&root, &[]).unwrap();
+    assert_eq!(worktree_dirs(&mut b, &home).unwrap(), Vec::<String>::new());
+    b.close();
+    let _ = std::fs::remove_dir_all(&root);
+}
