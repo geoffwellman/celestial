@@ -283,7 +283,7 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
         sys::out(format!("{}\n", o.compact()).as_bytes());
     };
     // --json is the hook's question: the RECIPIENT's unread rows (its own
-    // cursor), as inbox_unread_json gives them, whoever asks. The plain
+    // cursor), as the ranked open hands them on, whoever asks. The plain
     // count also honours the caller's own cursor.
     let rows_of = |n: &str| match mail::unread_rows(ctx, n, &who) {
         None => (Vec::new(), false),

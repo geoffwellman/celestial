@@ -292,7 +292,7 @@ impl Ctx {
         self.sandbox.as_deref()
     }
 
-    /// `_inbox_me`: CEL_INBOX_ME, the core role and dir, then
+    /// Who this is: CEL_INBOX_ME, the core role and dir, then
     /// the workspace layout under the cwd, else the herdr pane's name.
     pub fn me(&self) -> &str {
         self.me.get_or_init(|| self.derive_me())
@@ -325,7 +325,7 @@ impl Ctx {
         lead_mailbox(&d, p).unwrap_or_else(|| "root".into())
     }
 
-    /// `_inbox_ws`: the name given, CEL_INBOX_WS, the cwd's workspace, or
+    /// The mailbox a send goes to: the name given, CEL_INBOX_WS, the cwd's workspace, or
     /// `default`. A send always has somewhere to go.
     pub fn ws(&self, name: &str) -> String {
         if !name.is_empty() {
@@ -343,7 +343,7 @@ impl Ctx {
         }
     }
 
-    /// `_inbox_ws_here`: the name given or the cwd's workspace; None when
+    /// The mailbox a read names: the name given or the cwd's workspace; None when
     /// standing here names none. A read must not guess. Inside a sandbox the
     /// launcher has named it.
     pub fn ws_here(&self, name: &str) -> Option<String> {
@@ -376,7 +376,7 @@ impl Ctx {
         })
     }
 
-    /// `_inbox_every_ws`: the registry, plus `extra` when it lists it not.
+    /// The mailboxes a sweep reads: the registry, plus `extra` when it lists it not.
     pub fn every_ws(&self, extra: &str) -> Vec<String> {
         let mut v = self.registry().to_vec();
         if !extra.is_empty() && !v.iter().any(|n| n == extra) {

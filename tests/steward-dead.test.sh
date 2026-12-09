@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox, _inbox_open_fp: what the steward left in the mailbox
+source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left in the mailbox
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
 
@@ -143,7 +143,7 @@ EOF
   # back: the item comes down, and its next death is news again
   _da_live alpha alpha; _da_clock 300
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
-  assert_eq "$(_inbox_open_fp alpha agent-dead-alpha-orch steward root)" "" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp agent-dead-alpha-orch --from steward --for root --workspace alpha | tail -n1)" "" || { echo "$out"; _da_down; return 1; }
   assert_contains "$(_said alpha '.to == "root" and .kind == "status"')" "cleared: alpha-orch is running again" || { _da_down; return 1; }
   : > "$SP_FX/journal.kernel"
   _da_kill alpha-orch 1; _da_clock 300; _da >/dev/null 2>&1
@@ -192,7 +192,7 @@ test_steward_restarts_a_dead_auto_agent_once_an_hour_then_leaves_it_down() {
   [ ! -e "$SP_FX/ensured" ] || { echo "the ensure step started it: $(cat "$SP_FX/ensured")"; _da_down; return 1; }
   # a person brings it back; over an hour after the restart it dies again
   _da_live alpha alpha; _da_clock 300; _da >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha agent-dead-alpha-orch steward root)" "" || { _da_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp agent-dead-alpha-orch --from steward --for root --workspace alpha | tail -n1)" "" || { _da_down; return 1; }
   _da_kill alpha-orch; _da_clock 3600
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
   assert_eq "$(_relaunches | wc -l | tr -d ' ')" 2 || { echo "$out"; _da_down; return 1; }
@@ -221,7 +221,7 @@ test_steward_says_both_of_two_deaths_hours_apart_and_restarts_neither_inside_the
   # 05:29: a person resumes the manual one
   _da_live beta beta; _da_clock 16800
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
-  assert_eq "$(_inbox_open_fp beta agent-dead-beta-orch steward root)" "" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp agent-dead-beta-orch --from steward --for root --workspace beta | tail -n1)" "" || { echo "$out"; _da_down; return 1; }
   # 15:24: both die again
   _da_kill alpha-orch; _da_kill beta-orch; _da_clock 35700
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
@@ -332,13 +332,13 @@ test_steward_reports_a_failed_restart_and_tolerates_an_unreadable_journal() {
   # it is as down as it was - the item stays, and nothing starts it
   mv "$CEL_REX_STATE/alpha-orch.json" "$SP_FX/receipt.kept"
   _da_clock 300; _da >/dev/null 2>&1; _da orchestrators >/dev/null 2>&1
-  [ -n "$(_inbox_open_fp alpha agent-dead-alpha-orch steward root)" ] || { echo "a vanished receipt took the item down"; _da_down; return 1; }
+  [ -n "$(cmd_inbox open --fp agent-dead-alpha-orch --from steward --for root --workspace alpha | tail -n1)" ] || { echo "a vanished receipt took the item down"; _da_down; return 1; }
   [ ! -e "$SP_FX/ensured" ] || { echo "the ensure step started it once its receipt was gone"; _da_down; return 1; }
   mv "$SP_FX/receipt.kept" "$CEL_REX_STATE/alpha-orch.json"
   # a person closes its dead terminal: stopped, the item comes down
   "$CEL_REX_BIN" block close -s "$(jq -r .rex_session "$CEL_REX_STATE/alpha-orch.json")" "$(jq -r .rex_block "$CEL_REX_STATE/alpha-orch.json")"
   _da_clock 300; _da >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha agent-dead-alpha-orch steward root)" "" || { _da_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp agent-dead-alpha-orch --from steward --for root --workspace alpha | tail -n1)" "" || { _da_down; return 1; }
   assert_contains "$(_said alpha '.to == "root" and .kind == "status"')" "cleared: alpha-orch was stopped since its death was reported (its Rex terminal was closed)" || { _da_down; return 1; }
   _da_down
 }

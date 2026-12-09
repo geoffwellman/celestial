@@ -75,7 +75,7 @@ impl Inbox {
     }
 
     /// The mailbox as `jq -s` reads it: None (said on stderr, as
-    /// `_inbox_corrupt` says it) when it does not parse; an empty scan when
+    /// the inbox says it) when it does not parse; an empty scan when
     /// there is no file.
     pub fn scan(&self, ws: &str, report: bool) -> Option<Scan> {
         let f = self.file(ws);
@@ -94,7 +94,7 @@ impl Inbox {
         }
     }
 
-    /// `_inbox_open_fp_ids <ws> <fp> [from] [to]`: every open item carrying
+    /// What the inbox's `open --fp <fp>` lists: every open item carrying
     /// the key, oldest first; None when the mailbox does not parse.
     pub fn open_fp_ids(&self, ws: &str, fp: &str, from: &str, to: &str) -> Option<Vec<String>> {
         if !self.file(ws).is_file() || fp.is_empty() {
@@ -104,7 +104,7 @@ impl Inbox {
         Some(send::open_fp_ids(&s, fp, from, to))
     }
 
-    /// `_inbox_open_fp`: the newest of them.
+    /// The newest of them.
     pub fn open_fp(&self, ws: &str, fp: &str, from: &str, to: &str) -> Option<Option<String>> {
         self.open_fp_ids(ws, fp, from, to).map(|mut v| v.pop())
     }

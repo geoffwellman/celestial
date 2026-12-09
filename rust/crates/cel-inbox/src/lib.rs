@@ -38,7 +38,7 @@ pub use mail::corrupt_report;
 pub use mail::jq_cmp;
 pub use open::{resolve_id, Refused};
 
-/// For the steward: `inbox_unread_json <ws> <who> 2>/dev/null` - the unread
+/// For the steward: what `count --json` lists, said quietly - the unread
 /// records, None when the mailbox does not parse (nothing said about it).
 pub fn unread_quiet(ws: &str, who: &str) -> Option<Vec<cel_format::json::Value>> {
     match mail::unread_rows(&Ctx::new(), ws, who) {

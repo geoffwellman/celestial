@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox: what the steward left in the mailbox
+source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left in the mailbox
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
 
@@ -240,7 +240,7 @@ _decision_pr_box() {
     "$(_rv_pr 11 WG-4-c h11 CHANGES_REQUESTED 0)" "$(_rv_pr 12 noticket h12 "" 0)" \
     "$(_rv_pr 10 WG-5-a h10 APPROVED 0)" "$(_rv_pr 8 WG-2-y h8 "" 1)"
   cp "$SP_FX/gh/someone__widget.json" "$SP_FX/gh/someone__gadget.json"
-  _decision_card alpha d1 '[{"ref":"widget#7"},{"ref":"widget#9"},{"ref":"widget#11"},{"ref":"widget#12"}]' > "$(_inbox_file alpha)"
+  _decision_card alpha d1 '[{"ref":"widget#7"},{"ref":"widget#9"},{"ref":"widget#11"},{"ref":"widget#12"}]' > "$(cmd_inbox path --workspace alpha)"
 }
 
 test_no_steward_nudge_of_any_kind_for_a_pr_linked_to_an_open_decision() {
@@ -264,7 +264,7 @@ test_pr_nudges_resume_once_the_linked_decision_is_withdrawn_or_answered() {
   for how in withdrawn answered; do
     _decision_pr_box || { sp_teardown; return 1; }
     printf '%s\n' "{\"id\":\"r1\",\"ts\":\"2020-01-02T00:00:00+00:00\",\"kind\":\"resolution\",\"ref\":\"d1\",\"by\":\"bundle-orch\",\"to\":\"owner\",\"message\":\"$how\"}" \
-      >> "$(_inbox_file alpha)"
+      >> "$(cmd_inbox path --workspace alpha)"
     _rv >/dev/null 2>&1
     mail="$(_rv_mail)"
     assert_contains "$mail" "PR #7 on widget has FAILING checks" || { sp_teardown; return 1; }
@@ -283,14 +283,14 @@ test_pr_nudges_resume_once_the_linked_decision_is_withdrawn_or_answered() {
 test_a_decision_holds_a_pr_by_repo_identity_from_any_workspace() {
   _decision_pr_box || { sp_teardown; return 1; }
   printf '%s\n' '{"id":"d1","ts":"2020-01-01T00:00:00+00:00","to":"owner","from":"bundle-orch","asker":"bundle-orch","kind":"decision","title":"widget: see gadget#7","options":[],"context":"widget #7 of the other board","blocks":"widget#7"}' \
-    > "$(_inbox_file alpha)"
+    > "$(cmd_inbox path --workspace alpha)"
   mkdir -p "$SP_FX/beta"
   printf '  beta: {path: "%s/beta"}\n' "$SP_FX" >> "$CEL_REGISTRY"
   printf 'name: beta\nrepos:\n  - {name: wdg, url: "https://github.com/Someone/Widget.git"}\n' > "$SP_FX/beta/workspace.yaml"
-  _decision_card beta d2 '[{"ref":"widget#8"},{"ref":"someone/widget#7"},{"ref":"wdg#9"}]' > "$(_inbox_file beta)"
+  _decision_card beta d2 '[{"ref":"widget#8"},{"ref":"someone/widget#7"},{"ref":"wdg#9"}]' > "$(cmd_inbox path --workspace beta)"
   # a workspace the registry does not list yet still holds a mailbox of record
   _decision_card gamma d3 '[{"ref":"git@github.com:SOMEONE/widget.git#11"},{"ref":"https://github.com/someone/widget#12"},{"ref":"someone/gadget#10"}]' \
-    > "$(_inbox_file gamma)"
+    > "$(cmd_inbox path --workspace gamma)"
   _rv >/dev/null 2>&1
   local mail n; mail="$(_rv_mail)"
   for n in 7 9 11 12; do
@@ -424,7 +424,7 @@ test_review_sweep_rust_matches_the_bash() {
     "$(RV_AUTHOR=ana _rv_pr 23 colleague-work h23 $ap 1)"
   : > "$SP_FX/gh/someone__gadget.fail"
   _rv_list someone/slots "$(_rv_pr 4 WGT-1-a h4 "" 1)"
-  _decision_card alpha d1 '[{"ref":"widget#20"}]' > "$(_inbox_file alpha)"
+  _decision_card alpha d1 '[{"ref":"widget#20"}]' > "$(cmd_inbox path --workspace alpha)"
   mkdir -p "$SP_FX/beta/repos/gizmo"
   printf 'name: beta\nrepos:\n  - {name: gizmo, url: "git@github.com:other/gizmo.git", prefix: GZ}\n' > "$SP_FX/beta/workspace.yaml"
   printf '  beta: {path: "%s/beta"}\n' "$SP_FX" >> "$CEL_REGISTRY"

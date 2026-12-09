@@ -47,7 +47,7 @@ pub fn corrupt_report(path: &Path, c: &Corrupt) {
     );
 }
 
-/// `_inbox_cursor`: the caller's own cursor on `recipient`'s mailbox, the
+/// The caller's own cursor on `recipient`'s mailbox, the
 /// plain one when the caller is the recipient.
 pub fn caller_cursor(ctx: &Ctx, ws: &str, recipient: &str) -> PathBuf {
     let me = ctx.me();
@@ -98,7 +98,7 @@ pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[PathBuf]) -> Option<Unr
     })
 }
 
-/// `inbox_unread_json`'s rows, exactly: the records addressed to `who` or
+/// The unread rows, exactly: the records addressed to `who` or
 /// `all` that the recipient's own cursor says
 /// are unread, in order, and the corruption that cut them short. The index
 /// finds them; every record read back must be the one the index named, or
@@ -133,7 +133,7 @@ pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option
     Some((rows, scan.corrupt))
 }
 
-/// `inbox_unread_json`: the unread records without touching a cursor. Err
+/// The unread records without touching a cursor. Err
 /// (said on stderr) when the mailbox is corrupt.
 pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
     match unread_rows(ctx, ws, who) {
@@ -146,7 +146,7 @@ pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
     }
 }
 
-/// `_inbox_count_one`: the count, and whether the mailbox is corrupt (then
+/// The unread count, and whether the mailbox is corrupt (then
 /// the count is a floor and the report is on stderr).
 pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> (usize, Vec<index::Item>, bool) {
     match unread(ctx, ws, who, &count_cursors(ctx, ws, who)) {
@@ -160,12 +160,12 @@ pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> (usize, Vec<index::Item>, bo
     }
 }
 
-/// `_inbox_ws_known`: holds a mailbox file, or is registered.
+/// Whether this box knows `ws`: it holds a mailbox file, or is registered.
 pub fn ws_known(ctx: &Ctx, ws: &str) -> bool {
     mailbox::mailbox_path(&ctx.dir, ws).is_file() || ctx.registry().iter().any(|n| n == ws)
 }
 
-/// `_inbox_known`: has `who` ever been a mailbox in `ws`?
+/// Has `who` ever been a mailbox in `ws`?
 pub fn known(ctx: &Ctx, ws: &str, who: &str) -> bool {
     if !ws_known(ctx, ws) {
         return false;
@@ -195,7 +195,7 @@ pub fn known(ctx: &Ctx, ws: &str, who: &str) -> bool {
     }
 }
 
-/// `_inbox_elsewhere`: other registered workspaces holding unread mail for
+/// Other registered workspaces holding unread mail for
 /// `who`, counted without moving a cursor.
 pub fn elsewhere(ctx: &Ctx, ws: &str, who: &str) -> Vec<(String, usize)> {
     let mut v = Vec::new();
@@ -211,7 +211,7 @@ pub fn elsewhere(ctx: &Ctx, ws: &str, who: &str) -> Vec<(String, usize)> {
     v
 }
 
-/// `_inbox_empty_report`: what nothing looked like. JSON on stdout when
+/// What nothing looked like. JSON on stdout when
 /// asked, else sentences on stderr; 2 when the workspace does not exist.
 pub fn empty_report(ctx: &Ctx, ws: &str, who: &str, json: bool) -> i32 {
     let state = if !ws_known(ctx, ws) {
@@ -271,7 +271,7 @@ pub fn empty_report(ctx: &Ctx, ws: &str, who: &str, json: bool) -> i32 {
     rc
 }
 
-/// `_inbox_no_workspace <sub>`, on stderr.
+/// The refusal of a look where no workspace is named, on stderr.
 pub fn no_workspace(sub: &str) {
     sys::err(
         err_line(&format!(

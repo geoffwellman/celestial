@@ -315,7 +315,7 @@ test_box_service_start_records_state_off_any_workspace() {
 # once, and the blocker clears when the service answers again.
 test_steward_sweep_watches_box_services() {
   _svc_box_setup
-  source "$CEL_ROOT/lib/inbox.sh"   # _inbox_open_fp: what the steward left
+  source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left
   export CEL_INBOX_DIR="$T/inbox"
   export CEL_STEWARD_STATE="$T/steward-state"
   printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
@@ -323,14 +323,14 @@ test_steward_sweep_watches_box_services() {
   printf '{"name":"cel-auth-broker","port":47311,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$T" \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
   _svc_tick
-  assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
+  assert_eq "$(cmd_inbox open --fp "service-box-cel-auth-broker" --from steward --for root --workspace alpha | tail -n1)" ""
   _svc_tick
-  local id; id="$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)"
+  local id; id="$(cmd_inbox open --fp "service-box-cel-auth-broker" --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "two down ticks raised no blocker to root for a box service"; _svc_teardown; return 1; }
-  assert_eq "$(_inbox_open_fp box "service-box-cel-auth-broker" steward root)" ""
+  assert_eq "$(cmd_inbox open --fp "service-box-cel-auth-broker" --from steward --for root --workspace box | tail -n1)" ""
   # a third down tick updates the open item: still one
   _svc_tick
-  assert_eq "$(_inbox_open_fp_ids alpha "service-box-cel-auth-broker" steward root | wc -l)" 1
+  assert_eq "$(cmd_inbox open --fp "service-box-cel-auth-broker" --from steward --for root --workspace alpha | wc -l)" 1
   assert_contains "$(cat "$T/calls")" "pane run"   # restart: auto, exactly once
   # ...and it comes back: a real server on the declared port, and the blocker
   # is resolved rather than left for someone to wonder about.
@@ -338,7 +338,7 @@ test_steward_sweep_watches_box_services() {
   printf '{"name":"cel-auth-broker","port":%s,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$SVC_PORT" "$T" \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
   _svc_tick
-  assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
+  assert_eq "$(cmd_inbox open --fp "service-box-cel-auth-broker" --from steward --for root --workspace alpha | tail -n1)" ""
   _svc_teardown
 }
 

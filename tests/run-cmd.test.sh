@@ -2671,7 +2671,6 @@ test_run_solo_lane_claude_trust_refuses_a_held_lock_or_unreadable_config() {
 # prompt on its command line.
 test_run_solo_lane_claude_first_turn_delivers_mail_sent_before_launch() {
   _lane_model_setup; _lane_claude_config
-  source "$CEL_ROOT/lib/inbox.sh"
   export CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/registry.yaml" FAKE_CLAUDE_OUT="$T/claude-out"
   mkdir -p "$CEL_INBOX_DIR"
   printf 'workspaces:\n  bundled:\n    path: %s\n' "$T" > "$CEL_REGISTRY"

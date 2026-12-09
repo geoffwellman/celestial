@@ -258,7 +258,7 @@ fn unread(t: &mut Tick) -> Step<()> {
     Ok(())
 }
 
-/// `inbox_oldest_unread_secs <ws> root 'escalation|decision|blocked'`: the
+/// How long root's oldest unread escalation, decision or blocker waited: the
 /// age of the first unread item (any sender, file order) of those kinds -
 /// jq's `test` on a kind that is not a string ends the stream - else 0.
 fn oldest_secs(rows: &[Value]) -> i64 {
