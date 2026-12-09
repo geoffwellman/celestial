@@ -733,13 +733,14 @@ _rex_launch() { # name runtime cwd label envprefix args...
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
-    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" \
+    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
       | if $window != "" then .rex_window=$window else . end
       | if $reap != "" then .rex_reap=$reap else . end
       | if $team != "" then .team=$team else . end
       | if $sandbox != "" then .sandbox=$sandbox else . end
+      | if $inbox != "" then .inbox=$inbox else . end
       | if $native != "" then .agent_session={value:$native} else . end
       | if $relaunch != null then .relaunch=$relaunch else . end' > "$tmp"
   mv "$tmp" "$file"; rm -f "$file.pid" "$file.pending"
@@ -2519,7 +2520,7 @@ cel_assert_reviewer_identity() { # by workspace repo pr
   identity="$(rex_current_agent)" || rc=$?
   if [ "$rc" = 0 ]; then
     jq -e --arg by "$1" --arg ws "$2" --arg repo "${3:-}" --arg pr "${4:-}" \
-      '.role == "reviewer" and .name == $by and .workspace == $ws and .repo == $repo and (.pr | tostring) == $pr' <<<"$identity" >/dev/null \
+      '.role == "reviewer" and (.inbox // .name) == $by and .workspace == $ws and .repo == $repo and (.pr | tostring) == $pr' <<<"$identity" >/dev/null \
       || die 'only this PR reviewer may record its Rex verdict'
     return 0
   fi

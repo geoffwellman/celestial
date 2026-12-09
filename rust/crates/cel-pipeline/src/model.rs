@@ -137,6 +137,7 @@ impl Pipeline {
                         Trigger::IssueOpened => "issue_opened".to_string(),
                         Trigger::Cron(c) => format!("cron {c}"),
                     },
+                    "role": match j.role { JobRole::Solo => "solo", JobRole::Reviewer => "reviewer" },
                     "runs_on": j.runs_on.to_json(), "profile": j.profile, "budget_usd": j.budget_usd,
                 })
             })
@@ -361,10 +362,21 @@ pub struct Job {
     pub id: String,
     pub about: Option<String>,
     pub trigger: Trigger,
+    pub role: JobRole,
     pub runs_on: RunsOn,
     pub profile: Option<String>,
     pub env: Vec<(String, String)>,
     pub budget_usd: Option<f64>,
+}
+
+/// What a recurring job's agent is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobRole {
+    /// A lane of the product's own agent, with its role (`solo`).
+    Solo,
+    /// The product's repo reviewer: each job a review of one PR's head, in
+    /// a fresh session that reads and records a verdict and builds nothing.
+    Reviewer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

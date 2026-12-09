@@ -6,12 +6,16 @@
 //! there when a job is first seen fires nothing; a newer head of a PR
 //! supersedes one still waiting; an agent the owner stopped is never
 //! started (its triggers are skipped, and that is said once), while one
-//! that died starts fresh on the next trigger.
+//! that died starts fresh on the next trigger. The repo reviewer (a job
+//! with role: reviewer) reviews each PR's head in a session of its own that
+//! sees that PR's text alone, and its memory file keeps none.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::recurring::{
-    agent_name, job_dir, job_key, pass, AgentNow, Cron, JobAgent, JobStart, Jobs, Local, MEMORY,
+    agent_name, ask, job_dir, job_key, pass, resume, AgentNow, Cron, Head, JobAgent, JobStart,
+    Jobs, Local, Review, Reviewed, Runtime, MEMORY,
 };
 use cel_pipeline::{check, Job};
 use serde_json::{json, Value};
@@ -83,19 +87,36 @@ fn job(t: &str) -> Job {
 }
 
 /// The hands, faked: the forge's answers, how the agent is, and what was
-/// started and mailed. A start ends at once, with `exit`.
+/// started and mailed. A start ends at once, with `exit`; with `fresh`, it
+/// is a launch as the repo reviewer's is - a new runtime, in a session of
+/// its own, reading the PR's review alias.
 struct Fake {
-    heads: Result<Vec<(String, String)>, String>,
+    heads: Result<Vec<Head>, String>,
     issues: Vec<(String, String)>,
     now: AgentNow,
     /// What each ask of the agent was told of its last job's runtime.
     asked: Vec<Option<(i64, String)>>,
-    runtime: Option<(i64, String)>,
+    runtime: Option<Runtime>,
     read: Option<bool>,
     exit: i32,
+    fresh: bool,
     starts: Vec<JobStart>,
     tasks: Vec<(String, String, String)>,
     told: Vec<(String, String)>,
+    /// By PR, the lines of its diff; by key, the verdict its reviewer
+    /// recorded and its note; and why its text cannot be read, when not.
+    diffs: BTreeMap<String, Vec<String>>,
+    verdicts: BTreeMap<String, (String, String)>,
+    unreadable: Option<String>,
+}
+
+fn rt(pid: i64, start: &str, inbox: &str, session: Option<&str>) -> Runtime {
+    Runtime {
+        pid,
+        start: start.into(),
+        inbox: inbox.into(),
+        session: session.map(String::from),
+    }
 }
 
 impl Fake {
@@ -105,21 +126,33 @@ impl Fake {
             issues: Vec::new(),
             now: AgentNow::Absent,
             asked: Vec::new(),
-            runtime: Some((4242, "start-1".into())),
+            runtime: Some(rt(4242, "start-1", "widget-job-reviewer", None)),
             read: Some(false),
             exit: 0,
+            fresh: false,
             starts: Vec::new(),
             tasks: Vec::new(),
             told: Vec::new(),
+            diffs: BTreeMap::new(),
+            verdicts: BTreeMap::new(),
+            unreadable: None,
         }
     }
     fn heads(&mut self, h: &[(&str, &str)]) {
-        self.heads = Ok(h.iter().map(|(p, s)| ((*p).into(), (*s).into())).collect());
+        self.heads = Ok(h
+            .iter()
+            .map(|(p, s)| Head {
+                pr: (*p).into(),
+                head: (*s).into(),
+                base: "main".into(),
+                title: format!("A change, {p}"),
+            })
+            .collect());
     }
 }
 
 impl Jobs for Fake {
-    fn heads(&mut self, product: &str) -> Result<Vec<(String, String)>, String> {
+    fn heads(&mut self, product: &str) -> Result<Vec<Head>, String> {
         assert_eq!(product, "widget");
         self.heads.clone()
     }
@@ -132,7 +165,7 @@ impl Jobs for Fake {
         self.asked.push(last.cloned());
         self.now.clone()
     }
-    fn runtime(&mut self, _a: &JobAgent) -> Option<(i64, String)> {
+    fn runtime(&mut self, _a: &JobAgent) -> Option<Runtime> {
         self.runtime.clone()
     }
     fn read(&mut self, _to: &str, _fp: &str) -> Option<bool> {
@@ -141,6 +174,16 @@ impl Jobs for Fake {
     fn start(&mut self, s: &JobStart) -> Result<(), String> {
         std::fs::write(s.dir.join("exit"), self.exit.to_string()).unwrap();
         self.starts.push(s.clone());
+        if self.fresh {
+            let n = i64::try_from(self.starts.len()).unwrap();
+            let r = s.review.as_ref().expect("a reviewer's start names its PR");
+            self.runtime = Some(rt(
+                5000 + n,
+                &format!("start-{n}"),
+                &format!("{}-pr-{}-review", r.repo, r.pr),
+                Some(&format!("session-{n}")),
+            ));
+        }
         Ok(())
     }
     fn task(&mut self, to: &str, fp: &str, text: &str) -> Result<(), String> {
@@ -150,6 +193,23 @@ impl Jobs for Fake {
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
         self.told.push((to.into(), text.into()));
         Ok(())
+    }
+    fn reviewed(&mut self, r: &Review, base: &str, _since: i64) -> Result<Reviewed, String> {
+        assert_eq!(
+            base, "main",
+            "its review is of its PR against the branch it merges into"
+        );
+        if let Some(e) = &self.unreadable {
+            return Err(e.clone());
+        }
+        let pr = format!("{}#{}", r.repo, r.pr);
+        let v = self.verdicts.get(&format!("{pr}@{}", r.head)).cloned();
+        Ok(Reviewed {
+            verdict: v.as_ref().map(|(w, _)| w.clone()),
+            head: v.as_ref().map(|_| r.head.clone()),
+            note: v.map(|(_, n)| n).unwrap_or_default(),
+            text: self.diffs.get(&pr).cloned().unwrap_or_default(),
+        })
     }
     fn late(&mut self) -> bool {
         false
@@ -279,7 +339,7 @@ fn each_new_head_is_one_job_in_a_fresh_session_however_many_passes_see_it() {
     // launch), and the memory file kept as the agent left it
     f.heads(&[("widget#1", "aaa111"), ("widget#2", "ccc333")]);
     f.read = Some(false);
-    f.runtime = Some((4343, "start-2".into()));
+    f.runtime = Some(rt(4343, "start-2", "widget-job-reviewer", None));
     let said = go(&ws.0, &j, &mut f, t + 720);
     assert!(
         said.iter()
@@ -609,4 +669,481 @@ fn a_schedule_reads_as_cron_does() {
 #[test]
 fn the_agent_is_named_by_its_lane() {
     assert_eq!(agent_name("widget", "nightly-qa"), "widget-job-nightly-qa");
+}
+
+/// The pipeline of product widget whose recurring job is its repo reviewer.
+fn reviewer() -> Job {
+    let p = check(
+        &json!({
+            "pipeline": "widget",
+            "version": 1,
+            "limits": {"budget_usd": 5, "active_time": "2h"},
+            "steps": [{"id": "land", "kind": "script", "run": "true"}],
+            "recurring": [{"id": "reviewer", "about": "Reviews each PR at its head.", "trigger": "pr_head", "role": "reviewer"}]
+        }),
+        Some("widget"),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    p.recurring[0].clone()
+}
+
+/// A string only PR `n`'s text holds: its diff, its title and its author's
+/// mail each carry it.
+fn planted(n: u32) -> String {
+    format!("zq-planted-text-of-pr-{n}-xv")
+}
+
+fn done(ws: &Path) -> Vec<Value> {
+    events(ws)
+        .into_iter()
+        .filter(|v| v["event"] == "done")
+        .collect()
+}
+
+/// One review, start to end, of what is open in `f` (one new head among
+/// it): queued and started, its fresh session up and mailed its job.
+fn review_up(ws: &Path, j: &Job, f: &mut Fake, now: &mut i64, key: &str) {
+    f.now = AgentNow::Idle;
+    f.read = Some(false);
+    *now += 60;
+    let said = go(ws, j, f, *now);
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with(&format!("started {key}"))),
+        "{said:?}"
+    );
+    *now += 60;
+    up(ws, j, f, *now);
+}
+
+/// a1 and a2 (docs/pipelines.md "The repo reviewer"): ten PRs and then a
+/// new head of the first, each one review in a fresh session of its own,
+/// told and shown that PR's text alone. Its reviewer is an echo of the worst
+/// kind: its review quotes everything its session saw - its job, its memory
+/// file, its mailbox, its PR's diff - and it copies its PR's diff and title
+/// into its memory file. Even so no review, handover or memory holds
+/// another PR's text: the memory file carries the repo's convention across
+/// every review, and every line a review added that copies its PR is taken
+/// out when it ends. Each review's session is on record, and none is
+/// another's.
+#[test]
+fn ten_prs_each_reviewed_in_a_fresh_session_see_only_their_own_text() {
+    let ws = Ws::new("ten");
+    let (j, t) = (reviewer(), t0());
+    let mut f = Fake::new();
+    f.fresh = true;
+    let mem = job_dir(&ws.0, "widget", "reviewer").join(MEMORY);
+    let convention = "- errors are returned to the caller, never unwrapped";
+    // each PR's review alias's mailbox: what its author mails its reviewer
+    let mut mail: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    go(&ws.0, &j, &mut f, t);
+    let mut open: Vec<Head> = Vec::new();
+    let mut now = t;
+    let reviews: Vec<(u32, String)> = (10..20)
+        .map(|n| (n, format!("{n:0>40}")))
+        .chain([(10, "a".repeat(40))])
+        .collect();
+    for (k, (n, head)) in reviews.iter().enumerate() {
+        let (pr, alias) = (format!("widget#{n}"), format!("widget-pr-{n}-review"));
+        let key = format!("{pr}@{head}");
+        f.diffs.insert(
+            pr.clone(),
+            vec![format!("    let marker = \"{}\";", planted(*n)), "}".into()],
+        );
+        mail.entry(alias.clone())
+            .or_default()
+            .push(format!("pushed {head} - re-review it, {}", planted(*n)));
+        open.retain(|h| h.pr != pr);
+        open.push(Head {
+            pr: pr.clone(),
+            head: head.clone(),
+            base: "main".into(),
+            title: format!("Fix the widget: {}", planted(*n)),
+        });
+        f.heads = Ok(open.clone());
+        review_up(&ws.0, &j, &mut f, &mut now, &key);
+
+        // its fresh session, for this PR and head alone
+        let s = f.starts.last().unwrap();
+        assert_eq!(
+            s.review,
+            Some(Review {
+                repo: "widget".into(),
+                pr: u64::from(*n),
+                head: head.clone()
+            })
+        );
+        let (to, _, task) = f.tasks.last().unwrap().clone();
+        assert_eq!(to, alias, "its job is mailed to its PR's review alias");
+        assert!(
+            task.contains(&key)
+                && task.contains(&planted(*n))
+                && task.contains("against origin/main"),
+            "{task}"
+        );
+        // what it sees: its job, its memory file, its mailbox and its diff
+        let memory = std::fs::read_to_string(&mem).unwrap();
+        let seen = format!(
+            "{task}\n{memory}\n{}\n{}",
+            mail[&to].join("\n"),
+            f.diffs[&pr].join("\n")
+        );
+        for o in (10..20).filter(|o| o != n) {
+            assert!(
+                !seen.contains(&planted(o)),
+                "the review of {key} saw widget#{o}'s text:\n{seen}"
+            );
+        }
+        // the memory carried: what the first review kept, every later one has
+        assert_eq!(memory.contains(convention), k > 0, "{memory}");
+
+        // the echo: its review quotes all it saw, and it copies its PR's
+        // diff and title into its memory file
+        f.verdicts.insert(
+            key.clone(),
+            (
+                "changes".into(),
+                format!("findings: {}", seen.replace('\n', " | ")),
+            ),
+        );
+        let mut m = memory.clone();
+        if k == 0 {
+            m.push_str(&format!("{convention}\n"));
+        }
+        m.push_str(&format!(
+            "- recurring finding: let marker = \"{}\";\n- Fix the widget: {}\n",
+            planted(*n),
+            planted(*n)
+        ));
+        std::fs::write(&mem, m).unwrap();
+        f.read = Some(true);
+        now += 60;
+        let said = go(&ws.0, &j, &mut f, now);
+        assert_eq!(
+            said,
+            vec![
+                format!("{key} is done: its agent read its job and is idle"),
+                format!("took 2 lines out of its memory file: they copied {key}'s text, which no other review may read"),
+            ]
+        );
+        let after = std::fs::read_to_string(&mem).unwrap();
+        assert!(
+            !after.contains(&planted(*n)) && after.contains(convention),
+            "{after}"
+        );
+    }
+
+    // the record: eleven reviews, each in a session of its own, each
+    // review holding its own PR's text and no other's
+    let done = done(&ws.0);
+    assert_eq!(done.len(), 11);
+    let sessions: Vec<&str> = done
+        .iter()
+        .map(|d| d["session"].as_str().unwrap())
+        .collect();
+    let mut fresh = sessions.clone();
+    fresh.sort_unstable();
+    fresh.dedup();
+    assert_eq!(fresh.len(), 11, "a session ran two reviews: {sessions:?}");
+    for (d, (n, _)) in done.iter().zip(&reviews) {
+        let note = d["note"].as_str().unwrap();
+        assert_eq!(d["verdict"], "changes");
+        assert!(note.contains(&planted(*n)), "{note}");
+        for o in (10..20).filter(|o| o != n) {
+            assert!(
+                !note.contains(&planted(o)),
+                "{}'s review holds widget#{o}'s text",
+                d["key"]
+            );
+        }
+    }
+    let started: Vec<String> = events(&ws.0)
+        .into_iter()
+        .filter(|e| e["event"] == "started")
+        .map(|e| e["inbox"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(started[0], "widget-pr-10-review");
+    assert_eq!(started[10], "widget-pr-10-review");
+    // the new head of widget#10 is a review of its own, told of the first
+    // one - and of no other PR's
+    let last = &f.tasks.last().unwrap().2;
+    assert!(
+        last.contains(&format!(
+            "Your earlier reviews of widget#10, each in a session of its own: changes at {}",
+            &reviews[0].1[..12]
+        )),
+        "{last}"
+    );
+    assert!(f.tasks[1]
+        .2
+        .contains("You have not reviewed widget#11 before."));
+}
+
+/// a2's other half: a job whose session turns out to be one an earlier job
+/// ran in was resumed, not started fresh - at its start or once it is done -
+/// and ends so, its job never mailed to it or counted done.
+#[test]
+fn a_review_in_a_session_an_earlier_one_ran_in_was_resumed_and_ends_so() {
+    let ws = Ws::new("resumed");
+    let (j, t) = (reviewer(), t0());
+    let mut f = Fake::new();
+    f.fresh = true;
+    let mut now = t;
+    go(&ws.0, &j, &mut f, now);
+    f.heads(&[("widget#1", "a1")]);
+    review_up(&ws.0, &j, &mut f, &mut now, "widget#1@a1");
+    f.read = Some(true);
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+    assert_eq!(done(&ws.0)[0]["session"], "session-1");
+
+    // the next comes up in the first's session
+    f.heads(&[("widget#1", "a1"), ("widget#2", "b1")]);
+    f.read = Some(false);
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+    f.runtime.as_mut().unwrap().session = Some("session-1".into());
+    now += 60;
+    let said = go(&ws.0, &j, &mut f, now);
+    assert!(
+        said.iter().any(|l| l == "widget#2@b1 failed: its agent widget-job-reviewer came up, but its session session-1 is the one job widget#1@a1 ran in: it was resumed, not started fresh"),
+        "{said:?}"
+    );
+    assert_eq!(f.tasks.len(), 1, "its job was mailed to a resumed session");
+
+    // one that says its session only once it is done, and names the first's
+    f.heads(&[("widget#1", "a1"), ("widget#2", "b1"), ("widget#3", "c1")]);
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+    f.runtime.as_mut().unwrap().session = None;
+    now += 60;
+    up(&ws.0, &j, &mut f, now);
+    f.runtime.as_mut().unwrap().session = Some("session-1".into());
+    f.read = Some(true);
+    now += 60;
+    let said = go(&ws.0, &j, &mut f, now);
+    assert!(
+        said.iter().any(|l| l.starts_with("widget#3@c1 ended before it was done: its session session-1 is the one job widget#1@a1 ran in")),
+        "{said:?}"
+    );
+    assert_eq!(done(&ws.0).len(), 1);
+}
+
+/// When what its PR holds cannot be read, nothing the review added to its
+/// memory file is kept - what it took out stays out - and that is said.
+#[test]
+fn a_review_whose_pr_cannot_be_read_keeps_nothing_it_added_to_its_memory() {
+    let ws = Ws::new("unreadable-pr");
+    let (j, t) = (reviewer(), t0());
+    let mut f = Fake::new();
+    f.fresh = true;
+    let mut now = t;
+    let mem = job_dir(&ws.0, "widget", "reviewer").join(MEMORY);
+    std::fs::create_dir_all(mem.parent().unwrap()).unwrap();
+    std::fs::write(
+        &mem,
+        "# Memory\n- the clock test is flaky\n- stale: old note\n",
+    )
+    .unwrap();
+    go(&ws.0, &j, &mut f, now);
+    f.heads(&[("widget#4", "d1")]);
+    review_up(&ws.0, &j, &mut f, &mut now, "widget#4@d1");
+    std::fs::write(
+        &mem,
+        "# Memory\n- the clock test is flaky\n- a line it wrote from what it read\n- another\n",
+    )
+    .unwrap();
+    f.unreadable = Some("its checkout of widget#4 is gone".into());
+    f.read = Some(true);
+    now += 60;
+    let said = go(&ws.0, &j, &mut f, now);
+    assert!(
+        said.iter().any(|l| l == "its PR's text could not be read (its checkout of widget#4 is gone), so the 2 lines the job added to its memory file were taken out"),
+        "{said:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&mem).unwrap(),
+        "# Memory\n- the clock test is flaky\n"
+    );
+}
+
+/// A head asked for by hand (`cel agent start reviewer`, through `cel
+/// pipeline review`) is a review like a trigger's - even one open before the
+/// reviewer first saw its PRs, which its trigger never fires - and one
+/// reviewed already is reviewed again, in a fresh session. One under review
+/// or waiting is left as it is.
+#[test]
+fn a_head_asked_for_by_hand_is_a_review_and_one_reviewed_already_is_reviewed_again() {
+    let ws = Ws::new("ask");
+    let (j, t) = (reviewer(), t0());
+    let mut f = Fake::new();
+    f.fresh = true;
+    let mut now = t;
+    f.heads(&[("widget#3", "c3")]);
+    let said = ask(
+        &ws.0, "widget", &j, "widget#3", "c3", "main", "A change", "", now,
+    )
+    .unwrap();
+    assert!(
+        said.starts_with("queued widget#3@c3 for widget-job-reviewer"),
+        "{said}"
+    );
+    // its first pass: widget#3 open already is its baseline, but asked for
+    assert_eq!(
+        go(&ws.0, &j, &mut f, now),
+        vec!["first seen: 1 trigger already there fires nothing; what comes after does"]
+    );
+    review_up(&ws.0, &j, &mut f, &mut now, "widget#3@c3");
+    assert!(f.tasks[0]
+        .2
+        .contains("Its title, as its author wrote it: A change"));
+    assert_eq!(
+        ask(&ws.0, "widget", &j, "widget#3", "c3", "main", "A change", "", now).unwrap(),
+        "widget-job-reviewer is reviewing widget#3@c3 now"
+    );
+    f.read = Some(true);
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+
+    // asked again at the same head: a second review, a session of its own
+    ask(
+        &ws.0, "widget", &j, "widget#3", "c3", "main", "A change", "", now,
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&ws.0, "widget", &j, "widget#3", "c3", "main", "A change", "", now).unwrap(),
+        "widget#3@c3 is waiting for widget-job-reviewer already"
+    );
+    review_up(&ws.0, &j, &mut f, &mut now, "widget#3@c3");
+    assert_eq!(
+        named(&ws.0, "launching"),
+        vec!["widget#3@c3", "widget#3@c3"]
+    );
+    assert_ne!(f.starts[0].unit, f.starts[1].unit);
+    assert_eq!(f.tasks.len(), 2);
+}
+
+/// A repo reviewer the owner stopped says how he starts it again - `cel
+/// pipeline resume` - and once he has, its next job starts it, in a fresh
+/// session.
+#[test]
+fn a_stopped_repo_reviewer_is_resumed_by_the_owner_and_its_next_job_starts_it() {
+    let ws = Ws::new("resume");
+    let (j, t) = (reviewer(), t0());
+    let mut f = Fake::new();
+    f.fresh = true;
+    let mut now = t;
+    go(&ws.0, &j, &mut f, now);
+    f.heads(&[("widget#5", "e1")]);
+    review_up(&ws.0, &j, &mut f, &mut now, "widget#5@e1");
+    f.now = AgentNow::Stopped("its Rex terminal was closed".into());
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+    f.heads(&[("widget#5", "e1"), ("widget#6", "f1")]);
+    now += 60;
+    go(&ws.0, &j, &mut f, now);
+    assert_eq!(f.told.len(), 1);
+    assert!(
+        f.told[0].1.contains(
+            "It stays stopped until the owner starts it again: cel pipeline resume widget reviewer"
+        ),
+        "{}",
+        f.told[0].1
+    );
+
+    assert_eq!(
+        resume(&ws.0, "widget", &j, now).unwrap(),
+        "widget-job-reviewer's jobs run again: the next starts it, in a fresh session"
+    );
+    // no runtime of a job is asked after any more: it is not running
+    f.now = AgentNow::Absent;
+    f.heads(&[("widget#5", "e1"), ("widget#6", "f1"), ("widget#7", "g1")]);
+    now += 60;
+    let said = go(&ws.0, &j, &mut f, now);
+    assert!(
+        said.iter().any(|l| l.starts_with("started widget#7@g1")),
+        "{said:?}"
+    );
+    assert_eq!(f.asked.last().unwrap(), &None);
+}
+
+/// A review that ends before it is done - its agent died, the owner
+/// stopped it, or its session was a resumed one - is screened all the
+/// same: what it copied of its PR into the memory file is gone, and the
+/// next review's baseline (and its handover) holds none of it.
+#[test]
+fn a_review_that_ends_before_it_is_done_leaves_none_of_its_pr_in_memory() {
+    for how in ["died", "stopped", "resumed"] {
+        let ws = Ws::new(&format!("ends-{how}"));
+        let (j, t) = (reviewer(), t0());
+        let mut f = Fake::new();
+        f.fresh = true;
+        let mut now = t;
+        let mem = job_dir(&ws.0, "widget", "reviewer").join(MEMORY);
+        go(&ws.0, &j, &mut f, now);
+        // a first review, done, in session-1
+        f.heads(&[("widget#1", "a1")]);
+        review_up(&ws.0, &j, &mut f, &mut now, "widget#1@a1");
+        f.read = Some(true);
+        now += 60;
+        go(&ws.0, &j, &mut f, now);
+        // the second copies its PR's diff into the memory file, beside a
+        // note of its own
+        f.heads(&[("widget#1", "a1"), ("widget#2", "b1")]);
+        f.diffs.insert(
+            "widget#2".into(),
+            vec![format!("let marker = \"{}\";", planted(2))],
+        );
+        review_up(&ws.0, &j, &mut f, &mut now, "widget#2@b1");
+        let m = std::fs::read_to_string(&mem).unwrap();
+        std::fs::write(
+            &mem,
+            format!(
+                "{m}- copied: let marker = \"{}\";\n- the build needs --locked\n",
+                planted(2)
+            ),
+        )
+        .unwrap();
+        match how {
+            "died" => f.now = AgentNow::Died("killed".into()),
+            "stopped" => f.now = AgentNow::Stopped("stopped in Rex".into()),
+            _ => {
+                f.runtime.as_mut().unwrap().session = Some("session-1".into());
+                f.read = Some(true);
+            }
+        }
+        now += 60;
+        let said = go(&ws.0, &j, &mut f, now);
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("widget#2@b1 ended before it was done")),
+            "{how}: {said:?}"
+        );
+        let after = std::fs::read_to_string(&mem).unwrap();
+        assert!(!after.contains(&planted(2)), "{how}: {after}");
+        assert!(
+            after.contains("- the build needs --locked"),
+            "{how}: {after}"
+        );
+        // the next review starts from it
+        if how == "stopped" {
+            resume(&ws.0, "widget", &j, now).unwrap();
+        }
+        f.now = AgentNow::Absent;
+        f.read = Some(false);
+        f.heads(&[("widget#1", "a1"), ("widget#2", "b1"), ("widget#3", "c1")]);
+        now += 60;
+        let said = go(&ws.0, &j, &mut f, now);
+        assert!(
+            said.iter().any(|l| l.starts_with("started widget#3@c1")),
+            "{how}: {said:?}"
+        );
+        let before =
+            std::fs::read_to_string(ws.0.join(".cel/recurring/widget/reviewer/3/memory.before"))
+                .unwrap();
+        assert!(!before.contains(&planted(2)), "{how}: {before}");
+        now += 60;
+        up(&ws.0, &j, &mut f, now);
+        assert!(!f.tasks.last().unwrap().2.contains(&planted(2)), "{how}");
+    }
 }

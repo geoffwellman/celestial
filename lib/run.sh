@@ -783,6 +783,111 @@ nothing to push.
 EOF
 }
 
+# THE REPO REVIEWER (docs/pipelines.md "The repo reviewer"): its product's
+# recurring job with role: reviewer, whose agent <product>-job-<id> reviews
+# each PR in a session of its own. These are the launch's halves of it; the
+# job's record is the run engine's (rust/crates/cel-pipeline/src/recurring.rs).
+
+# The review its job record is launching now - the key `<repo>#<n>@<head>`
+# of a `launching` event no later event of that key has followed - and the
+# agent whose PR it is when that agent asked for it (the latest `author`
+# its record holds for that PR), one TSV line; nothing when none is. A line
+# of the record that does not parse is skipped: the record is appended
+# under its lock, and a line read half-written is a later one's.
+_run_repo_review_key() { # <wsdir> <product> <job> -> key<TAB>author, or nothing
+  local f="$1/.cel/recurring/$2/$3/events.jsonl"
+  [ -f "$f" ] || return 0
+  jq -Rrn '[inputs | fromjson? | select(type == "object")] as $e
+    | ([range($e | length) | select($e[.].event == "launching")] | last) as $i
+    | if $i == null then empty else $e[$i] as $l
+      | if any($e[$i + 1:][]; .key == $l.key and (.event | IN("started", "done", "failed", "ended"))) then empty
+        else ($l.key | sub("@[^@]*$"; "")) as $pr
+          | [$l.key, ([$e[] | select(.event == "queued" and ((.key // "") | sub("@[^@]*$"; "")) == $pr and (.author // "") != "") | .author] | last // "")]
+          | @tsv end end' "$f"
+}
+
+# Its checkout: `review` in its job's folder, detached at the head of the
+# one PR this session reviews and made new for it. The last review's
+# checkout - of whatever PR, and whichever repo's - is removed first, so no
+# other PR's tree is there to read; only the memory file beside it carries
+# over. Fails, saying why, when the old one cannot go or the head cannot be
+# checked out.
+_run_repo_review_folder() { # <repodir> <path> <pr> <head>
+  local repodir="$1" path="$2" pr="$3" head="$4" common
+  mkdir -p -- "$(dirname -- "$path")" || { echo "cannot make its folder $(dirname -- "$path")"; return 1; }
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    common="$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    rm -rf -- "$path"
+    [ ! -e "$path" ] || { echo "the last review's checkout $path could not be removed"; return 1; }
+    [ -z "$common" ] || git --git-dir="$common" worktree prune >/dev/null 2>&1 || true
+  fi
+  git -C "$repodir" -c maintenance.auto=false fetch -q origin "pull/$pr/head" 2>/dev/null || true
+  git -C "$repodir" worktree add -q --detach "$path" "$head" 2>/dev/null \
+    || { echo "$head of #$pr could not be checked out in $path"; return 1; }
+}
+
+# What its session is told it is reading, in place of _run_reviewer_brief:
+# the same facts, and that a newer head is a job of its own, so its
+# checkout never moves.
+_run_repo_review_brief() { # <repo> <pr> <head> <base> <path> <agent>
+  cat <<EOF
+
+## This review
+You are $6, the repo reviewer of \`$1\`, in a fresh session for pull request
+#$2 alone: no conversation, checkout or mail of another PR's review reaches
+it. You are reading a checkout of your own, detached at its head, made new
+for this review; nothing moves it.
+
+- repo: \`$1\`, pull request: #$2
+- head you are reading: \`$3\` (in \`$5\`)
+- base you compare against: \`origin/$4\` - say "origin/$4", never "main" as a
+  directory, and anchor every claim about the base to that ref.
+
+Before you conclude anything, check the head has not moved:
+\`cel pr view $1#$2 --json\` (its \`head_sha\`). If it has, review the head you
+were given and say in your verdict that it is an older head - the newer one
+is a review of its own, in a session of its own, which the steward starts.
+Nothing here is a branch, so there is nothing to push.
+EOF
+}
+
+# THE PLAIN REVIEW GOES TO THE REPO REVIEWER where its product declares one:
+# `cel agent start reviewer --repo r --pr n` asks it for the PR at its head
+# (`cel pipeline review`), a job of its own in a fresh session, and opens no
+# pane. The agent whose PR it is, when that agent asks, is who its findings
+# go to. Exit 3, having done nothing, when the product has no repo reviewer
+# (no pipeline file, or none with a role: reviewer job), or when the PR's
+# own reviewer is live - it reads the PR's review alias, which no repo
+# reviewer's session may read beside it - so the PR's own reviewer starts,
+# or is reused, as before. A dry run asks the forge nothing.
+_run_repo_review_ask() { # <wsdir> <repo> <pr> <dry-run 0|1>
+  local wsdir="$1" repo="$2" pr="$3" dry="$4" product out rc=0 view head base title author="" roster
+  product="$(ws_product_of_repo "$wsdir" "$repo")"
+  [ -n "$product" ] && [ -f "$wsdir/.cel/pipelines/$product.yaml" ] || return 3
+  out="$(cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline review "$product" "$repo#$pr" --dry-run 2>&1)" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) return 3 ;;
+    *) die "cel agent start reviewer: ${out#cel pipeline review: }" ;;
+  esac
+  roster="$(cel_agent_list 2>/dev/null)" \
+    && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
+    || die "cel agent start reviewer: native inventory is unreadable - nothing queued"
+  ! printf '%s' "$roster" | jq -e --arg n "$(_run_agent_name "$repo/pr-$pr-review")" 'any(.result.agents[]; .name == $n)' >/dev/null || return 3
+  if [ "$dry" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+  have jq || die "cel agent start reviewer: jq is not on PATH"
+  view="$(forge_pr_view "$wsdir" "$repo" "$pr")" \
+    || die "cel agent start reviewer: cannot read $repo#$pr from its forge - nothing queued"
+  IFS=$'\x1f' read -r head base title < <(jq -r '[(.head_sha // ""), (.base_ref // ""), ((.title // "") | gsub("[\u001f\t\n\r]"; " "))] | join("\u001f")' <<<"$view")
+  [ -n "$head" ] || die "cel agent start reviewer: $repo#$pr has no head on its forge - nothing queued"
+  [ "${CEL_ROLE:-}" = solo ] && [ -n "${CEL_INBOX_ME:-}" ] && author="$CEL_INBOX_ME"
+  local -a args=(pipeline review "$product" "$repo#$pr" --head "$head" --base "$base" --title "$title")
+  [ -z "$author" ] || args+=(--author "$author")
+  out="$(cd "$wsdir" && "$CEL_ROOT/bin/cel" "${args[@]}" 2>&1)" \
+    || die "cel agent start reviewer: ${out#cel pipeline review: }"
+  c_ok "$out"
+}
+
 # IS A LANE RUNNING: its own name standing in its own directory
 # (.cel/solo/<product>/lane-<lane>, or below it - never a deleted one), as
 # `cel mode` reads it. 0 running, 1 not, 2 when the roster could not be read,
@@ -807,14 +912,16 @@ run_lane_running() { # <wsdir> <product> <lane> <agents-json>
 # `<product>-orch` saying the lane is down - the steward's lane-down note,
 # from the reviewer - and the PR is not stranded meanwhile. An unreadable
 # roster proves nothing: no copy.
-_run_reviewer_solo_brief() { # <wsdir> <repo> <pr> [focus] [kind]
+# THE REPO REVIEWER'S launch is not the asker's, so it names both: the agent
+# that asked (its job record's author) and the alias it signs with.
+_run_reviewer_solo_brief() { # <wsdir> <repo> <pr> [focus] [kind] [starter] [alias]
   local product; product="$(ws_product_of_repo "$1" "$2")"
   # Findings go to whoever owns the repo's PRs (ws_repo_pr_owner): the lane a
   # repo declares (repos[].lane), whoever started this reviewer; else the solo
   # agent that asked for it - the product's main agent, or the lane that
   # opened the PR.
-  local starter="" author me="<your alias>" fflag="" verdicts="approved|changes" ev=""
-  [ "${CEL_ROLE:-}" = solo ] && [ -n "${CEL_INBOX_ME:-}" ] && starter="$CEL_INBOX_ME"
+  local starter="${6:-}" author me="${7:-<your alias>}" fflag="" verdicts="approved|changes" ev=""
+  [ -n "$starter" ] || { [ "${CEL_ROLE:-}" = solo ] && [ -n "${CEL_INBOX_ME:-}" ] && starter="$CEL_INBOX_ME"; } || true
   author="$(ws_repo_pr_owner "$1" "$2" "$starter")"
   local lane down="" rc=0
   lane="$(ws_repo_lane "$1" "$2")"
@@ -3285,7 +3392,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
   local team="" member="" MEMBER_DIR="" MEMBER_PRODUCT="" MEMBER_ROLE="" MEMBER_FOCUS=""
   local MEMBER_REPO="" MEMBER_BRANCH="" MEMBER_WT="" MEMBER_BASE="" MEMBER_MODEL=""
-  local review_focus="" review_kind=""
+  local review_focus="" review_kind="" review_job="" review_inbox="" review_lane=""
   # The call as made: a plain `cel agent start reviewer` relaunches itself once per
   # reviewer the PR needs (_run_reviewer_set).
   local -a _run_argv=("$@")
@@ -3337,6 +3444,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
                  review_focus="$2"; review_kind=review; shift 2 ;;
       --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=qa; shift 2 ;;
+      --job)     review_job="$2"; shift 2 ;;
       *) die "cel agent start: unknown argument '$1'" ;;
     esac
   done
@@ -3344,6 +3452,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     || die "cel agent start: --focus names an extra PR reviewer's focus (cel agent start reviewer --repo r --pr n --focus f); a team member's comes from cel team add"
   [ "$review_kind" != qa ] || [ "$role" = reviewer ] \
     || die "cel agent start: --qa names a PR's QA agent (cel agent start reviewer --repo r --pr n --qa f); a team member's comes from cel team add"
+  [ -z "$review_job" ] || [ "$role" = reviewer ] \
+    || die "cel agent start: --job names the repo reviewer's job (cel agent start reviewer --repo r --pr n --job <id>), which its recurring job starts"
   # What was NAMED, before defaults fill it in: a Rex receipt's relaunch line
   # (_run_rex_relaunch) repeats only the owner's explicit choices.
   local profile_opt="$profile"
@@ -3459,7 +3569,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
   local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode=""
-  case "$role" in
+  # (the repo reviewer's review of one PR, --job, is a case of its own)
+  case "$role${review_job:+/job}" in
     "")
       alias_name="$repo/direct"
       cwd="$wsdir/repos/$repo"
@@ -3539,6 +3650,70 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
           || die "cel agent start lead: $lead_home_why - ask $(ws_product_home "$wsdir" "$product"), or pass --force"
       fi
       ;;
+    # THE REPO REVIEWER'S REVIEW OF ONE PR (docs/pipelines.md "The repo
+    # reviewer"): a fresh reviewer session of <product>-job-<id>, started by
+    # its recurring job for the PR and head its record is launching now -
+    # never another - that signs and reads mail as the PR's review alias,
+    # recorded in its Rex receipt (the receipt binds the session to that PR:
+    # cel_assert_reviewer_identity). It replaces the last review's runtime,
+    # and stands in a checkout of that head made new for this review
+    # (_run_repo_review_folder): nothing of another PR's review is left in
+    # its folder but the memory file. No pane per PR and no row in the
+    # reviewer registry: it is the product's, and outlives its PRs.
+    reviewer/job)
+      [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
+      [ -z "$review_focus" ] \
+        || die "cel agent start reviewer --job: the repo reviewer is a PR's plain reviewer - an extra reviewer or QA agent (--focus, --qa) starts as one of its own"
+      [[ "$review_job" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "cel agent start reviewer --job: '$review_job' is not a recurring job's id"
+      runtime=pi
+      [ -n "$(ws_review "$wsdir" runtime)$(ws_review "$wsdir" model)" ] \
+        || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      local rproduct job_key review_author=""
+      rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
+      [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
+      alias_name="$rproduct/job-$review_job"
+      [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
+        || die "cel agent start reviewer --job: its agent would be cut to $(_run_agent_name "$alias_name") (a name is at most 32 characters) - give the job a shorter id"
+      review_inbox="$(_run_agent_name "$repo/pr-$pr-review")"
+      job_key="$(_run_repo_review_key "$wsdir" "$rproduct" "$review_job")" \
+        || die "cel agent start reviewer --job: the record of $rproduct's job $review_job cannot be read"
+      IFS=$'\t' read -r job_key review_author <<<"$job_key"
+      case "$job_key" in
+        "$repo#$pr@"?*) review_head="${job_key#"$repo#$pr@"}" ;;
+        '') die "cel agent start reviewer --job: $rproduct-job-$review_job starts only the review its job record is launching, and it is launching none - ask for one with cel agent start reviewer --repo $repo --pr $pr" ;;
+        *) die "cel agent start reviewer --job: $rproduct-job-$review_job's job record is launching $job_key, not $repo#$pr - one review at a time" ;;
+      esac
+      rolefile="$CEL_ROOT/core/roles/pr-reviewer.md"
+      session_backend=rex
+      repodir="$wsdir/repos/$repo"
+      review_lane="$(ws_solo_dir "$wsdir" "$rproduct")/lane-job-$review_job"
+      cwd="$review_lane/review" review_path="$review_lane/review"
+      if [ "$dry_run" -eq 0 ]; then
+        have jq || die "cel agent start reviewer: jq is not on PATH"
+        local facts why roster rf
+        # The PR's own reviewer, live from before its product had a repo
+        # reviewer, reads the PR's review alias: it reviews the PR until it
+        # is retired, and no session reads that mailbox beside it.
+        roster="$(cel_agent_list 2>/dev/null)" \
+          && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
+          || die "cel agent start reviewer --job: native inventory is unreadable - nothing changed"
+        ! printf '%s' "$roster" | jq -e --arg n "$review_inbox" 'any(.result.agents[]; .name == $n)' >/dev/null \
+          || die "cel agent start reviewer --job: $repo#$pr's own reviewer $review_inbox is live and reads its mail - it reviews $repo#$pr until it is retired (cel agent stop reviewer $repo#$pr)"
+        facts="$(_run_reviewer_pr_facts "$wsdir" "$repo" "$pr")" \
+          || die "cel agent start reviewer --job: cannot read $repo#$pr from its forge - nothing changed"
+        review_base="${facts#*$'\t'}"
+        # A first runtime is admitted against the box agent budget; one that
+        # replaces the last review's adds nothing to the box.
+        rf="$(_rex_file "$(_run_agent_name "$alias_name")")"
+        if ! { [ -f "$rf" ] && _rex_receipt_valid "$rf" && _rex_live "$rf"; }; then
+          local budget_why
+          budget_why="$(budget_admit reviewer "$roster")" \
+            || die "cel agent start reviewer --job: $budget_why - nothing changed"
+        fi
+        why="$(_run_repo_review_folder "$repodir" "$review_path" "$pr" "$review_head")" \
+          || die "cel agent start reviewer --job: $why"
+      fi
+      ;;
     reviewer)
       [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
       # AN EXTRA REVIEWER (--focus) or QA AGENT (--qa) is one of the packs
@@ -3564,6 +3739,15 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       if [ -z "$review_focus" ] && [ -z "${_run_review_one:-}" ]; then
         _run_reviewer_set "$wsdir" "$repo" "$pr" "$dry_run" "${_run_argv[@]:1}"
         return $?
+      fi
+      # THE REPO REVIEWER TAKES THE PLAIN REVIEW where its product's pipeline
+      # declares one: the PR at its head is queued as a job of that reviewer -
+      # a fresh session for this PR alone - and no pane opens for it. Extra
+      # reviewers and QA agents still start as their own (_run_reviewer_set).
+      if [ -z "$review_focus" ]; then
+        local ask_rc=0
+        _run_repo_review_ask "$wsdir" "$repo" "$pr" "$dry_run" || ask_rc=$?
+        [ "$ask_rc" = 3 ] || return "$ask_rc"
       fi
       [ -z "$review_runtime" ] || [ "$review_runtime" = pi ] \
         || c_warn "cel agent start reviewer: workspace '$(ws_name "$wsdir")' sets review.runtime: $review_runtime, which is ignored - reviewers run on pi, the runtime that delivers mail to an idle reviewer; review.model still applies (set review.runtime: pi, or remove it)"
@@ -3899,7 +4083,10 @@ $(_run_lead_brief "$wsdir" "$product")"
 $(_run_lane_brief "$product" "$lane" "$agent_name")"
   # The facts about THIS pull request ride with the role body rather than
   # waiting for an orchestrator to type them.
-  if [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ]; then
+  if [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ] && [ -n "$review_job" ]; then
+    RUN_BODY="$RUN_BODY
+$(_run_repo_review_brief "$repo" "$pr" "$review_head" "$review_base" "$review_path" "$agent_name")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "" "" "$review_author" "$review_inbox")"
+  elif [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ]; then
     RUN_BODY="$RUN_BODY
 $(_run_reviewer_brief "$repo" "$pr" "$review_head" "$review_base" "$review_path")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind")"
   fi
@@ -3927,6 +4114,9 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   if [ "$role" = "reviewer" ]; then
     bodyfile="$wsdir/.cel/reviews/pr-$pr/${review_focus:+$review_focus.}role-reviewer.md"
     [ "$review_kind" != qa ] || bodyfile="$wsdir/.cel/reviews/pr-$pr/$(review_slot "$review_focus" qa).role-reviewer.md"
+    # The repo reviewer's stands in its job's folder, this review's brief
+    # written over the last one's.
+    [ -z "$review_job" ] || bodyfile="$review_lane/role-reviewer.md"
   fi
   [ "$role" = member ] && bodyfile="$MEMBER_DIR/members/$member.role-member.md"
   # A lead's stands beside its directory: .cel/products/<p>/role-lead.md.
@@ -4005,10 +4195,11 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     # this launch.
     lead) inbox_me="$agent_name"; LAUNCH_ENV_EXTRA=("CEL_PRODUCT=$product") ;;
     # Pane alias is the reader identity, passed explicitly so delivery never
-    # depends on the pane's cwd.
+    # depends on the pane's cwd. The repo reviewer's session reads its PR's
+    # review alias, and its receipt says so (_REX_INBOX): it signs with it.
     # Its checkout is the one directory its git -C may name (lib/guard.sh),
     # and its cargo builds go outside it (_run_reviewer_cargo_target).
-    reviewer) inbox_me="$agent_name"
+    reviewer) inbox_me="${review_inbox:-$agent_name}"
       LAUNCH_ENV_EXTRA=("CEL_REVIEW_CHECKOUT=$(printf '%q' "$cwd")" "CARGO_TARGET_DIR=$(printf '%q' "$(_run_reviewer_cargo_target "$repo")")") ;;
     # A team member: its alias is its mailbox, and the guard reads its team
     # and role from these.
@@ -4035,6 +4226,16 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       "cel agent start $role${product:+ --product $product} --workspace $(ws_name "$wsdir")" \
       "or name and adopt it: cel ws up $(ws_name "$wsdir")" "$wsdir"
     resume_session="$RESUME_SESSION"; restart_pane="$RESTART_PANE"
+  fi
+  # THE REPO REVIEWER'S NEXT REVIEW REPLACES ITS LAST: the runtime of the
+  # job before (idle, its job done) is stopped in place once this one has
+  # started, never resumed - this one is a fresh session.
+  local _REX_INBOX="$review_inbox"
+  if [ -n "$review_job" ]; then
+    local job_rf; job_rf="$(_rex_file "$agent_name")"
+    if [ -f "$job_rf" ] && _rex_receipt_valid "$job_rf" && _rex_live "$job_rf"; then
+      restart_pane="$(jq -r '.pane_id // ""' "$job_rf")"
+    fi
   fi
   # The line a restart types or scripts is built for its pane's host.
   if _run_restart_backend "$restart_pane"; then
@@ -4181,7 +4382,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || return $?
     [ -z "$lane" ] || _run_lane_choices_commit "$cwd" "$lane_profile_explicit" "$lane_model_explicit" "$runtime" "$dry_run" || return $?
     if [ "$role" = reviewer ]; then
-      reviewers_record "$wsdir" "$repo" "$pr" "$_REX_PANE" "$agent_name" "$review_path" "$repodir" "$review_head" "$review_focus" "$review_kind"
+      [ -n "$review_job" ] || reviewers_record "$wsdir" "$repo" "$pr" "$_REX_PANE" "$agent_name" "$review_path" "$repodir" "$review_head" "$review_focus" "$review_kind"
     fi
     # A member is reported up only once the inventory shows that exact agent
     # in that terminal; exit 3 as for herdr below.

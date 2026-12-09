@@ -70,6 +70,7 @@ const JOB: &[&str] = &[
     "id",
     "about",
     "trigger",
+    "role",
     "runs_on",
     "profile",
     "env",
@@ -1328,6 +1329,37 @@ fn job(ck: &mut Ck, at: &str, o: &Map<String, Value>) -> Option<Job> {
         None => Some(RunsOn::Host),
         Some(v) => runs_on(ck, &join(at, "runs_on"), v),
     };
+    // THE REPO REVIEWER (docs/pipelines.md "The repo reviewer"): a job whose
+    // agent reviews each new head of each PR, so its trigger is pr_head, and
+    // it runs on this host, beside the clones its reviews check out.
+    let role = match o.get("role") {
+        None => Some(JobRole::Solo),
+        Some(v) => text(ck, &join(at, "role"), v).and_then(|r| match r.as_str() {
+            "solo" => Some(JobRole::Solo),
+            "reviewer" => Some(JobRole::Reviewer),
+            r => {
+                ck.bad(
+                    &join(at, "role"),
+                    format!("\"{r}\" is not a job's role: solo (a lane of the product's own agent, the default) or reviewer (the product's repo reviewer)"),
+                );
+                None
+            }
+        }),
+    };
+    if role == Some(JobRole::Reviewer) {
+        if trigger.as_ref().is_some_and(|t| *t != Trigger::PrHead) {
+            ck.bad(
+                &join(at, "trigger"),
+                "a reviewer's jobs are each PR's new heads: its trigger is pr_head",
+            );
+        }
+        if matches!(runs, Some(RunsOn::Sandbox { .. })) {
+            ck.bad(
+                &join(at, "runs_on"),
+                "a reviewer runs on this host, beside the clones its reviews check out: leave runs_on out",
+            );
+        }
+    }
     let envs = match (o.get("env"), runs.as_ref()) {
         (Some(v), Some(r)) => env(
             ck,
@@ -1350,6 +1382,7 @@ fn job(ck: &mut Ck, at: &str, o: &Map<String, Value>) -> Option<Job> {
         id,
         about,
         trigger: trigger?,
+        role: role?,
         runs_on: runs?,
         profile,
         env: envs,
@@ -1572,6 +1605,15 @@ pub fn check(doc: &Value, stem: Option<&str>) -> Result<Pipeline, Vec<Problem>> 
                     }
                 };
                 if let Some(j) = job(&mut ck, &at, jo) {
+                    if j.role == JobRole::Reviewer {
+                        if let Some(r) = jobs.iter().find(|r: &&Job| r.role == JobRole::Reviewer) {
+                            ck.bad(
+                                &format!("{at}.role"),
+                                format!("\"{}\" is the product's repo reviewer already: a pipeline has one reviewer job", r.id),
+                            );
+                            continue;
+                        }
+                    }
                     jobs.push(j);
                 }
             }

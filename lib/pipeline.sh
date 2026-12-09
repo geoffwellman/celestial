@@ -9,14 +9,19 @@
 #       start solo --lane`, on this host or in a sandbox (--sandbox, whose
 #       capped model token may use the profile's model); with --restart
 #       --fresh, a recurring job's agent in a fresh session
+#   pipeline_review_launch <ws> <product> <job> <repo> <pr> <profile|"">
+#       the repo reviewer's fresh session for one PR's review (`cel agent
+#       start reviewer --job`)
 #   pipeline_detach <unit> <dir> <cwd> exact <cmd> [K=V...]
 #   pipeline_detach <unit> <dir> <cwd> cel <cmd>
 #   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <timeout-secs> <cmd> [K=V...]
 #       a step's command, detached from the steward's tick
 #   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
+#   pipeline_detach <unit> <dir> <cwd> review <secs> <product> <job> <repo> <pr> <profile|"">
 #   pipeline_detach <unit> <dir> <cwd> end <secs> <product> <lane>
-#       an agent started (pipeline_launch), or a one-time step's agent shut
-#       down (pipeline_end_agent), detached the same way and stopped after <secs>
+#       an agent started (pipeline_launch, pipeline_review_launch), or a
+#       one-time step's agent shut down (pipeline_end_agent), detached the
+#       same way and stopped after <secs>
 #   pipeline_stop <unit> <dir>   a step's command stopped: its timeout passed
 #   pipeline_agent_gone <ws> <product> <lane> <provider|"">
 #       why a one-time step's agent is gone, or nothing while it is not
@@ -37,13 +42,16 @@
 #       the verdict recorded for the PR, and its forge's review decision
 #   pipeline_adopt_checks <ws> <repo> <n>    the PR's checks
 #       what `cel pipeline adopt` reads (adopt.rs calls these): reads only
-#   pipeline_job_heads <ws> <product>        its open PRs ready for review, with their heads
+#   pipeline_job_heads <ws> <product>        its open PRs ready for review, with their heads, bases and titles
 #   pipeline_job_issues <ws> <product>       its open issues
 #   pipeline_job_agent <ws> <product> <lane> <provider|""> <pid|""> <pid-start|"">
 #       how a recurring job's agent is now: running (idle, working), never
 #       started, died, or stopped by the owner
-#   pipeline_job_runtime <ws> <product> <lane>   its running runtime's pid and start
-#   pipeline_job_read <ws> <agent> <fp>      has it read the mail of that key
+#   pipeline_job_runtime <ws> <product> <lane>   its running runtime: pid, start, mailbox, session
+#   pipeline_job_read <ws> <mailbox> <fp>    has it read the mail of that key
+#   pipeline_job_reviewed <ws> <repo> <n> <head> <base> <since>
+#       what a repo reviewer's review left: the PR's verdict recorded since,
+#       and the lines of its diff, which its memory file may not copy
 #       what a recurring job reads (recurring.rs calls these): reads only
 [ -n "${_CEL_PIPELINE:-}" ] && return 0
 _CEL_PIPELINE=1
@@ -82,6 +90,21 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--restar
   ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
 }
 
+# THE REPO REVIEWER'S SESSION FOR ONE PR (docs/pipelines.md "The repo
+# reviewer"): a fresh reviewer session of the product's repo reviewer, for
+# <repo>#<pr> at the head its job record is starting - `cel agent start
+# reviewer --job`, which refuses any other - always in Rex, as a step's agent
+# is (its receipt binds the session to the PR, and its runtime is replaced
+# whole by the next review).
+pipeline_review_launch() { # <ws> <product> <job> <repo> <pr> <profile|"">
+  local ws="$1" product="$2" job="$3" repo="$4" pr="$5" profile="$6"
+  local -a args=(agent start reviewer --repo "$repo" --pr "$pr" --job "$job" --session-backend rex)
+  [ -z "$profile" ] || args+=(--profile "$profile")
+  [ "$(ws_product_of_repo "$ws" "$repo")" = "$product" ] \
+    || { echo "$repo is not a repo of $product, so its repo reviewer does not review it"; return 1; }
+  ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
+}
+
 # '...', for any sh (a sandbox's sh may be dash, which has no $'...').
 _pipeline_q() { local s="$1"; printf "'%s'" "${s//\'/\'\\\'\'}"; }
 
@@ -109,11 +132,13 @@ printf "%s\n" "$r" >"$d/.exit" && mv -f "$d/.exit" "$d/exit"'
 #             <max-usd>, stopped there after <timeout-secs>, the commit put
 #             in <ref> (else the checkout's HEAD)
 #   launch    a one-time step's agent started (pipeline_launch), so a slow
-#   end       `cel agent start` never holds the tick; and shut down when its
-#             step ends (pipeline_end_agent). Each is cel's own, stopped -
-#             with everything in its process group - after <secs>, and runs
-#             with the environment the steward's own unit has (a login
-#             shell's, as lib/steward_timer.sh starts the tick)
+#   review    `cel agent start` never holds the tick - or the repo
+#   end       reviewer's session for one PR (pipeline_review_launch); and
+#             shut down when its step ends (pipeline_end_agent). Each is
+#             cel's own, stopped - with everything in its process group -
+#             after <secs>, and runs with the environment the steward's own
+#             unit has (a login shell's, as lib/steward_timer.sh starts the
+#             tick)
 pipeline_detach() {
   local unit="$1" dir="$2" cwd="$3" mode="$4" bash_bin cmd login=""
   shift 4
@@ -138,10 +163,10 @@ pipeline_detach() {
       [ -z "$ref" ] || cmd+=" --ref $(_pipeline_q "$ref")"
       [[ ! "$secs" =~ ^[1-9][0-9]*$ ]] || cmd+=" --timeout $(_pipeline_q "$secs")"
       run=("$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$cmd") ;;
-    launch|end)
+    launch|review|end)
       local secs="$1" f=pipeline_launch a
       shift
-      [ "$mode" = launch ] || f=pipeline_end_agent
+      case "$mode" in review) f=pipeline_review_launch ;; end) f=pipeline_end_agent ;; esac
       [[ "$secs" =~ ^[1-9][0-9]*$ ]] || { echo "pipeline_detach $mode: '$secs' is not a number of seconds"; return 2; }
       cmd="CEL_ROOT=$(_pipeline_q "$CEL_ROOT") exec timeout --kill-after=10 $secs $(_pipeline_q "$bash_bin") -c"
       cmd+=" $(_pipeline_q ". \"\$CEL_ROOT/lib/pipeline.sh\" && $f \"\$@\"") cel-$mode $(_pipeline_q "$cwd")"
@@ -527,8 +552,9 @@ pipeline_adopt_review() { # <ws> <repo> <n> <head>
 # WHAT A RECURRING JOB READS (docs/pipelines.md "Recurring jobs";
 # rust/crates/cel-pipeline/src/recurring.rs calls these): its triggers from
 # the product's repos' forges through lib/forge.sh - its read operations
-# only - and how its agent is, from the agent list, its Rex record and its
-# sandbox. Nothing here writes, to the forge or to this host.
+# only - how its agent is, from the agent list, its Rex record and its
+# sandbox, and what a repo reviewer's review left. Nothing here writes, to
+# the forge or to this host.
 
 # The product's repos that this workspace declares.
 _pipeline_job_repos() { # <ws> <product>
@@ -536,14 +562,16 @@ _pipeline_job_repos() { # <ws> <product>
 }
 
 # Every open PR of <product>'s repos that is ready for review (not a draft),
-# with its head: [{pr: "<repo>#<n>", head}]. A repo with as many open PRs as
-# are read at once is refused, as adopt's is.
+# with its head, the branch it merges into and its title: [{pr:
+# "<repo>#<n>", head, base, title}]. A repo with as many open PRs as are
+# read at once is refused, as adopt's is.
 pipeline_job_heads() { # <ws> <product>
   local ws="$1" repo out all='[]'
   for repo in $(_pipeline_job_repos "$ws" "$2"); do
     out="$(pipeline_adopt_open "$ws" "$repo")" || { [ -z "$out" ] || echo "$out"; return 1; }
     all="$(jq -c --arg r "$repo" --argjson o "$out" \
-      '. + [$o[] | select(.draft != true and (.head_sha // "") != "") | {pr: "\($r)#\(.number)", head: .head_sha}]' <<<"$all")" || return 1
+      '. + [$o[] | select(.draft != true and (.head_sha // "") != "")
+        | {pr: "\($r)#\(.number)", head: .head_sha, base: (.base_ref // ""), title: (.title // "")}]' <<<"$all")" || return 1
   done
   printf '%s\n' "$all"
 }
@@ -612,21 +640,59 @@ pipeline_job_agent() { # <ws> <product> <lane> <provider|""> <pid|""> <pid-start
   esac
 }
 
-# The pid and start time of its running runtime, from its Rex record, or
-# nothing while none runs.
+# Its running runtime, from its Rex record - its pid and start time, the
+# mailbox it reads (a repo reviewer's session reads its PR's review alias,
+# any other agent its own name) and the session its runtime has said it runs
+# (none yet: empty) - one TSV line, or nothing while none runs.
 pipeline_job_runtime() { # <ws> <product> <lane>
   local f
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
   f="$(_rex_file "$(cel_alias_norm "$2/$3")")"
   [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" || return 0
-  jq -r '[(.pid | tostring), .pid_start] | @tsv' "$f"
+  jq -r '[(.pid | tostring), .pid_start, (.inbox // .name), (.agent_session.value // "" | tostring)] | @tsv' "$f"
 }
 
-# `read` once <agent> has read the mail of condition key <fp> (its cursor is
-# past it), `unread` while it has not. Looking moves no cursor.
-pipeline_job_read() { # <ws> <agent> <fp>
+# `read` once <mailbox> has read the mail of condition key <fp> (its cursor
+# is past it), `unread` while it has not. Looking moves no cursor.
+pipeline_job_read() { # <ws> <mailbox> <fp>
   local u
   u="$(inbox_unread_json "$(ws_name "$1")" "$2")" || return 1
   if jq -se --arg fp "$3" 'any(.[]; .fp == $fp)' <<<"$u" >/dev/null 2>&1; then echo unread; else echo read; fi
+}
+
+# WHAT A REPO REVIEWER'S REVIEW LEFT (docs/pipelines.md "The repo reviewer";
+# recurring.rs screens its memory file with it): the verdict <repo>#<n>'s
+# reviewer recorded since <since> (the record `cel pr review` writes, its
+# plain slot: lib/solo.sh), and the PR's text its memory file may not copy -
+# each line its diff adds or takes out, from the workspace's own clone:
+# <head> against its merge base with origin/<base>, both commits, so nothing
+# the review did to its checkout changes them - and each line of the mail
+# its review alias sent since <since> (its findings). {verdict, head, note,
+# text}. Fails, saying why, when that text cannot be read: then nothing the
+# review added to its memory file is kept.
+pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
+  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" repodir rec at mb box sent=""
+  # shellcheck source=lib/solo.sh
+  . "${BASH_SOURCE[0]%/*}/solo.sh"
+  repodir="$ws/repos/$repo"
+  [ -n "$base" ] || { echo "the branch $repo#$n merges into is not known"; return 1; }
+  git -C "$repodir" cat-file -e "$head^{commit}" 2>/dev/null \
+    || { echo "its head $head is not in $repodir"; return 1; }
+  mb="$(git -C "$repodir" merge-base "refs/remotes/origin/$base" "$head" 2>/dev/null)" \
+    || { echo "$head has no merge base with origin/$base in $repodir"; return 1; }
+  rec="$(solo_review_get "$ws" "$repo" "$n")"
+  at="$(jq -r '.at // ""' <<<"${rec:-null}" 2>/dev/null)"
+  if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
+  box="$(_inbox_file "$(ws_name "$ws")")"
+  if [ -e "$box" ]; then
+    sent="$(jq -Rr --arg f "$(cel_alias_norm "$repo/pr-$n-review")" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
+      'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' "$box" 2>/dev/null)" \
+      || { echo "the mail its review alias sent cannot be read from $box"; return 1; }
+  fi
+  { git -C "$repodir" diff --no-color --no-ext-diff -U0 "$mb" "$head" 2>/dev/null \
+      | sed -n '/^\(+++\|---\) \(a\/\|b\/\|\/dev\/null\)/d; s/^[-+]//p'
+    [ -z "$sent" ] || printf '%s\n' "$sent"; } \
+    | jq -Rn --argjson r "$rec" \
+      '{verdict: ($r.verdict // null), head: ($r.head // null), note: ($r.note // ""), text: [inputs]}'
 }

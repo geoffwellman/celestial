@@ -32,9 +32,24 @@
 //! An agent that died - killed, crashed - was not stopped: the next job
 //! starts it in a fresh session.
 //!
+//! THE REPO REVIEWER (docs/pipelines.md "The repo reviewer"): a `pr_head`
+//! job with `role: reviewer`. Each job is one review of one PR at one head,
+//! in a fresh REVIEWER session of the same agent: `cel agent start reviewer
+//! --repo <repo> --pr <n> --job <id>`, which signs and reads mail as that
+//! PR's review alias (`<repo>-pr-<n>-review`) and nothing else. Its handover
+//! is that PR's alone - its number, head, base and title, and its own
+//! earlier verdicts from this record - and its memory file, which carries
+//! the repo's conventions and recurring findings across PRs and NEVER a
+//! PR's text: when a review ends, however it ends, every line it added that
+//! copies a line of the PR's diff, its title, its verdict's note or the
+//! findings its review alias mailed is taken out ([`screen_review`]). A head
+//! asked for by hand (`cel agent start reviewer`, through [`ask`]) is a job
+//! too.
+//!
 //! Each job's record is `<ws>/.cel/recurring/<product>/<job>/events.jsonl`,
 //! one JSON event a line, appended under its lock; what it is now is read
-//! from it alone.
+//! from it alone. A job that ends records the session it ran in, and one
+//! whose session an earlier job ran in was resumed, not fresh: it ends so.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -47,7 +62,7 @@ use serde_json::{json, Map, Value};
 
 use crate::check::check;
 use crate::load;
-use crate::model::{Job, RunsOn, Trigger};
+use crate::model::{Job, JobRole, RunsOn, Trigger};
 use crate::run::dur;
 use crate::steps::{exit_of, last_words, Exit, LAUNCH_SECS};
 
@@ -87,31 +102,89 @@ pub fn job_key(product: &str, job: &str, seq: u32) -> String {
 /// What the run engine does outside a job's record, through cel's own
 /// commands ([`crate::hands::Host`]), or a test's.
 pub trait Jobs {
-    /// Every open PR of `product`'s repos that is ready for review, with its
-    /// head: (`<repo>#<n>`, sha).
-    fn heads(&mut self, product: &str) -> Result<Vec<(String, String)>, String>;
+    /// Every open PR of `product`'s repos that is ready for review, at its
+    /// head.
+    fn heads(&mut self, product: &str) -> Result<Vec<Head>, String>;
     /// Every open issue of `product`'s repos: (`<repo>#<n>`, title).
     fn issues(&mut self, product: &str) -> Result<Vec<(String, String)>, String>;
     /// How the job's agent is now; `last` is the pid and start time of the
     /// runtime its last job started, by which a runtime no longer running
     /// is told stopped from dead.
     fn agent(&mut self, a: &JobAgent, last: Option<&(i64, String)>) -> AgentNow;
-    /// The pid and start time of the job's agent's running runtime.
-    fn runtime(&mut self, a: &JobAgent) -> Option<(i64, String)>;
-    /// Has agent `to` read the mail of condition key `fp`? None when that
+    /// The job's agent's running runtime, from its Rex record.
+    fn runtime(&mut self, a: &JobAgent) -> Option<Runtime>;
+    /// Has mailbox `to` read the mail of condition key `fp`? None when that
     /// cannot be told.
     fn read(&mut self, to: &str, fp: &str) -> Option<bool>;
     /// Starts a fresh session of the job's agent, detached from the tick
     /// as a one-time agent's launch is: its pid, its output and its exit
     /// code go into `s.dir`.
     fn start(&mut self, s: &JobStart) -> Result<(), String>;
-    /// Mails agent `to` its job `text`, from the steward, with condition key
-    /// `fp`.
+    /// Mails mailbox `to` its job `text`, from the steward, with condition
+    /// key `fp`.
     fn task(&mut self, to: &str, fp: &str, text: &str) -> Result<(), String>;
     /// Tells agent `to` something, by mail from the steward.
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String>;
+    /// What a repo reviewer's job `r`, started at `since`, left: the verdict
+    /// recorded for its PR since then, and the PR's own text against `base`.
+    fn reviewed(&mut self, r: &Review, base: &str, since: i64) -> Result<Reviewed, String>;
     /// Is this tick's time spent? No job starts then.
     fn late(&mut self) -> bool;
+}
+
+/// An open PR ready for review, as a `pr_head` trigger reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// `<repo>#<n>`.
+    pub pr: String,
+    pub head: String,
+    /// The branch it would merge into.
+    pub base: String,
+    /// Its title, as its author wrote it.
+    pub title: String,
+}
+
+/// A job agent's running runtime: its pid and start time, the mailbox it
+/// reads, and the session its runtime said it runs once it has said one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runtime {
+    pub pid: i64,
+    pub start: String,
+    pub inbox: String,
+    pub session: Option<String>,
+}
+
+/// What a repo reviewer's job reviews: one PR at one head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub repo: String,
+    pub pr: u64,
+    pub head: String,
+}
+
+impl Review {
+    /// The review a `pr_head` key `<repo>#<n>@<head>` names.
+    pub fn of(key: &str) -> Option<Review> {
+        let (pr, head) = key.split_once('@')?;
+        let (repo, n) = pr.rsplit_once('#')?;
+        Some(Review {
+            repo: repo.to_string(),
+            pr: n.parse().ok()?,
+            head: head.to_string(),
+        })
+    }
+}
+
+/// What a review job left: the verdict its PR's reviewer recorded since the
+/// job started (word, the head it judged, its note), and the PR's own text -
+/// the lines of its diff and of the mail its review alias sent since then
+/// (its findings) - that its memory file may not copy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reviewed {
+    pub verdict: Option<String>,
+    pub head: Option<String>,
+    pub note: String,
+    pub text: Vec<String>,
 }
 
 /// A job's agent: lane `lane` of `product`'s agent, named `agent`, in a
@@ -132,6 +205,8 @@ pub struct JobStart {
     pub agent: String,
     pub profile: Option<String>,
     pub sandbox: Option<String>,
+    /// A repo reviewer's job: the PR and head its session reviews.
+    pub review: Option<Review>,
     /// Where its launch writes its pid, output and exit code.
     pub dir: PathBuf,
     /// A name for its launch alone (its user unit's).
@@ -310,13 +385,16 @@ fn field(s: &str, lo: u32, hi: u32) -> Option<Vec<bool>> {
 }
 
 /// What a trigger fired: its key, the subject a newer key supersedes an
-/// older one of, what it is in words, and a schedule's minute.
+/// older one of, what it is in words, a schedule's minute, and - for a PR's
+/// head - the branch it merges into and its title.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Fired {
     key: String,
     subject: String,
     what: String,
     slot: Option<i64>,
+    base: String,
+    title: String,
 }
 
 /// A key waiting for its job.
@@ -324,17 +402,33 @@ struct Fired {
 struct Queued {
     key: String,
     what: String,
+    base: String,
+    title: String,
 }
 
 /// The job running now: started (detached) at `at`, its session up once
-/// `runtime` is known.
+/// `runtime` is known, mailed at `inbox`.
 #[derive(Clone, Debug)]
 struct Current {
     key: String,
     what: String,
+    base: String,
+    title: String,
     seq: u32,
     at: i64,
     runtime: Option<(i64, String)>,
+    inbox: String,
+}
+
+/// A job that ended done: its key and the session it ran in, and - for a
+/// review - the verdict its PR's reviewer recorded, at its head, with its
+/// note.
+#[derive(Clone, Debug)]
+struct Done {
+    key: String,
+    verdict: Option<String>,
+    head: Option<String>,
+    note: String,
 }
 
 /// A job's record, as its events say.
@@ -354,6 +448,14 @@ struct State {
     /// Why its triggers could not be read, as last said: said again only
     /// once it changes, or after they were read.
     unreadable: Option<String>,
+    /// The jobs done, oldest first.
+    done: Vec<Done>,
+    /// Each session a job ran in: (its job's seq, the session, its key).
+    ran: Vec<(u32, String, String)>,
+    /// The seq of the last job that ended with its memory file not screened
+    /// (its end says no `screened`): a repo reviewer's next launch drops
+    /// every line that review added before it takes its baseline.
+    unscreened: Option<u32>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -363,6 +465,13 @@ fn s(v: &Value, k: &str) -> String {
         .to_string()
 }
 
+fn opt_s(v: &Value, k: &str) -> Option<String> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+}
+
 impl State {
     fn apply(&mut self, e: &Value) {
         let key = s(e, "key");
@@ -370,6 +479,11 @@ impl State {
             .get("at")
             .and_then(Value::as_str)
             .and_then(time::parse_iso)
+            .unwrap_or(0);
+        let seq = e
+            .get("seq")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0);
         match e.get("event").and_then(Value::as_str).unwrap_or_default() {
             "baseline" => {
@@ -394,28 +508,34 @@ impl State {
                 self.queue.push(Queued {
                     key,
                     what: s(e, "what"),
+                    base: s(e, "base"),
+                    title: s(e, "title"),
                 });
             }
             "superseded" | "skipped" => self.queue.retain(|q| q.key != key),
             "launching" => {
-                let what = self
+                let q = self
                     .queue
                     .iter()
                     .find(|q| q.key == key)
-                    .map_or_else(|| s(e, "what"), |q| q.what.clone());
+                    .cloned()
+                    .unwrap_or_else(|| Queued {
+                        key: key.clone(),
+                        what: s(e, "what"),
+                        base: String::new(),
+                        title: String::new(),
+                    });
                 self.queue.retain(|q| q.key != key);
-                let seq = e
-                    .get("seq")
-                    .and_then(Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(0);
                 self.seq = self.seq.max(seq);
                 self.current = Some(Current {
                     key,
-                    what,
+                    what: q.what,
+                    base: q.base,
+                    title: q.title,
                     seq,
                     at,
                     runtime: None,
+                    inbox: String::new(),
                 });
             }
             "started" => {
@@ -425,22 +545,68 @@ impl State {
                 );
                 if let Some(c) = self.current.as_mut() {
                     c.runtime = Some(rt.clone());
+                    c.inbox = s(e, "inbox");
+                }
+                if let Some(session) = opt_s(e, "session") {
+                    self.ran.push((seq, session, key));
                 }
                 self.last = Some(rt);
                 self.said = false;
             }
-            "failed" | "done" | "ended" => {
-                self.queue.retain(|q| q.key != key);
-                if self.current.as_ref().is_some_and(|c| c.key == key) {
-                    self.current = None;
+            "done" => {
+                if let Some(session) = opt_s(e, "session") {
+                    if !self.ran.iter().any(|(n, x, _)| *n == seq && *x == session) {
+                        self.ran.push((seq, session, key.clone()));
+                    }
                 }
+                self.done.push(Done {
+                    key: key.clone(),
+                    verdict: opt_s(e, "verdict"),
+                    head: opt_s(e, "head"),
+                    note: s(e, "note"),
+                });
+                self.unscreened = e.get("screened").is_none().then_some(seq);
+                self.ended(&key);
             }
+            "failed" | "ended" => {
+                if let Some(n) = self
+                    .current
+                    .as_ref()
+                    .filter(|c| c.key == key)
+                    .map(|c| c.seq)
+                {
+                    self.unscreened = e.get("screened").is_none().then_some(n);
+                }
+                self.ended(&key);
+            }
+            "screened" => self.unscreened = None,
             "said" => self.said = true,
             "live" => self.said = false,
+            // the owner starts a stopped agent's jobs again: its next job
+            // starts it, in a fresh session
+            "resumed" => {
+                self.last = None;
+                self.said = false;
+            }
             "unreadable" => self.unreadable = Some(s(e, "why")),
             "readable" => self.unreadable = None,
             _ => {}
         }
+    }
+
+    fn ended(&mut self, key: &str) {
+        self.queue.retain(|q| q.key != key);
+        if self.current.as_ref().is_some_and(|c| c.key == key) {
+            self.current = None;
+        }
+    }
+
+    /// The key of an earlier job (not `seq`) that ran in `session`.
+    fn ran_in(&self, session: &str, seq: u32) -> Option<&str> {
+        self.ran
+            .iter()
+            .find(|(n, x, _)| *n != seq && x == session)
+            .map(|(_, _, k)| k.as_str())
     }
 }
 
@@ -634,6 +800,12 @@ pub fn pass(
                 if let Some(t) = f.slot {
                     ev["slot"] = t.into();
                 }
+                if !f.base.is_empty() {
+                    ev["base"] = f.base.clone().into();
+                }
+                if !f.title.is_empty() {
+                    ev["title"] = f.title.clone().into();
+                }
                 rec.put("queued", ev)?;
                 said.push(format!("queued {}: {}", f.key, f.what));
             }
@@ -664,43 +836,55 @@ pub fn pass(
                             "its agent {} was started, but no runtime of it is running",
                             a.agent
                         ),
-                        Some((pid, start)) => {
-                            match hands.task(&a.agent, &fp, &task(ws, product, job, &c)) {
-                                Err(e) => format!(
-                                    "its agent {} was started, but its job could not be mailed to it: {e}",
-                                    a.agent
-                                ),
-                                Ok(()) => {
-                                    rec.put(
-                                        "started",
-                                        json!({"key": c.key, "seq": c.seq, "pid": pid, "pid_start": start}),
-                                    )?;
-                                    said.push(format!(
-                                        "{}: its agent {} is up in a fresh session, and mailed its job",
-                                        c.key, a.agent
-                                    ));
-                                    return Ok(said);
+                        Some(rt) => match resumed(&rec.st, rt.session.as_deref(), c.seq) {
+                            Some(why) => format!("its agent {} came up, but {why}", a.agent),
+                            None => {
+                                let to = rt.inbox.clone();
+                                match hands.task(&to, &fp, &task(ws, product, job, &c, &to, &rec.st)) {
+                                    Err(e) => format!(
+                                        "its agent {} was started, but its job could not be mailed to it: {e}",
+                                        a.agent
+                                    ),
+                                    Ok(()) => {
+                                        let mut ev = json!({"key": c.key, "seq": c.seq, "pid": rt.pid, "pid_start": rt.start, "inbox": to});
+                                        if let Some(x) = &rt.session {
+                                            ev["session"] = x.clone().into();
+                                        }
+                                        rec.put("started", ev)?;
+                                        said.push(format!(
+                                            "{}: its agent {} is up in a fresh session, and mailed its job",
+                                            c.key, a.agent
+                                        ));
+                                        return Ok(said);
+                                    }
                                 }
                             }
-                        }
+                        },
                     },
                     Exit::Code(n) => {
                         failed(format!("cel agent start exited {n}{}", last_words(&ldir)))
                     }
                 };
-                rec.put("failed", json!({"key": c.key, "why": why}))?;
+                let mut ev = json!({"key": c.key, "why": why});
+                let mut more = Vec::new();
+                if job.role == JobRole::Reviewer {
+                    screen_review(ws, &dir, product, job, &c, hands, &mut ev, &mut more);
+                }
+                rec.put("failed", ev)?;
                 said.push(format!("{} failed: {why}", c.key));
+                said.extend(more);
             }
             Some(rt) => {
+                // a job a cel before the record named its mailbox started was mailed at its agent's own
+                let inbox = if c.inbox.is_empty() {
+                    a.agent.clone()
+                } else {
+                    c.inbox.clone()
+                };
                 let ended = match hands.agent(&a, Some(rt)) {
-                    AgentNow::Idle => match hands.read(&a.agent, &fp) {
+                    AgentNow::Idle => match hands.read(&inbox, &fp) {
                         Some(true) => {
-                            rec.put("done", json!({"key": c.key}))?;
-                            said.push(format!(
-                                "{} is done: its agent read its job and is idle",
-                                c.key
-                            ));
-                            None
+                            finish(ws, &mut rec, &dir, product, job, &a, &c, hands, &mut said)?
                         }
                         _ => return Ok(said),
                     },
@@ -712,8 +896,14 @@ pub fn pass(
                     }
                 };
                 if let Some(why) = ended {
-                    rec.put("ended", json!({"key": c.key, "why": why}))?;
+                    let mut ev = json!({"key": c.key, "why": why});
+                    let mut more = Vec::new();
+                    if job.role == JobRole::Reviewer {
+                        screen_review(ws, &dir, product, job, &c, hands, &mut ev, &mut more);
+                    }
+                    rec.put("ended", ev)?;
                     said.push(format!("{} ended before it was done: {why}", c.key));
+                    said.extend(more);
                 }
             }
         }
@@ -766,6 +956,122 @@ pub fn pass(
     Ok(said)
 }
 
+/// Why a job's session `session` is not a fresh one: the job of another
+/// seq ran in it. None while it is its own (or not said yet).
+fn resumed(st: &State, session: Option<&str>, seq: u32) -> Option<String> {
+    let s = session?;
+    st.ran_in(s, seq).map(|k| {
+        format!("its session {s} is the one job {k} ran in: it was resumed, not started fresh")
+    })
+}
+
+/// The job `c` is done - its agent read its job and is idle: recorded with
+/// the session it ran in, and, for a review, the verdict recorded for its PR
+/// and its memory file screened ([`screen_review`]). Why it ended instead,
+/// when its session is one an earlier job ran in.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    ws: &Path,
+    rec: &mut Record,
+    dir: &Path,
+    product: &str,
+    job: &Job,
+    a: &JobAgent,
+    c: &Current,
+    hands: &mut dyn Jobs,
+    said: &mut Vec<String>,
+) -> Result<Option<String>, String> {
+    let session = hands.runtime(a).and_then(|r| r.session);
+    if let Some(why) = resumed(&rec.st, session.as_deref(), c.seq) {
+        return Ok(Some(why));
+    }
+    let mut ev = json!({"key": c.key, "seq": c.seq});
+    if let Some(x) = &session {
+        ev["session"] = x.clone().into();
+    }
+    let mut more = Vec::new();
+    if job.role == JobRole::Reviewer {
+        if let Some(rv) = screen_review(ws, dir, product, job, c, hands, &mut ev, &mut more) {
+            if let Some(v) = rv.verdict {
+                ev["verdict"] = v.into();
+                ev["head"] = rv.head.unwrap_or_default().into();
+                ev["note"] = rv.note.into();
+            }
+        }
+    }
+    rec.put("done", ev)?;
+    said.push(format!(
+        "{} is done: its agent read its job and is idle",
+        c.key
+    ));
+    said.extend(more);
+    Ok(None)
+}
+
+/// A REVIEW'S MEMORY FILE IS SCREENED AT EVERY END - done, ended before it
+/// was done (its agent died, the owner stopped it, its session was a
+/// resumed one) or failed - with what its PR holds ([`screen`]: its diff,
+/// its title, its verdict's note and the findings its review alias sent),
+/// or, when that cannot be read, with nothing: every line the review added
+/// goes. `ev`, the end's event, says how many went (`screened`) once the
+/// screen is done; when the screen itself fails it says nothing, and the
+/// next review's launch drops every line this one added ([`launch`]). What
+/// the PR's reviewer recorded, when its text could be read.
+#[allow(clippy::too_many_arguments)]
+fn screen_review(
+    ws: &Path,
+    dir: &Path,
+    product: &str,
+    job: &Job,
+    c: &Current,
+    hands: &mut dyn Jobs,
+    ev: &mut Value,
+    more: &mut Vec<String>,
+) -> Option<Reviewed> {
+    let mem = job_dir(ws, product, &job.id).join(MEMORY);
+    let before = dir.join(c.seq.to_string()).join(MEMORY_BEFORE);
+    let r = Review::of(&c.key).ok_or_else(|| format!("{} is not a PR's head", c.key));
+    match r.and_then(|r| hands.reviewed(&r, &c.base, c.at)) {
+        Ok(mut rv) => {
+            let mut text = std::mem::take(&mut rv.text);
+            text.extend([c.title.clone(), rv.note.clone()]);
+            match screen(&mem, &before, Some(&text)) {
+                Ok(n) => {
+                    ev["screened"] = n.into();
+                    if n > 0 {
+                        more.push(format!(
+                            "took {} out of its memory file: {} copied {}'s text, which no other review may read",
+                            plural(n, "line"),
+                            if n == 1 { "it" } else { "they" },
+                            c.key
+                        ));
+                    }
+                }
+                Err(e) => more.push(format!(
+                    "its memory file could not be screened ({e}): the next review drops every line this one added"
+                )),
+            }
+            Some(rv)
+        }
+        Err(e) => {
+            match screen(&mem, &before, None) {
+                Ok(n) => {
+                    ev["screened"] = n.into();
+                    more.push(format!(
+                        "its PR's text could not be read ({e}), so the {} the job added to its memory file {} taken out",
+                        plural(n, "line"),
+                        if n == 1 { "was" } else { "were" }
+                    ));
+                }
+                Err(e2) => more.push(format!(
+                    "its PR's text could not be read ({e}), and its memory file could not be screened ({e2}): the next review drops every line this one added"
+                )),
+            }
+            None
+        }
+    }
+}
+
 /// In a job's round folder: its launch's folder.
 const LAUNCH: &str = "launch";
 const AT: &str = "at";
@@ -796,6 +1102,21 @@ fn launch(
             a.agent
         ));
     }
+    let review = match job.role {
+        JobRole::Solo => None,
+        JobRole::Reviewer => match Review::of(&q.key) {
+            Some(r) => Some(r),
+            None => {
+                return fail(
+                    rec,
+                    format!(
+                        "{} is not a PR's head, which a reviewer's job reviews",
+                        q.key
+                    ),
+                )
+            }
+        },
+    };
     let seq = rec.st.seq + 1;
     let ldir = dir.join(seq.to_string()).join(LAUNCH);
     if let Err(e) =
@@ -805,6 +1126,36 @@ fn launch(
     }
     if let Err(e) = memory(ws, product, job) {
         return fail(rec, e);
+    }
+    // what the memory file holds as a review starts: the screen keeps it.
+    // A review before that ended unscreened has every line it added taken
+    // out first, so no baseline holds a review's unscreened lines.
+    if review.is_some() {
+        let mem = job_dir(ws, product, &job.id).join(MEMORY);
+        if let Some(prev) = rec.st.unscreened {
+            let pb = dir.join(prev.to_string()).join(MEMORY_BEFORE);
+            if pb.exists() {
+                match screen(&mem, &pb, None) {
+                    Ok(n) => rec.put("screened", json!({"seq": prev, "screened": n}))?,
+                    Err(e) => {
+                        return fail(
+                            rec,
+                            format!("the review before it left its memory file unscreened, and it cannot be screened now: {e}"),
+                        )
+                    }
+                }
+            }
+        }
+        let before = dir.join(seq.to_string()).join(MEMORY_BEFORE);
+        if let Err(e) = fs::copy(&mem, &before) {
+            return fail(
+                rec,
+                format!(
+                    "cannot keep what its memory file holds in {}: {e}",
+                    before.display()
+                ),
+            );
+        }
     }
     rec.put(
         "launching",
@@ -816,6 +1167,7 @@ fn launch(
         agent: a.agent.clone(),
         profile: job.profile.clone(),
         sandbox: a.sandbox.clone(),
+        review,
         dir: ldir,
         unit: unit(product, &job.id, seq, rec.now),
     };
@@ -846,20 +1198,102 @@ pub fn job_dir(ws: &Path, product: &str, job: &str) -> PathBuf {
         .join(format!("lane-{}", lane(job)))
 }
 
-/// Its memory file, made when it has none; never written over.
+/// Its memory file, made when it has none; never written over (a repo
+/// reviewer's is screened when each review ends: [`screen`]).
 fn memory(ws: &Path, product: &str, job: &Job) -> Result<(), String> {
     let d = job_dir(ws, product, &job.id);
     let f = d.join(MEMORY);
     if f.exists() {
         return Ok(());
     }
-    let text = format!(
-        "# Memory of {}\n\nKept across its jobs, each a fresh session. Keep it short.\n\n## Decisions\n\n## Conventions\n\n## Known flakes\n",
-        agent_name(product, &job.id)
-    );
+    let text = match job.role {
+        JobRole::Solo => format!(
+            "# Memory of {}\n\nKept across its jobs, each a fresh session. Keep it short.\n\n## Decisions\n\n## Conventions\n\n## Known flakes\n",
+            agent_name(product, &job.id)
+        ),
+        JobRole::Reviewer => format!(
+            "# Memory of {}\n\nThe repo reviewer's, kept across its reviews, each a fresh session for one PR. Only what holds for the repo beyond any one PR, in your own words: never a PR's diff, title, findings or its author's mail. When a review ends, cel takes out each line it added that copies a line of that PR's diff, its title, its verdict's note or the findings it mailed. Keep it short.\n\n## Conventions\n\n## Recurring findings\n\n## Known flakes\n",
+            agent_name(product, &job.id)
+        ),
+    };
     fs::create_dir_all(&d)
         .and_then(|()| fs::write(&f, text))
         .map_err(|e| format!("its memory file {} could not be made: {e}", f.display()))
+}
+
+/// In a review's round folder: what its memory file held as it started.
+const MEMORY_BEFORE: &str = "memory.before";
+/// The fewest characters a line of a PR's text holds for a memory line to
+/// copy it: a shorter one (a brace, `use std::fs;`) is every PR's.
+pub const COPY_MIN: usize = 20;
+
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// THE MEMORY FILE HOLDS NO PR'S TEXT. Of the lines a review added to its
+/// memory file `mem` - those not in `before`, what it held as the review
+/// started, counted line by line - each that copies a line of `text` (holds
+/// one of at least [`COPY_MIN`] characters, or is one that long held in it,
+/// whitespace aside) is taken out; with no `text` (the PR's could not be
+/// read), every line it added is. A line the review took out stays out. The
+/// file is written whole, beside it and renamed over it. How many went.
+fn screen(mem: &Path, before: &Path, text: Option<&[String]>) -> Result<usize, String> {
+    let now = match fs::read_to_string(mem) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("cannot read {}: {e}", mem.display())),
+    };
+    let was = match fs::read_to_string(before) {
+        Ok(t) => t,
+        Err(_) if text.is_some() => String::new(),
+        Err(e) => {
+            return Err(format!(
+                "what it held when the review started ({}) cannot be read: {e}",
+                before.display()
+            ))
+        }
+    };
+    let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in was.lines() {
+        *left.entry(l).or_default() += 1;
+    }
+    let pats: Option<Vec<String>> = text.map(|t| {
+        t.iter()
+            .map(|l| norm(l))
+            .filter(|l| l.chars().count() >= COPY_MIN)
+            .collect()
+    });
+    let (mut kept, mut gone) = (Vec::new(), 0usize);
+    for l in now.lines() {
+        if let Some(n) = left.get_mut(l).filter(|n| **n > 0) {
+            *n -= 1;
+            kept.push(l);
+            continue;
+        }
+        let copies = pats.as_ref().is_none_or(|p| {
+            let x = norm(l);
+            p.iter().any(|t| {
+                x.contains(t.as_str()) || (x.chars().count() >= COPY_MIN && t.contains(x.as_str()))
+            })
+        });
+        if copies {
+            gone += 1;
+        } else {
+            kept.push(l);
+        }
+    }
+    if gone > 0 {
+        let mut out = kept.join("\n");
+        if now.ends_with('\n') {
+            out.push('\n');
+        }
+        let tmp = mem.with_extension("md.screen");
+        fs::write(&tmp, out)
+            .and_then(|()| fs::rename(&tmp, mem))
+            .map_err(|e| format!("cannot write {}: {e}", mem.display()))?;
+    }
+    Ok(gone)
 }
 
 /// A job's launch's unit name, its own on this host.
@@ -898,14 +1332,17 @@ fn fired(
         Trigger::PrHead => hands
             .heads(product)?
             .into_iter()
-            .map(|(pr, head)| Fired {
-                key: format!("{pr}@{head}"),
-                subject: pr.clone(),
+            .map(|h| Fired {
+                key: format!("{}@{}", h.pr, h.head),
+                subject: h.pr.clone(),
                 what: format!(
-                    "a new head {} of {pr}",
-                    head.chars().take(12).collect::<String>()
+                    "a new head {} of {}",
+                    h.head.chars().take(12).collect::<String>(),
+                    h.pr
                 ),
                 slot: None,
+                base: h.base,
+                title: h.title,
             })
             .collect(),
         Trigger::IssueOpened => hands
@@ -916,6 +1353,8 @@ fn fired(
                 subject: issue.clone(),
                 what: format!("a new issue {issue}: {title}"),
                 slot: None,
+                base: String::new(),
+                title: String::new(),
             })
             .collect(),
         Trigger::Cron(spec) => {
@@ -929,6 +1368,8 @@ fn fired(
                         f.stamp().replace('T', " ")
                     ),
                     slot: Some(t),
+                    base: String::new(),
+                    title: String::new(),
                 })
                 .into_iter()
                 .collect()
@@ -936,19 +1377,61 @@ fn fired(
     })
 }
 
-/// The job, as its agent is mailed it.
-fn task(ws: &Path, product: &str, job: &Job, c: &Current) -> String {
+/// The job, as its agent is mailed it at `inbox`. A review's is its PR's
+/// alone: the PR, its head, base and title, and this reviewer's own earlier
+/// verdicts on it (from `st`) - never another PR's.
+fn task(ws: &Path, product: &str, job: &Job, c: &Current, inbox: &str, st: &State) -> String {
     let mem = job_dir(ws, product, &job.id).join(MEMORY);
+    let about = job
+        .about
+        .as_ref()
+        .map(|t| format!(" Your job: {t}"))
+        .unwrap_or_default();
+    let Some(r) = Review::of(&c.key).filter(|_| job.role == JobRole::Reviewer) else {
+        return format!(
+            "Recurring job {id} of {product} ({key}): {what}.{about}\n\nThis is a fresh session for this job alone: no conversation of an earlier job carries over. Your memory file does: {mem}. Read it first, and before you finish keep it short and current - decisions, conventions, known flakes - so your next session starts from it. Do this job, then stop and wait: the next job starts a new session.",
+            id = job.id,
+            key = c.key,
+            what = c.what,
+            mem = mem.display()
+        );
+    };
+    let pr = format!("{}#{}", r.repo, r.pr);
+    let earlier: Vec<String> = st
+        .done
+        .iter()
+        .filter(|d| Review::of(&d.key).is_some_and(|o| o.repo == r.repo && o.pr == r.pr))
+        .filter_map(|d| {
+            let v = d.verdict.as_deref()?;
+            let h = d
+                .head
+                .as_deref()
+                .filter(|h| !h.is_empty())
+                .unwrap_or(&d.key[d.key.find('@').map_or(0, |i| i + 1)..]);
+            Some(format!(
+                "{} at {}{}",
+                v,
+                h.chars().take(12).collect::<String>(),
+                if d.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", d.note)
+                }
+            ))
+        })
+        .collect();
     format!(
-        "Recurring job {id} of {product} ({key}): {what}.{about}\n\nThis is a fresh session for this job alone: no conversation of an earlier job carries over. Your memory file does: {mem}. Read it first, and before you finish keep it short and current - decisions, conventions, known flakes - so your next session starts from it. Do this job, then stop and wait: the next job starts a new session.",
+        "Review job {id} of {product} ({key}): {pr} at {head}{against}.{about}\n{title}{history}\n\nThis is a fresh session for {pr} alone, and nothing of another PR's review reaches it - no conversation, checkout or mail: your mailbox, {inbox}, is this PR's, and what its author sends there waits for this PR's reviews alone. A newer head of {pr} is a job of its own, in a session of its own.\n\nYour memory file carries over: {mem}. Read it first. Keep in it only what holds for the repo beyond any one PR - its conventions, the kinds of finding that recur, known flakes - in your own words; never this PR's diff, title, findings or its author's mail. When this review ends, however it ends, each line you added to it that copies a line of this PR's diff, its title, your verdict's note or the findings you mailed from {inbox} is taken out.\n\nRecord your verdict with `cel pr review {pr} <approved|changes> --head <the sha you read> --by {inbox} --note \"<one line>\"`, send your findings to its author by `cel inbox send`, then stop and wait.",
         id = job.id,
         key = c.key,
-        what = c.what,
-        about = job
-            .about
-            .as_ref()
-            .map(|t| format!(" Your job: {t}"))
-            .unwrap_or_default(),
+        head = r.head,
+        against = if c.base.is_empty() { String::new() } else { format!(", against origin/{}", c.base) },
+        title = if c.title.is_empty() { String::new() } else { format!("Its title, as its author wrote it: {}\n", c.title) },
+        history = if earlier.is_empty() {
+            format!("You have not reviewed {pr} before.")
+        } else {
+            format!("Your earlier reviews of {pr}, each in a session of its own: {}.", earlier.join("; "))
+        },
         mem = mem.display()
     )
 }
@@ -956,15 +1439,127 @@ fn task(ws: &Path, product: &str, job: &Job, c: &Current) -> String {
 /// What the product's agent is told, once, when a stopped agent's trigger
 /// is skipped.
 fn stopped_note(job: &Job, a: &JobAgent, q: &Queued, why: &str) -> String {
+    let again = match job.role {
+        JobRole::Solo => format!(
+            "cel agent start solo --product {} --lane {} --session-backend rex",
+            a.product, a.lane
+        ),
+        JobRole::Reviewer => format!(
+            "cel pipeline resume {} {} - its next job then starts it, in a fresh session",
+            a.product, job.id
+        ),
+    };
     format!(
-        "{agent}, the agent of {product}'s recurring job {id}, was stopped by the owner ({why}), so its triggers are skipped and nothing starts it - the first was {key} ({what}). Each one skipped is in its record, .cel/recurring/{product}/{id}/events.jsonl. It stays stopped until the owner starts it again: cel agent start solo --product {product} --lane {lane} --session-backend rex",
+        "{agent}, the agent of {product}'s recurring job {id}, was stopped by the owner ({why}), so its triggers are skipped and nothing starts it - the first was {key} ({what}). Each one skipped is in its record, .cel/recurring/{product}/{id}/events.jsonl. It stays stopped until the owner starts it again: {again}",
         agent = a.agent,
         product = a.product,
         id = job.id,
         key = q.key,
         what = q.what,
-        lane = a.lane
     )
+}
+
+/// The recurring jobs of `product`'s pipeline file, valid. Err says why it
+/// has none to run.
+pub fn jobs_of(ws: &Path, product: &str) -> Result<Vec<Job>, String> {
+    let file = ws
+        .join(".cel")
+        .join("pipelines")
+        .join(format!("{product}.yaml"));
+    if !file.exists() {
+        return Err(format!(
+            "{product} has no pipeline file ({})",
+            file.display()
+        ));
+    }
+    let doc = load::yaml_json(&file)?;
+    check(&doc, Some(product))
+        .map(|p| p.recurring)
+        .map_err(|ps| {
+            format!(
+                "{product}'s pipeline file is not valid, so it runs no job ({}; cel pipeline validate {product} says the rest)",
+                ps.first().map(ToString::to_string).unwrap_or_default()
+            )
+        })
+}
+
+/// A product's repo reviewer: the `role: reviewer` job of its pipeline
+/// file, valid. Err says why it has none.
+pub fn reviewer_job(ws: &Path, product: &str) -> Result<Job, String> {
+    jobs_of(ws, product)?
+        .into_iter()
+        .find(|j| j.role == JobRole::Reviewer)
+        .ok_or_else(|| {
+            format!(
+                "{product}'s pipeline has no repo reviewer (a recurring job with role: reviewer)"
+            )
+        })
+}
+
+/// `cel pipeline review`: `pr` at `head` asked of the repo reviewer `job`,
+/// as its trigger queues a new head - superseding an older one of the PR
+/// still waiting - so one asked before the job first saw it, or already
+/// reviewed, is reviewed (again) in a fresh session. One being reviewed now
+/// or waiting is left as it is. `author` is the agent whose PR it is, when
+/// that agent asked: its findings go there (`cel agent start reviewer
+/// --job` reads it). What was done, in one line.
+#[allow(clippy::too_many_arguments)]
+pub fn ask(
+    ws: &Path,
+    product: &str,
+    job: &Job,
+    pr: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    author: &str,
+    now: i64,
+) -> Result<String, String> {
+    let dir = jobs_dir(ws).join(product).join(&job.id);
+    let mut rec = Record::open(dir.join(EVENTS), now)?;
+    let agent = agent_name(product, &job.id);
+    let key = format!("{pr}@{head}");
+    if rec.st.current.as_ref().is_some_and(|c| c.key == key) {
+        return Ok(format!("{agent} is reviewing {key} now"));
+    }
+    if rec.st.queue.iter().any(|q| q.key == key) {
+        return Ok(format!("{key} is waiting for {agent} already"));
+    }
+    let older: Vec<String> = rec
+        .st
+        .queue
+        .iter()
+        .filter(|q| subject(&Trigger::PrHead, &q.key) == pr)
+        .map(|q| q.key.clone())
+        .collect();
+    for k in older {
+        rec.put("superseded", json!({"key": k, "by": key}))?;
+    }
+    let what = format!(
+        "a review of {pr} at {}, asked for",
+        head.chars().take(12).collect::<String>()
+    );
+    let mut ev = json!({"key": key, "what": what, "base": base, "title": title, "asked": true});
+    if !author.is_empty() {
+        ev["author"] = author.into();
+    }
+    rec.put("queued", ev)?;
+    Ok(format!(
+        "queued {key} for {agent}: its next job, in a fresh session - its findings come by inbox from {pr}'s review alias"
+    ))
+}
+
+/// `cel pipeline resume`: the owner starts a recurring job whose agent he
+/// stopped again - its next job starts it, in a fresh session. What was
+/// done, in one line.
+pub fn resume(ws: &Path, product: &str, job: &Job, now: i64) -> Result<String, String> {
+    let dir = jobs_dir(ws).join(product).join(&job.id);
+    let mut rec = Record::open(dir.join(EVENTS), now)?;
+    rec.put("resumed", json!({}))?;
+    Ok(format!(
+        "{}'s jobs run again: the next starts it, in a fresh session",
+        agent_name(product, &job.id)
+    ))
 }
 
 fn plural(n: usize, what: &str) -> String {

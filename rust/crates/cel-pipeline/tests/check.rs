@@ -2,7 +2,7 @@
 //! tests/pipeline.test.sh): a complete pipeline passes, and each refusal
 //! names its field and says why.
 
-use cel_pipeline::{check, Decision, Kind, Lifespan, Problem, RunsOn, Target};
+use cel_pipeline::{check, Decision, JobRole, Kind, Lifespan, Problem, RunsOn, Target};
 use serde_json::{json, Value};
 
 /// A complete pipeline: intake, implement (sandbox), review (a recurring
@@ -793,13 +793,60 @@ fn a_valid_pipeline_reads_as_json_with_every_default_resolved() {
     assert_eq!(
         j["recurring"],
         json!([
-            {"id": "reviewer", "about": null, "trigger": "pr_head", "runs_on": "host", "profile": "sonnet55-pi-gateway", "budget_usd": null},
-            {"id": "nightly-qa", "about": null, "trigger": "cron 0 2 * * *",
+            {"id": "reviewer", "about": null, "trigger": "pr_head", "role": "solo", "runs_on": "host", "profile": "sonnet55-pi-gateway", "budget_usd": null},
+            {"id": "nightly-qa", "about": null, "trigger": "cron 0 2 * * *", "role": "solo",
              "runs_on": {"sandbox": "daytona", "image": "platform", "size": null}, "profile": null, "budget_usd": null}
         ])
     );
     assert!(
         s[1].get("env").is_none(),
         "a step's environment is not shown"
+    );
+}
+
+/// The repo reviewer (docs/pipelines.md "The repo reviewer"): a recurring
+/// job with role: reviewer reviews each PR's new head on this host, and a
+/// pipeline has one; any other role, trigger or place is refused, saying
+/// why. A job with no role is a lane of the product's agent, as before.
+#[test]
+fn a_repo_reviewer_is_one_pr_head_job_on_this_host() {
+    let mut d = base();
+    d["recurring"][0]["role"] = json!("reviewer");
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(
+        [p.recurring[0].role, p.recurring[1].role],
+        [JobRole::Reviewer, JobRole::Solo]
+    );
+    assert_eq!(p.to_json()["recurring"][0]["role"], "reviewer");
+
+    let mut d = base();
+    d["recurring"][1]["role"] = json!("reviewer");
+    let ps = problems(&d);
+    assert!(
+        ps.iter().any(|p| p.field == "recurring.nightly-qa.trigger"
+            && p.reason.contains("its trigger is pr_head")),
+        "{ps:#?}"
+    );
+    assert!(
+        ps.iter().any(|p| p.field == "recurring.nightly-qa.runs_on"
+            && p.reason.contains("a reviewer runs on this host")),
+        "{ps:#?}"
+    );
+
+    let mut d = base();
+    d["recurring"][0]["role"] = json!("reviewer");
+    d["recurring"][1] = json!({"id": "second", "trigger": "pr_head", "role": "reviewer"});
+    refused(
+        &d,
+        "recurring.second.role",
+        &["\"reviewer\" is the product's repo reviewer already"],
+    );
+
+    let mut d = base();
+    d["recurring"][0]["role"] = json!("lead");
+    refused(
+        &d,
+        "recurring.reviewer.role",
+        &["\"lead\" is not a job's role", "solo", "reviewer"],
     );
 }
