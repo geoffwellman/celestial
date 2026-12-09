@@ -26,7 +26,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               stands in for removed assertions only when it is one of those)
   test_symbols  {defined, called} given directly instead (tests)
 
-THE RULES (r2, every number a starting value - docs/checkpoint.md):
+THE RULES (r3, every number a starting value - docs/checkpoint.md):
 
   floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
            floor that is decide-first while `cel afk` is on, the checkpoint's
@@ -35,7 +35,9 @@ THE RULES (r2, every number a starting value - docs/checkpoint.md):
            call above its floors, never lower it below them.
   score    points from size, coverage, review rounds, author, reverts, T2
            cases and the overlay. 0-19 land, 20-59 ask, 60+ block.
-  process  signals that raise land to ask whatever the area.
+  process  signals that raise land to ask whatever the area, among them a
+           review at this head saying the change drifted from its handover
+           (scope_drift other than none, from r3).
 
 A case is seen by a file's path, by the lines a change adds or removes, or by
 both. A machine-written file (a built file under a dist/ directory, a
@@ -461,7 +463,7 @@ GROUNDS = ("name", "crate", "module")
 # the new version (tools/checkpoint/gate.py replay) before the counts go on.
 # Change any value here and the version must change with it.
 RULES = {
-    "version": "r2",
+    "version": "r3",
     # case -> ask | t0 | block | points: the base map's cases, then the floors
     # that come from the change's UI files, its size and the gates
     "effects": dict({c["id"]: c["effect"] for c in CASES},
@@ -890,6 +892,7 @@ def evaluate(inp):
         "reverted_files": sorted(set(facts.get("reverted_files") or []) & set(paths_changed)),
         "untested": untested,
         "cleared": cleared,
+        "scope_drift": facts.get("scope_drift"),
     }
     out = decide(seen)
     out.update({
@@ -913,9 +916,9 @@ def evaluate(inp):
             "owned_files": None,
             "handover_assumptions": None,
             "contradicts_decision": None,
-            # read from the PR's run (lib/checkpoint.sh); no rule of r1 reads
-            # it: making it a process signal is a rules change (a new version)
-            "scope_drift": facts.get("scope_drift"),
+            # the review's scope drift at this head, read from the PR's run
+            # (lib/checkpoint.sh): a process signal from r3
+            "scope_drift": seen["scope_drift"],
         },
         "gates": seen["gates"],
         # what the machine-written rule read: how many machine-written files
@@ -1023,6 +1026,12 @@ def decide(seen, rules=None):
     failures = seen.get("gate_failures")
     if isinstance(failures, int) and failures > rules["gate_failures_over"]:
         process.append({"signal": "gate-failed", "detail": f"CI failed {failures} times on this branch"})
+    # from r3: the PR's reviewer says, at this head, that the change drifted
+    # from its handover (read from the PR's run; null when it has none there)
+    drift = seen.get("scope_drift")
+    if drift not in (None, "none"):
+        process.append({"signal": "scope-drift",
+                        "detail": f"the review at this head says the change drifted from its handover: {drift}"})
 
     # ---- the call: the strictest of floors, score band and process signals
     band = "block" if score >= rules["block_from"] else "ask" if score >= rules["ask_from"] else "land"
@@ -1132,6 +1141,7 @@ def seen_of(record):
         "untested": untested,
         "cleared": [{"file": c["file"], "by": c["by"]} for c in cleared],
         "cleared_more": tested.get("more", 0),
+        "scope_drift": sig.get("scope_drift"),
     }
 
 
