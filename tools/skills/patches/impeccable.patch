@@ -1,6 +1,6 @@
 --- a/SKILL.md
 +++ b/SKILL.md
-@@ -5,6 +5,19 @@
+@@ -5,6 +5,20 @@
    version: 4.13.1
  ---
  
@@ -14,6 +14,7 @@
 +> - Image generation, which costs money: comps and plates (visualize, the asset producer), `impeccable generate-image` (billed to the OpenAI key) and any harness image tool.
 +> - `impeccable login`, `loop` and anything else that signs in to, or sends work to, an Impeccable account.
 +> - `impeccable hooks on`, `off` and `reset`, `pin` and `unpin`, `install`, `update` and `uninstall`: they write the harness's settings, hooks and skill folders, this pinned copy included.
++> - `impeccable doctor --fix`, whatever `reference/doctor.md` says about its `auto` findings: it rewrites `.impeccable/config.json` and the design hook. `doctor` without `--fix` only reads, and needs no approval.
 +>
 +> Never run `npx impeccable ...`: it fetches an unpinned engine from npm. The launcher runs the engine with usage data, the update check and the concept-seed roll request off (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, `IMPECCABLE_NO_UPDATE_CHECK`, `IMPECCABLE_OFFLINE`): never unset them, and never run the engine binary except through the launcher.
 +
@@ -206,3 +207,14 @@
 -echo "Download impeccable-$os-$arch from https://github.com/pbakaus/impeccable/releases (tag engine-v$version) into $cache_root/bin/$version/impeccable$exe (then chmod +x), or set IMPECCABLE_BIN to a preinstalled engine binary. Docs: https://impeccable.style" >&2
 +echo "Celestial never downloads it: installing the engine waits for the owner's approval (the note at the top of SKILL.md). Until then, follow SKILL.md's \"Launcher unavailable\"." >&2
  exit 127
+--- a/reference/doctor.md
++++ b/reference/doctor.md
+@@ -26,7 +26,7 @@
+ 
+ The severity says what should happen, not how bad it is.
+ 
+-- **`auto`** carries no decision. Run `.agents/skills/impeccable/scripts/impeccable doctor --fix` once to apply these, then report what it moved in one line. Do not ask permission first, and do not ask about them afterward.
++- **`auto`** carries no decision upstream, but under Celestial `doctor --fix` writes `.impeccable/config.json` and the design hook: ask the owner first, as the note at the top of SKILL.md says. Once he approves, run `.agents/skills/impeccable/scripts/impeccable doctor --fix` once to apply these, then report what it moved in one line.
+ - **`mention`** needs the user to know but not to decide anything now. State each one in a sentence with its offered fix.
+ - **`route`** needs a specific command. Name the command and the gap it would close. Run it only if the user asks in this turn; `init` and `document` are conversations, not repairs you perform unattended.
+ 

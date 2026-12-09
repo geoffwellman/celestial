@@ -232,9 +232,15 @@ test_approval_notes_name_the_commands() {
   note="$(_note eas-workflows)"
   assert_contains "$note" '`eas workflow:run`'
   note="$(_note impeccable)"
-  for want in 'Installing the engine' '`impeccable generate-image`' '`impeccable login`, `loop`' '`impeccable hooks on`' '`pin`' '`install`, `update`' 'Never run `npx impeccable ...`'; do
+  for want in 'Installing the engine' '`impeccable generate-image`' '`impeccable login`, `loop`' '`impeccable hooks on`' '`pin`' '`install`, `update`' '`impeccable doctor --fix`' 'Never run `npx impeccable ...`'; do
     assert_contains "$note" "$want" || return 1
   done
+  # upstream's doctor.md tells the agent to run doctor --fix unasked
+  if grep -q 'Do not ask permission first' "$CEL_ROOT/core/workspace-skills/impeccable/reference/doctor.md"; then
+    echo "doctor.md still runs doctor --fix without asking" >&2
+    return 1
+  fi
+  assert_contains "$(cat "$CEL_ROOT/core/workspace-skills/impeccable/reference/doctor.md")" 'ask the owner first'
 }
 
 # allowed-tools pre-approves tools while a skill is active (Claude Code); no

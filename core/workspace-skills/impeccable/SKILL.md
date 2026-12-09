@@ -15,6 +15,7 @@ metadata:
 > - Image generation, which costs money: comps and plates (visualize, the asset producer), `impeccable generate-image` (billed to the OpenAI key) and any harness image tool.
 > - `impeccable login`, `loop` and anything else that signs in to, or sends work to, an Impeccable account.
 > - `impeccable hooks on`, `off` and `reset`, `pin` and `unpin`, `install`, `update` and `uninstall`: they write the harness's settings, hooks and skill folders, this pinned copy included.
+> - `impeccable doctor --fix`, whatever `reference/doctor.md` says about its `auto` findings: it rewrites `.impeccable/config.json` and the design hook. `doctor` without `--fix` only reads, and needs no approval.
 >
 > Never run `npx impeccable ...`: it fetches an unpinned engine from npm. The launcher runs the engine with usage data, the update check and the concept-seed roll request off (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, `IMPECCABLE_NO_UPDATE_CHECK`, `IMPECCABLE_OFFLINE`): never unset them, and never run the engine binary except through the launcher.
 

@@ -527,4 +527,4 @@ skills:
         license: MIT
     patch: tools/skills/patches/impeccable.patch
     set: impeccable
-    sha256: b82a987a639eabd0dab85d05222a9cc81780a28b81a0d3372387d9155e43d090
+    sha256: f97d4893641de65ba9981741a478eb4e53e91d519fb33088e96b2836da350f69
