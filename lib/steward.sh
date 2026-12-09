@@ -909,7 +909,9 @@ _steward_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user
 # the steward's whole job is to be running when nobody is watching. A pane
 # loop dies with the herdr session and takes the watcher with it silently.
 # The timer survives logout and reboot, and `journalctl --user -u cel-steward`
-# keeps the history.
+# keeps the history. gc gets a timer of its own beside it, at the same
+# interval (lib/steward_timer.sh): it used to run first in every tick, and
+# every other step waited behind it.
 _steward_install() { # [--interval MIN] [--remove]
   local mins=5 remove=0
   while [ $# -gt 0 ]; do
@@ -928,9 +930,11 @@ _steward_install() { # [--interval MIN] [--remove]
 
   if [ "$remove" -eq 1 ]; then
     systemctl --user disable --now "$_STEWARD_UNIT.timer" >/dev/null 2>&1 || true
-    rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer" "$d/$STEWARD_FAILED_UNIT.service"
+    systemctl --user disable --now "$STEWARD_GC_UNIT.timer" >/dev/null 2>&1 || true
+    rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer" "$d/$STEWARD_FAILED_UNIT.service" \
+      "$d/$STEWARD_GC_UNIT.service" "$d/$STEWARD_GC_UNIT.timer" "$d/$STEWARD_GC_FAILED_UNIT.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    c_ok "removed the $_STEWARD_UNIT timer"
+    c_ok "removed the $_STEWARD_UNIT timers (the tick's and gc's)"
     return 0
   fi
 
@@ -940,10 +944,22 @@ _steward_install() { # [--interval MIN] [--remove]
 
   steward_timer_unit "$mins" > "$d/$_STEWARD_UNIT.timer"
 
+  # gc's own, as often as the tick, between ticks
+  steward_gc_service_unit > "$d/$STEWARD_GC_UNIT.service"
+  steward_gc_failed_unit > "$d/$STEWARD_GC_FAILED_UNIT.service"
+  steward_gc_timer_unit "$mins" > "$d/$STEWARD_GC_UNIT.timer"
+
   systemctl --user daemon-reload || die "cel steward --install: systemctl daemon-reload failed"
   systemctl --user enable --now "$_STEWARD_UNIT.timer" \
     || die "cel steward --install: could not enable $_STEWARD_UNIT.timer"
   c_ok "steward timer installed - every ${mins}m (systemctl --user list-timers | grep $_STEWARD_UNIT)"
+  # Not started, gc stays in the tick (cel-steward Gate::GcHere): nothing is
+  # lost, it only keeps the tick long.
+  if systemctl --user enable --now "$STEWARD_GC_UNIT.timer"; then
+    c_ok "gc timer installed - every ${mins}m, between ticks ($STEWARD_GC_UNIT.timer)"
+  else
+    c_warn "gc's own timer did not start - each tick runs gc until it does (systemctl --user status $STEWARD_GC_UNIT.timer)"
+  fi
   # Without lingering the timer stops when the last session closes, which
   # would reproduce the pane-loop failure this exists to avoid.
   if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then

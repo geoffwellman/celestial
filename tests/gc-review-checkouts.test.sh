@@ -399,6 +399,62 @@ test_rc_a_launch_in_progress_keeps_the_checkout() {
   rm -rf "$T"
 }
 
+# GC ON ITS OWN TIMER NEVER ACTS BESIDE A TICK STEP. cel-steward-gc.timer
+# runs `cel steward --step gc --wait`, under the tick's claim: a steward step
+# holding it - here one bringing a reviewer for widget#71 back in its
+# long-settled checkout, whose row, pane and process land a moment after the
+# step begins - is waited for, and gc then finds that reviewer and keeps the
+# checkout. The same sweep run beside the step, outside the claim (`cel gc`,
+# as by hand), takes the checkout in that moment: what the claim prevents.
+test_rc_gc_on_its_own_timer_waits_for_a_step_bringing_a_reviewer_back() {
+  local co step mode rc src
+  for mode in claim beside; do
+    _rc_fixture
+    co="$(_rc_checkout widget-pr-71)"; RC_CO="$co"
+    jq -n --arg k "$co" --argjson c "$(( $(date +%s) - 864000 ))" '{($k): {state:"MERGED", at:0, closed:$c}}' > "$CEL_GC_REVIEW_CHECKOUT_STATE"
+    export RC_MODE="$mode"
+    cat > "$T/stubs.sh" <<'SH'
+declare -F reviewers_record >/dev/null || . "$CEL_ROOT/lib/run.sh"
+_steward_lane_duplicates() {
+  : > "$T/step.started"
+  # beside the claim, the sweep is let run first; under it nothing else runs
+  if [ "$RC_MODE" = beside ]; then
+    local i=0; until [ -e "$T/gc.done" ] || [ "$i" -ge 300 ]; do sleep 0.1; i=$((i + 1)); done
+  else sleep 1; fi
+  reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review "$RC_CO"
+  jq -nc --arg c "$RC_CO" '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-review",cwd:$c,agent_status:"working"}]}}' > "$T/roster.json"
+  ( cd "$RC_CO" && exec sleep 30 ) >/dev/null 2>&1 &
+  printf '%s' "$!" > "$T/reviewer.pid"
+}
+SH
+    CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" "$CEL_ROOT/bin/cel" steward --step lane_duplicates > "$T/step.out" 2>&1 &
+    step=$!
+    until [ -e "$T/step.started" ] || ! kill -0 "$step" 2>/dev/null; do sleep 0.05; done
+    rc=0
+    if [ "$mode" = claim ]; then "$CEL_ROOT/bin/cel" steward --step gc --wait > "$T/out" 2>&1 || rc=$?
+    else "$CEL_ROOT/bin/cel" gc --reap 12 > "$T/out" 2>&1 || rc=$?; fi
+    : > "$T/gc.done"
+    src=0; wait "$step" || src=$?
+    [ ! -s "$T/reviewer.pid" ] || kill "$(cat "$T/reviewer.pid")" 2>/dev/null || true
+    assert_eq "$rc" 0 || { echo "$mode"; cat "$T/out"; rm -rf "$T"; return 1; }
+    grep '^gc: review checkouts:' "$T/out" > "$T/line" || : > "$T/line"
+    if [ "$mode" = claim ]; then
+      assert_eq "$src" 0 || { echo "the step failed"; cat "$T/step.out"; rm -rf "$T"; return 1; }
+      assert_contains "$(cat "$T/out")" "\`cel steward --step lane_duplicates\` is already running (pid " \
+        || { cat "$T/out"; rm -rf "$T"; return 1; }
+      assert_contains "$(cat "$T/out")" ") - this one waits for it, up to 300s" \
+        || { cat "$T/out"; rm -rf "$T"; return 1; }
+      [ -d "$co" ] || { echo "gc removed the checkout a step was bringing a reviewer back in"; cat "$T/out"; rm -rf "$T"; return 1; }
+      assert_eq "$(cat "$T/line")" "gc: review checkouts: removed 0 (~0), kept 1 (1 reviewer)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+    else
+      _rc_gone "$co" || { echo "beside the step, gc did not take the checkout - the hazard is not shown"; cat "$T/out"; rm -rf "$T"; return 1; }
+      assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+    fi
+    rm -rf "$T"
+  done
+  unset RC_MODE
+}
+
 # GITHUB'S ANSWER MUST BE THIS PR, as Forgejo's must: its number, and its url
 # ending in /<owner>/<name>/pull/<n>.
 test_rc_a_github_answer_naming_another_pr_or_repo_keeps_the_checkout() {

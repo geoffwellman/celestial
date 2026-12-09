@@ -1,7 +1,7 @@
 # What runs in the background
 
-Four kinds of thing run without you: **one timer**, **long-lived servers**,
-**hooks**, and **the agents themselves**. Nothing else is hidden.
+Four kinds of thing run without you: **the steward's timers**, **long-lived
+servers**, **hooks**, and **the agents themselves**. Nothing else is hidden.
 
 ## The steward — the only scheduled process
 
@@ -11,12 +11,13 @@ idle agents, maintain servers and prompt agents. Those agents may then spend
 tokens under their existing account permissions.
 
 ```bash
-cel steward --install                  # systemd user timer, every 5 minutes
-cel steward --install --interval 10    # a different cadence
-cel steward --install --remove         # stop it
+cel steward --install                  # systemd user timers: a tick every 5 minutes, and gc's own
+cel steward --install --interval 10    # a different cadence (both)
+cel steward --install --remove         # stop both
 cel steward                            # one tick by hand
 systemctl --user list-timers | grep cel-steward
 journalctl --user -u cel-steward       # what it did, and when
+journalctl --user -u cel-steward-gc    # what gc did, and when
 ```
 
 A **systemd user timer** rather than a shell loop in a pane, because the
@@ -31,6 +32,27 @@ intervals old or the timer has no next trigger. Ticks never overlap: a tick
 that finds another still running says so and exits. Enable
 `loginctl enable-linger` or it stops when you log out. `cel steward --no-gc`
 runs a tick without the gc and box sweeps.
+
+**gc runs on a timer of its own** (`cel-steward-gc.timer`, installed beside
+the tick's by `cel steward --install`, and by `cel doctor` and `cel update`
+on a box that has only the tick's): `cel steward --step gc --wait` at the
+tick's interval - gc runs as often as it did inside every tick - two minutes
+after the tick (four after boot, three after the timer starts), so the two
+rarely meet. gc used to run near the start of each tick and every later step
+waited behind it. While that timer is active a tick passes gc by (`steward
+step gc skipped (cel-steward-gc.timer runs it)`); without it - not installed
+yet, stopped, a box without systemd - the tick runs gc itself, as before.
+
+gc and a tick **never act at the same moment**, as when gc was one of the
+tick's steps: both run under the one tick claim. A tick that finds gc running
+waits for it (`... is already running (pid N) - this one waits for it, up to
+300s`, `CEL_STEWARD_CLAIM_WAIT`) and then runs every step; gc that finds a
+tick running waits for the tick. So gc never removes a worktree, closes a
+reviewer or reaps an agent while a tick step is restarting that agent,
+starting that reviewer or nudging that PR: the step finishes first, and gc's
+own checks see what it left. Three failed gc runs in a row file one notice
+to root, on their own count (`cel-steward-gc-failed.service`), and `cel
+doctor` fails a gc timer whose last run is three intervals old.
 
 **Box units run the installed cel.** The steward's, dashboard's, pages',
 decide bridge's and disk timers' user units name a cel by path and outlive
@@ -49,7 +71,7 @@ Each tick, in order:
 |---|---|
 | **Rex restarts** | a Rex server restart this plane did not drive is noticed first, before any sweep reads the missing agents as gone; [resumable agents are resumed](sessions-herdr-and-rex.md#rex-server-restarts-and-rex-upgrades), reviewers that died with it are reconciled and those of still-open PRs started again with a resume brief, and root gets one summary |
 | **Rex upgrade** | at most every 30 minutes, the managed `rex` upgrade (`cel agent rex-upgrade`), only while every Rex agent is idle and no live reviewer would be lost - unless the owner orders it with `cel agent rex-upgrade --force` |
-| **garbage collect** | `cel gc --reap 12` (`CEL_STEWARD_REAP_HOURS`; 2 hours when under 2 GiB of memory is available): retains dirty, unlanded, live or unverifiable work; retires only ownership-verified agents observed idle, never merely old processes |
+| **garbage collect** | `cel gc --reap 12` (`CEL_STEWARD_REAP_HOURS`; 2 hours when under 2 GiB of memory is available): retains dirty, unlanded, live or unverifiable work; retires only ownership-verified agents observed idle, never merely old processes. Run here only while gc has no timer of its own ([above](#the-steward--the-only-scheduled-process)) |
 | **box sweep** | every 6 hours (`CEL_STEWARD_BOX_WINDOW`), docker and toolchain caches (`cel gc --box`) |
 | **dead agents** | core, or a product's own agent (`<product>-orch`), that was on the agent list last tick and is not now. A stop is not a death and is said to nobody: its Rex receipt removed (`cel ws down`), its retirement begun, its terminal closed, or its runtime closed from its own terminal (exit status 0, or 130 for Ctrl-C). One that died - killed for memory, a crash - is told to root once, in plain English: the agent, when it was last seen alive and found dead, how it ended, the out-of-memory record from the journal when there is one, the suite lock if a test run it started still holds it, and the line that resumes it. Not said again while it stays down; the item comes down when it is back. A Rex agent of an `orchestrator: auto` product is restarted at once in its saved session, on the model its launch line names, and root and the agent are told - at most once per agent per hour: a second death inside the hour, or a restart that fails, is reported and left down for a person. Core, a `manual` or `none` product and one switched off on this box are reported, never restarted ([details](sessions-herdr-and-rex.md#an-agent-that-died)) |
 | **sample** | one line of load, memory, swap and every pane's status to `~/.local/share/cel/samples.jsonl` (newest 2000 kept) for the dashboard |
@@ -84,7 +106,8 @@ Each tick, in order:
 
 Every step logs one journal line, `steward step <name> <ms>ms` (or
 `steward step <name> skipped` for a stamp-gated step inside its interval),
-so `journalctl --user -u cel-steward` shows where a slow tick went. The
+so `journalctl --user -u cel-steward` shows where a slow tick went (gc's own
+runs log theirs under `cel-steward-gc`). The
 stamp-gated steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 
 The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
@@ -134,7 +157,10 @@ the timer's ticks, `systemctl --user set-environment CEL_STEWARD_SERIAL=1`
 To run or time one step by hand, under the tick's claim and without its
 interval stamp: `cel steward --step <name>` (the names are the ones on
 those lines, e.g. `cel steward --step review_sweep`). A step asked for while
-a tick is running does not run: it says so and exits 75.
+a tick is running does not run: it says so and exits 75. With `--wait` it
+waits for the running tick (or step) to finish instead, up to
+`CEL_STEWARD_CLAIM_WAIT` seconds (300), then runs; gc's own timer runs
+`cel steward --step gc --wait`.
 
 GitHub is asked **once per gh account per tick** for every repo's open PRs
 (one GraphQL query through the workspace's gh account), and the review and
@@ -154,7 +180,11 @@ too. Every GitHub PR it needs for one sweep - each worktree's PRs by branch,
 each clone's recent updates, each reviewer's and review checkout's PR - is
 asked in one GraphQL query per gh account. A clone with more than one remote,
 a Forgejo repo, or a query that fails is asked per item, as before. Nothing
-is kept from one sweep to the next.
+is kept from one sweep to the next. The review-checkout pass reads the
+retained Rex retirement packets once per sweep, not once per checkout:
+reading every packet for each of a hundred settled checkouts was most of a
+sweep's time; a checkout is still asked about alone right before it is
+removed.
 
 Nudges are **rate-limited per subject** (4 hours, `CEL_STEWARD_WINDOW`; the
 update check, 24) through `~/.local/share/cel/steward-state`, so a stuck agent
