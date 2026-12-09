@@ -442,3 +442,17 @@ test_pipeline_tick_halts_a_run_whose_record_has_a_gap_with_one_card() {
   assert_eq "$out" "" || return 1
   assert_eq "$(_cards | jq length)" 1
 }
+
+# `cel pipeline resume` lifts the owner's stop of a recurring job: an agent
+# is refused and nothing is written; the owner's shell records it.
+test_pipeline_resume_is_the_owners_and_refused_to_an_agent() {
+  _pl_ws || return 1
+  local out rc=0 ev="$T/.cel/recurring/celestial/reviewer/events.jsonl"
+  out="$(cd "$T" && CEL_ROLE=solo CEL_INBOX_ME=celestial-orch "$CEL_ROOT/bin/cel" pipeline resume celestial reviewer 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "is the owner's, and this is an agent (celestial-orch) - nothing done" || return 1
+  [ ! -e "$ev" ] || { echo "an agent's resume was recorded"; return 1; }
+  out="$(cd "$T" && "$CEL_ROOT/bin/cel" pipeline resume celestial reviewer 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "celestial-job-reviewer's jobs run again" || return 1
+  assert_eq "$(jq -r .event "$ev")" resumed
+}

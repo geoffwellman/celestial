@@ -3447,3 +3447,89 @@ test_member_retire_refuses_when_the_inventory_is_unreadable() {
   assert_eq "$rc" 1; assert_contains "$out" "unreadable"
   rm -rf "$T"
 }
+
+# THE REPO REVIEWER (docs/pipelines.md "The repo reviewer"): widget's
+# pipeline, its recurring job `review` with role <role> (default reviewer).
+_repo_reviewer_pipeline() { # <ws> [role]
+  mkdir -p "$1/.cel/pipelines"
+  cat >"$1/.cel/pipelines/widget.yaml" <<YAML
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: land
+    kind: script
+    run: 'true'
+recurring:
+  - id: review
+    trigger: pr_head
+    role: ${2:-reviewer}
+YAML
+}
+# Its job record says it is launching <key> (asked for by <author>).
+_repo_reviewer_launching() { # <ws> <key> [author]
+  local d="$1/.cel/recurring/widget/review"
+  mkdir -p "$d"
+  jq -cn --arg k "$2" --arg a "${3:-}" '{event:"queued", key:$k, what:"w", at:"2026-12-09T10:00:00Z"} + (if $a != "" then {author:$a} else {} end)' >>"$d/events.jsonl"
+  jq -cn --arg k "$2" '{event:"launching", key:$k, seq:1, what:"w", at:"2026-12-09T10:00:01Z"}' >>"$d/events.jsonl"
+}
+
+# A plain `cel agent start reviewer` of a PR whose product has a repo
+# reviewer queues the PR at its head as one of its jobs, naming the agent
+# that asked - and opens no pane and writes no reviewer row.
+test_repo_reviewer_takes_the_plain_review_queued_with_its_author_and_no_pane() {
+  _ws_pr_fixture; _repo_reviewer_pipeline "$T"
+  local out rc=0 ev="$T/.cel/recurring/widget/review/events.jsonl"
+  out="$(cd "$T" && CEL_ROLE=solo CEL_INBOX_ME=widget-lane _cmd_run_in_subshell reviewer --repo widget --pr 12 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "queued widget#12@$HEAD_SHA for widget-job-review" || { _ws_gateway_clean; return 1; }
+  ! grep -qE '^(tab create|agent start)' "$HERDR_LOG" || { echo "a pane was opened for the PR: $(cat "$HERDR_LOG")"; _ws_gateway_clean; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _ws_gateway_clean; return 1; }
+  assert_eq "$(jq -c 'select(.event == "queued") | [.key, .author, .base]' "$ev")" "[\"widget#12@$HEAD_SHA\",\"widget-lane\",\"main\"]" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+
+# A product with no repo reviewer - its pipeline's recurring job is a lane -
+# still gets the PR's own reviewer pane, recorded as before.
+test_repo_reviewer_absent_the_plain_review_opens_its_own_pane() {
+  _ws_pr_fixture; _repo_reviewer_pipeline "$T" solo
+  ( cd "$T" && cmd_run reviewer --repo widget --pr 12 ) >/dev/null 2>&1 || { echo "the PR's own reviewer did not start"; _ws_gateway_clean; return 1; }
+  grep -q '^tab create' "$HERDR_LOG" || { echo "no pane opened"; _ws_gateway_clean; return 1; }
+  assert_eq "$(reviewers_find "$T" widget 12 | jq -r .agent)" widget-pr-12-review || { _ws_gateway_clean; return 1; }
+  [ ! -e "$T/.cel/recurring/widget/review/events.jsonl" ] || { echo "a job was queued"; _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+
+# A PR whose own reviewer is still live keeps it: no session of the repo
+# reviewer may read that reviewer's mailbox beside it.
+test_repo_reviewer_leaves_a_pr_to_its_own_live_reviewer() {
+  _ws_review; _reviewers_fixture; _repo_reviewer_pipeline "$T"
+  _run_stub_roster "$T/repos/widget" widget-pr-12-review
+  reviewers_record "$T" widget 12 wQ:p1 widget-pr-12-review
+  local out; out="$(cd "$T" && cmd_run reviewer --repo widget --pr 12 --dry-run 2>&1)"
+  assert_contains "$out" "reusing it" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" wQ:p1 || { rm -rf "$T"; return 1; }
+  ! printf '%s' "$out" | grep -q 'would be queued' || { echo "queued beside a live reviewer: $out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# `--job` starts only the review its job record is launching: another PR's,
+# or none, is refused; and so is one whose PR's own reviewer is live.
+test_repo_reviewer_job_launch_refuses_another_pr_none_and_a_live_own_reviewer() {
+  _ws_review; _reviewers_fixture; _repo_reviewer_pipeline "$T"
+  local out rc=0 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --job review --dry-run 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "started with no job launching: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "it is launching none" || { rm -rf "$T"; return 1; }
+  _repo_reviewer_launching "$T" "widget#7@$sha"
+  rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --job review --dry-run 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "started another PR's review: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "is launching widget#7@$sha, not widget#12" || { rm -rf "$T"; return 1; }
+  _repo_reviewer_launching "$T" "widget#12@$sha"
+  _run_stub_roster "$T/repos/widget" widget-pr-12-review
+  rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --job review 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "started beside the PR's own reviewer: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "own reviewer widget-pr-12-review is live" || { rm -rf "$T"; return 1; }
+  [ ! -e "$T/.cel/solo/widget/lane-job-review/review" ] || { echo "a checkout was made"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
