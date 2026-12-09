@@ -1,0 +1,255 @@
+{
+  "ws": "alpha",
+  "product": "widget",
+  "file": "/ws/alpha/.cel/pipelines/widget.yaml",
+  "text": "# <plane workspace>/.cel/pipelines/celestial.yaml\npipeline: widget\nversion: 1\nabout: How a change to Celestial goes from an ask to main.\nstart: [owner, a2a]\ninput:\n  request: text\noutput: [pr, summary]\nlimits:\n  budget_usd: 6\n  active_time: 3h\n  back_edges: 3\n\nsteps:\n  - id: intake\n    name: Intake\n    kind: agent\n    lifespan: long-lived\n    owner: product-agent\n    about: The product agent turns the ask into a typed handover.\n    takes:\n      request: text\n    returns:\n      task: text\n      acceptance_criteria: criterion[]\n      owned_files: glob[]\n      base_ref: ref\n      size_estimate: number\n    unmatched: ask\n\n  - id: implement\n    name: Implement\n    kind: agent\n    lifespan: one-time\n    about: A short-lived agent builds the change on its own branch, test first.\n    profile: opus-pi\n    runs_on:\n      sandbox: daytona\n      image: code\n    env:\n      CARGO_BUILD_JOBS: \"4\"\n    budget_usd: 2.50\n    max_rounds: 3\n    timeout: 2h\n    takes:\n      task: text\n      acceptance_criteria: criterion[]\n      owned_files: glob[]\n      base_ref: ref\n    returns:\n      pr: pr\n      branch: ref\n      head: sha\n      plan: text\n      tests_added: path[]\n      summary: text\n\n  - id: review\n    name: Review\n    kind: agent\n    lifespan: long-lived\n    owner: reviewer\n    about: The repo's reviewer records its verdict at the exact head.\n    takes:\n      pr: pr\n      head: sha\n      acceptance_criteria: criterion[]\n      plan: text\n    returns:\n      verdict: approved|changes\n      findings: finding[]\n      scope_drift: none|scope|size|non_convergence\n    next:\n      - { if: verdict=changes, to: implement }\n      - { if: scope_drift!=none, to: ask }\n    card:\n      choice: The change has drifted from its handover - go on to QA, review it again, or stop it?\n      group_key: celestial-scope-drift\n\n  - id: qa\n    name: QA\n    kind: agent\n    lifespan: one-time\n    about: When the dashboard changes, a short-lived agent checks each criterion in a browser.\n    when:\n      paths: [\"tools/dash/**\"]\n    runs_on:\n      sandbox: daytona\n      image: platform\n    budget_usd: 1.50\n    max_rounds: 2\n    takes:\n      pr: pr\n      head: sha\n      acceptance_criteria: criterion[]\n    returns:\n      outcome: pass|fail|untraceable\n      results: result[]\n      evidence: path[]\n    next:\n      - { if: outcome=fail, to: implement }\n      - { if: outcome=untraceable, to: ask }\n\n  - id: checkpoint\n    name: Risk checkpoint\n    kind: decision\n    decision: checkpoint\n    rules: r1\n    mode: record-only\n    takes:\n      pr: pr\n      head: sha\n    next:            # these apply once the checkpoint is live; a record-only call changes nothing\n      - { if: call=ask, to: ask }\n      - { if: call=block, to: park }\n\n  - id: land\n    name: Land\n    kind: script\n    run: cel pr land {pr}\n    timeout: 10m\n    takes:\n      pr: pr\n    # cel pr land writes no fields: land hands over none\n\nrecurring:\n  - id: reviewer\n    about: Reviews each celestial PR at its exact head, with a fresh session for each PR.\n    trigger: pr_head\n    runs_on: host\n",
+  "valid": true,
+  "problems": [],
+  "pipeline": {
+    "product": "widget",
+    "version": 1,
+    "about": "How a change to widget goes from an ask to main.",
+    "start": [
+      "owner"
+    ],
+    "input": [
+      {
+        "name": "request",
+        "type": "text"
+      }
+    ],
+    "output": [
+      "pr"
+    ],
+    "limits": {
+      "budget_usd": 6,
+      "active_time_secs": 10800,
+      "back_edges": 3
+    },
+    "steps": [
+      {
+        "name": "Intake",
+        "about": null,
+        "lifespan": "long-lived",
+        "owner": "product-agent",
+        "profile": null,
+        "decision": null,
+        "run": null,
+        "runs_on": "host",
+        "when_paths": [],
+        "max_rounds": null,
+        "budget_usd": null,
+        "timeout_secs": 3600,
+        "takes": [],
+        "returns": [
+          {
+            "name": "task",
+            "type": "text"
+          },
+          {
+            "name": "acceptance_criteria",
+            "type": "criterion[]"
+          }
+        ],
+        "next": [],
+        "unmatched": "ask",
+        "id": "intake",
+        "kind": "agent"
+      },
+      {
+        "name": "Implement",
+        "about": null,
+        "lifespan": "one-time",
+        "owner": null,
+        "profile": "opus-pi",
+        "decision": null,
+        "run": null,
+        "runs_on": {
+          "sandbox": "daytona",
+          "image": "code",
+          "size": null
+        },
+        "when_paths": [],
+        "max_rounds": 3,
+        "budget_usd": null,
+        "timeout_secs": 3600,
+        "takes": [],
+        "returns": [
+          {
+            "name": "pr",
+            "type": "pr"
+          },
+          {
+            "name": "head",
+            "type": "sha"
+          },
+          {
+            "name": "summary",
+            "type": "text"
+          }
+        ],
+        "next": [],
+        "unmatched": "park",
+        "id": "implement",
+        "kind": "agent"
+      },
+      {
+        "name": "Review",
+        "about": null,
+        "lifespan": "long-lived",
+        "owner": "reviewer",
+        "profile": null,
+        "decision": null,
+        "run": null,
+        "runs_on": "host",
+        "when_paths": [],
+        "max_rounds": null,
+        "budget_usd": null,
+        "timeout_secs": 3600,
+        "takes": [],
+        "returns": [
+          {
+            "name": "verdict",
+            "type": "approved|changes"
+          },
+          {
+            "name": "findings",
+            "type": "finding[]"
+          },
+          {
+            "name": "scope_drift",
+            "type": "none|scope|size|non_convergence"
+          }
+        ],
+        "next": [
+          {
+            "if": "verdict=changes",
+            "to": "implement",
+            "limit": null,
+            "back_edge": true
+          },
+          {
+            "if": "scope_drift!=none",
+            "to": "ask",
+            "limit": null,
+            "back_edge": false
+          }
+        ],
+        "unmatched": "park",
+        "id": "review",
+        "kind": "agent"
+      },
+      {
+        "name": "QA",
+        "about": null,
+        "lifespan": "one-time",
+        "owner": null,
+        "profile": null,
+        "decision": null,
+        "run": null,
+        "runs_on": {
+          "sandbox": "daytona",
+          "image": "platform",
+          "size": null
+        },
+        "when_paths": [],
+        "max_rounds": 2,
+        "budget_usd": null,
+        "timeout_secs": 3600,
+        "takes": [],
+        "returns": [
+          {
+            "name": "outcome",
+            "type": "pass|fail|untraceable"
+          }
+        ],
+        "next": [
+          {
+            "if": "outcome=fail",
+            "to": "implement",
+            "limit": null,
+            "back_edge": true
+          },
+          {
+            "if": "outcome=untraceable",
+            "to": "ask",
+            "limit": null,
+            "back_edge": false
+          }
+        ],
+        "unmatched": "park",
+        "id": "qa",
+        "kind": "agent"
+      },
+      {
+        "name": "Risk checkpoint",
+        "about": null,
+        "lifespan": null,
+        "owner": null,
+        "profile": null,
+        "decision": {
+          "call": "checkpoint",
+          "rules": "r1",
+          "mode": "record-only"
+        },
+        "run": null,
+        "runs_on": "host",
+        "when_paths": [],
+        "max_rounds": null,
+        "budget_usd": null,
+        "timeout_secs": 3600,
+        "takes": [],
+        "returns": [],
+        "next": [
+          {
+            "if": "call=ask",
+            "to": "ask",
+            "limit": null,
+            "back_edge": false
+          },
+          {
+            "if": "call=block",
+            "to": "park",
+            "limit": null,
+            "back_edge": false
+          }
+        ],
+        "unmatched": "park",
+        "id": "checkpoint",
+        "kind": "decision"
+      },
+      {
+        "name": "Land",
+        "about": null,
+        "lifespan": null,
+        "owner": null,
+        "profile": null,
+        "decision": null,
+        "run": "cel pr land {pr}",
+        "runs_on": "host",
+        "when_paths": [],
+        "max_rounds": null,
+        "budget_usd": null,
+        "timeout_secs": 600,
+        "takes": [],
+        "returns": [],
+        "next": [],
+        "unmatched": "park",
+        "id": "land",
+        "kind": "script"
+      }
+    ],
+    "recurring": [
+      {
+        "id": "reviewer",
+        "about": null,
+        "trigger": "pr_head",
+        "runs_on": "host",
+        "profile": null,
+        "budget_usd": null
+      }
+    ]
+  },
+  "example": null,
+  "read_at": "2026-12-08T09:52:00.000Z"
+}

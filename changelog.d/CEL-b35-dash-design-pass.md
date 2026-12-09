@@ -1,0 +1,3 @@
+### Added
+- A workspace-scoped skill set `impeccable` with the `impeccable` design skill (critique, audit, polish), pinned to `pbakaus/impeccable` at a full commit and checksum. Its launcher never downloads the engine, runs it with usage data and the update check off, and its owner-approval note covers installing the engine, image generation, sign-in and hook installs. No workspace loads it until it names the set in `skill_sets:`.
+- The dashboard's test suite now measures contrast on every screen in light and dark, as painted in a real browser (text, control edges, focus, state fills, graphics), and checks the classic page's script is still served.
