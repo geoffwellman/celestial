@@ -38,13 +38,14 @@ _steward_raise_to() { # <ws> <to> <fp> <kind> <message>
 # must carry the state and nothing that drifts per tick - no percentages, no
 # clock times.
 _steward_raise_on_change() { # <ws> <fp> <kind> <message>
-  local id last
+  local ids id last
   # a mailbox that does not parse says nothing this tick: unknown is not absent
-  id="$(_inbox_open_fp "$1" "$2" steward root)" || return 0
+  ids="$(cmd_inbox open --fp "$2" --from steward --for root --workspace "$1")" || return 0
+  id="${ids##*$'\n'}"
   if [ -n "$id" ]; then
     last="$(jq -r -s --arg i "$id" \
       '[.[] | select(.id == $i or (.kind == "update" and .ref == $i)) | .message] | last // ""' \
-      "$(_inbox_file "$1")" 2>/dev/null || true)"
+      "$(cmd_inbox path --workspace "$1")" 2>/dev/null || true)"
     [ "$last" = "$4" ] && return 0
   fi
   _steward_raise "$@"
@@ -72,7 +73,7 @@ _steward_clear_ids_to() { # <ws> <to> <message> <id...>
 }
 
 _steward_clear() { # <ws> <fp> <message> [to=root]
-  local to="${4:-root}" ids; ids="$(_inbox_open_fp_ids "$1" "$2" steward "$to")" || return 0
+  local to="${4:-root}" ids; ids="$(cmd_inbox open --fp "$2" --from steward --for "$to" --workspace "$1")" || return 0
   [ -n "$ids" ] || return 0
   # shellcheck disable=SC2086 # ids are digits, one per line
   _steward_clear_ids_to "$1" "$to" "$3" $ids

@@ -223,7 +223,7 @@ _rt_settle() {
 # through `cel inbox`, so they are served with it; `cel pr land` and `cel
 # agent start` refuse the window outright (rt_require_current): in it no reviewer is
 # launched and nothing is landed.
-RT_SKEW_INBOX=" send notice read count wait watch open resolve "
+RT_SKEW_INBOX=" send append notice read count wait watch open resolve path mail "
 
 rt_skew_serves() { # <args...>
   [ "${1:-}" = inbox ] || return 1
@@ -412,6 +412,30 @@ rt_exec() { # <original argv...>
 _rt_exec_now() {
   rt_check_version "$@"
   exec "$(rt_bin_dir)/cel" "$@"
+}
+
+# THE MAILBOX IS RUST, AND THE ONLY WAY TO IT. A bash library that sends,
+# files, resolves or looks (the steward, gc, decide, fleet, a team, cel agent
+# send) runs `cmd_inbox <sub> ...`: the Rust `cel inbox` in a child, so the
+# output and status are the command's own and a stale or missing runtime is
+# refused there, not here. Mail's formats, locks and cursors are
+# docs/mailbox-contract.md, kept in rust/crates/cel-inbox alone. Shell
+# variables the command reads go along even when the caller set them without
+# exporting, as an in-process call would have seen them. The runtime is the
+# one built for the checkout this file belongs to, whatever CEL_ROOT the
+# caller has moved.
+cmd_inbox() {
+  (
+    local v
+    for v in CEL_INBOX_DIR CEL_INBOX_ME CEL_INBOX_WS CEL_ROLE CEL_CORE_DIR \
+      CEL_REGISTRY CEL_INBOX_NOTIFY CEL_INBOX_WATCH_LOCK_WAIT CEL_WATCH_PARENT_POLL \
+      CEL_INBOX_WAIT_MAX CEL_INBOX_WAIT_POLL CEL_INBOX_MIGRATE_FAIL CEL_TRIAGE_CACHE \
+      _INBOX_ROSTER_OK _INBOX_ROSTER_HELD; do
+      [ -z "${!v+x}" ] || export "${v?}"
+    done
+    CEL_ROOT="$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)"; export CEL_ROOT
+    rt_exec inbox "$@"
+  )
 }
 
 # THE BUILD CACHE HOLDS ONE CHECKOUT'S CRATES AT A TIME. Cargo takes a

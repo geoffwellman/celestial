@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::load::{bash_in, READ_SECS};
+use crate::load::{bash_in, mailbox_records, READ_SECS};
 use crate::recurring::{AgentNow, Head, JobAgent, JobStart, Jobs, Review, Reviewed, Runtime};
 use crate::run::StepImage;
 use crate::steps::{
@@ -239,13 +239,14 @@ impl Hands for Host {
         }
     }
 
+    /// Every handover in this workspace's mailbox - mail whose condition key
+    /// is a step's (pipeline:<product>:<run>:<step>:<round>:<step key>),
+    /// not an update or a resolution - oldest first. Which of them is the
+    /// step's agent's is the run engine's to judge, by the step key.
     fn handovers(&mut self, prefix: &str, to: &str) -> Result<Vec<Mail>, String> {
         if self.handovers.is_none() {
-            let out = self.lib(READ_SECS, "pipeline_handovers", &[])?;
             let mut all = Vec::new();
-            for l in out.lines().filter(|l| !l.trim().is_empty()) {
-                let v: Value = serde_json::from_str(l)
-                    .map_err(|e| format!("a handover in the mailbox does not parse: {e}"))?;
+            for v in mailbox_records(&self.ws)? {
                 let s = |k: &str| {
                     v.get(k).map_or_else(String::new, |x| match x {
                         Value::String(s) => s.clone(),
@@ -253,6 +254,12 @@ impl Hands for Host {
                         x => x.to_string(),
                     })
                 };
+                let keyed = !matches!(v.get("fp"), None | Some(Value::Null | Value::Bool(false)))
+                    && s("fp").starts_with("pipeline:");
+                let kind = v.get("kind").and_then(Value::as_str);
+                if !keyed || matches!(kind, Some("update" | "resolution")) {
+                    continue;
+                }
                 all.push((
                     s("to"),
                     Mail {
@@ -445,17 +452,14 @@ impl Jobs for Host {
         })
     }
 
+    /// Read once `to` has read the mail of condition key `fp` (its own
+    /// cursor is past it), unread while it has not; None when the mailbox
+    /// does not parse or the folder names no workspace. Looking moves no
+    /// cursor.
     fn read(&mut self, to: &str, fp: &str) -> Option<bool> {
-        let ws = self.ws.display().to_string();
-        match self
-            .lib(READ_SECS, "pipeline_job_read", &[&ws, to, fp])
-            .ok()?
-            .trim()
-        {
-            "read" => Some(true),
-            "unread" => Some(false),
-            _ => None,
-        }
+        let ws = cel_inbox::workspace_at(&self.ws.to_string_lossy())?;
+        let unread = cel_inbox::unread_quiet(&ws, to)?;
+        Some(!unread.iter().any(|m| m.get_str("fp") == Some(fp)))
     }
 
     fn start(&mut self, s: &JobStart) -> Result<(), String> {

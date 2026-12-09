@@ -18,8 +18,8 @@ _CEL_STEWARD=1
 . "${BASH_SOURCE[0]%/*}/pages.sh"
 # shellcheck source=lib/dash.sh
 . "${BASH_SOURCE[0]%/*}/dash.sh"
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"   # cmd_inbox: mail, through the Rust `cel inbox`
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"
 # shellcheck source=lib/memory.sh

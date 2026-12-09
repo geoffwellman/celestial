@@ -487,7 +487,7 @@ _checkpoint_harvest() { # <wsdir> <file>
   local wsdir="$1" file="$2" box card res lab lines="" now outs
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  box="$(_inbox_file "$(ws_name "$wsdir")")"
+  box="$(cmd_inbox path --workspace "$(ws_name "$wsdir")")" || return 1
   [ -f "$box" ] || return 0
   now="$(_ck_iso)"
   outs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = [$o.outcome, $o.happened])')"

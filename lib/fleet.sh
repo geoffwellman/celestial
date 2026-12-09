@@ -16,8 +16,8 @@ _CEL_FLEET=1
 . "${BASH_SOURCE[0]%/*}/registry.sh"
 # shellcheck source=lib/workspace.sh
 . "${BASH_SOURCE[0]%/*}/workspace.sh"
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"   # cmd_inbox: every mail count, by the inbox's own rules
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"
 # shellcheck source=lib/memory.sh
@@ -173,24 +173,7 @@ _fleet_workspace() { # <name> <roster-json> -> JSON or nothing
   [ -d "$wsdir" ] || return 0
   [ -f "$wsdir/workspace.yaml" ] || return 0
 
-  local unread open units product mail corrupt=false
-  # WHETHER ROOT'S MAIL IS GOING ANYWHERE AT ALL. Every view of this box reads
-  # `cel fleet --json`, so who is alive to read the mailbox everything
-  # escalates to belongs here - otherwise escalations land where nobody is
-  # obliged to look.
-  # A MAILBOX THAT DOES NOT PARSE IS UNKNOWN, NOT EMPTY: inbox_mail_json says
-  # corrupt, and every count read off it is null rather than 0.
-  mail="$(inbox_mail_json "$ws" root 2>/dev/null)" || corrupt=true
-  [ -n "$mail" ] || mail='{"to_root_unread":0,"oldest_secs":0,"reader":""}'
-  if [ "$corrupt" = true ]; then
-    unread=null; open=null
-  else
-    unread="$(_inbox_count --for root --workspace "$ws" 2>/dev/null)" || true
-    [ -n "$unread" ] || unread=0
-    open="$(_inbox_open --for root --workspace "$ws" 2>/dev/null | grep -c . || true)"
-    [ -n "$open" ] || open=0
-  fi
-
+  local units product
   # The agent candidates are one jq over the workspace and the roster,
   # and the product list is read off them rather than asked of the YAML a
   # second time (the fleet read is held to a spawn budget).
@@ -202,40 +185,49 @@ _fleet_workspace() { # <name> <roster-json> -> JSON or nothing
 "
   done
 
-  # The agent rows are folded into THIS jq, mail included:
-  # the rows arrive as TSV with each mailbox's name and cursor state, and the inbox file is
-  # read here once for all of them - no jq per agent (the budget).
-  local orows ifile
+  # WHETHER ROOT'S MAIL IS GOING ANYWHERE AT ALL. Every view of this box reads
+  # `cel fleet --json`, so who is alive to read the mailbox everything
+  # escalates to belongs here - otherwise escalations land where nobody is
+  # obliged to look. Root's facts and every agent row's mail are ONE look at
+  # the mailbox (`cel inbox mail`: counts by the inbox's own cursors, none
+  # moved), folded into this jq - no process per agent (the budget).
+  # A MAILBOX THAT DOES NOT PARSE IS UNKNOWN, NOT EMPTY: it answers corrupt,
+  # and every count read off it is null rather than 0. One that cannot be
+  # asked at all is unknown the same way.
+  local orows line mail
+  local -a fors=(--for root)
   orows="$(_fleet_orch_tsv "$ws" "$wsdir" "$roster" "$cands")"
-  ifile="$(_inbox_file "$ws")"
-  [ -f "$ifile" ] || ifile=/dev/null
-  printf '%s' "$units" | jq -sc --arg name "$ws" \
-    --argjson unread "$unread" --argjson open "$open" --argjson mail "$mail" \
-    --argjson corrupt "$corrupt" --arg orows "$orows" --rawfile inbox "$ifile" \
-    "$_INBOX_UNREAD_DEF"'([$inbox | split("\n")[] | select(length > 0) | (try fromjson catch empty)]) as $mails
-     | ([$mails[] | select(.kind == "resolution") | .ref]) as $done
-     | {name: $name, root: {unread: $unread, open: $open}, mail: $mail, units: .,
+  while IFS= read -r line; do
+    [ -z "$line" ] || fors+=(--for "${line##*$'\t'}")
+  done <<< "$orows"
+  mail="$(cmd_inbox mail --workspace "$ws" "${fors[@]}" 2>/dev/null)" || true
+  printf '%s' "$units" | jq -sc --arg name "$ws" --arg orows "$orows" --arg mail "$mail" '
+    ($mail | split("\n") | map(select(length > 0) | (fromjson? // empty))) as $m
+     | ($m | map({key: .for, value: .}) | from_entries) as $by
+     | ($m[0] // {reader: "", corrupt: true}) as $r
+     | ($r.corrupt == true) as $corrupt
+     | {name: $name,
+        root: (if $corrupt then {unread: null, open: null} else {unread: $r.count, open: $r.open} end),
+        mail: (if $corrupt then {to_root_unread: null, oldest_secs: null, reader: $r.reader, corrupt: true}
+               else {to_root_unread: $r.unread, oldest_secs: $r.oldest_secs, reader: $r.reader} end),
+        units: .,
         orchestrators: [$orows | split("\n")[] | select(length > 0) | split("\t")
           | .[11] as $who
-          | (.[12] | fromjson) as $cs
           | {name: .[0], ws: .[1], pane: .[2], status: .[3], since: (.[4] | tonumber? // 0),
              model: .[5], launch: .[6], detail: (if .[7] == "-" then "" else .[7] end), cmd: .[8],
              role: .[9], product: .[10],
-             unread: (if $corrupt then null else ([$mails[] | select(.kind != "resolution") | select(.to == $who or .to == "all")
-                       | select(unread($cs))] | length) end),
-             open: (if $corrupt then null else ([$mails[] | select(.kind == "decision" or .kind == "blocked")
-                     | select(.to == $who or .to == "all") | select([.id] | inside($done) | not)] | length) end)}]}'
+             unread: (if $corrupt then null else ($by[$who].unread // 0) end),
+             open: (if $corrupt then null else ($by[$who].open // 0) end)}]}'
 }
 
 # EVERY PRODUCT AGENT'S STATE AND LAUNCH LINE, from the same rows
 # `cel update` acts on, so `cel fleet` shows what `--restart-orchestrators`
-# would do and never runs a probe of its own. Each row gains the mailbox's
-# cursor state (mark and holes), read with builtins from the recipient's own
-# cursor, as _inbox_count_one does. Sessions are not
+# would do and never runs a probe of its own. Each row gains the mailbox the
+# agent reads, whose counts `cel inbox mail` gives. Sessions are not
 # recorded from here: the fleet is a READ.
 _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
   [ -n "$3" ] || return 0
-  local row name ws pane status since model launch detail cmd role product who cs
+  local row name ws pane status since model launch detail cmd role product who
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     IFS=$'\t' read -r name ws pane status since model launch detail cmd role product <<< "$row"
@@ -243,9 +235,7 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
     # product's name is cut to 32 characters (and may then end in a dash), and
     # the agent reads - and the cursor is filed under - that name.
     who="$(_run_agent_name "$product-orch")"
-    # hole-aware, like every other unread view (_inbox_cursors_json)
-    cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$who.cursor")"
-    printf '%s\t%s\t%s\n' "$row" "$who" "$cs"
+    printf '%s\t%s\n' "$row" "$who"
   done < <(run_orchestrator_rows "$1" "$3" 0 "$2" "$4")
 }
 
@@ -258,13 +248,13 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
 # that does not parse is never silent: its unread mail is unknown.
 fleet_mail_doctor_line() { # <ws> -> one line, or nothing
   local mail n secs reader age
-  if ! mail="$(inbox_mail_json "$1" root 2>/dev/null)"; then
+  if ! mail="$(cmd_inbox mail --workspace "$1" --for root 2>/dev/null)"; then
     [ "$(printf '%s' "$mail" | jq -r '.corrupt // false' 2>/dev/null)" = true ] || return 0
-    printf "  %s: root's mailbox %s is corrupt - its unread mail is unknown, not empty\n" "$1" "$(_inbox_file "$1")"
+    printf "  %s: root's mailbox %s is corrupt - its unread mail is unknown, not empty\n" "$1" "$(cmd_inbox path --workspace "$1")"
     return 0
   fi
   [ -n "$mail" ] || return 0
-  n="$(printf '%s' "$mail" | jq -r '.to_root_unread')"
+  n="$(printf '%s' "$mail" | jq -r '.unread')"
   secs="$(printf '%s' "$mail" | jq -r '.oldest_secs')"
   reader="$(printf '%s' "$mail" | jq -r '.reader')"
   [ "${n:-0}" -gt 0 ] || return 0

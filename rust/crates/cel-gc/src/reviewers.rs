@@ -22,9 +22,9 @@
 //! checkouts (reviewer_checkout_release, reviewer_checkout_path), verdicts
 //! (solo_review_get, review_slot), the registry and workspaces
 //! (registry_path, ws_of_checkout, ws_name), memory (mem_tree_rss_mb,
-//! boxguard_pressure), config (cel_config_get) and the inbox (cmd_inbox).
-//! The candidates, the retirement notes and a gone Rex row's runtime check
-//! are [`retire`]'s.
+//! boxguard_pressure), config (cel_config_get) and the inbox (cmd_inbox,
+//! lib/rt.sh: the Rust `cel inbox` in a child). The candidates, the
+//! retirement notes and a gone Rex row's runtime check are [`retire`]'s.
 //!
 //! DELIBERATELY KEPT FROM THE BASH: where the bash sweep's errexit ended it
 //! mid-sweep (a failed write of the unknown clock, an unreadable one, a Rex

@@ -1,5 +1,6 @@
-//! The controller against the real collaborators it drives: this checkout's
-//! own inbox and box shell libraries, and real Git linked-worktree metadata.
+//! The controller against the real collaborators it drives: the inbox
+//! crate's own `cel inbox`, this checkout's box shell libraries, and real
+//! Git linked-worktree metadata.
 //! Every child gets a private HOME, XDG folders, mailbox folder and Rex
 //! state, and stub `herdr`/`rex`/`docker` binaries; nothing reaches the box.
 
@@ -73,32 +74,57 @@ fn triple(to: &str, kind: &str, message: &str) -> (String, String, String) {
     (to.into(), kind.into(), message.into())
 }
 
+/// The Rust `cel inbox` itself, in this test binary: the stand-in runtime
+/// ([`runtime`]) runs this test alone with the argv in
+/// CEL_DISK_INBOX_ARGC/_ARG_<i>, and it is `cel inbox <argv>` from the
+/// real crate, exiting with its status. Run by the harness, it has nothing
+/// to do.
+#[test]
+fn inbox_runtime_entry() {
+    let Some(n) = std::env::var("CEL_DISK_INBOX_ARGC")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let args: Vec<String> = (0..n)
+        .map(|i| std::env::var(format!("CEL_DISK_INBOX_ARG_{i}")).unwrap_or_default())
+        .collect();
+    std::process::exit(cel_inbox::main(&args));
+}
+
+/// The runtime `bin/cel` hands `cel inbox` to (lib/rt.sh): a stand-in for
+/// the Rust `cel`, which this crate cannot build, that runs the real inbox
+/// crate's `cel inbox send` ([`inbox_runtime_entry`]). tests/disk.test.sh
+/// sends the controller's exact call through the built `cel` itself.
+fn runtime() -> String {
+    let exe = std::env::current_exe().unwrap();
+    format!(
+        r#"#!/bin/bash
+set -euo pipefail
+[[ "$1" == inbox && "$2" == send ]] || exit 2
+shift
+i=0
+for a in "$@"; do export "CEL_DISK_INBOX_ARG_$i=$a"; i=$((i + 1)); done
+export CEL_DISK_INBOX_ARGC="$i"
+exec '{}' --exact inbox_runtime_entry --nocapture --test-threads=1
+"#,
+        exe.display()
+    )
+}
+
 #[test]
 fn notifications_reach_native_inbox_with_valid_categories_once() {
     // Exercise the real inbox consumer, not the transport fixture's ACK.
     let mut fx = Fx::new();
     let cli = fx.bin.join("cel");
-    write_mode(
-        &cli,
-        r#"#!/bin/bash
-set -euo pipefail
-export CEL_ROOT="$HEADROOM_SOURCE_ROOT"
-source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"
-[[ "$1" == inbox && "$2" == send ]] || exit 2
-shift 2
-_inbox_send "$@"
-"#,
-        0o700,
-    );
+    write_mode(&cli, runtime(), 0o700);
     fx.data.insert(
         "cel_sha256".into(),
         json!(files::executable_digest(&cli, uid()).unwrap()),
     );
     fx.configure();
     let inbox = isolate(&mut fx);
-    fx.env
-        .insert("HEADROOM_SOURCE_ROOT".into(), repo_root().into_os_string());
     let mut c = fx.controller();
     c.load().unwrap();
     assert!(
@@ -149,19 +175,6 @@ case "$1 $2" in
 esac
 "#;
 
-/// The runtime `bin/cel` hands `cel inbox` to (lib/rt.sh): a stand-in for the
-/// Rust `cel`, which this crate cannot build, that sends through the
-/// checkout's own bash `_inbox_send`. tests/disk.test.sh sends the
-/// controller's exact call through the real Rust `cel inbox`.
-const RUNTIME: &str = r#"#!/bin/bash
-set -euo pipefail
-source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"
-[[ "$1" == inbox && "$2" == send ]] || exit 2
-shift 2
-_inbox_send "$@"
-"#;
-
 /// What `cel update` leaves behind: the checkout at a new commit and a
 /// runtime installed for exactly that commit as `current`.
 fn cel_update(checkout: &Path, h: &Path, data: &Path) {
@@ -181,7 +194,7 @@ fn cel_update(checkout: &Path, h: &Path, data: &Path) {
     );
     let head = git(checkout, h, &["rev-parse", "HEAD"]);
     let bin = data.join("cel/bin");
-    write_mode(&bin.join(&head).join("cel"), RUNTIME, 0o700);
+    write_mode(&bin.join(&head).join("cel"), runtime(), 0o700);
     let current = bin.join("current");
     let _ = fs::remove_file(&current);
     std::os::unix::fs::symlink(&head, &current).unwrap();

@@ -11,3 +11,7 @@ libc = "0.2"
 serde = "1"
 serde_json = "1"
 sha2 = "0.10"
+
+[dev-dependencies]
+# tests/native.rs runs the real `cel inbox` from this test binary
+cel-inbox = { path = "../cel-inbox" }

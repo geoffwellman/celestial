@@ -33,7 +33,6 @@
 #       a one-time step's agent shut down: its session closed, its sandbox
 #       destroyed once its work is saved, its folder and worktrees removed,
 #       and no record of it kept for a launch to come back into
-#   pipeline_handovers    the handover mail in this workspace's mailbox
 #   pipeline_key_dir <ws>   where this workspace's step keys are kept
 #   pipeline_give_key <ws> <agent> <key-file> <name>
 #       a step key into its agent's sandbox, when it has one running
@@ -52,7 +51,6 @@
 #       how a recurring job's agent is now: running (idle, working), never
 #       started, died, or stopped by the owner
 #   pipeline_job_runtime <ws> <product> <lane>   its running runtime: pid, start, mailbox, session
-#   pipeline_job_read <ws> <mailbox> <fp>    has it read the mail of that key
 #   pipeline_job_reviewed <ws> <repo> <n> <head> <base> <since>
 #       what a repo reviewer's review left: the PR's verdict recorded since,
 #       and the lines of its diff, which its memory file may not copy
@@ -65,8 +63,12 @@ _CEL_PIPELINE=1
 . "${BASH_SOURCE[0]%/*}/profiles.sh"
 # shellcheck source=lib/review-policy.sh
 . "${BASH_SOURCE[0]%/*}/review-policy.sh"   # forge_pr_files, review_extra_match
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
+# shellcheck source=lib/rex.sh
+. "${BASH_SOURCE[0]%/*}/rex.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"   # cmd_inbox: where the mailbox is
 
 # A ONE-TIME STEP'S AGENT is a lane of the product's own agent: started by
 # the launcher every lane is started by, with its mailbox and session -
@@ -448,19 +450,6 @@ pipeline_end_agent() { # <ws> <product> <lane>
   return 1
 }
 
-# Every handover in this workspace's mailbox - mail whose condition key is
-# a step's (pipeline:<product>:<run>:<step>:<round>:<step key>) - one JSON
-# line each, oldest first: {id, fp, from, to, message}. Which of them is the
-# step's agent's is the run engine's to judge, by the step key.
-pipeline_handovers() {
-  local ws f
-  ws="$(_inbox_ws_here "")" || { echo "this folder names no workspace"; return 1; }
-  f="$(_inbox_file "$ws")"
-  [ -f "$f" ] || return 0
-  jq -cR 'fromjson? | select(((.fp // "") | tostring | startswith("pipeline:")) and .kind != "update" and .kind != "resolution")
-    | {id, fp, from, to, message}' "$f"
-}
-
 # STEP KEYS (docs/pipelines.md "Step keys"): a secret for each round of an
 # agent step, kept in a host-only folder (lib/guard.sh refuses it to every
 # agent) and given to that step's agent alone - put into its sandbox here,
@@ -669,14 +658,6 @@ pipeline_job_runtime() { # <ws> <product> <lane>
   jq -r '[(.pid | tostring), .pid_start, (.inbox // .name), (.agent_session.value // "" | tostring)] | @tsv' "$f"
 }
 
-# `read` once <mailbox> has read the mail of condition key <fp> (its cursor
-# is past it), `unread` while it has not. Looking moves no cursor.
-pipeline_job_read() { # <ws> <mailbox> <fp>
-  local u
-  u="$(inbox_unread_json "$(ws_name "$1")" "$2")" || return 1
-  if jq -se --arg fp "$3" 'any(.[]; .fp == $fp)' <<<"$u" >/dev/null 2>&1; then echo unread; else echo read; fi
-}
-
 # WHAT A REPO REVIEWER'S REVIEW LEFT (docs/pipelines.md "The repo reviewer";
 # recurring.rs screens its memory file with it): the verdict <repo>#<n>'s
 # reviewer recorded since <since> (the record `cel pr review` writes, its
@@ -700,7 +681,7 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
   rec="$(solo_review_get "$ws" "$repo" "$n")"
   at="$(jq -r '.at // ""' <<<"${rec:-null}" 2>/dev/null)"
   if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
-  box="$(_inbox_file "$(ws_name "$ws")")"
+  box="$(cmd_inbox path --workspace "$(ws_name "$ws")")" || { echo "the mailbox of $ws cannot be found (cel inbox path)"; return 1; }
   if [ -e "$box" ]; then
     sent="$(jq -Rr --arg f "$(cel_alias_norm "$repo/pr-$n-review")" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
       'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' "$box" 2>/dev/null)" \

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::engine::{Answer, CardAsk, Cards};
-use crate::load::{bash_in, READ_SECS};
+use crate::load::{bash_in, mailbox_records, READ_SECS};
 
 /// The cards of the workspace at `ws`. Make one per tick: the mailbox's
 /// resolutions are read on the first [`Cards::answer`] and kept.
@@ -31,23 +31,13 @@ impl Decide {
     /// card's id.
     fn resolutions(&mut self) -> Result<&HashMap<String, Value>, String> {
         if self.resolutions.is_none() {
-            let out = bash_in(
-                READ_SECS,
-                Some(&self.ws),
-                &[],
-                r#". "$1/lib/decide.sh" || exit 3
-ws="$(_inbox_ws_here "")" || { echo "this folder names no workspace"; exit 1; }
-f="$(_inbox_file "$ws")"
-[ -f "$f" ] || exit 0
-jq -cR 'fromjson? | select(.kind == "resolution" and (.ref | type) == "string")' "$f""#,
-                &[],
-            )?;
             let mut all = HashMap::new();
-            for l in out.lines().filter(|l| !l.trim().is_empty()) {
-                let v: Value = serde_json::from_str(l)
-                    .map_err(|e| format!("a resolution in the mailbox does not parse: {e}"))?;
-                if let Some(r) = v.get("ref").and_then(Value::as_str) {
-                    all.insert(r.to_string(), v);
+            for v in mailbox_records(&self.ws)? {
+                if v.get("kind").and_then(Value::as_str) != Some("resolution") {
+                    continue;
+                }
+                if let Some(r) = v.get("ref").and_then(Value::as_str).map(str::to_string) {
+                    all.insert(r, v);
                 }
             }
             self.resolutions = Some(all);

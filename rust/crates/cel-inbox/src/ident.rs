@@ -51,8 +51,7 @@ pub fn alias_norm(s: &str) -> String {
 /// `export CEL_INBOX_DIR=<tmp>` sends into a mailbox nobody reads and is
 /// told "queued". Outside this checkout's own test suite ([`under_suite`])
 /// the inbox must be this box's own; the refusal, as `cel inbox <sub>:
-/// ...`, when it is not. lib/inbox.sh `_inbox_dir_check` says the same for
-/// the bash helpers.
+/// ...`, when it is not.
 pub fn leftover_inbox_dir(sub: &str) -> Option<String> {
     let set = env("CEL_INBOX_DIR")?;
     let real = cel_format::mailbox::box_inbox_dir();
@@ -621,11 +620,71 @@ pub fn pane_name() -> String {
     alias_norm(&label)
 }
 
-/// Every managed agent's name, or None when discovery could not answer
-/// (`_inbox_roster`, kept in lib/inbox.sh).
+/// Every managed agent's name, one per line, or None when discovery could
+/// not answer: failure is not the same as nobody being alive. A caller that
+/// already holds the roster (`cel fleet`) passes it in `_INBOX_ROSTER_OK`
+/// (1, or anything else for "could not be asked") and `_INBOX_ROSTER_HELD`,
+/// so a read per workspace does not ask herdr again; else lib/rex.sh
+/// `cel_agent_list` answers for herdr and Rex both.
 pub fn roster() -> Option<String> {
-    let (ok, out) = bash(". \"$L/inbox.sh\"; _inbox_roster", &[], false);
-    ok.then_some(out)
+    if let Some(ok) = env("_INBOX_ROSTER_OK") {
+        return (ok == "1").then(|| std::env::var("_INBOX_ROSTER_HELD").unwrap_or_default());
+    }
+    let (ok, out) = bash(
+        ". \"$L/common.sh\" && . \"$L/rex.sh\" && cel_agent_list",
+        &[],
+        true,
+    );
+    if !ok {
+        return None;
+    }
+    roster_names(&out)
+}
+
+/// The names in `cel_agent_list`'s answer (`.result.agents[]?.name //
+/// empty`); None when `.result.agents` is not an array of objects.
+fn roster_names(answer: &str) -> Option<String> {
+    let v = json::parse(answer).ok()?;
+    let Some(Value::Arr(agents)) = v.get("result").and_then(|r| r.get("agents")) else {
+        return None;
+    };
+    let mut names = String::new();
+    for a in agents {
+        let Value::Obj(_) = a else { return None };
+        if let Some(n) = a.get("name").filter(|n| n.truthy()) {
+            names.push_str(&n.interp());
+            names.push('\n');
+        }
+    }
+    names.pop();
+    Some(names)
+}
+
+/// Who is alive to read `mailbox`, or "" for nobody; None when the roster
+/// could not be asked - unknown is not nobody, and a caller that raises an
+/// alarm on this must not raise it on a transport failure.
+pub fn reader_of(mailbox: &str) -> Option<String> {
+    roster().map(|r| reader_in(&r, mailbox))
+}
+
+/// [`reader_of`] in a roster already held. An orchestrator's and a worker's
+/// mailbox is its alias; core reads root's mail in every workspace, under
+/// its own pane name.
+pub fn reader_in(roster: &str, mailbox: &str) -> String {
+    let live = |n: &str| roster.lines().any(|l| l == n);
+    if live(mailbox) {
+        mailbox.to_string()
+    } else if mailbox == "root" && live("core") {
+        "core".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// `ws_name` of the workspace at or above `dir`; None when it names none.
+pub fn workspace_at(dir: &str) -> Option<String> {
+    let n = ws_name(&ws_current(dir)?);
+    (!n.is_empty()).then_some(n)
 }
 
 #[cfg(test)]
@@ -696,5 +755,21 @@ mod tests {
         entry(90, 80, "HOME=/h");
         assert_eq!(launch_in(&t, 90), (None, true));
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_roster_is_the_agents_names_or_no_answer() {
+        let names = |s: &str| roster_names(s);
+        assert_eq!(
+            names(r#"{"result":{"agents":[{"name":"core"},{"name":null},{"pane":"p"},{"name":"widget-orch"}]}}"#)
+                .as_deref(),
+            Some("core\nwidget-orch")
+        );
+        assert_eq!(names(r#"{"result":{"agents":[]}}"#).as_deref(), Some(""));
+        // nobody is not the same as an answer that is not a roster
+        assert_eq!(names(r#"{"result":{"agents":{}}}"#), None);
+        assert_eq!(names(r#"{"result":{}}"#), None);
+        assert_eq!(names(r#"{"result":{"agents":["core"]}}"#), None);
+        assert_eq!(names("not json"), None);
     }
 }

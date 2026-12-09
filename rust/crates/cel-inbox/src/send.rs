@@ -245,3 +245,61 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
     sys::out(format!("{printed}\n").as_bytes());
     0
 }
+
+/// `cel inbox append --workspace w`: records a caller formed itself (`cel
+/// decide`'s questions, answers, confirmations), one JSON object per line on
+/// stdin, appended exactly as given in ONE write under the mailbox lock - a
+/// pending migration is finished first, as for every writer. Lines that
+/// must land together (a question and the resolution of the one it
+/// supersedes) are one call. A line that is not a JSON object, or no line,
+/// is refused and nothing is written.
+pub(crate) fn append_records(ctx: &Ctx, args: &[String]) -> i32 {
+    use std::io::Read;
+    let mut a = Args::new("append", args);
+    let mut ws = "";
+    loop {
+        match a.next() {
+            Arg::End => break,
+            Arg::Flag("--workspace") => match a.value("--workspace") {
+                Ok(v) => ws = v,
+                Err(rc) => return rc,
+            },
+            Arg::Flag(x) => return a.unknown(x),
+        }
+    }
+    if ws.is_empty() {
+        return die("cel inbox append: --workspace is required - a record goes into a named mailbox");
+    }
+    let mut input = Vec::new();
+    if let Err(e) = std::io::stdin().read_to_end(&mut input) {
+        return die(&format!("cel inbox append: cannot read stdin: {e}"));
+    }
+    let Ok(text) = String::from_utf8(input) else {
+        return die("cel inbox append: stdin is not UTF-8 - nothing was written");
+    };
+    let body = text.strip_suffix('\n').unwrap_or(&text);
+    if body.is_empty() {
+        return die("cel inbox append: no record on stdin - nothing was written");
+    }
+    if let Some(n) = body
+        .split('\n')
+        .position(|l| cel_format::json::parse_object(l).is_none())
+    {
+        return die(&format!(
+            "cel inbox append: line {} is not a JSON object - nothing was written",
+            n + 1
+        ));
+    }
+    let written = mailbox::lock_mailbox(&ctx.dir, ws).and_then(|mb| mb.append(body));
+    if let Err(e) = written {
+        sys::err(
+            format!(
+                "cel inbox append: {}: {e}\n",
+                mailbox::mailbox_path(&ctx.dir, ws).display()
+            )
+            .as_bytes(),
+        );
+        return 1;
+    }
+    0
+}

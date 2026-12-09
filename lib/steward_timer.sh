@@ -284,9 +284,7 @@ _steward_timer_resolve() { # <key> <message>
   . "${BASH_SOURCE[0]%/*}/registry.sh"
   ws="$(registry_names 2>/dev/null | head -n1)" || ws=""
   [ -n "$ws" ] || return 0
-  # shellcheck source=lib/inbox.sh
-  declare -F _inbox_open_fp_ids >/dev/null || . "${BASH_SOURCE[0]%/*}/inbox.sh"
-  ids="$(_inbox_open_fp_ids "$ws" "$1" steward root 2>/dev/null)" || return 0
+  ids="$("$CEL_ROOT/bin/cel" inbox open --fp "$1" --from steward --for root --workspace "$ws" 2>/dev/null)" || return 0
   for id in $ids; do
     if "$CEL_ROOT/bin/cel" inbox resolve "$id" --by steward --workspace "$ws" >/dev/null 2>&1; then n=$((n + 1)); fi
   done

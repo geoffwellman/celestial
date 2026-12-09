@@ -44,8 +44,10 @@ mod state;
 pub mod sys;
 
 /// The libraries every bridge of `cel gc` sources, beside lib/common.sh.
+/// Mail (a reviewer report, a retirement note) is `cmd_inbox`, lib/rt.sh's:
+/// the Rust `cel inbox` in a child.
 const LIBS: &[&str] = &[
-    "registry", "solo", "manifest", "orphans", "box", "run", "memory", "rt", "inbox",
+    "registry", "solo", "manifest", "orphans", "box", "run", "memory", "rt",
 ];
 
 use cache::{is_digits, is_state, Rec};

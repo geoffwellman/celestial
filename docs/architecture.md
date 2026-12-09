@@ -343,7 +343,7 @@ above it (detached by `setsid` or a double fork). A process that execs a
 fresh environment carrying `CEL_ROLE` is its own nearest launch; that
 spelling is the guard's to refuse. `cel pr`'s writes run the same check.
 Nothing in the environment skips or redirects it: its test seam, a fixture
-proc root in `CEL_PROC_DIR` (also read by lib/inbox.sh and lib/run.sh), is
+proc root in `CEL_PROC_DIR` (also read by the Rust inbox and lib/run.sh), is
 honoured only for a process under that checkout's own `tests/run.sh`
 (`cel_under_suite`, lib/common.sh), decided from the process's ancestry in
 `/proc` - an ancestor that is the same bash running that `run.sh` as its

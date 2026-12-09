@@ -70,6 +70,12 @@ cel inbox - messages between agents that never type into a pane
       mail, what needs a person now. A decision model scores each message once
       (lib/triage.sh) and the top `inbox.top_n` are shown, then `and N more`.
       Looking, not reading: the cursor does not move.
+  cel inbox open --fp <key> [--from <who>] [--for <to>] [--workspace w]
+      the ids of every OPEN item carrying condition key <key>, oldest first,
+      one per line: any kind but an update or a resolution, from <who> when
+      given, to the reader (--for) - how a sender finds the condition it
+      raised, to take every copy of it down. A mailbox that does not parse
+      fails naming the file, as `open` does.
   cel inbox resolve <id> [--by <who>] [--workspace w]  close a decision/blocker
       an id that is already resolved is refused, naming who closed it.
   cel inbox resolve --all [--from <who>] [--matching <substr>] [--kind k]
@@ -85,6 +91,29 @@ cel inbox - messages between agents that never type into a pane
       Mail is addressed by the canonical alias or by the full repo-branch
       name - both reach the same mailbox.
   cel inbox whoami                                    who this pane is, by cwd
+
+  For a script that reads or files records itself (cel decide, the risk
+  checkpoint, cel fleet). None of them moves a cursor; formats are
+  docs/mailbox-contract.md.
+  cel inbox append --workspace w      records from stdin, one JSON object a line
+      appended exactly as given, in one write, under the mailbox lock (a
+      killed migration is finished first, as for every writer). A line that
+      is not a JSON object, or no line at all, is refused and nothing is
+      written. The record is the caller's: send, notice and resolve form
+      theirs.
+  cel inbox path [--workspace w | --dir] [--json]
+      where a mailbox is: the file of --workspace, else of the workspace this
+      cwd names (refused, status 2, when it names none); --dir, the inbox
+      folder. --json prints {workspace, mailbox, dir, known}, known being
+      whether this box knows the workspace (registered, or holding mail).
+  cel inbox mail [--workspace w] [--for <who>]...
+      one JSON line per recipient (root when none is named): {for, unread,
+      count, open, oldest_secs, reader}. unread is by the recipient's own
+      cursor, count is what `cel inbox count --for <who>` says to you (your
+      own cursor counts too), open its unresolved decisions and blockers,
+      oldest_secs how long its oldest unread has waited, reader who is alive
+      to read it ("" for nobody). Counts, never a message. A mailbox that
+      does not parse says null for every count with corrupt: true, status 1.
 
   kinds: status (default) | escalation | decision | blocked. A decision or
   blocker stays in `open` until someone resolves it, however much mail lands

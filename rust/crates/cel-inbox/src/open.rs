@@ -12,6 +12,7 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("open", args);
     let (mut who, mut ws, mut json, mut every, mut ranked) =
         (String::new(), "", false, false, false);
+    let (mut fp, mut from): (Option<&str>, Option<&str>) = (None, None);
     loop {
         match a.next() {
             Arg::End => break,
@@ -21,6 +22,11 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
             },
             Arg::Flag("--workspace") => match a.value("--workspace") {
                 Ok(v) => ws = v,
+                Err(rc) => return rc,
+            },
+            Arg::Flag(f @ ("--fp" | "--from")) => match a.value(f) {
+                Ok(v) if f == "--fp" => fp = Some(v),
+                Ok(v) => from = Some(v),
                 Err(rc) => return rc,
             },
             Arg::Flag("--all-workspaces") => every = true,
@@ -35,11 +41,33 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     if let Some(e) = ctx.for_refused("open", &who) {
         return die(&e);
     }
+    if fp.is_some() || from.is_some() {
+        let Some(fp) = fp else {
+            return die("cel inbox open: --from goes with --fp (the open items of one condition)");
+        };
+        if ranked || every || json {
+            return die("cel inbox open --fp: the open ids of one condition in one workspace - not with --ranked, --all-workspaces or --json");
+        }
+        return open_fp(ctx, &ctx.ws(ws), fp, from.unwrap_or(""), &who);
+    }
     let j = if json { "1" } else { "0" };
     // RANKED is lib/triage.sh's question (a decision model scores the
-    // unread); it stays bash and is reached through a bridge.
+    // unread); it stays bash, reached through a bridge that is handed the
+    // reader's unread mail - a look, the cursor does not move - and the
+    // inbox's own cache file for the scores.
     if ranked {
         let triage = |w: &str| -> (bool, Vec<u8>) {
+            let Ok(rows) = mail::unread_json(ctx, w, &who) else {
+                return (false, Vec::new());
+            };
+            if rows.is_empty() {
+                return (true, Vec::new());
+            }
+            let mut input = String::new();
+            for r in &rows {
+                input.push_str(&r.compact());
+                input.push('\n');
+            }
             let mut c = sys::command("bash");
             let root = std::env::var("CEL_ROOT").unwrap_or_default();
             c.arg("-c")
@@ -48,11 +76,30 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
                     crate::ident::shell_quote(&root)
                 ))
                 .arg("cel-inbox")
-                .args([w, who.as_str(), j]);
-            match c.stderr(std::process::Stdio::inherit()).output() {
+                .arg(j)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit());
+            if crate::ident::env("CEL_TRIAGE_CACHE").is_none() {
+                c.env("CEL_TRIAGE_CACHE", ctx.dir.join("triage.cache"));
+            }
+            let Ok(mut child) = c.spawn() else {
+                return (false, Vec::new());
+            };
+            let feed = child.stdin.take().map(|mut si| {
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    let _ = si.write_all(input.as_bytes());
+                })
+            });
+            let r = match child.wait_with_output() {
                 Ok(o) => (o.status.success(), o.stdout),
                 Err(_) => (false, Vec::new()),
+            };
+            if let Some(t) = feed {
+                let _ = t.join();
             }
+            r
         };
         if every {
             let mut bad = false;
@@ -80,6 +127,35 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     let rc = open_one(ctx, &ctx.ws(ws), &who, json, &mut o);
     sys::out(&o);
     rc
+}
+
+/// `open --fp <key> [--from <who>] [--for <to>]`: EVERY open item carrying
+/// the condition key, oldest first, one id per line - any kind but an
+/// update or a resolution (a `status` with a key rolls up too). Roll-up
+/// keeps it to one, but a mailbox written before roll-up can hold several,
+/// and whoever takes a condition down must take all of them. No key names
+/// nothing; a mailbox that does not parse is unknown, said, status 1.
+fn open_fp(ctx: &Ctx, ws: &str, fp: &str, from: &str, to: &str) -> i32 {
+    let f = mailbox::mailbox_path(&ctx.dir, ws);
+    let scan = match mailbox::load(&f, false) {
+        Ok(Some(s)) => s,
+        Ok(None) => return 0,
+        Err(e) => {
+            sys::err(format!("cel inbox open: {}: {e}\n", f.display()).as_bytes());
+            return 1;
+        }
+    };
+    if let Some(c) = &scan.corrupt {
+        mail::corrupt_report(&f, c);
+        return 1;
+    }
+    let mut out = String::new();
+    for id in crate::send::open_fp_ids(&scan, fp, from, to) {
+        out.push_str(&id);
+        out.push('\n');
+    }
+    sys::out(out.as_bytes());
+    0
 }
 
 /// The open items for `who`, each with `count` (1 + its updates) and
