@@ -711,16 +711,19 @@ async fn resolve(a: &Args) -> Out {
 async fn status(a: &Args) -> Out {
     a.only(&[])?;
     let r = receipt::load(a.id()?)?;
-    let live = match (&r.provider_id, r.state.live()) {
+    // The provider's own word for its state, and for the image it runs
+    // (what a step started from an image is checked against).
+    let (live, image) = match (&r.provider_id, r.state.live()) {
         (Some(pid), true) => match Any::open(&r.provider)?.status(pid).await {
-            Ok(i) => json!(i.state),
-            Err(e) => json!(format!("unknown: {e}")),
+            Ok(i) => (json!(i.state), json!(i.image)),
+            Err(e) => (json!(format!("unknown: {e}")), Value::Null),
         },
-        _ => Value::Null,
+        _ => (Value::Null, Value::Null),
     };
     let spent = ledger::spent(&r.id)?;
     let mut v = to_json(&r);
     v["provider_state"] = live;
+    v["provider_image"] = image;
     v["spent_usd"] = json!(spent);
     v["model_link"] = json!(crate::link::status(&r.id));
     // The last resume: the provider's part, and to the agent ready.

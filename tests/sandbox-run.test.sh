@@ -431,3 +431,56 @@ test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
     || { echo "the sandbox itself was touched:"; grep -E '^(stop|destroy) ' "$RT/fake/calls.log"; _srun_down; return 1; }
   _srun_down
 }
+
+# A START THAT NAMES AN IMAGE (--sandbox-image: a one-time step started from
+# its product's image, docs/agent-images.md "Steps start from it"): the
+# sandbox is made from that digest and its provider says it runs it; found
+# again running another (its provider swapped it), it is refused in one line
+# and left as it is. A tag is not a digest: nothing is made from one.
+_srun_digest() { printf 'sha256:%s' "$(head -c 64 /dev/zero | tr '\0' "$1")"; } # <hex digit> -> a digest of it
+test_sandbox_run_from_an_image_is_made_from_it_and_refused_once_its_provider_runs_another() {
+  _srun_setup || return 1
+  local a b out rc id rec meta
+  a="$(_srun_digest a)" b="$(_srun_digest b)"
+  rc=0; out="$(_srun --sandbox-image cel/widget-code:1a2b3c4d-5e6f7a8b)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "--sandbox-image names an image by its digest (sha256: and 64 hex digits), not 'cel/widget-code:1a2b3c4d-5e6f7a8b'" || { _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
+  out="$(_srun --sandbox-image "$a")" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  # its receipt names the image it was made from, and its provider says it runs it
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r '.image + " " + .provider_image')" "$a $a" || { _srun_down; return 1; }
+  rec="$CEL_REX_STATE/widget-orch.json"
+  jq -e --arg a "$a" '.relaunch | index("--sandbox-image") as $i | $i != null and .[$i + 1] == $a' "$rec" >/dev/null \
+    || { echo "the relaunch line lost the image"; jq .relaunch "$rec"; _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  # the same line reconnects to it while it runs that image...
+  out="$(_srun --sandbox-image "$a")" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "Sandbox: $id (fake)" || { _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  # ...and is refused once its provider says it runs another
+  meta="$RT/fake/fake-$id/meta.json"
+  jq -c --arg b "$b" '.image = $b' "$meta" >"$meta.new" && mv "$meta.new" "$meta"
+  rc=0; out="$(_srun --sandbox-image "$a")" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "cel agent start --sandbox: refused - its provider says sandbox $id runs image bbbbbbbbbbbb, not aaaaaaaaaaaa; the sandbox is left as it is" || { _srun_down; return 1; }
+  assert_eq "$(_sbx_count) $("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" "1 running" || { _srun_down; return 1; }
+  _srun_down
+}
+
+# A provider that boots another image than the one named: the new sandbox is
+# refused before anything goes in, and destroyed.
+test_sandbox_run_whose_new_sandbox_runs_another_image_is_refused_and_destroyed() {
+  _srun_setup || return 1
+  local a b out rc id
+  a="$(_srun_digest a)" b="$(_srun_digest b)"
+  export CEL_SANDBOX_FAKE_BOOTS="$b"
+  rc=0; out="$(_srun --sandbox-image "$a")" || rc=$?
+  unset CEL_SANDBOX_FAKE_BOOTS
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r '.[0].id')"
+  assert_contains "$out" "cel agent start --sandbox: refused - its provider says sandbox $id runs image bbbbbbbbbbbb, not aaaaaaaaaaaa (sandbox $id destroyed)" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r '.[0].state')" destroyed || { _srun_down; return 1; }
+  [ ! -e "$RT/fake/fake-$id/root/cel/work" ] || { echo "the checkout went into a refused sandbox"; _srun_down; return 1; }
+  _srun_down
+}

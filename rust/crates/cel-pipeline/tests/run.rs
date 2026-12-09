@@ -76,7 +76,10 @@ fn new_run(ws: &Path) -> Run {
 }
 
 fn started(step: &str) -> Event {
-    Event::Started { step: step.into() }
+    Event::Started {
+        step: step.into(),
+        image: None,
+    }
 }
 
 fn returned(step: &str, h: Value) -> Event {

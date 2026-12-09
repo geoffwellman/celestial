@@ -27,6 +27,12 @@
 # steward's sweep never removes them; an image being built and tested is
 # listed too while its own build runs, however many builds run at once.
 #
+# STEPS START FROM THE CURRENT IMAGE AND THE STEWARD KEEPS IT CURRENT: a
+# one-time step in host Docker starts from it (image_current, which the run
+# engine reads through lib/pipeline.sh), and the steward's `images` step
+# rebuilds an image whose lockfiles or recipe changed on the default branch
+# (image_steward_tick).
+#
 # NO KEY, LOGIN OR AGY IN ANY IMAGE (owner rules): a recipe that asks for an
 # environment, build arguments, secrets, a login, a key file or agy is
 # refused before anything builds, and every built image is inspected - its
@@ -504,6 +510,18 @@ _image_short() { # <record entry JSON or null> -> "<tag> (<digest12>)" or "none"
   jq -r 'if . == null then "none" else "\(.tag) (\(.digest | ltrimstr("sha256:") | .[0:12]))" end' <<<"$1"
 }
 
+# THE IMAGE A ONE-TIME STEP STARTS FROM (docs/agent-images.md "Steps start
+# from it"; lib/pipeline.sh pipeline_image): <product>'s current image of
+# <variant>, as its record keeps it - its tag, digest, repo, commit and
+# setup_sha256 - as one JSON object; nothing when it has none. Read without
+# the lock: a promotion is one rename, so this reads the old record or the
+# new one, never half of either.
+image_current() { # <product> <variant>
+  local j
+  j="$(_image_record_read "$1" "$2")" || return 1
+  jq -c '.current // empty | {tag, digest, repo, commit, setup_sha256}' <<<"$j"
+}
+
 # ── the smoke test ───────────────────────────────────────────────────────────
 # THE ONE DEFINITION OF THE CHECKS A NEW IMAGE PASSES BEFORE IT IS CURRENT,
 # in order. Each but the key check runs in a container of its own of the new
@@ -745,39 +763,211 @@ _image_swap() { # <product> <variant>   (under the lock)
     "$(jq -r '"\(.repo) \(.commit | .[0:12])"' <<<"$prev")" "$(_image_short "$(jq -c .current <<<"$j")")"
 }
 
-# ── build ────────────────────────────────────────────────────────────────────
-_image_build() {
-  local ws j repos problems s omp gh n k v j2 have product variant rec
-  _image_target build "$@"
-  ws="$IMG_WS" product="$IMG_PRODUCT" variant="$IMG_VARIANT"
+# ── the steward's rebuild ────────────────────────────────────────────────────
+# A LOCKFILE CHANGE REBUILDS THE IMAGE (docs/agent-images.md "The steward
+# rebuilds it"; the steward's `images` step, each tick). For every product
+# image that is current (its record has one) and whose recipe is in its
+# workspace, the default branch of the recipe's repo is fetched into its
+# clone, and when the dependencies tag that branch makes is no longer the
+# current image's - a lockfile, a manifest the recipe names, or the recipe
+# itself changed - `cel image build` is started for it, detached from the
+# tick: the build slot, the smoke test and the promotion are the build's own,
+# and a failure leaves current as it was. ONCE PER TAG: what was started is
+# kept in <variant>.rebuild beside the record (the tag, the commit and when
+# it landed, when the change was seen, the build's log and exit file), so a
+# build that failed is not started again each tick - the next change, a new
+# tag, is; `cel image build` by hand always builds. A product's first image
+# is a person's to build. Each start is said, and later, once, how it ended:
+# current, with how long the change took to be seen and the build to promote
+# it (the timing a real host's steward cycle and build give), or not, with
+# the build's last line.
+image_steward_tick() {
+  local ws wsdir recipe product variant rec
+  IMG_CANDIDATE_SECS="$(_image_secs CEL_IMAGE_CANDIDATE_MAX_SECS 86400)" || return 0
+  for ws in $(registry_names 2>/dev/null); do
+    wsdir="$(registry_path "$ws" 2>/dev/null)" && [ -n "$wsdir" ] || continue
+    for recipe in "$wsdir"/.cel/images/*.yaml; do
+      [ -f "$recipe" ] || continue
+      product="${recipe##*/}"
+      product="${product%.yaml}"
+      for variant in $IMAGE_VARIANTS; do
+        rec="$(_image_record_read "$product" "$variant")" || continue
+        [ -n "$(jq -r '.current.tag // empty' <<<"$rec")" ] || continue
+        _image_rebuild "$ws" "$wsdir" "$product" "$variant" "$rec"
+      done
+    done
+  done
+  return 0
+}
 
-  IMG_RECIPE_NAME=".cel/images/$product.yaml"
-  local recipe="$ws/$IMG_RECIPE_NAME"
-  [ -f "$recipe" ] || _image_fail "$product has no image recipe: write $recipe (docs/agent-images.md)"
-  j="$(_yaml_json "$recipe")" || _image_fail "$recipe is not YAML yq can read"
-  repos="$(ws_product_repos "$ws" "$product")"
+_image_rebuild_mark() { local f; f="$(_image_record "$1" "$2")"; printf '%s.rebuild' "${f%.json}"; } # <product> <variant>
+_image_mark_put() { # <mark file> <jq filter> [jq args...] - the mark rewritten whole
+  local f="$1" m tmp; shift
+  m="$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null)" || m='{}'
+  [ -n "$m" ] || m='{}'
+  mkdir -p -- "${f%/*}" && tmp="$(mktemp "${f%/*}/.rebuild.XXXXXX")" || return 1
+  jq -c "$@" <<<"$m" >"$tmp" && mv -fT -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+}
+
+# One product image's rebuild, for the tick: how the last one it started
+# ended (said once), then the default branch fetched and compared.
+_image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
+  local ws="$1" wsdir="$2" p="$3" v="$4" rec="$5" mark cur m tag code out dir ref want repo commit landed now log exitf what
+  mark="$(_image_rebuild_mark "$p" "$v")"
+  cur="$(jq -r .current.tag <<<"$rec")"
+  now="$(date +%s)"
+  if m="$(jq -ce 'select(type == "object" and (.tag | type == "string") and .said != true)' "$mark" 2>/dev/null)"; then
+    tag="$(jq -r .tag <<<"$m")"
+    code="$(cat -- "$(jq -r '.exit // ""' <<<"$m")" 2>/dev/null)" || code=""
+    if [ "$tag" = "$cur" ]; then
+      local seen promoted
+      seen="$(jq -r '.seen' <<<"$m")"
+      promoted="$(jq -r '.current.promoted_at | fromdateiso8601? // empty' <<<"$rec")"
+      printf 'image: %s %s: %s is current - promoted %ss after the change landed (%ss to be seen, %ss to build, smoke-test and promote)\n' \
+        "$p" "$v" "$(_image_short "$(jq -c .current <<<"$rec")")" "$(( ${promoted:-$now} - $(jq -r .landed <<<"$m") ))" \
+        "$(( seen - $(jq -r .landed <<<"$m") ))" "$(( ${promoted:-$now} - seen ))"
+      _image_mark_put "$mark" '.said = true' || true
+    elif [ -n "$code" ]; then
+      printf 'image: %s %s: the rebuild as %s ended (exit %s) and it is not current: %s - current stays %s (its log: %s)\n' \
+        "$p" "$v" "$tag" "$code" "$(grep -v '^$' "$(jq -r '.log // ""' <<<"$m")" 2>/dev/null | tail -n 1)" "$cur" "$(jq -r '.log // ""' <<<"$m")"
+      _image_mark_put "$mark" '.said = true' || true
+    fi
+  fi
+  if ! out="$( (IMG_WS="$wsdir"; IMG_PRODUCT="$p"; IMG_VARIANT="$v"
+               _image_plan_recipe && printf '%s\t%s' "$IMG_REPO_DIR" "$IMG_REF") 2>&1)"; then
+    _image_rebuild_cannot "$mark" "$p" "$v" "$out"; return 0
+  fi
+  IFS=$'\t' read -r dir ref <<<"$out"
+  timeout 60 git -C "$dir" fetch -q origin "+refs/heads/${ref#origin/}:refs/remotes/$ref" </dev/null >/dev/null 2>&1 \
+    || printf 'image: %s %s: %s could not be fetched from its origin - its default branch is read as last fetched\n' "$p" "$v" "$dir"
+  if ! out="$( (IMG_WS="$wsdir"; IMG_PRODUCT="$p"; IMG_VARIANT="$v"
+               _image_plan_recipe && _image_plan_inputs \
+                 && printf '%s\t%s\t%s\t%s' "$IMG_DEPS" "$IMG_REPO" "$IMG_COMMIT" "$(git -C "$IMG_REPO_DIR" log -1 --format=%ct "$IMG_COMMIT")") 2>&1)"; then
+    _image_rebuild_cannot "$mark" "$p" "$v" "$out"; return 0
+  fi
+  IFS=$'\t' read -r want repo commit landed <<<"$out"
+  [ -z "$(jq -r '.cannot // empty' "$mark" 2>/dev/null)" ] || _image_mark_put "$mark" 'del(.cannot)' || true
+  [ "$want" != "$cur" ] || return 0
+  [ "$(jq -r '.tag // empty' "$mark" 2>/dev/null)" != "$want" ] || return 0
+  # <recipe8>-<lock8>: which half moved
+  local had="${cur##*:}" has="${want##*:}"
+  if [ "${had%-*}" = "${has%-*}" ]; then what="its lockfiles changed"
+  elif [ "${had#*-}" = "${has#*-}" ]; then what="its recipe changed"
+  else what="its recipe and lockfiles changed"; fi
+  log="${mark%.rebuild}.build.log" exitf="${mark%.rebuild}.build.exit"
+  # A build of that tag already running (by hand) is not started twice: its
+  # end is said as this one's would be.
+  if jq -e --arg t "$want" --argjson max "$IMG_CANDIDATE_SECS" "$_IMAGE_JQ_STALE"'
+      any(.candidates[]; .tag == $t and (stale($max) | not))' <<<"$rec" >/dev/null; then
+    _image_mark_put "$mark" --arg t "$want" --arg c "$commit" --argjson l "${landed:-$now}" --argjson s "$now" \
+      '{tag: $t, commit: $c, landed: $l, seen: $s}' || true
+    printf 'image: %s %s: %s on %s at %s (%s -> %s): a build of it is already running\n' "$p" "$v" "$what" "$repo" "${commit:0:12}" "$cur" "$want"
+    return 0
+  fi
+  rm -f -- "$exitf"
+  if ! _image_rebuild_start "$ws" "$p" "$v" "$log" "$exitf" "$want"; then
+    printf 'image: %s %s: %s on %s at %s (%s -> %s), but its rebuild could not be started - the next tick tries again (cel image build %s --variant %s)\n' \
+      "$p" "$v" "$what" "$repo" "${commit:0:12}" "$cur" "$want" "$p" "$v"
+    return 0
+  fi
+  _image_mark_put "$mark" --arg t "$want" --arg c "$commit" --argjson l "${landed:-$now}" --argjson s "$now" --arg log "$log" --arg e "$exitf" \
+    '{tag: $t, commit: $c, landed: $l, seen: $s, log: $log, exit: $e}' || true
+  printf 'image: %s %s: %s on %s at %s (%s -> %s): rebuilding it - cel image build %s --variant %s, its log %s\n' \
+    "$p" "$v" "$what" "$repo" "${commit:0:12}" "$cur" "$want" "$p" "$v" "$log"
+}
+
+# Why a rebuild cannot even be planned (its recipe refused, its clone gone),
+# said once per reason.
+_image_rebuild_cannot() { # <mark> <product> <variant> <why>
+  local why; why="$(tr '\n' ' ' <<<"$4" | sed 's/  */ /g; s/ $//')"
+  [ "$(jq -r '.cannot // empty' "$1" 2>/dev/null)" != "$why" ] || return 0
+  printf 'image: %s %s: not rebuilt - %s\n' "$2" "$3" "$why"
+  _image_mark_put "$1" --arg w "$why" '.cannot = $w' || true
+}
+
+# `cel image build` started for the rebuild, detached from the tick (a
+# oneshot unit, whose end would end it): a transient user unit of its own
+# where there is a user manager, else a session of its own; under the suite
+# always the latter. Its output goes to <log>, its exit code to <exit> once
+# it ends. A unit of this image still running (an earlier rebuild) is left
+# to end: this one is not started, and the next tick tries again.
+_image_rebuild_start() { # <ws> <product> <variant> <log> <exit> <tag>
+  local ws="$1" p="$2" v="$3" log="$4" exitf="$5" bash_bin unit="cel-image-build-$2-$3" k
+  bash_bin="$(command -v bash)" || return 1
+  printf '\n== %s steward: %s changed - rebuilding ==\n' "$(_image_now)" "$6" >>"$log" || return 1
+  # shellcheck disable=SC2016 # expanded by the bash it starts
+  local -a run=("$bash_bin" -c 'r=0; "$0" image build "$1" --variant "$2" --workspace "$3" || r=$?
+    printf "%s\n" "$r" >"$4.tmp" && mv -f "$4.tmp" "$4"' "$CEL_ROOT/bin/cel" "$p" "$v" "$ws" "$exitf")
+  if ! cel_under_suite && have systemd-run && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user is-active --quiet "$unit.service" 2>/dev/null && return 1
+    local -a envs=()
+    for k in PATH HOME CEL_ROOT CEL_REGISTRY XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR; do
+      [ -z "${!k:-}" ] || envs+=(--setenv="$k=${!k}")
+    done
+    systemd-run --user --quiet --collect --unit "$unit" "${envs[@]}" \
+      -p StandardOutput="append:$log" -p StandardError="append:$log" "${run[@]}" >/dev/null 2>&1
+    return
+  fi
+  setsid "${run[@]}" >>"$log" 2>&1 </dev/null &
+}
+
+# ── build ────────────────────────────────────────────────────────────────────
+# THE PLAN, in two parts the steward's rebuild runs with a fetch between
+# (image_steward_tick): the recipe of IMG_PRODUCT in IMG_WS, checked, and
+# the clone and default branch its inputs are read from; then those inputs
+# on that branch and the dependencies tag they make. No Docker is asked.
+_image_plan_recipe() {
+  local j repos problems s
+  IMG_RECIPE_NAME=".cel/images/$IMG_PRODUCT.yaml"
+  IMG_RECIPE="$IMG_WS/$IMG_RECIPE_NAME"
+  [ -f "$IMG_RECIPE" ] || _image_fail "$IMG_PRODUCT has no image recipe: write $IMG_RECIPE (docs/agent-images.md)"
+  j="$(_yaml_json "$IMG_RECIPE")" || _image_fail "$IMG_RECIPE is not YAML yq can read"
+  repos="$(ws_product_repos "$IMG_WS" "$IMG_PRODUCT")"
   problems="$(_image_recipe_problems "$j" "$repos")"
   if [ -n "$problems" ]; then
-    printf 'cel image: %s is refused - nothing was built:\n' "$recipe" >&2
+    printf 'cel image: %s is refused - nothing was built:\n' "$IMG_RECIPE" >&2
     sed 's/^/  - /' <<<"$problems" >&2
     exit 1
   fi
-  if jq -e 'has("variants")' "$j" >/dev/null && ! jq -e --arg v "$variant" '.variants | index($v)' "$j" >/dev/null; then
-    _image_fail "$IMG_RECIPE_NAME builds only $(jq -r '.variants | join(" and ")' "$j"), not $variant"
+  if jq -e 'has("variants")' "$j" >/dev/null && ! jq -e --arg v "$IMG_VARIANT" '.variants | index($v)' "$j" >/dev/null; then
+    _image_fail "$IMG_RECIPE_NAME builds only $(jq -r '.variants | join(" and ")' "$j"), not $IMG_VARIANT"
   fi
-
+  IMG_RECIPE_JSON="$j"
   IMG_TEST="$(jq -r '.test // empty' "$j")"
   IMG_REPO="$(jq -r '.repo // empty' "$j")"; [ -n "$IMG_REPO" ] || IMG_REPO="$repos"
-  IMG_REPO_DIR="$ws/repos/$IMG_REPO"
+  IMG_REPO_DIR="$IMG_WS/repos/$IMG_REPO"
   git -C "$IMG_REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || _image_fail "no clone of $IMG_REPO at $IMG_REPO_DIR"
   IMG_REF="$(repo_default_ref "$IMG_REPO_DIR")" || _image_fail "cannot tell $IMG_REPO's default branch (origin/HEAD)"
+  IMG_PACKAGES="$(jq -r '.packages // [] | join(" ")' "$j")"
+  IMG_WARM="$(jq -r '[.warm[] | to_entries[0] | "\(.key):\(.value)"] | join(" ")' "$j")"
+}
+_image_plan_inputs() {
+  local s k
   IMG_COMMIT="$(git -C "$IMG_REPO_DIR" rev-parse "$IMG_REF^{commit}")"
-  IMG_FILES="$(_image_inputs "$IMG_REPO_DIR" "$IMG_REF" "$j" 2>&1)" || _image_fail "$IMG_RECIPE_NAME: $IMG_FILES"
+  IMG_FILES="$(_image_inputs "$IMG_REPO_DIR" "$IMG_REF" "$IMG_RECIPE_JSON" 2>&1)" || _image_fail "$IMG_RECIPE_NAME: $IMG_FILES"
   while IFS= read -r s; do
     k="$(_image_key_place "$s")" && _image_fail "$IMG_RECIPE_NAME is refused - nothing was built: inputs: $s is $k - keys and logins stay on the host"
   done <<<"$IMG_FILES"
-  IMG_PACKAGES="$(jq -r '.packages // [] | join(" ")' "$j")"
-  IMG_WARM="$(jq -r '[.warm[] | to_entries[0] | "\(.key):\(.value)"] | join(" ")' "$j")"
+  # The dependencies tag: the recipe file and the inputs' paths and
+  # contents on the default branch.
+  IMG_RECIPE_SHA="$(_image_recipe_sha "$IMG_RECIPE")"
+  # The setup scripts every image is built with: docker/image-tools' files
+  # (its Dockerfile and warm.sh), by name and content.
+  IMG_SETUP_SHA="$(cd "$CEL_ROOT/docker/image-tools" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
+  IMG_LOCK_SHA="$(set -o pipefail
+    while IFS= read -r s; do
+      printf '%s\0' "$s"; git -C "$IMG_REPO_DIR" show "$IMG_REF:$s" | sha256sum || exit 1
+    done <<<"$IMG_FILES" | sha256sum | cut -c1-64)" \
+    || _image_fail "$IMG_RECIPE_NAME: cannot read every input on $IMG_REF - nothing was built"
+  IMG_DEPS="cel/$IMG_PRODUCT-$IMG_VARIANT:${IMG_RECIPE_SHA:0:8}-${IMG_LOCK_SHA:0:8}"
+}
+
+_image_build() {
+  local j2 omp gh n k v have product variant rec
+  _image_target build "$@"
+  product="$IMG_PRODUCT" variant="$IMG_VARIANT"
+  _image_plan_recipe
+  _image_plan_inputs
 
   IMG_D="$(_sandbox_docker)" || _image_fail "no usable Docker here"
   j2="$(_image_inspect "$IMG_D" "$SANDBOX_BASE_IMAGE")" \
@@ -792,24 +982,13 @@ _image_build() {
   IMG_TOOLS_ARGS+=(--build-arg "GH_URL=$k" --build-arg "GH_SHA256=$v" --build-arg "GH_MEMBER=$n")
 
   # The tools hash: the base image's id, every build argument and this
-  # folder's files. The dependencies tag: the recipe file and the inputs'
-  # paths and contents on the default branch.
+  # folder's files.
   IMG_TOOLS_HASH="$( {
     printf 'base %s\n' "$IMG_BASE_ID"
     printf '%s\n' "${IMG_TOOLS_ARGS[@]}"
     (cd "$CEL_ROOT/docker/image-tools" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
   } | sha256sum | cut -c1-64)"
   IMG_TOOLS="cel/tools-$variant:${IMG_TOOLS_HASH:0:12}"
-  IMG_RECIPE_SHA="$(_image_recipe_sha "$recipe")"
-  # The setup scripts every image is built with: docker/image-tools' files
-  # (its Dockerfile and warm.sh), by name and content.
-  IMG_SETUP_SHA="$(cd "$CEL_ROOT/docker/image-tools" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
-  IMG_LOCK_SHA="$(set -o pipefail
-    while IFS= read -r s; do
-      printf '%s\0' "$s"; git -C "$IMG_REPO_DIR" show "$IMG_REF:$s" | sha256sum || exit 1
-    done <<<"$IMG_FILES" | sha256sum | cut -c1-64)" \
-    || _image_fail "$IMG_RECIPE_NAME: cannot read every input on $IMG_REF - nothing was built"
-  IMG_DEPS="cel/$product-$variant:${IMG_RECIPE_SHA:0:8}-${IMG_LOCK_SHA:0:8}"
 
   local tools_ok=0 deps_ok=0
   if _image_inspect "$IMG_D" "$IMG_TOOLS" >/dev/null; then

@@ -123,6 +123,13 @@ impl Hands for Started {
         self.launched.push(l.clone());
         Ok(())
     }
+    fn image(
+        &mut self,
+        _product: &str,
+        _variant: &str,
+    ) -> Result<Option<cel_pipeline::StepImage>, String> {
+        Ok(None)
+    }
     fn gone(&mut self, _k: &StepKey) -> Option<String> {
         None
     }
@@ -219,7 +226,10 @@ fn new_run(ws: &Path, p: &Value) -> Run {
 }
 
 fn started(step: &str) -> Event {
-    Event::Started { step: step.into() }
+    Event::Started {
+        step: step.into(),
+        image: None,
+    }
 }
 
 fn returned(step: &str, h: Value) -> Event {

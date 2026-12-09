@@ -1786,6 +1786,27 @@ _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 # put to him. Never this host's to start again (OWNER RULE 2026-12-05).
 RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped")'
 
+# A SANDBOX RUNS THE IMAGE ITS START NAMES (--sandbox-image: a step started
+# from its product's image, docs/agent-images.md "Steps start from it"): why
+# it does not, from its `cel sandbox status` - its provider says it runs
+# another, or names none (an unreadable status names none) - and nothing,
+# failing, when it does or no image is named. Digests are said by their
+# first 12 hex digits, so the reason stays one short line (a step's reason
+# keeps 200 characters of it).
+_run_sandbox_image_mismatch() { # <status json>
+  [ -n "${sandbox_image:-}" ] || return 1
+  local have want; have="$(jq -r '.provider_image // empty' <<<"$1")"
+  [ "$have" != "$sandbox_image" ] || return 1
+  want="${sandbox_image#sha256:}"
+  if [ -n "$have" ]; then
+    have="${have#sha256:}"
+    printf 'its provider says sandbox %s runs image %s, not %s' "$(jq -r .id <<<"$1")" "${have:0:12}" "${want:0:12}"
+  else
+    printf 'its provider names no image for sandbox %s (%s), so it is not shown to run %s' \
+      "$(jq -r .id <<<"$1")" "$(jq -r '.provider_state // "not live"' <<<"$1")" "${want:0:12}"
+  fi
+}
+
 # With --continue (a sandbox it ran in before: reconnected, resumed), the
 # runtime takes up its conversation (launch.sh --continue);
 # agentlife::relaunch starts it the same way when the lifecycle resumes it.
@@ -1930,7 +1951,7 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
 _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
   shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin host_repo cont=""
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin host_repo cont="" st why
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
@@ -2038,6 +2059,11 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     if jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null; then
       _run_sandbox_fail "cel agent start --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - by its start in the provider's dashboard (Daytona), or cel sandbox resume $id --owner from his own terminal"
     fi
+    # A start that names an image (--sandbox-image): the sandbox found must
+    # run it, as its provider says; one running another is refused and left
+    # as it is (it may hold work).
+    why="$(_run_sandbox_image_mismatch "$st")" \
+      && _run_sandbox_fail "cel agent start --sandbox: refused - $why; the sandbox is left as it is"
     if [ "$state" = stopped ]; then
       "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel agent start --sandbox: sandbox $id is stopped and did not resume"
     fi
@@ -2083,12 +2109,18 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   host_repo="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
-    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"})" \
+    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"})" \
     || _run_sandbox_fail "cel agent start --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes,
   # with nothing of its own to save.
   _gone() { "$cel" sandbox destroy "$id" --discard >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
+  # Made from the image it names, as its provider says - before anything
+  # goes in.
+  if [ -n "${sandbox_image:-}" ]; then
+    st="$("$cel" sandbox status "$id")" || _gone "cel agent start --sandbox: refused - sandbox $id could not be read to check its image"
+    why="$(_run_sandbox_image_mismatch "$st")" && _gone "cel agent start --sandbox: refused - $why"
+  fi
   # The checkout, as a git bundle of its branch.
   if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel agent start --sandbox: $cwd has no commit to bundle"
@@ -2128,6 +2160,7 @@ _run_rex_relaunch() {
   [ -z "${thinking_opt:-}" ] || line+=(--thinking "$thinking_opt")
   [ -z "${sandbox:-}" ] || line+=(--sandbox "$sandbox" --sandbox-models "$sandbox_models" \
     --sandbox-max-tokens "$sandbox_tokens" --sandbox-max-requests "$sandbox_requests" --sandbox-ttl "$sandbox_ttl")
+  [ -z "${sandbox_image:-}" ] || line+=(--sandbox-image "$sandbox_image")
   # Not `jq --args`: jq still parses a `--model` after it as its own option.
   printf '%s\0' "${line[@]}" | jq -Rsc 'split("\u0000") | .[:-1]'
 }
@@ -3386,7 +3419,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0
+  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image=""
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -3440,6 +3473,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --sandbox-max-tokens) sandbox_tokens="$2"; shift 2 ;;
       --sandbox-max-requests) sandbox_requests="$2"; shift 2 ;;
       --sandbox-ttl) sandbox_ttl="$2"; shift 2 ;;
+      --sandbox-image) sandbox_image="$2"; shift 2 ;;
       --focus)   [ "$review_kind" != qa ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
       --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
@@ -3484,9 +3518,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     for _sv in "--sandbox-max-tokens=$sandbox_tokens" "--sandbox-max-requests=$sandbox_requests" "--sandbox-ttl=$sandbox_ttl"; do
       [[ "${_sv#*=}" =~ ^[1-9][0-9]*$ ]] || die "cel agent start --sandbox: ${_sv%%=*} wants a whole number above 0, not '${_sv#*=}'"
     done
+    # A STEP STARTED FROM ITS PRODUCT'S IMAGE (docs/agent-images.md "Steps
+    # start from it") names that image by its digest: the sandbox is made
+    # from it, and refused when its provider says it runs another.
+    [ -z "$sandbox_image" ] || [[ "$sandbox_image" =~ ^sha256:[0-9a-f]{64}$ ]] \
+      || die "cel agent start --sandbox: --sandbox-image names an image by its digest (sha256: and 64 hex digits), not '$sandbox_image': the sandbox is checked against it"
     session_backend=rex backend_opt=rex fresh=1
-  elif [ -n "$sandbox_models" ]; then
-    die 'cel agent start: --sandbox-models goes with --sandbox <provider>'
+  elif [ -n "$sandbox_models$sandbox_image" ]; then
+    die 'cel agent start: --sandbox-models and --sandbox-image go with --sandbox <provider>'
   fi
 
   # Core resolves NO workspace - see _run_core. It has to return before the
@@ -4351,8 +4390,9 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     if [ "$dry_run" = 1 ]; then
       [ -z "$_REX_HOST" ] || host_session="$(_rex_host_session "$_REX_HOST" "$wsdir")" || host_session=""
       if [ -n "$sandbox" ]; then
-        printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s ...), %s started in its tmux session\n' \
-          "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" "$runtime"
+        printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s ...), %s started in its tmux session\n' \
+          "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" \
+          "${sandbox_image:+ --image $sandbox_image}" "$runtime"
         printf 'rex new %s --cwd %s --shell=none -- cel sandbox attach <id>\n' "$agent_name" "$cwd"
         return 0
       fi

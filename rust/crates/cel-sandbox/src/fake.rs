@@ -1,13 +1,17 @@
 //! THE `fake` PROVIDER, for tests. A sandbox is a folder under
 //! `$CEL_SANDBOX_FAKE_DIR/<provider id>/`: `meta.json` (labels, state, a cost
-//! and its rate the test may set) and `root/`, the sandbox's filesystem. `exec` runs the
-//! command on the host with its working directory mapped into `root/`, so
+//! and its rate the test may set, the image it was made from, which a test
+//! may change to stand for a provider running another) and `root/`, the
+//! sandbox's filesystem. `exec` runs the command on the host with its
+//! working directory mapped into `root/`, so
 //! commands use relative paths (and a relative program, `./bin/cel`, is
 //! found there too). The sandbox's environment (`Spec::env`) is set on every
 //! exec, its `/cel...` values mapped into `root/`. Every call is logged to
 //! `calls.log`; `create`
 //! logs whether the receipt already existed, which is how the tests prove the
-//! receipt comes first. `CEL_SANDBOX_FAKE_FAIL=<op>` makes that op fail.
+//! receipt comes first. `CEL_SANDBOX_FAKE_FAIL=<op>` makes that op fail;
+//! `CEL_SANDBOX_FAKE_BOOTS=<image>` makes a create boot that image whatever
+//! was asked, as a provider running another image would.
 //!
 //! It refuses to run without `CEL_SANDBOX_FAKE_DIR`, so it can never be
 //! mistaken for a real provider.
@@ -39,6 +43,9 @@ pub struct Meta {
     pub usd_per_sec: f64,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// The image it was made from (`--image`), as a provider reports it.
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 impl Fake {
@@ -104,6 +111,7 @@ impl Fake {
             state: m.state.clone(),
             ends_at: None,
             native: None,
+            image: m.image.clone(),
         }
     }
 
@@ -192,6 +200,10 @@ impl Provider for Fake {
                 cost_usd: 0.0,
                 usd_per_sec: 0.0,
                 env: spec.env.iter().cloned().collect(),
+                image: std::env::var("CEL_SANDBOX_FAKE_BOOTS")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| spec.image.clone()),
             },
         )?;
         // A create that made the sandbox but failed before answering (a

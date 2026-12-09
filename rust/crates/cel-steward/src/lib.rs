@@ -294,6 +294,10 @@ pub const STEPS: &[Step] = {
         // when their record has problems - each as one card (cel pipeline tick);
         // a run's step may be of any kind
         b("pipeline_runs", "_steward_pipeline_runs").uses(&[Unknown], &[Shell, Unknown]),
+        // product images whose lockfiles or recipe changed on the default
+        // branch: fetched, compared, and one rebuild each started detached
+        // (lib/image.sh image_steward_tick; the build is the slot's)
+        b("images", "_steward_images").uses(&[Config, Caches], &[Shell, Forge, Caches]),
         // Once a day: is the plane itself behind its latest release?
         gated(
             n("update_check", Native::UpdateCheck),

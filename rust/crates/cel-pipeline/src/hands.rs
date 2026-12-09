@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::load::{bash_in, READ_SECS};
 use crate::recurring::{AgentNow, Head, JobAgent, JobStart, Jobs, Review, Reviewed, Runtime};
+use crate::run::StepImage;
 use crate::steps::{
     lane, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
     SHUTDOWN_SECS,
@@ -109,22 +110,34 @@ fn write_key(file: &Path, key: &str) -> Result<(), String> {
 impl Hands for Host {
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         let (ws, dir) = (self.ws.display().to_string(), l.dir.display().to_string());
-        self.lib(
-            READ_SECS,
-            "pipeline_detach",
-            &[
-                &l.unit,
-                &dir,
-                &ws,
-                "launch",
-                &LAUNCH_SECS.to_string(),
-                &l.product,
-                &l.lane,
-                l.profile.as_deref().unwrap_or(""),
-                l.sandbox.as_deref().unwrap_or(""),
-            ],
-        )
-        .map(|_| ())
+        let secs = LAUNCH_SECS.to_string();
+        let mut args: Vec<&str> = vec![
+            &l.unit,
+            &dir,
+            &ws,
+            "launch",
+            &secs,
+            &l.product,
+            &l.lane,
+            l.profile.as_deref().unwrap_or(""),
+            l.sandbox.as_deref().unwrap_or(""),
+        ];
+        if let Some(i) = &l.image {
+            args.extend(["--sandbox-image", i.digest.as_str()]);
+        }
+        self.lib(READ_SECS, "pipeline_detach", &args).map(|_| ())
+    }
+
+    fn image(&mut self, product: &str, variant: &str) -> Result<Option<StepImage>, String> {
+        let out = self.lib(READ_SECS, "pipeline_image", &[product, variant])?;
+        if out.trim().is_empty() {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("its record does not parse: {e}"))?;
+        StepImage::from_json(&v)
+            .map(Some)
+            .map_err(|e| format!("its record's current image {e}"))
     }
 
     fn gone(&mut self, k: &StepKey) -> Option<String> {

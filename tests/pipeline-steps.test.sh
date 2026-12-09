@@ -840,3 +840,94 @@ YAML
   sleep 1
   assert_eq "$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$_PS_ID" --json | jq .active_secs)" "$before"
 }
+
+# A STEP IN HOST DOCKER STARTS FROM ITS PRODUCT'S IMAGE (docs/agent-images.md
+# "Steps start from it"; the suite's fake sandbox stands in for local-docker,
+# a written record for `cel image build`'s promotion): its step_started
+# records the image's tag and digest, the repo SHA it was built from and the
+# setup scripts' hash; its sandbox is made from that digest, and how long
+# the launch took is said once the agent is up.
+_ps_hex() { head -c "$2" /dev/zero | tr '\0' "$1"; } # <digit> <n> -> n of it
+_ps_image() { # <digest> - widget's current code image
+  mkdir -p "$XDG_DATA_HOME/cel/images/widget"
+  jq -n --arg d "$1" --arg c "0f1e2d3c4b5a$(_ps_hex 7 28)" --arg s "$(_ps_hex 9 64)" --arg r "1a2b3c4d$(_ps_hex 0 56)" \
+    '{product: "widget", variant: "code", previous: null, candidates: [],
+      current: {tag: "cel/widget-code:1a2b3c4d-5e6f7a8b", kept: "cel/widget-code:kept-\($d[7:19])", digest: $d,
+        tools: "cel/tools-code:0123456789ab", repo: "widget", commit: $c, recipe_sha256: $r, setup_sha256: $s,
+        built_at: "2026-12-09T00:00:00Z", promoted_at: "2026-12-09T00:05:00Z", smoke: []}}' \
+    >"$XDG_DATA_HOME/cel/images/widget/code.json"
+}
+_PS_IMAGE_PIPELINE='pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: build
+    kind: agent
+    lifespan: one-time
+    profile: sbx
+    runs_on: { sandbox: fake, image: code }
+    unmatched: ask
+    takes: { request: text }
+    returns: { pr: pr }'
+test_pipeline_steps_an_agent_in_host_docker_starts_from_its_products_image_and_records_it() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$_PS_IMAGE_PIPELINE" "$WS" || { _ps_down; return 1; }
+  local out agent=widget-a1b2-build-r1 sbx d ldir="$R/steps/build.1/launch"
+  d="sha256:$(_ps_hex a 64)"
+  _ps_image "$d"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "started build (round 1): its agent $agent is starting in a fake sandbox from its code image cel/widget-code:1a2b3c4d-5e6f7a8b (aaaaaaaaaaaa), built from widget 0f1e2d3c4b5a" || { _ps_down; return 1; }
+  # its run record says what it started from: the image's tag and digest,
+  # the repo SHA and the setup scripts' hash
+  assert_eq "$(_ps_events 'select(.event == "step_started") | .image')" \
+    "$(jq -c '[.current | {tag, digest, repo, commit, setup_sha256}]' "$XDG_DATA_HOME/cel/images/widget/code.json")" || { _ps_down; return 1; }
+  _ps_wait "$ldir/exit" || { _ps_down; return 1; }
+  assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
+  # its sandbox was made from that digest, and its provider says it runs it
+  sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$sbx" | jq -r '.image + " " + .provider_image')" "$d $d" || { _ps_down; return 1; }
+  # once it is up: how long its launch took (the timing a real host's
+  # launch from an image gives the same line)
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  [[ "$out" =~ build:\ its\ agent\ $agent\ is\ up\ in\ a\ fake\ sandbox,\ given\ its\ step\ key\ and\ mailed\ its\ task\ \(it\ started\ in\ [0-9]+\.[0-9]s\) ]] \
+    || { echo "no launch time said: $out"; _ps_down; return 1; }
+  _ps_down
+}
+
+# ...and a sandbox whose provider runs another image than the one recorded
+# is refused: the launch fails naming both, the sandbox goes, and the step
+# fails to its unmatched with one card. A step with no current image of its
+# variant starts from the general image, and says so.
+test_pipeline_steps_an_agent_whose_sandbox_runs_another_image_is_refused() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$_PS_IMAGE_PIPELINE" "$WS" || { _ps_down; return 1; }
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
+  local out agent=widget-a1b2-build-r1 a b sbx ldir="$R/steps/build.1/launch"
+  a="sha256:$(_ps_hex a 64)" b="sha256:$(_ps_hex b 64)"
+  _ps_image "$a"
+  export CEL_SANDBOX_FAKE_BOOTS="$b"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; unset CEL_SANDBOX_FAKE_BOOTS; _ps_down; return 1; }
+  _ps_wait "$ldir/exit" || { unset CEL_SANDBOX_FAKE_BOOTS; _ps_down; return 1; }
+  unset CEL_SANDBOX_FAKE_BOOTS
+  [ "$(cat "$ldir/exit")" != 0 ] || { echo "a sandbox running $b was not refused"; _ps_down; return 1; }
+  sbx="$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "build failed: its agent $agent could not be started: cel agent start exited 1: " || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "cel agent start --sandbox: refused - its provider says sandbox $sbx runs image bbbbbbbbbbbb, not aaaaaaaaaaaa (sandbox $sbx destroyed)" \
+    || { echo "$out"; cat "$ldir/stderr"; _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$sbx" | jq -r .state)" destroyed || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_started") | .image.digest')" "[\"$a\"]" || { _ps_down; return 1; }
+  assert_eq "$(_ps_mail 'select(.kind == "decision")' alpha | jq length)" 1 || { _ps_down; return 1; }
+  # no current image: the next round starts from the general image, and says so
+  rm -f "$XDG_DATA_HOME/cel/images/widget/code.json"
+  out="$(cd "$WS" && CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$(_ps_mail 'select(.kind == "decision") | .id' alpha | jq -r '.[0]')" --option 2 --by owner 2>&1)" \
+    || { echo "$out"; _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "started build (round 2): its agent widget-a1b2-build-r2 is starting in a fake sandbox from the general image: widget has no current code image (cel image build widget --variant code)" \
+    || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_started") | has("image")')" '[true,false]' || { _ps_down; return 1; }
+  _ps_wait "$R/steps/build.2/launch/exit" || { _ps_down; return 1; }
+  _ps_down
+}

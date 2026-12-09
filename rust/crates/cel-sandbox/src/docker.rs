@@ -86,6 +86,8 @@ fn info_of(c: &Value) -> Info {
         state: state_word(c["State"].as_str().unwrap_or_default()),
         ends_at: None,
         native: None,
+        // the listing's `ImageID`; a container's own inspect says `Image`
+        image: c["ImageID"].as_str().map(String::from),
     }
 }
 
@@ -560,6 +562,7 @@ impl Provider for LocalDocker {
             state: state_word(v["State"]["Status"].as_str().unwrap_or_default()),
             ends_at: None,
             native: None,
+            image: v["Image"].as_str().map(String::from),
         })
     }
 

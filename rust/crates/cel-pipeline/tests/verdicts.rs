@@ -58,6 +58,7 @@ fn at_review(ws: &Path, pr: &str, head: &str) -> Run {
     for ev in [
         Event::Started {
             step: "implement".into(),
+            image: None,
         },
         Event::Returned {
             step: "implement".into(),
@@ -169,6 +170,7 @@ fn the_plain_reviewers_verdict_reaches_the_prs_run_at_review_only_at_its_head() 
             "steward",
             &Event::Started {
                 step: "review".into(),
+                image: None,
             },
         )
         .unwrap();

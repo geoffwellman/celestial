@@ -42,7 +42,7 @@ pub use hands::Host;
 pub use model::*;
 pub use run::{
     is_run_id, runs_dir, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision, Parked,
-    Position, Run, RunError, RunState, StepState, StepStatus, Verdict, ADOPT, EVENTS, HALT,
-    SPEND_FLOOR_USD,
+    Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Verdict, ADOPT, EVENTS,
+    HALT, SPEND_FLOOR_USD,
 };
 pub use ty::Ty;
