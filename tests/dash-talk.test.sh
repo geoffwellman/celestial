@@ -787,7 +787,7 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
   TK_SCRIPT=1 _tk_post grant "$TK_OWNER" >/dev/null; test="$(jq -r .session "$T/out")"
   assert_eq "$(jq -r .test "$T/out")" "true"
   assert_eq "$(_tk_tool "$test" read_decision "{\"id\":\"$d\"}" | jq -r .id)" "$d"
-  local refused="This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note or hands a request to an agent. Nothing was recorded or sent."
+  local refused="This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note, hands a request to an agent or starts a run. Nothing was recorded, sent or started."
   assert_eq "$(_tk_tool "$test" propose_answer "{\"id\":\"$d\",\"option\":1,\"label\":\"flat\"}" | jq -r .error)" "$refused"
   assert_eq "$(_tk_tool "$test" confirm_answer "{\"token\":\"$tok\"}" | jq -r .error)" "$refused"
   assert_eq "$(_tk_tool "$test" send_note '{"to":"lead","text":"From a script."}' | jq -r .error)" "$refused"
@@ -1041,6 +1041,71 @@ Sent to you during the talk, each as its own message:
   assert_contains "$(jq -r .error <<<"$out")" "This is a test talk"
   assert_eq "$(jq -c 'select(.to == "root")' "$T/inbox/alpha.jsonl" | grep -c .)" "2"
   assert_eq "$(curl -sf "$session$x" | jq -c '[.file, (.drafts[0].sent // null)]')" "[null,null]"
+  _tk_down
+}
+
+# Runs by voice (docs/talk.md, "Runs by voice"), on the real server and the
+# real `cel pipeline run start`: a talk with widget's orchestrator, whose saved
+# pipeline's start names owner, is given start_run - gadget's, whose pipeline
+# is started by a2a, and widget's lead's are not, and nothing else in any tool
+# set changes. Nothing starts before his yes to the read-back, or on a no; on
+# his yes, one run of widget's pipeline at its first step, started and
+# written by owner with his ask, and the voice is told its id. The same yes
+# starts nothing more. The talk keeps the run, and its file and its hand-off
+# name it. A pipeline that no longer names owner: cel's refusal, in its words.
+test_talk_with_the_orchestrator_starts_a_run_of_its_pipeline_on_his_yes() {
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  _tk_boot
+  mkdir -p "$W/.cel/pipelines"
+  _sample_pipeline > "$W/.cel/pipelines/widget.yaml"
+  _sample_pipeline | sed 's/^pipeline: widget$/pipeline: gadget/; s/^start: \[owner\]$/start: [a2a]/' > "$W/.cel/pipelines/gadget.yaml"
+  local R="$W/.cel/runs/widget" s='.body.bidiGenerateContentSetup' id gd lead out back run file
+  local ask='{"ask":"Export the audit log as CSV"}' said='{"who":"owner","text":"Start a run to export the audit log as CSV"}'
+  id="$(_tk_grant_orch)"
+  _tk_post grant '{"ws":"alpha","product":"gadget","to":"orchestrator","webdriver":false,"activated":true}' >/dev/null; gd="$(jq -r .session "$T/out")"
+  lead="$(_tk_grant)"
+  _tk_grant_core >/dev/null
+  assert_eq "$(sed -n 1p "$T/google.log" | jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")")" "$TK_ORCH_TOOLS start_run"
+  assert_contains "$(sed -n 1p "$T/google.log" | jq -r "$s.systemInstruction.parts[0].text")" "When he asks for a run, call start_run with his ask in his words."
+  assert_eq "$(sed -n 2p "$T/google.log" | jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")")" "$TK_ORCH_TOOLS"
+  assert_eq "$(sed -n 3p "$T/google.log" | jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")")" "$TK_LEAD_TOOLS"
+  assert_eq "$(sed -n 4p "$T/google.log" | jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")")" "$TK_CORE_TOOLS"
+  assert_eq "$(_tk_tool "$gd" start_run "$ask" | jq -r .error)" "There is no tool called start_run."
+  assert_eq "$(_tk_tool "$lead" start_run "$ask" | jq -r .error)" "There is no tool called start_run."
+  # the read-back first; nothing before his yes, nothing on a no
+  out="$(_tk_said "$id" start_run "$ask" "[$said]" 1)"
+  back="$(jq -r .read_back <<<"$out")"
+  assert_eq "$back" "I will start a run of widget's pipeline, asked by you: Export the audit log as CSV. Shall I start it now?"
+  assert_contains "$(_tk_said "$id" start_run "$ask" "$(_tk_lines owner "Start a run to export the audit log as CSV" model "$back")" 2 | jq -r .error)" \
+    "He has not answered the read-back yet"
+  assert_contains "$(_tk_said "$id" start_run "$ask" "$(_tk_lines owner "Start a run to export the audit log as CSV" model "$back" owner "No, wait.")" 3 | jq -r .error)" \
+    'He did not say yes ("No, wait."), so nothing was started.'
+  [ ! -e "$R" ] || _tk_fail "a run was started without his yes: $(ls "$R")"
+  # read back again, and his yes: one run at widget's first step, his
+  assert_eq "$(_tk_said "$id" start_run "$ask" "$(_tk_lines owner "No, wait." owner "Yes, start the export run.")" 4 | jq -r .read_back)" "$back"
+  out="$(_tk_said "$id" start_run "$ask" "$(_tk_lines model "$back" owner "Yes, start it.")" 6)"
+  run="$(jq -r .started <<<"$out")"
+  assert_eq "$(ls "$R")" "$run"
+  assert_eq "$(jq -r .at <<<"$out")" "intake"
+  assert_contains "$(jq -r .read <<<"$out")" "Started run $run of widget's pipeline, at intake, asked by him: tell him so, with its id."
+  assert_eq "$(cd "$W" && "$CEL_ROOT/bin/cel" pipeline run show widget "$run" --json | jq -c '[.status, .at, .start, .created_by, .input.request]')" \
+    '["new","intake","owner","owner","Export the audit log as CSV"]'
+  # the same yes starts nothing more: it is read back again
+  assert_eq "$(_tk_said "$id" start_run "$ask" "$(_tk_lines model "$back" owner "Yes, start it.")" 6 | jq -r .read_back)" "$back"
+  assert_eq "$(ls "$R" | grep -c .)" "1"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '[.runs[] | [.id, .at, .ask]]')" "[[\"$run\",\"intake\",\"Export the audit log as CSV\"]]"
+  # widget's pipeline no longer names owner: cel refuses, and the voice is given its words
+  sed -i 's/^start: \[owner\]$/start: [a2a]/' "$W/.cel/pipelines/widget.yaml"
+  back="$(_tk_said "$id" start_run '{"ask":"Add a dark mode to the settings"}' '[]' 6 | jq -r .read_back)"
+  out="$(_tk_said "$id" start_run '{"ask":"Add a dark mode to the settings"}' "$(_tk_lines model "$back" owner "Yes.")" 8)"
+  assert_eq "$(jq -r .error <<<"$out")" "Nothing was started. Tell him why, in these words: cel pipeline run start: widget's pipeline is started by a2a, not owner"
+  assert_eq "$(ls "$R" | grep -c .)" "1"
+  # the talk's file and its hand-off to widget-orch name the run
+  assert_eq "$(_tk_post end "{\"session\":\"$id\",\"transcript\":$(_tk_lines owner "Start a run to export the audit log as CSV")}")" "200"
+  file="$(jq -r .file "$T/out")"
+  assert_contains "$file" "$W/.cel/products/widget/orchestrator/talks/"
+  assert_contains "$(cat "$file")" "- run $run at intake, started "
+  assert_contains "$(jq -r 'select(.to == "widget-orch") | .message' "$T/inbox/alpha.jsonl")" "Runs of widget's pipeline he started by voice in the talk:"
   _tk_down
 }
 

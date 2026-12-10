@@ -680,6 +680,12 @@ const talk = createTalk({
   workspaces: () => WORKSPACES,
   openPrs: async (name) => { const got = await v2.openFor(name); return got ? got.rows : null; },
   agents,
+  // a run of a product's pipeline from the owner's ask, through the
+  // Pipelines screen's own door (v2.mjs, `cel pipeline run start`)
+  pipelines: {
+    owners: (ws, product) => v2.ownerStarts(ws, product),
+    start: (ws, product, request) => v2.pipelineStart({ ws, product, request }),
+  },
   providers: { gemini: createGemini() },
   configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
 });

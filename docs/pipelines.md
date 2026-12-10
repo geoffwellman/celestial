@@ -8,8 +8,8 @@ checked with `cel pipeline validate`. Each change that goes through it is a
 
 **This is the file, its check, the run record, the engine that moves a run
 and runs its steps, the ways a run starts, nothing more.** A run begins when
-the owner asks for one (`cel pipeline run start`, or Start run on the
-dashboard's Pipelines screen), when another app asks for one over A2A
+the owner asks for one (`cel pipeline run start`, Start run on the
+dashboard's Pipelines screen, or by voice in a Talk), when another app asks for one over A2A
 ([Starting a run from an ask](#starting-a-run-from-an-ask)), or when an open
 PR is adopted ([Adopting open PRs](#adopting-open-prs)); nothing else starts
 one yet, and `cel pr land` does not look at a pipeline
@@ -1455,7 +1455,10 @@ an input that is not one text, a `start` that does not name the asker.
 
 **The owner's own ask** is `cel pipeline run start`, from his shell or from
 **Start run** on the dashboard's Pipelines screen, which runs it
-([The Pipelines screen](#the-pipelines-screen)):
+([The Pipelines screen](#the-pipelines-screen)), or by voice: in a Talk
+with the product's orchestrator he asks for a run, the voice reads his ask
+back, and on his yes the dashboard runs it through the same door as Start
+run ([talk.md](talk.md#runs-by-voice)):
 
 ```
 cel pipeline run start celestial --request 'Say how long each step took'

@@ -30,13 +30,16 @@
 // far, and every call is answered HERE, for the product the session was
 // granted for - never one the browser or the model names. The voice model
 // reads; it never writes the backlog, lands, merges or closes a PR, or starts
-// or stops an agent. Three things it does on the owner's word, and only in his
+// or stops an agent. Four things it does on the owner's word, and only in his
 // own talk (whoStarted): it records his answer to a decision card, by voice
 // (`cel decide answer --voice`), after reading the card and his option back
 // and hearing him say yes (propose_answer, then confirm_answer); it sends
-// his spoken note to the product's lead or builder (send_note); and it hands
+// his spoken note to the product's lead or builder (send_note); it hands
 // a request he said yes to, to the one agent the talk is with, while the
-// talk goes on (hand_off; LIVE, below).
+// talk goes on (hand_off; LIVE, below); and in a talk with the orchestrator
+// of a product whose saved pipeline's `start` names owner, it starts a run
+// of that pipeline from his ask after reading the ask back and hearing his
+// yes, through the Pipelines screen's own door (start_run; RUNS, below).
 //
 // SHARED STATE IS CHANGED UNDER A LOCK. Every dashboard on the box (one per
 // workspace) writes the same spend ledger and talk files, so a read that
@@ -116,7 +119,7 @@ const DECIDE_FIRST_LINE = `This one is decide-first (backups, secrets and networ
 const TODO_LINE = `This is a to-do, not a choice: mark it task, not for me or done ${WHERE}; a to-do is not answered by voice.`;
 const WORDS_LINE = `This card has no options to pick, and by voice only an option is recorded: answer it in words ${WHERE}.`;
 const noAnswerLine = (who) => `A talk with ${who} records no answer: he answers it ${WHERE}.`;
-const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note or hands a request to an agent. Nothing was recorded or sent.";
+const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note, hands a request to an agent or starts a run. Nothing was recorded, sent or started.";
 // the owner's word after a read-back (saysYes, below): a yes, nothing that
 // takes it back, and not a question
 const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
@@ -340,6 +343,33 @@ export const ORCH_TOOLS = [
   handOff("this product's orchestrator", 'request'),
 ];
 
+// ---- RUNS BY VOICE (docs/talk.md, "Runs by voice"): a talk with the
+// orchestrator of a product whose saved pipeline's `start` names owner is
+// also given this one tool, decided at the grant (RECIPIENTS' `runs`). The
+// first call starts nothing: it keeps the ask and gives the read-back. A
+// second call with the same ask starts the run only when what was said since
+// is the read-back and then his yes, judged as his yes to a decision card is
+// (heardYes) - and then the SERVER starts it, through the door the Pipelines
+// screen's Start run uses (`cel pipeline run start`, which judges the ask and
+// writes the run as the owner's). One yes starts one run.
+const RUN_ASK_MAX = 300;
+const START_RUN = {
+  name: 'start_run',
+  description: "Start a run of this product's pipeline from the owner's ask, in his words. The first call starts nothing: it gives the read-back to say to him. Call it again with the same ask only after you said that read-back and he said yes: what was said is checked, and nothing starts without his yes after the read-back. One yes starts one run.",
+  parameters: {
+    type: 'object',
+    properties: {
+      ask: { type: 'string', description: `What he wants the run to do, in his words, at least 15 letters and digits and at most ${RUN_ASK_MAX} characters: he hears it read back whole before it starts.` },
+      ...PRODUCT_ARG,
+    },
+    required: ['ask'],
+  },
+};
+const runLines = (product) => [
+  `The owner can also start a run of ${product}'s pipeline from his ask: its steps, limits, budget and risk checkpoint are the saved pipeline's, as for any run. When he asks for a run, call start_run with his ask in his words. It starts nothing yet: it gives a read-back. Say the read-back word for word, with nothing after it, and wait. When he says yes, call start_run again with the same ask at once, before you say anything more, and tell him the run's id it gives you. If he says no or hesitates, start nothing. If it says nothing was started, tell him why, in its words.`,
+  'Never start a run he has not said yes to, and never say a run started unless start_run gave you its id.',
+];
+
 const systemForCore = (ws, product) => [
   `You are the voice of core, the one agent that coordinates every product on this box. The owner started this talk from the product "${product}" in the workspace "${ws}", and he may ask about any workspace or product.`,
   'Speak plain English in short turns. Ask a question when something is unclear.',
@@ -350,7 +380,7 @@ const systemForCore = (ws, product) => [
   'core acts on a request with the authority it already has - it coordinates and directs product agents, and never builds or lands. At the end of the talk it gets the transcript too, with any request not yet sent.',
 ].join('\n');
 
-const systemForOrch = (ws, product) => [
+const systemForOrch = (ws, product, runs) => [
   `You are the voice of ${product}-orch, the agent that builds the product "${product}" in the workspace "${ws}": it takes the backlog items that are ready, opens pull requests for them and lands them. The owner is talking to you about that work.`,
   'Speak plain English in short turns. Ask a question when something is unclear.',
   "You can read this product's backlog (list_backlog, show_item), its plan and spec pages (list_pages, read_page), its open pull requests with their review and CI (list_open_prs), what is in flight (in_flight), and the owner's open decision cards about this product (list_decisions, read_decision). Look before you answer about them.",
@@ -358,6 +388,7 @@ const systemForOrch = (ws, product) => [
   `You change nothing yourself: you cannot change the backlog, answer a decision card, push, land, merge or close a pull request, rerun CI, or start or stop an agent, and you never say you did. The one thing you send is a request he said yes to, to ${product}-orch. A decision card is answered on the dashboard's Decisions screen, in Focus Flow or from his shell: read it to him whole and tell him where.`,
   `What he asks to be done - a pull request fixed, rebased or landed, CI looked at, an item built differently - is a request for ${product}-orch: note it with draft_request, in his words - a title, and what he wants and why. Something new to build is for the product's backlog: note it as a request all the same, and say the orchestrator will pass it on.`,
   ...liveLines(`${product}-orch`, 'draft_request', 'request'),
+  ...(runs ? runLines(product) : []),
   `${product}-orch acts on a request with the authority it already has. At the end of the talk it gets the transcript too, with any request not yet sent.`,
   `Only ${product} is open to you. If the owner asks about another product, say this talk is about ${product}.`,
 ].join('\n');
@@ -379,6 +410,8 @@ const systemForOrch = (ws, product) => [
 //              voice (the lead's); the others read a card and say where
 //   system, tools, names - what the voice session is locked to, and the
 //              only tools a talk with it is answered
+//   runs     - its talk is also given start_run when the product's saved
+//              pipeline's `start` names owner (the orchestrator's; RUNS)
 //   drafts, one - what it calls the things the voice collects, and one of them
 //   draft    - the one tool that collects them, and what it says back
 //   head     - the end-of-talk hand-off message's first lines
@@ -404,6 +437,7 @@ export const RECIPIENTS = {
     tools: TOOLS,
     names: namesOf(TOOLS),
     answers: true,
+    runs: false,
     drafts: 'Drafts',
     one: 'draft',
     draft: { tool: 'draft_item', note: 'Kept as a draft for the lead. Nothing was added to the backlog, and nothing is sent yet: say the read_back to him, and call hand_off with this number when he says yes. Unsent, it goes to the lead when the talk ends.', missing: 'A draft needs a title and why it matters.' },
@@ -424,6 +458,7 @@ export const RECIPIENTS = {
     tools: ORCH_TOOLS,
     names: namesOf(ORCH_TOOLS),
     answers: false,
+    runs: true,
     drafts: 'Requests',
     one: 'request',
     draft: { tool: 'draft_request', note: 'Kept as a request for the orchestrator. Nothing was done, and nothing is sent yet: say the read_back to him, and call hand_off with this number when he says yes. Unsent, it goes to the orchestrator when the talk ends.', missing: 'A request needs a title and what he wants.' },
@@ -444,6 +479,7 @@ export const RECIPIENTS = {
     tools: CORE_TOOLS,
     names: namesOf(CORE_TOOLS),
     answers: false,
+    runs: false,
     drafts: 'Requests',
     one: 'request',
     draft: { tool: 'draft_request', note: 'Kept as a request for core. Nothing was done, and nothing is sent yet: say the read_back to him, and call hand_off with this number when he says yes. Unsent, it goes to core when the talk ends.', missing: 'A request needs a title and what he wants.' },
@@ -463,9 +499,14 @@ const toOf = (s) => (typeof s.to === 'string' && Object.hasOwn(RECIPIENTS, s.to)
 const voiceOf = (talk) => { const r = RECIPIENTS[toOf(talk)]; return r.answers || noAnswerLine(r.name(talk.product)); };
 const openTo = (p) => Object.keys(RECIPIENTS).filter((k) => RECIPIENTS[k].open(p));
 export const toolsFor = (to) => (typeof to === 'string' && Object.hasOwn(RECIPIENTS, to) ? RECIPIENTS[to].tools : []);
+// THE TOOLS ONE TALK IS GIVEN AND ANSWERED: its agent's, and start_run when
+// its grant found the product's pipeline the owner's to start (`startRun` on
+// its record) - so a pick-up is locked to the same tools as the grant
+const toolsOf = (s) => (s.startRun === true ? [...RECIPIENTS[toOf(s)].tools, START_RUN] : RECIPIENTS[toOf(s)].tools);
+const offered = (s, name) => RECIPIENTS[toOf(s)].names.has(name) || (s.startRun === true && name === START_RUN.name);
 const named = (v) => v !== undefined && v !== null && v !== '';
 
-export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, agents, providers, configFile, now = () => Date.now() }) => {
+export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, agents, pipelines, providers, configFile, now = () => Date.now() }) => {
   const DIR = join(STATE_DIR, 'talk');
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
@@ -718,32 +759,41 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // #453's check: the label he heard must still be the option's label
   const changed = (id, n, now, said) => `The question changed: option ${n} of ${id} is ${now === null ? 'gone' : `now "${now}"`}, not "${said}". Read the card to him again and let him choose.`;
   const sameToken = (x, y) => typeof x === 'string' && typeof y === 'string' && x.length === y.length && x.length > 0 && timingSafeEqual(Buffer.from(x), Buffer.from(y));
-  // HIS YES, from the lines the page heard since propose_answer: the voice's
-  // LAST line names the option by its number ("option 2", or "option two")
-  // and holds its whole label, every word in order, and names no other
-  // option; after it comes one line of his, and nothing else, which is a yes
-  // with nothing in it that takes it back. Chatter, a yes to something else,
-  // then a read-back: the yes came before the read-back, so it is no yes to
-  // it. The page's lines are what the microphone heard; the model's words are
-  // never his lines. `drop` ends the read-back: a no needs a new one.
-  const confirmation = (heard, p) => {
+  // HIS YES TO A READ-BACK THAT WAITS (an answer to a card, a run to start),
+  // from the lines the page heard since the read-back was given (`mark`): the
+  // voice's LAST line reads it back (`reads`); after it comes one line of his,
+  // and nothing else, which is a yes with nothing in it that takes it back.
+  // Chatter, a yes to something else, then a read-back: the yes came before
+  // the read-back, so it is no yes to it. The page's lines are what the
+  // microphone heard; the model's words are never his lines. `drop` ends the
+  // read-back: a no needs a new one. `say` holds the line for each way short.
+  const heardYes = (heard, mark, reads, say) => {
     const from = heard.count - heard.lines.length;
-    if (p.mark < from) return { drop: true, line: 'The read-back was too long ago in this talk, so nothing was recorded: read the card and his option back again (propose_answer) and ask him.' };
-    const since = heard.lines.slice(p.mark - from);
+    if (mark < from) return { drop: true, line: say.old };
+    const since = heard.lines.slice(mark - from);
     let last = -1;
     since.forEach((l, i) => { if (l.who === 'model') last = i; });
-    if (last < 0) return { line: 'Read the card and his option back to him first (the read_back propose_answer gave), then ask him to confirm.' };
-    const said = since[last].text;
-    const named = optionsNamed(said);
-    if (!named.includes(p.option) || named.some((n) => n !== p.option) || !plain(said).includes(plain(p.label))) {
-      return { line: `Your last words did not read back option ${p.option}, "${p.label}" (its number and its whole label): read it back to him, then ask him to confirm.` };
-    }
+    if (last < 0) return { line: say.first };
+    if (!reads(since[last].text)) return { line: say.miss };
     const after = since.slice(last + 1);
-    if (!after.length) return { line: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.' };
+    if (!after.length) return { line: say.wait };
     const his = after.map((l) => l.text).join(' ');
-    if (after.length > 1 || !saysYes(his)) return { drop: true, line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
+    if (after.length > 1 || !saysYes(his)) return { drop: true, line: say.no(his.slice(0, 120)) };
     return null;
   };
+  // An answer's read-back names the option by its number ("option 2", or
+  // "option two") and holds its whole label, every word in order, and names
+  // no other option.
+  const confirmation = (heard, p) => heardYes(heard, p.mark, (said) => {
+    const named = optionsNamed(said);
+    return named.includes(p.option) && !named.some((n) => n !== p.option) && plain(said).includes(plain(p.label));
+  }, {
+    old: 'The read-back was too long ago in this talk, so nothing was recorded: read the card and his option back again (propose_answer) and ask him.',
+    first: 'Read the card and his option back to him first (the read_back propose_answer gave), then ask him to confirm.',
+    miss: `Your last words did not read back option ${p.option}, "${p.label}" (its number and its whole label): read it back to him, then ask him to confirm.`,
+    wait: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.',
+    no: (his) => `He did not say yes ("${his}"), so nothing was recorded. To answer it, he names the option again and you read it back again.`,
+  });
 
   // What the owner wants, collected on the talk for the agent it is with:
   // onto the talk as it is on disk, under its lock, so two calls at once both
@@ -866,6 +916,75 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return {
       sent: who, number: n,
       note: `Sent to ${who} now, as one message from the owner: tell him so in a few words.${busy ? ` ${who} is busy with other work just now, so its answer may take a few minutes: tell him that too.` : ''} Its answer will be spoken here when it arrives; if the talk has ended by then, it shows on the Talk screen.`,
+    };
+  };
+
+  // A RUN OF THE PRODUCT'S PIPELINE FROM HIS ASK (RUNS BY VOICE, above), in
+  // his own talk only. The first call with an ask keeps it, under the talk's
+  // lock, with the line its read-back starts at, and gives the read-back; it
+  // starts nothing. A call with the same ask then starts it when what was
+  // said since is that read-back - the voice's last line holds the product
+  // and the whole ask, as letters and digits - and one line of his that is a
+  // yes (heardYes, as for a decision card). The read-back is claimed under
+  // the lock as it is judged, so one yes starts one run however often the
+  // call comes; a no ends it, and an ask he hears again needs a new one. The
+  // server starts the run, through the Pipelines screen's own door
+  // (`pipelines.start`: `cel pipeline run start`, the run its first step's,
+  // started and written by owner), and keeps its id on the talk; what cel
+  // refuses, the voice is given in cel's words.
+  const startRunNow = async (talk, a, heard) => {
+    if (talk.who !== 'owner') return { error: TEST_LINE };
+    const ask = oneLine(typeof a.ask === 'string' ? a.ask : '');
+    const letters = squash(ask).length;
+    if (letters < TITLE_MIN) return { error: `Nothing was started: the ask "${ask.slice(0, 80)}" is too short to be read back to him (${letters} letters and digits; an ask needs at least ${TITLE_MIN}). Call start_run with what he wants the run to do, in a few more of his words.` };
+    if (ask.length > RUN_ASK_MAX) return { error: `Nothing was started: the ask is over ${RUN_ASK_MAX} characters, too long to read back to him whole. Agree it with him in fewer words, then call start_run with those.` };
+    const back = `I will start a run of ${talk.product}'s pipeline, asked by you: ${clause(ask)}. Shall I start it now?`;
+    const claim = update(talk.id, (x) => {
+      if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so nothing was started.' };
+      const p = x.runAsk;
+      if (!p || p.ask !== ask || now() > Date.parse(p.expires)) {
+        // its mark is the line it starts at, as propose_answer's is
+        const tail = heard.lines[heard.lines.length - 1];
+        x.runAsk = { ask, mark: tail && tail.who === 'model' ? heard.count - 1 : heard.count, at: iso(now()), expires: iso(now() + PENDING_MS) };
+        save(x);
+        return { back: true };
+      }
+      const not = heardYes(heard, p.mark, (said) => squash(said).includes(squash(talk.product)) && squash(said).includes(squash(ask)), {
+        old: 'The read-back was too long ago in this talk, so nothing was started: call start_run with his ask again, read it back and ask him.',
+        first: `Read his ask back to him first (say: "${back}"), then call start_run again when he has said yes.`,
+        miss: `Nothing was started: your last words did not read back his ask whole, with ${talk.product}'s name. Say: "${back}", then call start_run again when he has said yes.`,
+        wait: 'Nothing was started. He has not answered the read-back yet: ask him whether to start it, and wait for his yes.',
+        no: (his) => `He did not say yes ("${his}"), so nothing was started. If he still wants the run, call start_run with his ask again and read it back to him.`,
+      });
+      if (not) {
+        if (not.drop) { delete x.runAsk; save(x); }
+        return { error: not.line };
+      }
+      delete x.runAsk;
+      x.seen = iso(now());
+      save(x);
+      return { go: true };
+    });
+    if (claim.error) return { error: claim.error };
+    if (claim.back) {
+      return {
+        read_back: back, expires_in_seconds: PENDING_MS / 1000,
+        next: 'Nothing is started yet. Say the read-back to him word for word, with nothing after it, and wait. When he says yes, call start_run again with the same ask at once, before you say anything more; if he says no or hesitates, start nothing.',
+      };
+    }
+    const [code, text] = await pipelines.start(talk.ws, talk.product, ask);
+    let v = null;
+    if (code === 200) { try { v = JSON.parse(text); } catch { v = null; } }
+    if (!v || typeof v.id !== 'string') return { error: `Nothing was started. Tell him why, in these words: ${oneLine(text).slice(0, 600)}` };
+    const step = typeof v.at === 'string' ? v.at : null;
+    update(talk.id, (x) => {
+      if (!x) return;
+      x.runs = [...(Array.isArray(x.runs) ? x.runs : []), { id: v.id, at: step, ask, started: iso(now()) }];
+      save(x);
+    });
+    return {
+      started: v.id, product: talk.product, at: step,
+      read: `Started run ${v.id} of ${talk.product}'s pipeline${step ? `, at ${step}` : ''}, asked by him: tell him so, with its id. The steward's next pass starts it, and it keeps to the saved pipeline's limits, budget and risk checkpoint like any run.`,
     };
   };
 
@@ -1157,7 +1276,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const tool = async (talk, name, args, heard = { lines: [], count: 0 }) => {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
     const r = RECIPIENTS[toOf(talk)];
-    if (!r.names.has(name)) return { error: `There is no tool called ${String(name).slice(0, 80)}.` };
+    if (!offered(talk, name)) return { error: `There is no tool called ${String(name).slice(0, 80)}.` };
     if (!r.box) {
       if (a.workspace !== undefined && a.workspace !== null && String(a.workspace) !== talk.ws) {
         return { error: `This talk is about ${talk.product} in ${talk.ws}; ${String(a.workspace).slice(0, 80)} is not open to it.` };
@@ -1167,6 +1286,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       }
     }
     if (name === 'hand_off') return handOffNow(talk, a, heard, r);
+    if (name === START_RUN.name) return startRunNow(talk, a, heard);
     if (name === r.draft.tool) return keepDraft(talk, a, r);
     if (!r.box) return productTool(talk, name, a, heard);
     const wide = await boxTool(talk, name, a);
@@ -1245,6 +1365,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     to: toOf(s),
     id: s.id, ws: s.ws, product: s.product, at: s.at, ended: s.ended || null, unended: !!s.unended, minutes: s.minutes,
     test: s.who !== 'owner', drafts: s.drafts, sent: s.sent || null, file: s.file || null, reply: replyOf(s), news: newsOf(s),
+    runs: Array.isArray(s.runs) ? s.runs : [],
   });
 
   // ---- THE RECAP (docs/talk.md, "What the voice recalls"): what a talk's
@@ -1306,7 +1427,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // talk was granted with, kept on its record - so talks that end or are
   // answered while it runs never change it. A talk granted before there
   // were recaps has none, and is picked up with none.
-  const systemOf = (s) => [RECIPIENTS[toOf(s)].system(s.ws, s.product), ...(typeof s.recap === 'string' ? [s.recap] : [])].join('\n\n');
+  const systemOf = (s) => [RECIPIENTS[toOf(s)].system(s.ws, s.product, s.startRun === true), ...(typeof s.recap === 'string' ? [s.recap] : [])].join('\n\n');
 
   // WHO STARTED A TALK, decided by the server at grant time and never by
   // anything the model or the page says later. The owner's talk is a
@@ -1351,6 +1472,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     ...(sentTo && d.sent ? [`   Sent to ${sentTo} during the talk, at ${d.sent}.`] : []),
     ...(sentTo && !d.sent && d.sending ? [`   On its way to ${sentTo} since ${d.sending}; not known to have arrived.`] : []),
   ].join('\n');
+  // the runs he started by voice in the talk (start_run), one line each
+  const runsOf = (s) => (Array.isArray(s.runs) ? s.runs : [])
+    .map((x) => `- run ${x.id}${x.at ? ` at ${x.at}` : ''}, started ${x.started}: ${x.ask}`);
   // a talk nobody ended is counted to its settled minutes (sweep)
   const minutesOf = (s) => (s.unended && s.settled ? s.settled.minutes : Math.max(1, Math.round((Date.parse(s.ended || iso(now())) - Date.parse(s.at)) / 60000)));
   const unendedLine = (s) => (s.unended
@@ -1375,6 +1499,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       ...(live ? ['The talk is still going: this is what had been said when its first request was handed off. It is written whole when the talk ends.', ''] : []),
       ...(unended ? [unended, ''] : []),
       `## ${r.drafts}`, '', s.drafts.length ? s.drafts.map((d, i) => draftLines(d, i + 1, r.name(s.product))).join('\n') : 'None.', '',
+      ...(runsOf(s).length ? ['## Runs started', '', ...runsOf(s), ''] : []),
       '## Transcript', '', transcript, '',
     ].join('\n'), { mode: 0o600 });
     return { file, transcript };
@@ -1397,6 +1522,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           ...(unsure.length ? ['', `Perhaps already with you: on its way to you as its own message when the talk ended, and not known to have arrived. In full here, so that it is not lost; if its own message has reached you, this is that same ${r.one}, not a second one:`, whole(unsure)] : []),
           ...(gone.length ? ['', 'Sent to you during the talk, each as its own message:', ...gone.map((x) => `${x.n}. ${x.d.title}`)] : [])]
         : [`${r.drafts}:`, whole(left)]),
+      ...(runsOf(s).length ? ['', `Runs of ${s.product}'s pipeline he started by voice in the talk:`, ...runsOf(s)] : []),
       '', `Transcript (kept at ${file}):`,
     ].join('\n');
     const body = transcript.length > MAIL_TRANSCRIPT_MAX ? `${transcript.slice(0, MAIL_TRANSCRIPT_MAX)}\n[... cut here; the whole transcript is in the file above]` : transcript;
@@ -1524,7 +1650,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       await sweep();
       const need = c.minutes * c.rate;
       const id = randomBytes(4).toString('hex');
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
+      // start_run is given, for good in this talk, when its agent's talk may
+      // have it and the product's saved pipeline is the owner's to start
+      const startRun = r.runs && await pipelines.owners(found.w.name, found.p.name);
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [], startRun };
       // the talk is counted BEFORE the provider is asked, under the ledger's
       // lock, and refunded if no session comes of it
       const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: c.minutes });
@@ -1533,7 +1662,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       save(s);
       let g;
       try {
-        g = await p.grant({ model: c.model, voice: c.voice, system: systemOf(s), tools: r.tools }, c.minutes);
+        g = await p.grant({ model: c.model, voice: c.voice, system: systemOf(s), tools: toolsOf(s) }, c.minutes);
       } catch (e) {
         record({ kind: 'refund', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: 0, usd: -need });
         rmSync(sessionFile(id), { force: true });
@@ -1574,10 +1703,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       });
       if (claim.code) { refuse(res, claim.code, claim.line); return true; }
       const { s, sp } = claim;
-      const r = RECIPIENTS[toOf(s)];
       let g;
       try {
-        g = await sp.resume({ model: s.model, voice: s.voice, system: systemOf(s), tools: r.tools }, { handle, expiresAt: s.expires });
+        g = await sp.resume({ model: s.model, voice: s.voice, system: systemOf(s), tools: toolsOf(s) }, { handle, expiresAt: s.expires });
       } catch (e) {
         // a token the provider refused is not one of the talk's pick-ups
         update(s.id, (x) => { if (x && x.resumes > 0) { x.resumes -= 1; save(x); } });

@@ -1192,6 +1192,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // run start`, its words as --request): [status, JSON or text], cel's own
   // words either way - the run made (its id and the step it is at), or why
   // not. It runs no step: the steward's next pass starts the run's first.
+  // The Pipelines screen's Start run comes through here, and so does Talk's
+  // start_run (talk.mjs), once the owner has said yes to its read-back.
   const ASK_MAX = 16 * 1024;
   const pipelineStart = async (body) => {
     const q = await pipelineOf(String((body && body.ws) || ''), body && body.product);
@@ -1206,8 +1208,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (isStr(v.error)) return [503, v.error];
     if (v.started !== true || !isStr(v.id)) return [502, 'cel pipeline run start did not answer'];
     delete flights[`runs:${q.ws.name}`];
+    feedDrop();
     logAct(q.ws.name, `dashboard: started ${q.product} run ${v.id}, asked by the owner`);
     return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id: v.id, at: isStr(v.at) ? v.at : null })];
+  };
+  // Whether the owner may start a run of a product's pipeline from his ask:
+  // its saved file is valid and its `start` names owner, as `cel pipeline
+  // validate --json` reads it (what Start run is shown beside). False when
+  // cel does not say so, whatever the reason: cel still judges each start.
+  const ownerStarts = async (wsName, product) => {
+    const q = await pipelineOf(String(wsName || ''), product);
+    if (q.error) return false;
+    const v = jsonOf(await celIn(q.ws, ['pipeline', 'validate', q.product, '--json']));
+    const f = Array.isArray(v) && isObj(v[0]) ? v[0] : null;
+    return !!f && f.valid === true && isObj(f.pipeline) && Array.isArray(f.pipeline.start) && f.pipeline.start.includes('owner');
   };
 
   // ---- feature teams --------------------------------------------------------
@@ -2031,7 +2045,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         let body;
         try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
         const [code, text] = await pipelineStart(body);
-        if (code === 200) feedDrop();
         res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
@@ -2096,5 +2109,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  return { handle, openFor };
+  return { handle, openFor, pipelineStart, ownerStarts };
 };
