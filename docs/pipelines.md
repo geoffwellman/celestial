@@ -707,7 +707,7 @@ fields:
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
 | `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
 | `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on: at `ask` or `park`, or at an owner decision while it runs. The latest filed since the run got there (or the step started) is the one it waits on. |
-| `stopped` | `card`, `via`, `note` | The owner ended the run ([Ending a run](#ending-a-run)): his answer **end it** on a card that asked him whether to - another app asking to stop the run it asked for, or a run whose task that app canceled. Written only by the run engine, as `owner`, from a person's answer: `card` is that card, `via` how he answered it, `note` why he was asked. From then no step starts and the run moves only to `done`. |
+| `stopped` | `card`, `via`, `note` | The owner ended the run ([Ending a run](#ending-a-run)): his answer **end it** on a card that asked him whether to - another app asking to stop the run it asked for, or a run whose task that app canceled - or **end** on the card about a halted run's record. Written only by the run engine, as `owner`, from a person's answer: `card` is that card, `via` how he answered it, `note` why he was asked. From then no step starts and the run moves only to `done`. |
 | `truncated` | `bytes` | The log's last line was torn by a crash, every line before it whole: cel cut those `bytes` off and wrote this in their place ([Halted runs](#halted-runs)). Written by `cel`, never by a caller. |
 
 **An adopted line says so.** The events `cel pipeline adopt` writes for an
@@ -963,9 +963,11 @@ cannot be trusted to say where the run is, so:
   problems, and the record's path), and two options: **repaired** (he has
   fixed or removed the bad lines; the run goes on from where its good
   lines leave it) or **end** (the run stays halted for good, its record
-  kept as it is). If nobody answers, the run stays halted. The card's id
-  is kept in the run's halt marker, `halt.json`, beside its log (the log
-  itself cannot be written to); the engine files the card once, and then
+  kept as it is but for one `stopped` event naming him, the card, how he
+  answered and why: [Ending a run](#ending-a-run)). If nobody answers,
+  the run stays halted. The card's id is kept in the run's halt marker,
+  `halt.json`, beside its log (the log itself is not written to, but for
+  that one event); the engine files the card once, and then
   only reads it.
 - Only the owner repairs the record, by hand: the guard keeps agents out of
   `.cel/runs/`. Once he has, and has answered, the marker goes and the run
@@ -1006,11 +1008,14 @@ says who ended it - and then:
 reads `CANCELED`. **A run halted over its record** gets the same
 `stopped` event, written after its good lines - the one line ever written
 to a halted run, so its record names who ended it too - and stays halted
-for good, its problem lines kept as they were, as **end** on its own card
-leaves it: nothing more is written to it, and no step of it runs. Its A2A
+for good, its problem lines kept as they were. **End** on its own card
+about its record does the same: a `stopped` event naming him and that card.
+Nothing more is written to it, and no step of it runs. Its A2A
 task reads `CANCELED` ("The owner stopped ... on his decision card ...;
 its record had problems, and is kept as it was."), not `FAILED`: it ended
-because he chose to end it. **Keep it running** changes nothing.
+because he chose to end it. A record ended before its end was named in it
+(no `stopped` event) reads as it did: halted for good, its task `FAILED`.
+**Keep it running** changes nothing.
 
 ### Showing a run
 
