@@ -416,8 +416,8 @@ pub fn stopped_on(st: &RunState) -> Option<String> {
 /// steward's next pass, as one past its timeout is ([`steps::work`]),
 /// and the run goes to done then. An owner decision running is simply
 /// let go: its card no longer holds the run. A run halted over its record
-/// stays halted for good, as `end` on its own card leaves it. What it did,
-/// in words.
+/// gets the same event, after its good lines, and stays halted for good,
+/// as `end` on its own card leaves it. What it did, in words.
 pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<String, RunError> {
     let name = format!("{} run {}", run.product(), run.id());
     let halted = run.with_lock(|f, bytes| {
@@ -430,17 +430,38 @@ pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<Stri
         if st.problems.is_empty() && m.is_none() {
             return Ok(None);
         }
-        if m.as_ref().is_some_and(|m| m.ended) {
+        let ended = m.as_ref().is_some_and(|m| m.ended);
+        let for_good = |m: Option<Halt>| {
+            run.set_halt(
+                Some(&Halt {
+                    card: m.as_ref().and_then(|m| m.card.clone()),
+                    at: m.map_or_else(|| time::iso_local(now), |m| m.at),
+                    ended: true,
+                }),
+                &st.problems,
+            )
+        };
+        if let Some(s) = &st.stopped {
+            // ended, and stopped before its marker said so: it says so now
+            if !ended {
+                for_good(m)?;
+            }
+            return Ok(Some(format!("{name} was ended already, on card {}", s.card)));
+        }
+        if ended {
             return Ok(Some(format!("{name} is halted for good already")));
         }
-        run.set_halt(
-            Some(&Halt {
-                card: m.as_ref().and_then(|m| m.card.clone()),
-                at: m.map_or_else(|| time::iso_local(now), |m| m.at),
-                ended: true,
-            }),
-            &st.problems,
+        run.write_halted_end(
+            f,
+            &bytes,
+            now,
+            &Event::Stopped {
+                card: card.into(),
+                via: Some(via.into()),
+                note: Some(why.into()),
+            },
         )?;
+        for_good(m)?;
         Ok(Some(format!(
             "the owner ended {name} on card {card}: it was halted over its record, and stays halted for good"
         )))

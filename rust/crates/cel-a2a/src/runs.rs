@@ -54,7 +54,8 @@ impl Followed {
 /// | `waiting` or `parked`, its card not yet filed | WORKING |
 /// | `halted`, waiting on the owner's card about its record | INPUT_REQUIRED, the card's question |
 /// | `halted`, its card not yet filed | WORKING |
-/// | `halted` for good (the owner ended it) | FAILED |
+/// | `halted` for good, the owner's end of it in its record | CANCELED |
+/// | `halted` for good (the owner ended it on its own card) | FAILED |
 /// | ended by the owner, the step it is at still being stopped | WORKING |
 /// | `done`, by the owner's `stop` on a card, or his end of it | CANCELED |
 /// | `done` | COMPLETED, its output and verdicts as artifacts |
@@ -69,7 +70,16 @@ pub fn status_of(st: &RunState) -> Followed {
     };
     if let Some(why) = st.halted_why() {
         if st.halt.as_ref().is_some_and(|h| h.ended) {
-            return Followed::new(store::FAILED, format!("{name} is halted for good: {why}"));
+            return match &st.stopped {
+                Some(s) => Followed::new(
+                    store::CANCELED,
+                    format!(
+                        "The owner stopped {name} on his decision card {}; its record had problems, and is kept as it was.",
+                        s.card
+                    ),
+                ),
+                None => Followed::new(store::FAILED, format!("{name} is halted for good: {why}")),
+            };
         }
         // only the card about its record holds a halted run (waits_on
         // reads that one once the run has its halt marker)
