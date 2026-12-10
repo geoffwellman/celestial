@@ -1178,10 +1178,13 @@ _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox uni
 # the refused `--via`/`--answer-id` are refused to every agent here too.
 _guard_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_names_bridge_state() { # <command-or-path> - the literal spelling
-  # a "test file" that is a folder - gone into or read through - is a link
+  # a "test file" that is a folder - gone into or read through - is a link.
+  # The cd's words end with its command: the line spelt out has one command
+  # to a line, and `cd <checkout>` above a run of the test is no cd into it;
+  # a backslash-newline joins a command's words, as bash joins them.
   [[ "$1" == *decide-bridge.test.sh/* ]] && return 0
-  local re='(^|[;&|({[:space:]])(cd|pushd)[[:space:]]+([^;&|]*[[:space:]])?[^;&|[:space:]]*decide-bridge\.test\.sh'
-  [[ "$1" =~ $re ]] && return 0
+  local re='(^|[;&|({[:space:]])(cd|pushd)[[:blank:]]+([^;&|'$'\n'']*[[:blank:]])?[^;&|[:space:]]*decide-bridge\.test\.sh'
+  [[ "${1//$'\\\n'/}" =~ $re ]] && return 0
   _guard_unname_bridge_test "$1"; local c="$_GUB"
   [[ "$c" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
   # the folder's name as a path component of its own ("decide-bridge",
