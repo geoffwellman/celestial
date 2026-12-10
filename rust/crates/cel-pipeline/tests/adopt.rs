@@ -1141,6 +1141,30 @@ impl Hands for Hand {
     fn out_of_time(&mut self) -> bool {
         false
     }
+    // no shared agent's step is adopted here
+    fn declared(&mut self) -> Declared {
+        Declared {
+            file: PathBuf::from("/box/cel/shared/agents.yaml"),
+            agents: Ok(Vec::new()),
+        }
+    }
+    fn job_runtime(&mut self, _: &str, _: u32) -> Option<cel_pipeline::recurring::Runtime> {
+        None
+    }
+    fn job_gone(&mut self, _: &str, _: u32, _: &(i64, String)) -> Option<String> {
+        None
+    }
+    fn job_reviewed(
+        &mut self,
+        _: &cel_pipeline::recurring::Review,
+        _: &str,
+        _: i64,
+    ) -> Result<cel_pipeline::recurring::Reviewed, String> {
+        Err("no shared job here".into())
+    }
+    fn end_job(&mut self, _: &cel_pipeline::steps::JobEnd) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// One tick of the run engine over widget's runs: what it did, by run.

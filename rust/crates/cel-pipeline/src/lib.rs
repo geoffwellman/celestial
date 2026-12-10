@@ -21,7 +21,9 @@
 //! ([`recurring`]) run in the same tick: each trigger starts a fresh
 //! session of the job's long-lived agent. A long-lived step may name a
 //! shared agent instead, one the owner declares once for the box
-//! ([`shared`], `cel shared validate`).
+//! ([`shared`], `cel shared validate`): the run engine queues its step's
+//! job in the product's record of the agent, and the box's dispatcher
+//! launches each in its turn ([`jobs`], `cel shared tick`).
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
 //! reader the plane has - so [`check`] takes the JSON it produces.
@@ -32,6 +34,7 @@ mod check;
 pub mod cli;
 pub mod engine;
 mod hands;
+pub mod jobs;
 mod load;
 mod model;
 pub mod recurring;
@@ -45,11 +48,11 @@ pub mod verdicts;
 
 pub use cards::Decide;
 pub use check::{check, check_declared, Problem};
-pub use hands::Host;
+pub use hands::{BoxHost, Host};
 pub use model::*;
 pub use run::{
     is_run_id, runs_dir, A2aTask, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision,
-    Parked, Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Stop, Verdict,
-    A2A, ADOPT, EVENTS, HALT, OWNER, SPEND_FLOOR_USD,
+    Parked, Position, QueuedFor, Run, RunError, RunState, StepImage, StepState, StepStatus, Stop,
+    Verdict, A2A, ADOPT, EVENTS, HALT, OWNER, SPEND_FLOOR_USD,
 };
 pub use ty::{is_word, Ty};

@@ -749,6 +749,109 @@ SH
   eval "$down"
 }
 
+# A SHARED AGENT'S JOB, FROM OUTSIDE (docs/shared-agents.md "How a job
+# runs"): the real `cel pipeline tick` queues a run's shared review step in
+# widget's record of shared:reviewer, and `cel pipeline run show` says where
+# it stands; the real `cel shared tick` - the box's dispatcher, over the
+# registered workspaces - writes nothing while the box's budget refuses it
+# (said once), then makes widget's memory file from the one template, keeps
+# it as the job's baseline and starts the real `cel agent start reviewer
+# --shared` detached; that launch's own refusal (the stand-in forge answers
+# nothing) fails the step on the next run engine pass, and its job's folder
+# is swept while the memory file stays.
+test_pipeline_steps_a_shared_agents_job_is_queued_dispatched_and_ended_through_the_real_commands() {
+  _ps_setup omp || return 1
+  local H=7777777777777777777777777777777777777777 rec box out before at
+  rec="$WS/.cel/shared/reviewer/widget"
+  box="$XDG_DATA_HOME/cel/shared"
+  R="$WS/.cel/runs/widget/$_PS_ID"
+  mkdir -p "$R" "$box" "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
+  printf 'review:\n  model: claude-opus-5-5\n' >>"$WS/workspace.yaml"
+  cat >"$box/agents.yaml" <<'YAML'
+version: 1
+agents:
+  - name: reviewer
+    kind: reviewer
+    about: Reviews a run's PR at its exact head, for any product.
+YAML
+  export CEL_REGISTRY="$RT/registry.yaml"
+  printf 'workspaces:\n  alpha: {path: %s}\n' "$WS" >"$CEL_REGISTRY"
+  printf '#!/usr/bin/env bash\necho "the stand-in forge answers nothing: $*" >&2\nexit 9\n' >"$RT/gh" && chmod +x "$RT/gh"
+  export CEL_FORGE_GH="$RT/gh"
+  local down='{ unset CEL_REGISTRY CEL_FORGE_GH; _ps_down; }'
+  jq -cn --arg at "$(date -Is)" --arg h "$H" '{seq: 1, at: $at, by: "owner", event: "run_created", start: "owner",
+      input: {pr: "widget#7", head: $h},
+      pipeline: {pipeline: "widget", version: 1, start: ["owner"], input: {pr: "pr", head: "sha"},
+        limits: {budget_usd: 5, active_time: "2h"},
+        steps: [{id: "review", kind: "agent", lifespan: "long-lived", owner: "shared:reviewer",
+          takes: {pr: "pr", head: "sha"}, returns: {verdict: "approved|changes"}}]}}' >"$R/events.jsonl" \
+    || { eval "$down"; return 1; }
+
+  # queued by the run engine, in the run and in widget's record
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "queued review (round 1) for shared:reviewer: its job judges widget#7@$H as widget-pr-7-review" \
+    || { eval "$down"; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_queued") | [.by, .step, .agent, .inbox]')" \
+    '[["steward","review","shared:reviewer","widget-pr-7-review"]]' || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | [.event, .pr, .head, .inbox]]' "$rec/events.jsonl")" \
+    "[[\"queued\",\"widget#7\",\"$H\",\"widget-pr-7-review\"]]" || { eval "$down"; return 1; }
+  at="$(jq -r 'select(.event == "step_queued") | .at[11:16]' "$R/events.jsonl")"
+  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$_PS_ID")" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "review: queued for shared:reviewer since $at, 1st of 1 waiting" || { echo "$out"; eval "$down"; return 1; }
+  # its step's time has not started: no active time while it waits
+  assert_eq "$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$_PS_ID" --json | jq -c '[.steps[0].state, .steps[0].active_secs]')" \
+    '["queued",0]' || { eval "$down"; return 1; }
+
+  # the box's budget refuses: nothing written, said once, shown on the run
+  before="$(cat "$rec/events.jsonl")"
+  out="$(CEL_BUDGET_MAX_LIVE_AGENTS=0 "$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "shared:reviewer: launches no job now: box agent budget: 0 helper agents live, the limit is 0" \
+    || { eval "$down"; return 1; }
+  out="$(CEL_BUDGET_MAX_LIVE_AGENTS=0 "$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$out" "" || { eval "$down"; return 1; }
+  assert_eq "$(cat "$rec/events.jsonl")" "$before" || { eval "$down"; return 1; }
+  [ ! -e "$rec/MEMORY.md" ] && [ ! -e "$rec/1" ] || { echo "a refused launch left something"; eval "$down"; return 1; }
+  assert_contains "$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$_PS_ID")" \
+    "review: shared:reviewer launches no job now: box agent budget: 0 helper agents live" || { eval "$down"; return 1; }
+
+  # admitted: job 1, its memory file made from the one template and kept as
+  # its baseline, and its launch started detached
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "shared:reviewer: alpha's widget: launched job reviewer-j1 for review (round 1) of run $_PS_ID (widget#7@$H" \
+    || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | select(.event == "launching") | [.key, .seq]]' "$rec/events.jsonl")" "[[\"widget#7@$H\",1]]" \
+    || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | .event]' "$box/reviewer/events.jsonl")" '["held","launched","admitted"]' || { eval "$down"; return 1; }
+  assert_eq "$(grep '^## ' "$rec/MEMORY.md")" "$(printf '## Conventions\n## Recurring findings\n## Known flakes')" || { eval "$down"; return 1; }
+  assert_contains "$(cat "$rec/MEMORY.md")" "When a job ends, cel takes" || { eval "$down"; return 1; }
+  cmp -s "$rec/MEMORY.md" "$rec/1/memory.before" || { echo "its baseline is not its memory file as it started"; eval "$down"; return 1; }
+  _ps_wait "$rec/1/launch/exit" || { eval "$down"; return 1; }
+  # the launch itself took the job its record was launching, and refused at the forge
+  assert_contains "$(cat "$rec/1/launch/stdout" "$rec/1/launch/stderr" 2>/dev/null)" "cannot read widget#7 from its forge - nothing started" \
+    || { cat "$rec/1/launch/"*; eval "$down"; return 1; }
+  # nothing more launches while it is widget's one job
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$out" "" || { eval "$down"; return 1; }
+
+  # the run engine fails the step with the launch's own words, and sweeps
+  # the job: its folder goes, widget's memory file stays
+  printf -- '- widget-convention: tests run per crate\n' >>"$rec/MEMORY.md"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "started review (round 1), and it failed: its job's session reviewer-j1 could not be started: cel agent start reviewer exited" \
+    || { eval "$down"; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_failed") | .step')" '["review"]' || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | .event]' "$rec/events.jsonl")" '["queued","launching","failed"]' || { eval "$down"; return 1; }
+  _ps_wait "$R/steps/review.1/end/exit" || { _ps_tick; eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  [ ! -e "$rec/1" ] || { echo "its job's folder is left: $(find "$rec/1")"; eval "$down"; return 1; }
+  assert_contains "$(cat "$rec/MEMORY.md")" "widget-convention: tests run per crate" || { eval "$down"; return 1; }
+  # and nothing launches it again
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$out" "" || { eval "$down"; return 1; }
+  [ ! -e "$rec/2" ] || { echo "it was launched again"; eval "$down"; return 1; }
+  eval "$down"
+}
+
 # A WORKSPACE WITH A PIPELINE FILE BUT NO RUNS AND NO RECURRING JOBS - which
 # the steward now ticks, as it has a .cel/pipelines folder - gets nothing from
 # a tick: it says nothing, asks no forge, starts nothing and writes nothing.

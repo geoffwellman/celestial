@@ -1133,3 +1133,100 @@ fn each_run_has_its_own_lock() {
     assert_eq!(a.state().unwrap().steps[0].status, StepStatus::Running);
     assert!(a.events_path().ends_with(EVENTS));
 }
+
+/// review (shared:reviewer) > land, from a PR at a head given as input.
+fn shared_pipeline() -> Value {
+    json!({
+        "pipeline": "widget",
+        "version": 1,
+        "start": ["owner"],
+        "input": {"pr": "pr", "head": "sha"},
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "shared:reviewer",
+             "takes": {"pr": "pr", "head": "sha"}, "returns": {"verdict": "approved|changes"}},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}", "takes": {"pr": "pr"}}
+        ]
+    })
+}
+
+fn queued(step: &str, agent: &str) -> Event {
+    Event::Queued {
+        step: step.into(),
+        agent: agent.into(),
+        inbox: "widget-pr-7-review".into(),
+    }
+}
+
+// STEP_QUEUED (docs/pipelines.md "The log"): a step a shared agent owns is
+// queued for its agent's job by the run engine alone, at the step the run is
+// at, once, and before that step starts; the run then says it is queued, and
+// the time it waits is not active time - its step's time counts from its
+// start.
+#[test]
+fn a_shared_step_is_queued_by_the_engine_alone_once_before_it_starts_and_queue_time_is_not_active()
+{
+    let ws = Ws::new("queued");
+    let run = Run::create(
+        &ws.0,
+        &shared_pipeline(),
+        "owner",
+        obj(json!({"pr": "widget#7", "head": HEAD1})),
+        "owner",
+    )
+    .unwrap();
+    refused_by(
+        &run,
+        "widget-orch",
+        queued("review", "shared:reviewer"),
+        "by the run engine (steward) alone, not widget-orch",
+    );
+    refused_by(
+        &run,
+        "steward",
+        queued("land", "shared:reviewer"),
+        "the run is at review, not land",
+    );
+    refused_by(
+        &run,
+        "steward",
+        queued("review", "shared:qa"),
+        "review is owned by shared:reviewer, not shared:qa",
+    );
+    let t = cel_format::time::epoch_secs();
+    run.append_at("steward", t, &queued("review", "shared:reviewer"))
+        .unwrap();
+    let st = run.state().unwrap();
+    let s = &st.steps[0];
+    assert_eq!(
+        (s.state_word(), s.status, s.rounds),
+        ("queued", StepStatus::Pending, 0)
+    );
+    assert_eq!(s.queued.as_ref().unwrap().agent, "shared:reviewer");
+    assert_eq!(st.to_json()["steps"][0]["state"], "queued");
+    refused_by(
+        &run,
+        "steward",
+        queued("review", "shared:reviewer"),
+        "review is queued for shared:reviewer already",
+    );
+    // it waits ten minutes, starts, and hands over a minute later
+    run.append_at("steward", t + 600, &started("review"))
+        .unwrap();
+    refused_by(
+        &run,
+        "steward",
+        queued("review", "shared:reviewer"),
+        "review is running (round 1)",
+    );
+    run.append_at(
+        "widget-pr-7-review",
+        t + 660,
+        &returned("review", json!({"verdict": "approved"})),
+    )
+    .unwrap();
+    let st = run.state().unwrap();
+    let s = &st.steps[0];
+    assert_eq!((s.state_word(), s.active_secs), ("returned", 60));
+    assert!(s.queued.is_none());
+}

@@ -6,9 +6,10 @@
 //! [`SharedAgent`]s or says, field by field, why it can't, and `cel shared
 //! validate` is its command. A long-lived step names one as its owner,
 //! `owner: shared:<name>`: `cel pipeline validate`, `save` and `run start`
-//! check the name and its kind against this file ([`Declared`]), and the run
-//! engine, which takes no job to a shared agent yet, fails such a step when
-//! it starts, saying so.
+//! check the name and its kind against this file ([`Declared`]). A run that
+//! reaches such a step queues its job in the product's record of the agent,
+//! and the box's dispatcher, `cel shared tick`, launches each in its turn
+//! ([`crate::jobs`]).
 
 use std::path::{Path, PathBuf};
 
@@ -347,8 +348,56 @@ pub fn declared() -> Declared {
     Declared { file, agents }
 }
 
+/// The shared agent `name` as `d` declares it; why not, as a pipeline's
+/// problem says it: the box's file cannot be checked, or it declares no
+/// such agent (and the names it does).
+pub fn find<'a>(d: &'a Declared, name: &str) -> Result<&'a SharedAgent, String> {
+    let owner = format!("{PREFIX}{name}");
+    let file = d.file.display();
+    let agents = d.agents.as_ref().map_err(|why| {
+        format!("\"{owner}\" cannot be checked: the box's shared agents file ({file}) {why} - see cel shared validate")
+    })?;
+    agents.iter().find(|a| a.name == name).ok_or_else(|| {
+        let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+        let names = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        format!("\"{owner}\" is not a shared agent of this box (declared in {file}: {names})")
+    })
+}
+
+/// Does `a` fit the step `label`, which returns `judges`: a reviewer owns a
+/// step that returns a review's verdict, a QA agent one that returns QA's
+/// outcome. Why not, when it does not.
+pub fn kind_fits(a: &SharedAgent, label: &str, judges: Option<Judges>) -> Result<(), String> {
+    let says = |j: Judges| match j {
+        Judges::Review => "a review's verdict (approved|changes)",
+        Judges::Qa => "QA's outcome (pass|fail)",
+    };
+    let (owner, want, noun) = (
+        format!("{PREFIX}{}", a.name),
+        a.kind.judges(),
+        a.kind.noun(),
+    );
+    match judges {
+        Some(j) if j == want => Ok(()),
+        Some(j) => Err(format!(
+            "{owner} is {noun}, and {label} returns {}: a step {noun} owns returns {}",
+            says(j),
+            says(want)
+        )),
+        None => Err(format!(
+            "{owner} is {noun}, and {label} returns no verdict: a step {noun} owns returns {}",
+            says(want)
+        )),
+    }
+}
+
 const USAGE: &str = "\
 usage: cel shared validate [--json]
+       cel shared tick [--json]
 
   validate checks the box's shared agents file,
   ~/.local/share/cel/shared/agents.yaml (docs/shared-agents.md): the
@@ -359,6 +408,16 @@ usage: cel shared validate [--json]
   as read.
   Exit 0: the file is valid, or there is none; 1: it is not valid; 2: a
   usage error.
+
+  tick is the box's dispatcher, one pass (the steward runs it each tick,
+  after every workspace's runs): for each declared agent, the jobs every
+  registered workspace's runs queued for it, launched in turn - among
+  products with a job waiting, the one launched least recently first -
+  within its concurrency, the box's agent budget and memory floor, and
+  never while the owner has stopped it. With --json, one object: agents,
+  each with what it did or why it could not be passed over.
+  Exit 0: every agent was passed over; 1: one could not be, or the box's
+  file is not valid; 2: a usage error.
 ";
 
 /// `cel shared <verb>`.
@@ -369,6 +428,7 @@ pub fn main(args: &[String]) -> i32 {
     };
     match sub {
         "validate" => validate(rest),
+        "tick" => tick(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -378,6 +438,67 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// How long one pass of the dispatcher may take, of a steward tick: no
+/// more launches start past it (each is detached, so a launch is quick).
+pub const TICK_SECS: u64 = 20;
+
+/// `cel shared tick [--json]`.
+fn tick(args: &[String]) -> i32 {
+    let mut json_out = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s => {
+                eprint!("cel shared tick: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let mut hands = crate::hands::BoxHost::until(
+        std::time::Instant::now() + std::time::Duration::from_secs(TICK_SECS),
+    );
+    let agents = match crate::jobs::tick(&declared(), &mut hands, cel_format::time::epoch_secs()) {
+        Ok(a) => a,
+        Err(e) => {
+            if json_out {
+                println!("{}", json!({"agents": [], "error": e}));
+            } else {
+                eprintln!("cel shared tick: {e}");
+            }
+            return 1;
+        }
+    };
+    let mut ok = true;
+    let mut report = Vec::new();
+    for (name, did) in &agents {
+        match did {
+            Ok(did) => {
+                if !json_out {
+                    for d in did {
+                        println!("shared:{name}: {d}");
+                    }
+                }
+                report.push(json!({"name": name, "did": did}));
+            }
+            Err(e) => {
+                ok = false;
+                if !json_out {
+                    eprintln!("shared:{name}: {e}");
+                }
+                report.push(json!({"name": name, "error": e}));
+            }
+        }
+    }
+    if json_out {
+        println!("{}", json!({ "agents": report }));
+    }
+    i32::from(!ok)
 }
 
 /// `cel shared validate [--json]`.

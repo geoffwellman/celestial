@@ -81,11 +81,14 @@ use cel_format::time;
 use serde_json::{json, Map, Value};
 
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
+use crate::jobs::{self, JobId, Now};
 use crate::model::{Decision, Kind, Lifespan, RunsOn, Step, SCOPE_DRIFT};
+use crate::recurring::{Review, Reviewed, Runtime};
 use crate::run::{
     dur, fields_problems, Event, Position, Run, RunError, RunState, StepImage, StepStatus,
     SPEND_FLOOR_USD,
 };
+use crate::shared::{self, Declared};
 use crate::ty::Ty;
 
 /// What the run engine does outside the run's record to run a step,
@@ -137,6 +140,27 @@ pub trait Hands {
     /// Is this tick's time spent? No step starts then: the next tick
     /// starts it.
     fn out_of_time(&mut self) -> bool;
+    /// The box's shared agents, as the owner declares them now: a step one
+    /// owns is checked against them when it is queued.
+    fn declared(&mut self) -> Declared;
+    /// The running runtime of shared agent `name`'s job `seq` - its
+    /// session `<name>-j<seq>`, from its Rex record: its pid and start
+    /// time and the mailbox it reads. None while none runs.
+    fn job_runtime(&mut self, name: &str, seq: u32) -> Option<Runtime>;
+    /// Why the session of shared agent `name`'s job `seq`, whose runtime
+    /// was `rt` (pid, start), is gone - closed by the owner, died, its
+    /// record removed. None while it runs, and when that cannot be told.
+    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> Option<String>;
+    /// What a shared job's PR left since `since`: the verdict recorded for
+    /// it, and its text (its diff, and the findings its mailbox `inbox` -
+    /// the PR's review or QA alias - mailed), which the product's memory
+    /// file may not copy.
+    fn job_reviewed(&mut self, r: &Review, inbox: &str, since: i64) -> Result<Reviewed, String>;
+    /// Shuts a shared job down, detached as its launch was: its session
+    /// closed and its job's folder removed; the product's memory file
+    /// stays. It writes its pid, its output and, when it ends, its exit
+    /// code into `e.dir`.
+    fn end_job(&mut self, e: &JobEnd) -> Result<(), String>;
 }
 
 /// Whose step key: round `round` of step `step` of run `run`, its agent
@@ -206,6 +230,19 @@ pub struct Shutdown {
     pub product: String,
     pub lane: String,
     pub agent: String,
+    /// Where its shutdown writes its pid, output and exit code.
+    pub dir: PathBuf,
+    /// A name for its shutdown alone (its user unit's).
+    pub unit: String,
+}
+
+/// A shared agent's job to shut down: job `seq` of agent `name` for
+/// `product` (its session `<name>-j<seq>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobEnd {
+    pub product: String,
+    pub name: String,
+    pub seq: u32,
     /// Where its shutdown writes its pid, output and exit code.
     pub dir: PathBuf,
     /// A name for its shutdown alone (its user unit's).
@@ -292,6 +329,12 @@ pub const SHUTDOWN_TRIES: u32 = 3;
 /// In a run's folder: the mark that every one-time agent of a finished run
 /// is shut down, so a later tick looks no further.
 const AGENTS_ENDED: &str = "agents-ended";
+/// In a shared step's round folder: the shared agent its job is queued
+/// for, from when it is queued; and, once its job has ended for the run,
+/// `<name>` and its job's seq (`-` when none was launched), which the
+/// sweep shuts down.
+const SHARED_MARK: &str = "shared";
+const JOB_MARK: &str = "job";
 
 /// The folder of round `round` of step `step` of `run`.
 pub fn round_dir(run: &Run, step: &str, round: u32) -> PathBuf {
@@ -305,11 +348,15 @@ pub fn handover_key(product: &str, id: &str, step: &str, round: u32) -> String {
 }
 
 /// The agent step `i` of `st` is done by, at round `round`: a one-time
-/// step's lane of the product's agent, or the product's agent itself; none
-/// for any other step.
+/// step's lane of the product's agent, the product's agent itself, or -
+/// for a step a shared agent owns - its job's mailbox, the PR's review (or
+/// QA) alias it was queued for; none for any other step.
 pub fn step_key(st: &RunState, i: usize, round: u32) -> Option<StepKey> {
     let p = &st.pipeline.steps[i];
-    let Kind::Agent { lifespan, .. } = &p.kind else {
+    let Kind::Agent {
+        lifespan, owner, ..
+    } = &p.kind
+    else {
         return None;
     };
     let (agent, sandbox) = match lifespan {
@@ -320,6 +367,9 @@ pub fn step_key(st: &RunState, i: usize, round: u32) -> Option<StepKey> {
                 RunsOn::Host => None,
             },
         ),
+        Lifespan::LongLived if shared_owner(owner.as_deref()).is_some() => {
+            (st.steps[i].inbox.clone()?, None)
+        }
         Lifespan::LongLived => (format!("{}-orch", st.product), None),
     };
     Some(StepKey {
@@ -330,6 +380,11 @@ pub fn step_key(st: &RunState, i: usize, round: u32) -> Option<StepKey> {
         agent,
         sandbox,
     })
+}
+
+/// The shared agent a step's owner names (`shared:<name>`): its name.
+fn shared_owner(owner: Option<&str>) -> Option<&str> {
+    owner?.strip_prefix(shared::PREFIX)
 }
 
 /// A new step key: 32 hex digits from the system's random source.
@@ -384,19 +439,23 @@ pub fn work(
     }
 }
 
-/// A ONE-TIME AGENT GOES WHEN ITS ROUND ENDS. Every round of a one-time
-/// agent step of `st` that was launched and has ended - returned, failed or
-/// timed out - has its agent shut down ([`Hands::shut_down`], detached):
-/// only now its end is in the run's record, so a crash between the two
-/// shuts it down on the next pass - and ONLY ONCE ITS LAUNCH HAS ENDED, as
-/// a launch still running (a round may time out or fail under it) would
-/// make the agent after a shutdown that found nothing. How a shutdown
-/// ended is read on a later pass: one that was lost is started again
+/// A ONE-TIME AGENT GOES WHEN ITS ROUND ENDS, AND SO DOES A SHARED JOB.
+/// Every round of a one-time agent step of `st` that was launched and has
+/// ended - returned, failed or timed out - has its agent shut down
+/// ([`Hands::shut_down`], detached), and every round of a step a shared
+/// agent owns has its job's session and folder shut down
+/// ([`Hands::end_job`]): only now its end is in the run's record, so a
+/// crash between the two shuts it down on the next pass - and ONLY ONCE
+/// ITS LAUNCH HAS ENDED, as a launch still running (a round may time out
+/// or fail under it) would make the agent after a shutdown that found
+/// nothing. A shared round the run left while its job waited has that job
+/// cancelled, or ended when it was launched already. How a shutdown ended
+/// is read on a later pass: one that was lost is started again
 /// ([`SHUTDOWN_TRIES`] starts in all), and one that left something of the
 /// agent behind is said, and mailed to the product's agent, once. A round
-/// still running is left alone, and so is every long-lived agent: only a
-/// one-time step's round has a launch. True once nothing of this is left
-/// to do.
+/// still running, or still waiting for its job, is left alone, and so is
+/// the product's long-lived agent. True once nothing of this is left to
+/// do.
 pub fn sweep(
     run: &Run,
     st: &RunState,
@@ -406,22 +465,40 @@ pub fn sweep(
 ) -> bool {
     let mut settled = true;
     for (p, s) in st.pipeline.steps.iter().zip(&st.steps) {
-        let one_time = matches!(
-            p.kind,
-            Kind::Agent {
-                lifespan: Lifespan::OneTime,
-                ..
-            }
-        );
-        if !one_time {
+        let Kind::Agent {
+            lifespan, owner, ..
+        } = &p.kind
+        else {
+            continue;
+        };
+        let shared = shared_owner(owner.as_deref()).is_some();
+        if *lifespan != Lifespan::OneTime && !shared {
             continue;
         }
-        for round in 1..=s.rounds {
+        // a shared step's round past its last started one: one whose job
+        // it waited for, and left
+        let last = if shared && s.queued.is_none() {
+            s.rounds + 1
+        } else {
+            s.rounds
+        };
+        for round in 1..=last {
             if round == s.rounds && s.status == StepStatus::Running {
                 settled = false;
-            } else {
-                settled &= sweep_round(run, &p.id, round, now, hands, said);
+                continue;
             }
+            // how the round ended, for its shared job's record
+            let outcome = if round != s.rounds {
+                Err(format!("its run left {} (round {round})", p.id))
+            } else if s.status == StepStatus::Returned {
+                Ok(())
+            } else {
+                Err(s
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| format!("{} {} (round {round})", p.id, s.status.word())))
+            };
+            settled &= sweep_round(run, &p.id, round, outcome, now, hands, said);
         }
     }
     settled
@@ -452,7 +529,8 @@ pub fn sweep_done(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
     rounds.sort();
     let mut settled = true;
     for (step, round) in rounds {
-        settled &= sweep_round(run, &step, round, now, hands, &mut said);
+        let outcome = Err(format!("its run {} is done", run.id()));
+        settled &= sweep_round(run, &step, round, outcome, now, hands, &mut said);
     }
     if settled {
         let _ = fs::write(mark, "");
@@ -479,61 +557,197 @@ fn launching(ldir: &Path, now: i64) -> bool {
     }
 }
 
+/// What a round's end shuts down: a one-time step's agent, or a shared
+/// agent's job.
+enum Ending {
+    Lane(Shutdown),
+    Job(JobEnd),
+}
+
+impl Ending {
+    fn dir(&self) -> &Path {
+        match self {
+            Ending::Lane(s) => &s.dir,
+            Ending::Job(e) => &e.dir,
+        }
+    }
+}
+
 /// Starts shutdown `s`, its `nth` start, in a folder of its own that says
 /// when and which; nothing of it is left when it could not be started.
-fn shut(s: &Shutdown, now: i64, nth: u32, hands: &mut dyn Hands) -> Result<(), String> {
-    let _ = fs::remove_dir_all(&s.dir);
-    let started = fs::create_dir_all(&s.dir)
-        .and_then(|()| fs::write(s.dir.join(AT), now.to_string()))
-        .and_then(|()| fs::write(s.dir.join(END_TRIES), nth.to_string()))
-        .map_err(|e| format!("cannot write {}: {e}", s.dir.display()))
-        .and_then(|()| hands.shut_down(s));
+fn shut(s: &Ending, now: i64, nth: u32, hands: &mut dyn Hands) -> Result<(), String> {
+    let dir = s.dir();
+    let _ = fs::remove_dir_all(dir);
+    let started = fs::create_dir_all(dir)
+        .and_then(|()| fs::write(dir.join(AT), now.to_string()))
+        .and_then(|()| fs::write(dir.join(END_TRIES), nth.to_string()))
+        .map_err(|e| format!("cannot write {}: {e}", dir.display()))
+        .and_then(|()| match s {
+            Ending::Lane(s) => hands.shut_down(s),
+            Ending::Job(e) => hands.end_job(e),
+        });
     if started.is_err() {
-        let _ = fs::remove_dir_all(&s.dir);
+        let _ = fs::remove_dir_all(dir);
     }
     started
 }
 
-/// One ended round of a one-time agent step: its agent's shutdown started,
-/// when the round was launched, that launch has ended and it has not been
-/// done; or how that shutdown ended read, once it has - and started again
-/// when it was lost. True when nothing of it is left to do.
+/// What a round of a shared agent's step launched, as its round folder
+/// says once its job has ended for the run.
+enum RoundJob {
+    /// Not a shared step's round.
+    NotShared,
+    /// Nothing was launched for it: nothing to shut down.
+    Nothing,
+    /// Job `seq` of the shared agent `name`.
+    Job(String, u32),
+    /// Its job's record could not be read now (said): read again later.
+    Unread,
+}
+
+/// Marks a shared step's round folder with the job its round ended with
+/// (none, when nothing was launched).
+fn mark_job(dir: &Path, name: &str, seq: Option<u32>) {
+    let _ = fs::write(
+        dir.join(JOB_MARK),
+        format!("{name}\t{}", seq.map_or("-".into(), |n| n.to_string())),
+    );
+}
+
+/// The job of an ended round of a shared agent's step. One the run left
+/// still waiting is cancelled in its product's record now; one launched is
+/// written done or ended there, as `outcome` says ([`jobs::finish`]).
+#[allow(clippy::too_many_arguments)]
+fn ended_job(
+    run: &Run,
+    dir: &Path,
+    step: &str,
+    round: u32,
+    outcome: Result<(), String>,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> RoundJob {
+    if let Ok(t) = fs::read_to_string(dir.join(JOB_MARK)) {
+        let (name, seq) = t.trim().split_once('\t').unwrap_or((t.trim(), "-"));
+        return match seq.parse::<u32>() {
+            Ok(n) => RoundJob::Job(name.to_string(), n),
+            Err(_) => RoundJob::Nothing,
+        };
+    }
+    let Ok(name) = fs::read_to_string(dir.join(SHARED_MARK)) else {
+        return RoundJob::NotShared;
+    };
+    let name = name.trim().to_string();
+    let (ws, product) = (run.ws(), run.product().to_string());
+    let id = JobId {
+        run: run.id().to_string(),
+        step: step.to_string(),
+        round,
+    };
+    let unread = |e: String, said: &mut Vec<String>| {
+        said.push(format!(
+            "{step}: {product}'s record of shared:{name} could not be read ({e}) - read again next time"
+        ));
+        RoundJob::Unread
+    };
+    let j = {
+        let mut rec = match jobs::open(&ws, &name, &product, now) {
+            Ok(r) => r,
+            Err(e) => return unread(e, said),
+        };
+        let j = rec.st.job(&id).cloned();
+        if j.as_ref().is_some_and(|j| j.now == Now::Queued) {
+            let mut ev = json!({"run": id.run, "step": id.step, "round": id.round});
+            ev["why"] =
+                format!("its run left {step} (round {round}) before its job was launched").into();
+            if let Err(e) = rec.put("cancelled", ev) {
+                return unread(e, said);
+            }
+            said.push(format!(
+                "{step}: its job of shared:{name} (round {round}) is cancelled - its run left it before it was launched, and it never is"
+            ));
+        }
+        j
+    };
+    let seq = match &j {
+        Some(j) if j.live() => {
+            let ended = outcome.as_ref().map_err(String::as_str).copied();
+            match jobs::finish(&ws, &name, &product, &id, ended, hands, now) {
+                Ok(more) => said.extend(more.into_iter().map(|l| format!("{step}: {l}"))),
+                Err(e) => return unread(e, said),
+            }
+            j.seq()
+        }
+        Some(j) => j.seq(),
+        None => None,
+    };
+    mark_job(dir, &name, seq);
+    seq.map_or(RoundJob::Nothing, |n| RoundJob::Job(name, n))
+}
+
+/// One ended round of a one-time agent step, or of a shared agent's step:
+/// its agent's (or job's) shutdown started, when the round was launched,
+/// that launch has ended and it has not been done; or how that shutdown
+/// ended read, once it has - and started again when it was lost. True when
+/// nothing of it is left to do.
 fn sweep_round(
     run: &Run,
     step: &str,
     round: u32,
+    outcome: Result<(), String>,
     now: i64,
     hands: &mut dyn Hands,
     said: &mut Vec<String>,
 ) -> bool {
     let dir = round_dir(run, step, round);
     let end = dir.join(END);
-    if !dir.join(LAUNCH).is_dir() || end.join(END_READ).exists() {
+    if end.join(END_READ).exists() {
         return true;
     }
     let (product, id) = (run.product(), run.id());
-    let lane = lane(id, step, round);
-    let agent = format!("{product}-{lane}");
-    let s = Shutdown {
-        product: product.to_string(),
-        lane,
-        agent: agent.clone(),
-        dir: end.clone(),
-        unit: format!("{}-end", unit(product, id, step, round)),
+    let unit = format!("{}-end", unit(product, id, step, round));
+    let (s, ldir, who) = match ended_job(run, &dir, step, round, outcome, now, hands, said) {
+        RoundJob::Unread => return false,
+        RoundJob::Nothing => return true,
+        RoundJob::Job(name, seq) => (
+            Ending::Job(JobEnd {
+                product: product.to_string(),
+                name: name.clone(),
+                seq,
+                dir: end.clone(),
+                unit,
+            }),
+            jobs::job_dir(&run.ws(), &name, product, seq).join(jobs::LAUNCH),
+            format!("shared:{name}'s job {}", jobs::label(&name, seq)),
+        ),
+        RoundJob::NotShared if !dir.join(LAUNCH).is_dir() => return true,
+        RoundJob::NotShared => {
+            let lane = lane(id, step, round);
+            let agent = format!("{product}-{lane}");
+            (
+                Ending::Lane(Shutdown {
+                    product: product.to_string(),
+                    lane,
+                    agent: agent.clone(),
+                    dir: end.clone(),
+                    unit,
+                }),
+                dir.join(LAUNCH),
+                format!("its agent {agent}"),
+            )
+        }
     };
-    let not_started = |e: String| {
-        format!("{step}: its agent {agent} could not be shut down ({e}) - tried again next time")
-    };
+    let not_started =
+        |e: String| format!("{step}: {who} could not be shut down ({e}) - tried again next time");
     if !end.is_dir() {
         // `cel agent start` may yet make the agent: a shutdown now would
         // find nothing, and leave what the launch makes after it
-        if launching(&dir.join(LAUNCH), now) {
+        if launching(&ldir, now) {
             return false;
         }
         said.push(match shut(&s, now, 1, hands) {
-            Ok(()) => {
-                format!("{step}: its round {round} has ended, so its agent {agent} is shut down")
-            }
+            Ok(()) => format!("{step}: its round {round} has ended, so {who} is shut down"),
             Err(e) => not_started(e),
         });
         return false;
@@ -555,7 +769,7 @@ fn sweep_round(
         // nothing says what it did: it is safe to run again, so it is
         Exit::Lost(why) if nth < SHUTDOWN_TRIES => {
             said.push(match shut(&s, now, nth + 1, hands) {
-                Ok(()) => format!("{step}: {why}, so its agent {agent} is shut down again"),
+                Ok(()) => format!("{step}: {why}, so {who} is shut down again"),
                 Err(e) => not_started(e),
             });
             return false;
@@ -566,10 +780,11 @@ fn sweep_round(
     };
     if let Some(left) = left {
         said.push(format!(
-            "{step}: its agent {agent} was not shut down completely: {left}"
+            "{step}: {who} was not shut down completely: {left}"
         ));
         let text = format!(
-            "{product} run {id}: {step}'s agent {agent} (round {round}) was not shut down completely when its step ended: {left}"
+            "{product} run {id}: {step}'s {} (round {round}) was not shut down completely when its step ended: {left}",
+            who.strip_prefix("its ").unwrap_or(&who)
         );
         if let Err(e) = hands.mail(&format!("{product}-orch"), &text) {
             said.push(format!("could not tell {product}-orch: {e}"));
@@ -608,6 +823,10 @@ fn at(
     // a run at a limit starts nothing: the engine parks it there
     if st.limit_before(i).is_some() {
         return Vec::new();
+    }
+    // a step waiting for its shared agent's job starts once that is up
+    if st.steps[i].queued.is_some() {
+        return waiting(run, st, i, now, hands, said);
     }
     if hands.out_of_time() {
         said.push(format!(
@@ -1009,12 +1228,16 @@ fn start(
         }
         Kind::Agent { owner, .. } => {
             let owner = owner.as_deref().unwrap_or("product-agent");
-            // A shared agent takes no job yet (docs/shared-agents.md): its
-            // step starts nothing and fails, to its unmatched card.
-            if owner.starts_with(crate::shared::PREFIX) {
-                return fail(said, format!(
-                    "its owner is the shared agent {owner}, and shared agents take no jobs yet: nothing was started for it"
-                ));
+            // A shared agent's step is queued for its job: the box's
+            // dispatcher launches it, and the step starts once it is up
+            if let Some(name) = shared_owner(Some(owner)) {
+                return match queue_job(run, st, i, round, name, &takes, &dir, now, hands) {
+                    Ok((ev, line)) => {
+                        said.push(line);
+                        vec![eng(ev)]
+                    }
+                    Err(why) => fail(said, why),
+                };
             }
             if owner != "product-agent" {
                 return fail(said, format!(
@@ -1122,6 +1345,367 @@ fn start(
             out.extend(owner_card(st, i, &takes, cards, said, None));
             out
         }
+    }
+}
+
+/// A SHARED AGENT'S STEP IS QUEUED FOR ITS JOB (docs/shared-agents.md "How
+/// a job runs"): the agent as the box declares it now, the PR and head it
+/// takes, the job queued in its product's record of the agent and its
+/// round's folder marked with the agent's name - and `step_queued`, naming
+/// the mailbox its job reads (the PR's review alias, or its QA agent's).
+/// The box's dispatcher launches it in the product's turn. Why not, when
+/// it cannot be queued: the step fails.
+#[allow(clippy::too_many_arguments)]
+fn queue_job(
+    run: &Run,
+    st: &RunState,
+    i: usize,
+    round: u32,
+    name: &str,
+    takes: &Map<String, Value>,
+    dir: &Path,
+    now: i64,
+    hands: &mut dyn Hands,
+) -> Result<(Event, String), String> {
+    let p = &st.pipeline.steps[i];
+    let d = hands.declared();
+    let a = shared::find(&d, name)?;
+    let field = |ty: &str| {
+        p.takes
+            .iter()
+            .find(|f| matches!(&f.ty, Ty::Named(n) if n == ty))
+            .and_then(|f| takes.get(&f.name))
+            .and_then(Value::as_str)
+    };
+    let (Some(pr), Some(head)) = (field("pr"), field("sha")) else {
+        return Err(format!(
+            "shared:{name}'s job judges a PR at a head, and {} was handed no pr and sha",
+            p.id
+        ));
+    };
+    let key = format!("{pr}@{head}");
+    let r = Review::of(&key)
+        .ok_or_else(|| format!("{key} is not a PR's head, which shared:{name}'s job judges"))?;
+    let inbox = jobs::inbox(a, &r.repo, r.pr);
+    fs::write(dir.join(SHARED_MARK), name)
+        .map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
+    let id = JobId {
+        run: st.id.clone(),
+        step: p.id.clone(),
+        round,
+    };
+    let mut rec = jobs::open(&run.ws(), name, &st.product, now)?;
+    jobs::queue(&mut rec, &id, pr, head, &inbox)?;
+    let waiting = rec.st.waiting().count();
+    Ok((
+        Event::Queued {
+            step: p.id.clone(),
+            agent: format!("{}{name}", shared::PREFIX),
+            inbox: inbox.clone(),
+        },
+        format!(
+            "queued {} (round {round}) for shared:{name}: its job judges {key} as {inbox}, launched by the box's dispatcher in {}'s turn ({} of its job{} waiting)",
+            p.id,
+            st.product,
+            waiting,
+            if waiting == 1 { "" } else { "s" }
+        ),
+    ))
+}
+
+/// A STEP WAITING FOR ITS SHARED AGENT'S JOB, as its product's record says:
+/// still waiting, or launching, it waits on; once its launch has ended well
+/// and its session's runtime runs, that is written `started` in the record
+/// and the step starts - its step key given to the job's mailbox and its
+/// task mailed there ([`start_job`]). A job cancelled, one that could not
+/// be launched, and one whose session is not up fail the step, saying why.
+/// Queue time is not active time: the step's time counts from its start.
+fn waiting(
+    run: &Run,
+    st: &RunState,
+    i: usize,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let Kind::Agent { owner, .. } = &p.kind else {
+        return Vec::new();
+    };
+    let Some(name) = shared_owner(owner.as_deref()) else {
+        return Vec::new();
+    };
+    let (step, round, product) = (p.id.clone(), st.steps[i].rounds + 1, &st.product);
+    let ws = run.ws();
+    let id = JobId {
+        run: st.id.clone(),
+        step: step.clone(),
+        round,
+    };
+    let fail = |said: &mut Vec<String>, why: String| {
+        said.push(format!(
+            "started {step} (round {round}), and it failed: {why}"
+        ));
+        vec![
+            eng(Event::Started {
+                step: step.clone(),
+                image: None,
+            }),
+            eng(Event::Failed {
+                step: step.clone(),
+                reason: why,
+            }),
+        ]
+    };
+    let unwritten = |said: &mut Vec<String>, e: String| {
+        said.push(format!(
+            "{step}: {product}'s record of shared:{name} could not be read or written ({e}) - tried again next time"
+        ));
+        Vec::new()
+    };
+    let mut rec = match jobs::open(&ws, name, product, now) {
+        Ok(r) => r,
+        Err(e) => return unwritten(said, e),
+    };
+    let Some(j) = rec.st.job(&id).cloned() else {
+        return fail(
+            said,
+            format!("its job is not in {product}'s record of shared:{name}, so nothing starts it"),
+        );
+    };
+    let ev = |seq: u32| json!({"run": id.run, "step": id.step, "round": id.round, "key": j.key(), "seq": seq});
+    match &j.now {
+        Now::Queued => Vec::new(),
+        Now::Cancelled(why) => fail(
+            said,
+            format!("its job of shared:{name} was cancelled: {why}"),
+        ),
+        Now::Failed { why, .. } => fail(
+            said,
+            format!("its job of shared:{name} could not be started: {why}"),
+        ),
+        Now::Done { .. } | Now::Ended { .. } => fail(
+            said,
+            format!("its job of shared:{name} ended before the step started"),
+        ),
+        Now::Started { seq, .. } => {
+            start_job(st, i, round, name, *seq, &rec.st, &j, &ws, hands, said)
+        }
+        Now::Launching { seq, at } => {
+            let seq = *seq;
+            let label = jobs::label(name, seq);
+            let ldir = jobs::job_dir(&ws, name, product, seq).join(jobs::LAUNCH);
+            let not =
+                |why: String| format!("its job's session {label} could not be started: {why}");
+            let why = match exit_of(&ldir, asked_at(&ldir).or(Some(*at)), now, "launch") {
+                Exit::Running => return Vec::new(),
+                Exit::Lost(why) => not(why),
+                Exit::Code(124 | 137) => not(format!(
+                    "cel agent start reviewer gave no answer in {}, so it was stopped",
+                    dur(i64::try_from(LAUNCH_SECS).unwrap_or(i64::MAX))
+                )),
+                Exit::Code(0) => match hands.job_runtime(name, seq) {
+                    Some(rt) => {
+                        let mut e = ev(seq);
+                        e["pid"] = rt.pid.into();
+                        e["pid_start"] = rt.start.into();
+                        if let Err(e) = rec.put("started", e) {
+                            return unwritten(said, e);
+                        }
+                        return start_job(st, i, round, name, seq, &rec.st, &j, &ws, hands, said);
+                    }
+                    None => format!("its job's session {label} was started, but it is not running"),
+                },
+                Exit::Code(c) => not(format!(
+                    "cel agent start reviewer exited {c}{}",
+                    last_words(&ldir)
+                )),
+            };
+            let mut e = ev(seq);
+            e["why"] = why.clone().into();
+            if let Err(e) = rec.put("failed", e) {
+                return unwritten(said, e);
+            }
+            fail(said, why)
+        }
+    }
+}
+
+/// A shared job whose session is up starts its step: the step key given to
+/// the job's mailbox, and its task mailed there, from the steward
+/// ([`shared_task`]).
+#[allow(clippy::too_many_arguments)]
+fn start_job(
+    st: &RunState,
+    i: usize,
+    round: u32,
+    name: &str,
+    seq: u32,
+    rec: &jobs::Jobs,
+    j: &jobs::Job,
+    ws: &Path,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let step = st.pipeline.steps[i].id.clone();
+    let label = jobs::label(name, seq);
+    let started = eng(Event::Started {
+        step: step.clone(),
+        image: None,
+    });
+    let fail = |said: &mut Vec<String>, why: String| {
+        said.push(format!(
+            "started {step} (round {round}), and it failed: {why}"
+        ));
+        vec![
+            started.clone(),
+            eng(Event::Failed {
+                step: step.clone(),
+                reason: why,
+            }),
+        ]
+    };
+    let Some(k) = step_key(st, i, round) else {
+        return fail(said, "it names no mailbox for its job".into());
+    };
+    let takes = match takes(st, i) {
+        Ok(t) => t,
+        Err(why) => return fail(said, why),
+    };
+    let key = match new_key() {
+        Ok(key) => key,
+        Err(e) => return fail(said, e),
+    };
+    let inbox = k.agent.clone();
+    let at = match hands.keep_key(&k, &key) {
+        Ok(at) => at,
+        Err(e) => {
+            return fail(
+                said,
+                format!("its step key could not be given to its job {label} ({inbox}): {e}"),
+            )
+        }
+    };
+    let fp = handover_key(&st.product, &st.id, &step, round);
+    let about = shared::find(&hands.declared(), name)
+        .ok()
+        .and_then(|a| a.about.clone());
+    let memory = jobs::memory_file(ws, name, &st.product);
+    let text = shared_task(
+        st,
+        i,
+        round,
+        &takes,
+        &fp,
+        &at,
+        name,
+        about.as_deref(),
+        &memory,
+        &rec.judged,
+        &j.pr,
+    );
+    if let Err(e) = hands.mail(&inbox, &text) {
+        hands.forget_key(&k);
+        return fail(
+            said,
+            format!("its task could not be mailed to its job {label} ({inbox}): {e}"),
+        );
+    }
+    said.push(format!(
+        "started {step} (round {round}): its job {label} of shared:{name} is up, reading {inbox} - gave it its step key and mailed it its task"
+    ));
+    vec![started]
+}
+
+/// A shared job's task: the step's own ([`task`]), and what is the
+/// product's alone - whose job it is, the agent's `about`, its memory file
+/// of the product, and the verdicts its PR was given before, from this
+/// product's record only.
+#[allow(clippy::too_many_arguments)]
+fn shared_task(
+    st: &RunState,
+    i: usize,
+    round: u32,
+    takes: &Map<String, Value>,
+    fp: &str,
+    at: &KeyAt,
+    name: &str,
+    about: Option<&str>,
+    memory: &Path,
+    judged: &[jobs::Judged],
+    pr: &str,
+) -> String {
+    let product = &st.product;
+    let mut t = task(st, i, round, takes, fp, at);
+    t += &format!(
+        "\n\nYou are a job of the shared agent shared:{name}, for {product} alone, in a session made for this round and shut down when it ends{}.",
+        about.map(|a| format!(" - {}", a.trim_end_matches('.'))).unwrap_or_default()
+    );
+    t += &format!(
+        "\n\nYour memory of {product} is {}: read it first. Keep there only what holds for {product}'s repos beyond any one PR, in your own words - never a PR's diff, title, findings or its author's mail.",
+        memory.display()
+    );
+    let earlier: Vec<String> = judged
+        .iter()
+        .filter(|v| v.pr == pr)
+        .map(|v| {
+            format!(
+                "- {} at {}{}",
+                v.verdict,
+                v.head.get(..12).unwrap_or(&v.head),
+                if v.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", v.note)
+                }
+            )
+        })
+        .collect();
+    t += &if earlier.is_empty() {
+        format!("\n\nNo earlier verdict on {pr} is in {product}'s record.")
+    } else {
+        format!(
+            "\n\nEarlier verdicts on {pr}, oldest first:\n{}",
+            earlier.join("\n")
+        )
+    };
+    t
+}
+
+/// Why the running round of shared step `i`, owned by `name`, has no
+/// session left: its job's session is gone (the owner closed it, it died,
+/// its record went), or its product's record has ended the job. None while
+/// it runs, and when that cannot be told.
+fn job_gone(
+    run: &Run,
+    st: &RunState,
+    i: usize,
+    name: &str,
+    hands: &mut dyn Hands,
+) -> Option<String> {
+    let id = JobId {
+        run: st.id.clone(),
+        step: st.pipeline.steps[i].id.clone(),
+        round: st.steps[i].rounds,
+    };
+    let j = jobs::read(&run.ws(), name, &st.product)
+        .ok()?
+        .job(&id)
+        .cloned()?;
+    match j.now {
+        Now::Started {
+            seq, pid, start, ..
+        } => hands.job_gone(name, seq, &(pid, start)).map(|why| {
+            format!(
+                "its job's session {} is gone, and it has not handed over: {why}",
+                jobs::label(name, seq)
+            )
+        }),
+        Now::Ended { why, .. } | Now::Failed { why, .. } => Some(format!(
+            "{}'s record of shared:{name} ended its job: {why}",
+            st.product
+        )),
+        _ => None,
     }
 }
 
@@ -1637,11 +2221,14 @@ fn collect(
     let dir = round_dir(run, &id, round);
     let mut out = Vec::new();
     let ended = match &p.kind {
-        Kind::Agent { lifespan, .. } => {
+        Kind::Agent {
+            lifespan, owner, ..
+        } => {
             let Some(k) = step_key(st, i, round) else {
                 return Vec::new();
             };
             let one_time = *lifespan == Lifespan::OneTime;
+            let shared = shared_owner(owner.as_deref());
             let agent = k.agent.clone();
             // a one-time agent is mailed its task once its launch has ended
             let tasked = !one_time || dir.join(TASKED).exists();
@@ -1663,7 +2250,8 @@ fn collect(
                 }
             };
             // nothing handed over: it goes on, unless its timeout has
-            // passed or - a one-time agent, once up - it is gone
+            // passed or - a one-time agent once up, a shared job - it is
+            // gone
             let text = match handed {
                 Ok(Some(t)) => Ok(t),
                 Err(why) => Err(why),
@@ -1671,6 +2259,9 @@ fn collect(
                     Some(why) if one_time => {
                         Err(format!("{why}; its agent {agent} is shut down"))
                     }
+                    Some(why) if shared.is_some() => Err(format!(
+                        "{why}; its job's session, which reads {agent}, is shut down"
+                    )),
                     Some(why) => Err(format!(
                         "{why}; its agent {agent} is long-lived and is left running, and a handover it sends now is not taken"
                     )),
@@ -1680,7 +2271,10 @@ fn collect(
                         )),
                         None => return Vec::new(),
                     },
-                    None => return Vec::new(),
+                    None => match shared.and_then(|name| job_gone(run, st, i, name, hands)) {
+                        Some(why) => Err(why),
+                        None => return Vec::new(),
+                    },
                 },
             };
             if one_time && p.spends() {

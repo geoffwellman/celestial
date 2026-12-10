@@ -276,6 +276,30 @@ impl Hands for Fake {
     fn out_of_time(&mut self) -> bool {
         self.out_of_time
     }
+    // the box declares no shared agent here (tests/shared.rs runs their jobs)
+    fn declared(&mut self) -> cel_pipeline::shared::Declared {
+        cel_pipeline::shared::Declared {
+            file: PathBuf::from("/box/cel/shared/agents.yaml"),
+            agents: Ok(Vec::new()),
+        }
+    }
+    fn job_runtime(&mut self, _: &str, _: u32) -> Option<cel_pipeline::recurring::Runtime> {
+        None
+    }
+    fn job_gone(&mut self, _: &str, _: u32, _: &(i64, String)) -> Option<String> {
+        None
+    }
+    fn job_reviewed(
+        &mut self,
+        _: &cel_pipeline::recurring::Review,
+        _: &str,
+        _: i64,
+    ) -> Result<cel_pipeline::recurring::Reviewed, String> {
+        Err("no shared job here".into())
+    }
+    fn end_job(&mut self, _: &cel_pipeline::steps::JobEnd) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A command that ended: its exit code, and what it wrote to
@@ -2293,12 +2317,15 @@ fn an_owner_ended_run_keeps_what_its_running_sandbox_script_spent() {
     assert_eq!(hands.spawned.len(), 1, "land started after the owner's end");
 }
 
-/// A STEP A SHARED AGENT OWNS STARTS NOTHING YET (docs/shared-agents.md): a
-/// run that reaches it gives no one a step key, mails no task and launches
-/// nothing; the step fails saying why, and the run waits at its unmatched
-/// on one card that says it too.
+/// A STEP WHOSE SHARED AGENT THE BOX DOES NOT DECLARE QUEUES NO JOB
+/// (docs/shared-agents.md): a run that reaches it - the box's file dropped
+/// the agent after the run was made - gives no one a step key, mails no
+/// task, queues nothing for a dispatcher and launches nothing; the step
+/// fails saying why, and the run waits at its unmatched on one card that
+/// says it too.
 #[test]
-fn a_step_a_shared_agent_owns_starts_nothing_and_its_run_waits_on_one_card() {
+fn a_step_whose_shared_agent_the_box_does_not_declare_queues_nothing_and_its_run_waits_on_one_card()
+{
     let ws = Ws::new("shared");
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let p = json!({
@@ -2322,7 +2349,7 @@ fn a_step_a_shared_agent_owns_starts_nothing_and_its_run_waits_on_one_card() {
         &json!({"pr": "widget#7", "head": H1}).to_string(),
     );
     cards.log = Some(run.events_path());
-    let why = "its owner is the shared agent shared:reviewer, and shared agents take no jobs yet: nothing was started for it";
+    let why = "\"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)";
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(
         did,
@@ -2336,6 +2363,11 @@ fn a_step_a_shared_agent_owns_starts_nothing_and_its_run_waits_on_one_card() {
         ]
     );
     assert!(hands.launched.is_empty() && hands.spawned.is_empty());
+    assert!(
+        !ws.0.join(".cel/shared").exists(),
+        "a job was queued for an agent the box does not declare"
+    );
+    assert!(lines(&run).iter().all(|e| e["event"] != "step_queued"));
     assert_eq!(
         hands.mailed.len(),
         1,

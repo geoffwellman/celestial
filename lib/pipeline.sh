@@ -115,6 +115,20 @@ pipeline_review_launch() { # <ws> <product> <job> <repo> <pr> <profile|"">
   ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
 }
 
+# A SHARED AGENT'S JOB'S SESSION (docs/shared-agents.md "How a job runs"):
+# `cel agent start reviewer --shared <name>` (a QA agent's with --qa
+# <focus>) in the product's workspace, for <repo>#<pr> at the head that
+# product's record of the agent is launching - which it refuses any other -
+# always in Rex. The box's dispatcher (cel shared tick) starts it detached.
+pipeline_shared_launch() { # <ws> <product> <name> <repo> <pr> <focus|"">
+  local ws="$1" product="$2" name="$3" repo="$4" pr="$5" focus="$6"
+  local -a args=(agent start reviewer --repo "$repo" --pr "$pr" --shared "$name" --session-backend rex)
+  [ -z "$focus" ] || args+=(--qa "$focus")
+  [ "$(ws_product_of_repo "$ws" "$repo")" = "$product" ] \
+    || { echo "$repo is not a repo of $product, so no job of $product's takes it"; return 1; }
+  ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
+}
+
 # The image a one-time step in host Docker starts from (docs/agent-images.md
 # "Steps start from it"): the product's current image of <variant>, as
 # `cel image build` promoted it - one JSON object with its tag, digest,
@@ -151,12 +165,13 @@ printf "%s\n" "$r" >"$d/.exit" && mv -f "$d/.exit" "$d/exit"'
 #             in <ref> (else the checkout's HEAD)
 #   launch    a one-time step's agent started (pipeline_launch), so a slow
 #   review    `cel agent start` never holds the tick - or the repo
-#   end       reviewer's session for one PR (pipeline_review_launch); and
-#             shut down when its step ends (pipeline_end_agent). Each is
-#             cel's own, stopped - with everything in its process group -
-#             after <secs>, and runs with the environment the steward's own
-#             unit has (a login shell's, as lib/steward_timer.sh starts the
-#             tick)
+#   shared    reviewer's session for one PR (pipeline_review_launch), or a
+#   end       shared agent's job's (pipeline_shared_launch); and shut down
+#   endjob    when its step ends (pipeline_end_agent, pipeline_end_job).
+#             Each is cel's own, stopped - with everything in its process
+#             group - after <secs>, and runs with the environment the
+#             steward's own unit has (a login shell's, as
+#             lib/steward_timer.sh starts the tick)
 pipeline_detach() {
   local unit="$1" dir="$2" cwd="$3" mode="$4" bash_bin cmd login=""
   shift 4
@@ -181,10 +196,15 @@ pipeline_detach() {
       [ -z "$ref" ] || cmd+=" --ref $(_pipeline_q "$ref")"
       [[ ! "$secs" =~ ^[1-9][0-9]*$ ]] || cmd+=" --timeout $(_pipeline_q "$secs")"
       run=("$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$cmd") ;;
-    launch|review|end)
+    launch|review|shared|end|endjob)
       local secs="$1" f=pipeline_launch a
       shift
-      case "$mode" in review) f=pipeline_review_launch ;; end) f=pipeline_end_agent ;; esac
+      case "$mode" in
+        review) f=pipeline_review_launch ;;
+        shared) f=pipeline_shared_launch ;;
+        end) f=pipeline_end_agent ;;
+        endjob) f=pipeline_end_job ;;
+      esac
       [[ "$secs" =~ ^[1-9][0-9]*$ ]] || { echo "pipeline_detach $mode: '$secs' is not a number of seconds"; return 2; }
       cmd="CEL_ROOT=$(_pipeline_q "$CEL_ROOT") exec timeout --kill-after=10 $secs $(_pipeline_q "$bash_bin") -c"
       cmd+=" $(_pipeline_q ". \"\$CEL_ROOT/lib/pipeline.sh\" && $f \"\$@\"") cel-$mode $(_pipeline_q "$cwd")"
@@ -450,6 +470,62 @@ pipeline_end_agent() { # <ws> <product> <lane>
   return 1
 }
 
+# A SHARED AGENT'S JOB, SHUT DOWN WHEN ITS ROUND ENDS (docs/shared-agents.md
+# "How a job runs"; src/steps.rs sweep): its session <name>-j<seq> closed
+# whole, as a one-time agent's is - its Rex record, launch markers and locks
+# gone - its checkout taken out of its repo's worktrees, and its job's
+# folder <ws>/.cel/shared/<name>/<product>/<seq>/ removed with everything
+# in it (pi's memory of the job among them). The product's memory file,
+# above it, stays. Only ever a job's own folder and session: <name> is a
+# shared agent's name and <seq> a job number. Safe to run again. Exits 0
+# when nothing is left; else 1, saying on stderr, in one line, what is left
+# and why.
+pipeline_end_job() { # <ws> <product> <name> <seq>
+  local ws="$1" product="$2" name="$3" seq="$4" agent f lk dir real repo repodir wt why
+  local -a left=()
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,19}$ ]] && [[ "$seq" =~ ^[1-9][0-9]*$ ]] \
+    || { echo "'$name' job '$seq' names no shared agent's job, so nothing is shut down" >&2; return 2; }
+  agent="$(cel_alias_norm "$name/j$seq")"
+  [ "$agent" = "$name-j$seq" ] || { echo "job $seq of $name makes the session name $agent, not $name-j$seq" >&2; return 2; }
+
+  rex_owed_cancel "$agent" >/dev/null 2>&1 || true
+  f="$(_rex_file "$agent")"
+  if _pipeline_close_session "$f"; then
+    why="$(_pipeline_drop_pending "$f" "$agent")" || left+=("its launch's markers are kept: $why")
+    for lk in "$f.lock" "$f.note.lock"; do
+      _pipeline_drop_lock "$lk" || left+=("its Rex record's lock $lk is held, so it stays")
+    done
+  else
+    left+=("its session could not be closed (close it by hand, then remove $f)")
+  fi
+
+  dir="$ws/.cel/shared/$name/$product/$seq"
+  if [ -d "$dir" ]; then
+    real="$(realpath -- "$dir")"
+    for repo in $(ws_product_repos "$ws" "$product"); do
+      repodir="$ws/repos/$repo"
+      git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || continue
+      while IFS= read -r wt; do
+        case "$(realpath -m -- "$wt")" in "$real"/*) ;; *) continue ;; esac
+        # a job's checkout is read, never worked in: nothing of it is kept
+        git -C "$repodir" worktree remove --force --force "$wt" >/dev/null 2>&1 \
+          || left+=("its checkout $wt could not be removed from $repo's worktrees")
+      done < <(git -C "$repodir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+      git -C "$repodir" worktree prune >/dev/null 2>&1 || true
+    done
+    rm -rf -- "$dir" || left+=("its folder $dir could not be removed")
+  fi
+
+  if [ "${#left[@]}" = 0 ]; then
+    echo "$agent is shut down: no session, checkout or folder of it is left"
+    return 0
+  fi
+  ( IFS=';'; printf '%s\n' "${left[*]}" ) | sed 's/;/; /g' >&2
+  return 1
+}
+
 # STEP KEYS (docs/pipelines.md "Step keys"): a secret for each round of an
 # agent step, kept in a host-only folder (lib/guard.sh refuses it to every
 # agent) and given to that step's agent alone - put into its sandbox here,
@@ -667,9 +743,11 @@ pipeline_job_runtime() { # <ws> <product> <lane>
 # the review did to its checkout changes them - and each line of the mail
 # its review alias sent since <since> (its findings). {verdict, head, note,
 # text}. Fails, saying why, when that text cannot be read: then nothing the
-# review added to its memory file is kept.
-pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
-  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" repodir rec at mb box sent=""
+# review added to its memory file is kept. <alias> is the mailbox whose mail
+# counts as its findings: the PR's review alias unless named (a shared QA
+# job's is its QA alias).
+pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since> [<alias>]
+  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" alias="${7:-}" repodir rec at mb box sent=""
   # shellcheck source=lib/solo.sh
   . "${BASH_SOURCE[0]%/*}/solo.sh"
   repodir="$ws/repos/$repo"
@@ -683,7 +761,7 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
   if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
   box="$(cmd_inbox path --workspace "$(ws_name "$ws")")" || { echo "the mailbox of $ws cannot be found (cel inbox path)"; return 1; }
   if [ -e "$box" ]; then
-    sent="$(jq -Rr --arg f "$(cel_alias_norm "$repo/pr-$n-review")" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
+    sent="$(jq -Rr --arg f "${alias:-$(cel_alias_norm "$repo/pr-$n-review")}" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
       'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' "$box" 2>/dev/null)" \
       || { echo "the mail its review alias sent cannot be read from $box"; return 1; }
   fi
@@ -692,4 +770,17 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
     [ -z "$sent" ] || printf '%s\n' "$sent"; } \
     | jq -Rn --argjson r "$rec" \
       '{verdict: ($r.verdict // null), head: ($r.head // null), note: ($r.note // ""), text: [inputs]}'
+}
+
+# WHAT A SHARED JOB'S PR LEFT (src/jobs.rs screens the product's memory file
+# with it when the job ends): as pipeline_job_reviewed, the branch the PR
+# merges into read from its forge, the job's own mailbox <alias> (the PR's
+# review or QA alias) its findings. Fails, saying why, when it cannot be.
+pipeline_shared_reviewed() { # <ws> <repo> <n> <head> <since> <alias>
+  local facts
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  facts="$(_run_reviewer_pr_facts "$1" "$2" "$3")" \
+    || { echo "$2#$3 cannot be read from its forge"; return 1; }
+  pipeline_job_reviewed "$1" "$2" "$3" "$4" "${facts#*$'\t'}" "$5" "$6"
 }

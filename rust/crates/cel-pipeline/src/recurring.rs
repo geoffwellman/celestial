@@ -71,7 +71,7 @@ use crate::steps::{exit_of, last_words, Exit, LAUNCH_SECS};
 pub const JOB_LANE_PREFIX: &str = "job-";
 /// The job agent's memory file, in its folder.
 pub const MEMORY: &str = "MEMORY.md";
-const EVENTS: &str = "events.jsonl";
+pub(crate) const EVENTS: &str = "events.jsonl";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How far back a schedule's missed minute is still fired: a month and a
 /// day, so a monthly one missed while the box was down still runs once.
@@ -472,7 +472,14 @@ fn opt_s(v: &Value, k: &str) -> Option<String> {
         .map(String::from)
 }
 
-impl State {
+/// What a record's events say, taken in one at a time: a recurring job's
+/// ([`State`]), a product's record of a shared agent and that agent's box
+/// record (crate::jobs).
+pub(crate) trait Events: Default {
+    fn apply(&mut self, e: &Value);
+}
+
+impl Events for State {
     fn apply(&mut self, e: &Value) {
         let key = s(e, "key");
         let at = e
@@ -593,7 +600,9 @@ impl State {
             _ => {}
         }
     }
+}
 
+impl State {
     fn ended(&mut self, key: &str) {
         self.queue.retain(|q| q.key != key);
         if self.current.as_ref().is_some_and(|c| c.key == key) {
@@ -610,16 +619,20 @@ impl State {
     }
 }
 
-/// A job's record, open and locked, and the state it says.
-struct Record {
+/// A record, open and locked, and the state it says: one JSON event a line,
+/// appended under its lock.
+pub(crate) struct Record<S> {
     file: fs::File,
     path: PathBuf,
-    st: State,
+    pub(crate) st: S,
     now: i64,
 }
 
-impl Record {
-    fn open(path: PathBuf, now: i64) -> Result<Record, String> {
+impl<S: Events> Record<S> {
+    pub(crate) fn open(path: PathBuf, now: i64) -> Result<Record<S>, String> {
+        if let Some(d) = path.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("cannot make {}: {e}", d.display()))?;
+        }
         let file =
             lock::open_append(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         if !lock::lock_within(&file, LOCK_WAIT)
@@ -633,7 +646,7 @@ impl Record {
         }
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let mut st = State::default();
+        let mut st = S::default();
         for (n, l) in text
             .lines()
             .enumerate()
@@ -652,7 +665,7 @@ impl Record {
     }
 
     /// Appends event `name` with `fields`, and takes it in.
-    fn put(&mut self, name: &str, fields: Value) -> Result<(), String> {
+    pub(crate) fn put(&mut self, name: &str, fields: Value) -> Result<(), String> {
         let mut e = Map::new();
         e.insert("at".into(), time::iso_local(self.now).into());
         e.insert("event".into(), name.into());
@@ -665,7 +678,38 @@ impl Record {
         self.st.apply(&v);
         Ok(())
     }
+}
 
+/// What the record at `path` says, read without its lock (a reader's look):
+/// a last line still being written is left out; nothing when there is none.
+pub(crate) fn peek<S: Events>(path: &Path) -> Result<S, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(S::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut st = S::default();
+    let n = text.lines().count();
+    for (i, l) in text.lines().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(l) {
+            Ok(v) => st.apply(&v),
+            Err(_) if i + 1 == n && !text.ends_with('\n') => {}
+            Err(e) => {
+                return Err(format!(
+                    "{} line {} is not an event: {e}",
+                    path.display(),
+                    i + 1
+                ))
+            }
+        }
+    }
+    Ok(st)
+}
+
+impl Record<State> {
     /// Its triggers could not be read, for `why`: said (`line`) and
     /// recorded once, not every tick while the reason stays the same.
     fn unreadable(
@@ -737,7 +781,7 @@ pub fn pass(
     local: &dyn Fn(i64) -> Option<Local>,
 ) -> Result<Vec<String>, String> {
     let dir = jobs_dir(ws).join(product).join(&job.id);
-    let mut rec = Record::open(dir.join(EVENTS), now)?;
+    let mut rec = Record::<State>::open(dir.join(EVENTS), now)?;
     let a = JobAgent {
         product: product.to_string(),
         lane: lane(&job.id),
@@ -972,7 +1016,7 @@ fn resumed(st: &State, session: Option<&str>, seq: u32) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn finish(
     ws: &Path,
-    rec: &mut Record,
+    rec: &mut Record<State>,
     dir: &Path,
     product: &str,
     job: &Job,
@@ -1081,7 +1125,7 @@ const AT: &str = "at";
 #[allow(clippy::too_many_arguments)]
 fn launch(
     ws: &Path,
-    rec: &mut Record,
+    rec: &mut Record<State>,
     dir: &Path,
     product: &str,
     job: &Job,
@@ -1092,7 +1136,7 @@ fn launch(
     if hands.late() {
         return Ok(None);
     }
-    let fail = |rec: &mut Record, why: String| -> Result<Option<String>, String> {
+    let fail = |rec: &mut Record<State>, why: String| -> Result<Option<String>, String> {
         rec.put("failed", json!({"key": q.key, "why": why}))?;
         Ok(Some(format!("{} failed: {why}", q.key)))
     };
@@ -1222,7 +1266,7 @@ fn memory(ws: &Path, product: &str, job: &Job) -> Result<(), String> {
 }
 
 /// In a review's round folder: what its memory file held as it started.
-const MEMORY_BEFORE: &str = "memory.before";
+pub(crate) const MEMORY_BEFORE: &str = "memory.before";
 /// The fewest characters a line of a PR's text holds for a memory line to
 /// copy it: a shorter one (a brace, `use std::fs;`) is every PR's.
 pub const COPY_MIN: usize = 20;
@@ -1238,7 +1282,7 @@ fn norm(s: &str) -> String {
 /// whitespace aside) is taken out; with no `text` (the PR's could not be
 /// read), every line it added is. A line the review took out stays out. The
 /// file is written whole, beside it and renamed over it. How many went.
-fn screen(mem: &Path, before: &Path, text: Option<&[String]>) -> Result<usize, String> {
+pub(crate) fn screen(mem: &Path, before: &Path, text: Option<&[String]>) -> Result<usize, String> {
     let now = match fs::read_to_string(mem) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -1516,7 +1560,7 @@ pub fn ask(
     now: i64,
 ) -> Result<String, String> {
     let dir = jobs_dir(ws).join(product).join(&job.id);
-    let mut rec = Record::open(dir.join(EVENTS), now)?;
+    let mut rec = Record::<State>::open(dir.join(EVENTS), now)?;
     let agent = agent_name(product, &job.id);
     let key = format!("{pr}@{head}");
     if rec.st.current.as_ref().is_some_and(|c| c.key == key) {
@@ -1554,7 +1598,7 @@ pub fn ask(
 /// done, in one line.
 pub fn resume(ws: &Path, product: &str, job: &Job, now: i64) -> Result<String, String> {
     let dir = jobs_dir(ws).join(product).join(&job.id);
-    let mut rec = Record::open(dir.join(EVENTS), now)?;
+    let mut rec = Record::<State>::open(dir.join(EVENTS), now)?;
     rec.put("resumed", json!({}))?;
     Ok(format!(
         "{}'s jobs run again: the next starts it, in a fresh session",
