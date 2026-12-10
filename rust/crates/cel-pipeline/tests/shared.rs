@@ -268,8 +268,10 @@ impl Cards for NoCards {
 struct Fake {
     declared: Option<Declared>,
     wss: Vec<(String, PathBuf)>,
-    /// Why the box admits no job now.
+    /// Why the box admits no job now; and why it admits none on the next
+    /// ask alone (its memory floor, between one ask and the next).
     refuse: Option<String>,
+    refuse_once: Option<String>,
     launched: Vec<JobLaunch>,
     mailed: Vec<(String, String)>,
     keys: HashMap<(String, String, u32), String>,
@@ -379,6 +381,9 @@ impl Dispatch for Fake {
         Ok(self.wss.clone())
     }
     fn admit(&mut self) -> Result<(), String> {
+        if let Some(why) = self.refuse_once.take() {
+            return Err(why);
+        }
         self.refuse.clone().map_or(Ok(()), Err)
     }
     fn launch(&mut self, l: &JobLaunch) -> Result<(), String> {
@@ -704,8 +709,9 @@ fn each_job_of_a_shared_agent_holds_its_own_products_strings_and_never_the_other
 // FAIR TURNS (docs/shared-agents.md "Fair turns"): widget queues six runs
 // at t0 and gadget one at t0+1; with one job at a time, gadget's waits
 // behind one of widget's, not all six - among products with a job waiting,
-// the one launched least recently goes first. A launch the box's budget
-// refuses writes nothing, is said once, and keeps gadget's turn.
+// the one launched least recently goes first. A launch the box refuses
+// (its budget, its memory floor) writes nothing, is said once, and keeps
+// gadget's turn: no other product's job launches in its place that pass.
 #[test]
 fn the_product_launched_least_recently_goes_first_and_a_refusal_keeps_its_turn() {
     let place = Place::new("fair");
@@ -744,7 +750,15 @@ fn the_product_launched_least_recently_goes_first_and_a_refusal_keeps_its_turn()
                 .unwrap(),
                 gadget_before
             );
+            // a refusal that would pass on the box's next ask still ends
+            // the pass: no other product's job launches in gadget's turn
             f.refuse = None;
+            f.refuse_once = Some("box memory: 900 MiB available, the floor is 1024 MiB".into());
+            assert_eq!(
+                dispatch(&mut f, now + 2),
+                ["launches no job now: box memory: 900 MiB available, the floor is 1024 MiB"]
+            );
+            assert_eq!(f.launched.len(), 1, "a job launched in gadget's turn");
         }
         let did = dispatch(&mut f, now);
         assert_eq!(did.len(), 1, "{did:?}");
