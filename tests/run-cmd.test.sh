@@ -1363,29 +1363,18 @@ test_second_reviewer_for_the_same_pr_reuses_the_pane_and_adds_no_row() {
 
 # A Rex reviewer that went by other means (pane off the roster, its PID
 # generation exited, no retirement of ours in flight) left a row that refused
-# every relaunch for its PR. gc drops that row - only the row: the receipt
-# stays as evidence - and the next `cel agent start reviewer` launches.
+# every relaunch for its PR - here Rex does not answer, so `cel agent start
+# reviewer` cannot reconcile it itself. gc drops that row - only the row: the
+# receipt stays as evidence - and the next `cel agent start reviewer` launches.
 test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
-  _reviewer_gateway_fixture; _reviewers_fixture
-  printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
-  . "$CEL_ROOT/lib/registry.sh"
-  export CEL_REGISTRY="$T/registry.yaml"; registry_add alpha "$T" ""
-  export CEL_REX_STATE="$T/rex"; mkdir -m 700 "$CEL_REX_STATE"
-  local dead receipt="$T/rex/widget-pr-12-review.json" out rc=0
-  bash -c 'exit 0' & dead=$!; wait "$dead"
-  jq -n --arg ws "$T" --argjson pid "$dead" \
-    '{name:"widget-pr-12-review",agent:"pi",cwd:($ws+"/repos/widget"),role:"reviewer",workspace:$ws,repo:"widget",pr:"12",
-      pane_id:"rex/widget-review/terminal",backend:"rex",rex_session:"widget-review",rex_block:"terminal",
-      pid:$pid,pid_start:"1",agent_status:"idle"}' > "$receipt"
-  chmod 600 "$receipt"
-  reviewers_record "$T" widget 12 rex/widget-review/terminal widget-pr-12-review
-  reviewers_write "$(reviewers_rows | jq 'map(.backend="rex")')"
+  _rv_dead_rex_reviewer silent
+  local out rc=0
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
   _run_gc
   assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
-  [ -f "$receipt" ] || { echo "gc removed the Rex receipt"; _ws_gateway_clean; return 1; }
+  [ -f "$RV_RECEIPT" ] || { echo "gc removed the Rex receipt"; _ws_gateway_clean; return 1; }
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
     || { printf 'relaunch refused after gc: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
   assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
@@ -1480,7 +1469,7 @@ test_reviewer_start_answers_as_before_a_recorded_reviewer_not_provably_gone() {
   sleep 300 & live=$!
   jq --argjson pid "$live" --arg s "$(_rex_pid_start "$live")" '.pid = $pid | .pid_start = $s' "$RV_RECEIPT" > "$T/r" && mv "$T/r" "$RV_RECEIPT"
   rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 2>&1)" || rc=$?
-  kill "$live"; wait "$live" 2>/dev/null
+  kill "$live"; wait "$live" 2>/dev/null || true
   assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" "reviewer for widget#12 is already running as widget-pr-12-review in pane rex/widget-review/terminal - reusing it" || { _ws_gateway_clean; return 1; }
   assert_eq "$(reviewers_rows | jq -r length)" 1 || { _ws_gateway_clean; return 1; }
