@@ -314,7 +314,11 @@ refuses:
   (`"$HOME"/.local/share/cel/*/token`), and a glob whose matches on disk
   lead into it: `cd tests/decide-bridge.test.s? && cat token`, where that
   test file is a link to the bridge's folder, is refused as the link's own
-  name is;
+  name is - extended globs (`@(sh)`, `+(sh)`, `?(x)sh`, `!(x)`) included,
+  as bash reads them once `shopt -s extglob` is on;
+* a glob the guard cannot follow - over 2000 matches, or over a second to
+  list - whose plain start is in the home, the cel data or state folder, or
+  a checkout, where such a link could be among its matches (narrow it);
 * a path under the cel data folder with a part the line gives no value for
   (`.../cel/$x/token`, a `$(...)`, xargs' `{}`): that fails closed;
 * a command that reads, copies or packs a whole tree, given the bridge's
@@ -373,6 +377,11 @@ That is a tripwire, not a wall. As the same user, an agent could still:
   `set --` (`cd "$1"`), or is xargs' `-I` mark. Once the link exists, each
   of these is refused by where the word points; before, only a program the
   guard does not read could have made the link on the same line;
+* **hide a link in a glob too big to follow, outside the home** - a glob
+  over 2000 matches or a second to list is let through when its plain start
+  is outside the home, the cel data and state folders and every checkout
+  (`ls /usr/*/*`, `cat /*/*/*/x`), unchecked, as before; a link to the
+  bridge's folder planted among its matches there is not seen;
 * **use a reader the guard does not judge** - codex, which has no guard at
   all; a tool with no adapter (an MCP server's own file tools); a link
   under a skills folder searched through omp's `skill://`; also an archiver
