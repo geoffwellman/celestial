@@ -165,7 +165,9 @@ workspace or product.
 
 The orchestrator's voice changes nothing itself. It has no tool that answers
 a decision card, sends a note, pushes, lands or changes anything else; the
-one thing it sends is a request the owner said yes to, to the orchestrator:
+one thing it sends is a request the owner said yes to, to the orchestrator,
+and where the product's pipeline is the owner's to start, the one thing it
+starts is a run of it he said yes to:
 
 | Tool | What it does |
 |---|---|
@@ -176,12 +178,14 @@ one thing it sends is a request the owner said yes to, to the orchestrator:
 | `list_decisions`, `read_decision` | his open decision cards about the product, and one card whole; it says where he answers it, and records no answer |
 | `draft_request` | collects something he wants the orchestrator to do (title, what and why) and gives the read-back to say to him; sends and does nothing |
 | `hand_off` | sends one request he said yes to, to `<product>-orch`, now ([Live](#live-requests-and-answers-during-the-talk)) |
+| `start_run` | only when the product's saved pipeline's `start` names `owner`: starts a run of that pipeline from his ask, after its read-back and his yes ([Runs by voice](#runs-by-voice)) |
 
 `<product>-orch` acts on a request with the authority it already has
 (`core/roles/solo.md`, "A talk from the owner"): what is its own to do, it
 does; something new to build it passes to the product's lead. A talk gives
 it no more. When the talk ends it gets the transcript, and any request not
-yet sent.
+yet sent. The one thing the voice itself does on his word is `start_run`,
+which is his own Start run, by voice.
 
 Core's voice changes nothing itself. It has no tool that answers a decision
 card, sends a note or changes anything else; the one thing it sends is a
@@ -531,6 +535,66 @@ asker filed it with `--decide-first`; nothing infers it from what the
 question is about. An asker that leaves it off a question about backups or
 secrets gets that question answered by voice like any other.
 
+## Runs by voice
+
+In a talk with a product's orchestrator, you can start a run of the
+product's pipeline by asking for one: "start a run to export the audit log
+as CSV". The voice reads your ask back - "I will start a run of widget's
+pipeline, asked by you: Export the audit log as CSV. Shall I start it
+now?" - and on your yes the run is made, at the pipeline's first step, and
+the voice tells you its id. It is the Start run box on the Pipelines screen,
+by voice ([pipelines.md](pipelines.md#starting-a-run-from-an-ask)): the
+dashboard server runs `cel pipeline run start <product> --request <your
+ask> --json` through the same door, so the run is started by `owner`, its
+first line written by him, with your ask as its input, and held to the
+saved pipeline's limits, budget and risk checkpoint like any run. The
+steward's next pass starts its first step.
+
+The tool, `start_run`, is given only to a talk with the orchestrator of a
+product whose saved pipeline file is valid and whose `start` names `owner`,
+as `cel pipeline validate` reads it when the talk is granted. A talk with a
+lead or with core, and a talk about a product whose pipeline is not the
+owner's to start or that has none, has no such tool; a picked-up talk keeps
+the tools it was granted. Whether a run starts is still cel's to say at the
+moment of the yes: if the file has changed since (it no longer names
+`owner`, it is gone, it does not validate), cel refuses, and the voice
+tells you why in cel's words.
+
+The server checks the read-back and your yes as it does for a decision
+card:
+
+1. The first `start_run` with an ask starts nothing. It keeps the ask on the
+   talk, with the line of the transcript the read-back starts at, and
+   answers with the read-back. A kept ask is good for two minutes; another
+   ask replaces it.
+2. The voice calls `start_run` again with the same ask. The run starts only
+   when, among the lines heard since that mark, the voice's **last** line
+   holds the product's name and your whole ask (as letters and digits), and
+   after it comes one line of yours and nothing else, which is a yes with
+   nothing that takes it back and not a question (the rule in [Decisions by
+   voice](#decisions-by-voice)). Not yet read back, or not yet answered:
+   nothing starts, and the ask still waits. A no, a question, or a read-back
+   too far back: nothing starts, and the ask is dropped.
+
+An ask has at least 15 letters and digits, so its read-back can be told
+from other words, and at most 300 characters, so it is read back whole. The
+ask is claimed as it is judged, under the talk's lock: one yes starts one
+run, however often the call comes, and asking again needs a new read-back.
+A test talk starts nothing.
+
+The talk keeps each run it started (`runs` in `GET /api/talk/session`: id,
+step, ask and time). The talk's file lists them under `## Runs started`,
+and its hand-off message to the orchestrator names them, so the agent knows
+a run is under way.
+
+**Same trust as before.** As with an answer by voice, the read-back and the
+yes stop the voice model starting a run on its own; they do not make a
+voice start stronger than Start run on the Pipelines screen. Both are the
+dashboard's own call, behind the control token, and a process running as
+the same user that holds that token could make up a talk's lines. It
+reaches nothing new: the Start run door already takes the owner's ask with
+that token, and cel still refuses the dashboard an agent started.
+
 ## In flight, and notes
 
 `in_flight` reads the product's building and built items (`cel backlog list
@@ -706,7 +770,8 @@ was written at the first of them. When a talk ends:
   holds, in full, the drafts not yet sent (for an orchestrator or core, the
   requests); by title only, those sent during the talk, so no request goes
   twice; the transcript (cut at 60,000 characters, with the rest in the
-  file); and how to answer.
+  file); the runs he started by voice in the talk, by id; and how to
+  answer.
 - If nothing was said and nothing was drafted, nothing is sent.
 
 A talk is handed over once, however it ends:

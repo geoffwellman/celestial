@@ -38,10 +38,14 @@ EOF
 #   posted(session, entry) one line added to the talk's replies file, as `cel
 #            talk reply` writes it (the real verb is in tests/dash-talk.test.sh)
 #   granted  what the last grant locked its voice session to: {system, tools}
+#   starts   each run the server asked the Pipelines screen's door to start,
+#            as [workspace, product, ask]; startAnswer = [status, text] is what
+#            the door answers (else a run at intake, ids in turn)
 #   out      an object the harness prints as JSON at the end
 # TV_FIXTURE (JSON): decisions, items (the backlog), prs (the forge's open
 # PRs; null when the forge does not answer), answerFails; TV_REVIEWS: the
-# workspace's .cel/solo-reviews.json.
+# workspace's .cel/solo-reviews.json; TV_FIXTURE's owners lists the
+# "<workspace>/<product>"s whose saved pipeline the owner may start.
 # The box has a second workspace, beta, which builds kiosk (no lead): a
 # decision is its workspace's (its `workspace`, alpha when it names none),
 # TV_FIXTURE's itemsOf gives one product's backlog by "<workspace>/<product>"
@@ -84,9 +88,15 @@ const fake = {
   explainClose: () => null, check: async () => ({ ok: true }),
   grant: async (cfg, minutes) => { granted = cfg; return { connect: { url: 'fake://voice', token: 't' }, expiresAt: new Date(t + minutes * 60000).toISOString() }; },
 };
+const starts = [];
+let startAnswer = null;
 const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }, { name: 'beta', wsdir: '$T/beta' }], openPrs: async () => (fx.prs === null ? null : fx.prs || []),
   agents: async () => (fx.agents === null ? undefined : (fx.agents || []).map((a) => ({ ...a, workspace: a.ws === 'alpha' ? '$T/ws' : a.ws === 'beta' ? '$T/beta' : null }))),
+  pipelines: {
+    owners: async (ws, product) => (fx.owners || []).includes(ws + '/' + product),
+    start: async (ws, product, ask) => { starts.push([ws, product, ask]); return startAnswer || [200, JSON.stringify({ ws, product, id: '261210-10000' + starts.length + '-a1b2', at: 'intake' })]; },
+  },
   providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let text = '';
@@ -271,7 +281,7 @@ const p = await tool(g, "propose_answer", { id: "1765100000000000009", option: 1
 await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: p.read_back }, { who: "owner", text: "Yes." }]);
 out.answers = answers().map((a) => a.slice(7, 9));
 ')" || return 1
-  assert_eq "$(jq -r .test.error <<<"$out")" "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note or hands a request to an agent. Nothing was recorded or sent."
+  assert_eq "$(jq -r .test.error <<<"$out")" "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note, hands a request to an agent or starts a run. Nothing was recorded, sent or started."
   assert_eq "$(jq -r .gadget.error <<<"$out")" "Decision 1765100000000000005 is not about widget; this talk answers only widget's."
   assert_contains "$(jq -r .routed.error <<<"$out")" "is routed to qa (sam), not to him"
   assert_contains "$(jq -r .notice.error <<<"$out")" "There is no open decision 1765100000000000006"
@@ -517,6 +527,106 @@ out.calls = [...new Set(cels.map((a) => a.slice(0, 2).join(" ")))].sort();
   assert_contains "$(jq -r .draft.note <<<"$out")" "Nothing was done"
   # every cel a talk with the orchestrator ran is a read
   assert_eq "$(jq -c .calls <<<"$out")" '["backlog list","backlog show","decide list"]'
+}
+
+# Runs by voice (docs/talk.md, "Runs by voice"): a talk with the orchestrator
+# of a product whose saved pipeline the owner may start is given start_run,
+# and no other talk is. Its first call starts nothing and gives the read-back;
+# a run starts only on his yes to that read-back, judged as his yes to a
+# decision card is - not with no read-back, not before he answers, not on the
+# voice's own yes, not on a read-back without his ask, not on a question -
+# and one yes starts one run. The server starts it through the Pipelines
+# screen's door, and the voice is told its id; a refusal is given in the
+# door's words. The talk keeps the run, and its file and hand-off name it. A
+# test talk starts nothing.
+test_talk_voice_starts_a_run_only_on_his_yes_to_its_read_back() {
+  local out
+  out="$(TV_FIXTURE='{"owners":["alpha/widget"]}' _tv_run '
+const ask = "Export the audit log as CSV";
+const said = { who: "owner", text: "Start a run to export the audit log as CSV" };
+const yes = { who: "owner", text: "Yes, start it" };
+const o = await grant({ to: "orchestrator" });
+out.tools = granted.tools.map((x) => x.name);
+out.system = granted.system;
+out.first = await tool(o, "start_run", { ask }, [said], 1);
+const rb = { who: "model", text: out.first.read_back };
+out.unread = await tool(o, "start_run", { ask }, [said, { who: "owner", text: "Yes" }], 2);
+out.waiting = await tool(o, "start_run", { ask }, [said, rb], 2);
+out.voice = await tool(o, "start_run", { ask }, [said, rb, { who: "model", text: "Yes, starting it" }], 3);
+out.bare = await tool(o, "start_run", { ask }, [said, { who: "model", text: "Shall I start the run now?" }, yes], 3);
+out.asked = await tool(o, "start_run", { ask }, [said, rb, { who: "owner", text: "Is that the export one?" }], 3);
+out.after_no = [starts.length, (await seen(o)).runs.length];
+out.again = await tool(o, "start_run", { ask }, [said, rb, { who: "owner", text: "Is that the export one?" }], 3);
+out.started = await tool(o, "start_run", { ask }, [rb, yes], 5);
+out.twice = await tool(o, "start_run", { ask }, [rb, yes], 5);
+out.starts = starts.slice();
+const other = "Add a dark mode to the settings";
+out.other = await tool(o, "start_run", { ask: other }, [rb, yes], 5);
+startAnswer = [403, "cel pipeline run start: widget\u0027s pipeline is started by a2a, not owner"];
+out.refused = await tool(o, "start_run", { ask: other }, [{ who: "model", text: out.other.read_back }, yes], 7);
+out.after_refused = [starts.length, (await seen(o)).runs.map((x) => x.id)];
+startAnswer = null;
+out.short_ask = await tool(o, "start_run", { ask: "Go" }, [], 7);
+out.long_ask = await tool(o, "start_run", { ask: "x".repeat(301) }, [], 7);
+out.gadget = await tool(o, "start_run", { ask, product: "gadget" }, [], 7);
+out.ended = await end(o, [said, rb, yes]);
+out.file = readFileSync(out.ended.file, "utf8");
+out.end_mail = mails().map((a) => a[3]).join("\n");
+const x = await grant({ to: "orchestrator", test: true });
+out.test = await tool(x, "start_run", { ask }, [said], 1);
+const l = await grant();
+out.lead_tools = granted.tools.map((y) => y.name);
+out.lead = await tool(l, "start_run", { ask }, [said], 1);
+await grant({ to: "core" });
+out.core_tools = granted.tools.map((y) => y.name);
+const gd = await grant({ to: "orchestrator", product: "gadget" });
+out.gadget_tools = granted.tools.map((y) => y.name);
+out.gadget_start = await tool(gd, "start_run", { ask }, [said], 1);
+out.final_starts = starts.length;
+')" || return 1
+  local orch="list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+  # offered to widget's orchestrator, whose pipeline is his to start, and to no other talk
+  assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" "$orch start_run"
+  assert_contains "$(jq -r .system <<<"$out")" "When he asks for a run, call start_run with his ask in his words."
+  assert_eq "$(jq -r '.gadget_tools | join(" ")' <<<"$out")" "$orch"
+  assert_eq "$(jq -r .gadget_start.error <<<"$out")" "There is no tool called start_run."
+  assert_eq "$(jq -r '.lead_tools | join(" ")' <<<"$out")" \
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note hand_off"
+  assert_eq "$(jq -r .lead.error <<<"$out")" "There is no tool called start_run."
+  assert_eq "$(jq -r '.core_tools | join(" ")' <<<"$out")" \
+    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+  # the first call starts nothing: it gives the read-back
+  assert_eq "$(jq -r .first.read_back <<<"$out")" "I will start a run of widget's pipeline, asked by you: Export the audit log as CSV. Shall I start it now?"
+  assert_contains "$(jq -r .first.next <<<"$out")" "Nothing is started yet."
+  # no read-back, no answer yet, the voice's own yes, a read-back without his ask, a question: nothing starts
+  assert_contains "$(jq -r .unread.error <<<"$out")" "Read his ask back to him first"
+  assert_contains "$(jq -r .waiting.error <<<"$out")" "He has not answered the read-back yet"
+  assert_contains "$(jq -r .voice.error <<<"$out")" "your last words did not read back his ask whole"
+  assert_contains "$(jq -r .bare.error <<<"$out")" "your last words did not read back his ask whole"
+  assert_eq "$(jq -r .asked.error <<<"$out")" 'He did not say yes ("Is that the export one?"), so nothing was started. If he still wants the run, call start_run with his ask again and read it back to him.'
+  assert_eq "$(jq -c .after_no <<<"$out")" '[0,0]'
+  # read back again and his yes: one run, through the door, and the voice is told its id
+  assert_eq "$(jq -r .again.read_back <<<"$out")" "I will start a run of widget's pipeline, asked by you: Export the audit log as CSV. Shall I start it now?"
+  assert_eq "$(jq -c '[.started.started, .started.at]' <<<"$out")" '["261210-100001-a1b2","intake"]'
+  assert_contains "$(jq -r .started.read <<<"$out")" "Started run 261210-100001-a1b2 of widget's pipeline, at intake, asked by him"
+  assert_eq "$(jq -c .starts <<<"$out")" '[["alpha","widget","Export the audit log as CSV"]]'
+  # the same yes starts nothing more: it is a new read-back
+  assert_eq "$(jq -c '[.twice.started, (.twice.read_back | length > 0)]' <<<"$out")" '[null,true]'
+  assert_eq "$(jq -r .other.read_back <<<"$out")" "I will start a run of widget's pipeline, asked by you: Add a dark mode to the settings. Shall I start it now?"
+  # the door's refusal, in its words; no run kept
+  assert_eq "$(jq -r .refused.error <<<"$out")" "Nothing was started. Tell him why, in these words: cel pipeline run start: widget's pipeline is started by a2a, not owner"
+  assert_eq "$(jq -c .after_refused <<<"$out")" '[2,["261210-100001-a1b2"]]'
+  assert_contains "$(jq -r .short_ask.error <<<"$out")" "is too short to be read back to him"
+  assert_contains "$(jq -r .long_ask.error <<<"$out")" "the ask is over 300 characters"
+  assert_contains "$(jq -r .gadget.error <<<"$out")" "This talk is about widget; gadget is not open to it"
+  # the talk keeps it: its file and its hand-off to the orchestrator name the run
+  assert_contains "$(jq -r .file <<<"$out")" "## Runs started"
+  assert_contains "$(jq -r .file <<<"$out")" "- run 261210-100001-a1b2 at intake, started 2026-12-07T10:00:00.000Z: Export the audit log as CSV"
+  assert_contains "$(jq -r .end_mail <<<"$out")" "Runs of widget's pipeline he started by voice in the talk:"
+  assert_contains "$(jq -r .end_mail <<<"$out")" "- run 261210-100001-a1b2 at intake"
+  # a test talk starts nothing
+  assert_eq "$(jq -r .test.error <<<"$out")" "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note, hands a request to an agent or starts a run. Nothing was recorded, sent or started."
+  assert_eq "$(jq -r .final_starts <<<"$out")" "2"
 }
 
 # ---- Talk works live (docs/talk.md, "Live: requests and answers during the talk")
