@@ -1381,22 +1381,30 @@ test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
   _ws_gateway_clean
 }
 
-# THE SAME BY HAND, WITHOUT WAITING FOR gc: a Rex server restart ended the
-# reviewer and took its terminal with it. `cel agent stop reviewer`
-# reconciles it (only its row goes; the receipt stays as evidence), and the
-# next `cel agent start reviewer` for the PR launches a fresh one.
+# THE SAME BY HAND, WITHOUT WAITING FOR gc: a Rex server restart (or a box
+# reset) ended the reviewer, and Rex either took its terminal with it or
+# restored it holding only the finished program. `cel agent stop reviewer`
+# reconciles it (only its row goes; the receipt stays as evidence, and the
+# reconcile is recorded), and the next `cel agent start reviewer` for the PR
+# launches a fresh one.
 test_reviewer_relaunches_after_stop_reconciles_a_rex_reviewer_whose_runtime_ended() {
-  _rv_dead_rex_reviewer gone
-  local out rc=0
-  rc=0; out="$("$CEL_ROOT/bin/cel" agent stop reviewer widget#12 --workspace alpha 2>&1)" || rc=$?
-  assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
-  assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
-  assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
-  [ -f "$RV_RECEIPT" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
-  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
-    || { printf 'relaunch refused after the reconcile: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
-  assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
-  _ws_gateway_clean
+  local terminal out rc said
+  for terminal in gone finished; do
+    _rv_dead_rex_reviewer "$terminal"
+    said='its terminal is gone'
+    [ "$terminal" = gone ] || said='its terminal shows only its finished program (exit 0)'
+    rc=0; out="$("$CEL_ROOT/bin/cel" agent stop reviewer widget#12 --workspace alpha 2>&1)" || rc=$?
+    assert_eq "$rc" 0 || { echo "$terminal: $out"; _ws_gateway_clean; return 1; }
+    assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
+    assert_contains "$out" "$said" || { _ws_gateway_clean; return 1; }
+    assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
+    [ -f "$RV_RECEIPT" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
+    compgen -G "$T/rex/retirements/reconciled/widget-pr-12-review-*.json" >/dev/null || { echo "$terminal: no record"; _ws_gateway_clean; return 1; }
+    out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
+      || { printf 'relaunch refused after the reconcile: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
+    assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
+    _ws_gateway_clean
+  done
 }
 
 # A Rex reviewer of widget#12 recorded in the registry whose runtime died
