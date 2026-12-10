@@ -601,6 +601,10 @@ fn at(
     if st.steps[i].status == StepStatus::Running {
         return collect(run, st, i, now, cards, hands, said, ended);
     }
+    // a run the owner ended starts nothing: the engine ends it
+    if st.stopped.is_some() {
+        return Vec::new();
+    }
     // a run at a limit starts nothing: the engine parks it there
     if st.limit_before(i).is_some() {
         return Vec::new();
@@ -1237,8 +1241,12 @@ pub(crate) fn exit_of(dir: &Path, started: Option<i64>, now: i64, what: &str) ->
 /// Why the running round of step `i` is past its timeout at `now` (by
 /// `grace` seconds or more): the step, its timeout and where the file sets
 /// it, and when the round started. None while it is within it, and for an
-/// owner decision, which has none.
+/// owner decision, which has none. A round of a run the owner ended is
+/// over now: it is stopped as one past its timeout is.
 fn overdue(st: &RunState, i: usize, now: i64, grace: i64) -> Option<String> {
+    if let Some(s) = &st.stopped {
+        return Some(format!("the owner ended the run on card {}", s.card));
+    }
     let p = &st.pipeline.steps[i];
     let limit = i64::from(st.pipeline.timeout_minutes(i)?) * 60;
     let started = st.steps[i].started_at.as_deref()?;

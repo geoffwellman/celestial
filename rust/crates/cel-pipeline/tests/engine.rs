@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cel_pipeline::engine::{advance, tick, Answer, CardAsk, Cards};
+use cel_pipeline::engine::{advance, end, pass, stopped_on, tick, Answer, CardAsk, Cards};
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
 use serde_json::{json, Map, Value};
@@ -1105,4 +1105,126 @@ fn a_tick_skips_finished_runs_from_their_logs_end_and_stops_at_its_budget() {
         "{r:?}"
     );
     assert!(!ws.0.join(".cel/runs/.tick-cursor.widget").exists());
+}
+
+/// THE OWNER ENDS A RUN (docs/pipelines.md "Ending a run"), on a card that
+/// asked him whether to: between steps it goes to done at once; a step
+/// running is stopped on the next pass, as one past its timeout is, and the
+/// run goes to done then. Its record names who ended it - the owner, how he
+/// answered, on which card, and why he was asked - and only the engine
+/// writes that, from a person's answer.
+#[test]
+fn the_owner_ends_a_run_wherever_it_is_and_its_record_names_him() {
+    let ws = Ws::new("ended");
+    let p = pipeline();
+    let now = t0();
+    let mut cards = Fake::default();
+    let why = "the ff app asked to stop it over A2A (task t-1)";
+    // between steps: intake has returned, implement has not started
+    let run = new_run(&ws.0, &p);
+    work(
+        &run,
+        now,
+        &[started("intake"), returned("intake", json!({"task": "x"}))],
+    );
+    advance(&run, now, &mut cards).unwrap();
+    let before = log_len(&run);
+    let said = end(&run, now, "card-9", "shell", why).unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "the owner ended widget run {} on card card-9: it is done",
+            run.id()
+        )
+    );
+    let st = run.state().unwrap();
+    assert_eq!(st.at, Position::Done);
+    assert_eq!(stopped_on(&st).as_deref(), Some("card-9"));
+    let l = lines(&run, before + 1);
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert_eq!(
+        (
+            &l[0]["event"],
+            &l[0]["by"],
+            &l[0]["card"],
+            &l[0]["via"],
+            &l[0]["note"]
+        ),
+        (
+            &json!("stopped"),
+            &json!("owner"),
+            &json!("card-9"),
+            &json!("shell"),
+            &json!(why)
+        )
+    );
+    assert_eq!(
+        (&l[1]["event"], &l[1]["to"], &l[1]["from"], &l[1]["reason"]),
+        (
+            &json!("moved"),
+            &json!("done"),
+            &json!("implement"),
+            &json!("the owner ended it on card card-9")
+        )
+    );
+    // ended once: a second answer writes nothing, and no pass moves it again
+    assert_eq!(
+        end(&run, now, "card-10", "shell", why).unwrap(),
+        format!("widget run {} is done already: nothing to end", run.id())
+    );
+    assert!(advance(&run, now, &mut cards).unwrap().is_empty());
+    assert_eq!(log_len(&run), before + 2);
+
+    // a step running: it is stopped on the steward's next pass, and only
+    // then does the run go to done; no step starts after it
+    let run = new_run(&ws.0, &p);
+    work(&run, now, &[started("intake")]);
+    assert_eq!(
+        end(&run, now, "card-11", "shell", why).unwrap(),
+        format!(
+            "the owner ended widget run {} on card card-11: intake is running, and is stopped on the steward's next pass",
+            run.id()
+        )
+    );
+    let st = run.state().unwrap();
+    assert_eq!(st.at, Position::Step(0));
+    assert_eq!(st.status(), "running");
+    assert!(matches!(
+        run.append_at("steward", now, &started("implement")),
+        Err(RunError::Refused(_))
+    ));
+    let mut hands = Started::default();
+    pass(&run, now, &mut cards, &mut hands).unwrap();
+    let st = run.state().unwrap();
+    assert_eq!(st.at, Position::Done);
+    assert_eq!(stopped_on(&st).as_deref(), Some("card-11"));
+    assert!(
+        st.steps[0]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("the owner ended the run on card card-11")),
+        "{:?}",
+        st.steps[0]
+    );
+    assert!(hands.launched.is_empty());
+
+    // only the engine writes it, from a person's answer
+    let run = new_run(&ws.0, &p);
+    let stop = Event::Stopped {
+        card: "card-12".into(),
+        via: Some("shell".into()),
+        note: None,
+    };
+    let e = run.append_at("owner", now, &stop).unwrap_err().to_string();
+    assert!(
+        e.contains("the owner's end of the run is the run engine's to write"),
+        "{e}"
+    );
+    let e = end(&run, now, "card-12", "core", why)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("ending a run is a person's answer"), "{e}");
+    let st = run.state().unwrap();
+    assert!(st.stopped.is_none());
+    assert_eq!(st.status(), "new");
 }

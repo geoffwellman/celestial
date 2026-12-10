@@ -830,7 +830,8 @@ fn start_runs(args: &[String]) -> Result<(), String> {
                 "steward",
             )
         },
-        &|ws, c| cel_pipeline::engine::Cards::ask(&mut cel_pipeline::Decide::new(ws), c),
+        &mut |ws| Box::new(cel_pipeline::Decide::new(ws)),
+        cel_format::time::epoch_secs(),
     )?;
     for l in said {
         println!("{l}");

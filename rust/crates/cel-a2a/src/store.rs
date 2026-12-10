@@ -510,6 +510,33 @@ pub struct Task {
     /// true once start-runs has looked for a run made for it all the same.
     #[serde(default)]
     pub run_sought: bool,
+    /// Whether its run is to end, the owner's to say on a card: asked when
+    /// the peer cancels a task that is a run, or when a run was made for a
+    /// task the peer canceled before its link (runs.rs "start_runs").
+    #[serde(default)]
+    pub stop: Option<StopAsk>,
+}
+
+/// Asking the owner whether a task's run ends: his card, once filed, and
+/// what he answered.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopAsk {
+    /// His decision card about it; empty until it is filed.
+    #[serde(default)]
+    pub card: String,
+    /// He answered: the run goes on.
+    #[serde(default)]
+    pub kept: bool,
+    /// He answered: the run ends.
+    #[serde(default)]
+    pub ended: bool,
+}
+
+impl StopAsk {
+    /// Still waiting on the owner's answer.
+    pub fn open(&self) -> bool {
+        !self.kept && !self.ended
+    }
 }
 
 /// A task's run: the workspace folder it is kept in, its product and id.
@@ -546,6 +573,7 @@ impl Task {
             workspace: String::new(),
             run: None,
             run_sought: false,
+            stop: None,
         }
     }
 

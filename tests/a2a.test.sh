@@ -547,12 +547,14 @@ _task() { _rpc GetTask "$(jq -cn --arg i "$1" '{id: $i}')"; }
 
 # The steward starts the task's run; GetTask and the stream say what the run
 # says. Its owner decision files his card: the task asks for input with the
-# card's question; the peer's own words answer no card of his, and a cancel
-# ends no run; his answer moves the run on - and the task, in its context.
+# card's question; the peer's own words answer no card of his, and its
+# cancel ends no run - it asks the owner, on one card the steward files,
+# which no agent can answer; his "keep it running" is told to the peer; his
+# answer on the run's own card moves it on - and the task, in its context.
 test_a2a_a_task_for_a_product_is_a_run_read_from_the_run_and_the_owners_answer_resumes_it() {
   _a2a || { _done; return 1; }
   _a2a_ws "owner, a2a"
-  local first id out run card r rc=0
+  local first id out run card stop r n rc=0
   _stream "$T/s" 60 "$(_msg 'Ship the blue widget' '{"contextId":"ctx-9","metadata":{"skill":"handoff","product":"widget"}}')"
   _until "grep -q '^data:' '$T/s'" || { echo "no first event"; _done; return 1; }
   first="$(_events "$T/s" | head -1)"
@@ -599,10 +601,37 @@ test_a2a_a_task_for_a_product_is_a_run_read_from_the_run_and_the_owners_answer_r
   done
   _wtick >/dev/null 2>&1
   jq -e '.result.status.state == "TASK_STATE_INPUT_REQUIRED"' <<<"$(_task "$id")" >/dev/null || { _done; return 1; }
-  # a peer's cancel ends no run, and core's reply sets no state of it
+  # a peer's cancel ends no run: it asks the owner, once
+  for n in 1 2; do
+    r="$(_rpc CancelTask "$(jq -cn --arg i "$id" '{id: $i}')")"
+    jq -e --arg run "$run" '.result.status.state == "TASK_STATE_INPUT_REQUIRED"
+      and (.result.status.message.parts[0].text | contains("You asked to stop widget run " + $run + ": the owner is being asked on a decision card"))' \
+      <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  done
+  out="$(_start_runs 2>&1)" || { echo "$out"; _done; return 1; }
+  assert_contains "$out" "task $id (from the ff app) asks to stop widget run $run: the owner is asked on card " || { _done; return 1; }
+  stop="$(sed -n 's/.* asked on card \([^ ]*\) whether to end it.*/\1/p' <<<"$out")"
+  [ -n "$stop" ] && [ "$stop" != "$card" ] || { echo "no stop card: $out"; _done; return 1; }
+  jq -se --arg c "$stop" --arg run "$run" '[.[] | select(.id == $c)] | length == 1 and (.[0] | tostring | contains("The ff app asks to stop widget run " + $run))' \
+    "$CEL_INBOX_DIR/demo.jsonl" >/dev/null || { _mail; _done; return 1; }
+  assert_eq "$(_start_runs 2>&1)" "" || { _done; return 1; }
+  # no agent answers it: the answer is refused, and the run goes on
+  out="$(CEL_ROLE=solo CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$stop" --option 1 --by owner 2>&1)" \
+    && { echo "an agent answered the stop card: $out"; _done; return 1; }
+  assert_eq "$(_start_runs 2>&1)" "" || { _done; return 1; }
+  jq -e '.status == "running"' <<<"$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$run" --json)" >/dev/null \
+    || { echo "the run moved on an agent's answer"; _done; return 1; }
+  # the owner keeps it running: the peer is told, and asking again files nothing
+  out="$(CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$stop" --option 2 --by owner 2>&1)" \
+    || { echo "cel decide answer failed: $out"; _done; return 1; }
+  out="$(_start_runs 2>&1)" || { echo "$out"; _done; return 1; }
+  assert_contains "$out" "the owner keeps widget run $run running (card $stop)" || { _done; return 1; }
   r="$(_rpc CancelTask "$(jq -cn --arg i "$id" '{id: $i}')")"
-  jq -e '.error.code == -32002 and (.error.message | contains("ends only by its pipeline or by the owner'"'"'s own answer"))' \
+  jq -e --arg run "$run" '.result.status.state == "TASK_STATE_INPUT_REQUIRED"
+    and (.result.status.message.parts[0].text | endswith("You asked to stop widget run " + $run + ": the owner kept it running."))' \
     <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  assert_eq "$(_start_runs 2>&1)" "" || { _done; return 1; }
+  # core's reply sets no state of it
   out="$(_core reply "$id" "done" 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "core's reply set the task"; _done; return 1; }
   assert_contains "$out" "its state is the run's" || { _done; return 1; }

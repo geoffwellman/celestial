@@ -14,11 +14,12 @@
 
 use std::path::{Path, PathBuf};
 
+use cel_pipeline::engine::{self, Heard};
 use cel_pipeline::start::NotStarted;
-use cel_pipeline::{engine, A2aTask, Position, Run, RunError, RunState, StepStatus};
+use cel_pipeline::{A2aTask, Position, Run, RunError, RunState, StepStatus};
 use serde_json::{json, Value};
 
-use crate::store::{self, RunLink, Task};
+use crate::store::{self, RunLink, StopAsk, Task};
 
 /// What a task says while its run is as it is: its state, its status
 /// message, the owner's card it waits on, and - once the run is done - its
@@ -54,7 +55,8 @@ impl Followed {
 /// | `halted`, waiting on the owner's card about its record | INPUT_REQUIRED, the card's question |
 /// | `halted`, its card not yet filed | WORKING |
 /// | `halted` for good (the owner ended it) | FAILED |
-/// | `done`, by the owner's `stop` on a card | CANCELED |
+/// | ended by the owner, the step it is at still being stopped | WORKING |
+/// | `done`, by the owner's `stop` on a card, or his end of it | CANCELED |
 /// | `done` | COMPLETED, its output and verdicts as artifacts |
 pub fn status_of(st: &RunState) -> Followed {
     let name = format!("{} run {}", st.product, st.id);
@@ -78,6 +80,15 @@ pub fn status_of(st: &RunState) -> Followed {
                 format!("{name} is halted - {why}; the owner's card about it is being filed"),
             ),
         };
+    }
+    if let (Some(s), Position::Step(i)) = (&st.stopped, st.at) {
+        return Followed::new(
+            store::WORKING,
+            format!(
+                "The owner ended {name} on his decision card {}: {}, the step it is at, is being stopped.",
+                s.card, st.pipeline.steps[i].id
+            ),
+        );
     }
     match st.at {
         Position::Done => match engine::stopped_on(st) {
@@ -192,8 +203,9 @@ fn run_state(l: &RunLink) -> Result<Option<RunState>, String> {
     }
 }
 
-/// Reads a task's run and follows it ([`Task::follow`]). True when the task
-/// changed; false for a task with no run.
+/// Reads a task's run and follows it ([`Task::follow`]), saying what has
+/// become of the peer's ask to stop it ([`asked_to_stop`]). True when the
+/// task changed; false for a task with no run.
 pub fn observe(t: &mut Task) -> Result<bool, String> {
     let Some(l) = t.run.clone() else {
         return Ok(false);
@@ -201,7 +213,7 @@ pub fn observe(t: &mut Task) -> Result<bool, String> {
     if store::terminal(&t.state) {
         return Ok(false);
     }
-    let f = match run_state(&l)? {
+    let mut f = match run_state(&l)? {
         Some(st) => status_of(&st),
         None => Followed::new(
             store::FAILED,
@@ -211,7 +223,29 @@ pub fn observe(t: &mut Task) -> Result<bool, String> {
             ),
         ),
     };
+    let stop = t.stop.as_ref().filter(|s| !s.ended);
+    if let (Some(s), false) = (stop, store::terminal(f.state)) {
+        f.text = format!("{} {}", f.text, asked_to_stop(&l, s));
+    }
     Ok(t.follow(&f))
+}
+
+/// What the peer is told of its ask to stop the run: the owner is being
+/// asked, is asked on his card, or kept it running. Once he ends it, the
+/// run's own state says so.
+fn asked_to_stop(l: &RunLink, s: &StopAsk) -> String {
+    let name = format!("{} run {}", l.product, l.id);
+    if s.kept {
+        return format!("You asked to stop {name}: the owner kept it running.");
+    }
+    match s.card.as_str() {
+        "" => format!(
+            "You asked to stop {name}: the owner is being asked on a decision card, and it goes on until he answers."
+        ),
+        c => format!(
+            "You asked to stop {name}: the owner is asked on his decision card {c}, and it goes on until he answers."
+        ),
+    }
 }
 
 /// Task `id` as its run says it is now, written back when that changed it:
@@ -354,31 +388,96 @@ pub fn one_at_a_time(open: &Task) -> String {
     )
 }
 
-/// The card that tells the owner of a run no task follows: made for a task
-/// that ended (the peer canceled it) before its run was linked.
-fn orphan_card(t: &Task, run: &Run) -> engine::CardAsk {
-    let name = format!("{} run {}", run.product(), run.id());
+/// A PEER'S CANCEL OF TASK `t`, A RUN: not the peer's to end. The owner is
+/// asked whether it ends, once - the steward files his card
+/// ([`start_runs`]) - and the task says so; a repeated cancel asks nothing
+/// more. True when he is asked now. Under the store's lock.
+pub fn ask_to_stop(t: &mut Task) -> bool {
+    let asked = t.stop.is_none();
+    if asked {
+        t.stop = Some(StopAsk::default());
+    }
+    if let Err(e) = observe(t) {
+        eprintln!("cel a2a: task {}: its run could not be read now: {e}", t.id);
+    }
+    asked
+}
+
+/// The options of the owner's card about ending a task's run.
+pub const END_IT: &str = "end it";
+pub const KEEP_IT: &str = "keep it running";
+
+/// THE OWNER'S CARD ABOUT ENDING A TASK'S RUN `l`: the peer asked to stop
+/// it (CancelTask), or canceled its task before the run was linked to it
+/// (the task is CANCELED). `note`, when it is filed again, says why.
+fn stop_card(t: &Task, l: &RunLink, note: Option<&str>) -> engine::CardAsk {
+    let name = format!("{} run {}", l.product, l.id);
+    let (title, happened) = if store::terminal(&t.state) {
+        (
+            format!("{name} was started for a task the {} app canceled", t.peer),
+            format!(
+                "The {} app asked for {name} over A2A (task {}) and canceled the task before its run was linked to it. The run goes on as any run until you answer: by its pipeline, held to its budget, checkpoint and land step.",
+                t.peer, t.id
+            ),
+        )
+    } else {
+        (
+            format!("The {} app asks to stop {name}", t.peer),
+            format!(
+                "The {} app asked for {name} over A2A (task {}), and now asks to stop it. The run goes on until you answer, and the app is told what you chose.",
+                t.peer, t.id
+            ),
+        )
+    };
     engine::CardAsk {
-        asker: format!("{}-orch", run.product()),
-        title: format!("{name} was started for a task the {} app canceled", t.peer),
-        happened: format!(
-            "The {} app asked for {name} over A2A (task {}) and canceled the task before its run was linked to it. The run goes on as any run: by its pipeline, held to its budget, checkpoint and land step.",
-            t.peer, t.id
-        ),
-        choice: format!("Keep {name}, or end it?"),
+        asker: format!("{}-orch", l.product),
+        title,
+        happened: match note {
+            Some(n) => format!("{n} {happened}"),
+            None => happened,
+        },
+        choice: format!("End {name}, or keep it running?"),
         options: vec![
-            ("keep".into(), "nothing changes: the run goes on".into()),
             (
-                "end it".into(),
-                format!("{}-orch ends it at its next decision card", run.product()),
+                END_IT.into(),
+                "the run ends now: a step it is running is stopped first, and nothing more of it runs".into(),
+            ),
+            (
+                KEEP_IT.into(),
+                "nothing changes: the run goes on, as any run".into(),
             ),
         ],
         if_ignored: "the run goes on, as any run".into(),
-        group_key: format!("a2a-orphan-{}", run.id()),
+        group_key: format!("a2a-stop-{}", l.id),
         recommend: None,
         urgent: false,
     }
 }
+
+/// Why the owner was asked to end task `t`'s run, as the run's record
+/// keeps it.
+fn stop_why(t: &Task) -> String {
+    if store::terminal(&t.state) {
+        format!(
+            "the {} app canceled its task {} before the run was linked to it",
+            t.peer, t.id
+        )
+    } else {
+        format!(
+            "the {} app asked over A2A to stop it (task {})",
+            t.peer, t.id
+        )
+    }
+}
+
+/// A task whose run the owner has still to be asked about, or to answer.
+fn stop_open(t: &Task) -> bool {
+    t.run.is_some() && t.stop.as_ref().is_some_and(StopAsk::open)
+}
+
+/// The owner's decision cards in workspace `ws`: `cel decide`'s, or a
+/// test's.
+pub type CardsIn<'a> = &'a mut dyn FnMut(&Path) -> Box<dyn engine::Cards>;
 
 /// `cel a2a start-runs`, the steward's: starts the run each task that
 /// names a product is waiting for, in the workspace it was asked in
@@ -391,12 +490,14 @@ fn orphan_card(t: &Task, run: &Run) -> engine::CardAsk {
 /// said); one whose workspace or runs cannot be read now waits for the next
 /// pass; a second for a peer's product while its first runs is FAILED. A
 /// canceled task a run was made for all the same (a stop between making it
-/// and linking it) is linked to it, and the owner is told on a card
-/// (`card`). What it did, a line each.
+/// and linking it) is linked to it. Then the owner's card about ending a
+/// task's run, for each that asks it ([`stop_pass`], `cards`, at `now`):
+/// filed, or its answer followed. What it did, a line each.
 pub fn start_runs(
     ws_of: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
     start: &dyn Fn(&Path, &Task, &A2aTask) -> Result<Run, NotStarted>,
-    card: &dyn Fn(&Path, &engine::CardAsk) -> Result<String, String>,
+    cards: CardsIn,
+    now: i64,
 ) -> Result<Vec<String>, String> {
     store::check_store()?;
     let lock_err = |e: std::io::Error| format!("cannot lock {}: {e}", store::root().display());
@@ -428,7 +529,7 @@ pub fn start_runs(
             continue;
         };
         if unsought(&x) {
-            if let Some(line) = sought(&mut x, ws.as_deref(), card) {
+            if let Some(line) = sought(&mut x, ws.as_deref()) {
                 said.push(line);
             }
             continue;
@@ -490,18 +591,29 @@ pub fn start_runs(
             "reason": started.as_ref().err().map(ToString::to_string)}));
         said.push(line);
     }
+    for t in store::all_tasks().into_iter().filter(stop_open) {
+        let _l = store::lock().map_err(lock_err)?;
+        let Some(mut x) = store::load_task(&t.id)? else {
+            continue;
+        };
+        if !stop_open(&x) {
+            continue;
+        }
+        let line = stop_pass(&mut x, now, cards);
+        if let Err(e) = store::save_task(&x) {
+            said.push(format!("task {}: {e}", x.id));
+            continue;
+        }
+        said.extend(line);
+    }
     Ok(said)
 }
 
 /// A canceled task's run, made for it all the same and never linked: the
-/// task is linked to it (so it is looked for once), the audit says so, and
-/// the owner is told on a card. Under the store's lock. The line said, if
-/// any.
-fn sought(
-    x: &mut Task,
-    ws: Option<&Path>,
-    card: &dyn Fn(&Path, &engine::CardAsk) -> Result<String, String>,
-) -> Option<String> {
+/// task is linked to it (so it is looked for once), and the owner is to
+/// be asked whether it ends ([`stop_pass`]). Under the store's lock. The
+/// line said, if any.
+fn sought(x: &mut Task, ws: Option<&Path>) -> Option<String> {
     let ws = ws?;
     let run = match existing_run(ws, x) {
         Ok(r) => r,
@@ -513,29 +625,154 @@ fn sought(
         }
     };
     x.run_sought = true;
-    let line = run.as_ref().map(|run| {
+    if let Some(run) = &run {
         x.run = Some(RunLink {
             ws: ws.to_string_lossy().into_owned(),
             product: run.product().to_string(),
             id: run.id().to_string(),
         });
-        let filed = card(ws, &orphan_card(x, run));
-        store::audit(json!({"by": "steward", "verb": "start-runs", "task": x.id,
-            "run": run.id(), "decision": "orphan",
-            "card": filed.as_ref().ok(), "reason": filed.as_ref().err()}));
-        match filed {
-            Ok(c) => format!(
-                "task {} (from the {} app) was canceled, but {} run {} was made for it: the owner is told on card {c}",
-                x.id, x.peer, run.product(), run.id()
-            ),
-            Err(e) => format!(
-                "task {} (from the {} app) was canceled, but {} run {} was made for it, and the owner's card could not be filed: {e}",
-                x.id, x.peer, run.product(), run.id()
-            ),
-        }
-    });
-    if let Err(e) = store::save_task(x) {
-        return Some(format!("task {}: {e}", x.id));
+        x.stop = Some(StopAsk::default());
     }
-    line
+    store::save_task(x)
+        .err()
+        .map(|e| format!("task {}: {e}", x.id))
+}
+
+/// THE OWNER'S ANSWER ON ENDING A TASK'S RUN, under the store's lock: his
+/// card ([`stop_card`]) filed once - its id kept on the task, so never a
+/// second - then read each pass, as the engine reads its own cards. A
+/// person's "end it" ends the run ([`engine::end`]: its record names him,
+/// the card, and why he was asked); "keep it running" leaves it, and the
+/// peer is told; an answer that is neither, or not a person's, files the
+/// card again saying so. A run that has ended meanwhile has nothing left
+/// to end. The line said, if any.
+fn stop_pass(x: &mut Task, now: i64, cards: CardsIn) -> Option<String> {
+    let l = x.run.clone()?;
+    let name = format!("{} run {}", l.product, l.id);
+    let from = format!("task {} (from the {} app)", x.id, x.peer);
+    let read =
+        Run::open(Path::new(&l.ws), &l.product, &l.id).and_then(|r| r.state().map(|s| (r, s)));
+    let (run, st) = match read {
+        Ok(rs) => rs,
+        Err(e) => {
+            let later = "the owner is asked about it on a later pass";
+            return Some(format!("{from}: {name} cannot be read now ({e}) - {later}"));
+        }
+    };
+    let ended = st.halt.as_ref().is_some_and(|h| h.ended) || st.stopped.is_some();
+    if st.at == Position::Done || ended {
+        x.stop = None;
+        if let Err(e) = observe(x) {
+            eprintln!("cel a2a: task {}: its run could not be read now: {e}", x.id);
+        }
+        return Some(format!(
+            "{from}: {name} has ended, so the owner is not asked to end it"
+        ));
+    }
+    let mut c = cards(Path::new(&l.ws));
+    let s = x.stop.clone().unwrap_or_default();
+    if s.card.is_empty() {
+        return Some(file_stop(x, &l, c.as_mut(), None));
+    }
+    let answer = match c.answer(&s.card) {
+        Ok(a) => engine::heard(a),
+        Err(e) => {
+            return Some(format!(
+                "{from}: card {} could not be read: {e} - read again on a later pass",
+                s.card
+            ))
+        }
+    };
+    let decided = |x: &mut Task, how: &str, s: StopAsk| {
+        store::audit(json!({"by": "steward", "verb": "start-runs", "task": x.id,
+            "run": l.id, "decision": how, "card": s.card}));
+        x.stop = Some(s);
+        if let Err(e) = observe(x) {
+            eprintln!("cel a2a: task {}: its run could not be read now: {e}", x.id);
+        }
+    };
+    match answer {
+        Heard::Open => None,
+        Heard::NotAPerson(via) => Some(file_stop(
+            x,
+            &l,
+            c.as_mut(),
+            Some(&engine::not_a_person(&s.card, &via)),
+        )),
+        Heard::Chose(a, via) if engine::is(&a, END_IT) => {
+            match engine::end(&run, now, &s.card, &via, &stop_why(x)) {
+                Ok(said) => {
+                    decided(x, "ended", StopAsk { ended: true, ..s });
+                    Some(format!("{from}: {said}"))
+                }
+                Err(e) => Some(format!(
+                    "{from}: {name} could not be ended now ({e}) - ended on a later pass"
+                )),
+            }
+        }
+        Heard::Chose(a, _) if engine::is(&a, KEEP_IT) => {
+            let card = s.card.clone();
+            decided(x, "kept", StopAsk { kept: true, ..s });
+            Some(format!(
+                "{from}: the owner keeps {name} running (card {card})"
+            ))
+        }
+        Heard::Chose(a, _) => Some(file_stop(
+            x,
+            &l,
+            c.as_mut(),
+            Some(&format!(
+                "Your answer on card {}, \"{a}\", is neither {END_IT} nor {KEEP_IT}.",
+                s.card
+            )),
+        )),
+        Heard::Closed(w) => Some(file_stop(
+            x,
+            &l,
+            c.as_mut(),
+            Some(&format!("Card {} was closed with no answer ({w}).", s.card)),
+        )),
+    }
+}
+
+/// Files the owner's card about ending task `x`'s run `l` (again, with
+/// `note`), and keeps its id on the task; the audit says so. The line.
+fn file_stop(
+    x: &mut Task,
+    l: &RunLink,
+    cards: &mut dyn engine::Cards,
+    note: Option<&str>,
+) -> String {
+    let name = format!("{} run {}", l.product, l.id);
+    let canceled = store::terminal(&x.state);
+    let filed = cards.ask(&stop_card(x, l, note));
+    store::audit(json!({"by": "steward", "verb": "start-runs", "task": x.id,
+        "run": l.id, "decision": if canceled { "orphan" } else { "stop-asked" },
+        "card": filed.as_ref().ok(), "reason": filed.as_ref().err()}));
+    let what = if canceled {
+        format!(
+            "task {} (from the {} app) was canceled, but {name} was made for it",
+            x.id, x.peer
+        )
+    } else {
+        format!(
+            "task {} (from the {} app) asks to stop {name}",
+            x.id, x.peer
+        )
+    };
+    match filed {
+        Ok(c) => {
+            x.stop = Some(StopAsk {
+                card: c.clone(),
+                ..StopAsk::default()
+            });
+            if let Err(e) = observe(x) {
+                eprintln!("cel a2a: task {}: its run could not be read now: {e}", x.id);
+            }
+            format!("{what}: the owner is asked on card {c} whether to end it")
+        }
+        Err(e) => {
+            format!("{what}, and the owner's card could not be filed: {e} - filed on a later pass")
+        }
+    }
 }
