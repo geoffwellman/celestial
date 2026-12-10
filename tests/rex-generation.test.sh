@@ -12,6 +12,8 @@ _rg_setup() {
   export CEL_INBOX_DIR="$RT/inbox" CEL_REGISTRY="$RT/registry.yaml" CEL_STEWARD_STATE="$RT/steward-state"
   export CEL_REX_RESUME_SETTLE_SECS=0 CEL_REX_RESUME_RETRY_SECS=0 CEL_REX_ADMIT_POLLS=100 CEL_REX_SERVER_WAIT_TENTHS=20 REXT_LOG="$RT/relaunched" CEL_INBOX_NOTIFY=0
   export REXT_SRV="$RT/srv" REXT_CALLS="$RT/calls"
+  # A restored terminal's shell is the user's login shell: zsh, as fake Rex says.
+  export CEL_REX_LOGIN_SHELL=zsh
   # The reviewer registry and gc's retirement counts a restore reconciles.
   export CEL_REVIEWERS_STATE="$RT/reviewers.json" CEL_GC_RETIRE_STATE="$RT/retire.json"
   _STEWARD_STATE="$CEL_STEWARD_STATE"
@@ -29,14 +31,32 @@ _rg_setup() {
   # The old server: tailnet on, API revision 0, persistent.
   printf instance-A > "$REXT_SRV/instance"; printf running > "$REXT_SRV/tailscale"
   printf 0 > "$REXT_SRV/api"; printf v1 > "$REXT_SRV/version"; printf false > "$REXT_SRV/exit_empty"
-  # The Rex server. Sessions are files <id>: "<label>\t<block>\t<runtime pid|>".
-  # An --exit-empty server exits when its last session closes.
+  # The Rex server. Sessions are files <id>, one line per terminal:
+  # "<label>\t<block>\t<pid|>\t<window|>\t<kind|>" - window "w" when empty;
+  # kind "shell" a login shell Rex restored there (zsh, idle unless a real
+  # child runs under it; $REXT_SRV/busy.<block> names a program in front of
+  # it), else the program <pid> runs. The label is the first line's. A
+  # session whose last terminal closes keeps a line with no block. Closes and
+  # kills are recorded in $REXT_CALLS. An --exit-empty server exits when its
+  # last session closes.
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
 [ "$1" = --autostart=false ] || { echo "autostart was not refused: $*" >&2; exit 9; }
 shift
 S="$REXT_SRV"
 [ -s "$S/instance" ] || exit 1
+opt() { local f="$1"; shift; while [ $# -gt 0 ]; do [ "$1" = "$f" ] && { printf '%s' "${2:-}"; return 0; }; shift; done; return 1; }
+windows() { # <session-file> [window] -> the windows, as Rex lists them
+  awk -F'\t' -v w="${2:-}" '$2 != "" { win = ($4 == "" ? "w" : $4); if (w == "" || w == win) print win "\t" $2 }' "$1" \
+    | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t")) | group_by(.[0])
+        | map({window_id: .[0][0], layers: [{blocks: map({block_id: .[1]})}]})'
+}
+drop() { # <session-file> <awk condition on $2 (block) / $4 (window)>: closes those terminals
+  local f="$1" l rest
+  awk -F'\t' "$2"' { print $3 }' "$f" | while read -r p; do [ -z "$p" ] || { pkill -P "$p"; kill "$p"; } 2>/dev/null; done
+  l="$(head -n 1 "$f" | cut -f1)"; rest="$(awk -F'\t' "!($2)" "$f" | awk -F'\t' '$2 != ""')"
+  if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$f"; else printf '%s\t\t\t\t\n' "$l" > "$f"; fi
+}
 case "$*" in
   'server status --json')
     jq -n --arg i "$(cat "$S/instance")" --arg t "$(cat "$S/tailscale")" --argjson a "$(cat "$S/api")" \
@@ -45,27 +65,45 @@ case "$*" in
   'server tailscale on') echo 'tailscale on' >> "$REXT_CALLS"; printf running > "$S/tailscale" ;;
   'ls --json')
     for f in "$S"/sess/*; do [ -f "$f" ] || continue
-      IFS=$'\t' read -r l b p < "$f"; jq -nc --arg s "${f##*/}" --arg l "$l" '{session_id:$s,label:$l}'
+      jq -nc --arg s "${f##*/}" --arg l "$(head -n 1 "$f" | cut -f1)" '{session_id:$s,label:$l}'
     done | jq -sc '{sessions: .}' ;;
   'session inspect '*' --json')
     f="$S/sess/$3"; [ -f "$f" ] || exit 1
-    IFS=$'\t' read -r l b p < "$f"
-    # block "none": a session whose topology shows no block at all
-    if [ "$b" = none ]; then jq -n --arg s "$3" '{session_id:$s, windows:[{window_id:"w", layers:[{blocks:[]}]}]}'
-    else jq -n --arg s "$3" --arg b "$b" '{session_id:$s, windows:[{window_id:"w", layers:[{blocks:[{block_id:$b}]}]}]}'; fi ;;
-  'block call process {} -s '*)
-    f="$S/sess/$6"; [ -f "$f" ] || exit 1
-    IFS=$'\t' read -r l b p < "$f"
-    # blocks "omits"/"errors": reports that do not name child and foreground
-    # as null, or carry an error
-    if [ "$b" = omits ]; then printf '{"last_exit":{"exit_code":0}}\n'
-    elif [ "$b" = errors ]; then printf '{"child":null,"foreground":null,"error":{"code":"internal"}}\n'
-    elif [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then jq -n --argjson p "$p" '{child:{pid:$p},foreground:{pid:$p},last_exit:null}'
-    else printf '{"child":null,"foreground":null,"last_exit":{"exit_code":0}}\n'; fi ;;
+    jq -n --arg s "$3" --argjson w "$(windows "$f")" '{session_id:$s, windows:$w}' ;;
+  'window inspect '*)
+    f="$S/sess/$(opt -s "$@")"; [ -f "$f" ] || exit 1
+    jq -ne --arg s "${f##*/}" --argjson w "$(windows "$f" "$3")" '$w[0] // empty | {session_id:$s} + .' ;;
+  'window ls '*)
+    f="$S/sess/$(opt -s "$@")"; [ -f "$f" ] || exit 1
+    jq -n --arg s "${f##*/}" --argjson w "$(windows "$f")" '{session_id:$s, windows:($w | map({window_id}))}' ;;
+  'window close '*)
+    s="$(opt -s "$@")"; w="${*: -1}"; f="$S/sess/$s"
+    [ -f "$f" ] && [ "$(windows "$f" "$w")" != '[]' ] || exit 1
+    echo "window close $s $w" >> "$REXT_CALLS"
+    drop "$f" "(\$4 == \"$w\" || (\$4 == \"\" && \"$w\" == \"w\"))" ;;
+  'block call process {} '*)
+    f="$S/sess/$(opt -s "$@")"; w="$(opt -w "$@")"; b="$(opt -b "$@")"; [ -f "$f" ] || exit 1
+    # read through a separator that is not whitespace, so an empty field stays one
+    IFS=$'\x1f' read -r l bb p win k < <(awk -F'\t' -v OFS=$'\x1f' -v b="$b" -v w="$w" '$2 == b && (w == "" || w == ($4 == "" ? "w" : $4)) { $1 = $1; print }' "$f")
+    [ -n "$bb" ] || exit 1
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+      if [ "$k" = shell ]; then
+        fg="$p" fn=zsh; if [ -s "$S/busy.$b" ]; then fg=$((p + 1)) fn="$(cat "$S/busy.$b")"; fi
+        jq -n --argjson p "$p" --argjson f "$fg" --arg fn "$fn" \
+          '{last_exit:null, child:{pid:$p, name:"zsh", path:"/usr/bin/zsh"}, foreground:{pid:$f, name:$fn}}'
+      else jq -n --argjson p "$p" '{child:{pid:$p, name:"runtime"},foreground:{pid:$p, name:"runtime"},last_exit:null}'; fi
+    else printf '{"last_exit":{"exit_code":0}}\n'; fi ;;
+  'block close '*)
+    s="$(opt -s "$@")"; b="${*: -1}"; f="$S/sess/$s"
+    [ -f "$f" ] && awk -F'\t' -v b="$b" '$2 == b { found = 1 } END { exit !found }' "$f" || exit 1
+    echo "block close $s $b" >> "$REXT_CALLS"
+    drop "$f" "\$2 == \"$b\"" ;;
   # What the terminal last showed (an OpenCode launcher's refusal line).
   'capture -s '*) cat "$S/capture" 2>/dev/null ;;
   'kill '*)
-    echo "kill $2" >> "$REXT_CALLS"; [ ! -e "$S/kill-fails" ] || exit 1; rm -f "$S/sess/$2"
+    echo "kill $2" >> "$REXT_CALLS"; [ ! -e "$S/kill-fails" ] || exit 1
+    [ ! -f "$S/sess/$2" ] || drop "$S/sess/$2" 1
+    rm -f "$S/sess/$2"
     if [ "$(cat "$S/exit_empty")" = true ] && [ -z "$(ls "$S/sess")" ]; then : > "$S/instance"; fi ;;
   *) exit 1 ;;
 esac
@@ -146,11 +184,21 @@ case "$attempt" in
   *) sleep 300 >/dev/null 2>&1 & ;;
 esac
 pid=$!
-printf '%s\tblock:new\t%s\n' "$name" "$pid" > "$REXT_SRV/sess/session:new-$name"
-s="$(cat "/proc/$pid/stat")"; s="${s##*) }"; set -- $s
-jq --argjson p "$pid" --arg s "${20}" --arg a "$agent" --arg n "$name" \
-  '.pid=$p | .pid_start=$s | .agent_status="working" | .agent=$a
-   | if $a == "opencode" then .rex_session=("session:new-" + $n) | .rex_block="block:new" | .pane_id=("rex/session:new-" + $n + "/block:new") else . end' \
+# An omp launch comes back in its own session, a new terminal beside its old
+# one in that window (which the played launch leaves as it is); an OpenCode
+# one, or one whose session is gone, in a new session.
+s="$(jq -r '.rex_session // ""' "$REXT_SRV/receipt-$name")"; b="$(jq -r '.rex_block // ""' "$REXT_SRV/receipt-$name")"
+if [ "$agent" = omp ] && [ -n "$s" ] && [ -f "$REXT_SRV/sess/$s" ]; then
+  w="$(awk -F'\t' -v b="$b" '$2 == b { print $4 }' "$REXT_SRV/sess/$s")"
+  printf '%s\tblock:new-%s\t%s\t%s\t\n' "$name" "$name" "$pid" "$w" >> "$REXT_SRV/sess/$s"
+  b="block:new-$name"
+else
+  s="session:new-$name" b=block:new
+  printf '%s\t%s\t%s\n' "$name" "$b" "$pid" > "$REXT_SRV/sess/$s"
+fi
+st="$(cat "/proc/$pid/stat")"; st="${st##*) }"; set -- $st
+jq --argjson p "$pid" --arg st "${20}" --arg a "$agent" --arg s "$s" --arg b "$b" \
+  '.pid=$p | .pid_start=$st | .agent_status="working" | .agent=$a | .rex_session=$s | .rex_block=$b | .pane_id=("rex/" + $s + "/" + $b)' \
   "$REXT_SRV/receipt-$name" > "$CEL_REX_STATE/$name.tmp" && mv "$CEL_REX_STATE/$name.tmp" "$CEL_REX_STATE/$name.json"
 case "$attempt" in raced:*) echo "${attempt#raced:}" >&2; exit 1 ;; esac
 SH
@@ -165,16 +213,24 @@ SH
 }
 
 _rg_down() {
-  local f
+  local f p
   for f in "$CEL_REX_STATE"/*.json; do
     if [ -f "$f" ] && _rex_live "$f"; then kill "$(jq -r .pid "$f")" 2>/dev/null || true; fi
   done
   [ -z "${RG_PIDS:-}" ] || kill $RG_PIDS 2>/dev/null || true
-  unset CEL_REX_STATE CEL_REX_BIN CEL_ORCH_SESSIONS CEL_INBOX_DIR CEL_REGISTRY CEL_STEWARD_STATE REXT_LOG REXT_SRV REXT_CALLS
+  for p in $(cat "$RT/shell-pids" 2>/dev/null); do { pkill -P "$p"; kill "$p"; } 2>/dev/null || true; done
+  unset CEL_REX_STATE CEL_REX_BIN CEL_ORCH_SESSIONS CEL_INBOX_DIR CEL_REGISTRY CEL_STEWARD_STATE REXT_LOG REXT_SRV REXT_CALLS CEL_REX_LOGIN_SHELL
   rm -rf "$RT"
 }
 
 _rg_detached_sleep() { sleep 300 >/dev/null 2>&1 & printf '%s' "$!"; }
+# A detached shell running a background job of its own (a real child).
+_rg_detached_job() {
+  local p i
+  p="$(/bin/sh -c 'sleep 300 & wait' >/dev/null 2>&1 & printf '%s' "$!")"
+  for ((i = 0; i < 100; i++)); do [ -z "$(cat /proc/"$p"/task/*/children 2>/dev/null)" ] || break; sleep 0.05; done
+  printf '%s' "$p"
+}
 
 # A live managed launch in its own Rex session: a real process, its receipt
 # and (when resumable) its relaunch line and saved session.
@@ -211,10 +267,13 @@ _rg_pr() { # <n> <open|merged|closed>
 }
 
 # Everything the server ran ends with it. The server that answers next is a
-# client autostart: --exit-empty, no tailnet, API revision 10, and its old
-# sessions restored as empty shells under the same labels. "" = none answers.
+# client autostart: --exit-empty, no tailnet, API revision 10, and every saved
+# session back under the same session, window and block ids, each terminal
+# running a fresh login shell (a real idle process; one with a background job
+# where $REXT_SRV/bgjob.<block> exists) - as a real Rex restart leaves them.
+# "" = none answers.
 _rg_server_restart() { # <new-instance|"">
-  local f i l b p
+  local f i l b p w k
   for f in "$CEL_REX_STATE"/*.json; do
     if [ -f "$f" ]; then kill "$(jq -r .pid "$f")" 2>/dev/null || true; fi
   done
@@ -223,9 +282,14 @@ _rg_server_restart() { # <new-instance|"">
   done
   for f in "$REXT_SRV"/sess/*; do
     [ -f "$f" ] || continue
-    IFS=$'\t' read -r l b p < "$f"
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then kill "$p"; fi
-    printf '%s\t%s\t\n' "$l" "$b" > "$f"
+    while IFS=$'\x1f' read -r l b p w k; do
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then { pkill -P "$p"; kill "$p"; } 2>/dev/null || true; fi
+      if [ -z "$b" ]; then printf '%s\t\t\t\t\n' "$l"; continue; fi
+      if [ -e "$REXT_SRV/bgjob.$b" ]; then p="$(_rg_detached_job)"; else p="$(_rg_detached_sleep)"; fi
+      printf '%s\n' "$p" >> "$RT/shell-pids"
+      printf '%s\t%s\t%s\t%s\tshell\n' "$l" "$b" "$p" "$w"
+    done < <(awk -F'\t' -v OFS=$'\x1f' '{ $1 = $1; print }' "$f") > "$f.new"
+    mv "$f.new" "$f"
   done
   printf off > "$REXT_SRV/tailscale"; printf 10 > "$REXT_SRV/api"; printf v2 > "$REXT_SRV/version"
   printf true > "$REXT_SRV/exit_empty"; printf '%s' "$1" > "$REXT_SRV/instance"
@@ -409,47 +473,143 @@ test_rex_resume_retries_past_the_cap_are_reported_not_run() {
   _rg_down
 }
 
-# The restarted server serves the tailnet again because the old one did, and
-# the restored shells of the agents being resumed (and of the reviewers being
-# reconciled) are closed - only the dead ones: a session under the same label
-# still running a program is kept.
+# The restarted server serves the tailnet again because the old one did; the
+# agents resume beside their old terminals; then only the shells the restart
+# left in those terminals - the ones the receipts name - are closed, each its
+# own terminal, never a session. A session under the same label that no
+# receipt names - a restored shell, or one somebody is running - is left as
+# it is. The reviewer's restored shell goes last, with its reconcile.
 test_rex_restart_restores_tailnet_and_closes_only_dead_restored_shells() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent widget-pr-7-review reviewer idle
   CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
-  _rg_server_restart instance-B
-  # A second restored shell, and a same-label session somebody is running.
-  printf 'alpha-orch\tblock:2\t\n' > "$REXT_SRV/sess/session:shell2"
   local other; other="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $other"
+  printf 'alpha-orch\tblock:2\t%s\n' "$other" > "$REXT_SRV/sess/session:shell2"
+  _rg_server_restart instance-B
+  other="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $other"
   printf 'alpha-orch\tblock:3\t%s\n' "$other" > "$REXT_SRV/sess/session:busy"
   local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
-  assert_contains "$out" "$(printf 'server\tshells\t\tclosed dead restored sessions: alpha-orch (2)')"
-  assert_contains "$out" "$(printf 'server\ttailscale\t\ttailnet serving restored (the new server came up off)')"
-  assert_contains "$out" "$(printf 'resumed\talpha-orch')"
-  # The reviewer's dead restored shell goes last, with its reconcile, once
-  # the product agents are back.
-  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'kill session:alpha-orch\nkill session:shell2\ntailscale on\nkill session:widget-pr-7-review')"
-  assert_eq "$(cat "$REXT_SRV/tailscale")" running
-  [ -f "$REXT_SRV/sess/session:busy" ] || { echo 'closed a session running a program'; _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\ttailscale\t\ttailnet serving restored (the new server came up off)')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'resumed\talpha-orch')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the shell a Rex restart left in the old terminal of: alpha-orch')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the old terminal a Rex restart left of the reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
+  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'tailscale on\nblock close session:alpha-orch block:alpha-orch\nkill session:widget-pr-7-review')" || { _rg_down; return 1; }
+  assert_eq "$(cat "$REXT_SRV/tailscale")" running || { _rg_down; return 1; }
+  [ -f "$REXT_SRV/sess/session:shell2" ] && [ -f "$REXT_SRV/sess/session:busy" ] || { echo 'closed a session by its label'; _rg_down; return 1; }
   _rg_down
 }
 
-# Closing the last restored shell ends an --exit-empty server; the restore
-# starts a persistent one (serving the tailnet) before any resume.
+# Nothing is closed before the resumes, so the --exit-empty server a client
+# autostart left keeps answering for them: no second server is started, the
+# agent resumes into it, and only after that does its old terminal's shell
+# close - beside the resumed agent, in the session that still holds it.
 test_rex_restart_never_resumes_into_an_exited_exit_empty_server() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
   _rg_server_restart instance-B
   local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
-  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'kill session:alpha-orch\nstart running\ntailscale on')"
-  assert_contains "$out" "$(printf 'server\trex\t\tstarted a persistent Rex server')"
-  assert_contains "$out" "$(printf 'resumed\talpha-orch')"
-  assert_eq "$(cat "$REXT_SRV/exit_empty")" false
-  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
-  # The generation now is the server cel started: the next tick is quiet.
-  assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
+  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'tailscale on\nblock close session:alpha-orch block:alpha-orch')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'resumed\talpha-orch')" || { _rg_down; return 1; }
+  assert_eq "$(cat "$REXT_SRV/instance")" instance-B || { _rg_down; return 1; }
+  assert_eq "$(cut -f2 "$REXT_SRV/sess/session:alpha-orch")" block:new-alpha-orch || { _rg_down; return 1; }
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1' || { _rg_down; return 1; }
+  # The generation now is the server that answered: the next tick is quiet.
+  assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" "" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# THE SHELL A RESTART LEAVES (seen on the box after a managed upgrade: every
+# session back with its agent's old terminal running a fresh idle zsh). Each
+# agent resumes beside its old terminal in its own session, and that shell is
+# closed - only that terminal: the session and its window stay, holding the
+# resumed agent alone. The summary names whose shells closed.
+test_rex_restart_closes_the_restored_shell_beside_each_resumed_agent() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_agent beta-orch solo idle "$(_rg_line beta)"
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  local out name
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  for name in alpha-orch beta-orch; do
+    assert_contains "$out" "$(printf 'resumed\t%s' "$name")" || { echo "$out"; _rg_down; return 1; }
+    assert_contains "$(cat "$REXT_CALLS")" "block close session:$name block:$name" || { _rg_down; return 1; }
+    assert_eq "$(cut -f2 "$REXT_SRV/sess/session:$name")" "block:new-$name" || { _rg_down; return 1; }
+    _rex_live "$CEL_REX_STATE/$name.json" || { echo "$name is not alive"; _rg_down; return 1; }
+  done
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the shell a Rex restart left in the old terminal of: alpha-orch, beta-orch')" || { _rg_down; return 1; }
+  ! grep -E -q '^(kill|window close) ' "$REXT_CALLS" || { echo "closed more than a terminal: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
+  _rg_down
+}
+
+# NEVER AN OWNER'S OR A BUSY SHELL. The owner's own window in an agent's
+# session and his split beside an agent's terminal are terminals no receipt
+# names: the restart restores shells in them too, and they stay. An agent's
+# old terminal whose shell has a program in front of it, or a background job,
+# is not idle: it stays, and the summary says why.
+test_rex_restart_never_closes_an_owner_shell_or_a_busy_shell() {
+  _rg_setup
+  local name p
+  for name in alpha-orch beta-orch gamma-orch delta-orch; do _rg_agent "$name" solo idle "$(_rg_line "${name%-orch}")"; done
+  p="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $p"
+  printf 'alpha-orch\tblock:owner-window\t%s\twindow:owner\t\n' "$p" >> "$REXT_SRV/sess/session:alpha-orch"
+  p="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $p"
+  printf 'beta-orch\tblock:owner-split\t%s\t\t\n' "$p" >> "$REXT_SRV/sess/session:beta-orch"
+  printf vim > "$REXT_SRV/busy.block:gamma-orch"
+  : > "$REXT_SRV/bgjob.block:delta-orch"
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  for name in alpha-orch beta-orch gamma-orch delta-orch; do
+    assert_contains "$out" "$(printf 'resumed\t%s' "$name")" || { echo "$out"; _rg_down; return 1; }
+  done
+  # the agents' own idle shells closed, the owner's beside them kept, alive
+  assert_eq "$(grep '^block close ' "$REXT_CALLS" | sort)" "$(printf 'block close session:alpha-orch block:alpha-orch\nblock close session:beta-orch block:beta-orch')" || { cat "$REXT_CALLS"; _rg_down; return 1; }
+  for p in alpha-orch:block:owner-window beta-orch:block:owner-split gamma-orch:block:gamma-orch delta-orch:block:delta-orch; do
+    name="${p%%:*}"; p="${p#*:}"
+    p="$(awk -F'\t' -v b="$p" '$2 == b { print $3 }' "$REXT_SRV/sess/session:$name")"
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { echo "a kept terminal of $name was ended"; _rg_down; return 1; }
+  done
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the shell a Rex restart left in the old terminal of: alpha-orch, beta-orch')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\tshells\t\tkept the old terminal of: delta-orch (its shell runs a background job), gamma-orch (it runs a program (vim))')" || { _rg_down; return 1; }
+  ! grep -E -q '^(kill|window close) ' "$REXT_CALLS" || { echo "closed more than a terminal: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
+  _rg_down
+}
+
+# The agents the restore does not bring back leave restored shells too: a
+# held agent's (no line to resume through), a team member's window in its
+# product agent's session, and a dead reviewer's. Each is closed, by its own
+# receipt; the reviewer's, proven a restored idle shell, lets it reconcile -
+# its row dropped - and the reviewer of the open PR starts again.
+test_rex_restart_closes_a_held_agents_and_a_dead_reviewers_restored_shell() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_agent beta-orch solo idle
+  _rg_reviewer 7; _rg_pr 7 open
+  local name=alpha-login-qa pid
+  pid="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $pid"
+  jq -n --arg n "$name" --arg ws "$RT/ws" --argjson pid "$pid" --arg start "$(_rex_pid_start "$pid")" \
+    '{name:$n,agent:"pi",cwd:$ws,role:"member",workspace:$ws,backend:"rex",team:"login",
+      rex_scope:"window",rex_host:"alpha-orch",rex_window:("window:" + $n),
+      rex_session:"session:alpha-orch",rex_block:("block:" + $n),pane_id:("rex/session:alpha-orch/block:" + $n),
+      pid:$pid,pid_start:$start,agent_status:"idle"}' > "$CEL_REX_STATE/$name.json"
+  printf 'alpha-orch\tblock:%s\t%s\twindow:%s\t\n' "$name" "$pid" "$name" >> "$REXT_SRV/sess/session:alpha-orch"
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'held\tbeta-orch\t')" || { echo "$out"; _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'held\talpha-login-qa\t')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the shell a Rex restart left in the old terminal of: alpha-login-qa, beta-orch, alpha-orch')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'server\tshells\t\tclosed the old terminal a Rex restart left of the reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
+  assert_contains "$(cat "$REXT_CALLS")" 'block close session:alpha-orch block:alpha-login-qa' || { _rg_down; return 1; }
+  assert_contains "$(cat "$REXT_CALLS")" 'block close session:beta-orch block:beta-orch' || { _rg_down; return 1; }
+  assert_contains "$(cat "$REXT_CALLS")" 'kill session:widget-pr-7-review' || { _rg_down; return 1; }
+  # the product agent's session keeps it; only its own old terminal went
+  assert_eq "$(cut -f2 "$REXT_SRV/sess/session:alpha-orch")" block:new-alpha-orch || { _rg_down; return 1; }
   _rg_down
 }
 
@@ -479,9 +639,8 @@ test_rex_restart_resumes_the_product_and_holds_its_window_guests() {
   assert_contains "$out" "$(printf 'held\talpha-pr-7-review\t%s\treviewers never resume' "$RT/ws")"
   assert_contains "$out" "$(printf 'held\talpha-login-qa\t%s\tteam members never resume - its lead retires and adds it again: cel team retire login alpha-login-qa' "$RT/ws")"
   assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
-  # only the product agent's own dead restored session was closed
-  assert_eq "$(grep -c '^kill' "$REXT_CALLS")" 1
-  assert_contains "$(cat "$REXT_CALLS")" 'kill session:alpha-orch'
+  # only the product agent's own old terminal was closed, never a session
+  assert_eq "$(grep -E '^(kill|block close|window close) ' "$REXT_CALLS")" 'block close session:alpha-orch block:alpha-orch'
   _rg_down
 }
 
@@ -517,27 +676,6 @@ test_rex_restart_resumes_nothing_when_the_generation_cannot_be_recorded() {
   _rg_down
 }
 
-# Only a report that NAMES child and foreground as null, for at least one
-# block, is a dead shell. Omitted keys, an error, an empty topology, a live
-# child or an unreadable session are all alive - never closed.
-test_rex_dead_session_check_fails_closed() {
-  _rg_setup
-  local live; live="$(_rg_detached_sleep)"; RG_PIDS="$live"
-  printf 'a\tblock:1\t\n' > "$REXT_SRV/sess/s-dead"
-  printf 'a\tomits\t\n' > "$REXT_SRV/sess/s-omits"
-  printf 'a\terrors\t\n' > "$REXT_SRV/sess/s-errors"
-  printf 'a\tnone\t\n' > "$REXT_SRV/sess/s-empty"
-  printf 'a\tblock:2\t%s\n' "$live" > "$REXT_SRV/sess/s-live"
-  _rex_session_dead s-dead || { echo 'a named-null report was not dead'; _rg_down; return 1; }
-  local s
-  for s in s-omits s-errors s-empty s-live s-missing; do
-    if _rex_session_dead "$s"; then echo "$s counted as dead"; _rg_down; return 1; fi
-  done
-  assert_eq "$(_rex_close_dead_duplicates a)" 1
-  assert_eq "$(cat "$REXT_CALLS")" 'kill s-dead'
-  _rg_down
-}
-
 # The steward's own step (`cel steward --step <name>`, native Rust) against
 # this fake box: its bridge sources the seams _rg_setup replaced in this shell
 # (CEL_BRIDGE_TEST_STUBS), resumes and a restore's reviewer launches, forge
@@ -547,7 +685,7 @@ _rg_cel() { # <cel args...>: the real cel, on this fake box
   printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$RT/bin/herdr"
   printf '#!/bin/sh\nexit 0\n' > "$RT/bin/gh"
   chmod +x "$RT/bin/herdr" "$RT/bin/gh"
-  { declare -f _rex_server_start _rg_server_restart
+  { declare -f _rex_server_start _rg_server_restart _rg_detached_sleep _rg_detached_job
     declare -f _rex_apt_policy _rex_apt_upgrade _rex_server_stop 2>/dev/null || true
     declare -f _rex_relaunch _rex_cel | sed 's#"\$CEL_ROOT/bin/cel"#"$RT/celroot/bin/cel"#'; } > "$RT/stubs.sh"
   RT="$RT" CEL_STEWARD_LOCK="$RT/tick.lock" CEL_BRIDGE_TEST_STUBS="$RT/stubs.sh" PATH="$RT/bin:$PATH" \
@@ -645,9 +783,10 @@ test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once()
   assert_eq "$(sed -n 1p <<<"$out")" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tcel restarted the server')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s' "$RT/ws")"
   assert_contains "$out" "$(printf 'server\tversion\t\trex v1, API revision 0 -> rex v2, API revision 10')"
-  # stop, a persistent server asked to serve the tailnet, the restored shell
-  # closed, the tailnet verified (and turned on when the flag did not take).
-  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\nstop\nstart running\nkill session:alpha-orch\ntailscale on')"
+  # stop, a persistent server asked to serve the tailnet, the tailnet verified
+  # (and turned on when the flag did not take), then - the agent resumed -
+  # the shell the restart left in its old terminal closed.
+  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\nstop\nstart running\ntailscale on\nblock close session:alpha-orch block:alpha-orch')"
   assert_eq "$(cat "$REXT_SRV/tailscale")" running
   assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'resumed agent is not alive'; _rg_down; return 1; }
@@ -661,15 +800,15 @@ test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once()
 }
 
 # The package (or anything) restarted the server into a client autostart:
-# not restarted again, but its last restored shell closing ends it, so a
-# persistent one is started before the resume.
+# not restarted again, and - nothing closed before the resume - that server
+# stays up for it; the restored shell closes after.
 test_rex_upgrade_after_a_package_restart_keeps_a_server_up_for_the_resume() {
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   local out; out="$(RG_PACKAGE_RESTARTS=1 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
   assert_eq "$(sed -n 1p <<<"$out")" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tthe server had already restarted')"
-  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\nkill session:alpha-orch\nstart running\ntailscale on')"
+  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\ntailscale on\nblock close session:alpha-orch block:alpha-orch')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
   _rg_down
 }
@@ -794,9 +933,10 @@ test_rex_restart_holds_a_reviewer_it_cannot_prove_ended() {
 }
 
 # THE REAL SHAPE: a reviewer is a window in its product agent's session
-# (rex_scope window). The product agent's own resume closes its dead restored
-# session, the window with it; the reviewer is then reconciled and started
-# again - and nothing is closed by the reviewer's label.
+# (rex_scope window). The product agent resumes beside its old terminal and
+# the restart's shell there closes; the reviewer's window, holding only the
+# shell the restart restored, closes by its receipt; the reviewer is then
+# reconciled and started again - and no session is closed, none by label.
 test_rex_restart_reconciles_a_window_scoped_reviewer() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
@@ -805,15 +945,16 @@ test_rex_restart_reconciles_a_window_scoped_reviewer() {
   jq '.rex_scope="window" | .rex_host="alpha-orch" | .rex_session="session:alpha-orch" | .rex_window="window:widget-pr-7-review"
       | .pane_id=("rex/session:alpha-orch/" + .rex_block)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
   rm -f "$REXT_SRV/sess/session:widget-pr-7-review"
+  printf 'alpha-orch\tblock:widget-pr-7-review\t%s\twindow:widget-pr-7-review\t\n' "$(jq -r .pid "$f")" >> "$REXT_SRV/sess/session:alpha-orch"
   reviewers_write "$(reviewers_rows | jq --arg p "$(jq -r .pane_id "$f")" 'map(.pane = $p)')"
   CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
   _rg_server_restart instance-B
   out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
   assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { echo "$out"; _rg_down; return 1; }
   assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
-  # one close, the product agent's own session (the last one: a persistent
-  # server is started after it) - none by the reviewer's label, no window
-  assert_eq "$(grep -E '^(kill|close|window)' "$REXT_CALLS")" 'kill session:alpha-orch' || { cat "$REXT_CALLS"; _rg_down; return 1; }
+  assert_eq "$(grep -E '^(kill|block close|window close) ' "$REXT_CALLS")" \
+    "$(printf 'block close session:alpha-orch block:alpha-orch\nwindow close session:alpha-orch window:widget-pr-7-review')" || { cat "$REXT_CALLS"; _rg_down; return 1; }
+  assert_eq "$(cut -f2 "$REXT_SRV/sess/session:alpha-orch")" block:new-alpha-orch || { _rg_down; return 1; }
   _rg_down
 }
 

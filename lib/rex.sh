@@ -493,8 +493,9 @@ _rex_login_shell() { # -> the basename of this user's login shell
 _rex_shell_idle() { # <process-report-json>
   local sh pid fg name kids
   _REX_KEPT_WHY="Rex did not say what runs in it"
-  IFS=$'\t' read -r pid fg name < <(jq -r 'select(type == "object" and (.error // null) == null)
-    | [(.child.pid? // "" | tostring), (.foreground.pid? // "" | tostring), (.foreground.name? // .child.name? // "" | tostring)] | @tsv' <<<"$1" 2>/dev/null)
+  # One field per value, empty ones kept: a tab is whitespace to read.
+  IFS=$'\x1f' read -r pid fg name < <(jq -r 'select(type == "object" and (.error // null) == null)
+    | [(.child.pid? // "" | tostring), (.foreground.pid? // "" | tostring), (.foreground.name? // .child.name? // "" | tostring)] | join("\u001f")' <<<"$1" 2>/dev/null)
   [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$fg" =~ ^[0-9]+$ ]] || return 1
   _REX_KEPT_WHY="it runs a program (${name:-unnamed})"
   [ "$fg" = "$pid" ] || return 1
@@ -1576,7 +1577,8 @@ _rex_close_restored_shells() {
   local name f cur s w b rc closed="" kept=""
   while IFS=$'\t' read -r name f; do
     [ -n "$name" ] && [ -f "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || continue
-    IFS=$'\t' read -r s w b < <(jq -r '[(.rex_session // "" | strings), (.rex_window // "" | strings), (.rex_block // "" | strings)] | @tsv' "$f")
+    # a session-scoped receipt has no window: the empty field is kept
+    IFS=$'\x1f' read -r s w b < <(jq -r '[(.rex_session // "" | strings), (.rex_window // "" | strings), (.rex_block // "" | strings)] | join("\u001f")' "$f")
     [ -n "$s" ] && [ -n "$b" ] && [ "$(jq -r '.pane_id // ""' "$f")" = "rex/$s/$b" ] || continue
     cur="$(_rex_file "$name")"
     if [ -f "$cur" ] && _rex_receipt_valid "$cur" && _rex_live "$cur"; then

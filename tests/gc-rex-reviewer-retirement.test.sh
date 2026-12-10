@@ -193,6 +193,13 @@ if (cmd === 'gh') {
     let alive=false;
     try { alive=!/^\d+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`,'utf8')); } catch {}
     if(alive) emit({child:{pid,name:'pi',cwd:state.cwd},foreground:{pid,name:'pi',cwd:state.cwd},ancestors:[],last_exit:null,home:process.env.HOME});
+    // restoredShell <pid>: what a restarted Rex server shows in the terminal
+    // it restored - a fresh login shell, last exit null; restoredBusy puts a
+    // program in front of it
+    else if(state.restoredShell) {
+      const sh={pid:state.restoredShell,name:'zsh',path:'/usr/bin/zsh',cwd:state.cwd};
+      emit({last_exit:null,child:sh,foreground:state.restoredBusy?{pid:state.restoredShell+1,name:'vim',cwd:state.cwd}:sh,home:process.env.HOME});
+    }
     else {
       const stopped={home:process.env.HOME};
       if(!state.unknownLastExit) stopped.last_exit={exit_code:state.failedLastExit?1:0};
@@ -1290,6 +1297,54 @@ test_stop_reviewer_reconciles_a_reviewer_whose_runtime_died_with_its_terminal_st
   assert_eq "$(jq -s '[.[] | select((.cmd == "rex" and ((.args | index("kill")) or (.args | index("close")))) or .cmd == "gh")] | length' "$RR_T/calls.jsonl")" 0 || return
   _rr_preserved || return
   unset RR_WINDOW
+}
+
+# A REVIEWER WHOSE TERMINAL A REX RESTART RESTORED AS A SHELL: its runtime
+# ended with the server, and the restarted server shows its terminal running
+# a fresh login shell (last exit null, child and foreground that same shell,
+# as seen on the box). `cel agent stop reviewer` reconciles it, recording
+# `terminal: restored-shell`. That shell with a program in front of it, or
+# with a background job of its own, is not idle: the answer stays unknown and
+# the row stays.
+test_stop_reviewer_reconciles_a_reviewer_whose_terminal_rex_restored_as_a_shell() {
+  export RR_WINDOW=1 CEL_REX_LOGIN_SHELL=zsh
+  _rr_fixture
+  _rr_set '.windowScope=true | .prState="OPEN"'
+  _rr_no_roster
+  _rr_end_runtime
+  local idle job rc=0 i
+  idle="$(env -u CEL_REX_RECORD sleep 300 >/dev/null 2>&1 & printf '%s' "$!")"
+  job="$(env -u CEL_REX_RECORD /bin/sh -c 'sleep 300 & wait' >/dev/null 2>&1 & printf '%s' "$!")"
+  for ((i = 0; i < 100; i++)); do [ -z "$(cat /proc/"$job"/task/*/children 2>/dev/null)" ] || break; sleep .05; done
+  _rr_restored_shell_reconciles "$idle" "$job" || rc=$?
+  { pkill -P "$job"; kill "$idle" "$job"; } 2>/dev/null || true
+  unset RR_WINDOW CEL_REX_LOGIN_SHELL
+  return "$rc"
+}
+_rr_restored_shell_reconciles() { # <idle shell pid> <shell-with-a-job pid>
+  local condition rc record
+  for condition in ".restoredShell=$1 | .restoredBusy=true" ".restoredShell=$2 | .restoredBusy=false"; do
+    _rr_set "$condition"
+    rc=0; _rr_stop || rc=$?
+    assert_eq "$rc" 2 || { echo "$condition"; cat "$RR_T/stop.out"; return 1; }
+    assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown runtime_generation_exited' || { echo "$condition"; return 1; }
+    assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || { echo "$condition"; return 1; }
+  done
+  _rr_set ".restoredShell=$1 | .restoredBusy=false"
+  rc=0; _rr_stop --dry-run || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason, .terminal] | join(" ")' "$RR_T/stop.out")" 'eligible runtime_already_ended restored-shell' || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'its terminal shows only the idle shell a Rex restart restored there' || return
+  rc=0; _rr_stop || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason, .terminal, .pane] | join(" ")' "$RR_T/stop.out")" "reconciled runtime_already_ended restored-shell $RR_PANE" || return
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  [ -f "$RR_RECEIPT" ] || return 1
+  record="$(jq -r .evidence "$RR_T/stop.out")"
+  jq -e '.stage == "reconciled" and .terminal == "restored-shell"' "$record" >/dev/null || { cat "$record"; return 1; }
+  # nothing closed or killed, its forge never asked
+  assert_eq "$(jq -s '[.[] | select((.cmd == "rex" and ((.args | index("kill")) or (.args | index("close")))) or .cmd == "gh")] | length' "$RR_T/calls.jsonl")" 0 || return
+  _rr_preserved
 }
 
 # Everything else gets the answer it got before, and the row stays: a runtime
