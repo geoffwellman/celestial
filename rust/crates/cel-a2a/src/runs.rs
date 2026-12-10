@@ -364,8 +364,8 @@ pub fn link(t: &mut Task, ws: &Path, run: &Run) {
 /// ONE AT A TIME: another unfinished task of `t`'s peer for `t`'s product,
 /// as its run says it is now - one with a run, or one recorded before `t`
 /// (any, for a task not recorded yet: `new`). A peer has at most one: each
-/// run has the product's whole budget, and the owner's own ask never starts
-/// a second while his first runs. Read under the store's lock.
+/// run has the product's whole budget, so a peer runs one at a time for a
+/// product. Read under the store's lock.
 pub fn open_sibling(t: &Task, new: bool) -> Option<Task> {
     store::all_tasks().into_iter().find_map(|mut o| {
         let first = new || o.run.is_some() || (&o.created, &o.id) < (&t.created, &t.id);

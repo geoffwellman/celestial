@@ -137,7 +137,9 @@ steps from the ask to main, declared in one file and checked by
 `cel pipeline run show`; the steward runs each step by its kind (an agent,
 a command, the owner's card), checks what it hands over against its declared
 fields, moves runs by their rules and parks them at their limits as decision
-cards (nothing starts a run yet).
+cards. A run starts from the owner's own ask (`cel pipeline run start`, or
+Start run on the dashboard), another app's task over A2A, or an open PR
+adopted into its product's pipeline.
 **[Agent images](docs/agent-images.md)**: `cel image build` makes a
 product's tools and dependencies layers in host Docker from its recipe, so
 one-time steps start warm.

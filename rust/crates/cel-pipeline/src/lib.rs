@@ -13,9 +13,10 @@
 //! checking what it hands over against the fields it declares; the steward
 //! runs it each tick (`cel pipeline tick`). Runs are created from the file
 //! through [`check`], so what validates is exactly what runs. A run is
-//! started from an ask - another app's task over A2A, today - through
-//! [`start`], the one way an ask becomes a run. An open PR built before its
-//! product had runs becomes one through [`adopt`] (`cel pipeline adopt`),
+//! started from an ask - the owner's own (`cel pipeline run start`), or
+//! another app's task over A2A - through [`start`], the one way an ask
+//! becomes a run. An open PR built before its product had runs becomes one
+//! through [`adopt`] (`cel pipeline adopt`),
 //! at the step its review and checks imply. Its recurring jobs
 //! ([`recurring`]) run in the same tick: each trigger starts a fresh
 //! session of the job's long-lived agent.
@@ -46,6 +47,6 @@ pub use model::*;
 pub use run::{
     is_run_id, runs_dir, A2aTask, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision,
     Parked, Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Stop, Verdict,
-    A2A, ADOPT, EVENTS, HALT, SPEND_FLOOR_USD,
+    A2A, ADOPT, EVENTS, HALT, OWNER, SPEND_FLOOR_USD,
 };
 pub use ty::{is_word, Ty};

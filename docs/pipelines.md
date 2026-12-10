@@ -7,11 +7,12 @@ checked with `cel pipeline validate`. Each change that goes through it is a
 **run**, with a record of its own ([Runs](#runs)).
 
 **This is the file, its check, the run record, the engine that moves a run
-and runs its steps, the way an open PR becomes a run, and the way another
-app's task becomes one, nothing more.** A run begins when an open PR is
-adopted ([Adopting open PRs](#adopting-open-prs)), or when another app asks
-for one over A2A ([Starting a run from an ask](#starting-a-run-from-an-ask));
-nothing else starts one yet, and `cel pr land` does not look at a pipeline
+and runs its steps, the ways a run starts, nothing more.** A run begins when
+the owner asks for one (`cel pipeline run start`, or Start run on the
+dashboard's Pipelines screen), when another app asks for one over A2A
+([Starting a run from an ask](#starting-a-run-from-an-ask)), or when an open
+PR is adopted ([Adopting open PRs](#adopting-open-prs)); nothing else starts
+one yet, and `cel pr land` does not look at a pipeline
 file, so a product without runs works exactly as before. The run engine
 ([Moving runs](#moving-runs)) moves a run that has one and runs the step it
 is at by its kind ([Running steps](#running-steps)): it reads the pipeline
@@ -286,6 +287,15 @@ one anyway: it runs `cel pipeline save`, with the page's control token. An
 agent driving the page is refused Save. A product with no file yet shows
 the example above, and Start from the example puts it in the editor under
 the product's name.
+
+**Start run** sits beside a product's pipeline when its saved file's
+`start` names `owner`: the owner writes his ask in its box and presses Start
+run, and the server runs `cel pipeline run start <product> --request
+<his words>` with the page's control token, as Save runs `cel pipeline
+save`. It shows the new run's id, linked to it on the Runs screen, or cel's
+refusal in cel's own words. A dashboard an agent started cannot start one
+(cel refuses its agent), and an agent driving the page is refused the
+button, as it is Save.
 
 The **Canvas** tab draws the same draft as a graph: each step a node with
 its kind and where it runs, in file order, and `ask`, `park` and `done` as
@@ -696,7 +706,7 @@ fields:
 
 | `event` | Its fields | What it records |
 |---|---|---|
-| `run_created` | `pipeline`, `start`, `input`, `adopted`, `a2a` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`, or `adopt` for a run made from an open PR); `input` holds the run's `input` fields. A run made from an open PR says so in `adopted`: its `pr`, the PR's `head`, and what its `review` and `checks` said then ([Adopting open PRs](#adopting-open-prs)). A run another app asked for over A2A (`start` is `a2a`) names it in `a2a` - the `peer` that asked, and its A2A `task` and `context` - and no other run has one ([Starting a run from an ask](#starting-a-run-from-an-ask)). The run is at its first step. |
+| `run_created` | `pipeline`, `start`, `input`, `adopted`, `a2a` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start` - `owner` for the owner's own ask, written by him - or `adopt` for a run made from an open PR); `input` holds the run's `input` fields. A run made from an open PR says so in `adopted`: its `pr`, the PR's `head`, and what its `review` and `checks` said then ([Adopting open PRs](#adopting-open-prs)). A run another app asked for over A2A (`start` is `a2a`) names it in `a2a` - the `peer` that asked, and its A2A `task` and `context` - and no other run has one ([Starting a run from an ask](#starting-a-run-from-an-ask)). The run is at its first step. |
 | `step_started` | `step`, `image` | The step the run is at starts a round. A one-time agent step that starts from its product's image records it in `image`: the image's `tag` and `digest`, the `repo` and `commit` its lockfiles were read at, and the `setup_sha256` of the setup scripts every image is built with ([agent-images.md](agent-images.md#steps-start-from-it)); its sandbox is made from that digest, and refused when its provider says it runs another. No other step has one. |
 | `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). An owner decision's is written by `owner`, and only by the run engine, from a person's answer to its card. |
 | `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
@@ -848,8 +858,9 @@ the checks above. The run engine writes its moves, parks and cards as
 `steward`, and the owner's decision, read from his answer to a card, as
 `owner`; no one else writes a decision or a move out of `ask` or `park`.
 `cel pipeline adopt` writes a new run's first lines, whole and at once, as
-who ran it ([Adopting open PRs](#adopting-open-prs)). Anyone may read a
-record.
+who ran it ([Adopting open PRs](#adopting-open-prs)), and `cel pipeline run
+start` a new run's first line as `owner` ([Starting a run from an
+ask](#starting-a-run-from-an-ask)). Anyone may read a record.
 
 ## Moving runs
 
@@ -1028,6 +1039,7 @@ cel pipeline run show <product> <run-id> [--json]           one run
 $ cel pipeline run show celestial 261207-100000-a1b2
 celestial run 261207-100000-a1b2: running, at checkpoint
 started by owner at 2026-12-07T10:00:00+11:00; last event at 2026-12-07T11:20:20+11:00, 24 events
+asked by the owner: Say how long each step took, in cel pipeline run show
 cost USD 2.04 of its USD 6.00 budget; active 1h19m of its 3h
 
 step        state     rounds  cost USD  active  verdict
@@ -1441,7 +1453,34 @@ the workspace does not have, no pipeline file (a run follows the pipeline
 the owner saved; none is made up for it), a file that does not validate,
 an input that is not one text, a `start` that does not name the asker.
 
-Today the asker is another app, over A2A ([a2a.md](a2a.md#a-task-for-a-product-is-a-run)):
+**The owner's own ask** is `cel pipeline run start`, from his shell or from
+**Start run** on the dashboard's Pipelines screen, which runs it
+([The Pipelines screen](#the-pipelines-screen)):
+
+```
+cel pipeline run start celestial --request 'Say how long each step took'
+cel pipeline run start celestial --request '...' --json   one object: product, id, at, started, record
+```
+
+```
+$ cel pipeline run start celestial --request 'Say how long each step took'
+started celestial run 261207-100000-a1b2 at intake, asked by the owner: the steward's next pass starts intake (cel pipeline run show celestial 261207-100000-a1b2)
+```
+
+The run is at the pipeline's first step, started by `owner` and its `run_created`
+written by `owner`; `cel pipeline run show` says so under its first line:
+`asked by the owner: <his ask>`. It runs no step itself: the steward's next
+pass of the run engine starts the first step, as it does every run
+([Moving runs](#moving-runs)). An empty ask is refused, and so is an
+agent, by the rule `cel pipeline save` refuses one by (any mark of an
+agent's launch, on the process or one above it), with nothing written;
+`lib/guard.sh` refuses an agent's `cel pipeline run start` line and any
+request it sends to the dashboard's start door (`/api/v2/pipeline/start`).
+It exits 0 when the run is made, 1 when it is refused or cannot be made now
+(with `--json`: `refused`, asking again changes nothing; `error`, it may),
+and 2 for a usage error.
+
+**Another app**, over A2A ([a2a.md](a2a.md#a-task-for-a-product-is-a-run)):
 the steward, each tick before its pass over the runs, starts the run each
 A2A task that names a product waits for (`cel a2a start-runs`), started by
 `a2a`, its `run_created` naming the peer and the task (`a2a`).
@@ -1451,10 +1490,10 @@ planner app over A2A, on the owner's behalf: task <id>, context <id>`.
 **No more authority than the owner's own ask.** The asker chooses no
 step, no limit and no rule: the run's steps, budget, active-time cap, risk
 checkpoint and land step are its pipeline's, and the run engine never
-reads who started a run - so a run another app starts parks at the same
-budget, goes through the same checkpoint and lands through the same `cel
-pr land` as one the owner starts. Who may start a run at all is the
-pipeline's `start`.
+reads who started a run - so a run the owner starts and one another app
+starts park at the same budget, go through the same checkpoint and land
+through the same `cel pr land`. Who may start a run at all is the
+pipeline's `start`: one that does not name `owner` refuses even his ask.
 
 ## Adopting open PRs
 
@@ -1683,10 +1722,10 @@ those.
 
 The schema already has a place for each of these; none is built here.
 
-- **Starting runs from the owner's ask, and a triage job's** (P5): they
-  are to start through the same function another app's task starts
+- **Starting runs from a triage job's ask** (P5): it is to start through
+  the same function the owner's own ask and another app's task start
   through ([Starting a run from an ask](#starting-a-run-from-an-ask)); no
-  command of the owner's, and no triage job, starts one yet.
+  triage job starts one yet.
 - **Steps owned by a recurring job** (P6, the repo reviewer): a recurring
   job's agent runs on its own triggers today ([Recurring jobs](#recurring-jobs));
   a long-lived step it owns (`owner: reviewer`) fails, saying so.

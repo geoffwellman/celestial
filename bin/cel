@@ -296,6 +296,12 @@ cel - the celestial plane
                                 steps, their states, rounds, costs and
                                 verdicts, what each handed over, how it
                                 moved (docs/pipelines.md)
+  cel pipeline run start <product> --request <text> [--json]
+                                the owner's own ask made a run of the
+                                product's pipeline, at its first step,
+                                started by the owner; the steward's next
+                                pass runs it. Refused to an agent, and where
+                                the pipeline's start does not name owner
   cel pipeline tick [<product>] [--json]
                                 one pass of the run engine (the steward runs
                                 it each tick): each run's step runs by its

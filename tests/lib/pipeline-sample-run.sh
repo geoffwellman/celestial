@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # SAMPLE RUNS THROUGH THE REAL `cel pipeline`, in a temporary workspace: what
 # the dashboard's Runs screen is tested (tests/dash-app.test.sh) and pictured on
-# when the box has no run of its own. Nothing starts a run yet (factory plan
-# P5), so each run's first line, run_created, is written here as the run
-# engine writes it; every line after it is written by `cel pipeline tick`
-# (the steward's run engine), from handovers mailed with `cel inbox send`.
+# when the box has no run of its own. Each run's first line, run_created, is
+# written here as `cel pipeline run start` writes it (the owner's ask), so
+# its id is fixed and a test can name it; every line after it is written by
+# `cel pipeline tick` (the steward's run engine), from handovers mailed with
+# `cel inbox send`.
 # No agent, sandbox or command is started, and no card is answered (an agent
 # may not answer the owner's): every agent step the runs reach is the
 # product agent's, and the finished run ends by a rule.
