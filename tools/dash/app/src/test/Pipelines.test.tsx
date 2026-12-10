@@ -5,7 +5,8 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import { addRule, addStep, draw, removeStep, setRule, setUnmatched } from "../pipelineDraft"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
-import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed } from "./fixture"
+import type { SharedFeed } from "../runs"
+import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed, sharedAgent, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -18,6 +19,7 @@ const BUDGET = { field: "limits.budget_usd", reason: "missing: every run needs a
 let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
 let saveReply: { status: number; body: string } | null = null
+let shared: SharedFeed | Error = sharedFeed()
 let startReply: { status: number; body: string } = { status: 200, body: "" }
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
@@ -46,6 +48,7 @@ beforeEach(() => {
     }),
   }
   saveReply = null
+  shared = sharedFeed()
   startReply = { status: 200, body: JSON.stringify({ ws: "alpha", product: "widget", id: "261209-100000-a1b2", at: "intake" }) }
   started.length = 0
   asked.length = 0
@@ -76,6 +79,10 @@ beforeEach(() => {
         const p = new URLSearchParams(url.split("?")[1])
         const f = files[`${p.get("ws")}/${p.get("product")}`]
         return f ? Response.json(f) : new Response("unknown workspace", { status: 400 })
+      }
+      if (url === "/api/v2/shared") {
+        if (shared instanceof Error) throw shared
+        return Response.json(shared)
       }
       return Response.json(home())
     })
@@ -140,6 +147,36 @@ test("recurring jobs: each job's trigger, where it runs, profile and budget", as
     ["reviewerReviews each widget PR at its exact head.", "each new head of each open PR", "host", "its role's, from workspace.yaml", "-"],
     ["nightly-qa", "on a schedule (cron 0 2 * * *)", "sandbox · daytona · platform image", "sonnet", "$1.00"],
   ])
+})
+
+test("a step a shared agent owns is named as the box declares it - a shared reviewer or QA agent - never a recurring job", async () => {
+  shared = sharedFeed({ agents: [sharedAgent(), sharedAgent({ name: "qa", kind: "qa", focus: "browser" })] })
+  const base = pipeline()
+  const steps = base.steps.map((s) =>
+    s.id === "review" ? { ...s, owner: "shared:reviewer" } : s.id === "implement" ? { ...s, lifespan: "long-lived" as const, owner: "shared:qa", profile: null } : s
+  )
+  files["alpha/widget"] = pipelineFile({ pipeline: { ...base, steps, recurring: [] } })
+  const list = await open()
+  await waitFor(() => expect(within(list).getByRole("option", { name: /Review/ })).toHaveTextContent("shared:reviewer, a shared reviewer · where its agent lives"))
+  expect(within(list).getByRole("option", { name: /Implement/ })).toHaveTextContent("shared:qa, a shared QA agent · where its agent lives")
+  expect(list).not.toHaveTextContent(/recurring job/)
+  const user = userEvent.setup()
+  await user.click(within(list).getByRole("option", { name: /Review/ }))
+  expect(screen.getByRole("region", { name: "Review" })).toHaveTextContent("Ownershared:reviewer, a shared reviewer")
+  // a name the box no longer declares (qa is still read), and a list that
+  // could not be read
+  cleanup()
+  shared = sharedFeed({ agents: [sharedAgent({ name: "qa", kind: "qa", focus: "browser" })] })
+  const undeclared = await open()
+  await waitFor(() => expect(within(undeclared).getByRole("option", { name: /Implement/ })).toHaveTextContent("shared:qa, a shared QA agent"))
+  expect(within(undeclared).getByRole("option", { name: /Review/ })).toHaveTextContent("shared:reviewer, a shared agent · where its agent lives")
+  cleanup()
+  asked.length = 0
+  shared = new Error("connection refused")
+  const unread = await open()
+  await waitFor(() => expect(asked).toContain("/api/v2/shared"))
+  expect(within(unread).getByRole("option", { name: /Review/ })).toHaveTextContent("shared:reviewer, a shared agent · where its agent lives")
+  expect(unread).not.toHaveTextContent(/recurring job/)
 })
 
 test("the keyboard walks the steps with arrow keys, the details follow, and the views move with arrows", async () => {

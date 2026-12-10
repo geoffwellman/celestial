@@ -181,9 +181,14 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .backlog.drawerButtons)" '["Close"]'
   assert_eq "$(j -c .backlog.criteria)" '["The report downloads as CSV Evidence: test"]'
   assert_eq "$(j .backlog.afterEscape)" "button Export the report as CSV"
-  # the runs screen at 1280x800: one row of aligned cells per run, nothing
-  # scrolled sideways; every handover field clear of the terminal pane
+  # the runs screen at 1280x800: the Shared agents panel above the list, one
+  # row of aligned cells per run, nothing scrolled sideways; every handover
+  # field clear of the terminal pane
   assert_eq "$(j .runs.loaded)" "true"
+  assert_eq "$(j .runs.sharedFirst)" "true"
+  assert_eq "$(j '.runs.shared[0]')" "shared:reviewer taking jobs"
+  assert_contains "$(j '.runs.shared[1]')" 'shared:qa stopped by the owner at '
+  assert_contains "$(j '.runs.shared[1]')" '("box work")'
   assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[1,1,1,1]}'
   assert_eq "$(j .runs.view)" "true"
   assert_eq "$(j -c .runs.fields)" '[]'
@@ -525,6 +530,56 @@ EOF
   # a run that is not there, and a workspace that is not this box's
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=261208-000000-ffff")" "404"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=nope")" "400"
+  _da_down
+}
+
+# THE SHARED AGENTS PANEL'S FEED, through the real server and a stand-in
+# `cel shared list --json`: the box's agents as cel gives them, whatever the
+# page's workspace; a box file that is not valid, and a cel that gives no
+# answer, each said in cel's words - never drawn as no shared agents. A step
+# a shared agent owns has no terminal of its own until its job is launched,
+# and its note says so (not "a recurring job").
+test_dash_app_shared_feed_reads_cel_shared_list_and_says_what_failed() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i
+  jq '{file, agents}' "$CEL_ROOT/tests/fixtures/dash-v2/shared.json" > "$d/shared.json"
+  printf '%s\n' '{"file":"/box/agents.yaml","agents":[],"error":"the box'"'"'s shared agents file (/box/agents.yaml) agents[0].kind: \"judge\" is not reviewer or qa - see cel shared validate"}' > "$d/invalid.json"
+  jq -n '{product: "widget", id: "261211-100200-a1b2", status: "running", at: "review", log: [], steps: [
+    {id: "review", kind: "agent", lifespan: "long-lived", owner: "shared:reviewer", state: "queued", agent: "widget-pr-7-review"},
+    {id: "qa", kind: "agent", lifespan: "long-lived", owner: "shared:qa", state: "pending", agent: null}]}' > "$d/run.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'shared list --json')
+    case "$(cat "$d/mode" 2>/dev/null)" in
+      invalid) cat "$d/invalid.json"; exit 1 ;;
+      none) echo "cel shared list: the box's records could not be read" >&2; exit 1 ;;
+      *) cat "$d/shared.json" ;;
+    esac ;;
+  'pipeline run show') cat "$d/run.json" ;;
+  *) printf '[]' ;;
+esac
+SH
+  ask() { body="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shared${1:-}")"; }
+  ask '?ws=alpha'
+  assert_eq "$(jq -c '[[.agents[] | "\(.name):\(.state)"], (.agents[0].jobs | map(.run)), [.agents[0].queue[] | "\(.product):\(.waiting)"], .error, .loading]' <<<"$body")" \
+    '[["reviewer:taking jobs","qa:stopped by the owner at 2026-12-08T09:45:00+00:00 (\"box work\")"],["261208-094000-b7c8"],["widget:2","gadget:1"],null,[]]' || { _da_down; return 1; }
+  echo invalid > "$d/mode"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(jq -r '.error // empty' <<<"$body")" != "" ] && break; done
+  assert_eq "$(jq -c '[.agents, .error]' <<<"$body")" \
+    '[[],"the box'"'"'s shared agents file (/box/agents.yaml) agents[0].kind: \"judge\" is not reviewer or qa - see cel shared validate"]' || { _da_down; return 1; }
+  echo none > "$d/mode"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(jq -r '.error' <<<"$body")" = "the box's records could not be read" ] && break; done
+  assert_eq "$(jq -c '[.agents, .error]' <<<"$body")" '[[],"the box'"'"'s records could not be read"]' || { _da_down; return 1; }
+  # a shared step's terminal: queued, its job's session is not made yet; not
+  # queued yet, a session is made for each job
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=261211-100200-a1b2&step"
+  assert_eq "$(curl -sf -m 20 "$pane=review" | jq -r .note)" \
+    "review is queued for shared:reviewer: its job's session is made when the box's dispatcher launches the job."
+  assert_eq "$(curl -sf -m 20 "$pane=qa" | jq -r .note)" \
+    "Its owner is the shared agent shared:qa: a session is made for each of its jobs, once the step's job is queued and launched."
   _da_down
 }
 

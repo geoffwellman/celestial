@@ -3,7 +3,7 @@ import type { BacklogFeed, Item } from "../backlog"
 import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
 import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
-import type { Pane, Run, RunRow, RunsFeed, Step } from "../runs"
+import type { Pane, Run, RunRow, RunsFeed, SharedAgent, SharedFeed, Step } from "../runs"
 import docs from "../../../../../docs/pipelines.md?raw"
 
 export const home = (over: Partial<Home> = {}): Home => ({
@@ -407,7 +407,7 @@ const CRITERIA = [{ id: "a1", text: "The report downloads as CSV" }]
 const step = (over: Partial<Step> & Pick<Step, "id" | "kind">): Step => ({
   name: null, about: null, state: "pending", lifespan: null, owner: null, agent: null, decision: null, run: null, runs_on: "host",
   when_paths: [], rounds: 0, max_rounds: null, budget_usd: null, timeout_secs: 3600, cost_usd: 0, active_secs: 0, started_at: null,
-  ended_at: null, reason: null, takes: [], returns: [], handover: null, verdicts: [], next: [], unmatched: "park", ...over,
+  ended_at: null, queued: null, reason: null, takes: [], returns: [], handover: null, verdicts: [], next: [], unmatched: "park", ...over,
 })
 
 export const runSteps = (): Step[] => [
@@ -464,7 +464,7 @@ export const run = (over: Partial<Run> = {}): Run => ({
     { seq: 17, at: "2026-12-08T09:41:00+00:00", by: "steward", event: "cost", step: "implement", usd: 1.12 },
     { seq: 18, at: "2026-12-08T09:42:00+00:00", by: "steward", event: "step_started", step: "review" },
   ],
-  earlier: 14, read_at: "2026-12-08T09:52:00+00:00",
+  earlier: 14, read_at: "2026-12-08T09:52:00+00:00", queued_said: null,
   ...over,
 })
 
@@ -497,6 +497,37 @@ export const pane = (over: Partial<Pane> = {}): Pane => ({
   at: "2026-12-08T09:52:00.000Z", step: "review", agent: "widget-orch", live: true, backend: "rex",
   text: "reading widget#7 at 9b7d3e0\n<b>not markup</b>", earlier: 0,
   open: { app: "Rex", command: "rex focus -s session:fake0001 block:fake0003" }, ...over,
+})
+
+// What `cel shared list --json` gives (docs/shared-agents.md "Listing"):
+// the reviewer taking jobs, one running, two products waiting, four ended
+export const sharedAgent = (over: Partial<SharedAgent> = {}): SharedAgent => ({
+  name: "reviewer", kind: "reviewer", focus: null, about: "Reviews a run's PR at its exact head, for any product.", concurrency: 1,
+  state: "taking jobs", stopped: null,
+  jobs: [
+    { ws: "alpha", product: "widget", run: "261208-094000-b7c8", step: "review", round: 1, pr: "widget#9", head: H2, job: "reviewer-j4",
+      state: "started", since: "2026-12-08T09:44:00+00:00" },
+  ],
+  queue: [
+    { ws: "alpha", product: "widget", waiting: 2, oldest: "2026-12-08T09:41:00+00:00" },
+    { ws: "beta", product: "gadget", waiting: 1, oldest: "2026-12-08T09:43:00+00:00" },
+  ],
+  recent: [
+    { ws: "alpha", product: "widget", run: "261208-080000-e5f6", step: "review", round: 1, pr: "widget#6", head: H1, job: "reviewer-j3",
+      outcome: "done", why: null, verdict: "approved", ended: "2026-12-08T09:38:00+00:00", took_secs: 720 },
+    { ws: "beta", product: "gadget", run: "261208-070000-d4e5", step: "review", round: 2, pr: "gadget#3", head: H2, job: "reviewer-j2",
+      outcome: "failed", why: "its job's session reviewer-j2 is gone", verdict: null, ended: "2026-12-08T09:20:00+00:00", took_secs: 300 },
+    { ws: "alpha", product: "widget", run: "261208-060000-c3a1", step: "review", round: 1, pr: "widget#5", head: H1, job: null,
+      outcome: "cancelled", why: "its run no longer waits for it", verdict: null, ended: "2026-12-08T09:10:00+00:00", took_secs: null },
+    { ws: "alpha", product: "widget", run: "261208-050000-b2f0", step: "review", round: 1, pr: "widget#4", head: H2, job: "reviewer-j1",
+      outcome: "done", why: null, verdict: "changes", ended: "2026-12-08T08:50:00+00:00", took_secs: 2460 },
+  ],
+  unread: [],
+  ...over,
+})
+
+export const sharedFeed = (over: Partial<SharedFeed> = {}): SharedFeed => ({
+  at: "2026-12-08T09:52:00.000Z", file: "/box/.local/share/cel/shared/agents.yaml", agents: [sharedAgent()], error: null, loading: [], ...over,
 })
 
 const pstep = (over: Partial<PipelineStep> & Pick<PipelineStep, "id" | "kind">): PipelineStep => ({

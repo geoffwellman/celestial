@@ -1,0 +1,5 @@
+### Added
+- The dashboard's Runs screen shows the shared agents (b84, fifth part): a Shared agents panel above the runs, from `cel shared list --json`, gives each agent's state (taking jobs, or when you stopped it and your note), the job it works on now (product, run - linked to the run - step, PR, head, since when), its jobs waiting by product (how many, the oldest) and its latest ended jobs (how each ended or its verdict, when, how long). A box with no shared agents gets one quiet line; a list cel could not give is said in cel's words. Read only: stopping and starting stays in your shell.
+
+### Changed
+- On the dashboard's Pipelines screen and in a run, a step a shared agent owns reads "shared:reviewer, a shared reviewer" (or "a shared QA agent", or "a shared agent" when the box no longer declares it) instead of "a recurring job". In a run, while its job is queued, the step says so, with where the job stands or what it waits for while you have stopped the agent, as `cel pipeline run show` says it, and its terminal pane says its job's session is made when the dispatcher launches it.

@@ -1485,6 +1485,66 @@ td.meta {
   white-space: nowrap;
 }
 
+/* the Shared agents panel above the run list: each agent a block, its
+   jobs now, its queue by product and its latest ended jobs */
+.shared {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  border: 1px solid var(--ui-border);
+}
+
+.shared h2 {
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.shared .empty {
+  padding: 0;
+}
+
+.shared-unread {
+  padding-inline-start: calc(var(--ui-spacing) * 3);
+  border-inline-start: 4px solid var(--blocked);
+}
+
+.shared-agent {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  justify-items: start;
+  padding-top: calc(var(--ui-spacing) * 3);
+  border-top: 1px solid var(--ui-border);
+}
+
+.shared-agent > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.shared-agent h3 {
+  font-family: var(--ui-font-mono);
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.shared-agent h4 {
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.shared-agent table.small th,
+.shared-agent table.small td {
+  padding: 4px 8px;
+  font-size: 0.8125rem;
+}
+
+.shared-agent td .meta {
+  white-space: normal;
+}
+
 .run-head > div {
   display: grid;
   gap: calc(var(--ui-spacing) * 1);
@@ -1626,6 +1686,10 @@ td.meta {
 
 .runs .dot[data-state="running"] {
   background: var(--working);
+}
+
+.runs .dot[data-state="queued"] {
+  background: var(--blocked);
 }
 
 .runs .dot[data-state="failed"] {

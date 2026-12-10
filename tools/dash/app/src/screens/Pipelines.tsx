@@ -26,7 +26,7 @@ import {
   type PipelineStep,
   type Problem,
 } from "../pipelines"
-import { runKey, type RunsProduct } from "../runs"
+import { SHARED, runKey, sharedOwner, useShared, type RunsProduct, type SharedAgent } from "../runs"
 import { PipelineCanvas } from "./PipelineCanvas"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -39,10 +39,14 @@ function span(secs: number) {
 }
 
 // Who does the step: its agent, its command or its decision.
-function ownerOf(s: PipelineStep, product: string) {
+function ownerOf(s: PipelineStep, product: string, shared: SharedAgent[]) {
   if (s.kind === "script") return s.run ?? "a command"
   if (s.kind === "decision") return s.decision?.call === "checkpoint" ? `checkpoint rules ${s.decision.rules} · ${s.decision.mode}` : "your decision card"
-  if (s.lifespan === "long-lived") return s.owner === "product-agent" ? `${product} product agent` : `${s.owner}, a recurring job`
+  if (s.lifespan === "long-lived") {
+    if (s.owner === "product-agent") return `${product} product agent`
+    if (s.owner?.startsWith(SHARED)) return sharedOwner(s.owner, shared)
+    return `${s.owner}, a recurring job`
+  }
   return "one-time agent"
 }
 
@@ -71,7 +75,7 @@ function Fields({ list, label, none }: { list: { name: string; type: string }[];
   )
 }
 
-function StepDetails({ s, product }: { s: PipelineStep; product: string }) {
+function StepDetails({ s, product, shared }: { s: PipelineStep; product: string; shared: SharedAgent[] }) {
   return (
     <section className="pipe-step" aria-labelledby="pipe-step-h">
       <header>
@@ -85,7 +89,7 @@ function StepDetails({ s, product }: { s: PipelineStep; product: string }) {
         <dt>Runs on</dt>
         <dd>{placeOf(s)}</dd>
         <dt>Owner</dt>
-        <dd>{ownerOf(s, product)}</dd>
+        <dd>{ownerOf(s, product, shared)}</dd>
         {s.profile && (
           <>
             <dt>Profile</dt>
@@ -160,6 +164,7 @@ function Limits({ p }: { p: Pipeline }) {
 function Steps({ p, label }: { p: Pipeline; label: string }) {
   const [selected, setSelected] = useState<string | null>(p.steps[0]?.id ?? null)
   const s = p.steps.find((x) => x.id === selected) ?? p.steps[0]
+  const shared = useShared(p.steps.some((x) => x.owner?.startsWith(SHARED))).data?.agents ?? []
   return (
     <div className="pipe-grid">
       <div className="pipe-left">
@@ -172,7 +177,7 @@ function Steps({ p, label }: { p: Pipeline; label: string }) {
               <span className="badge">{x.kind}</span>
               <Life s={x} />
               <span className="o">
-                {ownerOf(x, p.product)} · {x.kind === "decision" ? "host" : x.lifespan === "long-lived" ? "where its agent lives" : whereOf(x.runs_on)}
+                {ownerOf(x, p.product, shared)} · {x.kind === "decision" ? "host" : x.lifespan === "long-lived" ? "where its agent lives" : whereOf(x.runs_on)}
               </span>
               {x.max_rounds ? <span className="m">max {plural(x.max_rounds, "round")}</span> : null}
             </ListboxItem>
@@ -181,7 +186,7 @@ function Steps({ p, label }: { p: Pipeline; label: string }) {
         <p className="meta">Kinds: agent for judgment, script for certainty, decision for control. Steps are added and changed in the Canvas or the YAML.</p>
         <Limits p={p} />
       </div>
-      {s && <StepDetails s={s} product={p.product} />}
+      {s && <StepDetails s={s} product={p.product} shared={shared} />}
     </div>
   )
 }

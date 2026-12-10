@@ -3,9 +3,10 @@ import { meta } from "./api"
 
 // The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
 // run list --latest --json` and which products have a pipeline file), GET
-// /api/v2/run (one run, `cel pipeline run show --json`, its log capped) and
-// GET /api/v2/run-pane (a step's agent terminal, read only). Every field is
-// the CLI's; nothing here counts or derives a state.
+// /api/v2/run (one run, `cel pipeline run show --json`, its log capped), GET
+// /api/v2/run-pane (a step's agent terminal, read only) and GET
+// /api/v2/shared (the box's shared agents, `cel shared list --json`). Every
+// field is the CLI's; nothing here counts or derives a state.
 
 export interface RunRow {
   ws: string
@@ -66,7 +67,7 @@ export interface Step {
   id: string
   name: string | null
   about: string | null
-  state: "pending" | "running" | "returned" | "failed" | "skipped"
+  state: "pending" | "queued" | "running" | "returned" | "failed" | "skipped"
   kind: "agent" | "script" | "decision"
   lifespan: "one-time" | "long-lived" | null
   owner: string | null
@@ -83,6 +84,7 @@ export interface Step {
   active_secs: number
   started_at: string | null
   ended_at: string | null
+  queued: { agent: string; inbox: string; since: string } | null
   reason: string | null
   takes: (Field & { value: unknown; from: string | null })[]
   returns: Field[]
@@ -140,6 +142,7 @@ export interface Run {
   log: LogEvent[]
   earlier: number
   read_at: string
+  queued_said: string | null
 }
 
 export interface Pane {
@@ -152,6 +155,65 @@ export interface Pane {
   earlier?: number
   note?: string
   open?: { app: string; command: string } | null
+}
+
+export interface SharedJob {
+  ws: string
+  product: string
+  run: string
+  step: string
+  round: number
+  pr: string
+  head: string
+  job: string | null
+  state: "launching" | "started"
+  since: string
+}
+
+export interface SharedWaiting {
+  ws: string
+  product: string
+  waiting: number
+  oldest: string
+}
+
+export interface SharedEnded {
+  ws: string
+  product: string
+  run: string
+  step: string
+  round: number
+  pr: string
+  head: string
+  job: string | null
+  outcome: "done" | "ended" | "failed" | "cancelled"
+  why: string | null
+  verdict: string | null
+  ended: string
+  took_secs: number | null
+}
+
+export interface SharedAgent {
+  name: string
+  kind: "reviewer" | "qa"
+  focus: string | null
+  about: string | null
+  concurrency: number
+  state: string
+  stopped: { at: string; note: string | null } | null
+  jobs: SharedJob[]
+  queue: SharedWaiting[]
+  recent: SharedEnded[]
+  unread: string[]
+}
+
+// `error`: why `cel shared list` gave no agents (its own words), else null
+export interface SharedFeed {
+  at: string
+  file: string | null
+  agents: SharedAgent[]
+  error: string | null
+  loading: string[]
 }
 
 const REFRESH_MS = 8000
@@ -207,6 +269,18 @@ export const useRuns = (ws: string) => usePoll<RunsFeed>(`/api/v2/runs?${q({ ws 
 export const useRun = (r: RunRef | null) => usePoll<Run>(r && `/api/v2/run?${q({ ws: r.ws, product: r.product, id: r.id })}`)
 export const usePane = (r: RunRef | null, step: string | null) =>
   usePoll<Pane>(r && step ? `/api/v2/run-pane?${q({ ws: r.ws, product: r.product, id: r.id, step })}` : null, 4000)
+export const useShared = (ask: boolean) => usePoll<SharedFeed>(ask ? "/api/v2/shared" : null)
+export const SHARED = "shared:"
+
+const KIND_WORD: Record<SharedAgent["kind"], string> = { reviewer: "a shared reviewer", qa: "a shared QA agent" }
+
+// A step's shared owner as the box declares it ("shared:reviewer, a shared
+// reviewer"); "a shared agent" when the box no longer declares it, or its
+// list could not be read. The Runs and Pipelines screens both say it so.
+export function sharedOwner(owner: string, agents: SharedAgent[]) {
+  const a = agents.find((x) => SHARED + x.name === owner)
+  return `${owner}, ${a ? KIND_WORD[a.kind] : "a shared agent"}`
+}
 
 // `<ws>/<product>/<id>`, the run's place in the page's address
 export const runKey = (r: RunRef) => `${r.ws}/${r.product}/${r.id}`

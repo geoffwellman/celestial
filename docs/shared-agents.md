@@ -123,7 +123,8 @@ box later never makes a run that names it unreadable; the step finds out
 when it starts.
 
 `validate --json` gives the owner as written (`"owner": "shared:reviewer"`),
-so the dashboard's Pipelines screen shows it unchanged.
+and the dashboard's Pipelines screen names it as the box declares it
+([On the dashboard](#on-the-dashboard)).
 
 ## A job's session
 
@@ -375,8 +376,27 @@ the dashboard reads, kept stable:
 
 Times are local ISO 8601 (`2026-12-11T10:02:00+00:00`).
 
-## Coming next
+## On the dashboard
 
-- **The dashboard.** A Shared agents panel on the Runs screen: what each
-  agent is working on, its queue by product, and its recent jobs, from
-  `cel shared list --json`.
+The dashboard's **Runs** screen shows the box's shared agents in a
+**Shared agents** panel above the runs, read from `cel shared list --json`
+(the server asks it once per refresh of the runs, box-wide, whichever
+workspace the page shows). For each agent: its kind and how many jobs it
+may run at once; whether it takes jobs, or when you stopped it and your
+note; each job it works on now - product, run (linked to the run), step and
+round, PR, head, since when; its jobs waiting by product - how many, the
+oldest; and its latest ended jobs - product, run, PR, how it ended or its
+verdict, when, how long it took (the 3 latest, the rest a click away). A
+workspace or record cel could not read is named on its agent. A box with
+no shared agents gets one line, and a list cel could not give is said in
+its words ("Could not read the shared agents: ..."), never drawn as none.
+
+The panel is read only: stopping and starting an agent stays yours, from
+your shell.
+
+On the Pipelines screen and in a run, a step a shared agent owns names it
+as the box declares it - `shared:reviewer, a shared reviewer` (or `a
+shared QA agent`; `a shared agent` when the box no longer declares it, or
+its list could not be read). In a run, while its job is queued, the step
+reads `queued` and gives `cel pipeline run show`'s line on where its job
+stands, or what it waits for while you have stopped the agent.
