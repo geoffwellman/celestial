@@ -3,10 +3,11 @@
 // already say; lanes are each live solo agent's own pane-status samples from
 // the steward's ring; load is the same ring.
 // The write paths are /api/v2/act, which maps a NAME to one existing
-// command, and /api/v2/pipeline/save, which is `cel pipeline save` with the
-// draft piped in - the page never sends a command line, and nothing here
-// types into a pane: a dashboard that could would be a remote shell behind
-// a cookie.
+// command, /api/v2/pipeline/save, which is `cel pipeline save` with the
+// draft piped in, and /api/v2/pipeline/start, which is `cel pipeline run
+// start` with the owner's words - the page never sends a command line, and
+// nothing here types into a pane: a dashboard that could would be a remote
+// shell behind a cookie.
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
@@ -1102,11 +1103,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A product's pipeline file as `cel pipeline validate <product> --json`
   // gives it - the file as written, its problems in validate's words, the
   // pipeline as read - and a draft checked or saved through `cel pipeline
-  // save`, its text piped in. NOTHING HERE READS OR JUDGES YAML: cel reads it
-  // (lib/yaml.sh) and judges it (the one validator). Saving is the owner's:
-  // cel refuses an agent - so a dashboard an agent started cannot save - the
-  // page's Save carries the dashboard's control token, and the guard refuses
-  // an agent's request to the save door, as it does /api/decide.
+  // save`, its text piped in; and the owner's ask made a run through `cel
+  // pipeline run start`. NOTHING HERE READS OR JUDGES YAML: cel reads it
+  // (lib/yaml.sh) and judges it (the one validator). Saving and starting a
+  // run are the owner's: cel refuses an agent - so a dashboard an agent
+  // started does neither - the page's Save and Start run carry the
+  // dashboard's control token, and the guard refuses an agent's request to
+  // either door, as it does /api/decide.
   const DRAFT_MAX = 256 * 1024;
   // `cel` in a workspace's folder with `input` piped in: { code, out, err }
   const celPipe = (ws, args, input, timeout = 20000) => new Promise((done) => {
@@ -1184,6 +1187,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       logAct(q.ws.name, `dashboard: saved ${q.product}'s pipeline`);
     }
     return [out.valid ? 200 : 409, JSON.stringify(out)];
+  };
+  // The owner's own ask made a run of the product's pipeline (`cel pipeline
+  // run start`, its words as --request): [status, JSON or text], cel's own
+  // words either way - the run made (its id and the step it is at), or why
+  // not. It runs no step: the steward's next pass starts the run's first.
+  const ASK_MAX = 16 * 1024;
+  const pipelineStart = async (body) => {
+    const q = await pipelineOf(String((body && body.ws) || ''), body && body.product);
+    if (q.error) return [q.code, q.error];
+    const request = body && typeof body.request === 'string' ? body.request : null;
+    if (request === null || Buffer.byteLength(request) > ASK_MAX) return [400, `an ask is its words, at most ${ASK_MAX / 1024} KiB`];
+    const r = await celIn(q.ws, ['pipeline', 'run', 'start', q.product, '--request', request, '--json']);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* answered below */ }
+    if (!isObj(v)) return [502, 'cel pipeline run start did not answer'];
+    if (isStr(v.refused)) return [403, v.refused];
+    if (isStr(v.error)) return [503, v.error];
+    if (v.started !== true || !isStr(v.id)) return [502, 'cel pipeline run start did not answer'];
+    delete flights[`runs:${q.ws.name}`];
+    logAct(q.ws.name, `dashboard: started ${q.product} run ${v.id}, asked by the owner`);
+    return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id: v.id, at: isStr(v.at) ? v.at : null })];
   };
 
   // ---- feature teams --------------------------------------------------------
@@ -2000,6 +2024,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const [code, text] = await pipelineDraft(body, name === 'pipeline/save');
         if (code === 200 && name === 'pipeline/save') feedDrop();
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
+      // the owner's ask made a run of a product's pipeline (the owner's)
+      if (name === 'pipeline/start') {
+        let body;
+        try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await pipelineStart(body);
+        if (code === 200) feedDrop();
+        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
       res.writeHead(404).end('not found');

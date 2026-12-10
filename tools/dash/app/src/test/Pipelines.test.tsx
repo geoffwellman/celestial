@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
@@ -18,8 +18,10 @@ const BUDGET = { field: "limits.budget_usd", reason: "missing: every run needs a
 let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
 let saveReply: { status: number; body: string } | null = null
+let startReply: { status: number; body: string } = { status: 200, body: "" }
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
+const started: { body: { ws: string; product: string; request: string }; csrf: string | null }[] = []
 
 // cel's word on a draft, as the server would pass it on: an unknown key, YAML
 // that does not read, a rule's condition its step cannot meet (with a missing
@@ -44,6 +46,8 @@ beforeEach(() => {
     }),
   }
   saveReply = null
+  startReply = { status: 200, body: JSON.stringify({ ws: "alpha", product: "widget", id: "261209-100000-a1b2", at: "intake" }) }
+  started.length = 0
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -54,6 +58,10 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body))
+        if (url === "/api/v2/pipeline/start") {
+          started.push({ body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+          return new Response(startReply.body, { status: startReply.status })
+        }
         posted.push({ url, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
         const c = judge(body.text)
         if (url === "/api/v2/pipeline/save") {
@@ -258,6 +266,65 @@ test("an agent finds every control by name, reads the steps and edits the draft,
   result = await agent.act({ steps: [{ ref: "Save", action: "press" }] })
   expect(result.ok).toBe(false)
   expect(saves()).toEqual([])
+})
+
+// START RUN: the owner's ask made a run, through `cel pipeline run start`
+const ask = () => screen.getByRole("textbox", { name: "Your ask of widget's pipeline" })
+
+test("Start run is beside a pipeline whose saved start names owner, and nowhere else", async () => {
+  await open()
+  const box = screen.getByRole("region", { name: "Start a run" })
+  expect(box).toHaveTextContent("The run starts at Intake on the steward's next pass")
+  expect(within(box).getByRole("button", { name: "Start run" })).toBeDisabled()
+  cleanup()
+  files["alpha/widget"] = pipelineFile({ pipeline: pipeline({ start: ["a2a"] }) })
+  await open()
+  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
+  cleanup()
+  files["alpha/widget"] = pipelineFile({ valid: false, pipeline: null, problems: [BUDGET] })
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  expect(await screen.findByText(/pipeline file does not validate, so its steps cannot be shown/)).toBeInTheDocument()
+  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
+  cleanup()
+  await open("/pipelines?pipeline=beta%2Fgadget")
+  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
+})
+
+test("the owner's ask starts a run through cel: posted with the page's token, its id shown and linked to it on the Runs screen", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.type(ask(), "Export the report as CSV")
+  await user.click(screen.getByRole("button", { name: "Start run" }))
+  const box = screen.getByRole("region", { name: "Start a run" })
+  await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("Started run 261209-100000-a1b2 at intake: the steward's next pass starts it."))
+  expect(started).toEqual([{ body: { ws: "alpha", product: "widget", request: "Export the report as CSV" }, csrf: "test-token" }])
+  expect(within(box).getByRole("link", { name: "261209-100000-a1b2" })).toHaveAttribute("href", "/runs?run=alpha%2Fwidget%2F261209-100000-a1b2")
+  expect(ask()).toHaveValue("")
+  expect(saves()).toEqual([])
+})
+
+test("a start cel refuses says why, in cel's words, and keeps the ask", async () => {
+  startReply = { status: 403, body: "cel pipeline run start: widget's pipeline is started by a2a, not owner" }
+  const user = userEvent.setup()
+  await open()
+  await user.type(ask(), "Export the report as CSV")
+  await user.click(screen.getByRole("button", { name: "Start run" }))
+  expect(await screen.findByText(`Not started: ${startReply.body}`)).toBeInTheDocument()
+  expect(ask()).toHaveValue("Export the report as CSV")
+  expect(screen.queryByRole("link", { name: /261209/ })).toBeNull()
+})
+
+test("an agent finds the ask and Start run by name, writes the ask, and is refused the start", async () => {
+  await open()
+  const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
+  for (const label of ["Your ask of widget's pipeline", "Start run"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  let result = await agent.act({ steps: [{ ref: "Your ask of widget's pipeline", action: "setValue", args: ["Ship it now"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start run" })).toBeEnabled())
+  result = await agent.act({ steps: [{ ref: "Start run", action: "press" }] })
+  expect(result.ok).toBe(false)
+  expect(started).toEqual([])
 })
 
 // THE CANVAS VIEW, on the documented example (widget's file here)

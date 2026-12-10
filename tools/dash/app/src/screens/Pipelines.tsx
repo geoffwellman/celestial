@@ -4,9 +4,9 @@ import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { clock, plural } from "../format"
-import { hrefFor, navigate, useLocation } from "../router"
+import { Link, hrefFor, navigate, useLocation } from "../router"
 import {
   isFile,
   lineOf,
@@ -15,6 +15,7 @@ import {
   placeOf,
   productsOf,
   sendDraft,
+  startRun,
   usePipelineFile,
   usePipelines,
   whereOf,
@@ -25,7 +26,7 @@ import {
   type PipelineStep,
   type Problem,
 } from "../pipelines"
-import type { RunsProduct } from "../runs"
+import { runKey, type RunsProduct } from "../runs"
 import { PipelineCanvas } from "./PipelineCanvas"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -241,12 +242,63 @@ function Problems({ list, file, onCanvas = 0 }: { list: Problem[]; file: string;
   )
 }
 
+// The owner's ask made a run, beside a pipeline whose saved start names
+// owner: the server runs `cel pipeline run start`, which refuses an agent.
+// The steward's next pass starts the run's first step.
+function StartRun({ row, p, ws }: { row: RunsProduct; p: Pipeline; ws: string }) {
+  const h = useId()
+  const [text, setText] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<ReactNode>(null)
+  const first = p.steps[0]
+  return (
+    <section className="pipe-start" aria-labelledby={h}>
+      <h2 id={h}>Start a run</h2>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault()
+          const words = text.trim()
+          if (!words || busy) return
+          setBusy(true)
+          const r = await startRun(row.ws, row.name, words)
+          setBusy(false)
+          if (r.ok) {
+            setText("")
+            setSaid(
+              <>
+                Started run <Link href={hrefFor("/runs", ws, { run: runKey({ ws: r.run.ws, product: r.run.product, id: r.run.id }) })}>{r.run.id}</Link>
+                {r.run.at ? ` at ${r.run.at}` : ""}: the steward's next pass starts it.
+              </>
+            )
+          } else setSaid(`Not started: ${r.text}`)
+        }}
+      >
+        <Field>
+          <FieldLabel>Your ask of {row.name}'s pipeline</FieldLabel>
+          <Textarea value={text} rows={2} onValueChange={setText} placeholder="What the run is to do, in your words" />
+          <FieldDescription>
+            The run starts at {first ? (first.name ?? first.id) : "the first step"} on the steward's next pass, held to the saved pipeline's budget, active time and
+            risk checkpoint like any run.
+          </FieldDescription>
+        </Field>
+        <Button type="submit" disabled={busy || !text.trim()} data-agent-confirm={`Starts a run of ${row.name}'s pipeline from your ask`}>
+          Start run
+        </Button>
+      </form>
+      <p role="status" className="meta">
+        {said}
+      </p>
+    </section>
+  )
+}
+
 const CHECK_MS = 600
 
 // One product's pipeline: the file as cel reads it, a draft beside it, and
 // cel's word on the draft. The draft is checked as it is edited; Save sends
 // it to `cel pipeline save`, which checks it again and refuses an agent.
-function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
+// Start run is there while the saved file's start names owner.
+function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [checked, setChecked] = useState<{ text: string; c: Checked } | null>(null)
   const [justSaved, setJustSaved] = useState<{ text: string; c: Checked } | null>(null)
@@ -316,6 +368,8 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   // the canvas draws the draft, else the saved file, else (no file) the example; cel's read of it when it has one
   const drawn = draft === null && f.text === null ? (exampleText ?? "") : text
   const read = draft !== null ? (now?.pipeline ?? null) : (saved?.c.pipeline ?? f.pipeline ?? (f.text === null ? (f.example?.pipeline ?? null) : null))
+  // the saved file as cel read it: Start run is there while its start names owner
+  const owners = saved?.c.pipeline ?? f.pipeline
 
   return (
     <>
@@ -341,6 +395,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
         {said && <p>{said}</p>}
         {draft !== null && base.current !== f.text && <p>The saved file changed since you started editing: Save would replace it.</p>}
       </div>
+      {owners?.start.includes("owner") && <StartRun row={row} p={owners} ws={ws} />}
       {f.text === null && draft === null && (
         <section className="pipe-empty" aria-labelledby="pipe-empty-h">
           <h2 id="pipe-empty-h">{row.name} has no pipeline file yet</h2>
@@ -479,7 +534,7 @@ export function Pipelines({ ws }: { ws: string }) {
       {!feed.data && !feed.error && <p className="empty">Reading pipelines.</p>}
       {feed.data && !products.length && !feed.data.loading.length && <p className="empty">No product here: a pipeline is a product's.</p>}
       {row && !f && !file.error && <p className="empty">Reading {row.name}'s pipeline file.</p>}
-      {row && f && <Editor key={pipelineKey(row)} row={row} f={f} />}
+      {row && f && <Editor key={pipelineKey(row)} row={row} f={f} ws={ws} />}
     </div>
   )
 }

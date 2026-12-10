@@ -4,9 +4,11 @@ import { usePoll, type Field, type RunsProduct } from "./runs"
 // The Pipelines screen's feeds: GET /api/v2/pipelines (each workspace's
 // products and whether `cel pipeline validate` finds their file valid), GET
 // /api/v2/pipeline (one product's file: its text, validate's problems, the
-// pipeline as read, and with no file Celestial's documented example), and
-// POST /api/v2/pipeline/check and /save (a draft through `cel pipeline
-// save`). Every word and value is cel's; nothing here reads YAML.
+// pipeline as read, and with no file Celestial's documented example), POST
+// /api/v2/pipeline/check and /save (a draft through `cel pipeline save`),
+// and POST /api/v2/pipeline/start (the owner's ask made a run, through `cel
+// pipeline run start`). Every word and value is cel's; nothing here reads
+// YAML.
 
 export interface Problem {
   field: string
@@ -151,5 +153,39 @@ export async function sendDraft(what: "check" | "save", ws: string, product: str
     return { ok: false, status: response.status, text: body.trim() || String(response.status) }
   } catch (error) {
     return { ok: false, status: 0, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// A run the owner's ask started: its id and the step it is at.
+export interface Started {
+  ws: string
+  product: string
+  id: string
+  at: string | null
+}
+
+export type StartAnswer = { ok: true; run: Started } | { ok: false; text: string }
+
+// The owner's ask made a run of the product's pipeline: the server runs `cel
+// pipeline run start`, which refuses an agent and a pipeline whose start
+// does not name owner. The run, or cel's refusal in its words.
+export async function startRun(ws: string, product: string, request: string): Promise<StartAnswer> {
+  try {
+    const response = await fetch("/api/v2/pipeline/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
+      body: JSON.stringify({ ws, product, request }),
+    })
+    const body = await response.text()
+    if (!response.ok) return { ok: false, text: body.trim() || String(response.status) }
+    try {
+      const run = JSON.parse(body) as Started
+      if (typeof run?.id === "string") return { ok: true, run }
+    } catch {
+      // answered below
+    }
+    return { ok: false, text: "the dashboard server did not say which run it started" }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }
 }
