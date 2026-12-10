@@ -565,8 +565,9 @@ _solo_local_gate() { # <wsdir> <repo> <pr> <head> <gate>
   local -a cands=()
   while read -r w h; do
     [ "$h" = "$head" ] || continue
-    # a reviewer's checkout, or the repo reviewer's (docs/pipelines.md "The repo reviewer")
-    case "$w" in */cel/reviews/*|*/.cel/solo/*/lane-job-*/review) continue ;; esac
+    # a reviewer's checkout, the repo reviewer's (docs/pipelines.md "The repo
+    # reviewer") or a shared agent's job's (docs/shared-agents.md)
+    case "$w" in */cel/reviews/*|*/.cel/solo/*/lane-job-*/review|*/.cel/shared/*/*/*/job/review) continue ;; esac
     # nothing modified, staged or untracked (ignored build output is fine):
     # anything else could change the gate's outcome at "exactly this head"
     [ -z "$(git -C "$w" status --porcelain 2>/dev/null)" ] || continue

@@ -1718,10 +1718,18 @@ _guard_shared_path() { # <absolute path> -> 0 when it is the shared agents folde
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _GUARD_SHARED_DENY='deny the box'"'"'s shared agents (~/.local/share/cel/shared/) are the owner'"'"'s to declare, by hand - read them, and check them with cel shared validate'
+# A LINE NAMING THE DATA HOME - $XDG_DATA_HOME or .local/share, however it is
+# spelt and wherever on the line - may give any word that value
+# (`D=$HOME/.local/share; ... $D/cel/shared`, `${XDG_DATA_HOME:-x}/cel/...`),
+# so on such a line any word through a cel/shared folder is the box's
+# folder, as the other host-only folders' rules read a line. A line naming
+# neither - a repo's own cel/shared/ - is judged by where its words point.
+_GUARD_DATA_HOME_RE='XDG_DATA_HOME|\.local/share'
+_GUARD_CEL_SHARED_RE='(^|/)cel/shared(/|$)'
 _guard_shared_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches the folder
   local w="$1" d head last s
   local -a ds
-  [[ "$w" =~ (^|/)cel/shared(/|$) ]] && return 0
+  [ -z "${_GSW_DATA:-}" ] || [[ ! "$w" =~ $_GUARD_CEL_SHARED_RE ]] || return 0
   IFS=$'\t' read -r -a ds <<< "$2"
   _guard_shared_dir s
   for d in "${ds[@]}"; do
@@ -1744,7 +1752,167 @@ _guard_shared_target() { # <word> <dirs, tab-separated> -> 0 when the word reach
 }
 _guard_shared_write() { # <command> -> 0 when a piece writes to the shared agents folder
   [[ "$1" == *shared* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1
+  local _GSW_DATA=""
+  [[ ! "$1" =~ $_GUARD_DATA_HOME_RE ]] || _GSW_DATA=1
   _guard_shell_writes_to _guard_shared_target "$1"
+}
+
+# A SHARED AGENT'S JOB KEEPS TO ITS OWN PRODUCT AND ITS OWN JOB
+# (docs/shared-agents.md "A job's session"). A job's session -
+# CEL_SHARED_AGENT=<name> at its launch - serves one product's PR, and
+# every product's folder of the agent sits side by side:
+# <ws>/.cel/shared/<name>/<product>/ (its memory file, its record, its jobs'
+# folders), in every workspace on the box. What is its own is what its
+# launch names - CEL_WORKSPACE, CEL_SHARED_AGENT and the checkout
+# CEL_REVIEW_CHECKOUT names, <ws>/.cel/shared/<name>/<product>/<seq>/job/
+# review: the product's MEMORY.md, and its own job's folder (<seq>/job).
+# Every read tool, edit tool, search and shell line that reaches any other
+# path in a .cel/shared/ folder - an earlier job's folder of the same
+# product (another PR's checkout, pi memory and brief), the product's
+# record, another product's, the agent's folder above its products - or the
+# box's shared folder is refused: spelt out, relative, by a glob that
+# matches there, built from pieces the line gives, or by a recursive read,
+# search, copy or pack (_guard_tree_kind) from a folder above one. A launch
+# that does not name its own job so has none: every .cel/shared/ path is
+# refused. A search tool from above a workspace beside its own is refused
+# unless its patterns keep out. Best-effort, like every same-user rule here:
+# a path a program builds, or a workspace elsewhere walked into from above
+# by a program of its own, is not seen.
+_GUARD_SHARED_JOB_DENY='deny a shared agent'"'"'s job reads and writes only its product'"'"'s memory file and its own job'"'"'s folder under .cel/shared/ - an earlier job'"'"'s folder, the product'"'"'s record, another product'"'"'s, the agent'"'"'s folder above them and the box'"'"'s shared agents folder are not its to read, nor walked into from above'
+_guard_shared_job_own() { # -> 1 when this is no shared agent's job; else 0, _GSJ_MEM (its memory file) and _GSJ_JOB (its job's folder), as spelt and resolved (none when its launch does not say)
+  _GSJ_MEM=(); _GSJ_JOB=()
+  local name="${CEL_SHARED_AGENT:-}" ws="${CEL_WORKSPACE:-}" co="${CEL_REVIEW_CHECKOUT:-}" rest p j r
+  [ -n "$name" ] || return 1
+  [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [[ "$ws" == /* ]] || return 0
+  rest="${co#"$ws/.cel/shared/$name/"}"
+  [ "$rest" != "$co" ] && [[ "$rest" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*)/([1-9][0-9]*)/job/review$ ]] || return 0
+  p="$ws/.cel/shared/$name/${BASH_REMATCH[1]}"; j="$p/${BASH_REMATCH[2]}/job"
+  _GSJ_MEM=("$p/MEMORY.md"); _GSJ_JOB=("$j")
+  r="$(_guard_resolve "$p/MEMORY.md" "$j")" || return 0
+  [ "${r%%$'\n'*}" = "$p/MEMORY.md" ] || _GSJ_MEM+=("${r%%$'\n'*}")
+  [ "${r#*$'\n'}" = "$j" ] || _GSJ_JOB+=("${r#*$'\n'}")
+  return 0
+}
+_guard_shared_job_mine() { # <absolute path> -> 0 when it is the job's memory file, or its job's folder or in it
+  local o
+  for o in "${_GSJ_MEM[@]}"; do [ "$1" != "$o" ] || return 0; done
+  for o in "${_GSJ_JOB[@]}"; do
+    if [ "$1" = "$o" ] || [[ "$1" == "$o"/* ]]; then return 0; fi
+  done
+  return 1
+}
+_guard_shared_job_path() { # <absolute path> -> 0 when the job may not reach it
+  _guard_shared_path "$1" && return 0
+  case "$1/" in */.cel/shared/*) ;; *) return 1 ;; esac
+  ! _guard_shared_job_mine "$1"
+}
+_guard_shared_job_reaches() { # <command> <the commands it runs> -> 0 when it reaches a path the job may not
+  _guard_shared_job_own || return 1
+  [[ "$1" =~ $_GUARD_DATA_HOME_RE && "$1" =~ (^|[^A-Za-z0-9_.-])cel/shared([^A-Za-z0-9_.-]|$) ]] && return 0
+  _guard_cmd_reaches _guard_shared_job_path "$1" && return 0
+  _guard_shared_job_words "$1" && return 0
+  _guard_shared_job_trees "$1" && return 0
+  _guard_spell "$2"
+  [ "$_GSP" != "$2" ] || return 1
+  _guard_cmd_reaches _guard_shared_job_path "$_GSP" || _guard_shared_job_words "$_GSP" || _guard_shared_job_trees "$_GSP"
+}
+# A command that reads, searches, copies or packs a whole tree
+# (_guard_tree_kind) given a folder above a .cel/shared/ folder - its own
+# workspace's, one beside it, the box's (_guard_shared_job_stores) - or one
+# in it that is not its own job's, or with no folder of its own run from
+# such a folder, walks into another job's or product's; one given a folder
+# the line gives no value for (`grep -r x $CEL_WORKSPACE`) may. A search's
+# first plain word is what it looks for, not a folder.
+_guard_shared_job_trees() { # <command> -> 0 when one walks where the job may not
+  local i j n w d r v pati
+  local -a words ds roots
+  local -; set -f
+  _guard_shared_job_stores
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    words=(${_GW_SEG[i]})
+    n=${#words[@]}
+    [ "$n" -gt 0 ] && _guard_tree_kind "${words[@]}" || continue
+    pati=-1
+    if [ "$_GTK" = search ]; then
+      for ((j = 1; j < n; j++)); do
+        case "${words[j]}" in --regexp*|--file|--file=*|--files*|-*[ef]) break ;; -*) ;; *) pati=$j; break ;; esac
+      done
+    fi
+    roots=()
+    for ((j = 1; j < n; j++)); do
+      [ "$j" != "$pati" ] || continue
+      w="${words[j]}"; [[ "$w" != -* ]] || continue
+      w="${w#*=}"; w="${w//[\\\'\"]/}"; [ -n "$w" ] || continue
+      _guard_home_word "$w"; w="$_GHW"
+      [[ "$w" != *'$'* && "$w" != *'`'* && "$w" != *$'\001'* ]] || return 0
+      if [[ "$w" == *[*?[]* ]]; then w="${w%%[*?[]*}"; w="${w%/*}"; fi
+      roots+=("${w:-.}")
+    done
+    _guard_tree_names_root "${words[@]}" || roots+=(.)
+    for w in "${roots[@]}"; do
+      for d in "${ds[@]}"; do
+        _guard_norm "$d" "$w" || continue
+        for r in "$_GN" "$(_guard_resolve "$_GN")"; do
+          ! _guard_shared_job_mine "$r" || continue
+          for v in "${_GSJ_S[@]}"; do
+            ! _guard_search_reaches "$r" "" all "$v" 0 || return 0
+          done
+        done
+      done
+    done
+  done
+  return 1
+}
+# The words _guard_cmd_reaches cannot place: a glob is judged by every match
+# on disk (any one in a folder the job may not reach refuses the line; more
+# than the guard's bound refuses it too, as nothing past the bound is seen),
+# and a word naming .cel/shared/ with a part the line gives no value for
+# (`$X/.cel/shared/...`) is refused - it could be any product's.
+_guard_shared_job_words() { # <command> -> 0 when one reaches a path the job may not
+  local i w d m to=/usr/bin/timeout
+  local -a t ds ms
+  local -; set -f
+  [ -x "$to" ] || to=timeout
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    t=(${_GW_SEG[i]})
+    for w in "${t[@]}"; do
+      w="${w#*=}"; w="${w##*[<>]}"; w="${w//[\\\'\"]/}"
+      [ -n "$w" ] && [[ "$w" != -* ]] || continue
+      _guard_home_word "$w"; w="$_GHW"
+      if [[ "$w" == *'$'* || "$w" == *'`'* || "$w" == *$'\001'* ]]; then
+        [[ "$w" == *.cel/shared* ]] && return 0
+        continue
+      fi
+      [[ "$w" == *[*?[]* ]] || continue
+      for d in "${ds[@]}"; do
+        case "$w" in /*) m="$w" ;; *) [ -n "$d" ] && [ "$d" != '?' ] || continue; m="$d/$w" ;; esac
+        mapfile -t ms < <("$to" "$_GUARD_GLOB_SECS" /bin/bash -O extglob -O nullglob -c '
+          IFS=; m=($1)
+          [ "${#m[@]}" -le "$2" ] || { echo /; exit 0; }
+          [ "${#m[@]}" -eq 0 ] || { printf "%s\n" "${m[@]}"; realpath -m -- "${m[@]}" 2>/dev/null; }' _ "$m" "$_GUARD_GLOB_CAP" 2>/dev/null; printf '\n')
+        for m in "${ms[@]}"; do
+          [ -n "$m" ] || continue
+          [ "$m" != / ] || return 0
+          _guard_norm / "$m" && _guard_shared_job_path "$_GN" && return 0
+        done
+      done
+    done
+  done
+  return 1
+}
+# The folders a shared job's search may not walk into from above: every
+# workspace's .cel/shared beside its own (a part `*` is any name), as spelt
+# and resolved, and the box's shared folder.
+_guard_shared_job_stores() { # -> _GSJ_S
+  local up="${CEL_WORKSPACE%/*}" r
+  _GSJ_S=("${up:-/}/*/.cel/shared" "$(_guard_shared_dir)")
+  r="$(_guard_resolve "${up:-/}")" && [ "$r" = "${up:-/}" ] || _GSJ_S+=("${r%/}/*/.cel/shared")
 }
 
 # ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
@@ -3341,6 +3509,7 @@ guard_classify() { # <role> <command>
   if _guard_cmd_reaches_bridge "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
   if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
+  if _guard_shared_job_reaches "$code" "$pcmd"; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
   if _guard_a2a_verb "$cmd"; then printf '%s' "$_GUARD_A2A_VERB_DENY"; return 0; fi
   if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
@@ -3547,6 +3716,7 @@ _guard_classify_write() { # <role> <file_path>, one spelling
   if _guard_path_reaches _guard_pipelines_path "$path"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_path_reaches _guard_runs_path "$path"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   if _guard_path_reaches _guard_shared_path "$path"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
+  if _guard_shared_job_own && _guard_path_reaches _guard_shared_job_path "$path"; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every
@@ -3585,6 +3755,7 @@ _guard_read_refusal() { # <file_path>, one spelling -> 0 and _GRR, the refusal, 
   elif _guard_path_reaches _guard_bridge_path "$1"; then _GRR="$_GUARD_BRIDGE_DENY"
   elif _guard_path_reaches _guard_a2a_path "$1"; then _GRR="$_GUARD_A2A_DENY"
   elif _guard_path_reaches _guard_step_keys_path "$1"; then _GRR="$_GUARD_STEP_KEYS_DENY"
+  elif _guard_shared_job_own && _guard_path_reaches _guard_shared_job_path "$1"; then _GRR="$_GUARD_SHARED_JOB_DENY"
   elif _guard_proc_env_path "$1"; then _GRR="$_GUARD_PROC_ENV_DENY"
   fi
   [ -n "$_GRR" ]
@@ -3662,6 +3833,8 @@ guard_classify_search() { # <role> <contents|names> <depth: all or N> <root coun
     for w in "${_GBR[@]}"; do _guard_search_root "$cwd" "$w" "${pats[@]}"; done
   done
   _guard_search_stores
+  _GSJ_S=()
+  ! _guard_shared_job_own || _guard_shared_job_stores
   mapfile -t res < <(_guard_resolve "${_GSR_H[@]}" "${_GSS_P[@]}")
   [ "${#res[@]}" -eq $(( ${#_GSR_H[@]} + ${#_GSS_P[@]} )) ] || res=("${_GSR_H[@]}" "${_GSS_P[@]}")
   k="${#_GSR_H[@]}"
@@ -3676,6 +3849,13 @@ guard_classify_search() { # <role> <contents|names> <depth: all or N> <root coun
         for v in "${_GSS_P[j]}" "${res[k + j]}"; do
           if _guard_search_reaches "$r" "$g" "$depth" "$v" "${_GSS_F[j]}"; then printf '%s' "${_GSS_R[j]}"; return 0; fi
         done
+      done
+    done
+    # a shared agent's job: no walk into a .cel/shared/ from above but its own folder's
+    for r in "$h" "$hr"; do
+      [ "${#_GSJ_S[@]}" -gt 0 ] && ! _guard_shared_job_mine "$r" || continue
+      for v in "${_GSJ_S[@]}"; do
+        if _guard_search_reaches "$r" "$g" "$depth" "$v" 0; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
       done
     done
   done

@@ -788,21 +788,25 @@ EOF
 # each PR in a session of its own. These are the launch's halves of it; the
 # job's record is the run engine's (rust/crates/cel-pipeline/src/recurring.rs).
 
-# The review its job record is launching now - the key `<repo>#<n>@<head>`
-# of a `launching` event no later event of that key has followed - and the
-# agent whose PR it is when that agent asked for it (the latest `author`
-# its record holds for that PR), one TSV line; nothing when none is. A line
-# of the record that does not parse is skipped: the record is appended
-# under its lock, and a line read half-written is a later one's.
-_run_repo_review_key() { # <wsdir> <product> <job> -> key<TAB>author, or nothing
-  local f="$1/.cel/recurring/$2/$3/events.jsonl"
+# The job a record (rust/crates/cel-pipeline/src/recurring.rs's Record: a
+# repo reviewer's job record, or a product's record of a shared agent) is
+# launching now - the key `<repo>#<n>@<head>` of a `launching` event no later
+# event of that key has followed - its job number (`seq`, `-` when it has
+# none), and the agent whose PR it is when that agent asked for it (the
+# latest `author` its record holds for that PR; empty, so last), one TSV
+# line; nothing when none is. A line of the record that does not parse is
+# skipped: the record is appended under its lock, and a line read
+# half-written is a later one's.
+_run_record_launching() { # <events.jsonl> -> key<TAB>seq<TAB>author, or nothing
+  local f="$1"
   [ -f "$f" ] || return 0
   jq -Rrn '[inputs | fromjson? | select(type == "object")] as $e
     | ([range($e | length) | select($e[.].event == "launching")] | last) as $i
     | if $i == null then empty else $e[$i] as $l
-      | if any($e[$i + 1:][]; .key == $l.key and (.event | IN("started", "done", "failed", "ended"))) then empty
+      | if any($e[$i + 1:][]; .key == $l.key and (.event | IN("started", "done", "failed", "ended", "cancelled"))) then empty
         else ($l.key | sub("@[^@]*$"; "")) as $pr
-          | [$l.key, ([$e[] | select(.event == "queued" and ((.key // "") | sub("@[^@]*$"; "")) == $pr and (.author // "") != "") | .author] | last // "")]
+          | [$l.key, ($l.seq // "-" | tostring),
+             ([$e[] | select(.event == "queued" and ((.key // "") | sub("@[^@]*$"; "")) == $pr and (.author // "") != "") | .author] | last // "")]
           | @tsv end end' "$f"
 }
 
@@ -848,6 +852,91 @@ Before you conclude anything, check the head has not moved:
 were given and say in your verdict that it is an older head - the newer one
 is a review of its own, in a session of its own, which the steward starts.
 Nothing here is a branch, so there is nothing to push.
+EOF
+}
+
+# A SHARED AGENT'S JOB (docs/shared-agents.md "A job's session"): one round
+# of one run's step, in a fresh session of the product's own workspace. These
+# are the launch's halves of it; the declaration is the owner's box file
+# (rust/crates/cel-pipeline/src/shared.rs), and each product's record of the
+# agent is <ws>/.cel/shared/<name>/<product>/events.jsonl.
+_run_shared_dir() { # <wsdir> <name> <product> -> that product's folder of the agent
+  printf '%s/.cel/shared/%s/%s' "$1" "$2" "$3"
+}
+# What the box declares <name> to be, as `cel shared validate --json` reads
+# its file: kind<TAB>focus (`-` for none)<TAB>about, one line. Fails with the
+# reason on stdout when the file cannot be checked, is not valid, or declares
+# no such agent.
+_run_shared_decl() { # <name> -> kind<TAB>focus<TAB>about
+  local out line
+  out="$("$CEL_ROOT/bin/cel" shared validate --json 2>/dev/null)"
+  jq -e 'type == "object" and has("valid")' <<<"$out" >/dev/null 2>&1 \
+    || { printf "the box's shared agents could not be read (cel shared validate)"; return 1; }
+  jq -e .valid <<<"$out" >/dev/null \
+    || { jq -r '"the box'"'"'s shared agents file \(.file) is not valid (\(.problems | length) problem\(if (.problems | length) == 1 then "" else "s" end), the first: \(.problems[0].field): \(.problems[0].reason)) - cel shared validate"' <<<"$out"; return 1; }
+  line="$(jq -r --arg n "$1" 'first(.agents[] | select(.name == $n)) | [.kind, (.focus // "-"), ((.about // "") | gsub("[\t\n\r]"; " "))] | @tsv' <<<"$out")"
+  [ -n "$line" ] \
+    || { jq -r --arg n "$1" '"shared:\($n) is not a shared agent of this box (declared in \(.file): \(if (.agents | length) == 0 then "none" else [.agents[].name] | join(", ") end))"' <<<"$out"; return 1; }
+  printf '%s\n' "$line"
+}
+# When the owner stopped <name>: the time of a `stopped` its box record
+# (${XDG_DATA_HOME:-~/.local/share}/cel/shared/<name>/events.jsonl) holds
+# with no `started` after it; nothing when it takes jobs.
+_run_shared_stopped() { # <name> -> when, or nothing
+  local f="${XDG_DATA_HOME:-$HOME/.local/share}/cel/shared/$1/events.jsonl"
+  [ -f "$f" ] || return 0
+  jq -Rrn '[inputs | fromjson? | select(type == "object" and (.event | IN("stopped", "started")))] | last
+    | select(. != null and .event == "stopped") | (.at // "a time it does not say")' "$f"
+}
+# Its memory of a product, made when it has none - b32's three sections -
+# and never written over: <ws>/.cel/shared/<name>/<product>/MEMORY.md, above
+# every job's folder, so it outlives each job.
+_run_shared_memory() { # <file> <name> <product>
+  [ ! -e "$1" ] || return 0
+  mkdir -p -- "${1%/*}" && cat >"$1" <<EOF
+# Memory of shared:$2 for $3
+
+shared:$2's, for $3 alone, kept across its jobs, each a fresh session for one
+PR. Only what holds for $3's repos beyond any one PR, in your own words: never
+a PR's diff, title, findings or its author's mail. Keep it short.
+
+## Conventions
+
+## Recurring findings
+
+## Known flakes
+EOF
+}
+# What its session is told: what it is, whose job, the facts of this head,
+# and the memory file that is all it keeps.
+_run_shared_brief() { # <name> <product> <about> <memory> <repo> <pr> <head> <base> <path> <agent>
+  cat <<EOF
+
+## This job
+You are ${10}, one job of the shared agent \`shared:$1\`, for the product
+\`$2\`: a fresh session for pull request #$6 of \`$5\` at one head. No
+conversation, checkout or mail of another job - this product's or another
+product's - reaches it.${3:+
+
+What shared:$1 does: $3}
+
+- repo: \`$5\`, pull request: #$6
+- head you are judging: \`$7\` (in \`$9\`, a checkout of your own, detached at
+  it and made new for this job; nothing moves it)
+- base you compare against: \`origin/$8\` - say "origin/$8", never "main" as a
+  directory, and anchor every claim about the base to that ref.
+
+Before you conclude anything, check the head has not moved:
+\`cel pr view $5#$6 --json\` (its \`head_sha\`). If it has, judge the head you
+were given and say in your verdict that it is an older head - the newer one
+is a job of its own. Nothing here is a branch, so there is nothing to push.
+
+## Your memory of $2
+\`$4\` is the one memory shared:$1 keeps for $2, across its jobs. Read it
+first. Keep there only what holds for $2's repos beyond any one PR, in your
+own words - never a PR's diff, title, findings or its author's mail. Nothing
+else of this session outlasts it. Read and write nothing of another
+product's: its folders under \`.cel/shared/\` are refused to you.
 EOF
 }
 
@@ -3425,7 +3514,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
   local team="" member="" MEMBER_DIR="" MEMBER_PRODUCT="" MEMBER_ROLE="" MEMBER_FOCUS=""
   local MEMBER_REPO="" MEMBER_BRANCH="" MEMBER_WT="" MEMBER_BASE="" MEMBER_MODEL=""
-  local review_focus="" review_kind="" review_job="" review_inbox="" review_lane=""
+  local review_focus="" review_kind="" review_job="" review_inbox="" review_lane="" review_shared=""
   # The call as made: a plain `cel agent start reviewer` relaunches itself once per
   # reviewer the PR needs (_run_reviewer_set).
   local -a _run_argv=("$@")
@@ -3479,6 +3568,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=qa; shift 2 ;;
       --job)     review_job="$2"; shift 2 ;;
+      --shared)  review_shared="$2"; shift 2 ;;
       *) die "cel agent start: unknown argument '$1'" ;;
     esac
   done
@@ -3488,6 +3578,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     || die "cel agent start: --qa names a PR's QA agent (cel agent start reviewer --repo r --pr n --qa f); a team member's comes from cel team add"
   [ -z "$review_job" ] || [ "$role" = reviewer ] \
     || die "cel agent start: --job names the repo reviewer's job (cel agent start reviewer --repo r --pr n --job <id>), which its recurring job starts"
+  [ -z "$review_shared" ] || [ "$role" = reviewer ] \
+    || die "cel agent start: --shared names a shared agent's job (cel agent start reviewer --repo r --pr n --shared <name>), which the box's dispatcher starts"
+  [ -z "$review_job" ] || [ -z "$review_shared" ] \
+    || die "cel agent start reviewer: --job and --shared start two different reviewers (a product's repo reviewer, a shared agent) - start each with its own call"
   # What was NAMED, before defaults fill it in: a Rex receipt's relaunch line
   # (_run_rex_relaunch) repeats only the owner's explicit choices.
   local profile_opt="$profile"
@@ -3608,8 +3702,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
   local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode=""
-  # (the repo reviewer's review of one PR, --job, is a case of its own)
-  case "$role${review_job:+/job}" in
+  # (the repo reviewer's review of one PR, --job, and a shared agent's job,
+  # --shared, are cases of their own)
+  case "$role${review_job:+/job}${review_shared:+/shared}" in
     "")
       alias_name="$repo/direct"
       cwd="$wsdir/repos/$repo"
@@ -3714,9 +3809,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
         || die "cel agent start reviewer --job: its agent would be cut to $(_run_agent_name "$alias_name") (a name is at most 32 characters) - give the job a shorter id"
       review_inbox="$(_run_agent_name "$repo/pr-$pr-review")"
-      job_key="$(_run_repo_review_key "$wsdir" "$rproduct" "$review_job")" \
+      job_key="$(_run_record_launching "$wsdir/.cel/recurring/$rproduct/$review_job/events.jsonl")" \
         || die "cel agent start reviewer --job: the record of $rproduct's job $review_job cannot be read"
-      IFS=$'\t' read -r job_key review_author <<<"$job_key"
+      IFS=$'\t' read -r job_key _ review_author <<<"$job_key"
       case "$job_key" in
         "$repo#$pr@"?*) review_head="${job_key#"$repo#$pr@"}" ;;
         '') die "cel agent start reviewer --job: $rproduct-job-$review_job starts only the review its job record is launching, and it is launching none - ask for one with cel agent start reviewer --repo $repo --pr $pr" ;;
@@ -3751,6 +3846,100 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         fi
         why="$(_run_repo_review_folder "$repodir" "$review_path" "$pr" "$review_head")" \
           || die "cel agent start reviewer --job: $why"
+      fi
+      ;;
+    # A SHARED AGENT'S JOB (docs/shared-agents.md "A job's session"): one
+    # fresh session of the box's shared agent <name> for one product, started
+    # by the box's dispatcher for the PR and head the product's record of
+    # that agent is launching now - never another. Its Rex label is
+    # <name>-j<seq>; it reads mail and signs as the PR's review (or QA)
+    # alias, recorded in its receipt as the repo reviewer's is. It stands in
+    # its job's folder, <ws>/.cel/shared/<name>/<product>/<seq>/job: a
+    # checkout of that head (review), pi's own memory (pi-memory, so none
+    # carries over) and its brief. The one memory it keeps is the product's
+    # MEMORY.md above every job's folder. It runs on this workspace's own
+    # reviewer or QA model. No pane per PR and no row in the reviewer
+    # registry: it is the run's, and its sweep ends it.
+    reviewer/shared)
+      [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
+      [ "$review_kind" != review ] \
+        || die "cel agent start reviewer --shared: a shared agent is a PR's plain reviewer or its QA agent (--qa) - an extra reviewer (--focus) starts as one of its own"
+      [ -z "$profile$model_opt$thinking_opt" ] \
+        || die "cel agent start reviewer --shared: a shared agent's job runs on this workspace's own reviewer model (its review: block and role_profiles) - --profile, --model and --thinking do not apply"
+      [[ "$review_shared" =~ ^[a-z0-9][a-z0-9_-]{0,19}$ ]] \
+        || die "cel agent start reviewer --shared: '$review_shared' is not a shared agent's name"
+      runtime=pi
+      [ -n "$(ws_review "$wsdir" runtime)$(ws_review "$wsdir" model)" ] \
+        || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
+      sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
+      [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
+      sdecl="$(_run_shared_decl "$review_shared")" || die "cel agent start reviewer --shared: $sdecl - nothing started"
+      IFS=$'\t' read -r skind sfocus sabout <<<"$sdecl"
+      [ "$sfocus" != - ] || sfocus=""
+      sstopped="$(_run_shared_stopped "$review_shared")"
+      [ -z "$sstopped" ] \
+        || die "cel agent start reviewer --shared: shared:$review_shared was stopped by the owner at $sstopped - it takes no job from any product until he starts it again; nothing started"
+      case "$skind" in
+        reviewer) [ -z "$review_kind" ] || die "cel agent start reviewer --shared: shared:$review_shared is a reviewer: its job takes no --qa" ;;
+        qa) [ "$review_kind" = qa ] && [ "$review_focus" = "$sfocus" ] \
+              || die "cel agent start reviewer --shared: shared:$review_shared is a QA agent of focus $sfocus: start its job with --qa $sfocus" ;;
+        *) die "cel agent start reviewer --shared: shared:$review_shared is of kind '$skind', which this cel cannot start" ;;
+      esac
+      sdir="$(_run_shared_dir "$wsdir" "$review_shared" "$sproduct")"
+      skey="$(_run_record_launching "$sdir/events.jsonl")" \
+        || die "cel agent start reviewer --shared: $sproduct's record of shared:$review_shared ($sdir/events.jsonl) cannot be read"
+      IFS=$'\t' read -r skey sseq _ <<<"$skey"
+      case "$skey" in
+        "$repo#$pr@"?*) review_head="${skey#"$repo#$pr@"}" ;;
+        '') die "cel agent start reviewer --shared: shared:$review_shared starts only the job $sproduct's record of it ($sdir/events.jsonl) is launching, and it is launching none" ;;
+        *) die "cel agent start reviewer --shared: $sproduct's record of shared:$review_shared is launching $skey, not $repo#$pr - one job at a time" ;;
+      esac
+      [[ "$sseq" =~ ^[1-9][0-9]*$ ]] \
+        || die "cel agent start reviewer --shared: $sproduct's record of shared:$review_shared is launching $skey with no job number (seq) - nothing started"
+      alias_name="$review_shared/j$sseq"
+      [ "$(_run_agent_name "$alias_name")" = "$review_shared-j$sseq" ] \
+        || die "cel agent start reviewer --shared: its session would be named $(_run_agent_name "$alias_name"), not $review_shared-j$sseq"
+      if [ "$review_kind" = qa ]; then
+        review_inbox="$(review_alias "$repo" "$pr" "$review_focus" qa)"
+        rolefile="$CEL_ROOT/core/roles/pr-qa.md"
+      else
+        review_inbox="$(review_alias "$repo" "$pr")"
+        rolefile="$CEL_ROOT/core/roles/pr-reviewer.md"
+      fi
+      # The PR's alias is read by one session at a time: the PR's own reviewer
+      # (or QA agent), started before, reviews it until it is retired, and
+      # neither a repo reviewer's job nor another shared job reads it beside.
+      have jq || die "cel agent start reviewer: jq is not on PATH"
+      sroster="$(cel_agent_list 2>/dev/null)" \
+        && printf '%s' "$sroster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
+        || die "cel agent start reviewer --shared: native inventory is unreadable - nothing started"
+      sreader="$(printf '%s' "$sroster" | jq -r --arg n "$review_inbox" 'first(.result.agents[] | select(.name == $n or (.inbox // "") == $n) | .name) // empty')"
+      if [ "$sreader" = "$review_inbox" ]; then
+        die "cel agent start reviewer --shared: $repo#$pr's own reviewer $review_inbox is live and reads its mail - it reviews $repo#$pr until it is retired (cel agent stop reviewer $repo#$pr); nothing started"
+      elif [ -n "$sreader" ]; then
+        die "cel agent start reviewer --shared: $sreader is live and reads $repo#$pr's mail as $review_inbox - one session reads it at a time; nothing started"
+      fi
+      # Each job is a new session: admitted against the box agent budget.
+      sbudget="$(budget_admit reviewer "$sroster")" \
+        || die "cel agent start reviewer --shared: $sbudget - nothing started"
+      session_backend=rex
+      repodir="$wsdir/repos/$repo"
+      review_lane="$sdir/$sseq/job"
+      cwd="$review_lane/review" review_path="$review_lane/review"
+      if [ "$dry_run" -eq 0 ]; then
+        sfacts="$(_run_reviewer_pr_facts "$wsdir" "$repo" "$pr")" \
+          || die "cel agent start reviewer --shared: cannot read $repo#$pr from its forge - nothing started"
+        review_base="${sfacts#*$'\t'}"
+        swhy="$(_run_repo_review_folder "$repodir" "$review_path" "$pr" "$review_head")" \
+          || die "cel agent start reviewer --shared: $swhy"
+        _run_shared_memory "$sdir/MEMORY.md" "$review_shared" "$sproduct" \
+          || die "cel agent start reviewer --shared: its memory of $sproduct, $sdir/MEMORY.md, could not be made"
+        # A QA agent's evidence goes where the PR's QA evidence goes, private.
+        if [ "$review_kind" = qa ]; then
+          _run_review_evidence_dir "$wsdir" "$pr"
+          (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-$review_focus.shots")
+        fi
       fi
       ;;
     reviewer)
@@ -4125,6 +4314,9 @@ $(_run_lane_brief "$product" "$lane" "$agent_name")"
   if [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ] && [ -n "$review_job" ]; then
     RUN_BODY="$RUN_BODY
 $(_run_repo_review_brief "$repo" "$pr" "$review_head" "$review_base" "$review_path" "$agent_name")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "" "" "$review_author" "$review_inbox")"
+  elif [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ] && [ -n "$review_shared" ]; then
+    RUN_BODY="$RUN_BODY
+$(_run_shared_brief "$review_shared" "$sproduct" "$sabout" "$sdir/MEMORY.md" "$repo" "$pr" "$review_head" "$review_base" "$review_path" "$agent_name")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind" "" "$review_inbox")"
   elif [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ]; then
     RUN_BODY="$RUN_BODY
 $(_run_reviewer_brief "$repo" "$pr" "$review_head" "$review_base" "$review_path")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind")"
@@ -4154,8 +4346,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     bodyfile="$wsdir/.cel/reviews/pr-$pr/${review_focus:+$review_focus.}role-reviewer.md"
     [ "$review_kind" != qa ] || bodyfile="$wsdir/.cel/reviews/pr-$pr/$(review_slot "$review_focus" qa).role-reviewer.md"
     # The repo reviewer's stands in its job's folder, this review's brief
-    # written over the last one's.
-    [ -z "$review_job" ] || bodyfile="$review_lane/role-reviewer.md"
+    # written over the last one's; a shared agent's job's in that job's own.
+    [ -z "$review_job$review_shared" ] || bodyfile="$review_lane/role-reviewer.md"
   fi
   [ "$role" = member ] && bodyfile="$MEMBER_DIR/members/$member.role-member.md"
   # A lead's stands beside its directory: .cel/products/<p>/role-lead.md.
@@ -4239,7 +4431,12 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     # Its checkout is the one directory its git -C may name (lib/guard.sh),
     # and its cargo builds go outside it (_run_reviewer_cargo_target).
     reviewer) inbox_me="${review_inbox:-$agent_name}"
-      LAUNCH_ENV_EXTRA=("CEL_REVIEW_CHECKOUT=$(printf '%q' "$cwd")" "CARGO_TARGET_DIR=$(printf '%q' "$(_run_reviewer_cargo_target "$repo")")") ;;
+      LAUNCH_ENV_EXTRA=("CEL_REVIEW_CHECKOUT=$(printf '%q' "$cwd")" "CARGO_TARGET_DIR=$(printf '%q' "$(_run_reviewer_cargo_target "$repo")")")
+      # A shared agent's job: which agent it is (the guard keeps it to its
+      # own product's folder), and pi's own memory in the job's folder, so
+      # it starts empty and goes with the job.
+      [ -z "$review_shared" ] \
+        || LAUNCH_ENV_EXTRA+=("CEL_SHARED_AGENT=$review_shared" "PI_MEMORY_DIR=$(printf '%q' "$review_lane/pi-memory")") ;;
     # A team member: its alias is its mailbox, and the guard reads its team
     # and role from these.
     member) inbox_me="$agent_name"
@@ -4422,7 +4619,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || return $?
     [ -z "$lane" ] || _run_lane_choices_commit "$cwd" "$lane_profile_explicit" "$lane_model_explicit" "$runtime" "$dry_run" || return $?
     if [ "$role" = reviewer ]; then
-      [ -n "$review_job" ] || reviewers_record "$wsdir" "$repo" "$pr" "$_REX_PANE" "$agent_name" "$review_path" "$repodir" "$review_head" "$review_focus" "$review_kind"
+      [ -n "$review_job$review_shared" ] || reviewers_record "$wsdir" "$repo" "$pr" "$_REX_PANE" "$agent_name" "$review_path" "$repodir" "$review_head" "$review_focus" "$review_kind"
     fi
     # A member is reported up only once the inventory shows that exact agent
     # in that terminal; exit 3 as for herdr below.

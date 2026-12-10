@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use cel_pipeline::adopt::{adopt, checks_of, review_of, Ask, Checks, Outcome, Reads, Review};
 use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
+use cel_pipeline::shared::{Declared, SharedAgent, SharedKind};
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Shutdown, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunState, StepStatus, EVENTS};
 use serde_json::{json, Map, Value};
@@ -200,6 +201,35 @@ fn go_with(
     now: i64,
     dry_run: bool,
 ) -> BTreeMap<String, Outcome> {
+    go_declared(ws, forge, pipeline, only, now, dry_run, &box_of(&[]))
+}
+
+/// The box's shared agents file, declaring the reviewers named.
+fn box_of(reviewers: &[&str]) -> Declared {
+    Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(reviewers
+            .iter()
+            .map(|n| SharedAgent {
+                name: (*n).into(),
+                kind: SharedKind::Reviewer,
+                focus: None,
+                about: None,
+                concurrency: 1,
+            })
+            .collect()),
+    }
+}
+
+fn go_declared(
+    ws: &Path,
+    forge: &mut Forge,
+    pipeline: Result<&Value, String>,
+    only: Option<u64>,
+    now: i64,
+    dry_run: bool,
+    shared: &Declared,
+) -> BTreeMap<String, Outcome> {
     let repos = ["widget".to_string()];
     let ask = Ask {
         product: "widget",
@@ -209,6 +239,7 @@ fn go_with(
         by: "owner",
         now,
         dry_run,
+        shared,
     };
     let done = adopt(ws, &ask, forge);
     assert_eq!(done.errors, Vec::<String>::new());
@@ -775,6 +806,38 @@ fn a_dry_run_says_what_would_be_adopted_and_writes_nothing() {
     assert_eq!(tree(&ws.0), BTreeMap::new());
 }
 
+// AN ADOPTED PR IS A RUN AS ONE `run start` MAKES: a step a shared agent owns
+// is checked against the box's shared agents, so a pipeline naming one the
+// box does not declare adopts nothing and writes nothing.
+#[test]
+fn adopt_refuses_a_pipeline_naming_a_shared_agent_the_box_does_not_declare() {
+    let ws = Ws::new("shared");
+    let mut forge = Forge {
+        open: vec![pr(1)],
+        ..Forge::default()
+    };
+    let doc = with("review", |s| s["owner"] = json!("shared:reviewer"));
+    let out = go(&ws.0, &mut forge, &doc, None, t0(), false);
+    assert_eq!(
+        why_not(&out, "widget#1"),
+        "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)): see cel pipeline validate widget"
+    );
+    assert_eq!(tree(&ws.0), BTreeMap::new());
+    let out = go_declared(
+        &ws.0,
+        &mut forge,
+        Ok(&doc),
+        None,
+        t0(),
+        true,
+        &box_of(&["reviewer"]),
+    );
+    assert!(
+        matches!(&out["widget#1"], Outcome::Adopted { at, .. } if at == "review"),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn a_pr_that_cannot_be_placed_says_why_and_nothing_is_written_for_it() {
     let ws = Ws::new("unplaced");
@@ -889,6 +952,7 @@ fn a_list_that_cannot_be_read_and_a_run_that_cannot_be_read_adopt_nothing() {
     let ws = Ws::new("unread");
     let repos = ["widget".to_string()];
     let doc = pipeline();
+    let none = box_of(&[]);
     let ask = |dry_run| Ask {
         product: "widget",
         repos: &repos,
@@ -897,6 +961,7 @@ fn a_list_that_cannot_be_read_and_a_run_that_cannot_be_read_adopt_nothing() {
         by: "owner",
         now: t0(),
         dry_run,
+        shared: &none,
     };
     let mut forge = Forge {
         open: vec![pr(1)],

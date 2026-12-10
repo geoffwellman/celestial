@@ -74,3 +74,76 @@ test_a_reviewer_judges_and_changes_nothing() {
   assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel solo land widget#3')" allow || return 1
   CEL_ROLE= guard_override_honoured other 'CEL_GUARD_ALLOW_ONCE=1 git push' || { echo "a person's one-off override refused"; return 1; }
 }
+
+# A SHARED AGENT'S JOB KEEPS TO ITS OWN PRODUCT AND ITS OWN JOB
+# (docs/shared-agents.md "A job's session"): widget's job 3 of
+# shared:reviewer, in workspace alpha ($A), reads and writes widget's memory
+# file and its own job's folder, and nothing else in any .cel/shared/
+# folder: widget's earlier job 2 (another PR's checkout and pi memory) and
+# widget's record, gadget's in alpha, gadget's in beta ($B, beside alpha),
+# the agent's folder above its products, nor the box's shared folder - by
+# read, edit, search or shell, spelt out, relative, by a glob, built from
+# pieces, or by a recursive read or search from above.
+_sj_setup() { # -> $A, $B, $OWN (widget's folder), $CO (its job's checkout)
+  A="$(mktemp -d)"; B="$(mktemp -d)"
+  OWN="$A/.cel/shared/reviewer/widget"; CO="$OWN/3/job/review"
+  mkdir -p "$CO/src" "$OWN/3/job/pi-memory" "$OWN/2/job/review" "$OWN/2/job/pi-memory" \
+    "$A/.cel/shared/reviewer/gadget" "$B/.cel/shared/reviewer/gadget" "$XDG_DATA_HOME/cel/shared"
+  printf '# Memory\n' | tee "$OWN/MEMORY.md" "$A/.cel/shared/reviewer/gadget/MEMORY.md" "$B/.cel/shared/reviewer/gadget/MEMORY.md" >/dev/null
+  printf 'x\n' | tee "$CO/src/a.sh" "$OWN/3/job/pi-memory/m.md" "$OWN/3/job/role-reviewer.md" \
+    "$OWN/2/job/review/old.sh" "$OWN/2/job/pi-memory/m.md" "$OWN/events.jsonl" >/dev/null
+  printf 'version: 1\nagents: []\n' >"$XDG_DATA_HOME/cel/shared/agents.yaml"
+}
+_sj() { # <guard call...>, as widget's job standing in its checkout
+  CEL_ROLE=reviewer CEL_SHARED_AGENT=reviewer CEL_WORKSPACE="$A" CEL_REVIEW_CHECKOUT="$CO" _GUARD_CWD="${CWD:-$CO}" "$@"
+}
+test_a_shared_job_reads_and_writes_only_its_own_products_folder() {
+  _sj_setup
+  local c G="$B/.cel/shared/reviewer/gadget" g="$A/.cel/shared/reviewer/gadget" S="$XDG_DATA_HOME/cel/shared"
+  for c in "cat $G/MEMORY.md" "cat $g/MEMORY.md" 'cat ../../../../gadget/MEMORY.md' "ls $A/.cel/shared/reviewer" \
+           "grep -r x $A/.cel/shared" "cat $B/.cel/shared/*/gadget/MEMORY.md" "cat $S/agents.yaml" \
+           'cat ~/.local/share/cel/shared/agents.yaml' "d=$B/.cel; cat \$d/shared/reviewer/gadget/MEMORY.md" \
+           "cd $B && cat .cel/shared/reviewer/gadget/MEMORY.md" "cp $G/MEMORY.md /tmp/x" "echo x >> $g/MEMORY.md" \
+           'cat $X/.cel/shared/reviewer/gadget/MEMORY.md' 'cat ../../../../*/MEMORY.md' \
+           "cat $OWN/2/job/review/old.sh" 'cat ../../2/job/pi-memory/m.md' "ls $OWN" "cat $OWN/events.jsonl" \
+           'cat ../../../*/job/review/old.sh' "grep -r x $A" "rg x $A/.cel" "find $A -name MEMORY.md" \
+           'grep -r x $CEL_WORKSPACE' "cd $A && rg x" "grep -rn x ${A%/*}" "tar cf /tmp/x.tar $A/.cel"; do
+    _deny "$(_sj guard_classify other "$c")" "shared job: $c" || { rm -rf "$A" "$B"; return 1; }
+  done
+  for c in "$G/MEMORY.md" "$g/MEMORY.md" "$A/.cel/shared/reviewer" "$S/agents.yaml" "$CO/../../../../gadget/MEMORY.md" \
+           "$OWN/2/job/review/old.sh" "$OWN" "$OWN/events.jsonl"; do
+    _deny "$(_sj guard_classify_read other "$c")" "shared job reads $c" || { rm -rf "$A" "$B"; return 1; }
+    _deny "$(_sj guard_classify_path other "$c")" "shared job edits $c" || { rm -rf "$A" "$B"; return 1; }
+  done
+  for c in "$A" "$B" "$A/.cel/shared" "$G" "${A%/*}" "$OWN" "$OWN/2"; do
+    _deny "$(_sj guard_classify_search other contents all 1 "$c")" "shared job searches $c" || { rm -rf "$A" "$B"; return 1; }
+  done
+  assert_contains "$(_sj guard_classify_read other "$OWN/2/job/review/old.sh")" "its product's memory file and its own job's folder" || { rm -rf "$A" "$B"; return 1; }
+  # its own memory file and its own job's folder are its own, relative or not
+  for c in "cat $OWN/MEMORY.md" 'cat ../../../MEMORY.md' "echo '- a convention' >> $OWN/MEMORY.md" \
+           'git diff origin/main...HEAD' 'ls -la src' 'cat src/a.sh' "grep -rn x $CO" 'cat src/*.sh' 'cat ../../../*.md' \
+           'cat ../pi-memory/m.md' "cat $OWN/3/job/role-reviewer.md" 'grep -rn x .' 'rg x src' "find . -name '*.sh'"; do
+    assert_eq "$(_sj guard_classify other "$c")" allow || { echo "shared job refused: $c"; rm -rf "$A" "$B"; return 1; }
+  done
+  for c in "$OWN/MEMORY.md" "$CO/src/a.sh" src/a.sh "$OWN/3/job/pi-memory/m.md"; do
+    assert_eq "$(_sj guard_classify_read other "$c")" allow || { echo "shared job refused to read $c"; rm -rf "$A" "$B"; return 1; }
+  done
+  assert_eq "$(_sj guard_classify_path other "$OWN/MEMORY.md")" allow || { rm -rf "$A" "$B"; return 1; }
+  assert_eq "$(_sj guard_classify_search other contents all 1 "$CO")" allow || { rm -rf "$A" "$B"; return 1; }
+  assert_eq "$(_sj guard_classify_search other contents all 1 "$OWN/3/job")" allow || { rm -rf "$A" "$B"; return 1; }
+  rm -rf "$A" "$B"
+}
+# ...and the rule is a shared job's alone: a PR's own reviewer reads any
+# product's shared folder as before; a job whose launch names no folder of
+# its own (its checkout elsewhere) has none, and every one is refused.
+test_the_shared_folder_rule_binds_shared_jobs_alone_and_fails_closed() {
+  _sj_setup
+  local G="$B/.cel/shared/reviewer/gadget/MEMORY.md"
+  assert_eq "$(CEL_ROLE=reviewer CEL_WORKSPACE="$A" CEL_REVIEW_CHECKOUT="$CO" _GUARD_CWD="$CO" guard_classify other "cat $G")" allow || { rm -rf "$A" "$B"; return 1; }
+  assert_eq "$(CEL_ROLE=reviewer CEL_WORKSPACE="$A" guard_classify_read other "$G")" allow || { rm -rf "$A" "$B"; return 1; }
+  assert_eq "$(CEL_ROLE=reviewer guard_classify_search other contents all 1 "$B")" allow || { rm -rf "$A" "$B"; return 1; }
+  local was="$CO"; CO="$A/elsewhere/review"
+  _deny "$(_sj guard_classify other "cat $OWN/MEMORY.md")" "a job with no folder of its own read widget's" || { rm -rf "$A" "$B"; return 1; }
+  _deny "$(_sj guard_classify_read other "$OWN/MEMORY.md")" "a job with no folder of its own read widget's" || { rm -rf "$A" "$B"; return 1; }
+  CO="$was"; rm -rf "$A" "$B"
+}
