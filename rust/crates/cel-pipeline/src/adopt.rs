@@ -37,11 +37,12 @@ use std::path::{Path, PathBuf};
 use cel_format::time;
 use serde_json::{json, Map, Value};
 
-use crate::check::check;
+use crate::check::check_declared;
 use crate::hands::Host;
 use crate::load::{self, READ_SECS};
 use crate::model::{Judges, Kind, Pipeline, Step};
 use crate::run::{Adopted, Adopting, Creating, Event, Position, Run};
+use crate::shared::{self, Declared};
 use crate::ty::Ty;
 
 /// An open PR, as its forge gives it (lib/forge.sh's PR object).
@@ -337,6 +338,9 @@ pub struct Ask<'a> {
     pub now: i64,
     /// Say what would be adopted, and write nothing.
     pub dry_run: bool,
+    /// The box's shared agents: an adopted PR becomes a run as `run start`
+    /// makes one, so a step a shared agent owns is checked against them.
+    pub shared: &'a Declared,
 }
 
 /// What an adoption did: every PR it read, each with what became of it,
@@ -379,7 +383,7 @@ pub fn adopt(ws: &Path, ask: &Ask, reads: &mut dyn Reads) -> Adoption {
         return out;
     }
     let pipeline = ask.pipeline.clone().and_then(|doc| {
-        check(doc, Some(ask.product))
+        check_declared(doc, Some(ask.product), ask.shared)
             .map(|p| (doc, p))
             .map_err(|ps| {
                 format!(
@@ -1118,6 +1122,7 @@ pub(crate) fn main(args: &[String], usage: &str) -> i32 {
         }
     };
     let doc = pipeline_doc(&ws, product);
+    let declared = shared::declared();
     let ask = Ask {
         product,
         repos: &products[product],
@@ -1126,6 +1131,7 @@ pub(crate) fn main(args: &[String], usage: &str) -> i32 {
         by: &by,
         now: time::epoch_secs(),
         dry_run,
+        shared: &declared,
     };
     let done = adopt(&ws, &ask, &mut reads);
 
