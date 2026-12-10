@@ -996,8 +996,10 @@ says who ended it - and then:
   no longer holds the run, and it moves to `done`;
 - **while a step runs**, the step is stopped on the engine's next pass as
   one past its timeout is - its command stopped, a one-time agent shut
-  down, what it spent read - and the run moves to `done` then. No step
-  starts after the `stopped` event.
+  down, what it spent read - and the run moves to `done` then. A command
+  in a sandbox is left for its sandbox to end (at its timeout at the
+  latest), so what it spent is still read and recorded. No step starts
+  after the `stopped` event.
 
 A halted run stays halted for good, as **end** on its own card leaves it.
 `cel pipeline run show` shows the run `done`; an A2A task that is the run

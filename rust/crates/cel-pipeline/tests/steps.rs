@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
+use cel_pipeline::engine::{end, tick, Answer, CardAsk, Cards};
 use cel_pipeline::steps::{
     handover_key, lane, round_dir, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent,
     StepKey,
@@ -2252,4 +2252,43 @@ fn a_shutdown_that_is_lost_is_started_again_and_one_that_ran_is_not() {
         assert!(pass(&ws.0, &mut cards, &mut hands, now + later).is_empty());
     }
     assert_eq!((hands.shut.len(), hands.mailed.len()), (3, mails));
+}
+
+/// THE OWNER'S END NEVER LOSES SPEND: a sandbox script running when he ends
+/// the run is not stopped from the host (that would lose what its sandbox
+/// spent): its sandbox ends it, at its timeout at the latest, and its spend
+/// is read and recorded as for any round, before the run goes to done.
+#[test]
+fn an_owner_ended_run_keeps_what_its_running_sandbox_script_spent() {
+    let ws = Ws::new("end-spend");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "test", "kind": "script", "run": "cargo test", "runs_on": {"sandbox": "daytona"}},
+            {"id": "land", "kind": "script", "run": "cel pr land x"}
+        ]
+    });
+    let run = new_run(&ws.0, &p, "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let s = hands.spawned[0].clone();
+    end(&run, now, "card-9", "shell", "the ff app asked to stop it").unwrap();
+    // still running, and not stopped from the host
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.stopped.is_empty(), "{:?}", hands.stopped);
+    assert_eq!(run.state().unwrap().steps[0].status, StepStatus::Running);
+    // its sandbox ends it, having spent USD 0.40: recorded, then done
+    std::fs::write(
+        s.dir.join("stdout"),
+        json!({"id": "sbx-1", "exit": 137, "files": []}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.dir.join("exit"), "0\n").unwrap();
+    hands.spent.insert("sbx-1".into(), 0.4);
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    let st = run.state().unwrap();
+    assert!((st.steps[0].cost_usd - 0.4).abs() < 1e-9, "{did:?}");
+    assert_eq!(st.at, Position::Done);
+    assert_eq!(hands.spawned.len(), 1, "land started after the owner's end");
 }

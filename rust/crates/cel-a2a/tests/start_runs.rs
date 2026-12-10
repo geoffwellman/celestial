@@ -109,12 +109,16 @@ fn t0() -> i64 {
     cel_format::time::epoch_secs() + 60
 }
 
-/// `cel decide`, faked, behind every workspace's filer: each card asked
-/// (its id, the workspace, the card), and the answers given.
+/// `cel decide`, faked, behind every workspace's filer: each card filed
+/// (its id, the workspace, the card), and the answers given. As `cel decide
+/// ask` does, asking again under a title of the same asker still open is
+/// that same card: its id, nothing new filed. `break_save`, when set, is a
+/// task whose next save fails: filing makes its write's way blocked.
 #[derive(Default)]
 struct Book {
     asked: Vec<(String, PathBuf, CardAsk)>,
     answers: HashMap<String, Answer>,
+    break_save: Option<String>,
 }
 
 struct Decide(Rc<RefCell<Book>>, PathBuf);
@@ -122,6 +126,16 @@ struct Decide(Rc<RefCell<Book>>, PathBuf);
 impl Cards for Decide {
     fn ask(&mut self, c: &CardAsk) -> Result<String, String> {
         let mut b = self.0.borrow_mut();
+        if let Some(t) = b.break_save.take() {
+            let tmp = store::tasks_dir().join(format!("{t}.tmp.{}", std::process::id()));
+            std::fs::create_dir_all(tmp).unwrap();
+        }
+        let open = b.asked.iter().find(|(id, _, a)| {
+            a.title == c.title && a.asker == c.asker && !b.answers.contains_key(id)
+        });
+        if let Some((id, _, _)) = open {
+            return Ok(id.clone());
+        }
         let id = format!("D-{}", b.asked.len() + 1);
         b.asked.push((id.clone(), self.1.clone(), c.clone()));
         Ok(id)
@@ -649,4 +663,36 @@ fn one_start_runs_pass_at_a_time_and_a_refused_task_tells_the_peer_no_more() {
     );
     let audit = std::fs::read_to_string(store::audit_path()).unwrap();
     assert!(audit.contains("is not valid"), "{audit}");
+}
+
+/// A card filed whose id could not be kept on the task (its save failed) is
+/// not filed twice: the next pass asks under the same title, still open, and
+/// keeps that card's id.
+#[test]
+fn a_stop_card_filed_but_not_kept_is_not_filed_a_second_time() {
+    let f = Fixture::new("refile");
+    let id = "a0000000-0000-4000-8000-000000000071";
+    let (_, run) = working(&f.ws, id);
+    let book = Rc::new(RefCell::new(Book::default()));
+    assert!(cancel(id));
+    book.borrow_mut().break_save = Some(id.to_string());
+    let said = pass(&f.ws, &book);
+    assert!(
+        said.iter().any(|l| l.contains("cannot write task")),
+        "{said:?}"
+    );
+    assert_eq!(book.borrow().asked.len(), 1);
+    assert_eq!(load(id).stop.unwrap().card, "");
+    std::fs::remove_dir(store::tasks_dir().join(format!("{id}.tmp.{}", std::process::id())))
+        .unwrap();
+    let said = pass(&f.ws, &book);
+    assert_eq!(
+        said,
+        [format!(
+            "task {id} (from the ff app) asks to stop widget run {}: the owner is asked on card D-1 whether to end it",
+            run.id()
+        )]
+    );
+    assert_eq!(book.borrow().asked.len(), 1);
+    assert_eq!(load(id).stop.unwrap().card, "D-1");
 }
