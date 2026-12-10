@@ -7,8 +7,10 @@ checked with `cel pipeline validate`. Each change that goes through it is a
 **run**, with a record of its own ([Runs](#runs)).
 
 **This is the file, its check, the run record, the engine that moves a run
-and runs its steps, and the way an open PR becomes a run, nothing more.** A
-run begins when an open PR is adopted ([Adopting open PRs](#adopting-open-prs));
+and runs its steps, the way an open PR becomes a run, and the way another
+app's task becomes one, nothing more.** A run begins when an open PR is
+adopted ([Adopting open PRs](#adopting-open-prs)), or when another app asks
+for one over A2A ([Starting a run from an ask](#starting-a-run-from-an-ask));
 nothing else starts one yet, and `cel pr land` does not look at a pipeline
 file, so a product without runs works exactly as before. The run engine
 ([Moving runs](#moving-runs)) moves a run that has one and runs the step it
@@ -694,7 +696,7 @@ fields:
 
 | `event` | Its fields | What it records |
 |---|---|---|
-| `run_created` | `pipeline`, `start`, `input`, `adopted` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`, or `adopt` for a run made from an open PR); `input` holds the run's `input` fields. A run made from an open PR says so in `adopted`: its `pr`, the PR's `head`, and what its `review` and `checks` said then ([Adopting open PRs](#adopting-open-prs)). The run is at its first step. |
+| `run_created` | `pipeline`, `start`, `input`, `adopted`, `a2a` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`, or `adopt` for a run made from an open PR); `input` holds the run's `input` fields. A run made from an open PR says so in `adopted`: its `pr`, the PR's `head`, and what its `review` and `checks` said then ([Adopting open PRs](#adopting-open-prs)). A run another app asked for over A2A (`start` is `a2a`) names it in `a2a` - the `peer` that asked, and its A2A `task` and `context` - and no other run has one ([Starting a run from an ask](#starting-a-run-from-an-ask)). The run is at its first step. |
 | `step_started` | `step`, `image` | The step the run is at starts a round. A one-time agent step that starts from its product's image records it in `image`: the image's `tag` and `digest`, the `repo` and `commit` its lockfiles were read at, and the `setup_sha256` of the setup scripts every image is built with ([agent-images.md](agent-images.md#steps-start-from-it)); its sandbox is made from that digest, and refused when its provider says it runs another. No other step has one. |
 | `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). An owner decision's is written by `owner`, and only by the run engine, from a person's answer to its card. |
 | `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
@@ -1044,7 +1046,8 @@ moves, each with its note.
 step it is at), `said` (the status line the text form prints), `start`,
 `input`, `adopted` (for a run made from an open PR: its `pr`, `head`,
 `review`, `checks`, and `events`, how many of the log's first lines adopt
-wrote; else null), `created_at`, `created_by`, `updated_at`, `events`,
+wrote; else null), `a2a` (for a run another app asked for: its `peer`,
+`task` and `context`; else null), `created_at`, `created_by`, `updated_at`, `events`,
 `record` (the path of its `events.jsonl`), `cost_usd`, `budget_usd`,
 `active_secs`, `active_time_secs`, `limits` (the budget and active time the
 run is held to now, an owner's grant included, and `back_edges`, `used` of
@@ -1387,6 +1390,33 @@ run refuses it. `verdicts` says what a PR's runs hold at a head: their ids,
 the latest review verdict there with its `scope_drift`, and the latest QA
 outcome. The risk checkpoint reads it ([checkpoint.md](checkpoint.md)).
 
+## Starting a run from an ask
+
+An ask becomes a run through one function, whoever asks
+(`rust/crates/cel-pipeline/src/start.rs`): the run is made from the
+product's own pipeline file, as the owner saved it, its input the ask's
+text and nothing else. The pipeline's `input` must be one text field
+(`{request: text}`, the default); its `start` must name who asks. Nothing
+is written for an ask that cannot be started, and it says why: a product
+the workspace does not have, no pipeline file (a run follows the pipeline
+the owner saved; none is made up for it), a file that does not validate,
+an input that is not one text, a `start` that does not name the asker.
+
+Today the asker is another app, over A2A ([a2a.md](a2a.md#a-task-for-a-product-is-a-run)):
+the steward, each tick before its pass over the runs, starts the run each
+A2A task that names a product waits for (`cel a2a start-runs`), started by
+`a2a`, its `run_created` naming the peer and the task (`a2a`).
+`cel pipeline run show` says so under its first line: `asked by the
+planner app over A2A, on the owner's behalf: task <id>, context <id>`.
+
+**No more authority than the owner's own ask.** The asker chooses no
+step, no limit and no rule: the run's steps, budget, active-time cap, risk
+checkpoint and land step are its pipeline's, and the run engine never
+reads who started a run - so a run another app starts parks at the same
+budget, goes through the same checkpoint and lands through the same `cel
+pr land` as one the owner starts. Who may start a run at all is the
+pipeline's `start`.
+
 ## Adopting open PRs
 
 Work already under way when a product gets its pipeline - a PR its agent
@@ -1614,11 +1644,10 @@ those.
 
 The schema already has a place for each of these; none is built here.
 
-- **Starting runs** (P5): the steward creates a run from the owner's ask
-  (or a triage job's, or another app's over A2A); the engine above already
-  runs its steps, moves them by the `next` rules, parks them at the limits,
-  and halts a bad record. Until then a run begins by
-  [adopting an open PR](#adopting-open-prs).
+- **Starting runs from the owner's ask, and a triage job's** (P5): they
+  are to start through the same function another app's task starts
+  through ([Starting a run from an ask](#starting-a-run-from-an-ask)); no
+  command of the owner's, and no triage job, starts one yet.
 - **Steps owned by a recurring job** (P6, the repo reviewer): a recurring
   job's agent runs on its own triggers today ([Recurring jobs](#recurring-jobs));
   a long-lived step it owns (`owner: reviewer`) fails, saying so.
@@ -1629,10 +1658,6 @@ The schema already has a place for each of these; none is built here.
   on Daytona it boots the agent snapshot until images are pushed to
   providers, a script step boots the provider's base image, and `size` is
   not applied yet.
-- **A2A** ([a2a.md](a2a.md)): with `a2a` in `start`, another app's task
-  becomes a run: its brief is the run's `input`, its state follows the run's
-  (input-required while the run waits on a card), and its artifacts are the
-  run's `output`.
 
 ## YAML notes
 

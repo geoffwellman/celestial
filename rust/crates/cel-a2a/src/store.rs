@@ -9,7 +9,8 @@
 //!   The token itself is printed once, by `cel a2a peer add`, and never kept.
 //! * `tasks/<id>.json` - one file per task, written whole by one rename
 //!   under `lock`, so a reader never sees half of one and a restart keeps
-//!   them all.
+//!   them all. A task that names a product links to its run (`run`); its
+//!   state is read from that run, never kept apart from it (runs.rs).
 //! * `audit.jsonl` - one row per exchange, refusal and verb.
 
 use serde::{Deserialize, Serialize};
@@ -216,6 +217,18 @@ pub fn lock() -> io::Result<Lock> {
     let f = open_private(&root().join("lock"), true)?;
     f.lock()?;
     Ok(Lock(f))
+}
+
+/// The one `cel a2a start-runs` pass at a time (the steward's tick, or a
+/// person's by hand): None while another pass holds it.
+pub fn start_runs_lock() -> io::Result<Option<Lock>> {
+    check_root().map_err(io::Error::other)?;
+    let f = open_private(&root().join("start-runs.lock"), true)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(Lock(f))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// One audit row, appended under its own lock.
@@ -477,9 +490,34 @@ pub struct Task {
     /// The peer's messageIds this task took, so a resend is the same task.
     #[serde(default)]
     pub message_ids: Vec<String>,
-    /// A `cel decide` card core filed with its question, if any.
+    /// A `cel decide` card its question is on: one core filed with its
+    /// question (`cel a2a reply --card`), or, for a task that is a run, the
+    /// owner's card the run waits on.
     #[serde(default)]
     pub card: String,
+    /// The product a run was asked of (`metadata.product`): the task is a
+    /// run of that product's pipeline, which the steward starts - not mail
+    /// for core. Empty for a task for core.
+    #[serde(default)]
+    pub product: String,
+    /// The workspace it was asked in: the config's, when it was recorded.
+    #[serde(default)]
+    pub workspace: String,
+    /// Its run, once the steward has started it.
+    #[serde(default)]
+    pub run: Option<RunLink>,
+    /// A task that ended before its run was linked (the peer canceled it):
+    /// true once start-runs has looked for a run made for it all the same.
+    #[serde(default)]
+    pub run_sought: bool,
+}
+
+/// A task's run: the workspace folder it is kept in, its product and id.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RunLink {
+    pub ws: String,
+    pub product: String,
+    pub id: String,
 }
 
 pub fn id_ok(id: &str) -> bool {
@@ -504,6 +542,10 @@ impl Task {
             events: Vec::new(),
             message_ids: Vec::new(),
             card: String::new(),
+            product: String::new(),
+            workspace: String::new(),
+            run: None,
+            run_sought: false,
         }
     }
 
@@ -564,8 +606,13 @@ impl Task {
     /// Core's answer: an artifact and its stream event.
     pub fn add_artifact(&mut self, text: &str) {
         let n = self.artifacts.len() + 1;
-        let a =
-            json!({"artifactId": format!("reply-{n}"), "name": "reply", "parts": [{"text": text}]});
+        self.push_artifact(
+            json!({"artifactId": format!("reply-{n}"), "name": "reply", "parts": [{"text": text}]}),
+        );
+    }
+
+    /// An artifact, whole, and its stream event.
+    pub fn push_artifact(&mut self, a: Value) {
         self.artifacts.push(a.clone());
         self.updated = now();
         self.events.push(json!({"artifactUpdate": {
@@ -584,6 +631,15 @@ impl Task {
         let mut meta = json!({"peer": self.peer});
         if !self.skill.is_empty() {
             meta["skill"] = json!(self.skill);
+        }
+        if !self.product.is_empty() {
+            meta["product"] = json!(self.product);
+        }
+        if let Some(r) = &self.run {
+            meta["run"] = json!(r.id);
+        }
+        if !self.card.is_empty() {
+            meta["card"] = json!(self.card);
         }
         json!({
             "id": self.id,

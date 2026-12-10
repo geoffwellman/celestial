@@ -331,7 +331,7 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
             if n == 1 { "is" } else { "are" },
             shown.join("; ")
         ),
-        choice: format!("Repair the record of {p} run {id} so it goes on, or end the run?"),
+        choice: halt_choice(st),
         options: vec![
             (
                 REPAIRED.into(),
@@ -347,6 +347,61 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
         recommend: None,
         urgent: false,
     }
+}
+
+/// The one line a halted run's card asks.
+fn halt_choice(st: &RunState) -> String {
+    format!(
+        "Repair the record of {} run {} so it goes on, or end the run?",
+        st.product, st.id
+    )
+}
+
+/// THE OWNER'S CARD A RUN WAITS ON NOW, and the one line it asks him: at
+/// `ask` or `park` once its card is filed, at an owner decision while it
+/// runs, or halted and waiting on the card about its record. None when no
+/// card of the owner's holds the run (docs/a2a.md: its A2A task asks for
+/// input exactly then).
+pub fn waits_on(st: &RunState) -> Option<(String, String)> {
+    if let Some(h) = &st.halt {
+        return match (&h.card, h.ended) {
+            (Some(c), false) => Some((c.clone(), halt_choice(st))),
+            _ => None,
+        };
+    }
+    let card = st.card.clone()?;
+    let choice = match st.at {
+        Position::Ask | Position::Park => match st.parked {
+            Some(p) => limit_card(st, p.limit, p.then, None).choice,
+            None => step_card(st, None)?.choice,
+        },
+        Position::Step(i) if st.owner_decision(i) && st.steps[i].status == StepStatus::Running => {
+            steps::owner_choice(st, i)
+        }
+        _ => return None,
+    };
+    Some((card, choice))
+}
+
+/// The note on the owner's decision `name` on `card`.
+fn decided_note(name: &str, card: &str) -> String {
+    format!("{name}, on card {card}")
+}
+
+/// The card on which the owner stopped a run that is done: his `stop`,
+/// when that is how it ended - not by its last step, nor by his `go on`
+/// past it.
+pub fn stopped_on(st: &RunState) -> Option<String> {
+    if st.at != Position::Done {
+        return None;
+    }
+    let d = st.decisions.last()?;
+    let card = d.card.clone()?;
+    let last = st.moves.last()?;
+    (d.to == Position::Done
+        && matches!(last.from, Position::Ask | Position::Park)
+        && d.note.as_deref() == Some(decided_note(STOP, &card).as_str()))
+    .then_some(card)
 }
 
 /// What the engine writes for a run that is not halted, as `st` stands.
@@ -518,7 +573,7 @@ fn at_wait(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<
                 said.push(format!(
                     "the owner answered card {card} \"{name}\": moved {wait} > {to}{more}"
                 ));
-                decided(&to, format!("{name}, on card {card}"), via)
+                decided(&to, decided_note(name, &card), via)
             }
             None => {
                 let names: Vec<&str> = options.iter().map(|(n, _, _)| *n).collect();

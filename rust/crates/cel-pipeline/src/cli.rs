@@ -1323,6 +1323,12 @@ fn text(s: &RunState) -> String {
             a.events
         );
     }
+    if let Some(a) = &s.a2a {
+        out += &format!(
+            "asked by the {} app over A2A, on the owner's behalf: task {}, context {} (cel a2a show {})\n",
+            a.peer, a.task, a.context, a.task
+        );
+    }
     let lim = &s.pipeline.limits;
     out += &format!(
         "cost USD {:.2} of its USD {:.2} budget; active {} of its {}\n",

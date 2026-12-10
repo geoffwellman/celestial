@@ -1,10 +1,13 @@
 //! `cel a2a ...`: the owner switches the service on and mints peer tokens;
-//! core answers the tasks it is mailed.
+//! core answers the tasks it is mailed; the steward starts the runs the
+//! tasks that name a product ask for.
 
 use crate::person;
+use crate::runs;
 use crate::store::{self, Task};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "\
@@ -31,8 +34,13 @@ Core, answering a task it was mailed:
       --done (the default) completes it with the text; --needs-input asks the peer
       (INPUT_REQUIRED; a text starting [INPUT_REQUIRED] means the same) - with
       --card naming a `cel decide` card filed for the same question; --failed
-      ends it as failed. \"-\" reads the text from stdin.
+      ends it as failed. \"-\" reads the text from stdin. A task that names a
+      product is a run: its state is the run's, and no reply takes it.
   cel a2a progress <task-id> \"<text>\"   a WORKING update the peer sees at once
+The steward, each tick (or the owner):
+  cel a2a start-runs            start the run each task that names a product asks
+      for, of that product's pipeline in the task's workspace; one that cannot be
+      started is FAILED, saying why
 ";
 
 fn ok(s: &str) {
@@ -61,6 +69,7 @@ pub fn main(args: &[String]) -> i32 {
         "progress" => progress(rest),
         "list" => list(rest),
         "show" => show(rest),
+        "start-runs" => start_runs(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             return 0;
@@ -547,6 +556,7 @@ fn reply(args: &[String]) -> Result<(), String> {
                 store::plain(&t.state)
             ));
         }
+        is_core_task(t)?;
         t.add_core_message(&text);
         match mode {
             Mode::Done => {
@@ -599,6 +609,7 @@ fn progress(args: &[String]) -> Result<(), String> {
                 store::plain(&t.state)
             ));
         }
+        is_core_task(t)?;
         t.set_status(store::WORKING, &text);
         Ok(())
     })
@@ -609,6 +620,22 @@ fn progress(args: &[String]) -> Result<(), String> {
         t.id, t.peer
     ));
     Ok(())
+}
+
+/// A task core answers: one for core, not one that is a run, whose state
+/// is its run's alone.
+fn is_core_task(t: &Task) -> Result<(), String> {
+    if t.product.is_empty() {
+        return Ok(());
+    }
+    let run = match &t.run {
+        Some(r) => format!("{} run {}", r.product, r.id),
+        None => format!("a run of {}, not started yet", t.product),
+    };
+    Err(format!(
+        "task {} is {run}: its state is the run's, set by its pipeline and the owner's answers on its decision cards - nothing sent",
+        t.id
+    ))
 }
 
 fn first_line(t: &Task) -> String {
@@ -634,7 +661,7 @@ fn list(args: &[String]) -> Result<(), String> {
             x => return Err(format!("cel a2a list: unknown argument '{x}'")),
         }
     }
-    let mut tasks: Vec<Task> = store::all_tasks()
+    let mut tasks: Vec<Task> = runs::all_observed()
         .into_iter()
         .filter(|t| all || !store::terminal(&t.state))
         .collect();
@@ -682,7 +709,7 @@ fn show(args: &[String]) -> Result<(), String> {
             x => return Err(format!("cel a2a show: unknown argument '{x}'")),
         }
     }
-    let t = store::load_task(id)?
+    let t = runs::observed(id)?
         .ok_or_else(|| format!("cel a2a show: no task {id} (cel a2a list --all)"))?;
     if json_out {
         println!("{}", t.wire(None));
@@ -710,6 +737,18 @@ fn show(args: &[String]) -> Result<(), String> {
             t.status_text.replace('\n', "\n             ")
         );
     }
+    if !t.product.is_empty() {
+        match &t.run {
+            Some(r) => println!(
+                "  run        {} run {} in workspace {} (cel pipeline run show {} {})",
+                r.product, r.id, t.workspace, r.product, r.id
+            ),
+            None => println!(
+                "  run        of {} in workspace {}: the steward starts it (cel a2a start-runs)",
+                t.product, t.workspace
+            ),
+        }
+    }
     if !t.card.is_empty() {
         println!("  card       {}", t.card);
     }
@@ -735,6 +774,66 @@ fn show(args: &[String]) -> Result<(), String> {
                 println!("    {l}");
             }
         }
+    }
+    Ok(())
+}
+
+// --- the steward's ----------------------------------------------------------
+
+/// A registered workspace's folder (lib/registry.sh); None when no
+/// workspace of that name is registered, or nothing is at its folder.
+fn registry_path(name: &str) -> Result<Option<PathBuf>, String> {
+    let root = std::env::var("CEL_ROOT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("CEL_ROOT is not set: run it as cel a2a start-runs")?;
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(". \"$1/lib/registry.sh\" && registry_path \"$2\"")
+        .arg("cel-a2a")
+        .arg(&root)
+        .arg(name)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run bash: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "the registry cannot be read: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    Ok((!p.is_empty() && Path::new(&p).is_dir()).then(|| PathBuf::from(p)))
+}
+
+/// `cel a2a start-runs`: the runs tasks that name a product wait for,
+/// started (runs.rs). The steward's, each tick, and a person's; never an
+/// agent's.
+fn start_runs(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(format!("cel a2a start-runs: unknown argument '{a}'"));
+    }
+    if let Some(r) = std::env::var("CEL_ROLE").ok().filter(|r| !r.is_empty()) {
+        return Err(format!(
+            "cel a2a start-runs: the steward starts the runs A2A tasks ask for - this process is a {r} agent; nothing started"
+        ));
+    }
+    let said = runs::start_runs(
+        &registry_path,
+        &|ws, t, a| {
+            cel_pipeline::start::from_host(
+                ws,
+                &t.product,
+                cel_pipeline::A2A,
+                &runs::brief(t),
+                Some(a),
+                "steward",
+            )
+        },
+        &|ws, c| cel_pipeline::engine::Cards::ask(&mut cel_pipeline::Decide::new(ws), c),
+    )?;
+    for l in said {
+        println!("{l}");
     }
     Ok(())
 }

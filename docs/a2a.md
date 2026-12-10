@@ -5,11 +5,15 @@ product - can be reached by the owner's own apps over
 [A2A v1.0](https://a2a-protocol.org/v1.0.0/specification/). Focus Flow is the
 first: the owner chats with core and hands it tasks with a brief from there,
 on any of his devices. This is the thin version of the A2A hub idea: one
-agent (core), one service, tasks delivered to core's mailbox.
+agent (core), one service, tasks delivered to core's mailbox - and a task
+that names a product becomes a run of that product's pipeline
+([A task for a product is a run](#a-task-for-a-product-is-a-run)).
 
 A message from a peer is **the owner speaking through another app**. It gets
 no more authority than his own ask: core keeps every rule it has (spend caps,
-decisions, merge policy; it still never builds or lands).
+decisions, merge policy; it still never builds or lands), and a run a peer
+starts is held to its pipeline's budget, risk checkpoint and land step
+exactly as one the owner starts.
 
 ## Switching it on
 
@@ -77,10 +81,10 @@ JSON-RPC 2.0 at `POST /` (A2A v1.0 method names), and the Agent Card at
 
 | Method | What it does |
 |---|---|
-| `SendMessage` | A new task (or, with `taskId`, more input for one) is mailed to core. Waits until the task completes or asks, at most 10 minutes; `configuration.returnImmediately: true` returns the task at once. |
+| `SendMessage` | A new task (or, with `taskId`, more input for one) is mailed to core. With `metadata.product` naming a product, a new task is a run of that product's pipeline instead ([below](#a-task-for-a-product-is-a-run)). Waits until the task completes or asks, at most 10 minutes; `configuration.returnImmediately: true` returns the task at once. |
 | `SendStreamingMessage` | The same, then the task's events over SSE until it completes, fails, is canceled or asks. |
 | `GetTask` | The task: its status, artifacts and history (`historyLength` limits it). |
-| `CancelTask` | Cancels the task and mails core that it was canceled. A finished task cannot be canceled. |
+| `CancelTask` | Cancels the task and mails core that it was canceled. A finished task cannot be canceled, and neither can a task that is a run. |
 | `SubscribeToTask` | The stream again, for a task still open. |
 | `ListTasks` | The peer's tasks, newest first; `contextId` and `status` filter them. |
 
@@ -92,6 +96,8 @@ stream, or poll `GetTask`.
   `TASK_STATE_COMPLETED` (core's answer, as an artifact with a text part),
   `TASK_STATE_INPUT_REQUIRED` (core's question, in the status message),
   `TASK_STATE_FAILED` (why, in the status message) or `TASK_STATE_CANCELED`.
+  A task that is a run takes its states from the run
+  ([the table](#a-task-for-a-product-is-a-run)).
 * **A resend is the same task.** A message whose `messageId` this peer sent
   before returns the task it made; core is mailed once. If mailing core
   failed, that task is `TASK_STATE_FAILED` ("Could not reach core: ...") and
@@ -133,6 +139,99 @@ real owner decision core may also file a `cel decide ask` card and reply
 core's mail says to withdraw that card. A canceled task is mailed to core,
 and a reply to it is refused. **A task core never answers stays WORKING**:
 nothing answers for it, and `GetTask` shows it so.
+
+## A task for a product is a run
+
+A new task whose message names a product of the box in `metadata.product`
+(`{"product": "widget", "skill": "handoff"}`) is **a run of that product's
+pipeline** ([pipelines.md](pipelines.md)), with the task's text as the
+run's ask - not mail for core. The product is one of the products of the
+workspace the config names (`cel a2a on --workspace`), and its name is one
+word; anything else is `-32602`.
+
+* **The steward starts the run.** The task is recorded SUBMITTED, and
+  mailed to nobody. On its next tick, before its pass over the runs, the
+  steward runs `cel a2a start-runs`: each task waiting for its run gets one,
+  made from the product's pipeline file as the owner saved it, its input the
+  task's text (the pipeline's `input` must be one text field, as
+  `{request: text}`), started by `a2a`, the peer and the task's id and
+  context named on it (its `run_created`'s `a2a`). The same tick takes the
+  run on. A task whose run cannot be started is FAILED: the product has no
+  pipeline file, its file is not valid, its pipeline's `start` does not
+  name `a2a`, or its input is not one text. The peer is told only "no such
+  product, or it does not take tasks from other apps"; why - the products,
+  the workspace and its paths, the pipeline's problems - is the owner's, in
+  the audit log and the steward's line. A stop between starting a run and
+  recording it is picked up: the next pass finds the run by its task - by
+  its first line, when its record no longer reads as a run - and starts no
+  second one.
+* **One pass at a time.** `cel a2a start-runs` - the steward's, or a
+  person's by hand - holds the A2A folder's `start-runs.lock` for its whole
+  pass; one that finds it held starts nothing. Each task is read again, and
+  its run made and linked, under the task store's lock, so a task the peer
+  cancels meanwhile never gets a run.
+* **One unfinished task per product for a peer.** Each run has its
+  product's whole budget, and the owner's own ask never starts a second
+  while his first runs: a new task for a product while the same peer has
+  one unfinished for it is refused at `SendMessage` (`-32004`, "you already
+  have a task running for this product (task <id>)"); send more to that
+  task, or wait until it ends. A second one already recorded is FAILED by
+  `start-runs`, saying the same.
+* **No more authority than the owner's own ask.** The run is made by the
+  one function every run started from an ask goes through, from the
+  owner's file, with nothing of the peer's but its text: its steps, its
+  budget and active-time cap, its risk checkpoint and its land step (`cel
+  pr land`, which checks the merge policy) are the pipeline's, and the run
+  engine never reads who started a run. Who may start one at all is the
+  pipeline's `start`; with `a2a` left out, a peer's task is refused.
+* **One record.** The task keeps its link to the run (`metadata.run`, the
+  run's id); the run is the only record of where it is. Every read of the
+  task - GetTask, the stream, ListTasks, `cel a2a show|list` - reads the run
+  first and maps its state through the table below; a change is recorded
+  as the task's next status event, so the stream carries each one in order.
+
+| The run (`cel pipeline run show`) | The task |
+|---|---|
+| not started yet | `SUBMITTED` |
+| `new`: made, its first step not started | `SUBMITTED` |
+| `running`, at a step | `WORKING`, saying the step |
+| `running` at an owner decision whose card is filed | `INPUT_REQUIRED`, the card's question |
+| `waiting` or `parked` on the owner's card | `INPUT_REQUIRED`, the card's question |
+| `waiting` or `parked`, its card not filed yet | `WORKING` |
+| `halted`, its card about its record filed | `INPUT_REQUIRED`, the card's question |
+| `halted`, that card not filed yet | `WORKING` |
+| `halted` for good (the owner ended it) | `FAILED` |
+| `done` by the owner's `stop` on one of its cards | `CANCELED` |
+| `done` | `COMPLETED`, with its artifacts |
+| its record gone, or it could not be started | `FAILED` |
+
+* **INPUT_REQUIRED is the owner's decision card.** A run that waits - sent
+  to `ask` or `park` by a rule, a failed step or a limit, at an owner
+  decision, or halted - files its card as any run does (`cel decide`); the
+  task's status message is the card's question with its id, and
+  `metadata.card` names it. **Only the owner's own answer moves the run**:
+  from his shell, the dashboard, Focus Flow's decisions or by voice, as for
+  any run. When he answers, the run goes on, and the same task - its id and
+  context - goes back to WORKING and on to its end; a stream that ended at
+  INPUT_REQUIRED is picked up again with `SubscribeToTask`, or `GetTask`.
+* **A peer's own reply answers no card.** A message with the `taskId` of a
+  task that is a run is mailed to core, as any more input is - saying which
+  run it is and, while it waits, that the card is the owner's alone - and
+  moves nothing: the task stays as its run is.
+* **Artifacts.** A done run's artifacts are each field of its pipeline's
+  `output`, as the step that handed it over last gave it (a `pr` field is
+  the PR as the run holds it, `<repo>#<n>`), and one `verdicts` artifact:
+  each verdict on its steps, with its head, who gave it and its note.
+* **A run is not the peer's to cancel.** `CancelTask` on a task that is a
+  run is `-32002`: a run ends by its pipeline, or by the owner's own `stop`
+  on one of its cards, and by nothing else - the owner's own ask has no
+  other way to end one either. A task whose run has not started yet is
+  canceled, and no run is started for it. A run made for it all the same
+  (a stop between making it and linking it, then the cancel) is linked to
+  it on the next pass, and the owner is told on a card naming the run.
+* **Core does not answer it.** `cel a2a reply` and `cel a2a progress`
+  refuse a task that is a run: its state is the run's. `cel a2a show` names
+  its run.
 
 ## Security
 

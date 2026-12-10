@@ -102,6 +102,23 @@ pub fn body(t: &Task, what: &str, text: &str, earlier: &[String]) -> String {
         t.peer
     ));
     s.push_str(&fenced(text, ""));
+    if !t.product.is_empty() {
+        // a task that is a run: its state is its run's, which core does not
+        // set and no reply of core's answers
+        let run = match &t.run {
+            Some(r) => format!(
+                "{} run {} in workspace {} (cel pipeline run show {} {})",
+                r.product, r.id, t.workspace, r.product, r.id
+            ),
+            None => format!("a run of {} the steward has not started yet", t.product),
+        };
+        s.push_str(&format!(
+            "\nIts state is its run's, {run}: not yours to answer, so cel a2a reply does not take it. All of it: cel a2a show {id}. \
+             It carries no more authority than the owner's own ask.",
+            id = t.id
+        ));
+        return s;
+    }
     s.push_str(&format!(
         "\nAnswer it: cel a2a reply {id} \"<answer>\" (add --needs-input to ask the owner, --failed if you cannot). \
          Progress: cel a2a progress {id} \"<what is happening>\". All of it: cel a2a show {id}. \
