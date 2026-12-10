@@ -521,10 +521,25 @@ fn drop_row<'a>(repo: &'a str, pr: &'a str, pane: &'a str) -> [&'a str; 11] {
 /// lock: the retirement answered, naming no retirement proof of ours; no
 /// launch for its alias is unresolved; its receipt is this row's (name,
 /// pane, repo, PR, a Rex reviewer); the PID generation it records has
-/// exited; no retirement of that generation has begun; and Rex says its
-/// terminal is gone. Then the row - only the row - goes (not on a dry run).
-/// 0 reconciled (reconcilable on a dry run); 1 not provably ended; 2
-/// provably ended but the registry was not updated.
+/// exited (its pid gone, or another process's: its start time differs); no
+/// retirement of that generation has begun; Rex says that launch's run in its
+/// terminal has ended (the terminal is gone, or it still shows only the
+/// finished program, as a Rex server restart leaves the terminals it
+/// restores); and no process still carries the launch
+/// (rex_launch_left_nothing). Then the reconcile is recorded beside the
+/// retirement proofs (rex_reconcile_record) and the row - only the row -
+/// goes (neither on a dry run).
+struct Reconciled {
+    /// 0 reconciled (reconcilable on a dry run); 1 not provably ended; 2
+    /// provably ended but the registry was not updated; 3 provably ended but
+    /// its record could not be written, so nothing changed.
+    rc: i32,
+    /// What Rex said of its terminal: `gone` or `finished <exit status>`.
+    terminal: String,
+    /// The record's path (a real reconcile).
+    evidence: String,
+}
+
 fn reconcile(
     b: &mut Bridge,
     agent: &str,
@@ -533,15 +548,20 @@ fn reconcile(
     pr: &str,
     result: &str,
     dry: bool,
-) -> R<i32> {
+) -> R<Reconciled> {
+    let mut done = Reconciled {
+        rc: 1,
+        terminal: String::new(),
+        evidence: String::new(),
+    };
     if agent.is_empty() || !rex_pane(pane) || !answered(result, Some(&["unknown", "protected"])) {
-        return Ok(1);
+        return Ok(done);
     }
     let f = b.call(&["_rex_file", agent])?.out;
     let p = Path::new(&f);
     let lock = format!("{f}.lock");
     if !p.is_file() || p.is_symlink() || Path::new(&lock).is_symlink() {
-        return Ok(1);
+        return Ok(done);
     }
     let Ok(fd) = std::fs::OpenOptions::new()
         .write(true)
@@ -549,11 +569,10 @@ fn reconcile(
         .truncate(true)
         .open(&lock)
     else {
-        return Ok(1);
+        return Ok(done);
     };
     let side = |s: &str| Path::new(&format!("{f}.{s}")).exists();
     let receipt = || std::fs::read_to_string(p).ok().and_then(|t| jq::parse(&t));
-    let mut rc = 1;
     if fd.try_lock().is_ok()
         && !side("pending")
         && !side("pid")
@@ -592,24 +611,32 @@ fn reconcile(
                 n.len() >= prefix.len() + 5 && n.starts_with(&prefix) && n.ends_with(".json")
             })
         });
-        if !begun
-            && b.cond(&["rex_pane_block_gone", pane])? == 0
-            && b.cond(&["_rex_live", &f])? != 0
-        {
-            rc = 0;
-            if !dry {
-                let r = b.call(&drop_row(repo, pr, pane))?;
-                if !r.out.is_empty() {
-                    sys::err(&format!("{}\n", r.out));
-                }
-                if !r.ok() {
-                    rc = 2;
+        if !begun {
+            let left = b.call(&["rex_launch_left_nothing", &f])?;
+            if left.ok() && !left.out.is_empty() && b.cond(&["_rex_live", &f])? != 0 {
+                done.terminal = left.out;
+                done.rc = 0;
+                if !dry {
+                    let rec =
+                        b.call(&["rex_reconcile_record", &f, repo, pr, pane, &done.terminal])?;
+                    if !rec.ok() || rec.out.is_empty() {
+                        done.rc = 3;
+                    } else {
+                        done.evidence = rec.out;
+                        let r = b.call(&drop_row(repo, pr, pane))?;
+                        if !r.out.is_empty() {
+                            sys::err(&format!("{}\n", r.out));
+                        }
+                        if !r.ok() {
+                            done.rc = 2;
+                        }
+                    }
                 }
             }
         }
     }
     drop(fd);
-    Ok(rc)
+    Ok(done)
 }
 
 /// The retirement's answer: what it prints and its status.
@@ -764,36 +791,42 @@ pub(crate) fn target(
     // NOTHING LEFT TO RETIRE: a runtime that had already ended is
     // reconciled, and the count of failed attempts ends with it.
     if status != "retired" && status != "eligible" {
-        match reconcile(b, &agent, &pane, repo, pr, &result, dry)? {
+        let done = reconcile(b, &agent, &pane, repo, pr, &result, dry)?;
+        match done.rc {
             0 => {
                 if !dry {
                     note(b, &file, wsdir, repo, pr, &pane, &agent, "retired", "")?;
                 }
                 let receipt = b.call(&["_rex_file", &agent])?.out;
-                say(
-                    &mut out,
-                    &Value::obj([
-                        (
-                            "status",
-                            Value::str(if dry { "eligible" } else { "reconciled" }),
-                        ),
-                        ("reason", Value::str("runtime_already_ended")),
-                        ("receipt", Value::str(receipt)),
-                        ("pane", Value::str(pane.as_str())),
-                    ]),
-                );
+                let mut said = Value::obj([
+                    (
+                        "status",
+                        Value::str(if dry { "eligible" } else { "reconciled" }),
+                    ),
+                    ("reason", Value::str("runtime_already_ended")),
+                    ("receipt", Value::str(receipt)),
+                    ("pane", Value::str(pane.as_str())),
+                    ("terminal", Value::str(done.terminal)),
+                ]);
+                if !dry {
+                    said.set("evidence", Value::str(done.evidence));
+                }
+                say(&mut out, &said);
                 return Ok(Answer { out, rc: 0 });
             }
-            2 => {
+            rc @ (2 | 3) => {
                 const OWED: &str = "runtime already ended; reviewer registry cleanup remains owed";
+                const UNRECORDED: &str =
+                    "runtime already ended; its reconcile could not be recorded, so its row stays";
+                let reason = if rc == 2 { OWED } else { UNRECORDED };
                 if !dry {
-                    note(b, &file, wsdir, repo, pr, &pane, &agent, "unknown", OWED)?;
+                    note(b, &file, wsdir, repo, pr, &pane, &agent, "unknown", reason)?;
                 }
                 say(
                     &mut out,
                     &Value::obj([
                         ("status", Value::str("unknown")),
-                        ("reason", Value::str(OWED)),
+                        ("reason", Value::str(reason)),
                         ("pane", Value::str(pane.as_str())),
                     ]),
                 );
@@ -973,12 +1006,21 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
     }
     if let Some(v) = &v {
         let pane = jq::raw(v.get("pane").unwrap_or(&NULL));
+        // What Rex said of its terminal: gone, or still shown with only the
+        // finished program (`finished <exit status>`).
+        let terminal = match v
+            .get_str("terminal")
+            .and_then(|t| t.strip_prefix("finished "))
+        {
+            Some(code) => format!("its terminal shows only its finished program (exit {code})"),
+            None => "its terminal is gone".to_string(),
+        };
         match (v.get_str("status"), v.get_str("reason")) {
             (Some("reconciled"), Some("runtime_already_ended")) => sys::err(&cel_format::term::ok(&format!(
-                "reconciled: runtime already ended - the reviewer for {r} (pane {pane}) had no runtime left to retire and its terminal is gone; its registry row was dropped, its receipt, checkout, native session and verdicts are kept, and cel agent start reviewer can start a fresh one"
+                "reconciled: runtime already ended - the reviewer for {r} (pane {pane}) had no runtime left to retire and {terminal}; its registry row was dropped, its receipt, checkout, native session and verdicts are kept, and cel agent start reviewer can start a fresh one"
             ))),
             (Some("eligible"), Some("runtime_already_ended")) => sys::err(&cel_format::term::ok(&format!(
-                "would reconcile: runtime already ended - the reviewer for {r} (pane {pane}) has no runtime left and its terminal is gone; only its registry row would go"
+                "would reconcile: runtime already ended - the reviewer for {r} (pane {pane}) has no runtime left and {terminal}; only its registry row would go"
             ))),
             _ => {}
         }

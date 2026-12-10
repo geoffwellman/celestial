@@ -182,7 +182,9 @@ cel - the celestial plane
   cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
                                 retire a PR's reviewer (or its --focus/--qa
                                 extra) and drop its registry row; a QA agent's
-                                preview goes with it; --dry-run says if it may
+                                preview goes with it; --dry-run says if it may;
+                                one whose runtime already ended is reconciled
+                                (its row only; its evidence is kept)
   cel agent note <pid> <state> <native-session>
                                 internal (a Rex-managed agent's session hooks):
                                 record its state and native session id
@@ -419,7 +421,9 @@ cel - the celestial plane
                                 cel pr review|land|approvals still work,
                                 with a warning, until v0.7)
   cel agent start reviewer --repo r --pr n   review pane in the "PR reviewer" tab;
-                                one reviewer per PR (a second call reuses it),
+                                one reviewer per PR (a second call reuses it;
+                                a recorded one whose runtime already ended is
+                                reconciled and a fresh one started),
                                 plus every extra reviewer and QA agent
                                 workspace.yaml's review.extra requires for the
                                 files the PR touches; cel gc closes them when

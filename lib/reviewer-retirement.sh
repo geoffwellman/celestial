@@ -54,6 +54,42 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
   )
 )
 
+# THE RECORD OF A RECONCILE (rust/crates/cel-gc retire.rs): a reviewer whose
+# runtime had already ended loses only its registry row, and this says why,
+# beside the retirement proofs (<rex state>/retirements, private), as
+# <alias>-<pid>-<pid start>.reconciled.json: the basis (runtime_already_ended),
+# its receipt whole with its hash (a fresh launch for the PR writes over the
+# receipt file), what Rex said of its terminal, and its native session as it
+# was left (path, hash, size). The receipt, the native session, the checkout
+# and the verdicts are never touched. One launch has one record: a second
+# reconcile of it keeps the first. Prints the record's path; non-zero and
+# nothing written when it cannot be made.
+rex_reconcile_record() { # <receipt> <repo> <pr> <pane> <terminal>
+  local f="$1" dir file tmp native nhash="" nsize=""
+  [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
+  dir="$(_rex_state)/retirements"
+  (umask 077 && mkdir -p -- "$dir") || return 1
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ "$(stat -c %a -- "$dir")" = 700 ] || return 1
+  file="$dir/$(jq -r '"\(.name)-\(.pid)-\(.pid_start)"' "$f").reconciled.json"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then printf '%s' "$file"; return 0; fi
+  native="$(jq -r '.agent_session.value // "" | strings' "$f")"
+  if [ -n "$native" ] && [ -f "$native" ] && [ ! -L "$native" ]; then
+    nhash="$(sha256sum < "$native")" && nsize="$(stat -c %s -- "$native")" || return 1
+  else native=""; fi
+  tmp="$(umask 077 && mktemp "$dir/.reconciled.XXXXXX")" || return 1
+  if jq -n --slurpfile r "$f" --arg path "$f" --arg hash "$(sha256sum < "$f")" --arg repo "$2" --arg pr "$3" \
+      --arg pane "$4" --arg terminal "$5" --arg native "$native" --arg nhash "$nhash" --arg nsize "$nsize" \
+      --arg at "$(date -u +%FT%TZ)" \
+      '{version: 1, stage: "reconciled", reason: "runtime_already_ended", at: $at, repo: $repo, pr: $pr, pane: $pane,
+        receipt: {path: $path, sha256: ($hash | split(" ")[0]), identity: $r[0]}, terminal: $terminal,
+        native: (if $native == "" then null else {path: $native, sha256: ($nhash | split(" ")[0]), size: ($nsize | tonumber)} end)}' \
+      > "$tmp" && mv -f -- "$tmp" "$file"; then
+    printf '%s' "$file"
+  else
+    rm -f -- "$tmp"; return 1
+  fi
+}
+
 # WHO MAY COUNT A REVIEWER'S MAIL. An agent reads only its own mail
 # (docs/inbox.md); the one exception is the count retirement asks before it
 # closes a reviewer (retire.mjs: pending_reviewer_mail), which `cel pr land`

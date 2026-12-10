@@ -848,6 +848,9 @@ SH
 cel_agent_list() { [ ! -e "$GPB_FX/roster.fail" ] || return 1; cat "$GPB_FX/roster.json"; }
 rex_reviewer_retire() { printf 'retire %s\n' "$*" >> "$GPB_FX/asked"; cat "$GPB_FX/answer.json"; return "$(cat "$GPB_FX/answer.rc")"; }
 rex_pane_block_gone() { printf 'gone? %s\n' "$*" >> "$GPB_FX/asked"; [ -e "$GPB_FX/block-gone" ]; }
+# The reconcile's word from Rex now (rex_launch_left_nothing), asked of the
+# receipt: the same question, the same record of it.
+rex_launch_left_nothing() { printf 'gone? %s\n' "$(jq -r .pane_id "$1")" >> "$GPB_FX/asked"; [ -e "$GPB_FX/block-gone" ] && printf gone; }
 reviewer_checkout_release() { printf 'release %s\n' "$*" >> "$GPB_FX/asked"; }
 cmd_inbox() { printf 'inbox %s\n' "$*" >> "$GPB_FX/asked"; }
 SH
@@ -952,6 +955,15 @@ _gpb_same() { # <case dir>: the first difference, said
     fi
   done
 }
+# A reconcile now also says what Rex said of the terminal and where the
+# reconcile was recorded - keys the bash never had. The rest of its answer is
+# compared as before.
+_gpb_without_reconcile_record() { # <out file>
+  local t
+  grep -q '"runtime_already_ended"' "$1" || return 0
+  t="$(jq -rR 'if test("\"runtime_already_ended\"") then (fromjson | del(.terminal, .evidence) | tojson) else . end' "$1")" || return 1
+  printf '%s\n' "$t" > "$1"
+}
 
 test_gc_bash_parity_doctor_lines() {
   _gpb_fixture || { _gpb_teardown; return 1; }
@@ -1010,6 +1022,7 @@ test_gc_bash_parity_retire_target() {
       o="$T/target/$c-$dry/$side"; mkdir -p "$o"; rc=0
       if [ "$side" = old ]; then /bin/bash "$T/old-run.sh" target "${args[@]}" > "$o/out" 2> "$o/err" || rc=$?
       else CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" "$CEL_ROOT/bin/cel" gc retire-target "${args[@]}" > "$o/out" 2> "$o/err" || rc=$?; fi
+      [ "$side" = old ] || _gpb_without_reconcile_record "$o/out"
       printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
     done
     _gpb_same "$T/target/$c-$dry" || { _gpb_teardown; return 1; }
@@ -1053,6 +1066,7 @@ test_gc_bash_parity_stop_reviewer() {
       o="$T/stop/$n/$side"; mkdir -p "$o"; rc=0
       if [ "$side" = old ]; then (cd "$dir" && exec /bin/bash "$T/old-run.sh" stop "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?
       else (cd "$dir" && CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" exec "$CEL_ROOT/bin/cel" agent stop reviewer "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?; fi
+      [ "$side" = old ] || _gpb_without_reconcile_record "$o/out"
       printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
     done
     _gpb_same "$T/stop/$n" || { _gpb_teardown; return 1; }

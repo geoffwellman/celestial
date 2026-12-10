@@ -495,15 +495,53 @@ _rex_block_present() { # <session> <block>
   jq -e --arg b "$2" 'any(.windows[].layers[]?.blocks[]?; .block_id == $b)' <<<"$j" >/dev/null 2>&1 && return 0
   return 1
 }
-# A REX PANE'S TERMINAL IS GONE only when Rex says so: no window of its
-# session holds its block, or the session itself is gone - _rex_block_present
-# answering 1 (absent). Returns 0 then; non-zero when the block is present
-# (its 0) or Rex did not answer (its 2) - an unknown answer is never gone.
-rex_pane_block_gone() { # <pane: rex/<session>/<block>>
-  local p="${1#rex/}" rc=0
-  [ "$p" != "$1" ] && [[ "$p" == ?*/?* ]] || return 1
-  _rex_block_present "${p%/*}" "${p##*/}" || rc=$?
-  [ "$rc" = 1 ]
+# A DEAD LAUNCH LEFT NOTHING RUNNING - the test a reviewer's reconcile rests
+# on (rust/crates/cel-gc retire.rs), once its PID generation is proven exited:
+# Rex says that launch's run in its terminal has ended - the terminal is gone
+# (no window of its session holds its block, or the session itself is gone:
+# _rex_block_present's 1), or the terminal it still shows holds a finished
+# program and nothing running (_REX_FINISHED_JQ: no error, child and
+# foreground null or omitted, as Rex leaves them, and a last exit recorded),
+# which is how a Rex server restart leaves the terminals it restores - and no
+# process of this user still carries the launch (_rex_launch_survivor: a tool,
+# a background job, a watcher that outlived it). Prints what Rex said, `gone`
+# or `finished <exit status>`. Rex not answering (an unknown answer is never
+# gone), anything running in the terminal, an exit Rex did not record, a
+# receipt that does not name its own terminal, or a survivor: rc 1, nothing
+# printed.
+rex_launch_left_nothing() { # <receipt>
+  local f="$1" pane scope s w b info said rc=0
+  [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
+  IFS=$'\t' read -r pane scope s w b < <(jq -r '[(.pane_id // "-"), (.rex_scope // "session"), (.rex_session // "-"),
+    (.rex_window // "-"), (.rex_block // "-")] | map(if . == "" then "-" else . end) | @tsv' "$f" 2>/dev/null)
+  [ "$s" != - ] && [ "$b" != - ] && [ "$pane" = "rex/$s/$b" ] || return 1
+  _rex_block_present "$s" "$b" || rc=$?
+  case "$rc" in
+    1) said=gone ;;
+    0)
+      local -a at=(-s "$s")
+      case "$scope" in
+        window) [ "$w" != - ] || return 1; at+=(-w "$w") ;;
+        session) ;;
+        *) return 1 ;;
+      esac
+      info="$(_rex_cli --autostart=false block call process '{}' "${at[@]}" -b "$b" 2>/dev/null)" || return 1
+      jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1 || return 1
+      said="finished $(jq -r '.last_exit.exit_code' <<<"$info")" ;;
+    *) return 1 ;;
+  esac
+  ! _rex_launch_survivor "$f" || return 1
+  printf '%s' "$said"
+}
+# A PROCESS STILL CARRIES A LAUNCH when its environment names the launch's
+# receipt (CEL_REX_RECORD, set for the runtime and inherited by everything it
+# starts). 0 when one runs - or when no process can be read at all, which is
+# never proof that none runs.
+_rex_launch_survivor() { # <receipt>
+  local proc="${CEL_PROC_ROOT:-/proc}"
+  local -a environs=("$proc"/[0-9]*/environ)
+  [ -e "${environs[0]}" ] || return 0
+  grep -qszxF -- "CEL_REX_RECORD=$1" "${environs[@]}"
 }
 # THE OLD TERMINAL of a relaunch that came back beside it closes only when Rex
 # reports it running the receipt's own live runtime (a restart's) or a
@@ -1708,15 +1746,18 @@ _rex_cel() (
 
 # REVIEWERS AFTER A RESTART. A reviewer never resumes, and the row its launch
 # recorded outlives its runtime: `cel agent start reviewer` refuses a relaunch
-# while a recorded reviewer of the PR is not confirmed live. So each reviewer
-# that died with the server is, once the product agents are back:
+# while a recorded reviewer of the PR is not confirmed live, unless that one
+# reconciles. So each reviewer that died with the server is, once the product
+# agents are back:
 #   - RECONCILED, by the one targeted retirement (`cel gc retire-target`,
-#     rust/crates/cel-gc retire.rs): its PID generation has exited and its Rex
-#     terminal is gone - the dead terminal its own receipt names (its window,
-#     or its session) closed first when Rex proves it runs nothing
-#     (_rex_close_dead_reviewer_terminal), never a session found by label -
-#     so only its registry row goes; its checkout, native session and
-#     verdicts stay. One that cannot be proven ended is held.
+#     rust/crates/cel-gc retire.rs): its PID generation has exited and Rex
+#     says its run in its terminal ended (rex_launch_left_nothing) - the dead
+#     terminal its own receipt names (its window, or its session) is closed
+#     first when Rex proves it runs nothing (_rex_close_dead_reviewer_terminal),
+#     never a session found by label; a terminal still shown holding only the
+#     finished program is ended too - so only its registry row goes; its
+#     checkout, native session and verdicts stay, and the reconcile is
+#     recorded. One that cannot be proven ended is held.
 #   - ASKED OF ITS FORGE (`cel pr view`): a merged or closed PR's review is
 #     over and it is left alone, saying so; one that cannot be read is held,
 #     with the line that brings it back by hand.
@@ -1753,8 +1794,9 @@ _rex_restore_reviewers() { # <names, one per line>
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
         0:reconciled|0:retired) ;;
-        # Nothing recorded for it: nothing to reconcile, once its terminal is gone too.
-        4:absent) [ "$(jq -r '.reason // ""' <<<"$rr")" = no_reviewer_for_pull_request ] && rex_pane_block_gone "$pane" || rc=5 ;;
+        # Nothing recorded for it: nothing to reconcile, once Rex says its run ended too.
+        4:absent) [ "$(jq -r '.reason // ""' <<<"$rr")" = no_reviewer_for_pull_request ] && [ -f "$f" ] && _rex_receipt_valid "$f" \
+                    && ! _rex_live "$f" && rex_launch_left_nothing "$f" >/dev/null || rc=5 ;;
         *) rc=5 ;;
       esac
       if [ "$rc" = 5 ]; then
