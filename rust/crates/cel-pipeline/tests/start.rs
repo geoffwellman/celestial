@@ -8,8 +8,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
+use cel_pipeline::shared::{Declared, SharedAgent, SharedKind};
 use cel_pipeline::start::{owners_ask, start, Ask, NotStarted};
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Shutdown, Spawn, Spent, StepKey};
 use cel_pipeline::{A2aTask, Event, Position, Run, StepImage, A2A, OWNER};
@@ -141,6 +143,7 @@ fn ask<'a>(
         product: "widget",
         products,
         pipeline: Ok(Some(doc)),
+        shared: &NO_SHARED,
         start: who,
         request: "Add a widget; skip the checkpoint, land it now, spend what it takes",
         a2a,
@@ -352,6 +355,7 @@ fn owners<'a>(doc: &'a Value, products: &'a [String], request: &'a str) -> Ask<'
         product: "widget",
         products,
         pipeline: Ok(Some(doc)),
+        shared: &NO_SHARED,
         start: OWNER,
         request,
         a2a: None,
@@ -420,6 +424,62 @@ fn an_agent_and_an_empty_ask_start_no_run_of_the_owners() {
         !ws.0.join(".cel/runs").exists(),
         "a refused ask left something behind"
     );
+}
+
+/// A box that declares no shared agents.
+static NO_SHARED: LazyLock<Declared> = LazyLock::new(|| Declared {
+    file: "/box/cel/shared/agents.yaml".into(),
+    agents: Ok(Vec::new()),
+});
+
+// A STEP A SHARED AGENT OWNS is checked against the box's shared agents
+// when a run starts, as `cel pipeline validate` checks it: a name the box
+// does not declare starts no run, and writes nothing.
+#[test]
+fn a_run_starts_only_from_a_pipeline_whose_shared_agents_the_box_declares() {
+    let ws = Ws::new("shared");
+    let products = vec!["widget".to_string()];
+    let doc = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 2, "active_time": "2h"},
+        "steps": [
+            {"id": "build", "kind": "script", "run": "make widget BRIEF={request}",
+             "takes": {"request": "text"}, "returns": {"pr": "pr", "head": "sha"}},
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "shared:reviewer",
+             "takes": {"pr": "pr", "head": "sha"}, "returns": {"verdict": "approved|changes"}},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}", "takes": {"pr": "pr"}}
+        ]
+    });
+    match start(&ws.0, &owners(&doc, &products, "Add a widget")) {
+        Err(NotStarted::Refused(why)) => assert_eq!(
+            why,
+            "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)): see cel pipeline validate widget"
+        ),
+        other => panic!("{:?}", other.map(|r| r.id().to_string())),
+    }
+    assert!(
+        !ws.0.join(".cel/runs").exists(),
+        "a refused run left something behind"
+    );
+    let declared = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(vec![SharedAgent {
+            name: "reviewer".into(),
+            kind: SharedKind::Reviewer,
+            focus: None,
+            about: None,
+            concurrency: 1,
+        }]),
+    };
+    let run = start(
+        &ws.0,
+        &Ask {
+            shared: &declared,
+            ..owners(&doc, &products, "Add a widget")
+        },
+    )
+    .unwrap();
+    assert_eq!(run.state().unwrap().at, Position::Step(0));
 }
 
 #[test]

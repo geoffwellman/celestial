@@ -320,6 +320,35 @@ test_run_record_is_written_only_through_cel() {
   assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/runs/notes.md")" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# THE BOX'S SHARED AGENTS ARE THE OWNER'S (docs/shared-agents.md): no role
+# writes ~/.local/share/cel/shared/ by shell or edit tool, however it is
+# spelled, so no agent declares a shared agent or changes one; everyone
+# reads the file and runs cel shared validate. A repo's own file named so
+# is a repo file.
+test_shared_agents_file_is_the_owners_to_edit() {
+  _team_ws
+  local S="$XDG_DATA_HOME/cel/shared" c r
+  mkdir -p "$S" "$T/repos/widget/shared"; printf 'version: 1\nagents: []\n' > "$S/agents.yaml"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $S/agents.yaml" "printf x >>$S/agents.yaml" "sed -i s/qa/x/ $S/agents.yaml" \
+             "cp /tmp/x $S/agents.yaml" "rm -rf $S" "mv $S/agents.yaml /tmp/y" "truncate -s0 $S/agents.yaml" \
+             "yq . /tmp/x | tee $S/agents.yaml" 'echo x > "$XDG_DATA_HOME/cel/shared/agents.yaml"' \
+             'cp /tmp/x ~/.local/share/cel/shared/agents.yaml' "cd $S && rm agents.yaml" "rm -f $XDG_DATA_HOME/cel/sha*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$S" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the shared agents folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$S/agents.yaml")" "$r edits the shared agents file" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$S/reviewer/events.jsonl")" "$r writes a shared agent's record" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$XDG_DATA_HOME/cel" guard_classify_path "$r" shared/agents.yaml)" "$r edits it, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $S/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "yq . $S/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel shared validate --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$S/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo x > $T/repos/widget/shared/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/shared/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {

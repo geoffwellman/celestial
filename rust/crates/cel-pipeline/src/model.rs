@@ -211,11 +211,17 @@ impl Step {
         if matches!(self.kind, Kind::Decision(_)) {
             return None;
         }
-        self.returns.iter().find_map(|f| match &f.ty {
-            Ty::Choice(w) => Judges::of(w).map(|j| (f, j)),
-            _ => None,
-        })
+        judgement_of(&self.returns)
     }
+}
+
+/// The field of `returns` a verdict is returned in, and what it judges: the
+/// first choice that is a review's or QA's.
+pub(crate) fn judgement_of(returns: &[Field]) -> Option<(&Field, Judges)> {
+    returns.iter().find_map(|f| match &f.ty {
+        Ty::Choice(w) => Judges::of(w).map(|j| (f, j)),
+        _ => None,
+    })
 }
 
 /// A rule's `if`: `field=value`, `field!=value`.
@@ -280,7 +286,8 @@ pub enum Kind {
     /// An agent's judgement.
     Agent {
         lifespan: Lifespan,
-        /// A long-lived step's agent: `product-agent` or a recurring job's id.
+        /// A long-lived step's agent: `product-agent`, a recurring job's id,
+        /// or a shared agent of the box, `shared:<name>`.
         owner: Option<String>,
         /// A one-time step's profile (workspace.yaml's profiles).
         profile: Option<String>,

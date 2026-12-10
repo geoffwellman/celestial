@@ -16,9 +16,10 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::check::check;
+use crate::check::check_declared;
 use crate::load;
 use crate::run::{A2aTask, Run, RunError, OWNER};
+use crate::shared::{self, Declared};
 use crate::ty::Ty;
 
 /// What is asked, and what it is asked of.
@@ -30,6 +31,9 @@ pub struct Ask<'a> {
     /// The product's pipeline file as JSON; None when it has none, or why
     /// it cannot be read.
     pub pipeline: Result<Option<&'a Value>, String>,
+    /// The box's shared agents, which a step a shared agent owns is checked
+    /// against, as `cel pipeline validate` checks it.
+    pub shared: &'a Declared,
     /// Who starts the run: one of a pipeline's `start` (owner, triage, a2a).
     pub start: &'a str,
     /// The ask itself, the run's input: a brief, in words.
@@ -75,7 +79,7 @@ pub fn start(ws: &Path, ask: &Ask) -> Result<Run, NotStarted> {
             load::pipeline_path(ws, p).display()
         ))
     })?;
-    let pipeline = check(doc, Some(p)).map_err(|ps| {
+    let pipeline = check_declared(doc, Some(p), ask.shared).map_err(|ps| {
         no(format!(
             "{p}'s pipeline file is not valid ({} problem{}, the first: {}): see cel pipeline validate {p}",
             ps.len(),
@@ -108,8 +112,9 @@ pub fn start(ws: &Path, ask: &Ask) -> Result<Run, NotStarted> {
     })
 }
 
-/// [`start`], reading the workspace's products and the product's pipeline
-/// file from this host (`lib/workspace.sh`, `lib/yaml.sh`).
+/// [`start`], reading the workspace's products, the product's pipeline
+/// file and the box's shared agents from this host (`lib/workspace.sh`,
+/// `lib/yaml.sh`).
 pub fn from_host(
     ws: &Path,
     product: &str,
@@ -132,6 +137,7 @@ pub fn from_host(
             product,
             products: &products,
             pipeline: doc.as_ref().map(Option::as_ref).map_err(Clone::clone),
+            shared: &shared::declared(),
             start: start_by,
             request,
             a2a,

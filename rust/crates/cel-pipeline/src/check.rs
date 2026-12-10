@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::model::*;
 use crate::run::SPEND_FLOOR_USD;
 use crate::secret;
+use crate::shared::{self, Declared, SharedKind};
 use crate::ty::{is_word, Ty};
 
 /// The pipeline file versions this crate reads.
@@ -90,12 +91,12 @@ impl std::fmt::Display for Problem {
 }
 
 #[derive(Default)]
-struct Ck {
-    p: Vec<Problem>,
+pub(crate) struct Ck {
+    pub(crate) p: Vec<Problem>,
 }
 
 impl Ck {
-    fn bad(&mut self, field: &str, reason: impl Into<String>) {
+    pub(crate) fn bad(&mut self, field: &str, reason: impl Into<String>) {
         self.p.push(Problem {
             field: field.to_string(),
             reason: reason.into(),
@@ -103,7 +104,7 @@ impl Ck {
     }
 }
 
-fn join(at: &str, k: &str) -> String {
+pub(crate) fn join(at: &str, k: &str) -> String {
     if at.is_empty() {
         k.to_string()
     } else {
@@ -111,7 +112,7 @@ fn join(at: &str, k: &str) -> String {
     }
 }
 
-fn what(v: &Value) -> &'static str {
+pub(crate) fn what(v: &Value) -> &'static str {
     match v {
         Value::Null => "nothing",
         Value::Bool(_) => "true or false",
@@ -143,7 +144,13 @@ fn distance(a: &str, b: &str) -> usize {
 /// Every key of `o` not in `known` is a problem: one that belongs to
 /// another kind of step says so (`elsewhere`), any other is unknown, with
 /// the nearest known key when one is close.
-fn keys(ck: &mut Ck, at: &str, o: &Map<String, Value>, known: &[&str], elsewhere: &[(&str, &str)]) {
+pub(crate) fn keys(
+    ck: &mut Ck,
+    at: &str,
+    o: &Map<String, Value>,
+    known: &[&str],
+    elsewhere: &[(&str, &str)],
+) {
     for k in o.keys() {
         if known.contains(&k.as_str()) {
             continue;
@@ -168,7 +175,7 @@ fn keys(ck: &mut Ck, at: &str, o: &Map<String, Value>, known: &[&str], elsewhere
     }
 }
 
-fn text(ck: &mut Ck, field: &str, v: &Value) -> Option<String> {
+pub(crate) fn text(ck: &mut Ck, field: &str, v: &Value) -> Option<String> {
     match v {
         Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
         Value::String(_) => {
@@ -182,12 +189,12 @@ fn text(ck: &mut Ck, field: &str, v: &Value) -> Option<String> {
     }
 }
 
-fn opt_text(ck: &mut Ck, at: &str, o: &Map<String, Value>, k: &str) -> Option<String> {
+pub(crate) fn opt_text(ck: &mut Ck, at: &str, o: &Map<String, Value>, k: &str) -> Option<String> {
     o.get(k).and_then(|v| text(ck, &join(at, k), v))
 }
 
 /// One of `choices`, else a problem saying which they are.
-fn one_of(
+pub(crate) fn one_of(
     ck: &mut Ck,
     field: &str,
     v: &Value,
@@ -217,7 +224,7 @@ fn usd(ck: &mut Ck, field: &str, v: &Value) -> Option<f64> {
     }
 }
 
-fn count(ck: &mut Ck, field: &str, v: &Value) -> Option<u32> {
+pub(crate) fn count(ck: &mut Ck, field: &str, v: &Value) -> Option<u32> {
     match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
         Some(n) if n >= 1 => Some(n),
         _ => {
@@ -231,7 +238,7 @@ fn count(ck: &mut Ck, field: &str, v: &Value) -> Option<u32> {
 }
 
 /// A value as a problem quotes it.
-fn show(v: &Value) -> String {
+pub(crate) fn show(v: &Value) -> String {
     match v {
         Value::String(s) => format!("\"{s}\""),
         Value::Number(n) => n.to_string(),
@@ -642,6 +649,11 @@ struct Ctx<'a> {
     index: &'a HashMap<String, usize>,
     ids: &'a [String],
     jobs: &'a [String],
+    /// The product's repo reviewer: its recurring job with role: reviewer.
+    reviewer_job: Option<&'a str>,
+    /// The box's shared agents, when the file is checked against them
+    /// ([`check_declared`]).
+    shared: Option<&'a Declared>,
     run_budget: Option<f64>,
     /// The run's `limits.active_time`, in minutes.
     run_active: Option<u32>,
@@ -986,11 +998,11 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
         if o.contains_key("runs_on") {
             ck.bad(
                 &join(at, "runs_on"),
-                "a long-lived step runs where its agent lives: the product agent on the host, a recurring job where its recurring[].runs_on says",
+                "a long-lived step runs where its agent lives: the product agent and a shared agent on the host, a recurring job where its recurring[].runs_on says",
             );
         }
         if o.contains_key("env") {
-            ck.bad(&join(at, "env"), "a long-lived step's agent keeps its own environment: give env to its recurring job");
+            ck.bad(&join(at, "env"), "a long-lived step's agent keeps its own environment: give env to its recurring job (the product agent and a shared agent keep theirs)");
         }
     } else if k == "agent" || k == "script" {
         if let Some(v) = o.get("runs_on") {
@@ -1043,17 +1055,20 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                 (Some(Lifespan::LongLived), None) => {
                     ck.bad(
                         &join(at, "owner"),
-                        "missing: a long-lived step names its agent: product-agent, or a recurring job's id",
+                        "missing: a long-lived step names its agent: product-agent, a recurring job's id, or shared:<name> (a shared agent of the box)",
                     );
                     None
                 }
                 (Some(Lifespan::LongLived), Some(v)) => text(ck, &join(at, "owner"), v).filter(|w| {
+                    if let Some(name) = w.strip_prefix(shared::PREFIX) {
+                        return shared_owner(ck, at, label, name, &takes, &returns, ctx);
+                    }
                     let ok = w == PRODUCT_AGENT || ctx.jobs.contains(w);
                     if !ok {
                         let jobs = if ctx.jobs.is_empty() { "none".to_string() } else { ctx.jobs.join(", ") };
                         ck.bad(
                             &join(at, "owner"),
-                            format!("\"{w}\" is not product-agent or a recurring job's id (recurring jobs: {jobs})"),
+                            format!("\"{w}\" is not product-agent, a recurring job's id or shared:<name> (recurring jobs: {jobs})"),
                         );
                     }
                     ok
@@ -1071,7 +1086,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                 Some(_) if long => {
                     ck.bad(
                         &join(at, "profile"),
-                        "a long-lived step's agent keeps its own profile: the product agent's role profile, or its recurring job's profile",
+                        "a long-lived step's agent keeps its own profile: the product agent's role profile, its recurring job's profile, or, for a shared agent, this workspace's reviewer or QA model",
                     );
                     None
                 }
@@ -1235,6 +1250,107 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
     }
 }
 
+/// A LONG-LIVED STEP A SHARED AGENT OWNS (`owner: shared:<name>`,
+/// docs/shared-agents.md). Always: the name is a shared agent's, and the
+/// step takes the PR and the head its job works on. With the box's shared
+/// agents (`ctx.shared`): the name is declared there, its kind fits what the
+/// step returns (a reviewer's step a review's verdict, a QA agent's QA's
+/// outcome), and a shared reviewer is not beside the product's own repo
+/// reviewer - both would read and sign as each PR's review alias. Whether
+/// it is declared is never part of reading a run's record ([`check`]). True
+/// when the owner names a shared agent.
+fn shared_owner(
+    ck: &mut Ck,
+    at: &str,
+    label: &str,
+    name: &str,
+    takes: &[Field],
+    returns: &[Field],
+    ctx: &Ctx,
+) -> bool {
+    let f = join(at, "owner");
+    let owner = format!("{}{name}", shared::PREFIX);
+    if !is_word(name) || name.len() > shared::NAME_MAX {
+        ck.bad(
+            &f,
+            format!(
+                "\"{owner}\" names no shared agent: after {} comes its name (lower-case letters, digits, _ and -, at most {} characters)",
+                shared::PREFIX,
+                shared::NAME_MAX
+            ),
+        );
+        return false;
+    }
+    let has = |t: &str| {
+        takes
+            .iter()
+            .any(|x| matches!(&x.ty, Ty::Named(n) if n == t))
+    };
+    if !has("pr") || !has("sha") {
+        ck.bad(
+            &join(at, "takes"),
+            format!("{label} is owned by {owner}, whose job is a PR at a head: it takes a pr and a sha (takes: {{pr: pr, head: sha, ...}})"),
+        );
+    }
+    let Some(d) = ctx.shared else {
+        return true;
+    };
+    let file = d.file.display();
+    let agents = match &d.agents {
+        Ok(a) => a,
+        Err(why) => {
+            ck.bad(
+                &f,
+                format!("\"{owner}\" cannot be checked: the box's shared agents file ({file}) {why} - see cel shared validate"),
+            );
+            return true;
+        }
+    };
+    let Some(a) = agents.iter().find(|a| a.name == name) else {
+        let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+        let names = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        ck.bad(
+            &f,
+            format!("\"{owner}\" is not a shared agent of this box (declared in {file}: {names})"),
+        );
+        return true;
+    };
+    let says = |j: Judges| match j {
+        Judges::Review => "a review's verdict (approved|changes)",
+        Judges::Qa => "QA's outcome (pass|fail)",
+    };
+    let (want, noun) = (a.kind.judges(), a.kind.noun());
+    match judgement_of(returns) {
+        Some((_, j)) if j == want => {}
+        Some((_, j)) => ck.bad(
+            &f,
+            format!(
+                "{owner} is {noun}, and {label} returns {}: a step {noun} owns returns {}",
+                says(j),
+                says(want)
+            ),
+        ),
+        None => ck.bad(
+            &f,
+            format!(
+                "{owner} is {noun}, and {label} returns no verdict: a step {noun} owns returns {}",
+                says(want)
+            ),
+        ),
+    }
+    if let (SharedKind::Reviewer, Some(j)) = (a.kind, ctx.reviewer_job) {
+        ck.bad(
+            &f,
+            format!("{owner} is a shared reviewer, and recurring.{j} is this product's repo reviewer: both would review this product's PRs as each PR's review alias and sign as it - keep one (take role: reviewer off {j}, or give {label} another owner)"),
+        );
+    }
+    true
+}
+
 /// `scope_drift` IS A REVIEW'S WORD on how far the change has drifted from
 /// its handover: a step returns it only beside a review's verdict (a
 /// choice with approved and changes), as a choice of [`DRIFTS`] that has
@@ -1391,8 +1507,30 @@ fn job(ck: &mut Ck, at: &str, o: &Map<String, Value>) -> Option<Job> {
 }
 
 /// Reads the JSON form of a pipeline file. `stem` is the file's name without
-/// `.yaml`, which must be the product the file names.
+/// `.yaml`, which must be the product the file names. A step a shared agent
+/// owns is checked as far as the file says ([`shared_owner`]); a run's own
+/// copy of its pipeline is read with this alone, so a shared agent the
+/// owner drops from the box later never makes a run unreadable.
 pub fn check(doc: &Value, stem: Option<&str>) -> Result<Pipeline, Vec<Problem>> {
+    check_in(doc, stem, None)
+}
+
+/// [`check`], and each step a shared agent owns against the box's shared
+/// agents, `shared`: `cel pipeline validate`, `save` and `run start` check a
+/// file so.
+pub fn check_declared(
+    doc: &Value,
+    stem: Option<&str>,
+    shared: &Declared,
+) -> Result<Pipeline, Vec<Problem>> {
+    check_in(doc, stem, Some(shared))
+}
+
+fn check_in(
+    doc: &Value,
+    stem: Option<&str>,
+    shared: Option<&Declared>,
+) -> Result<Pipeline, Vec<Problem>> {
     let mut ck = Ck::default();
     let o = match doc {
         Value::Object(o) => o,
@@ -1697,6 +1835,11 @@ pub fn check(doc: &Value, stem: Option<&str>) -> Result<Pipeline, Vec<Problem>> 
         index: &index,
         ids: &ids,
         jobs: &job_ids,
+        reviewer_job: jobs
+            .iter()
+            .find(|j| j.role == JobRole::Reviewer)
+            .map(|j| j.id.as_str()),
+        shared,
         run_budget: budget,
         run_active: active,
     };

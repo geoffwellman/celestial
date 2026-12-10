@@ -1009,6 +1009,13 @@ fn start(
         }
         Kind::Agent { owner, .. } => {
             let owner = owner.as_deref().unwrap_or("product-agent");
+            // A shared agent takes no job yet (docs/shared-agents.md): its
+            // step starts nothing and fails, to its unmatched card.
+            if owner.starts_with(crate::shared::PREFIX) {
+                return fail(said, format!(
+                    "its owner is the shared agent {owner}, and shared agents take no jobs yet: nothing was started for it"
+                ));
+            }
             if owner != "product-agent" {
                 return fail(said, format!(
                     "its owner is the recurring job {owner}, whose agent runs on its own triggers only: a run's step a recurring job owns does not run yet (factory plan P6 PR 3)"

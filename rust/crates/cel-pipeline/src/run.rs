@@ -1255,8 +1255,8 @@ impl RunState {
     /// The agent that does step `i`, as the run engine names it: a
     /// one-time step's lane for its latest round, once it has started, and
     /// the product's agent for a long-lived step it owns. None for any other
-    /// step: a script, a decision, or one a recurring job owns (no recurring
-    /// job has an agent yet).
+    /// step: a script, a decision, or one a recurring job or a shared agent
+    /// owns (neither has an agent of the run's yet).
     pub fn step_agent(&self, i: usize) -> Option<String> {
         let Kind::Agent {
             lifespan, owner, ..

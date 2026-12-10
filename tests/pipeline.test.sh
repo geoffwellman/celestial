@@ -516,3 +516,116 @@ test_pipeline_run_start_is_refused_to_an_agent_and_where_the_pipeline_is_not_the
   assert_contains "$out" "start takes the owner's ask: --request <text>" || return 1
   [ ! -e "$T/.cel/runs" ] || { echo "a refused ask left a run: $(find "$T/.cel/runs")"; return 1; }
 }
+
+# SHARED AGENTS, FROM OUTSIDE (docs/shared-agents.md): the box's file is
+# this test's own XDG_DATA_HOME's. A workspace whose products widget and
+# gadget each name the box's shared reviewer on their review step and its
+# QA agent on their QA step -> T (the workspace), B (the box's file, which
+# declares both).
+_sh_ws() {
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  trap 'rm -rf "$T"' EXIT
+  printf 'name: demo\nrepos:\n  - name: widget\n  - name: gadget\n' >"$T/workspace.yaml"
+  mkdir -p "$T/.cel/pipelines" "$XDG_DATA_HOME/cel/shared"
+  local p
+  for p in widget gadget; do
+    cat >"$T/.cel/pipelines/$p.yaml" <<YAML
+pipeline: $p
+version: 1
+limits:
+  budget_usd: 5
+  active_time: 2h
+  back_edges: 3
+steps:
+  - id: implement
+    kind: agent
+    lifespan: long-lived
+    owner: product-agent
+    takes: {request: text}
+    returns: {pr: pr, head: sha}
+  - id: review
+    kind: agent
+    lifespan: long-lived
+    owner: shared:reviewer
+    takes: {pr: pr, head: sha}
+    returns:
+      verdict: approved|changes
+    next:
+      - { if: verdict=changes, to: implement }
+  - id: qa
+    kind: agent
+    lifespan: long-lived
+    owner: shared:qa
+    takes: {pr: pr, head: sha}
+    returns:
+      outcome: pass|fail|untraceable
+  - id: land
+    kind: script
+    run: cel pr land {pr}
+    takes: {pr: pr}
+YAML
+  done
+  B="$XDG_DATA_HOME/cel/shared/agents.yaml"
+  printf '%s\n' 'version: 1' 'agents:' '  - name: reviewer' '    kind: reviewer' '  - name: qa' '    kind: qa' '    focus: browser' >"$B"
+}
+_shared() { (cd "$T" && "$CEL_ROOT/bin/cel" shared "$@"); }
+
+test_shared_validate_checks_the_boxs_file() {
+  _sh_ws || return 1
+  local out rc=0
+  out="$(_shared validate 2>&1)" || { echo "$out"; return 1; }
+  assert_eq "$out" "$B: valid - 2 shared agents: reviewer (reviewer), qa (qa, focus browser)" || return 1
+  assert_eq "$(_shared validate --json | jq -c '[.valid, .exists, [.agents[] | "\(.name):\(.kind):\(.focus):\(.concurrency)"]]')" \
+    '[true,true,["reviewer:reviewer:null:1","qa:qa:browser:1"]]' || return 1
+  sed -i 's/focus: browser/focus: tablet/' "$B"
+  out="$(_shared validate 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$B: agents.qa.focus: \"tablet\" is not a QA focus pack (core/roles/focus/qa/): browser, exploratory, mobile-device" || return 1
+  assert_contains "$out" "$B: not valid - 1 problem" || return 1
+  rm "$B"
+  out="$(_shared validate 2>&1)" || { echo "$out"; return 1; }
+  assert_eq "$out" "$B: no such file - the box declares no shared agents"
+}
+
+# Both products' pipelines name the box's shared agents, and validate and
+# save take them; validate --json gives the owner as written. Once the box
+# no longer declares one, each is refused, saying so, and save writes
+# nothing.
+test_pipeline_validate_and_save_check_a_shared_owner_against_the_box() {
+  _sh_ws || return 1
+  local out rc=0 before
+  out="$(_pl 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "gadget.yaml: valid - 4 steps (implement > review > qa > land)" || return 1
+  assert_contains "$out" "widget.yaml: valid - 4 steps (implement > review > qa > land)" || return 1
+  assert_eq "$(_pl widget --json | jq -c '[.[0].pipeline.steps[] | .owner]')" '["product-agent","shared:reviewer","shared:qa",null]' || return 1
+  out="$(_pl_save gadget --file "$T/.cel/pipelines/gadget.yaml" --check 2>&1)" || { echo "$out"; return 1; }
+  printf '%s\n' 'version: 1' 'agents:' '  - {name: reviewer, kind: reviewer}' >"$B"
+  out="$(_pl 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "widget.yaml: steps.qa.owner: \"shared:qa\" is not a shared agent of this box (declared in $B: reviewer)" || return 1
+  assert_contains "$out" "gadget.yaml: steps.qa.owner: \"shared:qa\" is not a shared agent of this box" || return 1
+  before="$(cat "$T/.cel/pipelines/gadget.yaml")"
+  sed 's/budget_usd: 5/budget_usd: 6/' "$T/.cel/pipelines/gadget.yaml" >"$T/six.yaml"
+  rc=0; out="$(_pl_save gadget --file "$T/six.yaml" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "steps.qa.owner: \"shared:qa\" is not a shared agent of this box" || return 1
+  assert_eq "$(cat "$T/.cel/pipelines/gadget.yaml")" "$before"
+}
+
+# A run is read by its pipeline's own rules, never against the box: a run
+# started while the box declared its shared agents still shows once the box
+# drops them - while a new run is refused.
+test_pipeline_a_run_with_a_shared_step_reads_after_the_box_drops_its_agent() {
+  _sh_ws || return 1
+  local out rc=0 id
+  out="$(_run start widget --request "Add a widget" 2>&1)" || { echo "$out"; return 1; }
+  id="$(ls "$T/.cel/runs/widget")"
+  rm "$B"
+  assert_eq "$(_run show widget "$id" --json | jq -c '[.status, .at]')" '["new","implement"]' || return 1
+  assert_contains "$(_run show widget "$id")" "review" || return 1
+  rc=0; out="$(_run start widget --request "Add another" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "\"shared:reviewer\" is not a shared agent of this box (declared in $B: none)" || return 1
+  assert_eq "$(ls "$T/.cel/runs/widget")" "$id"
+}
