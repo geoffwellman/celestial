@@ -8,7 +8,7 @@ The risk checkpoint looks at a pull request's head and makes a **call**:
 
 The call comes from three things, each listed with the call so it can be
 explained: **hard floors** from a base map of high-risk changes, **process
-signals**, and a **score**. The rules are version **r3**. Every number in
+signals**, and a **score**. The rules are version **r4**. Every number in
 them is a starting value, not a tuned one.
 
 ## Record-only mode
@@ -263,7 +263,7 @@ from there, so the screen and the command can never disagree.
 ## Rules versions and replay
 
 The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
-every case's effect and every number, with its version (**r3** now). Each call
+every case's effect and every number, with its version (**r4** now). Each call
 records the version it was made under (`rules`) and every signal it saw, so
 it can be made again from the record alone. Changing any value, or what a
 rule reads, means a new version (r4, ...), landed by hand like any change to
@@ -312,6 +312,18 @@ The versions so far:
   Each call records the word (`signals.scope_drift`) and a replay reads it
   back; a call made before r3 recorded none, so a replay remakes it exactly
   as r2 or r1 made it.
+- **r4**: `money-invoices` fires on financial reports and ledgers, as its
+  title always said. Up to r3 it read no report at all, and a ledger only
+  where a part of the path starts with the word (`ledger.rs`, not
+  `general_ledger.rs` or `0042_create_ledger_entries.sql`). From r4 it also
+  fires on a report or a statement at a path that names finance, on a
+  financial statement by its own name, on a ledger wherever the word is in
+  the path, and on a line that creates or changes a ledger table
+  ([a money document](#hard-floors)). It only raises: every path r3
+  matched, r4 matches, and no other floor, point or threshold changes, so
+  it needs no approval. A sandbox's receipt still does not fire it, and a
+  bundle beside its own app's source is not read for a ledger table, as
+  for every case that reads lines.
 
 When the installed rules are a version some labelled calls of the last 90
 days were not made under, those calls are **replayed**: each is remade from
@@ -375,6 +387,12 @@ cannot show `untested-area` no longer firing: an r1 call that was ask for
 that signal alone is replayed as ask, though r2 might have called it land,
 so a replay of r1 calls cannot find an unsafe miss that comes from that
 change.
+
+For r4 it means a replay remakes every older call as it was made: the
+record keeps no path that no floor matched and no line, so it cannot show
+a report or a ledger r4 would now see. r4 only raises a floor, so it can
+make no unsafe miss; what it newly catches shows on the calls made under
+it.
 
 A replay is triggered two ways:
 
@@ -491,7 +509,7 @@ score can raise a call above its floors but never lower one below them.
 | --- | --- | --- | --- |
 | Money | `money-charge`: charging, refunds, payouts, credits | ask | billing/payment paths; payment SDK names in added code |
 | Money | `money-pricing`: prices, tax, discounts, plan limits | ask | pricing, plan, tax paths |
-| Money | `money-invoices`: invoices, receipts, ledgers | ask | invoice, ledger, payroll and receipt paths; not a receipt of something that is not money (below) |
+| Money | `money-invoices`: invoices, receipts, ledgers, financial reports | ask | invoice, ledger, payroll, receipt and financial report paths; a line that creates or changes a ledger table; not a receipt of something that is not money (below) |
 | Money | `money-checkout`: checkout, sign-up, upgrade flows | +15 | checkout, sign-up, upgrade paths |
 | Money | `money-per-call`: anything that spends per call | +15 | paid API hosts and SDKs in added code |
 | Data | `data-destructive`: drop, rename, retype | ask | SQL and migration helpers (`DROP`, `RENAME`, `ALTER ... TYPE`, `dropColumn` ...) |
@@ -525,18 +543,48 @@ Test files are not read for content cases (the test scanner reads them), and
 documentation files only for the cases that live in documents (`ship-rules`,
 `privacy-terms`, `msg-wording`).
 
-**A money document** (`money-invoices`) is an invoice, a ledger or payroll
-wherever it is, and a receipt, as under r1, with one exception: a receipt
-is left out when its path says what it is a receipt of, that is not money,
-and the path names no money besides. The kinds, each a record that
-something ran or arrived, as a whole word of the path, singular or plural:
+**A money document** (`money-invoices`) is one of these, each word whole in
+the path (between `/`, `.`, `_` and `-`), singular or plural:
 
-- `sandbox`: that a sandbox was made, and what became of it
-  (`crates/cel-sandbox/src/receipt.rs`);
-- `run`: that a job, a pipeline or an agent ran (`src/runs/receipt.ts`);
-- `delivery`: that a message, a webhook or a file arrived
-  (`services/delivery/receipts/render.go`);
-- `read`: that a message was opened (`chat/receipts/read.ts`).
+- **An invoice or payroll**, where a part of the path starts with the word
+  (`src/invoices/list.ts`, `payroll-run.ts`), as under r1.
+- **A ledger**, wherever the word is in the path (`src/spend/ledger.rs`,
+  `gl/general_ledger.rs`, `db/migrations/0042_create_ledger_entries.sql`),
+  from r4. And from r4 **a line that creates or changes a ledger table**: a
+  table whose name holds `ledger`, in SQL (`CREATE TABLE`, `ALTER TABLE`)
+  or by a migration helper (`create_table`, `createTable`, `alter_table`,
+  `alterTable`, `change_table`): `CREATE TABLE IF NOT EXISTS
+  general_ledger (`, `create_table :ledger_lines`. A migration is often
+  named for nothing in it (`0007_init.sql`, a generated name), so its path
+  alone cannot say. Like every case seen by lines, this reads no test, no
+  document, and no machine-written file beside its build's source (below).
+- **A financial report**, from r4: a report or a statement (`report`,
+  `reporting`, `statement`) at a path that also names finance - `finance`,
+  `financial(s)`, `accounting`, `bookkeeping`, `revenue`, `sales`,
+  `expense(s)`, `tax(es)`, `billing`, `invoice(s)`, `invoicing`,
+  `payroll`, `payment(s)`, `payout(s)`, `refund(s)`, `earnings`, `fiscal`
+  or `profit(s)` (`src/finance/reports/quarterly.ts`, `src/sales-report.ts`,
+  `billing/statements/export.ts`) - or a financial statement by its own
+  name: `financials`, `balance sheet`, `profit and loss`, `pnl`, `cash
+  flow`, `trial balance`, `bank statement` or `account statement`, written
+  with `-`, `_` or nothing between the words (`lib/balance_sheet.rb`).
+  These finance words are fewer than the money words below on purpose:
+  there a word only stops a receipt being left out, here it makes a report
+  a money document, and a statement, a transaction, a store or a plan is
+  as often a database's or a parser's. So a report or a statement that
+  names no finance is none: a coverage report, `parser/statements/`,
+  `db/transactions/statement.rs`. Your overlay names a product's own
+  report paths (`cases: {money-invoices: [reports/**]}`).
+- **A receipt**, as under r1, with one exception: a receipt is left out
+  when its path says what it is a receipt of, that is not money, and the
+  path names no money besides. The kinds, each a record that something ran
+  or arrived:
+  - `sandbox`: that a sandbox was made, and what became of it
+    (`crates/cel-sandbox/src/receipt.rs`);
+  - `run`: that a job, a pipeline or an agent ran (`src/runs/receipt.ts`);
+  - `delivery`: that a message, a webhook or a file arrived
+    (`services/delivery/receipts/render.go`);
+  - `read`: that a message was opened (`chat/receipts/read.ts`).
 
 The money words are `billing`, `payment(s)`, `purchase(s)`, `orders`,
 `sales`, `subscription(s)`, `refund(s)`, `payout(s)`, `tax(es)`, `finance`,
@@ -550,6 +598,12 @@ receipt of a kind not listed, or at a path that says nothing
 (`templates/receipt.html`, `lib/receipt_store.py`), fires. Your overlay can
 add paths to this case and cannot take one away; another kind of receipt
 that is not money is left out by a later rules version.
+
+What this does not catch, from r4: a statement or a report whose path
+names no finance word (`statements/export.ts` - `privacy-exports` asks
+about that path anyway); a ledger table declared only as an ORM model (a
+Prisma `model`, a Django model class) and not in a migration's SQL or a
+helper above; and a table helper whose table name is on another line.
 
 **A machine-written file beside its own build's source is not read for
 content.** A case seen by what a change adds or removes (`privacy-logs`, a
@@ -715,7 +769,7 @@ nothing new. A new push is a new head and gets its own line.
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the day's card) |
-| `mode`, `rules`, `via`, `by`, `role` | `record`, `r3`, `land` or `record`, and who made the call |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r4`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
 | `points` | each scored signal with its points and why |

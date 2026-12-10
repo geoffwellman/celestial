@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The risk checkpoint's call on one pull request head: rules r2, record-only.
+"""The risk checkpoint's call on one pull request head: rules r4, record-only.
 
   checkpoint.py evaluate < input.json  -> the call, as one JSON object
 
@@ -26,7 +26,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               stands in for removed assertions only when it is one of those)
   test_symbols  {defined, called} given directly instead (tests)
 
-THE RULES (r3, every number a starting value - docs/checkpoint.md):
+THE RULES (r4, every number a starting value - docs/checkpoint.md):
 
   floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
            floor that is decide-first while `cel afk` is on, the checkpoint's
@@ -315,26 +315,46 @@ def _word(words):
     return r"(?:^|[/._-])(?:" + words + r")(?:[/._-]|$)"
 
 
-# A MONEY DOCUMENT, by its path (money-invoices): an invoice, a ledger or
-# payroll wherever it is, and a receipt - unless its path says what the
-# receipt is of, that is not money (NOT_MONEY_RECEIPTS), and the path names
-# no money besides (MONEY_WORDS). A hard floor fires when unsure: a receipt
-# of a kind not listed, or at a path that says nothing (templates/
-# receipt.html), fires as under the first rules. Every path this matches the
-# first rules matched too: it only leaves those receipts out. The kinds, each
-# a record that something ran or arrived, kept short:
+# A MONEY DOCUMENT, by its path (money-invoices): an invoice or payroll at the
+# start of a part of the path, a ledger wherever the word is, a financial
+# report, and a receipt - unless its path says what the receipt is of, that
+# is not money (NOT_MONEY_RECEIPTS), and the path names no money besides
+# (MONEY_WORDS). A hard floor fires when unsure: a receipt of a kind not
+# listed, or at a path that says nothing (templates/receipt.html), fires as
+# under the first rules. The kinds, each a record that something ran or
+# arrived, kept short:
 #   sandbox   that a sandbox was made, and what became of it (the live case)
 #   run       that a job, a pipeline or an agent ran
 #   delivery  that a message, a webhook or a file arrived
 #   read      that a message was opened
+# A financial report (from r4) is a report or a statement (REPORT_WORDS) at a
+# path that names finance (FINANCE_WORDS), or a financial statement by its
+# own name (FINANCIAL_STATEMENTS). FINANCE_WORDS is narrower than MONEY_WORDS
+# on purpose: there a word only stops a receipt being left out, here it
+# makes a report a money document, and a statement, a transaction, a store
+# or a plan is just as often a database's or a parser's. Every path the
+# first rules matched, these match too, but the receipts r2 leaves out.
 NOT_MONEY_RECEIPTS = r"sandbox(?:es)?|runs?|deliver(?:y|ies)|read"
 MONEY_WORDS = (r"billing|payments?|purchases?|orders|sales|subscriptions?|refunds?|payouts?|tax(?:es)?|finance"
                r"|financials?|revenue|expenses?|invoices?|invoicing|stripe|paypal|checkout|carts?|shops?|stores?|pos"
                r"|accounting|transactions?|wallets?|charges?|credits?|pricing|prices?|plans?")
+REPORT_WORDS = r"reports?|reporting|statements?"
+FINANCE_WORDS = (r"finance|financials?|accounting|bookkeeping|revenue|sales|expenses?|tax(?:es)?|billing|invoices?"
+                 r"|invoicing|payroll|payments?|payouts?|refunds?|earnings|fiscal|profits?")
+FINANCIAL_STATEMENTS = (r"financials|balance[-_]?sheets?|profit[-_]?and[-_]?loss|pnl|cash[-_]?flows?"
+                        r"|trial[-_]?balances?|(?:bank|account)[-_]?statements?")
 MONEY_DOCUMENT = re.compile(
-    r"(?:^|/)(?:invoices?|ledgers?|payroll)(?:/|[._-]|$)"
+    r"(?:^|/)(?:invoices?|payroll)(?:/|[._-]|$)|" + _word(r"ledgers?") + "|" + _word(FINANCIAL_STATEMENTS)
+    + r"|^(?=.*" + _word(REPORT_WORDS) + r")(?=.*" + _word(FINANCE_WORDS) + r")"
     r"|^(?=.*(?:^|/)receipts?(?:/|[._-]|$))(?:(?=.*" + _word(MONEY_WORDS) + r")|(?!.*" + _word(NOT_MONEY_RECEIPTS) + r"))",
     I)
+# A LEDGER TABLE, by the lines a change adds (money-invoices, from r4): a
+# statement that creates or changes a table whose name holds "ledger", in SQL
+# or by a migration helper. A migration is often named for nothing in it
+# (0007_init.sql, a generated name), so the path alone cannot see one.
+LEDGER_TABLE = re.compile(
+    r"\b(?:CREATE|ALTER)\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?[\w.\"`\[\]]*ledger"
+    r"|\b(?:create_?table|alter_?table|change_table)\b\W*\w*ledger", I)
 
 
 SCHEMA_PATH = re.compile(r"\.sql$|\.prisma$|(?:^|/)(?:migrations?|migrate|schemas?|models?|entities|db)(?:/|[._-]|$)", I)
@@ -359,7 +379,7 @@ CASES = [
     dict(id="money-pricing", group="Money", title="prices, tax, discounts, plan limits", tier="T1", effect="ask",
          path=_seg(r"pricing|prices?|plans?|tax(?:es)?|discounts?|coupons?|entitlements?")),
     dict(id="money-invoices", group="Money", title="invoices, receipts, financial reports", tier="T1", effect="ask",
-         path=MONEY_DOCUMENT),
+         path=MONEY_DOCUMENT, added=LEDGER_TABLE),
     dict(id="money-checkout", group="Money", title="checkout, sign-up and upgrade flows", tier="T2", effect="points",
          path=_seg(r"checkout|sign-?up|upgrade|subscribe|subscriptions?")),
     dict(id="money-per-call", group="Money", title="anything that spends per call", tier="T2", effect="points",
@@ -463,7 +483,7 @@ GROUNDS = ("name", "crate", "module")
 # the new version (tools/checkpoint/gate.py replay) before the counts go on.
 # Change any value here and the version must change with it.
 RULES = {
-    "version": "r3",
+    "version": "r4",
     # case -> ask | t0 | block | points: the base map's cases, then the floors
     # that come from the change's UI files, its size and the gates
     "effects": dict({c["id"]: c["effect"] for c in CASES},
@@ -499,7 +519,9 @@ NARROWED = {
                    "no money, is not a money document. Every other receipt path fires as before, and so do "
                    "invoices, ledgers and payroll.",
          "approved": R2_APPROVED},
-        {"floors": sorted(LINE_CASES),
+        {"floors": ["access-auth", "access-secrets", "contract-analytics", "data-backup", "data-bulk",
+                    "data-destructive", "money-charge", "money-per-call", "msg-send", "msg-webhooks", "privacy-logs",
+                    "privacy-new-data"],
          "reason": "A built file under a dist directory, a minified file, a source map and a lockfile are written "
                    "by a machine: a case seen by added or removed lines does not read one when the same change "
                    "also changes a source file of the same build - a code file in the folder that holds the dist "
