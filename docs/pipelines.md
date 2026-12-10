@@ -1273,8 +1273,7 @@ record of it is left behind:
   owner added beside it - and no resume is owed to it any more. Its Rex
   record goes with it: the receipt, its lock files once nothing holds them,
   and what a launch that never finished left (its pending markers), once
-  Rex shows no session under its name - one that provably runs nothing is
-  closed first;
+  Rex shows no session under its name - nothing is closed by its label;
 - **its session's row** in the map `cel agent start` resumes a folder's
   last conversation from goes, so no launch can come back into it;
 - **its folder** (`.cel/solo/<product>/lane-<lane>`) goes, with every git

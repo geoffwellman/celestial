@@ -69,19 +69,22 @@ label, the window keeps its id and label, and every other window is left
 alone, so an attached Rex client sees the agent come back where it was. The
 receipt records the same session and window and the new terminal. A relaunch
 of an agent whose runtime has exited comes back into its session the same way
-(its finished terminal closes; a terminal running something Celestial did not
-start is left open and said so), and gets a new window there if its old
-terminal is gone.
+and gets a new window there if its old terminal is gone. Its old terminal
+closes when Rex shows there only the finished program, or only the idle
+login shell a Rex server restart leaves in every terminal it restores (see
+[below](#rex-server-restarts-and-rex-upgrades)) - and only when the receipt
+it replaces is not live. Anything else there - a program in front of that
+shell, a background job under it, something Rex did not say - is left open,
+and the relaunch says what runs there.
 
 If the new terminal never starts its runtime, it closes and the agent keeps
 running, and the command says so. If the new runtime dies right after, only
 its own terminal is closed - never the session or the other windows - and the
 command prints how to bring the agent back. Only when the agent's session is
-gone (or provably runs nothing, in which case it is closed first) does a
-relaunch open a new session (`rex new`), and it says so; a second session
-with the agent's label is never opened while the first exists, and when Rex
-does not answer whether it does, the relaunch refuses. `--dry-run` prints
-which of these it would do.
+gone does a relaunch open a new session (`rex new`), and it says so; nothing
+is closed by its label, a second session with the agent's label is never
+opened while the first exists, and when Rex does not answer whether it does,
+the relaunch refuses. `--dry-run` prints which of these it would do.
 
 ## Rex server restarts and rex upgrades
 
@@ -105,14 +108,16 @@ agents are back, the restore takes each reviewer that died with the server:
 
 1. **Reconcile it.** The dead terminal its own receipt names - its window
    in the product agent's session, or a session of its own - is closed when
-   Rex proves nothing runs there (never a session found by its label), and
-   it goes through the targeted retirement (`cel agent stop
+   Rex proves nothing runs there (only the finished program, or only the
+   idle shell the restart restored in it; never a session found by its
+   label), and it goes through the targeted retirement (`cel agent stop
    reviewer`, [below](#retire-a-completed-rex-reviewer-keep-its-evidence)).
    With its PID generation exited and its run in Rex ended (its terminal
-   gone, or still shown holding only the finished program), only its
-   registry row is dropped; its receipt, checkout, native session and
-   verdicts stay, and the reconcile is recorded. One that cannot be proven
-   ended is listed under "Not resumed" with the two lines to run by hand.
+   gone, or still shown holding only the finished program or that restored
+   shell), only its registry row is dropped; its receipt, checkout, native
+   session and verdicts stay, and the reconcile is recorded. One that cannot
+   be proven ended is listed under "Not resumed" with the two lines to run
+   by hand.
 2. **Ask its forge** (`cel pr view`). A merged or closed PR's review is over:
    that reviewer is listed under "Left alone", saying why. A PR that cannot
    be read is listed under "Not resumed" with the line that relaunches it.
@@ -141,19 +146,34 @@ the wait, or when its saved session no longer matches. A pass retries at most
 (300); the rest are reported with "retry skipped: restore time cap". Retries
 add about 3 minutes to that steward tick, at most about 7.
 
-Before resuming, the restore repairs what a restart leaves behind. The new
-server restores the old sessions as empty shells under the same labels: for
-each agent being resumed, the sessions with its label are closed only when at
-least one block was seen and every block's process report names child and
-foreground as null - an omitted key, an error, an empty or unreadable session
-counts as alive and is never touched. A
-client-autostarted server runs with `--exit-empty`, so closing the last shell
-can end it: if no server answers, a persistent one (`rex server start`, in its
-own systemd scope with `OOMPolicy=continue`, with `--tailscale` when the old one served the tailnet and
-each [extra listener](#extra-rex-listeners)) is
-started before any resume. If the old server served the tailnet and the new
-one does not, `rex server tailscale on` is run and verified. The summary names
-the server's version and API revision before and after.
+A restarted Rex server restores every saved session under the same session,
+window and terminal ids, and each terminal runs a fresh login shell where
+the agent ran. That is what the box showed after a managed upgrade on
+11 Dec 2026: every agent's session held one window with two terminals, the
+resumed agent and the old one, where Rex reported `last_exit` null and the
+same login shell (`zsh`) as both child and foreground, in the agent's old
+directory. So the restore closes nothing before the resumes: each agent
+comes back beside its old terminal, whose shell its relaunch closes (above).
+After the resumes it closes the shells left in the old terminals of the
+agents it did not bring back - held ones, team members, failed resumes -
+and any a relaunch left: only the terminal a dead agent's own receipt
+names, only while Rex shows there the idle login shell (no error, child and
+foreground the same process, named as your login shell, with no process of
+its own) or a finished program, proven twice, the second just before the
+close, and only when no process still carries that agent's launch. A window
+goes with its last terminal; a session is never closed. Never closed: a
+terminal no receipt names (a window or split of your own in an agent's
+session), a shell with a program in front of it or a background job, a
+terminal Rex does not answer for, and a live agent's terminal. The summary
+says whose shells were closed and whose old terminals were kept, and why.
+
+If no server answers, a persistent one (`rex server start`, in its own
+systemd scope with `OOMPolicy=continue`, with `--tailscale` when the old one
+served the tailnet and each [extra listener](#extra-rex-listeners)) is
+started before any resume, and the shells in the sessions it restores are
+closed after its resumes the same way. If the old server served the tailnet
+and the new one does not, `rex server tailscale on` is run and verified. The
+summary names the server's version and API revision before and after.
 
 A resume that still fails is not dropped. Each agent the restore (or a
 managed upgrade) could not bring back stays **owed**: the steward tries its
@@ -586,13 +606,15 @@ run in its terminal has ended, and no process still carries the launch (one
 whose environment names its receipt: a tool's job or a background task that
 outlived it; a process whose environment can't be read - another user's -
 or that was started with its environment cleared, as by `env -i`, is not
-seen, so it does not hold the reconcile back). Rex's word is one of two: its
-terminal is gone (no window of its session holds its block, or the session
-is gone), or the terminal it still
-shows holds only the finished program - Rex reports no child and no
-foreground there and records its last exit, which is how a Rex server that
-restarted restores an agent's terminal. The JSON names which (`terminal`:
-`gone` or `finished <exit status>`).
+seen, so it does not hold the reconcile back). Rex's word is one of three:
+its terminal is gone (no window of its session holds its block, or the
+session is gone); the terminal it still shows holds only the finished
+program - Rex reports no child and no foreground there and records its last
+exit; or it holds only the idle login shell a Rex server restart puts in
+every terminal it restores - no error, `last_exit` null, child and
+foreground the same process, named as your login shell, with no process of
+its own. The JSON names which (`terminal`: `gone`, `finished <exit status>`
+or `restored-shell`).
 
 Only the registry row goes; the receipt, checkout, native session and
 verdicts stay, nothing is closed and the PR's forge is not asked. The
@@ -604,12 +626,12 @@ and the native session's path, hash and size. `cel agent start reviewer`
 then starts a fresh reviewer for the PR - and given a PR whose recorded
 reviewer is not live, it runs this same reconcile first (a dry run asks it
 and changes nothing), then goes on to the fresh one. A runtime still alive
-(Rex answering or not), a terminal running anything after it (a shell
-started in the restored terminal: once it runs nothing, the reconcile can
-go ahead), a terminal whose exit Rex did not record, a Rex that does not
-answer, a receipt that cannot be read, or a process the runtime started that
-still runs keeps the retirement's own answer, and `cel agent start reviewer`
-starts no second reviewer beside it.
+(Rex answering or not), a terminal running anything after it (a program in
+front of that restored shell, or a background job under it: once it runs
+nothing, the reconcile can go ahead), a terminal whose exit Rex did not
+record, a Rex that does not answer, a receipt that cannot be read, or a
+process the runtime started that still runs keeps the retirement's own
+answer, and `cel agent start reviewer` starts no second reviewer beside it.
 
 After a successful merge, `cel pr land` retires that PR's Rex reviewer the
 same way. A reviewer it has to keep (still mid-turn, mail owed, proof
