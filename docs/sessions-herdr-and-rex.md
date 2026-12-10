@@ -559,10 +559,18 @@ group-writable evidence is made private; a dry run changes nothing.
 The targeted command, reviewer GC and `cel pr land` share the same native
 proof. Idle alone is never eligibility: the PR must be merged or closed (an
 open PR can still take a push or a re-review request, so its reviewer stays),
-the PR's final head must have a completed canonical solo review round,
 the actual Pi leaf must be settled, and no tool, background job, queued input,
-inbox retry debt, unread mail or draft may remain. A completed `changes`
-round is not an approval and retirement never changes its verdict.
+inbox retry debt, unread mail or draft may remain.
+
+Once its PR is merged or closed, a reviewer is retirable whatever its rounds.
+The retirement rests on its approved round of the PR's final head when there
+is one (a dry run's reason: `completed_settled_round`), and otherwise on the
+ended PR itself, its state and head as the forge gives them (reason
+`pull_request_ended`): a PR neither the workspace's account opened nor
+`pr_authors` lists, which `cel pr review` takes no verdict for, a `changes`
+round, or an approval of an older head. Either way the reviewer's last
+finished turn must come after the last verdict it recorded, if it recorded
+one (`native_stop_not_after_verdict`), and retirement never changes a verdict.
 
 A reviewer whose runtime has already ended - a Rex server restart, a crash -
 has nothing left to retire, and its row would refuse every relaunch for its

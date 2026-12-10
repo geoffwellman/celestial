@@ -481,32 +481,108 @@ test_gc_rex_window_scoped_reviewer_with_an_added_terminal_is_protected() {
   _rr_cleanup
 }
 
-# A reviewer whose round asked for CHANGES stays for the re-review, even once
-# the PR is merged or closed: gc touches no terminal, registry or receipt.
-test_gc_rex_completed_exact_head_changes_round_keeps_the_reviewer() {
-  local state
-  for state in MERGED CLOSED; do
+# This reviewer's rounds on record, set for a test: none (a PR `cel pr
+# review` never took a verdict for), changes (its own round asked for
+# changes), stale (its own approval of an older head), other (the round on
+# record is another alias's) or late (its own changes verdict, recorded after
+# its last finished turn).
+_rr_rounds() {
+  local rounds
+  case "$1" in
+    none) rounds='{}' ;;
+    changes) rounds="$(jq '."widget#71".verdict="changes"' "$RR_WS/.cel/solo-reviews.json")" ;;
+    stale) rounds="$(jq '."widget#71".head="2222222222222222222222222222222222222222"' "$RR_WS/.cel/solo-reviews.json")" ;;
+    other) rounds="$(jq '."widget#71".by="widget-other-review"' "$RR_WS/.cel/solo-reviews.json")" ;;
+    late) rounds="$(jq '."widget#71".verdict="changes" | ."widget#71".at="2026-01-01T00:05:00Z"' "$RR_WS/.cel/solo-reviews.json")" ;;
+    *) return 1 ;;
+  esac || return
+  printf '%s\n' "$rounds" > "$RR_WS/.cel/solo-reviews.json"
+  RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")"
+}
+
+# ONCE ITS PR IS MERGED OR CLOSED A REVIEWER IS RETIRABLE WHATEVER ITS
+# ROUNDS: no push or re-review request can come. With no approved round of
+# the final head - none at all, a changes round, an approval of an older
+# head, a round another alias signed - the retirement rests on the ended PR:
+# the prepared packet records its state and head as the forge gave them, and
+# this reviewer's own last verdict when it has one. Every verdict on record
+# stays as it was.
+test_gc_rex_ended_pr_retires_its_reviewer_without_an_approved_round() {
+  local run state rounds last
+  for run in MERGED:none:null CLOSED:none:null MERGED:changes:'"changes"' CLOSED:changes:'"changes"' MERGED:stale:'"approved"' MERGED:other:null; do
+    IFS=: read -r state rounds last <<< "$run"
     _rr_fixture
     _rr_set ".prState=\"$state\""
-    local rounds; rounds="$(jq '."widget#71".verdict="changes"' "$RR_WS/.cel/solo-reviews.json")"
-    printf '%s\n' "$rounds" > "$RR_WS/.cel/solo-reviews.json"
-    RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")"
-    _rr_gc; _rr_kept || return
+    _rr_rounds "$rounds" || return
+    _rr_gc
+    _rr_exited || { echo "$run: not retired"; return 1; }
+    [ ! -e "$RR_RECEIPT" ] || return 1
+    assert_eq "$(reviewers_rows | jq length)" 0 || return
+    assert_eq "$(_rr_closed)" 1 || return
+    assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+    _rr_preserved || return
+    jq -se --arg s "$state" --arg h "$RR_HEAD" --argjson last "$last" '
+      [.[] | select(.stage=="prepared")] as $p | ($p|length)==1 and ($p[0].round |
+        .kind=="pull_request_ended" and .state==$s and .headRefOid==$h and (.lastVerdict.round.verdict // null)==$last)
+      and any(.[]; .stage=="retired")' "$CEL_REX_STATE"/retirements/*.json >/dev/null || { echo "$run: no ended-PR proof"; return 1; }
     _rr_cleanup
   done
 }
 
-# An open PR can still take a push or a re-review request, so even a reviewer
-# with a completed, exact-head round on it keeps running - approved or changes.
-# It is refused before any terminal, native handshake or inbox is touched.
-test_gc_rex_open_pr_keeps_a_completed_reviewer_untouched() {
+# `cel agent stop reviewer --dry-run` says so: eligible because its PR ended;
+# then the real run retires it.
+test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_dry_runs_then_retires() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_rounds none || return
+  local out rc=0
+  out="$(_rr_target "$RR_WS" widget 71 1)" || rc=$?
+  assert_eq "$rc $(printf '%s' "$out" | jq -r '[.status, .reason] | join(" ")')" '0 eligible pull_request_ended' || { echo "$out"; return 1; }
+  _rr_kept || return
+  rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
+  assert_eq "$rc $(printf '%s' "$out" | jq -r '[.status, .pane] | join(" ")')" "0 retired $RR_PANE" || { echo "$out"; return 1; }
+  _rr_exited || return
+  [ ! -e "$RR_RECEIPT" ] || return 1
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  _rr_preserved
+}
+
+# ...and every other protection holds for it: mail it has not read, a draft
+# in its composer (on screen, or only in the runtime's memory), and its own
+# verdict recorded after its last finished turn each keep it, touching nothing.
+test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_keeps_every_other_protection() {
+  local run condition rounds reason
+  for run in '.mail=1@none@pending_reviewer_mail' \
+    '.capture|=sub("─\n\n─"; "─\nUnsent user draft\n─")@none@unsent_composer_draft' \
+    '.editorDraft="Unsent in-memory draft"@none@composer_not_empty' \
+    '.@late@native_stop_not_after_verdict'; do
+    IFS=@ read -r condition rounds reason <<< "$run"
+    _rr_fixture
+    cel_agent_list() { _rr_agents; }
+    _rr_set "$condition"
+    _rr_rounds "$rounds" || return
+    local out rc=0
+    out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
+    assert_eq "$rc $(printf '%s' "$out" | jq -r '[.status, .reason] | join(" ")')" "3 protected $reason" || { echo "$run: $out"; return 1; }
+    _rr_kept || return
+    _rr_cleanup
+  done
+}
+
+# An open PR can still take a push or a re-review request, so its reviewer
+# keeps running whatever its round - approved, changes or none at all. It is
+# refused before any terminal, native handshake or inbox is touched.
+test_gc_rex_open_pr_keeps_its_reviewer_untouched_whatever_its_round() {
   local verdict
-  for verdict in approved changes; do
+  for verdict in approved changes none; do
     _rr_fixture
     _rr_set '.prState="OPEN"'
-    local rounds; rounds="$(jq --arg v "$verdict" '."widget#71".verdict=$v' "$RR_WS/.cel/solo-reviews.json")"
-    printf '%s\n' "$rounds" > "$RR_WS/.cel/solo-reviews.json"
-    RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")"
+    if [ "$verdict" = none ]; then _rr_rounds none || return
+    else
+      local rounds; rounds="$(jq --arg v "$verdict" '."widget#71".verdict=$v' "$RR_WS/.cel/solo-reviews.json")"
+      printf '%s\n' "$rounds" > "$RR_WS/.cel/solo-reviews.json"
+      RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")"
+    fi
     _rr_gc; _rr_kept || return
     ! grep -q 'retirement incomplete' "$RR_T/gc.out" || return 1
     assert_eq "$(jq -s '[.[] | select(.cmd=="rex" or .cmd=="cel")] | length' "$RR_T/calls.jsonl")" 0 || return
@@ -913,27 +989,24 @@ test_gc_rex_pending_mail_and_boundary_unknowns_keep_registry() {
   done
 }
 
+# The head moving under a retirement in flight is protected; a merged PR's
+# final head this reviewer never approved is not (it retires on the ended PR).
 test_gc_rex_changed_head_identity_native_and_user_terminal_are_protected() {
   local condition
-  for condition in '.head="2222222222222222222222222222222222222222"' '.foreignPid=1' '.extraBlock=true' '.extraWindow=true' '.capture="Unsent user draft"' '.changeHead=true' '.changeIdentity=true' '.changeNative=true'; do
+  for condition in '.foreignPid=1' '.extraBlock=true' '.extraWindow=true' '.capture="Unsent user draft"' '.changeHead=true' '.changeIdentity=true' '.changeNative=true'; do
     _rr_fixture; _rr_set "$condition"
     _rr_gc; _rr_kept || return
     _rr_cleanup
   done
 }
 
-test_gc_rex_malformed_native_missing_round_and_pid_reuse_keep_registry() {
+test_gc_rex_malformed_native_and_pid_reuse_keep_registry() {
   local condition
-  for condition in malformed nativeabsent missinground wrongreviewer reusedpid working unsupported unsafemode symlink; do
+  for condition in malformed nativeabsent reusedpid working unsupported unsafemode symlink; do
     _rr_fixture
     case "$condition" in
       malformed) printf '{"type":' >> "$RR_NATIVE" ;;
       nativeabsent) rm "$RR_NATIVE" ;;
-      missinground) printf '{}\n' > "$RR_WS/.cel/solo-reviews.json"; RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")" ;;
-      wrongreviewer)
-        local rounds; rounds="$(jq '."widget#71".by="widget-other-review"' "$RR_WS/.cel/solo-reviews.json")"
-        printf '%s\n' "$rounds" > "$RR_WS/.cel/solo-reviews.json"
-        RR_VERDICT_BEFORE="$(sha256sum "$RR_WS/.cel/solo-reviews.json")" ;;
       reusedpid) _rr_receipt_set '.pid_start="0"' ;;
       working) _rr_receipt_set '.agent_status="working"'; RR_STATUS=working ;;
       unsupported) _rr_receipt_set '.agent="unknown-runtime"' ;;
@@ -1332,21 +1405,29 @@ test_gc_rex_legacy_runtime_without_native_capability_is_protected() {
   _rr_kept
 }
 
+# An ended PR's retirement rests on the same packet whatever it records - an
+# approved round, or the ended PR with no round at all: its close confirmed
+# on the next sweep from the packet alone, never closed twice.
 test_gc_rex_prepared_only_verification_debt_recovers_without_second_close() {
-  _rr_fixture
-  _rr_set '.listFailure=true'
-  _rr_gc
-  _rr_exited || return
-  [ -f "$RR_RECEIPT" ] || return 1
-  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  local completed
-  for completed in "$CEL_REX_STATE"/retirements/*.retired.json; do [ ! -e "$completed" ] || return 1; done
-  _rr_set '.listFailure=false'
-  _rr_gc 0 '{"result":{"agents":[]}}'
-  [ ! -f "$RR_RECEIPT" ] || return 1
-  assert_eq "$(reviewers_rows | jq length)" 0 || return
-  assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 1 || return
-  _rr_preserved
+  local rounds
+  for rounds in approved none; do
+    _rr_fixture
+    [ "$rounds" = approved ] || _rr_rounds "$rounds" || return
+    _rr_set '.listFailure=true'
+    _rr_gc
+    _rr_exited || return
+    [ -f "$RR_RECEIPT" ] || return 1
+    assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+    local completed
+    for completed in "$CEL_REX_STATE"/retirements/*.retired.json; do [ ! -e "$completed" ] || return 1; done
+    _rr_set '.listFailure=false'
+    _rr_gc 0 '{"result":{"agents":[]}}'
+    [ ! -f "$RR_RECEIPT" ] || { echo "$rounds: not settled"; return 1; }
+    assert_eq "$(reviewers_rows | jq length)" 0 || return
+    assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 1 || return
+    _rr_preserved || return
+    _rr_cleanup
+  done
 }
 
 test_gc_rex_unsupported_native_sdk_never_publishes_retirement_capability() {
