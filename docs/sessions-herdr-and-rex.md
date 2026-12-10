@@ -594,7 +594,7 @@ restarted restores an agent's terminal. The JSON names which (`terminal`:
 Only the registry row goes; the receipt, checkout, native session and
 verdicts stay, nothing is closed and the PR's forge is not asked. The
 reconcile is recorded beside the retirement proofs, in
-`~/.local/state/cel/rex/retirements/<alias>-<pid>-<pid start>.reconciled.json`
+`~/.local/state/cel/rex/retirements/reconciled/<alias>-<pid>-<pid start>.json`
 (`evidence` in the JSON): the basis, the receipt whole with its hash (a
 fresh launch writes over the receipt file), what Rex said of its terminal,
 and the native session's path, hash and size. `cel agent start reviewer`

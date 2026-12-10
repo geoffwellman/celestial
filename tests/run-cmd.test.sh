@@ -1455,7 +1455,7 @@ test_reviewer_start_reconciles_a_recorded_reviewer_whose_runtime_died_and_starts
   assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
   [ -f "$RV_RECEIPT" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
   jq -e '.stage == "reconciled" and .terminal == "finished 0" and .receipt.identity.name == "widget-pr-12-review"' \
-    "$T"/rex/retirements/widget-pr-12-review-*.reconciled.json >/dev/null || { _ws_gateway_clean; return 1; }
+    "$T"/rex/retirements/reconciled/widget-pr-12-review-*.json >/dev/null || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
 
@@ -1483,7 +1483,7 @@ test_reviewer_start_answers_as_before_a_recorded_reviewer_not_provably_gone() {
       *) assert_contains "$out" "recorded reviewer for widget#12 is not confirmed live, and it could not be reconciled" || { echo "$terminal"; _ws_gateway_clean; return 1; } ;;
     esac
     assert_eq "$(reviewers_rows | jq -r length)" 1 || { echo "$terminal"; _ws_gateway_clean; return 1; }
-    ! compgen -G "$T/rex/retirements/*.reconciled.json" >/dev/null || { echo "$terminal: recorded a reconcile"; _ws_gateway_clean; return 1; }
+    ! compgen -G "$T/rex/retirements/reconciled/*" >/dev/null || { echo "$terminal: recorded a reconcile"; _ws_gateway_clean; return 1; }
     _ws_gateway_clean
   done
 }

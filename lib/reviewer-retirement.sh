@@ -56,27 +56,30 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
 
 # THE RECORD OF A RECONCILE (rust/crates/cel-gc retire.rs): a reviewer whose
 # runtime had already ended loses only its registry row, and this says why,
-# beside the retirement proofs (<rex state>/retirements, private), as
-# <alias>-<pid>-<pid start>.reconciled.json: the basis (runtime_already_ended),
-# its receipt whole with its hash (a fresh launch for the PR writes over the
-# receipt file), what Rex said of its terminal, and its native session as it
-# was left (path, hash, size). The receipt, the native session, the checkout
-# and the verdicts are never touched. One launch has one record: a second
-# reconcile of it keeps the first. Prints the record's path; non-zero and
-# nothing written when it cannot be made.
+# beside the retirement proofs, as <rex state>/retirements/reconciled/<alias>-
+# <pid>-<pid start>.json (private; a folder of its own, so nothing that reads
+# a retirement's proofs by its <alias>-<pid>- name takes it for one): the basis
+# (runtime_already_ended), its receipt whole with its hash (a fresh launch for
+# the PR writes over the receipt file), what Rex said of its terminal, and its
+# native session as it was left (path, hash, size). The receipt, the native
+# session, the checkout and the verdicts are never touched. One launch has one
+# record: a second reconcile of it keeps the first. Prints the record's path;
+# non-zero and nothing written when it cannot be made.
 rex_reconcile_record() { # <receipt> <repo> <pr> <pane> <terminal>
-  local f="$1" dir file tmp native nhash="" nsize=""
+  local f="$1" dir d file tmp native nhash="" nsize=""
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
-  dir="$(_rex_state)/retirements"
+  dir="$(_rex_state)/retirements/reconciled"
   (umask 077 && mkdir -p -- "$dir") || return 1
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ "$(stat -c %a -- "$dir")" = 700 ] || return 1
-  file="$dir/$(jq -r '"\(.name)-\(.pid)-\(.pid_start)"' "$f").reconciled.json"
+  for d in "${dir%/*}" "$dir"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ "$(stat -c %a -- "$d")" = 700 ] || return 1
+  done
+  file="$dir/$(jq -r '"\(.name)-\(.pid)-\(.pid_start)"' "$f").json"
   if [ -f "$file" ] && [ ! -L "$file" ]; then printf '%s' "$file"; return 0; fi
   native="$(jq -r '.agent_session.value // "" | strings' "$f")"
   if [ -n "$native" ] && [ -f "$native" ] && [ ! -L "$native" ]; then
     nhash="$(sha256sum < "$native")" && nsize="$(stat -c %s -- "$native")" || return 1
   else native=""; fi
-  tmp="$(umask 077 && mktemp "$dir/.reconciled.XXXXXX")" || return 1
+  tmp="$(umask 077 && mktemp "$dir/.record.XXXXXX")" || return 1
   if jq -n --slurpfile r "$f" --arg path "$f" --arg hash "$(sha256sum < "$f")" --arg repo "$2" --arg pr "$3" \
       --arg pane "$4" --arg terminal "$5" --arg native "$native" --arg nhash "$nhash" --arg nsize "$nsize" \
       --arg at "$(date -u +%FT%TZ)" \

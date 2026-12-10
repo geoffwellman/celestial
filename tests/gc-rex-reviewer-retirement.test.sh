@@ -1282,7 +1282,7 @@ test_stop_reviewer_reconciles_a_reviewer_whose_runtime_died_with_its_terminal_st
   [ -f "$RR_RECEIPT" ] || return 1
   assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
   record="$(jq -r .evidence "$RR_T/stop.out")"
-  assert_eq "$record" "$CEL_REX_STATE/retirements/$RR_ALIAS-$RR_PID-$RR_PID_START.reconciled.json" || return
+  assert_eq "$record" "$CEL_REX_STATE/retirements/reconciled/$RR_ALIAS-$RR_PID-$RR_PID_START.json" || return
   jq -e --arg n "$RR_NATIVE" --arg h "${RR_NATIVE_BEFORE%% *}" --argjson pid "$RR_PID" \
     '.stage == "reconciled" and .reason == "runtime_already_ended" and .terminal == "finished 0" and .pr == "71"
      and .receipt.identity.pid == $pid and .native.path == $n and .native.sha256 == $h' "$record" >/dev/null || { cat "$record"; return 1; }
@@ -1328,7 +1328,7 @@ test_stop_reviewer_keeps_its_answer_while_the_runtime_lives_or_its_end_is_unprov
   assert_eq "$rc" 2 || return
   [ "$(jq -r .status "$RR_T/stop.out")" = unknown ] || return 1
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  ! compgen -G "$CEL_REX_STATE/retirements/*.reconciled.json" >/dev/null || return 1
+  ! compgen -G "$CEL_REX_STATE/retirements/reconciled/*" >/dev/null || return 1
   _rr_preserved
 }
 
