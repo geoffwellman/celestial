@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Draft, Grant, News, TalkRecord, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
-import { home, runsFeed } from "./fixture"
+import { home, runsFeed, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
@@ -166,6 +166,7 @@ beforeEach(() => {
         return session ? Response.json(session) : Response.json({ line: "No such talk." }, { status: 404 })
       }
       if (url.startsWith("/api/v2/runs")) return Response.json(runsFeed())
+      if (url === "/api/v2/shared") return Response.json(sharedFeed())
       return Response.json(home())
     })
   )

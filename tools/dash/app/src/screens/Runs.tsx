@@ -11,6 +11,7 @@ import { ago, clock, plural } from "../format"
 import { Link, hrefFor, navigate, useLocation } from "../router"
 import {
   LIVE,
+  SHARED,
   askOf,
   mail,
   parseRunKey,
@@ -18,10 +19,12 @@ import {
   usePane,
   useRun,
   useRuns,
+  useShared,
   type LogEvent,
   type Run,
   type RunRef,
   type RunRow,
+  type SharedAgent,
   type Step,
 } from "../runs"
 
@@ -50,24 +53,43 @@ function shown(v: unknown): string {
   return String(v)
 }
 
-const STATE_WORD: Record<Step["state"], string> = { pending: "next", running: "running", returned: "done", failed: "failed", skipped: "skipped" }
+const STATE_WORD: Record<Step["state"], string> = {
+  pending: "next",
+  queued: "queued",
+  running: "running",
+  returned: "done",
+  failed: "failed",
+  skipped: "skipped",
+}
+
+const KIND_WORD: Record<SharedAgent["kind"], string> = { reviewer: "a shared reviewer", qa: "a shared QA agent" }
 
 const whereOf = (s: Step) =>
   s.runs_on === "host" ? "host" : `sandbox · ${s.runs_on.sandbox} · ${s.runs_on.image} image${s.runs_on.size ? ` · ${s.runs_on.size}` : ""}`
 
-// Who does the step, as the strip says it: the agent, the command or the decision.
-function ownerOf(s: Step, product: string) {
+// Who does the step, as the strip says it: the agent, the command or the
+// decision. A shared agent's kind is the box's declaration of it, when the
+// box still declares it.
+function ownerOf(s: Step, product: string, shared: SharedAgent[]) {
   if (s.kind === "script") return s.run ?? "a command"
   if (s.kind === "decision") {
     if (s.decision?.call === "checkpoint") return `rules ${s.decision.rules} · ${s.decision.mode}`
     return "your decision card"
   }
-  if (s.lifespan === "long-lived") return s.owner === "product-agent" ? `${product} product agent` : `${s.owner}, a recurring job`
+  if (s.lifespan === "long-lived") {
+    if (s.owner === "product-agent") return `${product} product agent`
+    if (s.owner?.startsWith(SHARED)) {
+      const a = shared.find((x) => SHARED + x.name === s.owner)
+      return `${s.owner}, ${a ? KIND_WORD[a.kind] : "a shared agent"}`
+    }
+    return `${s.owner}, a recurring job`
+  }
   return `one-time agent · ${s.runs_on === "host" ? "host" : `sandbox ${s.runs_on.sandbox}`}`
 }
 
 function metricsOf(s: Step) {
   if (s.state === "pending") return "not started"
+  if (s.state === "queued" && s.queued) return `queued since ${clock(s.queued.since)}`
   if (s.state === "skipped") return "skipped"
   const parts = [`round ${s.rounds}${s.max_rounds ? ` of ${s.max_rounds}` : ""}`]
   if (s.active_secs) parts.push(span(s.active_secs))
@@ -176,7 +198,7 @@ function LogLine({ e }: { e: LogEvent }) {
   )
 }
 
-function StepDetails({ s }: { s: Step }) {
+function StepDetails({ s, queued }: { s: Step; queued: string | null }) {
   const out = s.handover
   return (
     <div className="run-step">
@@ -221,6 +243,16 @@ function StepDetails({ s }: { s: Step }) {
             s.budget_usd != null ? `${usd(s.cost_usd)} of ${usd(s.budget_usd)}` : `${usd(s.cost_usd)} spent`,
           ].join(" · ")}
         </dd>
+        {queued && (
+          <>
+            <dt>Its job</dt>
+            <dd className="run-queue">
+              {queued.split("\n").map((l) => (
+                <div key={l}>{l}</div>
+              ))}
+            </dd>
+          </>
+        )}
         {s.reason && (
           <>
             <dt>{s.state === "skipped" ? "Skipped" : "Why"}</dt>
@@ -427,6 +459,7 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [announce, setAnnounce] = useState("")
   const seen = useRef<string | null>(null)
+  const shared = useShared(!!run?.steps.some((s) => s.owner?.startsWith(SHARED)))
   useEffect(() => {
     if (!run) return
     if (seen.current && seen.current !== run.status) setAnnounce(`Run ${run.id} is now ${run.status}.`)
@@ -493,7 +526,7 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
                 <Life s={s} />
               </span>
               <span className="n">{s.name ?? s.id}</span>
-              <span className="o">{ownerOf(s, run.product)}</span>
+              <span className="o">{ownerOf(s, run.product, shared.data?.agents ?? [])}</span>
               <span className="m">{metricsOf(s)}</span>
               {s.next.some((x) => x.back_edge) && (
                 <span className="b">
@@ -524,7 +557,7 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
           <TabsPanel key={s.id} value={s.id} className="run-panel">
             <Resizable className="run-split">
               <ResizablePanel defaultSize={46} minSize={25} className="run-left">
-                <StepDetails s={s} />
+                <StepDetails s={s} queued={run.at === s.id ? run.queued_said : null} />
                 <Separator />
                 <Timeline run={run} />
                 <Separator />
@@ -549,6 +582,185 @@ const STATUS_WORD: Record<string, string> = {
   parked: "parked",
   done: "done",
   halted: "halted",
+}
+
+// `widget (alpha)`: a shared agent takes jobs from every workspace of the box
+const whose = (x: { ws: string; product: string }) => `${x.product} (${x.ws})`
+const LATEST = 3
+
+function SharedAgentBox({ a, ws }: { a: SharedAgent; ws: string }) {
+  const [all, setAll] = useState(false)
+  const id = `shared-${a.name}`
+  const runLink = (x: { ws: string; product: string; run: string }) => (
+    <Button className="run-link" render={<Link href={hrefFor("/runs", ws, { run: runKey({ ws: x.ws, product: x.product, id: x.run }) })} />}>
+      {x.run}
+    </Button>
+  )
+  const recent = all ? a.recent : a.recent.slice(0, LATEST)
+  return (
+    <article className="shared-agent" aria-labelledby={`${id}-h`}>
+      <header>
+        <h3 id={`${id}-h`}>
+          {SHARED}
+          {a.name}
+        </h3>
+        <span className="meta">
+          {a.kind === "qa" ? `QA agent${a.focus ? `, focus ${a.focus}` : ""}` : "reviewer"}, {a.concurrency} at a time
+          {a.about && ` · ${a.about}`}
+        </span>
+      </header>
+      {a.stopped ? (
+        <p>
+          <span className="status" data-status="waiting">
+            stopped by the owner at {clock(a.stopped.at)}
+            {a.stopped.note && ` ("${a.stopped.note}")`}
+          </span>
+          <span className="meta">
+            It takes no job from any product until you start it again: <code>cel shared start {a.name}</code>
+          </span>
+        </p>
+      ) : (
+        <p>
+          <span className="status" data-status={a.state === "taking jobs" ? "running" : "halted"}>
+            {a.state}
+          </span>
+        </p>
+      )}
+      {a.unread.map((u) => (
+        <p key={u} className="shared-unread">
+          Not read: {u}
+        </p>
+      ))}
+      <h4>Working on now</h4>
+      {a.jobs.length ? (
+        <table className="small" aria-label={`${SHARED}${a.name} working on`}>
+          <thead>
+            <tr>
+              <th scope="col">Product</th>
+              <th scope="col">Run</th>
+              <th scope="col">Step</th>
+              <th scope="col">PR</th>
+              <th scope="col">Head</th>
+              <th scope="col">Since</th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.jobs.map((j) => (
+              <tr key={`${j.ws}/${j.product}/${j.run}/${j.step}/${j.round}`}>
+                <th scope="row">{whose(j)}</th>
+                <td>{runLink(j)}</td>
+                <td>
+                  {j.step}, round {j.round}
+                </td>
+                <td>{j.pr}</td>
+                <td>
+                  <code>{j.head.slice(0, 7)}</code>
+                </td>
+                <td className="meta">
+                  {j.state} {clock(j.since)}
+                  {j.job && ` (${j.job})`}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="meta">No job running.</p>
+      )}
+      <h4>Waiting</h4>
+      {a.queue.length ? (
+        <table className="small" aria-label={`${SHARED}${a.name} waiting`}>
+          <thead>
+            <tr>
+              <th scope="col">Product</th>
+              <th scope="col" className="num">
+                Jobs
+              </th>
+              <th scope="col">The oldest since</th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.queue.map((q) => (
+              <tr key={`${q.ws}/${q.product}`}>
+                <th scope="row">{whose(q)}</th>
+                <td className="num">{q.waiting}</td>
+                <td className="meta">{clock(q.oldest)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="meta">No job waiting.</p>
+      )}
+      <h4>Recent jobs</h4>
+      {a.recent.length ? (
+        <>
+          <table className="small" id={`${id}-recent`} aria-label={`${SHARED}${a.name} recent jobs`}>
+            <thead>
+              <tr>
+                <th scope="col">Product</th>
+                <th scope="col">Run</th>
+                <th scope="col">PR</th>
+                <th scope="col">Outcome</th>
+                <th scope="col">Ended</th>
+                <th scope="col" className="num">
+                  Took
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {recent.map((e) => (
+                <tr key={`${e.ws}/${e.product}/${e.run}/${e.step}/${e.round}`}>
+                  <th scope="row">{whose(e)}</th>
+                  <td>{runLink(e)}</td>
+                  <td>{e.pr}</td>
+                  <td>
+                    {e.outcome}
+                    {e.verdict && ` · ${e.verdict}`}
+                    {e.why && <span className="meta">{e.why}</span>}
+                  </td>
+                  <td className="meta when">{ago(e.ended)}</td>
+                  <td className="num">{span(e.took_secs)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {a.recent.length > LATEST && (
+            <Button aria-expanded={all} aria-controls={`${id}-recent`} onClick={() => setAll(!all)}>
+              {all ? `Show the latest ${LATEST}` : `Show all ${a.recent.length} ended jobs`}
+            </Button>
+          )}
+        </>
+      ) : (
+        <p className="meta">No job has ended yet.</p>
+      )}
+    </article>
+  )
+}
+
+// The box's shared agents, as `cel shared list --json` says them: read
+// only, as the owner alone stops and starts one, from his shell.
+function SharedAgents({ ws }: { ws: string }) {
+  const feed = useShared(true)
+  const data = feed.data
+  let line = ""
+  if (feed.error) line = `Could not read the shared agents: the dashboard server did not answer (${feed.error}).`
+  else if (!data || data.loading.length) line = "Reading the shared agents."
+  else if (data.error) line = `Could not read the shared agents: ${data.error}`
+  else if (!data.agents.length) line = "No shared agents are declared on this box."
+  return (
+    <section className="shared" aria-labelledby="shared-h">
+      <h2 id="shared-h">Shared agents</h2>
+      <p className="meta">
+        The box's agents any product's pipeline may name for a step: each takes its jobs from every workspace, a product at a time. You stop
+        and start one from your shell (<code>cel shared stop</code>, <code>cel shared start</code>).
+      </p>
+      {line && <p className={feed.error || data?.error ? "shared-unread" : "empty"}>{line}</p>}
+      {data?.agents.map((a) => (
+        <SharedAgentBox key={a.name} a={a} ws={ws} />
+      ))}
+    </section>
+  )
 }
 
 function RunList({ ws }: { ws: string }) {
@@ -647,6 +859,7 @@ function RunList({ ws }: { ws: string }) {
           <p key={l}>{l}</p>
         ))}
       </div>
+      <SharedAgents ws={ws} />
       {body()}
     </div>
   )

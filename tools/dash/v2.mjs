@@ -1048,6 +1048,31 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const log = ckArr(e.run.log);
     return { code: 200, v: { ...e.run, ws: q.ws.name, log: log.slice(-RUN_LOG_KEEP), earlier: Math.max(0, log.length - RUN_LOG_KEEP), read_at: new Date(e.at).toISOString() } };
   };
+
+  // ---- shared agents (the Runs screen's Shared agents panel) ----------------
+  // What each shared agent of the box is doing, as `cel shared list --json`
+  // gives it (docs/shared-agents.md "Listing"): box-wide, so one read per
+  // RUNS_TTL whatever the page's workspace. NOTHING HERE READS AN AGENT'S
+  // RECORDS: they are the CLI's to read. A read that failed is said in cel's
+  // own words, never drawn as no shared agents.
+  const sharedRead = () => new Promise((done) => {
+    execFile(CEL(), ['shared', 'list', '--json'], { timeout: 20000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      let v = null;
+      try { v = JSON.parse(String(out || '')); } catch { /* said below */ }
+      if (isObj(v) && Array.isArray(v.agents) && (code === 0 || (code === 1 && isStr(v.error)))) {
+        done({ file: isStr(v.file) ? v.file : null, agents: code === 0 ? v.agents.filter(isObj) : [], error: code === 0 ? null : v.error });
+        return;
+      }
+      const said = String(stderr || '').trim().split('\n').pop().replace(/^cel shared list: /, '');
+      done({ file: null, agents: [], error: said || (code === null ? 'cel shared list did not answer' : `cel shared list exited ${code} with no answer`) });
+    });
+  });
+  const sharedFeed = async () => {
+    const r = await within(slow('shared', RUNS_TTL(), sharedRead), FAST_WAIT());
+    const at = new Date().toISOString();
+    return r ? { at, ...r.v, loading: [] } : { at, file: null, agents: [], error: null, loading: ['shared'] };
+  };
   // A STEP'S AGENT TERMINAL, read only, through what its session backend
   // offers: `rex capture` for a Rex terminal, `herdr pane read` for a Herdr
   // pane, the agent found by the name the run record gives it in `cel agent
@@ -1088,8 +1113,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return { code: 200, v: { ...base, note: step.kind === 'script' ? `A command runs this step on the host (${step.run}): it has no agent terminal.`
         : 'A decision runs this step in the steward: it has no agent terminal.' } };
     }
+    const shared = isStr(step.owner) && step.owner.startsWith('shared:');
+    if (shared && step.state === 'queued') {
+      return { code: 200, v: { ...base, note: `${step.id} is queued for ${step.owner}: its job's session is made when the box's dispatcher launches the job.` } };
+    }
     if (!base.agent) {
-      return { code: 200, v: { ...base, note: step.owner && step.owner !== 'product-agent' ? `Its owner is the recurring job ${step.owner}, whose agent runs on its own triggers only: a step it owns does not run yet.` : 'Its agent is started with the step, and the step has not started.' } };
+      return { code: 200, v: { ...base, note: shared ? `Its owner is the shared agent ${step.owner}: a session is made for each of its jobs, once the step's job is queued and launched.`
+        : step.owner && step.owner !== 'product-agent' ? `Its owner is the recurring job ${step.owner}, whose agent runs on its own triggers only: a step it owns does not run yet.` : 'Its agent is started with the step, and the step has not started.' } };
     }
     const row = (await agents()).find((a) => a.name === base.agent && (a.workspace === q.ws.path || under(a.cwd, q.ws.path)));
     if (!row) {
@@ -2068,6 +2098,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!r) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such message'); return true; }
       json(res, 200, r); return true;
     }
+    // the box's shared agents, for the Runs screen: box-wide, whatever ?ws=
+    if (name === 'shared') { json(res, 200, await sharedFeed()); return true; }
     // one run, and a step's agent terminal, for the Runs screen; one
     // product's pipeline file, for the Pipelines screen
     if (name === 'run' || name === 'run-pane' || name === 'pipeline') {

@@ -3,14 +3,16 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { Pane, Run, RunsFeed } from "../runs"
-import { decisionsFeed, home, pane, run, runsFeed } from "./fixture"
+import { ago, clock } from "../format"
+import type { Pane, Run, RunsFeed, SharedFeed, Step } from "../runs"
+import { decisionsFeed, home, pane, run, runSteps, runsFeed, sharedAgent, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
 let feed: RunsFeed | Error | "hang" = runsFeed()
 let one: Run | Error = run()
 let term: Pane = pane()
+let shared: SharedFeed | Error = sharedFeed()
 const asked: string[] = []
 const posted: { url: string; body: unknown }[] = []
 
@@ -18,6 +20,7 @@ beforeEach(() => {
   feed = runsFeed()
   one = run()
   term = pane()
+  shared = sharedFeed()
   asked.length = 0
   posted.length = 0
   vi.stubGlobal(
@@ -37,6 +40,10 @@ beforeEach(() => {
       if (url.startsWith("/api/v2/run?")) {
         if (one instanceof Error) return new Response(one.message, { status: 404 })
         return Response.json(one)
+      }
+      if (url === "/api/v2/shared") {
+        if (shared instanceof Error) throw shared
+        return Response.json(shared)
       }
       if (url.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
       return Response.json(home())
@@ -301,4 +308,140 @@ test("an agent finds every control by name, opens a run, moves along its strip, 
   })
   expect(result.ok).toBe(false)
   expect(posted).toEqual([])
+})
+
+const panel = () => screen.findByRole("region", { name: "Shared agents" })
+const cells = (table: HTMLElement) =>
+  within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent))
+
+test("the Shared agents panel, above the runs list: an agent taking jobs, its job now linked to its run, its queue by product, its latest ended jobs", async () => {
+  const user = userEvent.setup()
+  const runs = await openList()
+  const box = await panel()
+  expect(asked).toContain("/api/v2/shared")
+  expect(box.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const agentBox = within(box).getByRole("article", { name: "shared:reviewer" })
+  expect(agentBox).toHaveTextContent("reviewer, 1 at a time · Reviews a run's PR at its exact head, for any product.")
+  expect(within(agentBox).getByText("taking jobs")).toBeInTheDocument()
+  expect(cells(within(agentBox).getByRole("table", { name: "shared:reviewer working on" }))).toEqual([
+    ["widget (alpha)", "261208-094000-b7c8", "review, round 1", "widget#9", "9b7d3e0", `started ${clock("2026-12-08T09:44:00+00:00")} (reviewer-j4)`],
+  ])
+  expect(cells(within(agentBox).getByRole("table", { name: "shared:reviewer waiting" }))).toEqual([
+    ["widget (alpha)", "2", clock("2026-12-08T09:41:00+00:00")],
+    ["gadget (beta)", "1", clock("2026-12-08T09:43:00+00:00")],
+  ])
+  const recent = within(agentBox).getByRole("table", { name: "shared:reviewer recent jobs" })
+  expect(cells(recent)).toEqual([
+    ["widget (alpha)", "261208-080000-e5f6", "widget#6", "done · approved", ago("2026-12-08T09:38:00+00:00"), "12 min"],
+    ["gadget (beta)", "261208-070000-d4e5", "gadget#3", "failedits job's session reviewer-j2 is gone", ago("2026-12-08T09:20:00+00:00"), "5 min"],
+    ["widget (alpha)", "261208-060000-c3a1", "widget#5", "cancelledits run no longer waits for it", ago("2026-12-08T09:10:00+00:00"), "-"],
+  ])
+  await user.click(within(agentBox).getByRole("button", { name: "Show all 4 ended jobs" }))
+  expect(cells(recent).map((r) => r[1])).toEqual(["261208-080000-e5f6", "261208-070000-d4e5", "261208-060000-c3a1", "261208-050000-b2f0"])
+  expect(within(agentBox).getByRole("button", { name: "Show the latest 3" })).toHaveAttribute("aria-expanded", "true")
+  // read only: nothing on the panel stops or starts an agent
+  expect(within(box).queryAllByRole("button", { name: /stop|start/i })).toEqual([])
+  await user.click(within(agentBox).getByRole("link", { name: "261208-094000-b7c8" }))
+  await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
+  expect(location.pathname + location.search).toBe("/runs?run=alpha%2Fwidget%2F261208-094000-b7c8")
+  expect(asked).toContain("/api/v2/run?ws=alpha&product=widget&id=261208-094000-b7c8")
+})
+
+test("a stopped agent says when the owner stopped it, his note, and that it waits for his start; its queue stays", async () => {
+  shared = sharedFeed({
+    agents: [
+      sharedAgent({
+        state: 'stopped by the owner at 2026-12-08T09:45:00+00:00 ("box work")',
+        stopped: { at: "2026-12-08T09:45:00+00:00", note: "box work" },
+        jobs: [],
+      }),
+    ],
+  })
+  await openList()
+  const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
+  expect(agentBox).toHaveTextContent(`stopped by the owner at ${clock("2026-12-08T09:45:00+00:00")} ("box work")`)
+  expect(agentBox).toHaveTextContent("It takes no job from any product until you start it again: cel shared start reviewer")
+  expect(agentBox).toHaveTextContent("No job running.")
+  expect(cells(within(agentBox).getByRole("table", { name: "shared:reviewer waiting" }))).toHaveLength(2)
+  expect(within(agentBox).queryByRole("button", { name: /stop|start/i })).toBeNull()
+})
+
+test("a read that failed is said in cel's words beside the runs; a workspace it could not read is named; none declared is one quiet line", async () => {
+  const bad = "the box's shared agents file (/box/.local/share/cel/shared/agents.yaml) agents.qa.focus: \"tablet\" is not a QA focus pack - see cel shared validate"
+  shared = sharedFeed({ agents: [], error: bad })
+  history.replaceState(null, "", "/runs")
+  const a = render(<App />)
+  expect(await within(await panel()).findByText(`Could not read the shared agents: ${bad}`)).toBeInTheDocument()
+  expect(screen.getByRole("table", { name: "Runs" })).toBeInTheDocument()
+  a.unmount()
+  shared = new Error("connection refused")
+  const b = render(<App />)
+  expect(await within(await panel()).findByText("Could not read the shared agents: the dashboard server did not answer (connection refused).")).toBeInTheDocument()
+  b.unmount()
+  shared = sharedFeed({ agents: [sharedAgent({ jobs: [], queue: [], recent: [], unread: ["beta: its records could not be read: permission denied"] })] })
+  const c = render(<App />)
+  const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
+  expect(agentBox).toHaveTextContent("Not read: beta: its records could not be read: permission denied")
+  expect(agentBox).toHaveTextContent("No job running.")
+  expect(agentBox).toHaveTextContent("No job waiting.")
+  expect(agentBox).toHaveTextContent("No job has ended yet.")
+  c.unmount()
+  shared = sharedFeed({ agents: [] })
+  render(<App />)
+  const box = await panel()
+  expect(await within(box).findByText("No shared agents are declared on this box.")).toBeInTheDocument()
+  expect(within(box).queryByRole("article")).toBeNull()
+  expect(within(box).queryByRole("table")).toBeNull()
+})
+
+const sharedReview = (over: Partial<Step>): Step => ({
+  ...runSteps()[2],
+  owner: "shared:reviewer", agent: "widget-pr-7-review", state: "queued", rounds: 1, active_secs: 0, started_at: null,
+  queued: { agent: "shared:reviewer", inbox: "widget-pr-7-review", since: "2026-12-08T09:44:00+00:00" }, ...over,
+})
+
+test("a step a shared agent owns: the strip names it a shared reviewer or QA agent, and a queued one says where its job stands, or what it waits for", async () => {
+  shared = sharedFeed({ agents: [sharedAgent(), sharedAgent({ name: "qa", kind: "qa", focus: "browser" })] })
+  const steps = runSteps()
+  steps[2] = sharedReview({})
+  steps[3] = { ...steps[3], lifespan: "long-lived", owner: "shared:qa", runs_on: "host", budget_usd: null }
+  const queued = "review: queued for shared:reviewer since 09:44, 2nd of 3 waiting"
+  one = run({ steps, said: "running, review is queued for shared:reviewer", queued_said: queued })
+  history.replaceState(null, "", RUN)
+  const first = render(<App />)
+  await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
+  await waitFor(() => expect(tabs()[2]).toHaveTextContent("shared:reviewer, a shared reviewer"))
+  expect(tabs()[2]).toHaveTextContent(/^queued/)
+  expect(tabs()[2]).toHaveTextContent(`queued since ${clock("2026-12-08T09:44:00+00:00")}`)
+  expect(tabs()[3]).toHaveTextContent("shared:qa, a shared QA agent")
+  expect(tabs().map((t) => t.textContent).join(" ")).not.toMatch(/recurring job/)
+  const panelNow = screen.getByRole("tabpanel")
+  expect(panelNow).toHaveTextContent(`Its job${queued}`)
+  expect(panelNow).toHaveTextContent("widget-pr-7-review has no box: review is not running.")
+
+  const stopped =
+    'review: queued for shared:reviewer since 09:44, 1st of 1 waiting\nreview: waiting for shared:reviewer, which the owner stopped at 2026-12-08T09:45:00+00:00 ("box work"): it takes no job from any product until he starts it again (cel shared start reviewer)'
+  one = run({ steps, said: "running, review is queued for shared:reviewer", queued_said: stopped })
+  first.unmount()
+  await openRun()
+  const lines = [...screen.getByRole("tabpanel").querySelectorAll(".run-queue div")].map((d) => d.textContent)
+  expect(lines).toEqual(stopped.split("\n"))
+})
+
+test("a shared step whose agent the box no longer declares, or whose list could not be read, is still named a shared agent", async () => {
+  shared = sharedFeed({ agents: [] })
+  const steps = runSteps()
+  steps[2] = sharedReview({ owner: "shared:gone", queued: null, state: "pending", agent: null, rounds: 0 })
+  one = run({ steps })
+  history.replaceState(null, "", RUN)
+  const a = render(<App />)
+  await waitFor(() => expect(tabs()[2]).toHaveTextContent("shared:gone, a shared agent"))
+  expect(tabs()[2]).not.toHaveTextContent(/recurring job/)
+  a.unmount()
+  shared = new Error("connection refused")
+  await openRun()
+  expect(tabs()[2]).toHaveTextContent("shared:gone, a shared agent")
 })

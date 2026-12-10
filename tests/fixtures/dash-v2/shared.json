@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-08T09:52:00.000Z",
+  "file": "/box/.local/share/cel/shared/agents.yaml",
+  "error": null,
+  "loading": [],
+  "agents": [
+    {
+      "name": "reviewer", "kind": "reviewer", "focus": null, "about": "Reviews a run's PR at its exact head, for any product.", "concurrency": 1,
+      "state": "taking jobs", "stopped": null,
+      "jobs": [
+        { "ws": "alpha", "product": "widget", "run": "261208-094000-b7c8", "step": "review", "round": 1, "pr": "widget#9",
+          "head": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d", "job": "reviewer-j4", "state": "started", "since": "2026-12-08T09:44:00+00:00" }
+      ],
+      "queue": [
+        { "ws": "alpha", "product": "widget", "waiting": 2, "oldest": "2026-12-08T09:41:00+00:00" },
+        { "ws": "bundle", "product": "gadget", "waiting": 1, "oldest": "2026-12-08T09:43:00+00:00" }
+      ],
+      "recent": [
+        { "ws": "alpha", "product": "widget", "run": "261208-080000-e5f6", "step": "review", "round": 1, "pr": "widget#6",
+          "head": "4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182", "job": "reviewer-j3", "outcome": "done", "why": null, "verdict": "approved",
+          "ended": "2026-12-08T09:38:00+00:00", "took_secs": 720 },
+        { "ws": "bundle", "product": "gadget", "run": "261208-070000-d4e5", "step": "review", "round": 2, "pr": "gadget#3",
+          "head": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d", "job": "reviewer-j2", "outcome": "failed", "why": "its job's session reviewer-j2 is gone",
+          "verdict": null, "ended": "2026-12-08T09:20:00+00:00", "took_secs": 300 },
+        { "ws": "alpha", "product": "widget", "run": "261208-060000-c3a1", "step": "review", "round": 1, "pr": "widget#5",
+          "head": "4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182", "job": null, "outcome": "cancelled", "why": "its run no longer waits for it",
+          "verdict": null, "ended": "2026-12-08T09:10:00+00:00", "took_secs": null },
+        { "ws": "alpha", "product": "widget", "run": "261208-050000-b2f0", "step": "review", "round": 1, "pr": "widget#4",
+          "head": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d", "job": "reviewer-j1", "outcome": "done", "why": null, "verdict": "changes",
+          "ended": "2026-12-08T08:50:00+00:00", "took_secs": 2460 }
+      ],
+      "unread": []
+    },
+    {
+      "name": "qa", "kind": "qa", "focus": "browser", "about": "Uses the change at its head in a browser and checks each criterion.", "concurrency": 1,
+      "state": "stopped by the owner at 2026-12-08T09:45:00+00:00 (\"box work\")",
+      "stopped": { "at": "2026-12-08T09:45:00+00:00", "note": "box work" },
+      "jobs": [],
+      "queue": [
+        { "ws": "alpha", "product": "widget", "waiting": 1, "oldest": "2026-12-08T09:46:00+00:00" }
+      ],
+      "recent": [],
+      "unread": []
+    }
+  ]
+}

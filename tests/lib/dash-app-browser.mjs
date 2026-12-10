@@ -192,10 +192,15 @@ const main = async () => {
     const runRows = `document.querySelectorAll('table[aria-label=Runs] tbody tr')`;
     const runs = { loaded: await until(`${runRows}.length`) };
     await sleep(300);
+    // the Shared agents panel above the list: each agent, and its state
+    await until(`document.querySelector('section[aria-labelledby=shared-h] article')`);
     runs.list = await ev(`(() => { const se = document.scrollingElement; const t = document.querySelector('table[aria-label=Runs]');
       return { sideways: se.scrollWidth > se.clientWidth || t.scrollWidth > t.parentElement.clientWidth,
         rows: [...${runRows}].map((r) => new Set([...r.children].map((c) => Math.round(c.getBoundingClientRect().top))).size) }; })()`);
+    runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => a.querySelector('h3').textContent + ' ' + a.querySelector('.status').textContent)`);
+    runs.sharedFirst = await ev(`!!(document.querySelector('section[aria-labelledby=shared-h]').compareDocumentPosition(document.querySelector('table[aria-label=Runs]')) & Node.DOCUMENT_POSITION_FOLLOWING)`);
     await shot('app-runs-1280.png');
+    await shot('app-runs-1280-full.png', true);
     await ev(`document.querySelector('table[aria-label=Runs] tbody th a').click()`);
     runs.view = await until(`document.querySelector('table[aria-label="review takes"]')`);
     await sleep(300);
