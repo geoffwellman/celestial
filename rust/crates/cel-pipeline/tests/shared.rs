@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{end, tick, Answer, CardAsk, Cards};
 use cel_pipeline::jobs::{self, Dispatch, Job, JobId, JobLaunch, Jobs, Now, Product};
-use cel_pipeline::recurring::{Review, Reviewed, Runtime};
+use cel_pipeline::recurring::{AgentNow, Review, Reviewed, Runtime};
 use cel_pipeline::shared::{check, Declared, SharedAgent, SharedKind};
 use cel_pipeline::steps::{
     handover_key, Hands, JobEnd, KeyAt, Launch, Mail, Shutdown, Spawn, Spent, StepKey,
@@ -279,7 +279,7 @@ struct Fake {
     key_to: HashMap<(String, String, u32), String>,
     mailbox: Vec<(String, Mail)>,
     /// The jobs whose sessions are gone, and why.
-    gone: HashMap<u32, String>,
+    gone: HashMap<u32, AgentNow>,
     ended: Vec<JobEnd>,
     /// What each PR (`<repo>#<n>`) left.
     reviewed: HashMap<String, Reviewed>,
@@ -354,8 +354,8 @@ impl Hands for Fake {
             session: None,
         })
     }
-    fn job_gone(&mut self, _: &str, seq: u32, _: &(i64, String)) -> Option<String> {
-        self.gone.get(&seq).cloned()
+    fn job_gone(&mut self, _: &str, seq: u32, _: &(i64, String)) -> AgentNow {
+        self.gone.get(&seq).cloned().unwrap_or(AgentNow::Working)
     }
     fn job_reviewed(&mut self, r: &Review, _: &str, _: i64) -> Result<Reviewed, String> {
         self.reviewed
@@ -912,21 +912,102 @@ fn a_queued_job_whose_run_the_owner_ends_is_cancelled_and_never_launched() {
     ));
 }
 
-// A JOB WHOSE SESSION IS GONE FAILS ITS STEP: its session closed before it
-// handed over, the step fails saying so, its record ends the job and it is
-// shut down - and nothing launches it again.
+// CLOSING ONE JOB'S OWN TERMINAL ENDS THAT JOB ONLY (docs/shared-agents.md
+// "Stop and start"): its session closed by the owner before it handed over,
+// the step fails saying so, its record ends the job and it is shut down -
+// nothing launches that job again, and the agent goes on taking other jobs:
+// gadget's, waiting behind it, launches on the next pass. A session that
+// died is said as gone, not as the owner's doing.
 #[test]
-fn a_job_whose_session_is_gone_fails_its_step_and_is_shut_down() {
+fn a_job_whose_session_the_owner_closed_ends_that_job_only() {
     let place = Place::new("gone");
     let mut f = fake(&place, 1);
     let t = t0();
     let run = new_run(&place, "widget", "widget#7", &head(1), "plan");
     pass(&place, "widget", &mut f, t);
+    let g = new_run(&place, "gadget", "gadget#7", &head(2), "plan");
+    pass(&place, "gadget", &mut f, t + 1);
     dispatch(&mut f, t + 1);
+    assert_eq!(f.launched.len(), 1);
     pass(&place, "widget", &mut f, t + 2);
     assert_eq!(run.state().unwrap().steps[0].status, StepStatus::Running);
     f.gone
-        .insert(1, "its terminal was closed by the owner".into());
+        .insert(1, AgentNow::Stopped("its Rex terminal was closed".into()));
+    for p in ["widget#7", "gadget#7"] {
+        f.reviewed.insert(
+            p.into(),
+            Reviewed {
+                verdict: None,
+                head: None,
+                note: String::new(),
+                text: Vec::new(),
+            },
+        );
+    }
+    pass(&place, "widget", &mut f, t + 3);
+    let st = run.state().unwrap();
+    assert_eq!(st.steps[0].status, StepStatus::Failed);
+    assert_eq!(
+        st.steps[0].reason.as_deref(),
+        Some("its session was closed by the owner (reviewer-j1: its Rex terminal was closed) before it handed over: this job is not started again, and shared:reviewer goes on taking other jobs")
+    );
+    assert!(matches!(
+        &record(&place, "widget").jobs[0].now,
+        Now::Ended { seq: 1, .. }
+    ));
+    assert_eq!(f.ended.len(), 1);
+    // the agent goes on: gadget's job launches, widget's is never again
+    let did = dispatch(&mut f, t + 4);
+    assert_eq!(f.launched.len(), 2, "{did:?}");
+    assert_eq!(f.launched[1].product, "gadget");
+    pass(&place, "gadget", &mut f, t + 5);
+    assert_eq!(g.state().unwrap().steps[0].status, StepStatus::Running);
+    // a session that died is gone, not closed by the owner
+    f.gone.insert(
+        2,
+        AgentNow::Died("its runtime was killed by signal 9".into()),
+    );
+    pass(&place, "gadget", &mut f, t + 6);
+    assert_eq!(
+        g.state().unwrap().steps[0].reason.as_deref(),
+        Some("its job's session reviewer-j2 is gone, and it has not handed over: its runtime was killed by signal 9")
+    );
+    assert!(dispatch(&mut f, t + 7).is_empty());
+    assert_eq!(f.launched.len(), 2);
+}
+
+/// The mail the steward sent `to`.
+fn mail_to(f: &Fake, to: &str) -> Vec<String> {
+    f.mailed
+        .iter()
+        .filter(|(t, _)| t == to)
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
+// THE OWNER'S STOP (docs/shared-agents.md "Stop and start"): once he stops
+// the reviewer, the dispatcher launches nothing for widget or gadget, pass
+// after pass, and says so once; widget's running job is ended - its step
+// fails to its card, naming the stop, and its session is shut down -
+// while the steps still queued (widget's second run, gadget's) stay queued
+// and say what they wait for; each product's agent is told once, not each
+// pass. A second stop writes nothing. Once he starts it again, the product
+// served least recently - gadget, never launched - launches first.
+#[test]
+fn the_owners_stop_ends_running_jobs_keeps_queued_ones_and_tells_each_product_once() {
+    let place = Place::new("stop");
+    let mut f = fake(&place, 1);
+    let file = f.declared.clone().unwrap().file;
+    let t = t0();
+    let w1 = new_run(&place, "widget", "widget#7", &head(1), "plan");
+    pass(&place, "widget", &mut f, t);
+    dispatch(&mut f, t + 1);
+    pass(&place, "widget", &mut f, t + 2);
+    assert_eq!(w1.state().unwrap().steps[0].status, StepStatus::Running);
+    let w2 = new_run(&place, "widget", "widget#8", &head(2), "plan");
+    let g1 = new_run(&place, "gadget", "gadget#7", &head(3), "plan");
+    pass(&place, "widget", &mut f, t + 3);
+    pass(&place, "gadget", &mut f, t + 3);
     f.reviewed.insert(
         "widget#7".into(),
         Reviewed {
@@ -936,20 +1017,204 @@ fn a_job_whose_session_is_gone_fails_its_step_and_is_shut_down() {
             text: Vec::new(),
         },
     );
-    pass(&place, "widget", &mut f, t + 3);
-    let st = run.state().unwrap();
+    f.mailed.clear();
+
+    let said = jobs::stop(&file, "reviewer", Some("box maintenance"), t + 4).unwrap();
+    assert!(said.starts_with("stopped shared:reviewer"), "{said}");
+    let rec = jobs::box_dir(&file, "reviewer").join("events.jsonl");
+    let last: Value = serde_json::from_str(
+        std::fs::read_to_string(&rec)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (&last["event"], &last["by"], &last["note"]),
+        (
+            &json!("stopped"),
+            &json!("owner"),
+            &json!("box maintenance")
+        )
+    );
+    let at = last["at"].as_str().unwrap().to_string();
+    // a second stop writes nothing
+    let before = std::fs::read(&rec).unwrap();
+    assert!(jobs::stop(&file, "reviewer", None, t + 5)
+        .unwrap()
+        .contains("stopped already"));
+    assert_eq!(std::fs::read(&rec).unwrap(), before);
+
+    // ticks launch nothing, for either product, said once
+    let did = dispatch(&mut f, t + 6);
+    assert_eq!(did.len(), 1, "{did:?}");
+    assert!(did[0].contains("the owner stopped it at"), "{did:?}");
+    for n in 7..10 {
+        assert!(dispatch(&mut f, t + n).is_empty());
+    }
+    assert_eq!(f.launched.len(), 1);
+
+    // each product's runs, over several passes
+    for n in 10..13 {
+        pass(&place, "widget", &mut f, t + n);
+        pass(&place, "gadget", &mut f, t + n);
+    }
+    let st = w1.state().unwrap();
     assert_eq!(st.steps[0].status, StepStatus::Failed);
     assert_eq!(
         st.steps[0].reason.as_deref(),
-        Some("its job's session reviewer-j1 is gone, and it has not handed over: its terminal was closed by the owner")
+        Some(format!("shared:reviewer was stopped by the owner at {at} (\"box maintenance\"); its job's session, which reads widget-pr-7-review, is shut down").as_str())
     );
+    assert_eq!(st.at, Position::Park, "its run goes to its unmatched, park");
     assert!(matches!(
         &record(&place, "widget").jobs[0].now,
         Now::Ended { seq: 1, .. }
     ));
-    assert_eq!(f.ended.len(), 1);
-    assert!(dispatch(&mut f, t + 4).is_empty());
-    assert_eq!(f.launched.len(), 1);
+    assert_eq!(f.ended.len(), 1, "its session is shut down");
+    for (run, product) in [(&w2, "widget"), (&g1, "gadget")] {
+        assert_eq!(run.state().unwrap().steps[0].state_word(), "queued");
+        let id = JobId {
+            run: run.id().to_string(),
+            step: "review".into(),
+            round: 1,
+        };
+        let (_, _, why) =
+            jobs::standing("reviewer", &file, &place.ws(product), product, &id, &mut f).unwrap();
+        assert_eq!(
+            why.as_deref(),
+            Some(format!("waiting for shared:reviewer, which the owner stopped at {at} (\"box maintenance\"): it takes no job from any product until he starts it again (cel shared start reviewer)").as_str()),
+        );
+    }
+    for product in ["widget", "gadget"] {
+        let told = mail_to(&f, &format!("{product}-orch"));
+        assert_eq!(told.len(), 1, "{product}: {told:?}");
+        assert!(
+            told[0]
+                .contains("shared:reviewer, a shared agent of this box, was stopped by the owner")
+                && told[0].contains("cel shared start reviewer"),
+            "{told:?}"
+        );
+    }
+
+    // started again: gadget, never launched, goes before widget
+    let said = jobs::start(&file, "reviewer", t + 20).unwrap();
+    assert!(said.starts_with("started shared:reviewer"), "{said}");
+    assert!(jobs::start(&file, "reviewer", t + 21)
+        .unwrap()
+        .contains("is not stopped"));
+    let did = dispatch(&mut f, t + 22);
+    assert_eq!(f.launched.len(), 2, "{did:?}");
+    assert_eq!(f.launched[1].product, "gadget");
+}
+
+// WHAT EACH AGENT IS DOING, BOX-WIDE (docs/shared-agents.md "Listing"): the
+// reviewer takes jobs, with widget's job running, gadget's waiting and
+// widget's earlier one ended approved; the QA agent the owner stopped,
+// with his note. A workspace's record that cannot be read is named in
+// the agent's unread, and the rest is still given.
+#[test]
+fn the_list_says_each_agents_state_jobs_queue_and_recent_box_wide() {
+    let place = Place::new("list");
+    let mut f = fake(&place, 1);
+    let mut d = place.declared(1);
+    if let Ok(a) = d.agents.as_mut() {
+        a.push(SharedAgent {
+            name: "qa".into(),
+            kind: SharedKind::Qa,
+            focus: Some("browser".into()),
+            about: None,
+            concurrency: 2,
+        });
+    }
+    f.declared = Some(d.clone());
+    let t = t0();
+    let iso = cel_format::time::iso_local;
+    // widget#6: launched, approved and done
+    let w0 = new_run(&place, "widget", "widget#6", &head(6), "plan");
+    pass(&place, "widget", &mut f, t);
+    dispatch(&mut f, t + 1);
+    f.reviewed.insert(
+        "widget#6".into(),
+        Reviewed {
+            verdict: Some("approved".into()),
+            head: Some(head(6)),
+            note: String::new(),
+            text: Vec::new(),
+        },
+    );
+    complete(&place, &mut f, &w0, t + 2);
+    // widget#7 running, gadget#7 waiting
+    let w1 = new_run(&place, "widget", "widget#7", &head(7), "plan");
+    pass(&place, "widget", &mut f, t + 10);
+    dispatch(&mut f, t + 11);
+    pass(&place, "widget", &mut f, t + 12);
+    new_run(&place, "gadget", "gadget#7", &head(8), "plan");
+    pass(&place, "gadget", &mut f, t + 13);
+    // a record in gamma that cannot be read
+    let bad = jobs::product_dir(&place.ws("doohickey"), "reviewer", "doohickey");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("events.jsonl"), "not an event\n{}\n").unwrap();
+    jobs::stop(&d.file, "qa", Some("not wanted yet"), t + 14).unwrap();
+
+    let v = jobs::list(&d, &mut f).unwrap();
+    let r = &v["agents"][0];
+    assert_eq!(
+        (
+            &r["name"],
+            &r["kind"],
+            &r["concurrency"],
+            &r["state"],
+            &r["stopped"]
+        ),
+        (
+            &json!("reviewer"),
+            &json!("reviewer"),
+            &json!(1),
+            &json!("taking jobs"),
+            &Value::Null
+        )
+    );
+    assert_eq!(
+        r["jobs"],
+        json!([{"ws": "alpha", "product": "widget", "run": w1.id(), "step": "review", "round": 1,
+            "pr": "widget#7", "head": head(7), "job": "reviewer-j2", "state": "started",
+            "since": iso(t + 11)}])
+    );
+    assert_eq!(
+        r["queue"],
+        json!([{"ws": "beta", "product": "gadget", "waiting": 1, "oldest": iso(t + 13)}])
+    );
+    assert_eq!(
+        r["recent"],
+        json!([{"ws": "alpha", "product": "widget", "run": w0.id(), "step": "review", "round": 1,
+            "pr": "widget#6", "head": head(6), "job": "reviewer-j1", "outcome": "done",
+            "why": null, "verdict": "approved", "ended": iso(t + 3), "took_secs": 2}])
+    );
+    let unread: Vec<&str> = r["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        unread.len() == 1 && unread[0].starts_with("gamma's record of doohickey could not be read"),
+        "{unread:?}"
+    );
+    let q = &v["agents"][1];
+    assert_eq!(q["name"], "qa");
+    assert_eq!(q["focus"], "browser");
+    assert!(
+        q["state"]
+            .as_str()
+            .unwrap()
+            .starts_with("stopped by the owner at "),
+        "{q}"
+    );
+    assert_eq!(q["stopped"]["note"], "not wanted yet");
+    for k in ["jobs", "queue", "recent", "unread"] {
+        assert_eq!(q[k], json!([]), "{k}");
+    }
 }
 
 // A JOB'S NUMBER IS THE BOX'S (docs/shared-agents.md "How a job runs"): two

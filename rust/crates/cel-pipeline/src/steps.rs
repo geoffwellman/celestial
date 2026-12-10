@@ -83,7 +83,7 @@ use serde_json::{json, Map, Value};
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
 use crate::jobs::{self, JobId, Now};
 use crate::model::{Decision, Kind, Lifespan, RunsOn, Step, SCOPE_DRIFT};
-use crate::recurring::{Review, Reviewed, Runtime};
+use crate::recurring::{AgentNow, Review, Reviewed, Runtime};
 use crate::run::{
     dur, fields_problems, Event, Position, Run, RunError, RunState, StepImage, StepStatus,
     SPEND_FLOOR_USD,
@@ -147,10 +147,11 @@ pub trait Hands {
     /// session `<name>-j<seq>`, from its Rex record: its pid and start
     /// time and the mailbox it reads. None while none runs.
     fn job_runtime(&mut self, name: &str, seq: u32) -> Option<Runtime>;
-    /// Why the session of shared agent `name`'s job `seq`, whose runtime
-    /// was `rt` (pid, start), is gone - closed by the owner, died, its
-    /// record removed. None while it runs, and when that cannot be told.
-    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> Option<String>;
+    /// How the session of shared agent `name`'s job `seq`, whose runtime
+    /// was `rt` (pid, start), is now: running; closed by the owner from its
+    /// own terminal (`Stopped`); died; its record gone (`Absent`); or it
+    /// cannot be told.
+    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> AgentNow;
     /// What a shared job's PR left since `since`: the verdict recorded for
     /// it, and its text (its diff, and the findings its mailbox `inbox` -
     /// the PR's review or QA alias - mailed), which the product's memory
@@ -1419,7 +1420,10 @@ fn queue_job(
 /// and the step starts - its step key given to the job's mailbox and its
 /// task mailed there ([`start_job`]). A job cancelled, one that could not
 /// be launched, and one whose session is not up fail the step, saying why.
-/// Queue time is not active time: the step's time counts from its start.
+/// While the owner has stopped the agent, a job still queued stays queued,
+/// one launched is ended - the step fails, naming the stop - and the
+/// product's agent is told, once ([`jobs::tell`]). Queue time is not
+/// active time: the step's time counts from its start.
 fn waiting(
     run: &Run,
     st: &RunState,
@@ -1473,6 +1477,23 @@ fn waiting(
             format!("its job is not in {product}'s record of shared:{name}, so nothing starts it"),
         );
     };
+    if let Some(stop) = jobs::stopped(&hands.declared().file, name) {
+        said.extend(
+            jobs::tell(&mut rec, name, product, &stop, hands)
+                .into_iter()
+                .map(|l| format!("{step}: {l}")),
+        );
+        if let Some(seq) = j.seq().filter(|_| j.live()) {
+            return fail(
+                said,
+                format!(
+                    "{}; its job's session {} is shut down",
+                    stop.said(name),
+                    jobs::label(name, seq)
+                ),
+            );
+        }
+    }
     let ev = |seq: u32| json!({"run": id.run, "step": id.step, "round": id.round, "key": j.key(), "seq": seq});
     match &j.now {
         Now::Queued => Vec::new(),
@@ -1672,6 +1693,28 @@ fn shared_task(
     t
 }
 
+/// THE OWNER STOPPED SHARED AGENT `name`, whose job a running round of `st`
+/// is: his stop as its step fails with it, its product's agent told once
+/// ([`jobs::tell`]). None while the agent takes jobs.
+fn shared_stop(
+    run: &Run,
+    st: &RunState,
+    name: &str,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Option<String> {
+    let stop = jobs::stopped(&hands.declared().file, name)?;
+    match jobs::open(&run.ws(), name, &st.product, now) {
+        Ok(mut rec) => said.extend(jobs::tell(&mut rec, name, &st.product, &stop, hands)),
+        Err(e) => said.push(format!(
+            "{}'s record of shared:{name} could not be read ({e}): {}-orch is told of its stop next time",
+            st.product, st.product
+        )),
+    }
+    Some(stop.said(name))
+}
+
 /// Why the running round of shared step `i`, owned by `name`, has no
 /// session left: its job's session is gone (the owner closed it, it died,
 /// its record went), or its product's record has ended the job. None while
@@ -1695,12 +1738,22 @@ fn job_gone(
     match j.now {
         Now::Started {
             seq, pid, start, ..
-        } => hands.job_gone(name, seq, &(pid, start)).map(|why| {
-            format!(
-                "its job's session {} is gone, and it has not handed over: {why}",
-                jobs::label(name, seq)
-            )
-        }),
+        } => {
+            let label = jobs::label(name, seq);
+            let gone = |why: &str| {
+                format!("its job's session {label} is gone, and it has not handed over: {why}")
+            };
+            match hands.job_gone(name, seq, &(pid, start)) {
+                // closing one job's terminal ends that job only: the agent
+                // goes on taking others
+                AgentNow::Stopped(why) => Some(format!(
+                    "its session was closed by the owner ({label}: {why}) before it handed over: this job is not started again, and shared:{name} goes on taking other jobs"
+                )),
+                AgentNow::Died(why) => Some(gone(&why)),
+                AgentNow::Absent => Some(gone("no session of it runs")),
+                AgentNow::Idle | AgentNow::Working | AgentNow::Unknown(_) => None,
+            }
+        }
         Now::Ended { why, .. } | Now::Failed { why, .. } => Some(format!(
             "{}'s record of shared:{name} ended its job: {why}",
             st.product
@@ -2251,7 +2304,7 @@ fn collect(
             };
             // nothing handed over: it goes on, unless its timeout has
             // passed or - a one-time agent once up, a shared job - it is
-            // gone
+            // gone, or the owner stopped its shared agent
             let text = match handed {
                 Ok(Some(t)) => Ok(t),
                 Err(why) => Err(why),
@@ -2271,8 +2324,16 @@ fn collect(
                         )),
                         None => return Vec::new(),
                     },
-                    None => match shared.and_then(|name| job_gone(run, st, i, name, hands)) {
-                        Some(why) => Err(why),
+                    None => match shared {
+                        Some(name) => match shared_stop(run, st, name, now, hands, said) {
+                            Some(why) => Err(format!(
+                                "{why}; its job's session, which reads {agent}, is shut down"
+                            )),
+                            None => match job_gone(run, st, i, name, hands) {
+                                Some(why) => Err(why),
+                                None => return Vec::new(),
+                            },
+                        },
                         None => return Vec::new(),
                     },
                 },

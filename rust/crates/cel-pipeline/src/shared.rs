@@ -397,6 +397,9 @@ pub fn kind_fits(a: &SharedAgent, label: &str, judges: Option<Judges>) -> Result
 
 const USAGE: &str = "\
 usage: cel shared validate [--json]
+       cel shared list [--json]
+       cel shared stop <name> [--note <text>]
+       cel shared start <name>
        cel shared tick [--json]
 
   validate checks the box's shared agents file,
@@ -408,6 +411,24 @@ usage: cel shared validate [--json]
   as read.
   Exit 0: the file is valid, or there is none; 1: it is not valid; 2: a
   usage error.
+
+  list says what each shared agent is doing, box-wide, read only: as
+  declared, whether it takes jobs or the owner stopped it, its jobs
+  running (workspace, product, run, step, round, PR, head, since), its
+  jobs waiting by product (how many, the oldest) and its last 10 ended. A
+  workspace whose records cannot be read is named, and the rest is given.
+  With --json, one object: file, and agents - the fields
+  docs/shared-agents.md lists.
+  Exit 0: it was said; 1: the box's file is not valid; 2: a usage error.
+
+  stop and start are the owner's alone (an agent is refused, and nothing
+  is written). stop: the agent takes no job from any product until he
+  starts it again - the dispatcher launches nothing of it, each running
+  job of it is ended on its run's next pass (its step failing to its
+  run's card), each queued one waits, and each product's agent is told
+  once. start: its waiting jobs launch again, the product served least
+  recently first.
+  Exit 0: done, or nothing to do; 1: refused; 2: a usage error.
 
   tick is the box's dispatcher, one pass (the steward runs it each tick,
   after every workspace's runs): for each declared agent, the jobs every
@@ -428,6 +449,9 @@ pub fn main(args: &[String]) -> i32 {
     };
     match sub {
         "validate" => validate(rest),
+        "list" => list(rest),
+        "stop" => owner(true, rest),
+        "start" => owner(false, rest),
         "tick" => tick(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
@@ -438,6 +462,205 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// `cel shared stop <name> [--note <text>]` and `cel shared start <name>`:
+/// the owner stops a shared agent, or starts it again
+/// ([`crate::jobs::stop`], [`crate::jobs::start`]). An agent is refused,
+/// by the test `cel pipeline resume` uses, and nothing is written; so is a
+/// name the box does not declare.
+fn owner(stop: bool, args: &[String]) -> i32 {
+    let verb = if stop { "stop" } else { "start" };
+    let (mut name, mut note) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            "--note" if stop => match it.next() {
+                Some(n) => note = Some(n.clone()),
+                None => {
+                    eprint!("cel shared stop: --note takes the text of the note\n\n{USAGE}");
+                    return 2;
+                }
+            },
+            s if s.starts_with('-') => {
+                eprint!("cel shared {verb}: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+            s if name.is_none() => name = Some(s.to_string()),
+            s => {
+                eprint!("cel shared {verb}: it takes one shared agent's name, and '{s}' is a second\n\n{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(name) = name else {
+        eprint!("cel shared {verb}: it takes a shared agent's name\n\n{USAGE}");
+        return 2;
+    };
+    if let Some(own) = cel_inbox::agent_mailbox() {
+        eprintln!(
+            "cel shared {verb}: {}ing shared:{name} is the owner's, and this is an agent ({own}) - nothing done",
+            if stop { "stopp" } else { "start" }
+        );
+        return 1;
+    }
+    let d = declared();
+    if let Err(why) = find(&d, &name) {
+        eprintln!("cel shared {verb}: {why} - nothing done");
+        return 1;
+    }
+    let now = cel_format::time::epoch_secs();
+    let r = if stop {
+        crate::jobs::stop(&d.file, &name, note.as_deref(), now)
+    } else {
+        crate::jobs::start(&d.file, &name, now)
+    };
+    match r {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cel shared {verb}: {e}");
+            1
+        }
+    }
+}
+
+/// `cel shared list [--json]` ([`crate::jobs::list`]).
+fn list(args: &[String]) -> i32 {
+    let mut json_out = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s => {
+                eprint!("cel shared list: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let mut hands = crate::hands::BoxHost::until(
+        std::time::Instant::now() + std::time::Duration::from_secs(TICK_SECS),
+    );
+    let d = declared();
+    let v = match crate::jobs::list(&d, &mut hands) {
+        Ok(v) => v,
+        Err(e) => {
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"file": d.file.display().to_string(), "agents": [], "error": e})
+                );
+            } else {
+                eprintln!("cel shared list: {e}");
+            }
+            return 1;
+        }
+    };
+    if json_out {
+        println!("{v}");
+    } else {
+        print!("{}", listed(&v));
+    }
+    0
+}
+
+/// [`crate::jobs::list`]'s answer for a person: one short block an agent.
+fn listed(v: &Value) -> String {
+    let agents = v["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if agents.is_empty() {
+        return format!(
+            "{}: the box declares no shared agents\n",
+            v["file"].as_str().unwrap_or_default()
+        );
+    }
+    let s = |x: &Value, k: &str| x[k].as_str().unwrap_or_default().to_string();
+    let hm = |x: &Value, k: &str| s(x, k).get(11..16).unwrap_or_default().to_string();
+    let whose = |x: &Value| format!("{}'s {}", s(x, "ws"), s(x, "product"));
+    let job = |x: &Value| {
+        format!(
+            "{}, run {} {} (round {}), {} at {}",
+            whose(x),
+            s(x, "run"),
+            s(x, "step"),
+            x["round"],
+            s(x, "pr"),
+            s(x, "head").get(..12).unwrap_or_default()
+        )
+    };
+    let mut out = String::new();
+    for a in agents {
+        let kind = match a["focus"].as_str() {
+            Some(f) => format!("{}, focus {f}", s(a, "kind")),
+            None => s(a, "kind"),
+        };
+        out += &format!(
+            "shared:{} ({kind}, {} at a time) - {}\n",
+            s(a, "name"),
+            a["concurrency"],
+            s(a, "state")
+        );
+        let arr = |k: &str| a[k].as_array().cloned().unwrap_or_default();
+        let (jobs, queue, recent) = (arr("jobs"), arr("queue"), arr("recent"));
+        for j in &jobs {
+            out += &format!(
+                "  running: {}, {} since {} ({})\n",
+                job(j),
+                s(j, "state"),
+                hm(j, "since"),
+                s(j, "job")
+            );
+        }
+        if !queue.is_empty() {
+            let each: Vec<String> = queue
+                .iter()
+                .map(|q| {
+                    format!(
+                        "{} {}, the oldest since {}",
+                        whose(q),
+                        q["waiting"],
+                        hm(q, "oldest")
+                    )
+                })
+                .collect();
+            out += &format!("  waiting: {}\n", each.join("; "));
+        }
+        for r in recent.iter().take(3) {
+            let how = match r["verdict"].as_str() {
+                Some(v) => format!("{}, {v}", s(r, "outcome")),
+                None => s(r, "outcome"),
+            };
+            let took = r["took_secs"]
+                .as_i64()
+                .map(|t| format!(", took {}", crate::run::dur(t)))
+                .unwrap_or_default();
+            out += &format!("  ended: {}: {how} at {}{took}\n", job(r), hm(r, "ended"));
+        }
+        if recent.len() > 3 {
+            out += &format!(
+                "  ({} more ended: cel shared list --json)\n",
+                recent.len() - 3
+            );
+        }
+        if jobs.is_empty() && queue.is_empty() && recent.is_empty() {
+            out += "  no job running, waiting or ended\n";
+        }
+        for u in arr("unread") {
+            out += &format!("  not read: {}\n", u.as_str().unwrap_or_default());
+        }
+    }
+    out
 }
 
 /// How long one pass of the dispatcher may take, of a steward tick: no

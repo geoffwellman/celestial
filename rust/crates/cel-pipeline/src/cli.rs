@@ -1393,7 +1393,7 @@ fn queued_said(ws: &Path, s: &RunState) -> Option<String> {
         Some((place, of, held)) => {
             out += &format!(", {} of {of} waiting", jobs::nth(place));
             if let Some(h) = held {
-                out += &format!("\n{}: {} launches no job now: {h}", st.id, q.agent);
+                out += &format!("\n{}: {h}", st.id);
             }
         }
         None => {
