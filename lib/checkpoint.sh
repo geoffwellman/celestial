@@ -9,7 +9,7 @@
 #   cel checkpoint replay              replay the labelled calls under new rules
 #
 # A call is land, ask or block, from the base map's hard floors, process
-# signals and a score (rules r4, tools/checkpoint/checkpoint.py). In
+# signals and a score (rules r5, tools/checkpoint/checkpoint.py). In
 # record-only mode a call changes nothing: `cel pr land` records one just
 # before it merges and merges whatever the call says, and the record verb
 # records a PR that is not landing. The records start the checkpoint's
@@ -674,7 +674,7 @@ _checkpoint_card() { # <wsdir> <product> <file>
 }
 
 # A REPLAY ON A RULES CHANGE (tools/checkpoint/gate.py replay). The rules
-# are versioned (r4; each call records the version it was made under). When
+# are versioned (r5; each call records the version it was made under). When
 # a labelled call of the last 90 days was made under another version and no
 # replay under the installed rules covered it yet, every such call is remade
 # from its stored signals under the installed rules and compared with its

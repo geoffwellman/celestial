@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The risk checkpoint's call on one pull request head: rules r4, record-only.
+"""The risk checkpoint's call on one pull request head: rules r5, record-only.
 
   checkpoint.py evaluate < input.json  -> the call, as one JSON object
 
@@ -26,7 +26,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               stands in for removed assertions only when it is one of those)
   test_symbols  {defined, called} given directly instead (tests)
 
-THE RULES (r4, every number a starting value - docs/checkpoint.md):
+THE RULES (r5, every number a starting value - docs/checkpoint.md):
 
   floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
            floor that is decide-first while `cel afk` is on, the checkpoint's
@@ -315,11 +315,14 @@ def _word(words):
     return r"(?:^|[/._-])(?:" + words + r")(?:[/._-]|$)"
 
 
-# A MONEY DOCUMENT, by its path (money-invoices): an invoice or payroll at the
-# start of a part of the path, a ledger wherever the word is, a financial
-# report, and a receipt - unless its path says what the receipt is of, that
-# is not money (NOT_MONEY_RECEIPTS), and the path names no money besides
-# (MONEY_WORDS). A hard floor fires when unsure: a receipt of a kind not
+# A MONEY DOCUMENT, by its path (money-invoices): an invoice or payroll
+# wherever the word is (from r5 a path holding "invoic" or "payroll", in any
+# case: customer_invoices.ts, CustomerInvoices.tsx, staff-payroll/; up to r4
+# only where a part of the path started with it), a ledger wherever the word
+# is, a financial report, and a receipt - unless its path says what the
+# receipt is of, that is not money (NOT_MONEY_RECEIPTS), and the path names
+# no money besides (MONEY_WORDS; an invoice or payroll fires on its own).
+# A hard floor fires when unsure: a receipt of a kind not
 # listed, or at a path that says nothing (templates/receipt.html), fires as
 # under the first rules. The kinds, each a record that something ran or
 # arrived, kept short:
@@ -336,15 +339,15 @@ def _word(words):
 # first rules matched, these match too, but the receipts r2 leaves out.
 NOT_MONEY_RECEIPTS = r"sandbox(?:es)?|runs?|deliver(?:y|ies)|read"
 MONEY_WORDS = (r"billing|payments?|purchases?|orders|sales|subscriptions?|refunds?|payouts?|tax(?:es)?|finance"
-               r"|financials?|revenue|expenses?|invoices?|invoicing|stripe|paypal|checkout|carts?|shops?|stores?|pos"
+               r"|financials?|revenue|expenses?|stripe|paypal|checkout|carts?|shops?|stores?|pos"
                r"|accounting|transactions?|wallets?|charges?|credits?|pricing|prices?|plans?")
 REPORT_WORDS = r"reports?|reporting|statements?"
-FINANCE_WORDS = (r"finance|financials?|accounting|bookkeeping|revenue|sales|expenses?|tax(?:es)?|billing|invoices?"
-                 r"|invoicing|payroll|payments?|payouts?|refunds?|earnings|fiscal|profits?")
+FINANCE_WORDS = (r"finance|financials?|accounting|bookkeeping|revenue|sales|expenses?|tax(?:es)?|billing"
+                 r"|payments?|payouts?|refunds?|earnings|fiscal|profits?")
 FINANCIAL_STATEMENTS = (r"financials|balance[-_]?sheets?|profit[-_]?and[-_]?loss|pnl|cash[-_]?flows?"
                         r"|trial[-_]?balances?|(?:bank|account)[-_]?statements?")
 MONEY_DOCUMENT = re.compile(
-    r"(?:^|/)(?:invoices?|payroll)(?:/|[._-]|$)|" + _word(r"ledgers?") + "|" + _word(FINANCIAL_STATEMENTS)
+    r"invoic|payroll|" + _word(r"ledgers?") + "|" + _word(FINANCIAL_STATEMENTS)
     + r"|^(?=.*" + _word(REPORT_WORDS) + r")(?=.*" + _word(FINANCE_WORDS) + r")"
     r"|^(?=.*(?:^|/)receipts?(?:/|[._-]|$))(?:(?=.*" + _word(MONEY_WORDS) + r")|(?!.*" + _word(NOT_MONEY_RECEIPTS) + r"))",
     I)
@@ -483,7 +486,7 @@ GROUNDS = ("name", "crate", "module")
 # the new version (tools/checkpoint/gate.py replay) before the counts go on.
 # Change any value here and the version must change with it.
 RULES = {
-    "version": "r4",
+    "version": "r5",
     # case -> ask | t0 | block | points: the base map's cases, then the floors
     # that come from the change's UI files, its size and the gates
     "effects": dict({c["id"]: c["effect"] for c in CASES},

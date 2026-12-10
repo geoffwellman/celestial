@@ -294,7 +294,7 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.gate.matches, .gate.score_decided_caught, .gate.floor_caught, .gate.correct_blocks, .window.unsafe_misses, .gate.cautious_misses_last_50, .labelled, .unlabelled]')" \
     '[3,1,1,1,1,1,5,1]'
   assert_eq "$(j -c '.products[] | select(.product == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, (.resets | length), .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r4",true]'
+  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, (.resets | length), .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r5",true]'
   # each call's evidence and who made it, as it was recorded
   assert_eq "$(j -c '.calls[] | select(.pr == 4) | [.decided, .floors, .evidence.floors[0].evidence[0].file, .made.via, .made.by, .note, .counted]')" \
     '["floor",["ship-infra"],".github/workflows/ci.yml","land","widget-orch","as it was",true]'
@@ -303,14 +303,14 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   # resets log has both, newest last, the replay is listed with its result, and
   # the numbers are still exactly the command's.
   jq -nc --arg at "$(date -u -d '-12 hours' +%Y-%m-%dT%H:%M:%SZ)" --arg h "$(h 3)" \
-    '{kind: "replay", id: "replay:r4@\($at)", at: $at, rules: "r4", from: ["r1"], replayed: 5, changed: 1,
+    '{kind: "replay", id: "replay:r5@\($at)", at: $at, rules: "r5", from: ["r1"], replayed: 5, changed: 1,
       unsafe: ["widget#3@\($h)"], new_unsafe: ["widget#3@\($h)"], unreplayable: [], reset: true, result: "reset",
       calls: [{id: "widget#3@\($h)", was: "ask", now: "land", score: 10, label: "ask", result: "unsafe", new: true}]}' >> "$f"
   out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
   _da_schema <<<"$out" || { _da_down; return 1; }
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.why, .reset.rules, .gate.matches, .gate.correct_blocks, .labelled, [.resets[].why]]')" \
-    '["rules change","r4",0,0,5,["unsafe miss","rules change"]]'
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | .replays[0] | [.rules, .result, .calls[0].now]')" '["r4","reset","land"]'
+    '["rules change","r5",0,0,5,["unsafe miss","rules change"]]'
+  assert_eq "$(j -c '.products[] | select(.product == "widget") | .replays[0] | [.rules, .result, .calls[0].now]')" '["r5","reset","land"]'
   _da_same_as_gate "$out" widget || { _da_down; return 1; }
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
   _da_down
