@@ -584,8 +584,11 @@ exited - the pid is gone, or now another process's - no retirement of that
 generation has begun, no launch for it is unresolved, Rex says that launch's
 run in its terminal has ended, and no process still carries the launch (one
 whose environment names its receipt: a tool's job or a background task that
-outlived it). Rex's word is one of two: its terminal is gone (no window of its
-session holds its block, or the session is gone), or the terminal it still
+outlived it; a process whose environment can't be read - another user's -
+or that was started with its environment cleared, as by `env -i`, is not
+seen, so it does not hold the reconcile back). Rex's word is one of two: its
+terminal is gone (no window of its session holds its block, or the session
+is gone), or the terminal it still
 shows holds only the finished program - Rex reports no child and no
 foreground there and records its last exit, which is how a Rex server that
 restarted restores an agent's terminal. The JSON names which (`terminal`:
