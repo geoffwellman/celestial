@@ -570,6 +570,12 @@ test_a2a_a_task_for_a_product_is_a_run_read_from_the_run_and_the_owners_answer_r
     and .input == {request: "Ship the blue widget"} and .status == "new"' \
     <<<"$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$run" --json)" >/dev/null || { _done; return 1; }
   assert_eq "$(_start_runs 2>&1)" "" || { _done; return 1; }
+  # one unfinished task per product for a peer: each run has the product's
+  # whole budget, so a second ask for widget is refused while this one runs
+  r="$(_rpc SendMessage "$(_msg 'Ship a red one too' '{"metadata":{"product":"widget"}}')")"
+  jq -e --arg id "$id" '.result == null and (.error.message | contains("you already have a task running for this product (task " + $id + ")"))' \
+    <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  assert_eq "$(find "$A2/tasks" -name '*.json' | wc -l | tr -d ' ')" 1 || { _done; return 1; }
   # the steward's tick starts the owner decision, which files his card
   out="$(_wtick 2>&1)" || { echo "$out"; _done; return 1; }
   card="$(jq -sr '[.[] | select(.kind == "decision")][0].id' "$CEL_INBOX_DIR/demo.jsonl")"
@@ -614,22 +620,29 @@ test_a2a_a_task_for_a_product_is_a_run_read_from_the_run_and_the_owners_answer_r
 
 # The run is the owner's pipeline's, as it says who may start one: a peer's
 # task for a product whose pipeline is started by owner only, or that has no
-# pipeline file, fails saying why, and no run is written.
+# pipeline file, fails, and no run is written. The peer is told no more than
+# that: why - the products, the workspace, its paths - is the owner's, in the
+# audit and the steward's line.
 test_a2a_a_task_for_a_product_whose_pipeline_does_not_take_it_fails_saying_why() {
   _a2a || { _done; return 1; }
   _a2a_ws "owner"
-  local a b r out
+  local a b r out x
   a="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"widget"}}')" | jq -r .result.task.id)"
   b="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"gadget"}}')" | jq -r .result.task.id)"
   r="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"../etc"}}')")"
   jq -e '.error.code == -32602' <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
   out="$(_start_runs 2>&1)" || { echo "$out"; _done; return 1; }
-  jq -e '.result.status.state == "TASK_STATE_FAILED"
-    and (.result.status.message.parts[0].text | contains("widget'"'"'s pipeline is started by owner, not a2a"))' \
-    <<<"$(_task "$a")" >/dev/null || { echo "$out"; _task "$a"; _done; return 1; }
-  jq -e '.result.status.state == "TASK_STATE_FAILED"
-    and (.result.status.message.parts[0].text | contains("gadget has no pipeline file"))' \
-    <<<"$(_task "$b")" >/dev/null || { echo "$out"; _task "$b"; _done; return 1; }
+  assert_contains "$out" "widget's pipeline is started by owner, not a2a" || { _done; return 1; }
+  assert_contains "$out" "gadget has no pipeline file" || { _done; return 1; }
+  for x in "$a" "$b"; do
+    r="$(_task "$x")"
+    jq -e '.result.status.state == "TASK_STATE_FAILED"
+      and .result.status.message.parts[0].text == "Its run could not be started: no such product, or it does not take tasks from other apps."' \
+      <<<"$r" >/dev/null || { echo "$out"; echo "$r"; _done; return 1; }
+    if grep -qE "$WS|pipeline|registered|gadget, |widget, " <<<"$r"; then echo "the peer was told the owner's detail: $r"; _done; return 1; fi
+  done
+  jq -se --arg a "$a" '[.[] | select(.verb == "start-runs" and .task == $a)][0].reason | contains("started by owner, not a2a")' \
+    "$A2/audit.jsonl" >/dev/null || { cat "$A2/audit.jsonl"; _done; return 1; }
   [ ! -e "$WS/.cel/runs" ] || { echo "a refused run left a record"; _done; return 1; }
   assert_eq "$(_peer_mails)" 0 || { _done; return 1; }
   _done

@@ -277,13 +277,32 @@ pub fn brief(t: &Task) -> String {
 
 /// The run task `t` has in the workspace `ws` already: one started for it
 /// before its link was recorded (a stop in between), found by the task its
-/// record names. Err when the product's runs cannot be read now.
+/// record names. A run whose record cannot be read as a run counts when
+/// its first line names the task: never a second run for one task. Err
+/// when the product's runs, or one of them, cannot be read now.
 pub fn existing_run(ws: &Path, t: &Task) -> Result<Option<Run>, String> {
-    let runs = Run::all(ws, Some(&t.product)).map_err(|e| e.to_string())?;
-    Ok(runs.into_iter().find(|r| {
-        r.state()
-            .is_ok_and(|st| st.a2a.is_some_and(|a| a.task == t.id))
-    }))
+    for r in Run::all(ws, Some(&t.product)).map_err(|e| e.to_string())? {
+        let names = match r.state() {
+            Ok(st) => st.a2a.is_some_and(|a| a.task == t.id),
+            Err(e @ (RunError::Busy(_) | RunError::Io(_))) => return Err(e.to_string()),
+            Err(_) => created_for(&r, &t.id),
+        };
+        if names {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
+/// The run's first line, read as JSON alone, names task `id` (`a2a.task`).
+fn created_for(r: &Run, id: &str) -> bool {
+    use std::io::BufRead;
+    let mut first = String::new();
+    std::fs::File::open(r.events_path())
+        .and_then(|f| std::io::BufReader::new(f).read_line(&mut first))
+        .is_ok()
+        && serde_json::from_str::<Value>(&first)
+            .is_ok_and(|v| v.pointer("/a2a/task").and_then(Value::as_str) == Some(id))
 }
 
 /// Links task `t` to `run` in workspace `ws`, and follows it.
@@ -298,79 +317,225 @@ pub fn link(t: &mut Task, ws: &Path, run: &Run) {
     }
 }
 
+/// ONE AT A TIME: another unfinished task of `t`'s peer for `t`'s product,
+/// as its run says it is now - one with a run, or one recorded before `t`
+/// (any, for a task not recorded yet: `new`). A peer has at most one: each
+/// run has the product's whole budget, and the owner's own ask never starts
+/// a second while his first runs. Read under the store's lock.
+pub fn open_sibling(t: &Task, new: bool) -> Option<Task> {
+    store::all_tasks().into_iter().find_map(|mut o| {
+        let first = new || o.run.is_some() || (&o.created, &o.id) < (&t.created, &t.id);
+        if o.id == t.id || o.peer != t.peer || o.product != t.product || !first {
+            return None;
+        }
+        if store::terminal(&o.state) {
+            return None;
+        }
+        if let Ok(true) = observe(&mut o) {
+            if let Err(e) = store::save_task(&o) {
+                eprintln!("cel a2a: task {}: {e}", o.id);
+            }
+        }
+        (!store::terminal(&o.state)).then_some(o)
+    })
+}
+
+/// What a peer is told when a task's run cannot be started as asked: no
+/// more. The product list, the workspace, its paths and its pipeline's
+/// problems are the owner's (audit.jsonl, the steward's line).
+pub const NOT_TAKEN: &str =
+    "Its run could not be started: no such product, or it does not take tasks from other apps.";
+
+/// What a peer is told of a further task for a product while its first runs.
+pub fn one_at_a_time(open: &Task) -> String {
+    format!(
+        "you already have a task running for this product (task {}): send more to that task, or wait until it ends",
+        open.id
+    )
+}
+
+/// The card that tells the owner of a run no task follows: made for a task
+/// that ended (the peer canceled it) before its run was linked.
+fn orphan_card(t: &Task, run: &Run) -> engine::CardAsk {
+    let name = format!("{} run {}", run.product(), run.id());
+    engine::CardAsk {
+        asker: format!("{}-orch", run.product()),
+        title: format!("{name} was started for a task the {} app canceled", t.peer),
+        happened: format!(
+            "The {} app asked for {name} over A2A (task {}) and canceled the task before its run was linked to it. The run goes on as any run: by its pipeline, held to its budget, checkpoint and land step.",
+            t.peer, t.id
+        ),
+        choice: format!("Keep {name}, or end it?"),
+        options: vec![
+            ("keep".into(), "nothing changes: the run goes on".into()),
+            (
+                "end it".into(),
+                format!("{}-orch ends it at its next decision card", run.product()),
+            ),
+        ],
+        if_ignored: "the run goes on, as any run".into(),
+        group_key: format!("a2a-orphan-{}", run.id()),
+        recommend: None,
+        urgent: false,
+    }
+}
+
 /// `cel a2a start-runs`, the steward's: starts the run each task that
 /// names a product is waiting for, in the workspace it was asked in
 /// (`ws_of`: its folder, None when no workspace has that name), through
 /// `start` - the run made for it already, when there is one, and never a
-/// second. A task whose run cannot be started as asked is FAILED, saying
-/// why; one whose workspace or runs cannot be read now waits for the next
-/// pass. What it did, a line each.
+/// second. One pass at a time ([`store::start_runs_lock`]); each task is
+/// read again, its run made and linked under the store's lock, so a task
+/// canceled meanwhile never gets one. A task whose run cannot be started as
+/// asked is FAILED with [`NOT_TAKEN`] (why goes to the audit and the line
+/// said); one whose workspace or runs cannot be read now waits for the next
+/// pass; a second for a peer's product while its first runs is FAILED. A
+/// canceled task a run was made for all the same (a stop between making it
+/// and linking it) is linked to it, and the owner is told on a card
+/// (`card`). What it did, a line each.
 pub fn start_runs(
     ws_of: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
     start: &dyn Fn(&Path, &Task, &A2aTask) -> Result<Run, NotStarted>,
+    card: &dyn Fn(&Path, &engine::CardAsk) -> Result<String, String>,
 ) -> Result<Vec<String>, String> {
     store::check_store()?;
+    let lock_err = |e: std::io::Error| format!("cannot lock {}: {e}", store::root().display());
+    let Some(_pass) = store::start_runs_lock().map_err(lock_err)? else {
+        return Ok(vec![
+            "another start-runs pass is running - this one starts nothing".into(),
+        ]);
+    };
     let mut said = Vec::new();
-    for t in store::all_tasks().into_iter().filter(wants_run) {
-        let started = match ws_of(&t.workspace) {
-            Ok(None) => Err(NotStarted::Refused(format!(
-                "\"{}\" is not a registered workspace (cel ws list)",
-                t.workspace
-            ))),
-            Ok(Some(ws)) => match existing_run(&ws, &t) {
-                Ok(Some(r)) => Ok((ws, r)),
-                Ok(None) => start(&ws, &t, &a2a_of(&t)).map(|r| (ws, r)),
-                Err(e) => Err(NotStarted::NotNow(e)),
-            },
-            Err(e) => Err(NotStarted::NotNow(format!(
-                "workspace {} cannot be read now ({e})",
-                t.workspace
-            ))),
-        };
-        if let Err(NotStarted::NotNow(why)) = &started {
-            said.push(format!(
-                "task {}: {why} - its run is started on a later pass",
-                t.id
-            ));
-            continue;
-        }
-        let res = store::update(&t.id, |x| {
-            if !wants_run(x) {
-                return Ok(None);
+    let unsought = |t: &Task| {
+        !t.product.is_empty() && t.run.is_none() && t.state == store::CANCELED && !t.run_sought
+    };
+    for t in store::all_tasks()
+        .into_iter()
+        .filter(|t| wants_run(t) || unsought(t))
+    {
+        let ws = match ws_of(&t.workspace) {
+            Ok(ws) => ws,
+            Err(e) => {
+                said.push(format!(
+                    "task {}: workspace {} cannot be read now ({e}) - its run is started on a later pass",
+                    t.id, t.workspace
+                ));
+                continue;
             }
-            Ok(Some(match &started {
-                Ok((ws, run)) => {
-                    link(x, ws, run);
-                    format!(
-                        "task {} (from the {} app): started {} run {}",
-                        x.id,
-                        x.peer,
-                        run.product(),
-                        run.id()
-                    )
-                }
-                Err(why) => {
-                    x.set_status(
-                        store::FAILED,
-                        &format!("Its run could not be started: {why}"),
-                    );
-                    format!(
-                        "task {} (from the {} app): its run could not be started: {why}",
-                        x.id, x.peer
-                    )
-                }
-            }))
-        });
-        match res {
-            Ok((Some(line), _)) => {
-                store::audit(json!({"by": "steward", "verb": "start-runs", "task": t.id,
-                    "run": started.as_ref().ok().map(|(_, r)| r.id().to_string()),
-                    "reason": started.as_ref().err().map(ToString::to_string)}));
+        };
+        let _l = store::lock().map_err(lock_err)?;
+        let Some(mut x) = store::load_task(&t.id)? else {
+            continue;
+        };
+        if unsought(&x) {
+            if let Some(line) = sought(&mut x, ws.as_deref(), card) {
                 said.push(line);
             }
-            Ok((None, _)) => {}
-            Err(e) => said.push(format!("task {}: {e}", t.id)),
+            continue;
         }
+        if !wants_run(&x) {
+            continue;
+        }
+        let sibling = open_sibling(&x, false);
+        let started = match (&ws, &sibling) {
+            (_, Some(o)) => Err(NotStarted::Refused(one_at_a_time(o))),
+            (None, _) => Err(NotStarted::Refused(format!(
+                "\"{}\" is not a registered workspace (cel ws list)",
+                x.workspace
+            ))),
+            (Some(ws), None) => match existing_run(ws, &x) {
+                Ok(Some(r)) => Ok(r),
+                Ok(None) => start(ws, &x, &a2a_of(&x)),
+                Err(e) => Err(NotStarted::NotNow(e)),
+            },
+        };
+        let line = match &started {
+            Err(NotStarted::NotNow(why)) => {
+                said.push(format!(
+                    "task {}: {why} - its run is started on a later pass",
+                    x.id
+                ));
+                continue;
+            }
+            Ok(run) => {
+                link(&mut x, ws.as_deref().unwrap_or(Path::new("")), run);
+                format!(
+                    "task {} (from the {} app): started {} run {}",
+                    x.id,
+                    x.peer,
+                    run.product(),
+                    run.id()
+                )
+            }
+            Err(NotStarted::Refused(why)) => {
+                // the peer's own task running is theirs to know; the rest is
+                // the owner's
+                let told = match &sibling {
+                    Some(o) => format!("Its run was not started: {}.", one_at_a_time(o)),
+                    None => NOT_TAKEN.to_string(),
+                };
+                x.set_status(store::FAILED, &told);
+                format!(
+                    "task {} (from the {} app): its run could not be started: {why}",
+                    x.id, x.peer
+                )
+            }
+        };
+        if let Err(e) = store::save_task(&x) {
+            said.push(format!("task {}: {e}", x.id));
+            continue;
+        }
+        store::audit(json!({"by": "steward", "verb": "start-runs", "task": x.id,
+            "run": started.as_ref().ok().map(|r| r.id().to_string()),
+            "reason": started.as_ref().err().map(ToString::to_string)}));
+        said.push(line);
     }
     Ok(said)
+}
+
+/// A canceled task's run, made for it all the same and never linked: the
+/// task is linked to it (so it is looked for once), the audit says so, and
+/// the owner is told on a card. Under the store's lock. The line said, if
+/// any.
+fn sought(
+    x: &mut Task,
+    ws: Option<&Path>,
+    card: &dyn Fn(&Path, &engine::CardAsk) -> Result<String, String>,
+) -> Option<String> {
+    let ws = ws?;
+    let run = match existing_run(ws, x) {
+        Ok(r) => r,
+        Err(e) => {
+            return Some(format!(
+                "task {}: its runs cannot be read now ({e}) - looked for on a later pass",
+                x.id
+            ))
+        }
+    };
+    x.run_sought = true;
+    let line = run.as_ref().map(|run| {
+        x.run = Some(RunLink {
+            ws: ws.to_string_lossy().into_owned(),
+            product: run.product().to_string(),
+            id: run.id().to_string(),
+        });
+        let filed = card(ws, &orphan_card(x, run));
+        store::audit(json!({"by": "steward", "verb": "start-runs", "task": x.id,
+            "run": run.id(), "decision": "orphan",
+            "card": filed.as_ref().ok(), "reason": filed.as_ref().err()}));
+        match filed {
+            Ok(c) => format!(
+                "task {} (from the {} app) was canceled, but {} run {} was made for it: the owner is told on card {c}",
+                x.id, x.peer, run.product(), run.id()
+            ),
+            Err(e) => format!(
+                "task {} (from the {} app) was canceled, but {} run {} was made for it, and the owner's card could not be filed: {e}",
+                x.id, x.peer, run.product(), run.id()
+            ),
+        }
+    });
+    if let Err(e) = store::save_task(x) {
+        return Some(format!("task {}: {e}", x.id));
+    }
+    line
 }

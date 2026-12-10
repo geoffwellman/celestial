@@ -219,6 +219,18 @@ pub fn lock() -> io::Result<Lock> {
     Ok(Lock(f))
 }
 
+/// The one `cel a2a start-runs` pass at a time (the steward's tick, or a
+/// person's by hand): None while another pass holds it.
+pub fn start_runs_lock() -> io::Result<Option<Lock>> {
+    check_root().map_err(io::Error::other)?;
+    let f = open_private(&root().join("start-runs.lock"), true)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(Lock(f))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// One audit row, appended under its own lock.
 pub fn audit(row: Value) {
     let mut row = row;
@@ -494,6 +506,10 @@ pub struct Task {
     /// Its run, once the steward has started it.
     #[serde(default)]
     pub run: Option<RunLink>,
+    /// A task that ended before its run was linked (the peer canceled it):
+    /// true once start-runs has looked for a run made for it all the same.
+    #[serde(default)]
+    pub run_sought: bool,
 }
 
 /// A task's run: the workspace folder it is kept in, its product and id.
@@ -529,6 +545,7 @@ impl Task {
             product: String::new(),
             workspace: String::new(),
             run: None,
+            run_sought: false,
         }
     }
 

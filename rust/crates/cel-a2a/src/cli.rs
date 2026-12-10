@@ -818,16 +818,20 @@ fn start_runs(args: &[String]) -> Result<(), String> {
             "cel a2a start-runs: the steward starts the runs A2A tasks ask for - this process is a {r} agent; nothing started"
         ));
     }
-    let said = runs::start_runs(&registry_path, &|ws, t, a| {
-        cel_pipeline::start::from_host(
-            ws,
-            &t.product,
-            cel_pipeline::A2A,
-            &runs::brief(t),
-            Some(a),
-            "steward",
-        )
-    })?;
+    let said = runs::start_runs(
+        &registry_path,
+        &|ws, t, a| {
+            cel_pipeline::start::from_host(
+                ws,
+                &t.product,
+                cel_pipeline::A2A,
+                &runs::brief(t),
+                Some(a),
+                "steward",
+            )
+        },
+        &|ws, c| cel_pipeline::engine::Cards::ask(&mut cel_pipeline::Decide::new(ws), c),
+    )?;
     for l in said {
         println!("{l}");
     }

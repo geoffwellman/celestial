@@ -156,11 +156,27 @@ word; anything else is `-32602`.
   task's text (the pipeline's `input` must be one text field, as
   `{request: text}`), started by `a2a`, the peer and the task's id and
   context named on it (its `run_created`'s `a2a`). The same tick takes the
-  run on. A task whose run cannot be started is FAILED, saying why: the
-  product has no pipeline file, its file is not valid, its pipeline's
-  `start` does not name `a2a`, or its input is not one text. A stop between
-  starting a run and recording it is picked up: the next pass finds the run
-  by its task and starts no second one.
+  run on. A task whose run cannot be started is FAILED: the product has no
+  pipeline file, its file is not valid, its pipeline's `start` does not
+  name `a2a`, or its input is not one text. The peer is told only "no such
+  product, or it does not take tasks from other apps"; why - the products,
+  the workspace and its paths, the pipeline's problems - is the owner's, in
+  the audit log and the steward's line. A stop between starting a run and
+  recording it is picked up: the next pass finds the run by its task - by
+  its first line, when its record no longer reads as a run - and starts no
+  second one.
+* **One pass at a time.** `cel a2a start-runs` - the steward's, or a
+  person's by hand - holds the A2A folder's `start-runs.lock` for its whole
+  pass; one that finds it held starts nothing. Each task is read again, and
+  its run made and linked, under the task store's lock, so a task the peer
+  cancels meanwhile never gets a run.
+* **One unfinished task per product for a peer.** Each run has its
+  product's whole budget, and the owner's own ask never starts a second
+  while his first runs: a new task for a product while the same peer has
+  one unfinished for it is refused at `SendMessage` (`-32004`, "you already
+  have a task running for this product (task <id>)"); send more to that
+  task, or wait until it ends. A second one already recorded is FAILED by
+  `start-runs`, saying the same.
 * **No more authority than the owner's own ask.** The run is made by the
   one function every run started from an ask goes through, from the
   owner's file, with nothing of the peer's but its text: its steps, its
@@ -187,7 +203,7 @@ word; anything else is `-32602`.
 | `halted` for good (the owner ended it) | `FAILED` |
 | `done` by the owner's `stop` on one of its cards | `CANCELED` |
 | `done` | `COMPLETED`, with its artifacts |
-| its record gone, or it could not be started | `FAILED`, saying why |
+| its record gone, or it could not be started | `FAILED` |
 
 * **INPUT_REQUIRED is the owner's decision card.** A run that waits - sent
   to `ask` or `park` by a rule, a failed step or a limit, at an owner
@@ -210,7 +226,9 @@ word; anything else is `-32602`.
   run is `-32002`: a run ends by its pipeline, or by the owner's own `stop`
   on one of its cards, and by nothing else - the owner's own ask has no
   other way to end one either. A task whose run has not started yet is
-  canceled, and no run is started for it.
+  canceled, and no run is started for it. A run made for it all the same
+  (a stop between making it and linking it, then the cancel) is linked to
+  it on the next pass, and the owner is told on a card naming the run.
 * **Core does not answer it.** `cel a2a reply` and `cel a2a progress`
   refuse a task that is a run: its state is the run's. `cel a2a show` names
   its run.

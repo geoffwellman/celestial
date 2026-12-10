@@ -559,6 +559,11 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
         }
         t.product = product;
         t.workspace = cfg.workspace;
+        // ONE AT A TIME: each run has the product's whole budget, so a peer
+        // has one unfinished task for a product, as the owner's own ask has
+        if let Some(o) = runs::open_sibling(&t, true) {
+            return Err(RpcErr(UNSUPPORTED, runs::one_at_a_time(&o)));
+        }
         t.set_status(
             store::SUBMITTED,
             &format!(
