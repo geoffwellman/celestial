@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -723,7 +723,9 @@ for n in $(registry_names); do p="$(registry_path "$n")" && [ -n "$p" ] && print
         .map(|_| ())
     }
 
-    fn late(&mut self) -> bool {
-        self.until.is_some_and(|u| Instant::now() >= u)
+    fn left(&mut self) -> Duration {
+        self.until.map_or(Duration::MAX, |u| {
+            u.saturating_duration_since(Instant::now())
+        })
     }
 }

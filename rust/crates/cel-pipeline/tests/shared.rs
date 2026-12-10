@@ -283,6 +283,8 @@ struct Fake {
     ended: Vec<JobEnd>,
     /// What each PR (`<repo>#<n>`) left.
     reviewed: HashMap<String, Reviewed>,
+    /// When the dispatcher's time in this tick is spent; none: never.
+    until: Option<std::time::Instant>,
 }
 
 impl Hands for Fake {
@@ -404,8 +406,10 @@ impl Dispatch for Fake {
         }
         Ok(())
     }
-    fn late(&mut self) -> bool {
-        false
+    fn left(&mut self) -> std::time::Duration {
+        self.until.map_or(std::time::Duration::MAX, |u| {
+            u.saturating_duration_since(std::time::Instant::now())
+        })
     }
 }
 
@@ -1001,6 +1005,76 @@ fn a_jobs_number_is_unique_box_wide_across_products() {
     dispatch(&mut f, t + 11);
     assert_eq!(f.launched.last().unwrap().seq, 3);
     assert_eq!(f.launched.last().unwrap().product, "widget");
+}
+
+// THE DISPATCHER'S PASS KEEPS TO ITS TIME (docs/shared-agents.md "How a job
+// runs"): an agent whose dispatch lock another holds is waited for only as
+// long as the tick has left, never the lock's own 30 seconds, so a tick
+// returns within its time - launching the other agent's job when it comes
+// first, and saying the agent it could not reach is passed over next tick.
+#[test]
+fn a_held_dispatch_lock_keeps_the_dispatcher_to_its_time() {
+    let place = Place::new("cap");
+    let mut f = fake(&place, 1);
+    let mut d = place.declared(1);
+    if let Ok(a) = d.agents.as_mut() {
+        a.push(SharedAgent {
+            name: "qa".into(),
+            kind: SharedKind::Qa,
+            focus: Some("browser".into()),
+            about: None,
+            concurrency: 1,
+        });
+    }
+    f.declared = Some(d.clone());
+    let t = t0();
+    new_run(&place, "widget", "widget#7", &head(1), "plan");
+    pass(&place, "widget", &mut f, t);
+    let hold = |name: &str| {
+        let lf = jobs::box_dir(&d.file, name).join("dispatch.lock");
+        let held = cel_format::lock::open_append(&lf).unwrap();
+        assert!(cel_format::lock::try_lock(&held).unwrap());
+        held
+    };
+    let pass_within = |f: &mut Fake, secs: u64| {
+        let began = std::time::Instant::now();
+        f.until = Some(began + std::time::Duration::from_secs(secs));
+        let did = jobs::tick(&d, f, t + 1).unwrap();
+        let took = began.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(secs + 3),
+            "the tick took {took:?}: {did:?}"
+        );
+        did
+    };
+    let said = |r: &Result<Vec<String>, String>| match r {
+        Ok(v) => v.join(" / "),
+        Err(e) => e.clone(),
+    };
+    // the agent it reaches first is held: it waits out the tick's time,
+    // and the one after it is passed over next tick
+    let held = hold("reviewer");
+    let did = pass_within(&mut f, 1);
+    assert_eq!(did.len(), 2, "{did:?}");
+    assert!(
+        said(&did[0].1).contains("its time in this tick ran out waiting for"),
+        "{did:?}"
+    );
+    assert_eq!(did[1].0, "qa");
+    assert!(said(&did[1].1).contains("passed over next tick"), "{did:?}");
+    assert!(f.launched.is_empty());
+    drop(held);
+    // the one after it is held: the first launches its job, and the tick
+    // still returns within its time
+    let held = hold("qa");
+    let did = pass_within(&mut f, 1);
+    assert_eq!(f.launched.len(), 1, "{did:?}");
+    assert_eq!(f.launched[0].product, "widget");
+    assert!(
+        said(&did[1].1).contains("its time in this tick ran out waiting for"),
+        "{did:?}"
+    );
+    drop(held);
 }
 
 // A JOB HANDS OVER AND IS JUDGED THROUGH THE PATHS EVERY STEP TAKES

@@ -386,8 +386,10 @@ _steward_checkpoint_labels() {
 # of its long-lived agent. Then the box's dispatcher (`cel shared tick`,
 # docs/shared-agents.md "How a job runs"), once for the whole box: each
 # shared agent's jobs, which those passes queued, launched in their
-# products' turns. Best effort: what it cannot do now it does next tick, so
-# it never ends the tick.
+# products' turns. Its pass keeps to its own 20 seconds - no lock is waited
+# for past them - and is stopped at 60 (a launch or a read already begun may
+# take its 30 past the cap). Best effort: what it cannot do now it does next
+# tick, so it never ends the tick.
 _steward_pipeline_runs() {
   local ws wsdir
   "$CEL_ROOT/bin/cel" a2a start-runs \
@@ -398,7 +400,7 @@ _steward_pipeline_runs() {
     ( cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline tick ) \
       || c_warn "steward: the run engine did not pass over every run in $ws - it runs again next tick"
   done
-  "$CEL_ROOT/bin/cel" shared tick \
+  /usr/bin/timeout --kill-after=5 60 "$CEL_ROOT/bin/cel" shared tick \
     || c_warn "steward: the shared agents' dispatcher did not pass over every agent - it runs again next tick"
   return 0
 }

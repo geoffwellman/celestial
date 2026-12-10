@@ -630,18 +630,27 @@ pub(crate) struct Record<S> {
 
 impl<S: Events> Record<S> {
     pub(crate) fn open(path: PathBuf, now: i64) -> Result<Record<S>, String> {
+        Self::open_within(path, now, LOCK_WAIT)
+    }
+
+    /// [`Record::open`], waiting no longer than `wait` for its lock.
+    pub(crate) fn open_within(
+        path: PathBuf,
+        now: i64,
+        wait: Duration,
+    ) -> Result<Record<S>, String> {
         if let Some(d) = path.parent() {
             fs::create_dir_all(d).map_err(|e| format!("cannot make {}: {e}", d.display()))?;
         }
         let file =
             lock::open_append(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        if !lock::lock_within(&file, LOCK_WAIT)
+        if !lock::lock_within(&file, wait)
             .map_err(|e| format!("cannot lock {}: {e}", path.display()))?
         {
             return Err(format!(
                 "another writer has held {} for {}s",
                 path.display(),
-                LOCK_WAIT.as_secs()
+                wait.as_secs()
             ));
         }
         let text = fs::read_to_string(&path)

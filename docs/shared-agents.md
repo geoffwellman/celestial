@@ -229,7 +229,10 @@ lock):
    two sessions. A refusal - the budget, the memory floor - writes nothing
    in any product's record and keeps its turn; it is said once, until its
    reason changes. While the owner has stopped the agent it launches
-   nothing. The dispatcher's pass has its own time cap inside the tick.
+   nothing. The dispatcher's pass keeps to 20 seconds of the tick: it
+   waits for no lock past them (an agent's `dispatch.lock`, a product's
+   record), and an agent it has not reached by then is passed over next
+   tick, said once. The steward stops the whole command at 60 seconds.
 3. **Started, by the run engine.** Once the launch has ended well and its
    session's runtime runs, the record says `started` and the step starts:
    its step key is given to the job's mailbox - the PR's alias, not

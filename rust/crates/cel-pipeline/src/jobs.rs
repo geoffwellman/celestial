@@ -520,8 +520,10 @@ pub trait Dispatch {
     /// the launch's own template (lib/run.sh `_run_shared_memory`) - and
     /// never writes over one.
     fn memory(&mut self, ws: &Path, name: &str, product: &str) -> Result<(), String>;
-    /// Is the dispatcher's time in this tick spent? Nothing more launches.
-    fn late(&mut self) -> bool;
+    /// What is left of the dispatcher's time in this tick: none once it is
+    /// spent, when nothing more launches - and no lock is waited for
+    /// longer than this.
+    fn left(&mut self) -> Duration;
 }
 
 /// One product's record of an agent, as the dispatcher reads it.
@@ -606,8 +608,10 @@ pub fn order(ps: &[Product]) -> Vec<(usize, JobId)> {
 /// be passed over.
 pub type Passed = Vec<(String, Result<Vec<String>, String>)>;
 
-/// THE BOX'S DISPATCHER, ONE PASS FOR EVERY DECLARED AGENT ([`dispatch`]).
-/// Each: (agent, what it did, or why it could not be passed over).
+/// THE BOX'S DISPATCHER, ONE PASS FOR EVERY DECLARED AGENT ([`dispatch`]),
+/// within its time in the tick: once that is spent, the agents it has not
+/// reached are passed over next tick, said once. Each: (agent, what it
+/// did, or why it could not be passed over).
 pub fn tick(d: &Declared, hands: &mut dyn Dispatch, now: i64) -> Result<Passed, String> {
     let agents = d.agents.as_ref().map_err(|why| {
         format!(
@@ -620,7 +624,21 @@ pub fn tick(d: &Declared, hands: &mut dyn Dispatch, now: i64) -> Result<Passed, 
         return Ok(out);
     }
     let wss = hands.workspaces()?;
-    for a in agents {
+    for (n, a) in agents.iter().enumerate() {
+        if hands.left().is_zero() {
+            let rest: Vec<String> = agents[n..]
+                .iter()
+                .map(|a| format!("shared:{}", a.name))
+                .collect();
+            out.push((
+                a.name.clone(),
+                Ok(vec![format!(
+                    "the dispatcher's time in this tick was spent before it reached {}: passed over next tick",
+                    rest.join(", ")
+                )]),
+            ));
+            break;
+        }
         out.push((a.name.clone(), dispatch(a, &d.file, &wss, hands, now)));
     }
     Ok(out)
@@ -651,16 +669,23 @@ pub fn dispatch(
     fs::create_dir_all(&bd).map_err(|e| format!("cannot make {}: {e}", bd.display()))?;
     let lf = bd.join(DISPATCH_LOCK);
     let held = lock::open_append(&lf).map_err(|e| format!("cannot open {}: {e}", lf.display()))?;
-    if !lock::lock_within(&held, LOCK_WAIT)
-        .map_err(|e| format!("cannot lock {}: {e}", lf.display()))?
-    {
+    // never waited for past the tick's time
+    let wait = LOCK_WAIT.min(hands.left());
+    if !lock::lock_within(&held, wait).map_err(|e| format!("cannot lock {}: {e}", lf.display()))? {
+        if wait < LOCK_WAIT {
+            return Ok(vec![format!(
+                "its time in this tick ran out waiting for {}, which another dispatcher holds: it goes on next tick",
+                lf.display()
+            )]);
+        }
         return Err(format!(
             "another dispatcher has held {} for {}s",
             lf.display(),
             LOCK_WAIT.as_secs()
         ));
     }
-    let mut b: Record<BoxRecord> = Record::open(bd.join(EVENTS), now)?;
+    let mut b: Record<BoxRecord> =
+        Record::open_within(bd.join(EVENTS), now, LOCK_WAIT.min(hands.left()))?;
     let mut said = Vec::new();
     if let Some(at) = b.st.stopped.clone() {
         hold(
@@ -685,7 +710,7 @@ pub fn dispatch(
         let Some((i, id)) = next else {
             break;
         };
-        if hands.late() {
+        if hands.left().is_zero() {
             said.push("its time in this tick is spent: it goes on next tick".into());
             break;
         }
@@ -697,7 +722,11 @@ pub fn dispatch(
         let (who, ws) = (format!("{}'s {}", p.ws, p.product), p.dir.clone());
         // the job is read again, under its record's lock: still waiting,
         // and its run still waiting for it
-        let mut rec = open(&ws, &a.name, &p.product, now)?;
+        let mut rec: Record<Jobs> = Record::open_within(
+            product_dir(&ws, &a.name, &p.product).join(EVENTS),
+            now,
+            LOCK_WAIT.min(hands.left()),
+        )?;
         let still = rec
             .st
             .job(&id)
