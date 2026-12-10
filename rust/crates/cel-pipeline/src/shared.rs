@@ -9,7 +9,8 @@
 //! check the name and its kind against this file ([`Declared`]). A run that
 //! reaches such a step queues its job in the product's record of the agent,
 //! and the box's dispatcher, `cel shared tick`, launches each in its turn
-//! ([`crate::jobs`]).
+//! ([`crate::jobs`]). The owner stops and starts an agent (`cel shared
+//! stop`, `start`), and `cel shared list` says what each is doing.
 
 use std::path::{Path, PathBuf};
 
