@@ -601,6 +601,10 @@ fn at(
     if st.steps[i].status == StepStatus::Running {
         return collect(run, st, i, now, cards, hands, said, ended);
     }
+    // a run the owner ended starts nothing: the engine ends it
+    if st.stopped.is_some() {
+        return Vec::new();
+    }
     // a run at a limit starts nothing: the engine parks it there
     if st.limit_before(i).is_some() {
         return Vec::new();
@@ -1234,11 +1238,23 @@ pub(crate) fn exit_of(dir: &Path, started: Option<i64>, now: i64, what: &str) ->
     }
 }
 
+/// Why the running round of step `i` is over at `now`: the run the owner
+/// ended ([`timed_out`] otherwise). A round of a run the owner ended is
+/// stopped as one past its timeout is - all but a sandbox's command, which
+/// its sandbox ends ([`timed_out`] alone): stopping it from here would lose
+/// what the sandbox spent.
+fn overdue(st: &RunState, i: usize, now: i64, grace: i64) -> Option<String> {
+    if let Some(s) = &st.stopped {
+        return Some(format!("the owner ended the run on card {}", s.card));
+    }
+    timed_out(st, i, now, grace)
+}
+
 /// Why the running round of step `i` is past its timeout at `now` (by
 /// `grace` seconds or more): the step, its timeout and where the file sets
 /// it, and when the round started. None while it is within it, and for an
 /// owner decision, which has none.
-fn overdue(st: &RunState, i: usize, now: i64, grace: i64) -> Option<String> {
+fn timed_out(st: &RunState, i: usize, now: i64, grace: i64) -> Option<String> {
     let p = &st.pipeline.steps[i];
     let limit = i64::from(st.pipeline.timeout_minutes(i)?) * 60;
     let started = st.steps[i].started_at.as_deref()?;
@@ -1679,9 +1695,14 @@ fn collect(
             let code = match exit_of(&dir, since, now, "command") {
                 Exit::Running => {
                     // a sandbox stops its own command at the timeout, and
-                    // then says what it spent: it has until the grace to
-                    let grace = if in_sandbox { SANDBOX_GRACE_SECS } else { 0 };
-                    let Some(why) = overdue(st, i, now, grace) else {
+                    // then says what it spent: it has until the grace to -
+                    // a run the owner ended too, so its spend is kept
+                    let why = if in_sandbox {
+                        timed_out(st, i, now, SANDBOX_GRACE_SECS)
+                    } else {
+                        overdue(st, i, now, 0)
+                    };
+                    let Some(why) = why else {
                         return Vec::new();
                     };
                     let stopped = match hands.stop(&unit(&st.product, &st.id, &id, round), &dir) {

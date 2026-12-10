@@ -707,6 +707,7 @@ fields:
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
 | `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
 | `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on: at `ask` or `park`, or at an owner decision while it runs. The latest filed since the run got there (or the step started) is the one it waits on. |
+| `stopped` | `card`, `via`, `note` | The owner ended the run ([Ending a run](#ending-a-run)): his answer **end it** on a card that asked him whether to - another app asking to stop the run it asked for, or a run whose task that app canceled. Written only by the run engine, as `owner`, from a person's answer: `card` is that card, `via` how he answered it, `note` why he was asked. From then no step starts and the run moves only to `done`. |
 | `truncated` | `bytes` | The log's last line was torn by a crash, every line before it whole: cel cut those `bytes` off and wrote this in their place ([Halted runs](#halted-runs)). Written by `cel`, never by a caller. |
 
 **An adopted line says so.** The events `cel pipeline adopt` writes for an
@@ -977,6 +978,32 @@ torn line off and writes a `truncated` event (with the bytes it dropped) in
 its place, and the run goes on. The event that line was writing is lost,
 as the crash left it; its writer did not see it written. A torn line after
 any other problem is not cut: it is one more problem, and the run halts.
+
+### Ending a run
+
+**The owner can end a run wherever it is**, on a card that asks him
+whether to: another app asking over A2A to stop the run it asked for, or a
+run made for a task that app canceled before the run was linked to it
+([a2a.md](a2a.md#a-task-for-a-product-is-a-run)). Its options are **end
+it** and **keep it running**; only a person's answer counts, as for every
+card. On **end it** the run's log gets a `stopped` event, by `owner`,
+naming the card, how he answered it and why he was asked - so the record
+says who ended it - and then:
+
+- **between steps, waiting or parked**, it moves to `done` at once (the
+  move's `reason`: "the owner ended it on card ...");
+- **at an owner decision**, that step fails with the same reason, its card
+  no longer holds the run, and it moves to `done`;
+- **while a step runs**, the step is stopped on the engine's next pass as
+  one past its timeout is - its command stopped, a one-time agent shut
+  down, what it spent read - and the run moves to `done` then. A command
+  in a sandbox is left for its sandbox to end (at its timeout at the
+  latest), so what it spent is still read and recorded. No step starts
+  after the `stopped` event.
+
+A halted run stays halted for good, as **end** on its own card leaves it.
+`cel pipeline run show` shows the run `done`; an A2A task that is the run
+reads `CANCELED`. **Keep it running** changes nothing.
 
 ### Showing a run
 

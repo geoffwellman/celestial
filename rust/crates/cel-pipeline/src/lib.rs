@@ -45,7 +45,7 @@ pub use hands::Host;
 pub use model::*;
 pub use run::{
     is_run_id, runs_dir, A2aTask, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision,
-    Parked, Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Verdict, A2A,
-    ADOPT, EVENTS, HALT, SPEND_FLOOR_USD,
+    Parked, Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Stop, Verdict,
+    A2A, ADOPT, EVENTS, HALT, SPEND_FLOOR_USD,
 };
 pub use ty::{is_word, Ty};

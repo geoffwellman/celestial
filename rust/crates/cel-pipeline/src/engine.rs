@@ -89,14 +89,14 @@ fn by_person(via: Option<&str>) -> bool {
 }
 
 /// What the engine makes of an answer: a person's, or why it is none.
-pub(crate) enum Heard {
+pub enum Heard {
     Open,
     Chose(String, String),
     Closed(String),
     NotAPerson(String),
 }
 
-pub(crate) fn heard(a: Answer) -> Heard {
+pub fn heard(a: Answer) -> Heard {
     match a {
         Answer::Open => Heard::Open,
         Answer::Chose { via, .. } | Answer::Closed { via, .. } if !by_person(via.as_deref()) => {
@@ -108,7 +108,7 @@ pub(crate) fn heard(a: Answer) -> Heard {
 }
 
 /// The note on a new card when the last was answered not by a person.
-pub(crate) fn not_a_person(card: &str, via: &str) -> String {
+pub fn not_a_person(card: &str, via: &str) -> String {
     format!(
         "Card {card} was answered via {via}, not by a person: only a person's answer moves the run, so a person must answer this one."
     )
@@ -157,7 +157,7 @@ impl CardAsk {
 }
 
 /// Is the owner's answer `name`?
-pub(crate) fn is(answer: &str, name: &str) -> bool {
+pub fn is(answer: &str, name: &str) -> bool {
     answer.trim().eq_ignore_ascii_case(name)
 }
 
@@ -390,10 +390,13 @@ fn decided_note(name: &str, card: &str) -> String {
 
 /// The card on which the owner stopped a run that is done: his `stop`,
 /// when that is how it ended - not by its last step, nor by his `go on`
-/// past it.
+/// past it - or the card on which he ended it ([`end`]).
 pub fn stopped_on(st: &RunState) -> Option<String> {
     if st.at != Position::Done {
         return None;
+    }
+    if let Some(s) = &st.stopped {
+        return Some(s.card.clone());
     }
     let d = st.decisions.last()?;
     let card = d.card.clone()?;
@@ -404,8 +407,115 @@ pub fn stopped_on(st: &RunState) -> Option<String> {
     .then_some(card)
 }
 
+/// THE OWNER ENDS A RUN (docs/pipelines.md "Ending a run"): his answer
+/// on card `card`, given `via` a person's way, which asked him whether to
+/// end it because `why` - another app asked to stop the run it asked for,
+/// or canceled its task before the run was linked to it. The run's record
+/// says so, by owner ([`Event::Stopped`]), and the run goes to done now
+/// when no step of it runs; a running step is stopped first, on the
+/// steward's next pass, as one past its timeout is ([`steps::work`]),
+/// and the run goes to done then. An owner decision running is simply
+/// let go: its card no longer holds the run. A run halted over its record
+/// stays halted for good, as `end` on its own card leaves it. What it did,
+/// in words.
+pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<String, RunError> {
+    let name = format!("{} run {}", run.product(), run.id());
+    let halted = run.with_lock(|f, bytes| {
+        let bytes = run.heal(f, bytes, now)?;
+        let st = replay(run.product(), run.id(), &bytes, true)?;
+        if st.at == Position::Done {
+            return Ok(Some(format!("{name} is done already: nothing to end")));
+        }
+        let m = run.halt()?;
+        if st.problems.is_empty() && m.is_none() {
+            return Ok(None);
+        }
+        if m.as_ref().is_some_and(|m| m.ended) {
+            return Ok(Some(format!("{name} is halted for good already")));
+        }
+        run.set_halt(
+            Some(&Halt {
+                card: m.as_ref().and_then(|m| m.card.clone()),
+                at: m.map_or_else(|| time::iso_local(now), |m| m.at),
+                ended: true,
+            }),
+            &st.problems,
+        )?;
+        Ok(Some(format!(
+            "the owner ended {name} on card {card}: it was halted over its record, and stays halted for good"
+        )))
+    })?;
+    if let Some(line) = halted {
+        return Ok(line);
+    }
+    let mut said = Vec::new();
+    let (st, _) = run.write_as(now, true, |st| {
+        if st.stopped.is_some() || st.at == Position::Done {
+            return Ok::<_, RunError>(Vec::new());
+        }
+        let mut out = vec![(
+            "owner".to_string(),
+            Event::Stopped {
+                card: card.into(),
+                via: Some(via.into()),
+                note: Some(why.into()),
+            },
+        )];
+        out.extend(ending(st, card, &mut said));
+        Ok(out)
+    })?;
+    Ok(match (st.at, &st.stopped) {
+        (Position::Done, Some(s)) if s.card == card => {
+            format!("the owner ended {name} on card {card}: it is done")
+        }
+        (Position::Step(i), Some(s)) if s.card == card => format!(
+            "the owner ended {name} on card {card}: {} is running, and is stopped on the steward's next pass",
+            st.pipeline.steps[i].id
+        ),
+        (_, Some(s)) => format!("{name} was ended already, on card {}", s.card),
+        _ => format!("{name} is done already: nothing to end"),
+    })
+}
+
+/// A run the owner ended ([`end`]): to done once no step of it runs. An
+/// owner decision running is let go; any other running step is stopped by
+/// its kind first ([`steps::work`]), and the run waits for that.
+fn ending(st: &RunState, card: &str, said: &mut Vec<String>) -> Vec<(String, Event)> {
+    let reason = format!("the owner ended it on card {card}");
+    let mut out = Vec::new();
+    match st.at {
+        Position::Done => return out,
+        Position::Step(i) if st.steps[i].status == StepStatus::Running => {
+            if !st.owner_decision(i) {
+                return out;
+            }
+            out.push(engine(Event::Failed {
+                step: st.pipeline.steps[i].id.clone(),
+                reason: reason.clone(),
+            }));
+        }
+        _ => {}
+    }
+    said.push(format!(
+        "the owner ended it on card {card}: moved {} > done",
+        st.name_of(st.at)
+    ));
+    out.push(engine(Event::Moved {
+        to: st.name_of(Position::Done).to_string(),
+        rule: None,
+        cond: None,
+        reason: Some(reason),
+        limit: None,
+        then: None,
+    }));
+    out
+}
+
 /// What the engine writes for a run that is not halted, as `st` stands.
 fn decide(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(String, Event)> {
+    if let Some(s) = &st.stopped {
+        return ending(st, &s.card, said);
+    }
     match st.at {
         Position::Done => Vec::new(),
         Position::Ask | Position::Park => at_wait(st, cards, said),

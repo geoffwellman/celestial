@@ -211,6 +211,20 @@ pub enum Event {
     /// id (`cel decide`'s). The latest one filed since the run got there is
     /// the one the run waits on.
     Card { card: String },
+    /// THE OWNER ENDED THE RUN (docs/pipelines.md "Ending a run"): his
+    /// answer on a card that asked him whether to end it - another app
+    /// asking to stop the run it asked for, or a run whose task that app
+    /// canceled - by any of the run's positions but done. Written by
+    /// `owner`, and only by the run engine ([`crate::engine::end`]): it
+    /// names the card and how he answered it (`via`, a person's way:
+    /// [`PERSON_VIAS`]) and, in `note`, why he was asked. From then the
+    /// run starts no step and moves only to `done`; a step running then is
+    /// stopped first, as one past its timeout is.
+    Stopped {
+        card: String,
+        via: Option<String>,
+        note: Option<String>,
+    },
     /// A bill for a step's round that has already ended, arriving while
     /// the run waits (`ask`, `park`) or is done: it counts toward the
     /// run's cost and never moves the run.
@@ -308,6 +322,7 @@ impl Event {
             Event::Moved { .. } => "moved",
             Event::Decided { .. } => "decided",
             Event::Card { .. } => "card",
+            Event::Stopped { .. } => "stopped",
             Event::LateCost { .. } => "late_cost",
             Event::Truncated { .. } => "truncated",
         }
@@ -381,6 +396,11 @@ impl Event {
                 put("via", opt(via));
             }
             Event::Card { card } => put("card", card.clone().into()),
+            Event::Stopped { card, via, note } => {
+                put("card", card.clone().into());
+                put("via", opt(via));
+                put("note", opt(note));
+            }
             Event::LateCost { step, usd, note } => {
                 put("step", step.clone().into());
                 put("usd", Value::from(*usd));
@@ -463,6 +483,11 @@ impl Event {
                 via: opt("via"),
             },
             "card" => Event::Card { card: s("card")? },
+            "stopped" => Event::Stopped {
+                card: s("card")?,
+                via: opt("via"),
+                note: opt("note"),
+            },
             "late_cost" => Event::LateCost {
                 step: s("step")?,
                 usd: o
@@ -574,6 +599,17 @@ pub struct OwnerDecision {
     /// The card it answers, and how the owner answered it.
     pub card: Option<String>,
     pub via: Option<String>,
+    pub by: String,
+    pub at: String,
+}
+
+/// The owner's end of a run ([`Event::Stopped`]): the card he answered, how,
+/// why he was asked, and who wrote it, when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub card: String,
+    pub via: Option<String>,
+    pub note: Option<String>,
     pub by: String,
     pub at: String,
 }
@@ -737,6 +773,9 @@ pub struct RunState {
     pub adopted: Option<Adopted>,
     /// The A2A task it was started for, when another app asked for it.
     pub a2a: Option<A2aTask>,
+    /// The owner's end of it, once he has ended it: it starts no step and
+    /// goes only to done.
+    pub stopped: Option<Stop>,
     /// The step the run is at has ended (returned, failed or been skipped)
     /// since the run got to it.
     ended_here: bool,
@@ -1304,6 +1343,12 @@ impl RunState {
             Event::Started { step, .. } => {
                 let i = self.step_index(step)?;
                 self.must_be_at(i, "starts")?;
+                if let Some(s) = &self.stopped {
+                    return Err(format!(
+                        "the owner ended the run on card {}: no step starts",
+                        s.card
+                    ));
+                }
                 let s = &mut self.steps[i];
                 if s.status == StepStatus::Running {
                     return Err(format!("{step} is already running (round {})", s.rounds));
@@ -1444,6 +1489,45 @@ impl RunState {
             } => {
                 let target = self.position(to)?;
                 let from = self.at;
+                if let Some(s) = &self.stopped {
+                    if target != Position::Done {
+                        return Err(format!(
+                            "the owner ended the run on card {}: it goes only to done, not {to}",
+                            s.card
+                        ));
+                    }
+                    if let Position::Step(j) = from {
+                        if self.steps[j].status == StepStatus::Running {
+                            return Err(format!(
+                                "{} is still running: it is stopped before the run ends",
+                                self.pipeline.steps[j].id
+                            ));
+                        }
+                    }
+                    if rule.is_some() || limit.is_some() {
+                        return Err(
+                            "the owner ended the run: it goes to done by no rule and at no limit"
+                                .into(),
+                        );
+                    }
+                    self.moves.push(Move {
+                        from,
+                        to: target,
+                        rule: None,
+                        cond: None,
+                        reason: reason.clone(),
+                        limit: None,
+                        then: None,
+                        by: by.to_string(),
+                        at: at.to_string(),
+                    });
+                    self.at = target;
+                    self.ended_here = false;
+                    self.decided = None;
+                    self.card = None;
+                    self.parked = None;
+                    return Ok(());
+                }
                 if cond.is_some() && rule.is_none() {
                     return Err(
                         "if names the rule that moved the run: a move with no rule has no if"
@@ -1591,6 +1675,33 @@ impl RunState {
                     ));
                 }
                 self.card = Some(card.clone());
+            }
+            Event::Stopped { card, via, note } => {
+                if by != "owner" {
+                    return Err(format!(
+                        "ending a run is the owner's: it is written by owner, not {by}"
+                    ));
+                }
+                if !via.as_deref().is_some_and(|v| PERSON_VIAS.contains(&v)) {
+                    return Err(format!(
+                        "ending a run is a person's answer (via {}), not via {}",
+                        PERSON_VIAS.join(", "),
+                        via.as_deref().unwrap_or("nothing said")
+                    ));
+                }
+                if let Some(s) = &self.stopped {
+                    return Err(format!(
+                        "the owner ended the run already, on card {}",
+                        s.card
+                    ));
+                }
+                self.stopped = Some(Stop {
+                    card: card.clone(),
+                    via: via.clone(),
+                    note: note.clone(),
+                    by: by.to_string(),
+                    at: at.to_string(),
+                });
             }
         }
         Ok(())
@@ -2681,13 +2792,16 @@ impl Run {
                         .is_ok_and(|i| st.owner_decision(i)),
                     _ => false,
                 };
-                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait || answers) {
+                let owners = matches!(ev, Event::Decided { .. } | Event::Stopped { .. });
+                if !engine && (owners || leaves_wait || answers) {
                     return Err(refuse(format!(
                         "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
                         if leaves_wait {
                             "a move out of ask or park"
                         } else if answers {
                             "an owner decision's answer"
+                        } else if matches!(ev, Event::Stopped { .. }) {
+                            "the owner's end of the run"
                         } else {
                             "the owner's decision"
                         }
@@ -2982,6 +3096,7 @@ fn created(
         card: None,
         parked: None,
         halt: None,
+        stopped: None,
         log: vec![logged(1, at, by, "run_created", body, "")],
         adopted,
         a2a,

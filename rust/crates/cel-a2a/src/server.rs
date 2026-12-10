@@ -24,8 +24,10 @@
 //!   `: keepalive` comment every 15 s; it ends at COMPLETED,
 //!   INPUT_REQUIRED, FAILED or CANCELED. A dropped stream loses nothing:
 //!   GetTask (or SubscribeToTask) reads the same file, after a restart too.
-//! * CancelTask cancels and mails core; a task that is a run is not the
-//!   peer's to cancel. Push notifications are not offered.
+//! * CancelTask cancels and mails core. A task that is a run is not the
+//!   peer's to end: its cancel asks the owner, on one card the steward
+//!   files (runs.rs), and the task says what he chose. Push notifications
+//!   are not offered.
 
 use crate::store::{self, Task};
 use crate::{card, mail, runs};
@@ -820,16 +822,17 @@ fn cancel_locked(peer: &str, tid: &str) -> Result<Task, RpcErr> {
         ));
     }
     // A RUN IS NOT A PEER'S TO END: it ends by its pipeline, or by the
-    // owner's own `stop` on one of its decision cards, and by nothing else -
-    // the owner's own ask has no other way to end one either.
-    if let Some(r) = &t.run {
-        return Err(RpcErr(
-            NOT_CANCELABLE,
-            format!(
-                "task {tid} is {} run {}, which ends only by its pipeline or by the owner's own answer (stop) on one of its decision cards: ask the owner",
-                r.product, r.id
-            ),
-        ));
+    // owner's own answer on a card, and by nothing else - the owner's own
+    // ask has no other way to end one either. The peer's cancel asks him,
+    // once: the steward files his card (runs::start_runs), and the task
+    // says he is asked, then what he chose.
+    if t.run.is_some() {
+        if runs::ask_to_stop(&mut t) {
+            store::audit(json!({"by": peer, "verb": "cancel", "task": tid,
+                "run": t.run.as_ref().map(|r| r.id.clone()), "decision": "owner-asked"}));
+        }
+        store::save_task(&t)?;
+        return Ok(t);
     }
     t.set_status(store::CANCELED, &format!("Canceled by {peer}."));
     store::save_task(&t)?;

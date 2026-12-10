@@ -84,7 +84,7 @@ JSON-RPC 2.0 at `POST /` (A2A v1.0 method names), and the Agent Card at
 | `SendMessage` | A new task (or, with `taskId`, more input for one) is mailed to core. With `metadata.product` naming a product, a new task is a run of that product's pipeline instead ([below](#a-task-for-a-product-is-a-run)). Waits until the task completes or asks, at most 10 minutes; `configuration.returnImmediately: true` returns the task at once. |
 | `SendStreamingMessage` | The same, then the task's events over SSE until it completes, fails, is canceled or asks. |
 | `GetTask` | The task: its status, artifacts and history (`historyLength` limits it). |
-| `CancelTask` | Cancels the task and mails core that it was canceled. A finished task cannot be canceled, and neither can a task that is a run. |
+| `CancelTask` | Cancels the task and mails core that it was canceled. A finished task cannot be canceled. A task that is a run is not canceled: the owner is asked whether its run ends ([below](#a-task-for-a-product-is-a-run)). |
 | `SubscribeToTask` | The stream again, for a task still open. |
 | `ListTasks` | The peer's tasks, newest first; `contextId` and `status` filter them. |
 
@@ -201,7 +201,8 @@ word; anything else is `-32602`.
 | `halted`, its card about its record filed | `INPUT_REQUIRED`, the card's question |
 | `halted`, that card not filed yet | `WORKING` |
 | `halted` for good (the owner ended it) | `FAILED` |
-| `done` by the owner's `stop` on one of its cards | `CANCELED` |
+| ended by the owner, the step it was at still being stopped | `WORKING` |
+| `done` by the owner's `stop` on one of its cards, or his end of it | `CANCELED` |
 | `done` | `COMPLETED`, with its artifacts |
 | its record gone, or it could not be started | `FAILED` |
 
@@ -222,13 +223,27 @@ word; anything else is `-32602`.
   `output`, as the step that handed it over last gave it (a `pr` field is
   the PR as the run holds it, `<repo>#<n>`), and one `verdicts` artifact:
   each verdict on its steps, with its head, who gave it and its note.
-* **A run is not the peer's to cancel.** `CancelTask` on a task that is a
-  run is `-32002`: a run ends by its pipeline, or by the owner's own `stop`
-  on one of its cards, and by nothing else - the owner's own ask has no
-  other way to end one either. A task whose run has not started yet is
-  canceled, and no run is started for it. A run made for it all the same
-  (a stop between making it and linking it, then the cancel) is linked to
-  it on the next pass, and the owner is told on a card naming the run.
+* **A run is not the peer's to cancel: its cancel asks the owner.**
+  `CancelTask` on a task that is a run returns the task as it is, its
+  status message saying the owner is being asked to stop the run; the
+  run goes on. The steward's next `cel a2a start-runs` files one card for
+  him - "The ff app asks to stop widget run ...", with **end it** and
+  **keep it running** - and keeps its id on the task: a repeated cancel
+  files no second card, and nor does one after he has answered. Only a
+  person's answer counts (his shell, the dashboard, Focus Flow, voice): no
+  agent can answer a card (`cel decide answer` refuses one), and an answer
+  relayed through core files the card again, saying a person must answer.
+  **End it** ends the run ([Ending a run](pipelines.md#ending-a-run)), its
+  record naming him and the card; the task then goes to `CANCELED` ("The
+  owner stopped widget run ... on his decision card ..."). **Keep it
+  running** leaves the run as it is, and the task's status message says
+  he kept it running. Either way GetTask and the stream say so. The peer
+  gets no more than the owner's own ask: nothing else ends a run.
+* A task whose run has not started yet is canceled, and no run is started
+  for it. A run made for it all the same (a stop between making it and
+  linking it, then the cancel) is linked to it on the next pass, and the
+  owner is asked on the same kind of card - "widget run ... was started for
+  a task the ff app canceled" - whose **end it** really ends the run.
 * **Core does not answer it.** `cel a2a reply` and `cel a2a progress`
   refuse a task that is a run: its state is the run's. `cel a2a show` names
   its run.
