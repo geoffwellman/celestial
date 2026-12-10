@@ -3557,3 +3557,170 @@ test_repo_reviewer_screen_text_holds_its_diff_and_the_findings_it_mailed() {
     || { unset CEL_INBOX_DIR; rm -rf "$T"; return 1; }
   unset CEL_INBOX_DIR; rm -rf "$T"
 }
+
+# A SHARED AGENT'S JOB (docs/shared-agents.md "A job's session"): the box
+# declares shared:reviewer and shared:qa (focus browser).
+_shared_box() {
+  mkdir -p "$XDG_DATA_HOME/cel/shared"
+  cat >"$XDG_DATA_HOME/cel/shared/agents.yaml" <<'YAML'
+version: 1
+agents:
+  - name: reviewer
+    kind: reviewer
+    about: Reviews a run's PR at its exact head, for any product.
+  - name: qa
+    kind: qa
+    focus: browser
+    about: Uses the change at its head in a browser.
+YAML
+}
+# <product>'s record of shared:<agent> in workspace <ws> says it is
+# launching job <seq>, <key>.
+_shared_launching() { # <ws> <product> <key> <seq> [agent]
+  local d="$1/.cel/shared/${5:-reviewer}/$2"
+  mkdir -p "$d"
+  jq -cn --arg k "$3" '{event:"queued", run:"r1", step:"review", round:1, key:$k, at:"2026-12-10T10:00:00Z"}' >>"$d/events.jsonl"
+  jq -cn --arg k "$3" --argjson s "$4" '{event:"launching", key:$k, seq:$s, at:"2026-12-10T10:00:01Z"}' >>"$d/events.jsonl"
+}
+# A second workspace, beta, after _ws_pr_fixture's alpha: its one repo (and
+# product) gadget, whose PR 12 is at $GADGET_HEAD; the stand-in forge answers
+# for both.
+_shared_gadget_ws() {
+  T2="$(mktemp -d)"
+  sed -e 's/^name: alpha/name: beta/' -e 's/widget/gadget/g' "$T/workspace.yaml" >"$T2/workspace.yaml"
+  local g=(git -c user.email=t@t -c user.name=t) o="$T2/origin"
+  mkdir -p "$o" && git -C "$o" init -q -b main
+  "${g[@]}" -C "$o" commit -q --allow-empty -m 'gadget base'
+  git -C "$o" checkout -q -b pr-head
+  "${g[@]}" -C "$o" commit -q --allow-empty -m 'the gadget change under review'
+  GADGET_HEAD="$(git -C "$o" rev-parse HEAD)"
+  git -C "$o" update-ref refs/pull/12/head "$GADGET_HEAD"
+  git -C "$o" checkout -q main
+  git clone -q "$o" "$T2/repos/gadget"
+  gh() {
+    case "$*" in
+      *"pr view"*gadget*|*gadget*"pr view"*) jq -n --arg h "$GADGET_HEAD" '{number:12, state:"OPEN", headRefOid:$h, baseRefName:"main"}' ;;
+      *"pr view"*) jq -n --arg h "$HEAD_SHA" '{number:12, state:"OPEN", headRefOid:$h, baseRefName:"main"}' ;;
+      *) return 1 ;;
+    esac
+  }
+}
+# Rex stands in: each launch appends its name, folder and inbox to
+# $T/launches, its whole line (prefix and arguments) to $T/line-<name>, and
+# what its runtime starts with ($T/probe, _probe_runtime) to $T/launch-env.
+_shared_rex_capture() {
+  _rex_preflight() { :; }
+  _rex_launch() {
+    printf '%s\t%s\t%s\n' "$1" "$3" "${_REX_INBOX:-}" >>"$T/launches"
+    printf '%s\n' "$5 ${*:6}" >"$T/line-$1"
+    bash -c "$5 $T/probe" && cat "$T/agent-env" >>"$T/launch-env" && printf '\n' >>"$T/launch-env"
+    _REX_PANE=rex/s1/b1
+  }
+}
+_shared_clean() { rm -rf "$T2"; _ws_gateway_clean; }
+
+# ONE JOB, ONE PRODUCT'S: a job of shared:reviewer launched for widget (in
+# alpha) and one for gadget (in beta) each stand in their own product's
+# folder - Rex label <name>-j<seq>, checkout <ws>/.cel/shared/reviewer/
+# <product>/<seq>/job/review at the job's head, PI_MEMORY_DIR in the job's
+# folder, the PR's review alias as inbox, a brief naming the product, the
+# agent's about and the product's memory file - and nothing of the other's
+# reaches its launch line, brief or memory. A memory file the product has is
+# never written over.
+test_shared_job_launch_is_its_products_alone_in_each_workspace() {
+  _ws_pr_fixture; _shared_box; _shared_gadget_ws; _shared_rex_capture
+  _probe_runtime "$T/agent-env" CEL_ROLE CEL_WORKSPACE CEL_INBOX_ME CEL_REVIEW_CHECKOUT PI_MEMORY_DIR CEL_SHARED_AGENT
+  local out W="$T/.cel/shared/reviewer/widget" G="$T2/.cel/shared/reviewer/gadget" planted='- widget-planted-convention: the retry loop backs off twice'
+  _shared_launching "$T" widget "widget#12@$HEAD_SHA" 3
+  _shared_launching "$T2" gadget "gadget#12@$GADGET_HEAD" 4
+  printf '# Memory\n%s\n' "$planted" >"$W/MEMORY.md"
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --shared reviewer --session-backend rex 2>&1)" \
+    || { echo "widget's job did not launch: $out"; _shared_clean; return 1; }
+  out="$(cd "$T2" && _cmd_run_in_subshell reviewer --repo gadget --pr 12 --shared reviewer --session-backend rex 2>&1)" \
+    || { echo "gadget's job did not launch: $out"; _shared_clean; return 1; }
+  assert_eq "$(cat "$T/launches")" "$(printf 'reviewer-j3\t%s\twidget-pr-12-review\nreviewer-j4\t%s\tgadget-pr-12-review' "$W/3/job/review" "$G/4/job/review")" \
+    || { _shared_clean; return 1; }
+  assert_eq "$(cat "$T/launch-env")" "$(printf '%s\n%s' \
+    "$(_expect_probe CEL_ROLE=reviewer "CEL_WORKSPACE=$T" CEL_INBOX_ME=widget-pr-12-review "CEL_REVIEW_CHECKOUT=$W/3/job/review" "PI_MEMORY_DIR=$W/3/job/pi-memory" CEL_SHARED_AGENT=reviewer)" \
+    "$(_expect_probe CEL_ROLE=reviewer "CEL_WORKSPACE=$T2" CEL_INBOX_ME=gadget-pr-12-review "CEL_REVIEW_CHECKOUT=$G/4/job/review" "PI_MEMORY_DIR=$G/4/job/pi-memory" CEL_SHARED_AGENT=reviewer)")" \
+    || { _shared_clean; return 1; }
+  # each checkout is its own repo's, detached at its job's head
+  assert_eq "$(git -C "$W/3/job/review" rev-parse HEAD)" "$HEAD_SHA" || { _shared_clean; return 1; }
+  assert_eq "$(git -C "$G/4/job/review" rev-parse HEAD)" "$GADGET_HEAD" || { _shared_clean; return 1; }
+  assert_fails git -C "$W/3/job/review" symbolic-ref -q HEAD || { _shared_clean; return 1; }
+  # the brief: the product, the agent's about, the memory file, the alias it signs with
+  local wb="$W/3/job/role-reviewer.md" gb="$G/4/job/role-reviewer.md"
+  assert_contains "$(cat "$wb")" "one job of the shared agent \`shared:reviewer\`, for the product" || { _shared_clean; return 1; }
+  assert_contains "$(cat "$wb")" "What shared:reviewer does: Reviews a run's PR at its exact head, for any product." || { _shared_clean; return 1; }
+  assert_contains "$(cat "$wb")" "\`$W/MEMORY.md\` is the one memory shared:reviewer keeps for widget" || { _shared_clean; return 1; }
+  assert_contains "$(cat "$wb")" "--by widget-pr-12-review" || { _shared_clean; return 1; }
+  assert_contains "$(cat "$gb")" "\`$G/MEMORY.md\` is the one memory shared:reviewer keeps for gadget" || { _shared_clean; return 1; }
+  # widget's memory stands as it was; gadget's is made with the three sections
+  assert_eq "$(cat "$W/MEMORY.md")" "$(printf '# Memory\n%s' "$planted")" || { _shared_clean; return 1; }
+  assert_eq "$(grep '^## ' "$G/MEMORY.md")" "$(printf '## Conventions\n## Recurring findings\n## Known flakes')" || { _shared_clean; return 1; }
+  # nothing of the other product reaches a job's launch line, brief or memory
+  local f
+  for f in "$T/line-reviewer-j3" "$wb"; do
+    ! grep -qF -e gadget -e "$T2/" -e "$GADGET_HEAD" "$f" || { echo "gadget reached widget's job: $f"; _shared_clean; return 1; }
+  done
+  for f in "$T/line-reviewer-j4" "$gb" "$G/MEMORY.md"; do
+    ! grep -qF -e widget -e "$T/" -e "$HEAD_SHA" -e widget-planted-convention "$f" || { echo "widget reached gadget's job: $f"; _shared_clean; return 1; }
+  done
+  # a job opens no pane and writes no reviewer row: it is its agent's, not the PR's
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _shared_clean; return 1; }
+  _shared_clean
+}
+
+# A QA agent's job signs and reads mail as the PR's QA alias, with the QA
+# role and its focus pack; its declared kind and focus must be the ones asked.
+test_shared_qa_job_launches_as_the_prs_qa_agent_of_its_declared_focus() {
+  _ws_pr_fixture; _shared_box; _shared_rex_capture
+  _probe_runtime "$T/agent-env" CEL_INBOX_ME PI_MEMORY_DIR CEL_SHARED_AGENT
+  local out rc a Q="$T/.cel/shared/qa/widget"
+  _shared_launching "$T" widget "widget#12@$HEAD_SHA" 1 qa
+  for a in '--shared qa' '--shared qa --qa exploratory' '--shared reviewer --qa browser'; do
+    rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 $a --session-backend rex 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "launched with $a: $out"; _shared_clean; return 1; }
+  done
+  assert_contains "$out" "shared:reviewer is a reviewer: its job takes no --qa" || { _shared_clean; return 1; }
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --shared qa --qa browser --session-backend rex 2>&1)" \
+    || { echo "the QA job did not launch: $out"; _shared_clean; return 1; }
+  assert_eq "$(cat "$T/launches")" "$(printf 'qa-j1\t%s\twidget-pr-12-qa-browser' "$Q/1/job/review")" || { _shared_clean; return 1; }
+  assert_eq "$(cat "$T/launch-env")" "$(_expect_probe CEL_INBOX_ME=widget-pr-12-qa-browser "PI_MEMORY_DIR=$Q/1/job/pi-memory" CEL_SHARED_AGENT=qa)" || { _shared_clean; return 1; }
+  assert_contains "$(cat "$Q/1/job/role-reviewer.md")" "## QA: browser" || { _shared_clean; return 1; }
+  assert_contains "$(cat "$Q/1/job/role-reviewer.md")" "--by widget-pr-12-qa-browser --qa browser" || { _shared_clean; return 1; }
+  _shared_clean
+}
+
+# Each refusal says why and makes nothing: no launching job, another PR's,
+# the PR's own reviewer live, the box budget full, a name the box does not
+# declare, one the owner stopped, a model the job would not take from its
+# workspace, and --job beside --shared.
+test_shared_job_launch_refusals_say_why_and_make_nothing() {
+  _ws_review; _reviewers_fixture; _shared_box
+  local out rc sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  _refused() { # <expected words> <args...>
+    local want="$1"; shift
+    rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 "$@" --dry-run 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "started ($*): $out"; return 1; }
+    assert_contains "$out" "$want" || return 1
+  }
+  _refused "and it is launching none" --shared reviewer || { rm -rf "$T"; return 1; }
+  _shared_launching "$T" widget "widget#7@$sha" 2
+  _refused "widget's record of shared:reviewer is launching widget#7@$sha, not widget#12" --shared reviewer || { rm -rf "$T"; return 1; }
+  _shared_launching "$T" widget "widget#12@$sha" 3
+  _refused "is not a shared agent of this box (declared in $XDG_DATA_HOME/cel/shared/agents.yaml: reviewer, qa)" --shared tester || { rm -rf "$T"; return 1; }
+  _refused "runs on this workspace's own reviewer model" --shared reviewer --model claude-opus-5-5 || { rm -rf "$T"; return 1; }
+  _refused "--job and --shared" --shared reviewer --job review || { rm -rf "$T"; return 1; }
+  CEL_BUDGET_MAX_LIVE_AGENTS=0 _refused "box agent budget: 0 helper agents live, the limit is 0" --shared reviewer || { rm -rf "$T"; return 1; }
+  mkdir -p "$XDG_DATA_HOME/cel/shared/reviewer"
+  jq -cn '{event:"stopped", by:"owner", at:"2026-12-10T09:00:00Z"}' >"$XDG_DATA_HOME/cel/shared/reviewer/events.jsonl"
+  _refused "shared:reviewer was stopped by the owner at 2026-12-10T09:00:00Z" --shared reviewer || { rm -rf "$T"; return 1; }
+  rm -f "$XDG_DATA_HOME/cel/shared/reviewer/events.jsonl"
+  _run_stub_roster "$T/repos/widget" widget-pr-12-review
+  _refused "widget#12's own reviewer widget-pr-12-review is live and reads its mail" --shared reviewer || { rm -rf "$T"; return 1; }
+  rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --shared reviewer 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "launched beside the PR's own reviewer: $out"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/.cel/shared/reviewer/widget/3" ] || { echo "a refused job made its folder"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

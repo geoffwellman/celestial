@@ -239,9 +239,9 @@ engine will use.
 
 A step a shared agent owns (`owner: shared:<name>`) is checked against the
 box's shared agents too: the name is declared there, and its kind fits the
-step ([shared-agents.md](shared-agents.md)). `save` and `run start` check
-it the same way; a run's own copy of its pipeline is never checked against
-the box.
+step ([shared-agents.md](shared-agents.md)). `save`, `run start` and
+`adopt` check it the same way; a run's own copy of its pipeline is never
+checked against the box.
 
 With `--json`, each file's object also holds the file as written (`text`,
 null when there is none) and, for a valid file, the pipeline as it is read

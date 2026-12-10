@@ -7,8 +7,10 @@ review step names `shared:reviewer`, its QA step `shared:qa`, and the same
 declaration serves every product.
 
 So far a shared agent is a **declaration** that pipelines are checked
-against. It takes no job yet: a run that reaches a step a shared agent owns
-waits on a card ([Coming next](#coming-next)).
+against, and the **launch of one job's session**
+([A job's session](#a-jobs-session)). Nothing dispatches a job to it yet:
+a run that reaches a step a shared agent owns waits on a card
+([Coming next](#coming-next)).
 
 ## The declaration
 
@@ -86,8 +88,9 @@ A long-lived agent step names one as its `owner`, with the `shared:` prefix
     returns: { verdict: approved|changes, findings: finding[] }
 ```
 
-`cel pipeline validate`, `cel pipeline save` (and `--check`) and
-`cel pipeline run start` check it against the box's declaration:
+`cel pipeline validate`, `cel pipeline save` (and `--check`),
+`cel pipeline run start` and `cel pipeline adopt` check it against the box's
+declaration:
 
 - the name is declared in the box's file - a name it does not declare is
   refused, listing the names it does; a box file that is not valid is
@@ -116,6 +119,72 @@ when it starts.
 `validate --json` gives the owner as written (`"owner": "shared:reviewer"`),
 so the dashboard's Pipelines screen shows it unchanged.
 
+## A job's session
+
+A shared agent is not a process. Each of its jobs - one round of one run's
+step, for one product - runs in a **fresh session made for it**, in the
+product's own workspace, started by
+
+```
+cel agent start reviewer --repo <repo> --pr <n> --shared <name> [--qa <focus>] --session-backend rex
+```
+
+in that workspace. It starts only the job the product's **record** of the
+agent is launching: `<ws>/.cel/shared/<name>/<product>/events.jsonl`, whose
+last `launching` entry - `{"event": "launching", "key": "<repo>#<n>@<head>",
+"seq": <n>}` - no later entry of that key (`started`, `done`, `failed`,
+`ended`, `cancelled`) has followed, as a repo reviewer's job record is read
+([pipelines.md](pipelines.md#the-repo-reviewer)). The dispatcher that
+writes it is still to come; until then nothing launches a job.
+
+What the launch makes:
+
+| | |
+|---|---|
+| Session | A Rex session named `<name>-j<seq>`, one per job, on the pi runtime. |
+| Mailbox and signing | The PR's review alias, `<repo>-pr-<n>-review` (a QA agent's: `<repo>-pr-<n>-qa-<focus>`), recorded in its Rex receipt's `inbox`: it reads that PR's mail and records that PR's verdict with `cel pr review`, as the PR's own reviewer would. |
+| Its job's folder | `<ws>/.cel/shared/<name>/<product>/<seq>/job/`: `review`, a checkout of the product's repo detached at the job's head and made new; `pi-memory`, pi's own memory for this job alone (`PI_MEMORY_DIR`), so nothing of it carries over to another job; and `role-reviewer.md`, its brief. |
+| Its memory | `<ws>/.cel/shared/<name>/<product>/MEMORY.md`, one per agent and product, above every job's folder: made when the product has none, with three sections - *Conventions*, *Recurring findings*, *Known flakes* - and never written over. It is the only memory a shared agent keeps. |
+| Its role and brief | core/roles/pr-reviewer.md (a QA agent: core/roles/pr-qa.md and its focus pack), and a brief naming the product, the job's head and base, what the agent does (`about`), the memory file, and whose PR it is. |
+| Its model | The workspace's own: the `review:` block's model (a QA agent: `role_profiles.qa`, then `role_profiles.reviewer`, then `review.model`). `--profile`, `--model` and `--thinking` are refused. |
+| Its environment | `CEL_SHARED_AGENT=<name>`, by which the guard keeps it to its own product's folder (below), and `CEL_REVIEW_CHECKOUT`, its checkout, as any reviewer's. |
+
+It opens no pane and writes no row in the reviewer registry: it is the
+run's. The local gate of `cel pr land` never runs in a job's checkout.
+
+**Refused**, saying why, and nothing is made:
+
+- the product's record is launching no job, or another PR's;
+- the PR's own reviewer (or QA agent) is live, or another session reads
+  the PR's alias - it keeps the PR until it is retired;
+- the box's agent budget is full - each job is a new reviewer session,
+  admitted as `cel agent start reviewer` admits one (`cel box budget`);
+- the name is not declared in the box's file, the file is not valid, or
+  the kind does not fit: a reviewer takes no `--qa`, a QA agent takes
+  `--qa` with its declared focus;
+- the owner stopped the agent: its box record,
+  `~/.local/share/cel/shared/<name>/events.jsonl`, ends in `stopped`
+  (written by the stop command still to come);
+- `--focus`, `--job`, or a model flag beside `--shared`.
+
+**Kept to its own product.** With `CEL_SHARED_AGENT` set, the guard
+refuses the job's read, edit and search tools and any shell line that
+reaches a path in a `.cel/shared/` folder other than its own product's -
+another product's in its workspace or another, the agent's folder above
+its products - or the box's shared folder, spelt out, relative, by a glob
+or built from pieces the line gives. A search from above its workspace, or
+a workspace beside it, is refused unless its patterns keep out. A launch
+that names no folder of its own has none, and every one is refused.
+
+**Limits.** The guard is a tripwire, not a wall: a path a program builds,
+or a workspace elsewhere on the box walked into from above, is not seen.
+Hindsight memory is outside Celestial: the box's Hindsight plugin keeps one
+bank per repo, named after the repo, so a job in a product's checkout reads
+and writes that repo's bank as the product's own agents do, and two
+products whose repos share a name share a bank. Celestial neither sets nor
+narrows it. The memory file is not screened for a PR's text yet: that
+comes with jobs.
+
 ## When a run reaches one
 
 A shared agent takes no job yet. A run that reaches a step one owns starts
@@ -135,10 +204,10 @@ on one card that says so, as for any failed step
 What a shared agent will do, as it lands:
 
 - **Jobs.** A run that reaches its step queues a job; a box-wide dispatcher
-  (each steward tick) launches one fresh session per job, in the product's
-  own workspace, on its own checkout, its run's handover and a memory file
-  of that product's alone. The step hands over through its step key and
-  `cel pr review`, as a product agent's step does.
+  (each steward tick) launches one session per job through the command
+  above; the step hands over through its step key and `cel pr review`, as
+  a product agent's step does; when the job ends its session and folder go,
+  and its memory file is screened for the PR's text.
 - **Fair turns.** Among products with a job waiting, the one served least
   recently goes first, within the agent's `concurrency` and the box budget.
 - **Stop and start.** `cel shared stop <name>` and `cel shared start

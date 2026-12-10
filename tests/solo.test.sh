@@ -279,6 +279,21 @@ test_solo_land_gate_prefers_the_callers_checkout_over_a_reviewers() {
   case "$(cat "$T/gate-cwd")" in */cel/reviews/*) echo "gate ran in the reviewer checkout"; rm -rf "$T"; return 1;; esac
   unset STUB_UNPROTECTED; rm -rf "$T"
 }
+# Nor in a review checkout cel made for a reviewer's session - the repo
+# reviewer's, a shared agent's job's - when it is the only one at the head.
+test_solo_land_gate_never_runs_in_a_job_s_review_checkout() {
+  _solo_setup fleetbot APPROVED; _solo_gate_repo true
+  local r="$T/repos/widget" w out
+  git -C "$r" -c user.email=t@t -c user.name=t commit -q --allow-empty -m 'the main checkout moves on'
+  for w in "$T/.cel/shared/reviewer/widget/3/job/review" "$T/.cel/solo/widget/lane-job-review/review"; do
+    git -C "$r" worktree add -q --detach "$w" "$STUB_HEAD"
+  done
+  out="$( cd /tmp && _solo_local_gate "$T" widget 7 "$STUB_HEAD" "pwd > $T/gate-cwd" 2>/dev/null )" \
+    && { echo "the gate ran in a job's review checkout: $(cat "$T/gate-cwd")"; unset STUB_UNPROTECTED; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no clean checkout of widget is at $STUB_HEAD" || { unset STUB_UNPROTECTED; rm -rf "$T"; return 1; }
+  [ ! -e "$T/gate-cwd" ] || { echo "the gate ran"; unset STUB_UNPROTECTED; rm -rf "$T"; return 1; }
+  unset STUB_UNPROTECTED; rm -rf "$T"
+}
 test_solo_land_refuses_someone_elses_pr_a_draft_and_humans_only() {
   _solo_setup someone-else APPROVED
   ! _land widget#7 >/dev/null 2>&1 || { echo "landed a colleague's PR"; rm -rf "$T"; return 1; }

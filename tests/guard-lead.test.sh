@@ -323,12 +323,12 @@ test_run_record_is_written_only_through_cel() {
 # THE BOX'S SHARED AGENTS ARE THE OWNER'S (docs/shared-agents.md): no role
 # writes ~/.local/share/cel/shared/ by shell or edit tool, however it is
 # spelled, so no agent declares a shared agent or changes one; everyone
-# reads the file and runs cel shared validate. A repo's own file named so
-# is a repo file.
+# reads the file and runs cel shared validate. A repo's own file named so -
+# shared/agents.yaml, or a path through a folder cel/shared/ - is a repo file.
 test_shared_agents_file_is_the_owners_to_edit() {
   _team_ws
   local S="$XDG_DATA_HOME/cel/shared" c r
-  mkdir -p "$S" "$T/repos/widget/shared"; printf 'version: 1\nagents: []\n' > "$S/agents.yaml"
+  mkdir -p "$S" "$T/repos/widget/shared" "$T/repos/widget/cel/shared"; printf 'version: 1\nagents: []\n' > "$S/agents.yaml"
   for r in solo orchestrator root core other; do
     for c in "echo x > $S/agents.yaml" "printf x >>$S/agents.yaml" "sed -i s/qa/x/ $S/agents.yaml" \
              "cp /tmp/x $S/agents.yaml" "rm -rf $S" "mv $S/agents.yaml /tmp/y" "truncate -s0 $S/agents.yaml" \
@@ -347,6 +347,16 @@ test_shared_agents_file_is_the_owners_to_edit() {
   done
   assert_eq "$(guard_classify solo "echo x > $T/repos/widget/shared/agents.yaml")" allow || { rm -rf "$T"; return 1; }
   assert_eq "$(guard_classify_path solo "$T/repos/widget/shared/agents.yaml")" allow || { rm -rf "$T"; return 1; }
+  for c in "echo x > $T/repos/widget/cel/shared/y.txt" "rm $T/repos/widget/cel/shared/y.txt" 'cp /tmp/x repos/widget/cel/shared/y.txt' \
+           'sed -i s/a/b/ cel/shared/y.txt'; do
+    assert_eq "$(_GUARD_CWD="$T/repos/widget" guard_classify solo "$c")" allow || { echo "a repo's cel/shared file was refused: $c"; rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/cel/shared/y.txt")" allow || { rm -rf "$T"; return 1; }
+  # ...while the data folder stays refused in each spelling the line can give
+  for c in 'echo x > ${XDG_DATA_HOME}/cel/shared/agents.yaml' 'echo x > ${XDG_DATA_HOME:-$HOME/.local/share}/cel/shared/agents.yaml' \
+           'echo x > $HOME/.local/share/cel/shared/agents.yaml' 'echo x > "${HOME}/.local/share/cel/shared/agents.yaml"'; do
+    _deny "$(guard_classify solo "$c")" "solo: $c" || { rm -rf "$T"; return 1; }
+  done
   rm -rf "$T"
 }
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
