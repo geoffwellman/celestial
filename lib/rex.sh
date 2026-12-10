@@ -535,8 +535,10 @@ rex_launch_left_nothing() { # <receipt>
 }
 # A PROCESS STILL CARRIES A LAUNCH when its environment names the launch's
 # receipt (CEL_REX_RECORD, set for the runtime and inherited by everything it
-# starts). 0 when one runs - or when no process can be read at all, which is
-# never proof that none runs.
+# starts). 0 when one is seen - or when no process can be listed at all. A
+# process whose environ cannot be read (another user's, a race with its exit)
+# is passed over, as is one started with its environment cleared (env -i, a
+# cleared setsid): a miss only lets a dead reviewer's row go, never a session.
 _rex_launch_survivor() { # <receipt>
   local proc="${CEL_PROC_ROOT:-/proc}"
   local -a environs=("$proc"/[0-9]*/environ)
