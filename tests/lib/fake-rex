@@ -16,6 +16,14 @@
 # repurposed terminal); a file $FAKE_REX_DIR/exit.<block-id> holds the exit
 # status a block whose program has ended reports (default 0). Calls are
 # appended to $FAKE_REX_DIR/calls (one argv per line, NUL-free).
+# `restart` plays a Rex server restart as real Rex does it: every program
+# ends, and every session, window and block comes back under the same ids,
+# each block running a fresh real process reported as the user's idle login
+# shell - last_exit null, child and foreground that same process, named
+# zsh (FAKE_REX_SHELL), /usr/bin/zsh. A file $FAKE_REX_DIR/bgjob.<block-id>
+# makes that block's restored shell one with a background job (a real child
+# process); a file $FAKE_REX_DIR/busy.<block-id> holding a program's name
+# reports that program in front of its shell (another foreground pid).
 set -u
 d="${FAKE_REX_DIR:?FAKE_REX_DIR is required}"; mkdir -p "$d"
 st="$d/state.json"
@@ -58,7 +66,7 @@ win_json() { # <window-id> <label> <block>
   jq -nc --arg w "$1" --arg l "$2" --arg b "$3" \
     '{window_id:$w,label:$l,focused_block_id:$b,layers:[{layer_id:("layer:" + $w),kind:"tiled",blocks:[{block_id:$b,label:"shell"}]}]}'
 }
-kill_block() { local p; p="$(jq -r --arg b "$1" '.pids[$b] // empty' "$st")"; [ -z "$p" ] || kill "$p" 2>/dev/null || true; }
+kill_block() { local p; p="$(jq -r --arg b "$1" '.pids[$b] // empty' "$st")"; [ -z "$p" ] || { pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; } || true; }
 
 case "${1:-} ${2:-}" in
   "new "*)
@@ -120,7 +128,12 @@ case "${1:-} ${2:-}" in
         | select($w == "" or .window_id == $w) | .layers[].blocks[]; .block_id == $b)' "$st" >/dev/null \
       || { echo "Error: block target \"$b\" not found" >&2; exit 3; }
     p="$(jq -r --arg b "$b" '.pids[$b] // empty' "$st")"
-    if alive "$p"; then
+    if alive "$p" && jq -e --arg b "$b" '.shells[$b] == true' "$st" >/dev/null; then
+      sh="${FAKE_REX_SHELL:-zsh}" fg="$p" fn="${FAKE_REX_SHELL:-zsh}"
+      if [ -s "$d/busy.$b" ]; then fn="$(cat "$d/busy.$b")"; fg=$((p + 1)); fi
+      jq -nc --argjson p "$p" --argjson f "$fg" --arg sh "$sh" --arg fn "$fn" \
+        '{last_exit:null,child:{pid:$p,name:$sh,path:("/usr/bin/" + $sh)},foreground:{pid:$f,name:$fn},home:"/home/fixture"}'
+    elif alive "$p"; then
       p="${FAKE_REX_CHILD_PID:-$p}"
       jq -nc --argjson p "$p" '{last_exit:null,child:{pid:$p,name:"runtime"},foreground:{pid:$p,name:"runtime"},home:"/home/fixture"}'
     else
@@ -135,5 +148,17 @@ case "${1:-} ${2:-}" in
     kill_block "$b"
     jq --arg s "$s" --arg b "$b" '(.sessions[] | select(.session_id == $s) | .windows) |=
         (map(.layers |= map(.blocks |= map(select(.block_id != $b)))) | map(select([.layers[].blocks[]] | length > 0)))' "$st" | save ;;
+  "restart "*)
+    for b in $(jq -r '.sessions[].windows[].layers[].blocks[].block_id' "$st"); do
+      kill_block "$b"
+      if [ -e "$d/bgjob.$b" ]; then
+        spawn "$b" / /bin/sh -c 'sleep 300 & wait'
+        p="$(jq -r --arg b "$b" '.pids[$b]' "$st")"
+        for ((i = 0; i < 50; i++)); do [ -n "$(cat /proc/"$p"/task/*/children 2>/dev/null)" ] && break; sleep 0.05; done
+      else
+        spawn "$b" / sleep 300
+      fi
+      jq --arg b "$b" '.shells[$b] = true' "$st" | save
+    done ;;
   *) echo "fake-rex: unsupported call: $*" >&2; exit 91 ;;
 esac

@@ -524,8 +524,8 @@ fn drop_row<'a>(repo: &'a str, pr: &'a str, pane: &'a str) -> [&'a str; 11] {
 /// exited (its pid gone, or another process's: its start time differs); no
 /// retirement of that generation has begun; Rex says that launch's run in its
 /// terminal has ended (the terminal is gone, or it still shows only the
-/// finished program, as a Rex server restart leaves the terminals it
-/// restores); and no process still carries the launch
+/// finished program, or only the idle login shell a Rex server restart puts
+/// in every terminal it restores); and no process still carries the launch
 /// (rex_launch_left_nothing). Then the reconcile is recorded beside the
 /// retirement proofs (rex_reconcile_record) and the row - only the row -
 /// goes (neither on a dry run).
@@ -534,7 +534,8 @@ struct Reconciled {
     /// provably ended but the registry was not updated; 3 provably ended but
     /// its record could not be written, so nothing changed.
     rc: i32,
-    /// What Rex said of its terminal: `gone` or `finished <exit status>`.
+    /// What Rex said of its terminal: `gone`, `finished <exit status>` or
+    /// `restored-shell`.
     terminal: String,
     /// The record's path (a real reconcile).
     evidence: String,
@@ -1006,14 +1007,16 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
     }
     if let Some(v) = &v {
         let pane = jq::raw(v.get("pane").unwrap_or(&NULL));
-        // What Rex said of its terminal: gone, or still shown with only the
-        // finished program (`finished <exit status>`).
-        let terminal = match v
-            .get_str("terminal")
-            .and_then(|t| t.strip_prefix("finished "))
-        {
-            Some(code) => format!("its terminal shows only its finished program (exit {code})"),
-            None => "its terminal is gone".to_string(),
+        // What Rex said of its terminal: gone, still shown with only the
+        // finished program (`finished <exit status>`), or with only the idle
+        // shell a Rex restart restored there (`restored-shell`).
+        let said = v.get_str("terminal").unwrap_or("");
+        let terminal = if said == "restored-shell" {
+            "its terminal shows only the idle shell a Rex restart restored there".to_string()
+        } else if let Some(code) = said.strip_prefix("finished ") {
+            format!("its terminal shows only its finished program (exit {code})")
+        } else {
+            "its terminal is gone".to_string()
         };
         match (v.get_str("status"), v.get_str("reason")) {
             (Some("reconciled"), Some("runtime_already_ended")) => sys::err(&cel_format::term::ok(&format!(
