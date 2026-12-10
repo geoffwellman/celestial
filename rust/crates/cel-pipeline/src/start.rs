@@ -1,8 +1,9 @@
 //! STARTING A RUN FROM AN ASK (docs/pipelines.md "Starting a run from an
-//! ask"): the one way an ask becomes a run of a product's pipeline -
-//! another app's task over A2A (docs/a2a.md), started by the steward,
-//! today; the owner's own ask and a triage job's are to come through here
-//! too. Whoever asks, the run is made by [`Run::create_for`] from the
+//! ask"): the one way an ask becomes a run of a product's pipeline - the
+//! owner's own ([`owners_ask`]: `cel pipeline run start`, and the
+//! dashboard's Start run, which runs it) and another app's task over A2A
+//! (docs/a2a.md), started by the steward; a triage job's is to come through
+//! here too. Whoever asks, the run is made by [`Run::create_for`] from the
 //! product's own pipeline file, as the owner saved it, with the ask as its
 //! input and nothing else: the asker chooses no step, no limit and no rule.
 //! So a run another app starts is held to the same budget, active-time cap,
@@ -17,7 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::check::check;
 use crate::load;
-use crate::run::{A2aTask, Run, RunError};
+use crate::run::{A2aTask, Run, RunError, OWNER};
 use crate::ty::Ty;
 
 /// What is asked, and what it is asked of.
@@ -137,4 +138,29 @@ pub fn from_host(
             by,
         },
     )
+}
+
+/// THE OWNER'S OWN ASK: a run of `product` started by [`OWNER`], its first
+/// line written by him, `request` its input - [`from_host`], as any ask.
+/// `agent` is the agent this process is, when it is one
+/// (`cel_inbox::agent_mailbox`, the rule `cel pipeline save` refuses an
+/// agent by): an agent never starts a run as the owner. An ask with no
+/// words asks nothing. Nothing is written for either.
+pub fn owners_ask(
+    ws: &Path,
+    product: &str,
+    request: &str,
+    agent: Option<&str>,
+) -> Result<Run, NotStarted> {
+    if let Some(own) = agent {
+        return Err(NotStarted::Refused(format!(
+            "starting a run of {product} from an ask is the owner's, and this is an agent ({own}) - no run started; tell the owner what to ask for"
+        )));
+    }
+    if request.trim().is_empty() {
+        return Err(NotStarted::Refused(
+            "the ask is empty: say what the run is to do, in words".into(),
+        ));
+    }
+    from_host(ws, product, OWNER, request, None, OWNER)
 }

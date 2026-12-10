@@ -1,6 +1,7 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
 //! files; `save` writes one, checked first, for the owner; `run list` and
-//! `run show` read run records; `tick` is one pass of the run engine over
+//! `run show` read run records, and `run start` is the owner's own ask made
+//! a run ([`crate::start`]); `tick` is one pass of the run engine over
 //! this workspace's runs, moving them and running their steps (the steward
 //! runs it); `adopt` makes a run of an open PR ([`crate::adopt`]); `key`
 //! gives an agent step's agent its step key; `verdict` writes a plain
@@ -21,7 +22,8 @@ use crate::hands::Host;
 use crate::load;
 use crate::model::Pipeline;
 use crate::recurring;
-use crate::run::{dur, Position, Run, RunState, StepStatus};
+use crate::run::{dur, Position, Run, RunState, StepStatus, OWNER};
+use crate::start::{self, NotStarted};
 use crate::steps::{self, Hands};
 
 const USAGE: &str = "\
@@ -29,6 +31,7 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline save <product> [--file <path>] [--check] [--json]
        cel pipeline run list [<product>] [--latest <n>] [--json]
        cel pipeline run show <product> <run-id> [--json]
+       cel pipeline run start <product> --request <text> [--json]
        cel pipeline tick [<product>] [--json]
        cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
        cel pipeline key <product> <run-id> <step>
@@ -56,6 +59,13 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   product (the rest are not read).
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
+  run start starts a run of <product>'s pipeline from the owner's own ask,
+  --request <text>, its input: at the pipeline's first step, started by
+  the owner; the steward's next pass of the run engine starts that step.
+  Refused, nothing written, when the workspace has no such product, it has
+  no pipeline file or one that is not valid, the pipeline's input is not
+  one text, or its start does not name owner. The owner's alone: an agent
+  is refused.
   tick is one pass of the run engine over this workspace's runs (of
   <product> only, when named): the step each run is at is started by its
   kind - an agent's (cel agent start, mailed its task), a command's, the
@@ -113,10 +123,11 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   again: its next job starts it, in a fresh session. The owner's alone: an
   agent is refused.
   --json prints JSON instead.
-  Exit 0: every file is valid (saved, for save), the runs were read, every
-  run was passed over, every PR was adopted or had a run, a verdict was
-  written (or had no run to go to), or a review was queued (or was waiting
-  already); 1: a file is not valid, an agent asked to save or resume, a run
+  Exit 0: every file is valid (saved, for save), the runs were read, a run
+  was started, every run was passed over, every PR was adopted or had a
+  run, a verdict was written (or had no run to go to), or a review was
+  queued (or was waiting already); 1: a file is not valid, an agent asked
+  to save, resume or start a run, a run was not started, a run
   or file cannot be read or written, a PR was not adopted, or a run refused
   a verdict; 2: a usage error; 3 (review): the product has no repo
   reviewer, said why.
@@ -523,10 +534,11 @@ fn read_draft(from: Option<&str>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".into())
 }
 
-/// `cel pipeline run <list|show>`.
+/// `cel pipeline run <list|show|start>`.
 fn run(args: &[String]) -> i32 {
     let mut json_out = false;
     let mut latest: Option<usize> = None;
+    let mut request: Option<&str> = None;
     let mut words: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -536,6 +548,13 @@ fn run(args: &[String]) -> i32 {
                 Some(n) => latest = Some(n),
                 None => {
                     eprint!("cel pipeline run: --latest takes a number of runs\n\n{USAGE}");
+                    return 2;
+                }
+            },
+            "--request" => match it.next() {
+                Some(r) => request = Some(r),
+                None => {
+                    eprint!("cel pipeline run: --request takes the ask, in words\n\n{USAGE}");
                     return 2;
                 }
             },
@@ -562,14 +581,66 @@ fn run(args: &[String]) -> i32 {
         return 2;
     };
     match words.as_slice() {
+        ["start", ..] if latest.is_some() => usage("--latest is for list"),
+        ["start", product] => match request {
+            Some(r) => start_run(&ws, product, r, json_out),
+            None => usage("start takes the owner's ask: --request <text>"),
+        },
+        ["start", ..] => usage("start takes a product and --request <text>"),
+        _ if request.is_some() => usage("--request is for start"),
         ["list"] => list(&ws, None, latest, json_out),
         ["list", product] => list(&ws, Some(product), latest, json_out),
         ["show", _, _] if latest.is_some() => usage("--latest is for list"),
         ["show", product, id] => show(&ws, product, id, json_out),
         ["show", ..] => usage("show takes a product and a run id"),
         ["list", ..] => usage("list takes at most a product"),
-        [] => usage("say list or show"),
+        [] => usage("say list, show or start"),
         [w, ..] => usage(&format!("unknown verb '{w}'")),
+    }
+}
+
+/// `cel pipeline run start <product> --request <text> [--json]`: the
+/// owner's own ask made a run of his product's pipeline
+/// ([`start::owners_ask`]), refused to an agent by the rule `save` refuses
+/// one by. It runs no step: the steward's next pass of the run engine
+/// starts the run's first step, as it does a run another app asked for.
+/// With --json, what stopped it: `refused` (asking again changes nothing),
+/// else `error` (what it reads or writes could not be, now).
+fn start_run(ws: &Path, product: &str, request: &str, json_out: bool) -> i32 {
+    let agent = cel_inbox::agent_mailbox();
+    match start::owners_ask(ws, product, request, agent.as_deref()) {
+        Ok(run) => {
+            let at = run.state().map(|s| at_step(&s)).unwrap_or(Value::Null);
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"product": product, "id": run.id(), "at": at, "started": true,
+                           "record": run.events_path().display().to_string()})
+                );
+            } else {
+                let step = at.as_str().unwrap_or("its first step");
+                println!(
+                    "started {product} run {id} at {step}, asked by the owner: the steward's next pass starts {step} (cel pipeline run show {product} {id})",
+                    id = run.id()
+                );
+            }
+            0
+        }
+        Err(e) => {
+            let (key, why) = match e {
+                NotStarted::Refused(w) => ("refused", w),
+                NotStarted::NotNow(w) => ("error", w),
+            };
+            let why = format!("cel pipeline run start: {why}");
+            if json_out {
+                let mut o = json!({"product": product, "started": false});
+                o[key] = Value::String(why);
+                println!("{o}");
+            } else {
+                eprintln!("{why}");
+            }
+            1
+        }
     }
 }
 
@@ -1322,6 +1393,14 @@ fn text(s: &RunState) -> String {
             a.checks.as_deref().unwrap_or("not read"),
             a.events
         );
+    }
+    if s.start == OWNER {
+        // his ask, the run's one text field, when it has exactly one
+        let ask = match s.input.values().collect::<Vec<_>>()[..] {
+            [v] => format!(": {}", short(v)),
+            _ => String::new(),
+        };
+        out += &format!("asked by the owner{ask}\n");
     }
     if let Some(a) = &s.a2a {
         out += &format!(

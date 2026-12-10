@@ -456,3 +456,63 @@ test_pipeline_resume_is_the_owners_and_refused_to_an_agent() {
   assert_contains "$out" "celestial-job-reviewer's jobs run again" || return 1
   assert_eq "$(jq -r .event "$ev")" resumed
 }
+
+# THE OWNER'S OWN ASK (docs/pipelines.md "Starting a run from an ask"): `cel
+# pipeline run start` from a person's shell makes a run of the product's
+# pipeline at its first step, started by the owner and written by him, the
+# ask its input, and says so; show says who asked. It runs no step: the
+# steward's next pass of the run engine does.
+test_pipeline_run_start_makes_the_owners_ask_a_run_at_its_first_step() {
+  _pl_ws || return 1
+  local out rc=0 id j
+  out="$(_run start celestial --request "Say how long each step took" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
+  id="$(ls "$T/.cel/runs/celestial")"
+  assert_eq "$out" "started celestial run $id at intake, asked by the owner: the steward's next pass starts intake (cel pipeline run show celestial $id)" || return 1
+  assert_eq "$(jq -c '[.seq, .event, .by, .start, .input, has("a2a")]' "$T/.cel/runs/celestial/$id/events.jsonl")" \
+    '[1,"run_created","owner","owner",{"request":"Say how long each step took"},false]' || return 1
+  assert_eq "$(_run show celestial "$id" --json | jq -c '[.status, .at, .start, .created_by, .events]')" '["new","intake","owner","owner",1]' || return 1
+  assert_contains "$(_run show celestial "$id")" "asked by the owner: Say how long each step took" || return 1
+  j="$(_run start celestial --request "Add a dark mode" --json)" || { echo "$j"; return 1; }
+  assert_eq "$(jq -c '[.started, .product, .at, (.id | test("^[0-9]{6}-[0-9]{6}-[0-9a-f]{4}$")), (.record | endswith("/events.jsonl"))]' <<<"$j")" \
+    '[true,"celestial","intake",true,true]' || return 1
+  assert_eq "$(_run list celestial --json | jq -c '[.[] | .input.request] | sort')" '["Add a dark mode","Say how long each step took"]'
+}
+
+# THE OWNER'S ALONE, AND HIS PIPELINE'S `start` SAYS SO. An agent - by its
+# own role, or by its launch above it - is refused and no run is made; so is
+# a pipeline whose start does not name owner, a product with no file, and an
+# empty ask.
+test_pipeline_run_start_is_refused_to_an_agent_and_where_the_pipeline_is_not_the_owners_to_start() {
+  _pl_ws || return 1
+  local out rc=0 P
+  out="$(cd "$T" && CEL_ROLE=solo CEL_INBOX_ME=celestial-orch "$CEL_ROOT/bin/cel" pipeline run start celestial --request "Add a widget" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$out" "cel pipeline run start: starting a run of celestial from an ask is the owner's, and this is an agent (celestial-orch) - no run started; tell the owner what to ask for" || return 1
+  P="$(mktemp -d)"
+  rc=0; out="$(mkdir -p "$P/$BASHPID" "$P/4242"
+    printf '%s\0' CEL_ROLE=solo CEL_INBOX_ME=celestial-orch > "$P/4242/environ"
+    printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
+    printf '%s\0' HOME=/h > "$P/$BASHPID/environ"
+    printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
+    cd "$T" && CEL_PROC_DIR="$P" "$CEL_ROOT/bin/cel" pipeline run start celestial --request "Add a widget" --json 2>&1)" || rc=$?
+  rm -rf "$P"
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$(jq -r '[.started, (.refused | test("this is an agent \\(celestial-orch\\) - no run started"))] | @csv' <<<"$out")" 'false,true' || return 1
+  rc=0; out="$(_run start celestial --request "  " 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "cel pipeline run start: the ask is empty" || return 1
+  sed -i 's/^start: \[owner, a2a\]$/start: [a2a]/' "$F"
+  grep -qx 'start: \[a2a\]' "$F" || { echo "the example's start was not found"; return 1; }
+  rc=0; out="$(_run start celestial --request "Add a widget" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$out" "cel pipeline run start: celestial's pipeline is started by a2a, not owner" || return 1
+  rm "$F"
+  rc=0; out="$(_run start celestial --request "Add a widget" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "cel pipeline run start: celestial has no pipeline file" || return 1
+  rc=0; out="$(_run start celestial 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || return 1
+  assert_contains "$out" "start takes the owner's ask: --request <text>" || return 1
+  [ ! -e "$T/.cel/runs" ] || { echo "a refused ask left a run: $(find "$T/.cel/runs")"; return 1; }
+}

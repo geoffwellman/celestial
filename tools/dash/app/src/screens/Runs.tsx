@@ -568,8 +568,9 @@ function RunList({ ws }: { ws: string }) {
       <>
         {empty && read.length > 0 && (
           <p className="empty">
-            No runs yet. A run is one change going through its product's pipeline; nothing starts one yet - starting a run from an ask
-            comes with the pipeline's adoption - and once one is made, the steward's run engine (<code>cel pipeline tick</code>) moves it.
+            No runs yet. A run is one change going through its product's pipeline: start one from your ask with Start run on the{" "}
+            <Link href={hrefFor("/pipelines", ws)}>Pipelines screen</Link> or <code>cel pipeline run start</code>, and the steward's run engine (
+            <code>cel pipeline tick</code>) moves it.
           </p>
         )}
         {empty && !read.length && !data.loading.length && !data.unavailable.length && <p className="empty">No product here has a pipeline yet.</p>}

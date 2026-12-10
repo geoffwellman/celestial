@@ -706,6 +706,11 @@ pub const ADOPT: &str = "adopt";
 /// `start`, one of the pipeline's.
 pub const A2A: &str = "a2a";
 
+/// Who starts a run from the owner's own ask (`cel pipeline run start`, the
+/// dashboard's Start run): its `run_created`'s `start`, one of the
+/// pipeline's, and who writes that line.
+pub const OWNER: &str = "owner";
+
 /// THE A2A TASK A RUN WAS STARTED FOR (docs/a2a.md "A task for a product
 /// is a run"): the peer that asked - another app, on the owner's behalf -
 /// and its task's id and context. Its `run_created` says so (`start` is

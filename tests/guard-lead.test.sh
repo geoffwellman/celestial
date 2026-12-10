@@ -267,6 +267,31 @@ test_pipeline_save_is_the_owners_alone() {
   assert_eq "$(guard_classify other 'cel pipeline save widget --file /tmp/x')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# STARTING A RUN FROM AN ASK IS THE OWNER'S (docs/pipelines.md "Starting a
+# run from an ask"): no agent runs cel pipeline run start, however it is
+# wrapped or wherever its flags go, nor sends a request to the dashboard's
+# start door; reading runs stays open, and a person's own shell is untouched.
+test_pipeline_run_start_is_the_owners_alone() {
+  _team_ws
+  local c r v="CEL""_ROLE"
+  for r in solo orchestrator root core; do
+    for c in "cel pipeline run start widget --request 'Add a widget'" "env -u $v cel pipeline run start widget --request x" \
+             "bash -c 'cel pipeline run start widget --request x'" '/home/x/bin/cel pipeline run start widget --request x --json' \
+             "cel pipeline run --json start widget --request x" "cel pipeline run --request 'show it' start widget" \
+             "cel -C /tmp/ws pipeline run --latest 3 start widget" \
+             "curl -s -X POST -H 'x-cel-csrf: t' -H 'content-type: application/json' -d @/tmp/d http://127.0.0.1:7770/api/v2/pipeline/start" \
+             "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:7770/api/v2/pipeline/start\", b\"{}\")'"; do
+      case "$(guard_classify "$r" "$c")" in "deny starting a run from an ask is the owner's"*) ;;
+        *) echo "$r allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$r" 'cel pipeline run show widget 261207-100000-a1b2 --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run list widget --latest 5')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run show start 261207-100000-a1b2')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'grep -n api/v2/pipeline/start tools/dash/v2.mjs')" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify other 'cel pipeline run start widget --request x')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A RUN'S RECORD IS WRITTEN ONLY THROUGH CEL (docs/pipelines.md "Runs"): no
 # role writes <ws>/.cel/runs/ by shell or edit tool, however it is spelled,
 # so no agent rewrites the record of its own work; everyone reads it and runs

@@ -171,8 +171,8 @@ word; anything else is `-32602`.
   its run made and linked, under the task store's lock, so a task the peer
   cancels meanwhile never gets a run.
 * **One unfinished task per product for a peer.** Each run has its
-  product's whole budget, and the owner's own ask never starts a second
-  while his first runs: a new task for a product while the same peer has
+  product's whole budget, so a peer runs one at a time for a product:
+  a new task for a product while the same peer has
   one unfinished for it is refused at `SendMessage` (`-32004`, "you already
   have a task running for this product (task <id>)"); send more to that
   task, or wait until it ends. A second one already recorded is FAILED by

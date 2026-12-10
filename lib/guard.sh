@@ -1340,24 +1340,49 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
   printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
 }
 
-# A PRODUCT'S PIPELINE IS SAVED BY ITS OWNER (docs/pipelines.md "Saving").
-# `cel pipeline save` writes the file and refuses an agent itself, by its
-# launch (cel-inbox agent_mailbox); the dashboard's Save is that command,
-# run by the owner's dashboard. This is the tripwire in front of both, for
-# every agent role (a person's own shell, `other` with no CEL_ROLE, is
-# untouched): a line that runs `cel pipeline save` without --check, however
-# the segmenter reads it, and a request to the dashboard's save door
-# (/api/v2/pipeline/save), as no agent posts to /api/decide. Checking a
-# draft (save --check, validate) and reading the code stay open.
+# A PRODUCT'S PIPELINE IS SAVED, AND A RUN STARTED FROM AN ASK, BY ITS
+# OWNER (docs/pipelines.md "Saving", "Starting a run from an ask"). `cel
+# pipeline save` writes the file and `cel pipeline run start` makes a run of
+# it, and each refuses an agent itself, by its launch (cel-inbox
+# agent_mailbox); the dashboard's Save and Start run are those commands, run
+# by the owner's dashboard. This is the tripwire in front of them, for every
+# agent role (a person's own shell, `other` with no CEL_ROLE, is untouched):
+# a line that runs `cel pipeline save` without --check, or `cel pipeline run
+# start`, however the segmenter reads it, and a request to the dashboard's
+# doors for them (/api/v2/pipeline/save, /api/v2/pipeline/start), as no
+# agent posts to /api/decide. Checking a draft (save --check, validate),
+# reading runs (run list|show) and reading the code stay open.
 _GUARD_PIPELINE_SAVE_DENY='deny saving a product'"'"'s pipeline is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - check a draft with cel pipeline save <product> --file <path> --check, and tell the owner what to change'
-_guard_pipeline_save() { # <role> <normalised command> <raw command> -> 0 when refused
+_GUARD_PIPELINE_START_DENY='deny starting a run from an ask is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - tell the owner what to ask for; cel pipeline run list|show read runs'
+_guard_pipeline_run_start() { # <normalised segment> -> 0 when it runs `cel pipeline run start`
+  [[ "$1" =~ ^cel\ pipeline\ run(\ |$) ]] || return 1
+  # --request is start's alone, and its text may be any words once quotes go
+  [[ " $1 " == *" --request"* ]] && return 0
+  local -a w
+  read -ra w <<<"${1#cel pipeline run}"
+  local i=0
+  while [ "$i" -lt "${#w[@]}" ]; do
+    case "${w[i]}" in
+      --latest) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) [ "${w[i]}" = start ]; return ;;
+    esac
+  done
+  return 1
+}
+_guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
   [[ "$3" == *pipeline* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
-  [[ "$3" == *api/v2/pipeline/save* ]] && _guard_sends_request "$3" && return 0
+  if _guard_sends_request "$3"; then
+    if [[ "$3" == *api/v2/pipeline/save* ]]; then printf '%s' "$_GUARD_PIPELINE_SAVE_DENY"; return 0; fi
+    if [[ "$3" == *api/v2/pipeline/start* ]]; then printf '%s' "$_GUARD_PIPELINE_START_DENY"; return 0; fi
+  fi
   local seg
   while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ ^cel\ pipeline\ save(\ |$) ]] || continue
-    [[ " $seg " == *" --check "* ]] || return 0
+    if [[ "$seg" =~ ^cel\ pipeline\ save(\ |$) ]] && [[ " $seg " != *" --check "* ]]; then
+      printf '%s' "$_GUARD_PIPELINE_SAVE_DENY"; return 0
+    fi
+    if _guard_pipeline_run_start "$seg"; then printf '%s' "$_GUARD_PIPELINE_START_DENY"; return 0; fi
   done < <(_guard_segments "$2")
   return 1
 }
@@ -3137,7 +3162,7 @@ guard_classify() { # <role> <command>
     return 0
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
-  if _guard_pipeline_save "$role" "$cmd" "$raw"; then printf '%s' "$_GUARD_PIPELINE_SAVE_DENY"; return 0; fi
+  if _guard_pipeline_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever

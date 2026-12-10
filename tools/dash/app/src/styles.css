@@ -1882,7 +1882,32 @@ td.meta {
   border-inline-start-width: 4px;
 }
 
+/* Start run: the owner's ask made a run, beside a pipeline whose start names owner */
+.pipe-start {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  border: 1px solid var(--ui-border);
+}
+
+.pipe-start form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.pipe-start [data-slot="field"] {
+  flex: 1;
+  min-width: 16rem;
+}
+
+.pipe-start [data-slot="textarea"] {
+  width: 100%;
+}
+
 .pipe-empty h2,
+.pipe-start h2,
 .pipe-limits h2,
 .pipe-step h2 {
   font-size: 0.9375rem;

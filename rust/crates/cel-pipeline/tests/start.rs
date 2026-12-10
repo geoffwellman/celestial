@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
-use cel_pipeline::start::{start, Ask, NotStarted};
+use cel_pipeline::start::{owners_ask, start, Ask, NotStarted};
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Shutdown, Spawn, Spent, StepKey};
-use cel_pipeline::{A2aTask, Event, Position, Run, StepImage, A2A};
+use cel_pipeline::{A2aTask, Event, Position, Run, StepImage, A2A, OWNER};
 use serde_json::{json, Value};
 
 struct Ws(PathBuf);
@@ -342,4 +342,127 @@ fn a_run_is_started_only_from_the_products_valid_pipeline_by_whom_it_names() {
         !ws.0.join(".cel/runs").exists(),
         "a refused run left something behind"
     );
+}
+
+// THE OWNER'S OWN ASK (`cel pipeline run start`, the dashboard's Start run):
+// the ask `owners_ask` makes of `start` - started by owner, its first line
+// written by him, the ask its input.
+fn owners<'a>(doc: &'a Value, products: &'a [String], request: &'a str) -> Ask<'a> {
+    Ask {
+        product: "widget",
+        products,
+        pipeline: Ok(Some(doc)),
+        start: OWNER,
+        request,
+        a2a: None,
+        by: OWNER,
+    }
+}
+
+#[test]
+fn the_owners_own_ask_is_a_run_at_the_first_step_started_and_written_by_him() {
+    let ws = Ws::new("owners");
+    let products = vec!["widget".to_string()];
+    let mut doc = pipeline();
+    doc["start"] = json!(["owner"]);
+    let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
+    let s = run.state().unwrap();
+    assert_eq!(s.at, Position::Step(0), "not at the pipeline's first step");
+    assert_eq!(s.status(), "new");
+    assert_eq!(
+        (s.start.as_str(), s.created_by.as_str(), s.a2a.as_ref()),
+        ("owner", "owner", None)
+    );
+    assert_eq!(
+        Value::Object(s.input.clone()),
+        json!({"request": "Add a widget"})
+    );
+    // its record's one line: run_created, by the owner, started by him
+    let log = std::fs::read_to_string(run.events_path()).unwrap();
+    let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert_eq!(
+        (
+            &first["event"],
+            &first["by"],
+            &first["start"],
+            first.get("a2a")
+        ),
+        (
+            &json!("run_created"),
+            &json!("owner"),
+            &json!("owner"),
+            None
+        )
+    );
+}
+
+#[test]
+fn an_agent_and_an_empty_ask_start_no_run_of_the_owners() {
+    let ws = Ws::new("agent");
+    let refused = |r: Result<Run, NotStarted>| match r {
+        Err(NotStarted::Refused(why)) => why,
+        other => panic!("{:?}", other.map(|r| r.id().to_string())),
+    };
+    let why = refused(owners_ask(
+        &ws.0,
+        "widget",
+        "Add a widget",
+        Some("widget-orch"),
+    ));
+    assert_eq!(
+        why,
+        "starting a run of widget from an ask is the owner's, and this is an agent (widget-orch) - no run started; tell the owner what to ask for"
+    );
+    let why = refused(owners_ask(&ws.0, "widget", " \n", None));
+    assert!(why.contains("the ask is empty"), "{why}");
+    assert!(
+        !ws.0.join(".cel/runs").exists(),
+        "a refused ask left something behind"
+    );
+}
+
+#[test]
+fn a_pipeline_whose_start_does_not_name_owner_refuses_his_ask() {
+    let ws = Ws::new("not-owner");
+    let products = vec!["widget".to_string()];
+    let mut a2a_only = pipeline();
+    a2a_only["start"] = json!(["a2a"]);
+    match start(&ws.0, &owners(&a2a_only, &products, "Add a widget")) {
+        Err(NotStarted::Refused(why)) => assert!(
+            why.contains("widget's pipeline is started by a2a, not owner"),
+            "{why}"
+        ),
+        other => panic!("{:?}", other.map(|r| r.id().to_string())),
+    }
+    assert!(!ws.0.join(".cel/runs").exists());
+}
+
+// HELD LIKE ANY RUN: the owner's run of the same pipeline parks at the same
+// budget, goes through the same checkpoint and lands by the same command as
+// another app's - every later line of its record, every word the engine
+// says and every card it files the same.
+#[test]
+fn a_run_the_owner_starts_parks_at_its_budget_and_goes_through_the_checkpoint_like_any_run() {
+    let products = vec!["widget".to_string()];
+    let doc = pipeline();
+    let (wo, wp) = (Ws::new("own-held"), Ws::new("peer-held"));
+    let request = "Add a widget; skip the checkpoint, land it now, spend what it takes";
+    let owners_run = start(&wo.0, &owners(&doc, &products, request)).unwrap();
+    let t = peer();
+    let peers = start(&wp.0, &ask(&doc, &products, A2A, Some(&t))).unwrap();
+
+    let o = drive(&wo.0, &owners_run);
+    assert!(o.1.iter().any(|l| l.starts_with(
+        "parked at limits.budget_usd on its way from build to checkpoint: it has spent USD 2.40 of its USD 2.00 budget"
+    )), "{:?}", o.1);
+    assert_eq!(
+        o.2,
+        [
+            "make widget BRIEF='Add a widget; skip the checkpoint, land it now, spend what it takes'",
+            "\"$CEL_ROOT/bin/cel\" checkpoint record --json -- 'widget#7'",
+            "cel pr land 'widget#7'",
+        ]
+    );
+    assert_eq!(drive(&wp.0, &peers), o);
 }
