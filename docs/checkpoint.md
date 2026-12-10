@@ -8,7 +8,7 @@ The risk checkpoint looks at a pull request's head and makes a **call**:
 
 The call comes from three things, each listed with the call so it can be
 explained: **hard floors** from a base map of high-risk changes, **process
-signals**, and a **score**. The rules are version **r4**. Every number in
+signals**, and a **score**. The rules are version **r5**. Every number in
 them is a starting value, not a tuned one.
 
 ## Record-only mode
@@ -263,7 +263,7 @@ from there, so the screen and the command can never disagree.
 ## Rules versions and replay
 
 The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
-every case's effect and every number, with its version (**r4** now). Each call
+every case's effect and every number, with its version (**r5** now). Each call
 records the version it was made under (`rules`) and every signal it saw, so
 it can be made again from the record alone. Changing any value, or what a
 rule reads, means a new version (r4, ...), landed by hand like any change to
@@ -324,6 +324,14 @@ The versions so far:
   it needs no approval. A sandbox's receipt still does not fire it, and a
   bundle beside its own app's source is not read for a ledger table, as
   for every case that reads lines.
+- **r5**: `money-invoices` sees an invoice or payroll wherever the word is
+  in the path. Up to r4 it saw one only where a part of the path started
+  with the word (`src/invoices/`, `payroll-run.ts`), so
+  `customer_invoices.ts`, `CustomerInvoices.tsx` and `staff-payroll/` went
+  unseen. From r5 a path that holds `invoic` or `payroll` anywhere, in any
+  case, fires ([a money document](#hard-floors)). It only raises: every
+  path r4 matched, r5 matches, and nothing else changes, so it needs no
+  approval. Tests and documents are still not read for this case.
 
 When the installed rules are a version some labelled calls of the last 90
 days were not made under, those calls are **replayed**: each is remade from
@@ -388,11 +396,11 @@ that signal alone is replayed as ask, though r2 might have called it land,
 so a replay of r1 calls cannot find an unsafe miss that comes from that
 change.
 
-For r4 it means a replay remakes every older call as it was made: the
-record keeps no path that no floor matched and no line, so it cannot show
-a report or a ledger r4 would now see. r4 only raises a floor, so it can
-make no unsafe miss; what it newly catches shows on the calls made under
-it.
+For r4 and r5 it means a replay remakes every older call as it was made:
+the record keeps no path that no floor matched and no line, so it cannot
+show a report, a ledger, an invoice or payroll the newer rules would now
+see. Both only raise a floor, so neither can make an unsafe miss; what
+they newly catch shows on the calls made under them.
 
 A replay is triggered two ways:
 
@@ -543,11 +551,17 @@ Test files are not read for content cases (the test scanner reads them), and
 documentation files only for the cases that live in documents (`ship-rules`,
 `privacy-terms`, `msg-wording`).
 
-**A money document** (`money-invoices`) is one of these, each word whole in
-the path (between `/`, `.`, `_` and `-`), singular or plural:
+**A money document** (`money-invoices`) is one of these:
 
-- **An invoice or payroll**, where a part of the path starts with the word
-  (`src/invoices/list.ts`, `payroll-run.ts`), as under r1.
+- **An invoice or payroll**: a path that holds `invoic` or `payroll`
+  anywhere, in any case (`src/invoices/list.ts`, `customer_invoices.ts`,
+  `CustomerInvoices.tsx`, `invoicer.rb`, `staff-payroll/run.py`), from r5.
+  Up to r4, only where a part of the path started with the word. No word
+  in code holds either but an invoice's or payroll's.
+
+The rest go by whole words of the path (between `/`, `.`, `_` and `-`),
+singular or plural:
+
 - **A ledger**, wherever the word is in the path (`src/spend/ledger.rs`,
   `gl/general_ledger.rs`, `db/migrations/0042_create_ledger_entries.sql`),
   from r4. And from r4 **a line that creates or changes a ledger table**: a
@@ -561,8 +575,8 @@ the path (between `/`, `.`, `_` and `-`), singular or plural:
 - **A financial report**, from r4: a report or a statement (`report`,
   `reporting`, `statement`) at a path that also names finance - `finance`,
   `financial(s)`, `accounting`, `bookkeeping`, `revenue`, `sales`,
-  `expense(s)`, `tax(es)`, `billing`, `invoice(s)`, `invoicing`,
-  `payroll`, `payment(s)`, `payout(s)`, `refund(s)`, `earnings`, `fiscal`
+  `expense(s)`, `tax(es)`, `billing`, `payment(s)`, `payout(s)`,
+  `refund(s)`, `earnings`, `fiscal`
   or `profit(s)` (`src/finance/reports/quarterly.ts`, `src/sales-report.ts`,
   `billing/statements/export.ts`) - or a financial statement by its own
   name: `financials`, `balance sheet`, `profit and loss`, `pnl`, `cash
@@ -588,8 +602,8 @@ the path (between `/`, `.`, `_` and `-`), singular or plural:
 
 The money words are `billing`, `payment(s)`, `purchase(s)`, `orders`,
 `sales`, `subscription(s)`, `refund(s)`, `payout(s)`, `tax(es)`, `finance`,
-`financial(s)`, `revenue`, `expense(s)`, `invoice(s)`, `invoicing`,
-`stripe`, `paypal`, `checkout`, `cart(s)`, `shop(s)`, `store(s)`, `pos`,
+`financial(s)`, `revenue`, `expense(s)`, `stripe`, `paypal`, `checkout`,
+`cart(s)`, `shop(s)`, `store(s)`, `pos`,
 `accounting`, `transaction(s)`, `wallet(s)`, `charge(s)`, `credit(s)`,
 `pricing`, `price(s)` and `plan(s)`, each as a whole word of the path:
 `payments/run/receipt.ts` and `shop/delivery/receipt.ts` fire. The list of
@@ -769,7 +783,7 @@ nothing new. A new push is a new head and gets its own line.
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the day's card) |
-| `mode`, `rules`, `via`, `by`, `role` | `record`, `r4`, `land` or `record`, and who made the call |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r5`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
 | `points` | each scored signal with its points and why |

@@ -43,7 +43,7 @@ RESETS: an unsafe miss resets every count to 0: only calls made after it
 count. A cautious miss neither counts nor resets. A replay that finds an
 unsafe miss resets every count too: only calls made after the replay count.
 
-REPLAY ON A RULES CHANGE: the rules are versioned (checkpoint.RULES, r4, and
+REPLAY ON A RULES CHANGE: the rules are versioned (checkpoint.RULES, r5, and
 each call records the version it was made under). A replay is due when a
 labelled call of the last 90 days was made under another version and no
 replay under the installed version has covered it with the label it has now
