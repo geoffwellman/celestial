@@ -1590,7 +1590,7 @@ fn start_job(
     let about = shared::find(&hands.declared(), name)
         .ok()
         .and_then(|a| a.about.clone());
-    let memory = jobs::product_dir(ws, name, &st.product).join(crate::recurring::MEMORY);
+    let memory = jobs::memory_file(ws, name, &st.product);
     let text = shared_task(
         st,
         i,

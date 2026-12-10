@@ -6,9 +6,10 @@
 //! [`SharedAgent`]s or says, field by field, why it can't, and `cel shared
 //! validate` is its command. A long-lived step names one as its owner,
 //! `owner: shared:<name>`: `cel pipeline validate`, `save` and `run start`
-//! check the name and its kind against this file ([`Declared`]), and the run
-//! engine, which takes no job to a shared agent yet, fails such a step when
-//! it starts, saying so.
+//! check the name and its kind against this file ([`Declared`]). A run that
+//! reaches such a step queues its job in the product's record of the agent,
+//! and the box's dispatcher, `cel shared tick`, launches each in its turn
+//! ([`crate::jobs`]).
 
 use std::path::{Path, PathBuf};
 

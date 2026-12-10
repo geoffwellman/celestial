@@ -273,6 +273,8 @@ struct Fake {
     launched: Vec<JobLaunch>,
     mailed: Vec<(String, String)>,
     keys: HashMap<(String, String, u32), String>,
+    /// Whom each step key was given to.
+    key_to: HashMap<(String, String, u32), String>,
     mailbox: Vec<(String, Mail)>,
     /// The jobs whose sessions are gone, and why.
     gone: HashMap<u32, String>,
@@ -302,8 +304,9 @@ impl Hands for Fake {
         Ok(())
     }
     fn keep_key(&mut self, k: &StepKey, key: &str) -> Result<KeyAt, String> {
-        self.keys
-            .insert((k.run.clone(), k.step.clone(), k.round), key.into());
+        let at = (k.run.clone(), k.step.clone(), k.round);
+        self.key_to.insert(at.clone(), k.agent.clone());
+        self.keys.insert(at, key.into());
         Ok(KeyAt::Host)
     }
     fn kept_key(&mut self, k: &StepKey) -> Result<Option<String>, String> {
@@ -386,7 +389,7 @@ impl Dispatch for Fake {
         Ok(())
     }
     fn memory(&mut self, ws: &Path, name: &str, product: &str) -> Result<(), String> {
-        let f = jobs::product_dir(ws, name, product).join("MEMORY.md");
+        let f = jobs::memory_file(ws, name, product);
         if !f.exists() {
             std::fs::write(
                 f,
@@ -647,7 +650,7 @@ fn each_job_of_a_shared_agent_holds_its_own_products_strings_and_never_the_other
         assert_eq!(st.steps[0].status, StepStatus::Running);
 
         // its session keeps a convention, and copies a line of its diff
-        let memf = jobs::product_dir(&ws, "reviewer", product).join("MEMORY.md");
+        let memf = jobs::memory_file(&ws, "reviewer", product);
         let diff = format!(
             "{} adds a retry to the fetch loop",
             planted(product, "DIFF", k)
@@ -848,7 +851,8 @@ fn a_waiting_product_waits_behind_at_most_p_minus_1_launches_of_others() {
 
 // A QUEUED JOB WHOSE RUN THE OWNER ENDS IS CANCELLED, AND NEVER LAUNCHED:
 // the run is done, its product's record says why its job never ran, and the
-// dispatcher launches nothing for it.
+// dispatcher launches nothing for it - nor for one whose run the owner ends
+// after its last pass and before the dispatcher's.
 #[test]
 fn a_queued_job_whose_run_the_owner_ends_is_cancelled_and_never_launched() {
     let place = Place::new("cancelled");
@@ -872,6 +876,22 @@ fn a_queued_job_whose_run_the_owner_ends_is_cancelled_and_never_launched() {
     ));
     assert!(dispatch(&mut f, t + 3).is_empty());
     assert!(f.launched.is_empty());
+    // ended between the run engine's pass and the dispatcher's
+    let run = new_run(&place, "widget", "widget#8", &head(2), "plan");
+    pass(&place, "widget", &mut f, t + 4);
+    end(&run, t + 5, "card-10", "shell", "not wanted any more").unwrap();
+    let did = dispatch(&mut f, t + 6);
+    assert!(
+        did.len() == 1
+            && did[0].contains("cancelled review (round 1) of run")
+            && did[0].contains("it is never launched"),
+        "{did:?}"
+    );
+    assert!(f.launched.is_empty());
+    assert!(matches!(
+        &record(&place, "widget").jobs[1].now,
+        Now::Cancelled(_)
+    ));
 }
 
 // A JOB WHOSE SESSION IS GONE FAILS ITS STEP: its session closed before it
@@ -912,4 +932,147 @@ fn a_job_whose_session_is_gone_fails_its_step_and_is_shut_down() {
     assert_eq!(f.ended.len(), 1);
     assert!(dispatch(&mut f, t + 4).is_empty());
     assert_eq!(f.launched.len(), 1);
+}
+
+// A JOB'S NUMBER IS THE BOX'S (docs/shared-agents.md "How a job runs"): two
+// products' jobs launched in one pass are reviewer-j1 and reviewer-j2, never
+// two sessions of one name; and the next is reviewer-j3 even once neither
+// product's record is there to count from - the agent's box record keeps it.
+#[test]
+fn a_jobs_number_is_unique_box_wide_across_products() {
+    let place = Place::new("seq");
+    let mut f = fake(&place, 2);
+    let t = t0();
+    let w = new_run(&place, "widget", "widget#7", &head(1), "plan");
+    let g = new_run(&place, "gadget", "gadget#7", &head(2), "plan");
+    pass(&place, "widget", &mut f, t);
+    pass(&place, "gadget", &mut f, t);
+    let did = dispatch(&mut f, t + 1);
+    assert_eq!(did.len(), 2, "{did:?}");
+    let by: Vec<(String, u32)> = f
+        .launched
+        .iter()
+        .map(|l| (l.product.clone(), l.seq))
+        .collect();
+    assert_eq!(by, [("widget".into(), 1), ("gadget".into(), 2)]);
+    for (run, product, n) in [(&w, "widget", 1), (&g, "gadget", 2)] {
+        assert!(
+            did.iter().any(
+                |d| d.contains(&format!("launched job {}", jobs::label("reviewer", n)))
+                    && d.contains(product)
+            ),
+            "{did:?}"
+        );
+        f.reviewed.insert(
+            format!("{product}#7"),
+            Reviewed {
+                verdict: None,
+                head: None,
+                note: String::new(),
+                text: Vec::new(),
+            },
+        );
+        pass(&place, product, &mut f, t + 2);
+        hand_over(&mut f, run, &format!("{product}-pr-7-review"), "approved");
+        pass(&place, product, &mut f, t + 3);
+        assert_eq!(run.state().unwrap().at, Position::Done);
+    }
+    // neither product's record is left, and beta is no longer the box's
+    for p in ["widget", "gadget"] {
+        std::fs::remove_dir_all(jobs::product_dir(&place.ws(p), "reviewer", p)).unwrap();
+    }
+    f.wss.retain(|(ws, _)| ws != "beta");
+    new_run(&place, "widget", "widget#8", &head(3), "plan");
+    pass(&place, "widget", &mut f, t + 10);
+    dispatch(&mut f, t + 11);
+    assert_eq!(f.launched.last().unwrap().seq, 3);
+    assert_eq!(f.launched.last().unwrap().product, "widget");
+}
+
+// A JOB HANDS OVER AND IS JUDGED THROUGH THE PATHS EVERY STEP TAKES
+// (docs/shared-agents.md "How a job runs"): its step key is given to the
+// PR's review alias, not widget-orch; `cel pr review`'s verdict reaches the
+// run through `cel pipeline verdict`'s own check (at the run's head, by the
+// alias); a handover to widget-orch without the round's key is not taken,
+// and the one with it returns the step.
+#[test]
+fn a_jobs_verdict_and_handover_go_through_the_paths_every_step_takes() {
+    let place = Place::new("paths");
+    let mut f = fake(&place, 1);
+    let t = t0();
+    let h = head(1);
+    let run = new_run(&place, "widget", "widget#7", &h, "plan");
+    pass(&place, "widget", &mut f, t);
+    dispatch(&mut f, t + 1);
+    pass(&place, "widget", &mut f, t + 2);
+    let at = (run.id().to_string(), "review".to_string(), 1);
+    assert_eq!(f.key_to[&at], "widget-pr-7-review");
+    // the verdict, as `cel pr review` records it: at the run's head only
+    let verdict = |head: &str| cel_pipeline::Verdict {
+        verdict: "changes".into(),
+        head: Some(head.into()),
+        note: Some("one finding".into()),
+        scope_drift: None,
+        by: "widget-pr-7-review".into(),
+        at: String::new(),
+    };
+    let ws = place.ws("widget");
+    assert!(
+        cel_pipeline::verdicts::record(&ws, "widget", "widget#7", &verdict(&head(2)), t + 3)
+            .unwrap_err()
+            .contains("is at the run's current head")
+    );
+    assert_eq!(
+        cel_pipeline::verdicts::record(&ws, "widget", "widget#7", &verdict(&h), t + 3).unwrap(),
+        [run.id().to_string()]
+    );
+    let st = run.state().unwrap();
+    assert_eq!(
+        (
+            st.steps[0].verdicts[0].verdict.as_str(),
+            st.steps[0].verdicts[0].by.as_str()
+        ),
+        ("changes", "widget-pr-7-review")
+    );
+    // a handover with another key is not taken
+    f.mailbox.push((
+        "widget-orch".into(),
+        Mail {
+            id: "forged".into(),
+            fp: format!(
+                "{}:{}",
+                handover_key("widget", run.id(), "review", 1),
+                "0".repeat(32)
+            ),
+            from: "widget-pr-7-review".into(),
+            message: json!({"verdict": "approved"}).to_string(),
+        },
+    ));
+    f.reviewed.insert(
+        "widget#7".into(),
+        Reviewed {
+            verdict: Some("changes".into()),
+            head: Some(h.clone()),
+            note: "one finding".into(),
+            text: Vec::new(),
+        },
+    );
+    pass(&place, "widget", &mut f, t + 4);
+    assert_eq!(run.state().unwrap().steps[0].status, StepStatus::Running);
+    // the one with its key returns it, through the alias's own mail
+    hand_over(&mut f, &run, "widget-pr-7-review", "changes");
+    pass(&place, "widget", &mut f, t + 5);
+    let st = run.state().unwrap();
+    assert_eq!(
+        (st.at, st.steps[0].status),
+        (Position::Done, StepStatus::Returned)
+    );
+    assert_eq!(st.steps[0].handover.as_ref().unwrap()["verdict"], "changes");
+    assert_eq!(
+        f.mailed
+            .iter()
+            .filter(|(to, _)| to == "widget-orch")
+            .count(),
+        0
+    );
 }

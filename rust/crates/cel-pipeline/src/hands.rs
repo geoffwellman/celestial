@@ -712,7 +712,7 @@ for n in $(registry_names); do p="$(registry_path "$n")" && [ -n "$p" ] && print
     }
 
     fn memory(&mut self, ws: &Path, name: &str, product: &str) -> Result<(), String> {
-        let f = crate::jobs::product_dir(ws, name, product).join(crate::recurring::MEMORY);
+        let f = crate::jobs::memory_file(ws, name, product);
         bash_in(
             READ_SECS,
             Some(ws),

@@ -890,7 +890,9 @@ _run_shared_stopped() { # <name> -> when, or nothing
 }
 # Its memory of a product, made when it has none - b32's three sections -
 # and never written over: <ws>/.cel/shared/<name>/<product>/MEMORY.md, above
-# every job's folder, so it outlives each job.
+# every job's folder, so it outlives each job. The one template of it: the
+# box's dispatcher makes it with this before each launch (src/hands.rs
+# BoxHost), and the launch below does when it has none.
 _run_shared_memory() { # <file> <name> <product>
   [ ! -e "$1" ] || return 0
   mkdir -p -- "${1%/*}" && cat >"$1" <<EOF
@@ -898,7 +900,9 @@ _run_shared_memory() { # <file> <name> <product>
 
 shared:$2's, for $3 alone, kept across its jobs, each a fresh session for one
 PR. Only what holds for $3's repos beyond any one PR, in your own words: never
-a PR's diff, title, findings or its author's mail. Keep it short.
+a PR's diff, title, findings or its author's mail. When a job ends, cel takes
+out each line it added that copies a line of that PR's diff, its verdict's
+note or the findings it mailed. Keep it short.
 
 ## Conventions
 

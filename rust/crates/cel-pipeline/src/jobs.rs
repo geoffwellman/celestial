@@ -55,6 +55,12 @@ pub fn product_dir(ws: &Path, name: &str, product: &str) -> PathBuf {
     ws.join(".cel").join("shared").join(name).join(product)
 }
 
+/// The product's memory of agent `name`, `<product_dir>/MEMORY.md`: the
+/// one memory its jobs keep, above every job's folder, so it outlives each.
+pub fn memory_file(ws: &Path, name: &str, product: &str) -> PathBuf {
+    product_dir(ws, name, product).join(MEMORY)
+}
+
 /// Job `seq`'s folder in its product's: its launch, its session's folder
 /// (`job`), what the memory file held as it started.
 pub fn job_dir(ws: &Path, name: &str, product: &str, seq: u32) -> PathBuf {
@@ -405,7 +411,7 @@ pub(crate) fn screen_job(
         Now::Launching { at, .. } | Now::Started { at, .. } => *at,
         _ => j.queued_at,
     };
-    let mem = product_dir(ws, name, product).join(MEMORY);
+    let mem = memory_file(ws, name, product);
     let before = job_dir(ws, name, product, seq).join(MEMORY_BEFORE);
     let mut said = Vec::new();
     let r = Review::of(&j.key()).ok_or_else(|| format!("{} is not a PR's head", j.key()));
@@ -717,7 +723,7 @@ pub fn dispatch(
         // a job before it that ended with the memory file unscreened has
         // every line it added taken out first
         if let Some(prev) = rec.st.unscreened {
-            let mem = product_dir(&ws, &a.name, &p.product).join(MEMORY);
+            let mem = memory_file(&ws, &a.name, &p.product);
             let pb = job_dir(&ws, &a.name, &p.product, prev).join(MEMORY_BEFORE);
             if pb.exists() {
                 match screen(&mem, &pb, None) {
@@ -750,7 +756,7 @@ pub fn dispatch(
             .map_err(|e| format!("cannot make {}: {e}", ldir.display()))?;
         // what the product's memory file holds as the job starts - made
         // first when it has none - is what the screen keeps when it ends
-        let mem = product_dir(&ws, &a.name, &p.product).join(MEMORY);
+        let mem = memory_file(&ws, &a.name, &p.product);
         if let Err(e) = hands.memory(&ws, &a.name, &p.product).and_then(|()| {
             fs::copy(&mem, jd.join(MEMORY_BEFORE))
                 .map(|_| ())
