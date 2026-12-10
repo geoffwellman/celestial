@@ -3,8 +3,9 @@
 # the static config of every registered workspace (name, repos, services) here
 # with the same yq the rest of the plane uses, then hands it to the
 # zero-dependency node server as JSON; the server reads live state (herdr, gh)
-# itself. Defaults to the tailnet IP when available, else loopback; --host
-# explicitly selects another listener for the private control plane.
+# itself. Defaults to the tailnet IP - waited for, bounded, while tailscaled
+# is still coming up after a boot - else loopback; --host (or the box
+# config's dash.host) pins another listener for the private control plane.
 [ -n "${_CEL_DASH:-}" ] && return 0
 _CEL_DASH=1
 # shellcheck source=lib/registry.sh
@@ -39,10 +40,12 @@ dash_workspace_port_warning() {
   return 0
 }
 
+# Where the dashboard answers now: the pinned host (box config dash.host),
+# else the tailnet address, else loopback.
 dash_host() {
   local h
   h="$(cel_config_get dash host)"
-  [ -n "$h" ] || h="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+  [ -n "$h" ] || h="$(tailnet_ip)"
   printf '%s' "${h:-127.0.0.1}"
 }
 
@@ -82,6 +85,9 @@ _dash_config() { # <port> <host> -> JSON on stdout
 # pane, so `--ensure` starts it only when its port is not already answering,
 # and the steward calls it every tick so a dead dashboard comes back.
 _dash_log_dir() { printf '%s' "${CEL_DASH_LOG_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/logs}"; }
+# Its record that it is waiting for the tailnet address (tailnet_wait), one
+# per port, beside its log.
+_dash_wait_file() { printf '%s/dash-%s.waiting' "$(_dash_log_dir)" "$1"; }
 
 # Is anything listening on host:port? A bash /dev/tcp connect, so a server
 # mid-shutdown that still holds the port but no longer answers http counts.
@@ -158,7 +164,10 @@ _dash_have_unit() {
 # PATH is FIXED, like the steward unit's, never the caller's: the steward and
 # a shell carry different PATHs, and baking in whichever ran last would make
 # the file differ every tick and the unit rewrite (and restart) every time.
-dash_unit_text() { # <port> <host> <workdir> <log>
+# A host is baked in only when one is pinned: the tailnet address is chosen
+# by the server as it starts (tailnet_bind_host), so a boot that has none yet
+# waits for it rather than crash-looping on an address that is not there.
+dash_unit_text() { # <port> <pinned host, or empty> <workdir> <log>
   printf '%s' "[Unit]
 Description=celestial dashboard (one for the box)
 After=network-online.target
@@ -167,7 +176,7 @@ After=network-online.target
 Type=simple
 WorkingDirectory=$3
 Environment=\"PATH=$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin\"
-ExecStart=$CEL_ROOT/bin/cel dash --port $1 --host $2
+ExecStart=$CEL_ROOT/bin/cel dash --port $1${2:+ --host $2}
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$4
@@ -185,7 +194,7 @@ WantedBy=default.target
 # installed plane writes it (lib/common.sh): from any other checkout a
 # changed unit is left as it is, said, and this fails.
 _DASH_UNIT_CHANGED=0
-_dash_unit_install() { # <port> <host> <log>
+_dash_unit_install() { # <port> <pinned host, or empty> <log>
   local dir f wd new
   dir="$(_dash_unit_dir)"; f="$dir/$DASH_UNIT.service"
   wd="$(registry_path "$(registry_names | head -n1)" 2>/dev/null || true)"
@@ -204,14 +213,19 @@ _dash_unit_install() { # <port> <host> <log>
   systemctl --user enable "$DASH_UNIT.service" >/dev/null 2>&1 || true
 }
 
-_dash_ensure() { # <port> <host>
-  local port="$1" host="$2" log unit=0
+# _DASH_WAITING=1 when ensure found (or started) a dashboard that waits for
+# the tailnet address and answers nowhere yet.
+_DASH_WAITING=0
+_dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopback
+  local port="$1" pin="${2:-}" host log unit=0 moved="" wait="" wpid
+  host="${pin:-$(dash_host)}"
   log="$(_dash_log_dir)/dash.log"
+  [ -n "$pin" ] || wait="$(_dash_wait_file "$port")"
   mkdir -p "$(_dash_log_dir)"
   _dash_have_unit && unit=1
-  _DASH_UNIT_CHANGED=0
+  _DASH_UNIT_CHANGED=0; _DASH_WAITING=0
   # a refused write starts the box's own unit as it is, when there is one
-  if [ "$unit" -eq 1 ] && ! _dash_unit_install "$port" "$host" "$log"; then
+  if [ "$unit" -eq 1 ] && ! _dash_unit_install "$port" "$pin" "$log"; then
     [ -f "$(_dash_unit_dir)/$DASH_UNIT.service" ] || unit=0
   fi
   if [ "$_DASH_UNIT_CHANGED" -eq 1 ] \
@@ -227,6 +241,10 @@ _dash_ensure() { # <port> <host>
       sleep 0.5
       _dash_answers "$host" "$port" \
         && { c_ok "dash restarted on $port as $DASH_UNIT.service (unit changed)"; return 0; }
+      if [ -n "$wait" ] && wpid="$(tailnet_waiter "$wait")"; then
+        c_ok "dash restarted as $DASH_UNIT.service (unit changed, pid $wpid), waiting for the tailnet address before it listens on $port"
+        _DASH_WAITING=1; return 0
+      fi
     done
     c_err "dash did not come up on $port after the unit changed - see $log"
     return 1
@@ -234,6 +252,23 @@ _dash_ensure() { # <port> <host>
   if _dash_answers "$host" "$port"; then
     c_ok "dash already serving on $port"
     return 0
+  fi
+  # WAITING FOR THE TAILNET ADDRESS: a dashboard started before tailscaled
+  # had one (a boot) waits for it and answers nowhere meanwhile. That is not
+  # down, and a second one beside it would race it for the port.
+  if [ -n "$wait" ] && wpid="$(tailnet_waiter "$wait")"; then
+    c_ok "dash: waiting for the tailnet address before it listens on $port (pid $wpid) - not starting a second one"
+    _DASH_WAITING=1; return 0
+  fi
+  # ON LOOPBACK WHILE THE TAILNET ADDRESS IS THERE: a dashboard that started
+  # before tailscaled had an address (a boot) settled on 127.0.0.1, where no
+  # other device reaches it. It is stopped and started again below, on the
+  # address it would have chosen had there been one.
+  if [ -z "$pin" ] && [ "$host" != 127.0.0.1 ] && _dash_answers 127.0.0.1 "$port"; then
+    c_warn "dash: serving on 127.0.0.1:$port only - moving it to the tailnet address $host"
+    [ "$unit" -eq 0 ] || systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true
+    _dash_stop "$port" >/dev/null || { c_err "dash: the dashboard on 127.0.0.1:$port would not stop - not moving it"; return 1; }
+    moved=" on the tailnet address $host"
   fi
   if ! _dash_wait_port_free "$host" "$port"; then
     c_err "dash: port $port still in use after ${CEL_DASH_PORT_WAIT_S:-15}s and not answering as a dashboard - not starting (what holds it: ss -ltnp | grep :$port)"
@@ -244,15 +279,22 @@ _dash_ensure() { # <port> <host>
     systemctl --user start "$DASH_UNIT.service" >/dev/null 2>&1 \
       || { c_err "dash: systemctl --user start $DASH_UNIT.service failed - see $log and journalctl --user -u $DASH_UNIT"; return 1; }
   else
-    # No user manager (a container, a plain laptop session): fork instead.
-    setsid nohup "$CEL_ROOT/bin/cel" dash --port "$port" --host "$host" \
+    # No user manager (a container, a plain laptop session): fork instead,
+    # choosing its own address as the unit's server does.
+    local -a at=()
+    [ -z "$pin" ] || at=(--host "$pin")
+    setsid nohup "$CEL_ROOT/bin/cel" dash --port "$port" ${at[@]+"${at[@]}"} \
       >>"$log" 2>&1 &
     pid=$!
   fi
   for i in $(seq 1 20); do
     sleep 0.5
     _dash_answers "$host" "$port" \
-      && { c_ok "dash started on $port$([ "$unit" -eq 1 ] && printf ' as %s.service' "$DASH_UNIT") (log: $log)"; return 0; }
+      && { c_ok "dash started on $port$moved$([ "$unit" -eq 1 ] && printf ' as %s.service' "$DASH_UNIT") (log: $log)"; return 0; }
+    if [ -n "$wait" ] && wpid="$(tailnet_waiter "$wait")"; then
+      c_ok "dash started$([ "$unit" -eq 1 ] && printf ' as %s.service' "$DASH_UNIT") (pid $wpid), waiting for the tailnet address before it listens on $port (log: $log)"
+      _DASH_WAITING=1; return 0
+    fi
     [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null || break
   done
   c_err "dash did not come up on $port - see $log"
@@ -281,6 +323,15 @@ _dash_stop() { # <port>...
       esac
     done
   done
+  # and one still waiting for the tailnet address, which is no node server
+  # yet (under the suite, only one the suite started)
+  for port in "$@"; do
+    pid="$(tailnet_waiter "$(_dash_wait_file "$port")")" || continue
+    if [ -n "${CEL_TESTING:-}" ]; then
+      tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -q '^CEL_TESTING=' || continue
+    fi
+    kill "$pid" 2>/dev/null && { c_ok "stopped dash waiting for the tailnet address on $port (pid $pid)"; pids+=" $pid"; }
+  done
   # and wait for them to be gone (bounded): a killed node can hold its
   # listener for a moment, and the next start would hit EADDRINUSE
   # A server that outlives TERM past the bound is KILLed: otherwise ensure
@@ -299,7 +350,7 @@ _dash_stop() { # <port>...
 # A restart is done when the dashboard serves the installed commit, not when
 # its port answers: a server that answers on the old code is the failure
 # this exists to catch (an update left it on 685e4ed for a day).
-_dash_restart() { # <port> <host>
+_dash_restart() { # <port> [pinned host]
   # The unit first (a stop is the switch from a transient or forked server to
   # the installed one), then anything forked outside it; the port-free wait
   # in ensure still covers a listener that lingers.
@@ -307,11 +358,14 @@ _dash_restart() { # <port> <host>
     systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true
   fi
   _dash_stop "$1" || { c_err "dash: the old server would not stop - not restarting"; return 1; }
-  _dash_ensure "$1" "$2" || return 1
-  local want served
+  _dash_ensure "$1" "${2:-}" || return 1
+  # a dashboard waiting for the tailnet address serves nothing to ask yet; it
+  # was started just now, from the installed plane
+  [ "$_DASH_WAITING" = 0 ] || return 0
+  local want served host="${2:-$(dash_host)}"
   want="$(_dash_want_commit)"
   [ -n "$want" ] || return 0
-  served="$(dash_served_commit "$2" "$1")"
+  served="$(dash_served_commit "$host" "$1")"
   if _dash_same_commit "$served" "$want"; then
     c_ok "dash serves the installed commit ${want:0:12}"
     return 0
@@ -336,9 +390,11 @@ cmd_dash() { # [--port n] [--host h] [--ensure] [--restart]
   have node || die "cel dash: node is not on PATH"
   have yq   || die "cel dash: yq is not on PATH"
   [ -n "$port" ] || port="$(dash_port)"
-  [ -n "$host" ] || host="$(dash_host)"
+  # pinned: --host, else the box config's dash.host; empty: the tailnet address
+  [ -n "$host" ] || host="$(cel_config_get dash host)"
   [ "$restart" -eq 1 ] && { _dash_restart "$port" "$host"; return $?; }
   [ "$ensure" -eq 1 ] && { _dash_ensure "$port" "$host"; return $?; }
+  [ -n "$host" ] || host="$(tailnet_bind_host "cel dash" "$(_dash_wait_file "$port")")"
 
   # The dashboard runs with the workspaces' env, exactly like a pane started
   # inside one - that is how LINEAR_API_KEY (env.local) reaches the server

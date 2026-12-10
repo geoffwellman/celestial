@@ -135,6 +135,37 @@ and restart the service. Restore the vault only if it is damaged, because
 OAuth refresh tokens rotate and an old copy of a file holds tokens that are
 already retired.
 
+**After a reboot.** CLIProxyAPI fetches its model catalog only when it
+starts (from `raw.githubusercontent.com`), and when that fails it keeps the
+catalog built into the binary, which lacks every newer model. A user manager
+has no `network-online.target`, so after a boot the gateway can start before
+DNS works and serve fewer models: an agent on one it dropped fails every
+request. The steward watches what `/v1/models` serves (its `gateway_catalog`
+step). It keeps the models the gateway served at its fullest, in
+`catalog.json` in the gateway's state directory, and when some go missing:
+
+- while the catalog host does not resolve it waits, since a restart could
+  not fetch the catalog either. Past `CEL_GATEWAY_DNS_WAIT_S` (default 600
+  seconds) you get one routine notice naming the missing models. The gateway
+  keeps serving what it has.
+- once the host resolves, it restarts the gateway once - through its user
+  unit `cel-auth-gateway.service` when that is what runs it, else its
+  box-service pane - and tells you (the same notice, updated).
+- if the list is still short at the next tick after that one restart, it
+  looks once more a tick later (a gateway restarted moments before may still
+  be loading its catalog), then tells you once more and never restarts the
+  gateway again for this loss. With the host resolving, the catalog itself
+  lists fewer models now, and the shorter list is what it keeps from then
+  on.
+
+Every model back clears it. `cel gateway logout` forgets the kept list:
+dropping an account drops its models on purpose. An account dropped any
+other way (its file deleted by hand) looks like a loss: one restart and one
+notice, then the shorter list is kept. So, rarely, does a logout that lands
+while a tick is reading `/v1/models`: that tick can write the old list back
+after the logout forgot it, and the dropped account's models cost one
+restart and one notice for nothing.
+
 Its accounts land in the same places the signed-in
 [subscriptions](profiles.md#subscriptions) do: the
 QUOTA view's `via gateway` section, the dashboard's Subscriptions card, and

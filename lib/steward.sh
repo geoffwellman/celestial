@@ -79,6 +79,9 @@ _steward_state_set() { # <key> <value...>: replace the record
   local k="$1"; shift
   awk -v k="$k" -v line="$k $*" '$1 != k { print } END { print line }'
 }
+_steward_state_drop() { # <key>: remove the record
+  awk -v k="$1" '$1 != k'
+}
 
 # True (and records the nudge) when this key has not been nudged inside the
 # window. Keys carry no spaces: "owner/repo#1".
@@ -430,6 +433,71 @@ _steward_every_due() { # <name> -> 0 when the step runs now; 1, and says so, ins
 }
 _steward_every_done() { # <name>
   _steward_state_edit "$_STEWARD_STATE.every" _steward_state_set "$1" "$EPOCHSECONDS" || true
+}
+
+# THE TAILNET THAT NEVER CAME. cel pages and cel dash wait for the tailnet
+# address as they start (tailnet_bind_host), the servers step moves either
+# onto it once it is there, and the A2A service takes it by itself as soon as
+# it can. When tailscaled is up or starting and the box has had no address
+# for CEL_TAILNET_WAIT_S (default 600 s), the owner is told once which of the
+# box's services that bind it are on loopback or waiting for it; the record
+# (`tailnet-absent <since> <said>` in the state file) goes when an address
+# appears, so the next loss is told again. It prints what its step
+# (rust/crates/cel-steward/src/steps/boot.rs) says, as gateway_catalog_tick
+# does: `say <ok|warn|err> <line>`, `notice <title> <what happened>`.
+tailnet_binds_tick() {
+  local since said now="$EPOCHSECONDS" list
+  read -r since said < <(awk '$1 == "tailnet-absent" { print $2, $3 }' "$_STEWARD_STATE" 2>/dev/null) || true
+  if [ -n "$(tailnet_ip)" ] || ! tailnet_expected; then
+    [ -z "$since" ] || _steward_state_edit "$_STEWARD_STATE" _steward_state_drop tailnet-absent || true
+    [ "${said:-0}" != 1 ] \
+      || printf 'say\tok\tthe box has a tailnet address again - the servers step moves cel pages and cel dash onto it\n'
+    return 0
+  fi
+  [[ "${since:-}" =~ ^[0-9]+$ ]] || { since="$now"; said=0; }
+  [ "${said:-0}" != 1 ] || return 0
+  if [ $((now - since)) -lt "${CEL_TAILNET_WAIT_S:-600}" ]; then
+    _steward_state_edit "$_STEWARD_STATE" _steward_state_set tailnet-absent "$since" 0 || true
+    return 0
+  fi
+  _steward_state_edit "$_STEWARD_STATE" _steward_state_set tailnet-absent "$since" 1 || true
+  list="$(_tailnet_bound_services | paste -sd ';' | sed 's/;/; /g')"
+  [ -n "$list" ] || return 0
+  printf 'say\twarn\tno tailnet address for %s minutes - on loopback or waiting: %s\n' "$(((now - since) / 60))" "$list"
+  printf 'notice\tThis box has no tailnet address\ttailscaled is up or starting, but this box has had no tailnet address for %s minutes (since %s), so no other device reaches these: %s. Once tailscaled has an address the steward moves cel pages and cel dash onto it within a tick, and the others take it themselves. If it does not come: tailscale status, then sudo systemctl restart tailscaled.\n' \
+    "$(((now - since) / 60))" "$(date -d "@$since" +%H:%M)" "$list"
+}
+
+# Every service on this box that binds the tailnet address, as it stands
+# while there is none, one "<service> - <where>" a line: cel pages and cel
+# dash when nothing pins their host, each Rex tailnet listener rex.extra_listen
+# names, and the gateway's LAN socket when its user unit listens on a tailnet
+# address (read under the suite only of a fixture's systemctl).
+_tailnet_bound_services() {
+  local p ep a
+  if [ -z "${CEL_PAGES_HOST:-}" ]; then
+    p="$(_pages_port)"
+    if curl -sf -m 3 -o /dev/null "http://127.0.0.1:$p/"; then printf 'cel pages - on 127.0.0.1:%s only\n' "$p"
+    elif tailnet_waiter "$(_pages_wait_file "$p")" >/dev/null; then printf 'cel pages - waiting for the address before it listens on :%s\n' "$p"
+    else printf 'cel pages - not serving on :%s\n' "$p"; fi
+  fi
+  if [ -z "$(cel_config_get dash host)" ]; then
+    p="$(dash_port)"
+    if _dash_answers 127.0.0.1 "$p"; then printf 'cel dash - on 127.0.0.1:%s only\n' "$p"
+    elif tailnet_waiter "$(_dash_wait_file "$p")" >/dev/null; then printf 'cel dash - waiting for the address before it listens on :%s\n' "$p"
+    else printf 'cel dash - not serving on :%s\n' "$p"; fi
+  fi
+  while IFS= read -r ep; do
+    case "$ep" in
+      tailnet://*) printf "Rex's tailnet listener %s - a Rex server started with it exits until the address appears\n" "$ep" ;;
+    esac
+  done < <(rex_extra_listen 2>/dev/null || true)
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
+  have systemctl || return 0
+  while read -r a _; do
+    [ -n "$a" ] && tailnet_addr_p "${a%:*}" || continue
+    printf "the gateway's LAN socket (cel-gateway-lan.socket) - %s waits for the address\n" "$a"
+  done < <(systemctl --user show cel-gateway-lan.socket -p Listen --value 2>/dev/null || true)
 }
 
 # The steps that are still bash, with the helpers only they use.

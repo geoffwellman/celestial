@@ -96,7 +96,9 @@ Each tick, in order:
 | **orphans** | the `cel gc --orphans` sweep; one line to root when the set changes |
 | **services** | probes every service with a `health:`; two consecutive misses raise a blocker (`restart: auto` restarts it once first); a box service's (`services.d`) goes to root in the first registered workspace. A down-count file that cannot be written is a warning naming it and the error, said once while that cause lasts; the probes and the tick go on |
 | **suite lock** | names the live holder of the box-wide test lock once it has been held 30 minutes ([below](#the-suite-lock)) |
-| **servers** | `cel dash --ensure` and both `cel pages --ensure` tiers; expired public shares are deleted, not merely refused. A share whose `.share.json` cannot be read is left in place with a warning naming the file, said once while that cause lasts; the sweep and the tick go on |
+| **servers** | `cel dash --ensure` and both `cel pages --ensure` tiers - a dashboard or private pages server on loopback while the box has a tailnet address is moved onto it ([below](#after-a-boot)); expired public shares are deleted, not merely refused. A share whose `.share.json` cannot be read is left in place with a warning naming the file, said once while that cause lasts; the sweep and the tick go on |
+| **gateway catalog** | the model gateway serving fewer models than it did (CLIProxyAPI fetches its catalog only when it starts, so one started before DNS keeps the catalog built into its binary): it waits while the catalog host does not resolve, then restarts the gateway once and tells the owner; past `CEL_GATEWAY_DNS_WAIT_S` (600 s) without DNS the owner gets one notice naming the missing models; a list still short after that restart is told once more and never restarted again ([Gateway](gateway.md)) |
+| **tailnet binds** | tailscaled up or starting but no tailnet address for `CEL_TAILNET_WAIT_S` (600 s): one routine notice to the owner naming each service that binds the address and where it is ([below](#after-a-boot)); the record goes when an address appears |
 | **orphan test servers** | a pages/dash server left running in a worktree with no live agent is reported, and stopped once it is an hour old |
 | **ensure product agents** | every product resolving `orchestrator: auto`, homed on this login, with no live agent gets one (`cel agent start orchestrator`), at most every 30 minutes; a failed start is not alerted while an open owner decision names that agent. An agent whose death was reported and left down (above) is not started here: a person runs the line root was given |
 | **inbox hooks** | an orchestrator or lane that came back without its inbox hook, or whose inbox watcher died, is restarted with its full launch line, only while it is idle and its composer is provably empty; otherwise root is told once. An agent in a sandbox (its Rex receipt names a live agent sandbox whose receipt names it) gets no host hook: its old missing-hook alerts are withdrawn, and its in-sandbox inbox wake is checked instead, from the sandbox receipt - one that has not reported `watching` within 10 minutes while the relay is current is told to root once, with its `--restart` line |
@@ -125,7 +127,8 @@ agents, the
 orchestrators' pool, starting `orchestrator: auto` products (and their
 `lead: true` leads, at the end of that step), older
 launch lines, box memory, orphans, declared services, the suite lock, the
-box's own servers, orphaned test servers, the serve and preview sweeps,
+box's own servers, the gateway's catalog, the tailnet binds, orphaned test
+servers, the serve and preview sweeps,
 idle build daemons, the orchestrators' saved sessions and the fleet cache
 warm-up. The rest run as bash functions in one bridge shell per tick, in
 the same order: the solo sweep, the team sweep and the duplicate-runtime
@@ -518,6 +521,34 @@ systemd recreating it is the same server; adopting a pid that runs inside a
 user service registers that unit. A unit that stays gone for 15 minutes, or a
 pid that exits, is dropped from the registry with one note to its owner and is
 never restarted.
+
+### After a boot
+
+cel pages (the tailnet tier) and cel dash bind the box's tailnet address
+unless something pins their host (`CEL_PAGES_HOST`, `cel dash --host` or
+`dash: host:` in the box config). After a boot tailscaled can take minutes to
+get one, and a user manager has no `network-online.target` to wait for.
+So each waits for the address as it starts, up to `CEL_TAILNET_WAIT_S`
+(default 600 seconds), and listens there once tailscaled has it. It waits
+only when an address is on its way: tailscale is installed and its daemon is
+up, starting, or starts at boot. A box with no tailnet, or one logged out of
+it, starts on `127.0.0.1` at once. While a server waits it answers nowhere;
+it says so in a `.waiting` file beside its log (its pid), and `--ensure`
+reads that as waiting, not down: it starts no second server beside it and
+the steward reports no failure. One whose wait ran out serves on
+`127.0.0.1` and says so in its log; `--ensure` stops it and starts it again
+on the address once the address is there, so the steward's next tick moves
+it. The dashboard's unit carries `--host` only when the host is pinned.
+
+The A2A service listens on loopback at once and takes the tailnet address by
+itself as soon as it can. When the box has had no address for
+`CEL_TAILNET_WAIT_S` while tailscaled is up or starting, the steward's
+**tailnet binds** step sends the owner one routine notice naming each service
+that binds it and where it is: cel pages and cel dash on loopback, each Rex
+tailnet listener `rex.extra_listen` names (a Rex server started with one
+exits until the address appears), and the gateway's LAN socket when its
+user unit, `cel-gateway-lan.socket`, listens on a tailnet address. It is not
+said again until the address has come and gone again.
 
 ## Hooks — session-bound actions
 
