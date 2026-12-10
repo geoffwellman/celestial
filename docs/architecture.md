@@ -992,8 +992,9 @@ another agent's of either kind. `reviewers_discover` reads the kind and focus
 from the checkout a pane stands in, so a name cut to 32 characters still says
 which. `cel gc` closes it on the same facts as the plain reviewer - its PR
 closed, or its own slot approving the current head - and
-`tools/reviewers/retire.mjs` finds a Rex one's round by its alias in either
-key.
+`tools/reviewers/retire.mjs` finds a Rex one's round - and, once its PR has
+ended without its approval of the final head, its own last verdict - by its
+alias in either key.
 
 A QA agent (`cel agent start reviewer --qa <focus>`, role `core/roles/pr-qa.md`) runs
 as a reviewer - guard class, budget class, registry and retirement are the

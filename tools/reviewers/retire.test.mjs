@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, validatedProcessEvidence, sessionTopology, selectedRound, durableRound, githubBinary, githubEnv, artifacts } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -697,37 +697,101 @@ test('durable verdict freshness follows only the exact selected own round', () =
   refusal(() => selectedRound([{ id: 'WG-7', review: round }], { kind: 'fleet', id: 'WG-7' }), 'unknown_solo_review_ledger');
 });
 
-test('only an approved round of the current head retires a reviewer; a changes round keeps it for re-review', () => {
+test('on an open PR only an approved round of the current head is a reviewer\'s round; a changes round or none keeps it for re-review', () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-rounds-'));
   try {
-    const head = 'a'.repeat(40), r = { workspace: ws, repo: 'widget', pr: 7, name: 'widget-pr-7-review' }, pr = { headRefOid: head };
+    const head = 'a'.repeat(40), r = { workspace: ws, repo: 'widget', pr: 7, name: 'widget-pr-7-review' }, pr = { state: 'OPEN', headRefOid: head };
     fs.mkdirSync(path.join(ws, '.cel'), { mode: 0o700 });
     const file = path.join(ws, '.cel', 'solo-reviews.json');
     const save = (verdict) => { fs.rmSync(file, { force: true }); fs.writeFileSync(file,
       JSON.stringify({ 'widget#7': { verdict, by: r.name, head, at: at(3) } }), { mode: 0o600 }); };
+    refusal(() => retirementBasis(r, pr), 'no_completed_current_head_round', 'protected');
     save('changes');
-    refusal(() => durableRound(r, pr), 'no_completed_current_head_round');
+    refusal(() => retirementBasis(r, pr), 'no_completed_current_head_round', 'protected');
     save('approved');
-    assert.equal(durableRound(r, pr).round.verdict, 'approved');
+    assert.equal(retirementBasis(r, pr).round.verdict, 'approved');
   } finally { fs.rmSync(ws, { recursive: true, force: true }); }
+});
+
+// Root's rule: a reviewer whose PR is merged or closed is retirable whatever
+// its rounds. An approved round of the final head is still what it rests on;
+// without one, the ended PR is, with this reviewer's own last verdict.
+test('once its PR is merged or closed a reviewer without an approved round of the final head rests on the ended PR', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-rounds-'));
+  try {
+    const head = 'a'.repeat(40), r = { workspace: ws, repo: 'widget', pr: 7, name: 'widget-pr-7-review' };
+    fs.mkdirSync(path.join(ws, '.cel'), { mode: 0o700 });
+    const file = path.join(ws, '.cel', 'solo-reviews.json');
+    const save = ledger => { fs.rmSync(file, { force: true }); fs.writeFileSync(file, JSON.stringify(ledger), { mode: 0o600 }); };
+    const round = (verdict, more = {}) => ({ 'widget#7': { verdict, by: r.name, head, at: at(3), ...more } });
+    for (const state of ['MERGED', 'CLOSED']) {
+      const pr = { state, headRefOid: head, headRefName: 'review-widget' };
+      fs.rmSync(file, { force: true });
+      assert.deepEqual(retirementBasis(r, pr), { kind: 'pull_request_ended', state, headRefOid: head, lastVerdict: null });
+      save({ 'widget#7': { verdict: 'approved', by: 'widget-other-review', head, at: at(3) } });
+      assert.equal(retirementBasis(r, pr).lastVerdict, null);
+      for (const [verdict, more] of [['changes', {}], ['approved', { head: 'b'.repeat(40) }]]) {
+        save(round(verdict, more));
+        const ended = retirementBasis(r, pr);
+        assert.deepEqual([ended.kind, ended.state, ended.headRefOid], ['pull_request_ended', state, head]);
+        assert.deepEqual([ended.lastVerdict.selector.key, ended.lastVerdict.round.verdict], ['widget#7', verdict]);
+      }
+      save(round('approved'));
+      const approved = retirementBasis(r, pr);
+      assert.deepEqual([approved.kind, approved.selector.key, approved.round.verdict], [undefined, 'widget#7', 'approved']);
+    }
+  } finally { fs.rmSync(ws, { recursive: true, force: true }); }
+});
+
+// parseNative's verdict time: the stop must not precede the verdict the
+// retirement rests on - for an ended PR, the reviewer's own last one.
+test('the native stop must follow the verdict a retirement rests on, and no verdict when the reviewer recorded none', () => {
+  const ended = { kind: 'pull_request_ended', state: 'MERGED', headRefOid: 'a'.repeat(40), lastVerdict: null };
+  assert.equal(parseNative(bytes(settled()), cwd, verdictTime(ended)).final, 'final');
+  const own = when => ({ ...ended, lastVerdict: { round: { verdict: 'changes', at: when } } });
+  assert.equal(parseNative(bytes(settled()), cwd, verdictTime(own(at(3)))).final, 'final');
+  refusal(() => parseNative(bytes(settled()), cwd, verdictTime(own(at(5)))), 'native_stop_not_after_verdict', 'protected');
+  refusal(() => parseNative(bytes(settled()), cwd, verdictTime({ round: { verdict: 'approved', at: at(5) } })), 'native_stop_not_after_verdict', 'protected');
 });
 
 test('an extra reviewer is retired by its own round in its own slot, never by the plain reviewer\'s', () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-rounds-'));
   try {
-    const head = 'a'.repeat(40), pr = { headRefOid: head };
+    const head = 'a'.repeat(40), pr = { state: 'OPEN', headRefOid: head };
     const r = { workspace: ws, repo: 'widget', pr: 7, name: 'widget-pr-7-review-security' };
     fs.mkdirSync(path.join(ws, '.cel'), { mode: 0o700 });
     const file = path.join(ws, '.cel', 'solo-reviews.json');
     const save = (ledger) => { fs.rmSync(file, { force: true }); fs.writeFileSync(file, JSON.stringify(ledger), { mode: 0o600 }); };
     const plain = { verdict: 'approved', by: 'widget-pr-7-review', head, at: at(3) };
     save({ 'widget#7': plain, 'widget#70/review-security': { verdict: 'approved', by: r.name, head, at: at(3) } });
-    refusal(() => durableRound(r, pr), 'no_completed_current_head_round');
+    refusal(() => retirementBasis(r, pr), 'no_completed_current_head_round');
+    assert.equal(retirementBasis(r, { ...pr, state: 'MERGED' }).lastVerdict, null);
     save({ 'widget#7': plain, 'widget#7/review-security': { verdict: 'approved', by: r.name, head, at: at(4) } });
-    const own = durableRound(r, pr);
+    const own = retirementBasis(r, pr);
     assert.equal(own.selector.key, 'widget#7/review-security');
-    assert.equal(durableRound({ ...r, name: 'widget-pr-7-review' }, pr).selector.key, 'widget#7');
+    assert.equal(retirementBasis({ ...r, name: 'widget-pr-7-review' }, pr).selector.key, 'widget#7');
   } finally { fs.rmSync(ws, { recursive: true, force: true }); }
+});
+
+// A packet written before ended PRs retired holds the approved round, with
+// no kind; it reads as it always did. The ended PR's evidence must name the
+// state and head the forge gave, in `remote`, and the reviewer's own verdict
+// unchanged when it names one.
+test('archived evidence from before ended PRs retired still validates, and an ended PR\'s too', () => {
+  const head = 'a'.repeat(40), bytes = Buffer.from('Review widget exactly.\n');
+  const role = { path: '/tmp/widget-role.md', hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, encoding: 'base64', contentBase64: bytes.toString('base64') };
+  const round = { verdict: 'approved', by: 'widget-pr-7-review', head, at: at(3), note: 'Saved.' };
+  const verdict = { path: '/tmp/widget/.cel/solo-reviews.json', selector: { kind: 'solo', key: 'widget#7' }, round, hash: createHash('sha256').update(JSON.stringify(round)).digest('hex') };
+  const old = { role, round: verdict, remote: { state: 'MERGED', headRefOid: head, headRefName: 'review-widget' } };
+  archivedInstructionsPreserved(old);
+  refusal(() => archivedInstructionsPreserved({ ...old, round: { ...verdict, round: { ...round, verdict: 'changes' } } }), 'archived_verdict_evidence_changed');
+  const ended = { ...old, round: { kind: 'pull_request_ended', state: 'MERGED', headRefOid: head, lastVerdict: null } };
+  archivedInstructionsPreserved(ended);
+  archivedInstructionsPreserved({ ...ended, round: { ...ended.round, lastVerdict: { ...verdict, round: { ...round, verdict: 'changes' }, hash: createHash('sha256').update(JSON.stringify({ ...round, verdict: 'changes' })).digest('hex') } } });
+  for (const changed of [{ state: 'OPEN' }, { state: 'CLOSED' }, { headRefOid: 'b'.repeat(40) }, { lastVerdict: { ...verdict, hash: '0'.repeat(64) } }, { kind: 'pull_request_merged' }]) {
+    refusal(() => archivedInstructionsPreserved({ ...ended, round: { ...ended.round, ...changed } }), 'archived_verdict_evidence_changed');
+  }
+  refusal(() => archivedInstructionsPreserved({ ...ended, remote: { ...ended.remote, state: 'OPEN' } }), 'archived_verdict_evidence_changed');
 });
 
 test('archived role bytes remain verifiable after a later round rewrites the canonical role', () => {

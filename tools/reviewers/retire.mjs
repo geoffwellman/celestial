@@ -350,7 +350,7 @@ function extensionState(e) {
   return false;
 }
 
-export function parseNative(bytes, cwd, roundAt, leaf) {
+export function parseNative(bytes, cwd, verdictAt, leaf) {
   const { header, byId } = nativeStructure(bytes, cwd);
   // The persisted last append is not necessarily SessionManager's live leaf
   // after branch()/resetLeaf(). Only a native in-process attestation selects it.
@@ -397,7 +397,7 @@ export function parseNative(bytes, cwd, roundAt, leaf) {
   }
   requireProof(pending.size === 0, 'pending_native_tools', 'protected');
   requireProof(final && lastConversation === final && final.message.stopReason === 'stop' && !final.message.content.some(c => c.type === 'toolCall'), 'native_round_not_completed', 'protected');
-  requireProof(timestamp(final.timestamp) >= roundAt && timestamp(final.timestamp) <= Date.now(), 'native_stop_not_after_verdict', 'protected');
+  requireProof(timestamp(final.timestamp) >= verdictAt && timestamp(final.timestamp) <= Date.now(), 'native_stop_not_after_verdict', 'protected');
   const plan = latest.get('plannotator');
   requireProof(!plan || plan.phase === 'idle', 'plannotator_plan_mode_active', 'protected');
   requireProof(!plan || !plan.idleNoticePending, 'plannotator_notice_owed', 'protected');
@@ -715,25 +715,52 @@ function currentRoundHash(proof) {
   return selectedRound(jsonFile(proof.path).value, proof.selector).hash;
 }
 
-// Only an APPROVED round of the current head ends a reviewer's job, as in gc:
-// a reviewer that asked for changes must stay alive to re-review the fix.
-// The plain reviewer's round is `<repo>#<n>`, an extra reviewer's
-// `<repo>#<n>/<slot>` (lib/solo.sh); only a round signed by this reviewer's
-// own alias counts, whichever key holds it.
-export function durableRound(r, pr) {
+// WHAT A RETIREMENT RESTS ON. Once its PR is merged or closed no push or
+// re-review request can come, so a reviewer is retirable whatever its rounds
+// (the snapshot refuses an open PR before this is asked). An APPROVED round of
+// the final head signed by this reviewer's own alias is what it rests on when
+// there is one, as in gc: the plain reviewer's round is `<repo>#<n>`, an extra
+// reviewer's `<repo>#<n>/<slot>` (lib/solo.sh), whichever key holds it.
+// Without one - no verdict recorded (a PR `cel pr review` never took one for),
+// a changes round, an approval of an older head, another alias's round - it
+// rests on the ended PR: its state and head as the forge gave them (the
+// snapshot's `remote`), and this reviewer's own last verdict, whatever it said
+// and for whatever head, or none. An open PR without an approved round of its
+// head has nothing to rest on.
+const PULL_REQUEST_ENDED = 'pull_request_ended';
+export function retirementBasis(r, pr) {
   const solo = path.join(r.workspace, '.cel', 'solo-reviews.json');
-  const candidates = [];
+  const own = [];
   if (fs.existsSync(solo)) {
-    const saved = jsonFile(solo), own = `${r.repo}#${r.pr}`;
+    const saved = jsonFile(solo), pull = `${r.repo}#${r.pr}`;
     for (const key of object(saved.value) ? Object.keys(saved.value) : []) {
-      if (!saved.value[key] || (key !== own && !key.startsWith(`${own}/`))) continue;
+      if (!saved.value[key] || (key !== pull && !key.startsWith(`${pull}/`))) continue;
       const selector = { kind: 'solo', key };
-      candidates.push({ path: solo, selector, ...selectedRound(saved.value, selector) });
+      const candidate = { path: solo, selector, ...selectedRound(saved.value, selector) };
+      if (candidate.round.by === r.name && Number.isFinite(timestamp(candidate.round.at))) own.push(candidate);
     }
   }
-  const matches = candidates.filter(c => c.round.verdict === 'approved' && c.round.head === pr.headRefOid && c.round.by === r.name && Number.isFinite(timestamp(c.round.at)));
-  requireProof(matches.length > 0, 'no_completed_current_head_round', 'protected');
-  return matches.sort((a, b) => timestamp(b.round.at) - timestamp(a.round.at))[0];
+  const latest = rounds => rounds.sort((a, b) => timestamp(b.round.at) - timestamp(a.round.at))[0];
+  const approved = own.filter(c => c.round.verdict === 'approved' && c.round.head === pr.headRefOid);
+  if (approved.length > 0) return latest(approved);
+  requireProof(pr.state === 'MERGED' || pr.state === 'CLOSED', 'no_completed_current_head_round', 'protected');
+  return { kind: PULL_REQUEST_ENDED, state: pr.state, headRefOid: pr.headRefOid, lastVerdict: latest(own) ?? null };
+}
+// This reviewer's verdict a retirement rests on: the approved round, or an
+// ended PR's own last verdict (none when it recorded none).
+const ownVerdict = basis => basis.kind === PULL_REQUEST_ENDED ? basis.lastVerdict : basis;
+const verdictFile = basis => ownVerdict(basis)?.path ?? null;
+// The time parseNative's final stop must not precede: a reviewer records its
+// verdict in a turn of its own, which then stops, so a stop older than the
+// verdict is a branch that does not hold it (native_stop_not_after_verdict).
+// A reviewer that recorded no verdict has none its stop must follow. That it
+// is idle and finished never rested on this time: the attested live leaf's
+// completed stop, the native handshake, the empty composer, the mail count
+// and the background tasks (ended by that stop, not by now) prove it, for
+// every reviewer alike.
+export function verdictTime(basis) {
+  const verdict = ownVerdict(basis);
+  return verdict ? timestamp(verdict.round.at) : -Infinity;
 }
 function saveProof(filename, value) {
   const fd = fs.openSync(filename, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
@@ -754,9 +781,19 @@ export function validateArchivedRole(role) {
   requireProof(bytes.length === role.size && bytes.toString('base64') === role.contentBase64 && sha(bytes) === role.hash, 'archived_role_evidence_changed');
   return bytes;
 }
-function archivedInstructionsPreserved(evidence) {
+// The verdict evidence a packet archived: the approved round it rests on
+// (every packet written before ended PRs retired), or the ended PR - the
+// state and head the forge gave, as its `remote` recorded them, and the
+// reviewer's own last verdict unchanged when it names one.
+const archivedRound = verdict => object(verdict?.round) && sha(JSON.stringify(verdict.round)) === verdict.hash;
+export function archivedInstructionsPreserved(evidence) {
   validateArchivedRole(evidence.role);
-  requireProof(object(evidence.round?.round) && sha(JSON.stringify(evidence.round.round)) === evidence.round.hash, 'archived_verdict_evidence_changed');
+  const basis = evidence.round;
+  requireProof(basis?.kind === PULL_REQUEST_ENDED
+    ? (basis.state === 'MERGED' || basis.state === 'CLOSED') && basis.state === evidence.remote?.state
+      && /^[a-f0-9]{40}$/.test(basis.headRefOid) && basis.headRefOid === evidence.remote.headRefOid
+      && (basis.lastVerdict === null || archivedRound(basis.lastVerdict))
+    : archivedRound(basis), 'archived_verdict_evidence_changed');
 }
 
 function preservedEvidence(first, inventory) {
@@ -1018,6 +1055,19 @@ export async function retire(options) {
     return { state: value.state.toUpperCase(), headRefOid: value.head_sha, headRefName: value.head_ref };
   };
   const remotePullRequest = () => forge === 'forgejo' ? forgejo() : gh();
+  // A reviewer exists for one pull request. While it is open, a new push or
+  // a re-review request can still arrive: only a merged or closed PR ends it.
+  const endedPullRequest = () => {
+    const remote = remotePullRequest();
+    requireProof(remote.state !== 'OPEN', 'pull_request_open', 'protected');
+    return remote;
+  };
+  // The basis read again once the mail and API calls are done: the round's
+  // own ledger entry, or - for an ended PR - the forge again (still not open,
+  // the same state and head) and this reviewer's own rounds.
+  const basisCurrent = (r, basis) => basis.kind === PULL_REQUEST_ENDED
+    ? JSON.stringify(retirementBasis(r, endedPullRequest())) === JSON.stringify(basis)
+    : currentRoundHash(basis) === basis.hash;
   const snapshot = inspect => {
     const saved = jsonFile(receipt, true), r = saved.value;
     const parent = fs.lstatSync(path.dirname(receipt));
@@ -1030,10 +1080,7 @@ export async function retire(options) {
     requireProof(!repodir || path.resolve(repodir) === path.join(r.workspace, 'repos', repo), 'requested_workspace_repository_mismatch');
     // An exited generation has nothing to retire; it is never asked of its forge.
     requireProof(liveGeneration({ pid: r.pid, start: r.pid_start }), 'runtime_generation_exited');
-    // A reviewer exists for one pull request. While it is open, a new push or
-    // a re-review request can still arrive: only a merged or closed PR ends it.
-    const remote = remotePullRequest();
-    requireProof(remote.state !== 'OPEN', 'pull_request_open', 'protected');
+    const remote = endedPullRequest();
     const tree = descendants(r.pid), root = tree[0];
     requireProof(root.start === r.pid_start && ['pi', 'pi-coding-agent'].includes(root.argv[0]) && ['node', 'pi', 'bun'].some(name => path.basename(root.exe).startsWith(name)), 'runtime_generation_mismatch');
     const env = root.env;
@@ -1055,11 +1102,11 @@ export async function retire(options) {
     const capture = rex(['block', 'call', 'format', '{"format":"text","trim":true,"unwrap":true,"max_bytes":983040}', ...blockTarget(r)]);
     const idleProof = inspect ? inspect.response : NATIVE_INSPECT_FOLLOWS;
     emptyComposer(capture, r.cwd, idleProof);
-    const round = durableRound(r, remote);
+    const round = retirementBasis(r, remote);
     const nativePath = r.agent_session.value;
     requireProof(nativePath.startsWith(`${env.PI_CODING_AGENT_DIR}/sessions/`), 'native_path_outside_launch_root');
     const native = ownedFile(nativePath);
-    const parsed = inspect ? parseNative(native.bytes, r.cwd, timestamp(round.round.at), inspect.response.live_leaf) : { id: nativeStructure(native.bytes, r.cwd).header.id };
+    const parsed = inspect ? parseNative(native.bytes, r.cwd, verdictTime(round), inspect.response.live_leaf) : { id: nativeStructure(native.bytes, r.cwd).header.id };
     const taskCutoff = inspect ? parsed.finalAt : Date.now();
     if (root.cwd.endsWith(' (deleted)')) requireProof(fs.readdirSync(`/proc/${r.pid}/cwd`).length === 0, 'deleted_cwd_contains_untracked_evidence');
     const tasks = taskMetadata(r.cwd, parsed, r.pid, taskCutoff);
@@ -1076,7 +1123,7 @@ export async function retire(options) {
     // Mail/API calls can take time. Reject tail, descendants, or terminal writes
     // during those observations; a launch lock is not an idle-state oracle.
     requireProof(ownedFile(receipt, MAX_NATIVE, true).hash === saved.hash && ownedFile(nativePath).hash === native.hash && liveGeneration(root), 'identity_or_native_tail_changed', 'protected');
-    requireProof(currentRoundHash(round) === round.hash && JSON.stringify(taskMetadata(r.cwd, parsed, r.pid, taskCutoff)) === JSON.stringify(tasks), 'round_or_background_state_changed', 'protected');
+    requireProof(basisCurrent(r, round) && JSON.stringify(taskMetadata(r.cwd, parsed, r.pid, taskCutoff)) === JSON.stringify(tasks), 'round_or_background_state_changed', 'protected');
     requireProof(JSON.stringify(validatedProcessEvidence(descendants(r.pid), r, declared, env.CEL_ROOT)) === JSON.stringify(processes), 'descendant_tree_changed', 'protected');
     requireProof(JSON.stringify(containerTopology(rex, r)) === JSON.stringify(topology), 'rex_terminal_changed', 'protected');
     return evidence;
@@ -1132,7 +1179,7 @@ export async function retire(options) {
         nativePrefixPreserved(original);
         emptyRexContainer(rex, original);
         requireProof(!retirementProcessesPresent(original), 'native_generation_reappeared');
-        if (dry) return { status: 'eligible', reason: 'admitted_empty_rex_container_debt', receipt, proof: proofPath, native: original.native.path, checkout: original.checkout.path, verdict: original.round.path };
+        if (dry) return { status: 'eligible', reason: 'admitted_empty_rex_container_debt', receipt, proof: proofPath, native: original.native.path, checkout: original.checkout.path, verdict: verdictFile(original.round) };
         closeContainer(rex, original.identity);
         nativeLengthAfter = preservedEvidence(original, original.artifacts);
         artifactsPreserved = true;
@@ -1153,7 +1200,7 @@ export async function retire(options) {
         }
       }
       if (!dry && original.handshake?.inspect?.request?.nonce) clearSettledRequest(receipt, original.handshake.inspect.request.nonce);
-      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: original.round.path };
+      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: verdictFile(original.round) };
     }
     requireProof(!proofPath, 'native_exit_commitment_unavailable');
     requireProof(fs.existsSync(receipt), 'receipt_and_retirement_proof_unavailable');
@@ -1162,11 +1209,11 @@ export async function retire(options) {
     const nonce = crypto.randomUUID();
     const inspect = await nativeHandshake(receipt, preflight.identity, 'inspect', nonce);
     const first = snapshot(inspect);
-    requireProof(first.receipt.hash === preflight.receipt.hash && first.native.hash === preflight.native.hash && first.round.hash === preflight.round.hash && JSON.stringify(first.remote) === JSON.stringify(preflight.remote), 'identity_or_round_changed_during_native_inspection', 'protected');
+    requireProof(first.receipt.hash === preflight.receipt.hash && first.native.hash === preflight.native.hash && JSON.stringify(first.round) === JSON.stringify(preflight.round) && JSON.stringify(first.remote) === JSON.stringify(preflight.remote), 'identity_or_round_changed_during_native_inspection', 'protected');
     // The inventory comes before a dry run answers: one the real run would
     // refuse (too many files, too many bytes) is refused here too.
     const inventory = artifacts(first.checkout.path);
-    if (dry) return { status: 'eligible', reason: 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: first.round.path };
+    if (dry) return { status: 'eligible', reason: first.round.kind === PULL_REQUEST_ENDED ? PULL_REQUEST_ENDED : 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
     // The prepared immutable packet is durable BEFORE any irreversible close.
     if (!fs.existsSync(proofDir)) fs.mkdirSync(proofDir, { mode: 0o700 });
     noSymlinks(proofDir);
@@ -1199,7 +1246,7 @@ export async function retire(options) {
     // No broad receipt cleanup: only this exact still-owned generation expires.
     fs.unlinkSync(receipt);
     clearSettledRequest(receipt, nonce);
-    return { status: 'retired', reason: 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: first.round.path };
+    return { status: 'retired', reason: 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
   } catch (error) {
     if (error instanceof Refusal) return { status: error.status, reason: error.message, receipt, ...(proofPath ? { proof: proofPath } : {}) };
     // Name the failure: an unexplained "malformed" verdict cannot be told
