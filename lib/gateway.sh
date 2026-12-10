@@ -448,6 +448,149 @@ _gateway_start() {
   svc_listening "$p" || svc_start "" cel-auth-gateway || true
 }
 
+# --- the catalog after a start ---------------------------------------------
+#
+# CLIPROXYAPI FETCHES ITS MODEL CATALOG ONLY WHEN IT STARTS (8.0.29: from
+# raw.githubusercontent.com), and when that fetch fails it keeps the catalog
+# built into the binary, which lacks every newer model. After a reboot the
+# gateway starts before DNS works and comes up serving fewer models: an agent
+# on one it dropped fails every request ("unknown provider") until someone
+# restarts the gateway by hand. Nothing in a unit orders it after DNS - a
+# user manager has no network-online.target.
+#
+# So the steward watches what it serves (its `gateway_catalog` step asks
+# gateway_catalog_tick). The ids /v1/models served at its fullest are kept in
+# <state>/catalog.json, and a tick that finds some of them gone
+#   - while the catalog host does not resolve, waits; once that has lasted
+#     CEL_GATEWAY_DNS_WAIT_S (default 600 s) the owner is told which models
+#     are missing. The gateway keeps serving what it has;
+#   - once the host resolves, restarts the gateway ONCE - it fetches the
+#     catalog as it starts - and tells the owner;
+#   - still short at a later tick, tells the owner once more and never
+#     restarts it again for this loss. With the host resolving, the catalog
+#     itself lists fewer models now: the shorter list is kept from then on.
+# All of them back clears it. One loss is at most one restart and one notice
+# (updated as it goes), never a loop. `cel gateway logout` forgets the kept
+# list: dropping an account drops its models on purpose.
+#
+# What it prints is what the step says (rust/crates/cel-steward/src/steps/
+# boot.rs), one record a line: `say <ok|warn|err> <line>` for the journal,
+# `notice <title> <what happened>` for the owner.
+_GATEWAY_CATALOG_HOST=raw.githubusercontent.com
+_GATEWAY_CATALOG_TITLE="The model gateway is serving fewer models than it did"
+_gateway_catalog_file() { printf '%s/catalog.json' "$(gateway_state_dir)"; }
+gateway_catalog_forget() { rm -f "$(_gateway_catalog_file)"; }
+
+# Does the catalog host resolve? A lookup while DNS is down can hang for the
+# resolver's whole timeout, so it is bounded. With no getent it cannot be
+# asked, and the one restart is how to find out.
+gateway_catalog_host_resolves() {
+  have getent || return 0
+  timeout 5 getent hosts "$_GATEWAY_CATALOG_HOST" >/dev/null 2>&1
+}
+
+# The ids /v1/models serves every client but omp, one per line, sorted; read
+# with the key that is there, never minting one.
+_gateway_served_ids() {
+  local js
+  js="$(gateway_models_json_existing 2>/dev/null)" || return 1
+  jq -r --arg p "$GATEWAY_OMP_PREFIX/" '.data[]? | .id // empty | select(startswith($p) | not)' \
+    <<<"$js" 2>/dev/null | LC_ALL=C sort -u
+}
+
+# THE GATEWAY RESTARTED THROUGH WHATEVER RUNS IT: its own user unit when one
+# is active (a box may run cel-auth-gateway.service in place of the pane),
+# else its box-service pane. The unit is asked under the suite only of a
+# fixture's systemctl (CEL_SYSTEMD_DIR), never the live manager.
+_gateway_unit_active() {
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 1; fi
+  have systemctl && systemctl --user is-active --quiet cel-auth-gateway.service 2>/dev/null
+}
+_gateway_restart_cmd() {
+  if _gateway_unit_active; then printf 'systemctl --user restart cel-auth-gateway.service'
+  else printf 'cel services restart cel-auth-gateway'; fi
+}
+gateway_restart() { # -> the command it ran; on failure, with the last line it said
+  local how out rc=0
+  how="$(_gateway_restart_cmd)"
+  if _gateway_unit_active; then
+    out="$(systemctl --user restart cel-auth-gateway.service 2>&1)" || rc=$?
+  else
+    out="$(svc_restart "" cel-auth-gateway 2>&1)" || rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then printf '%s' "$how"; return 0; fi
+  out="$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g; s/^[[:space:]]*//' | grep -v '^$' | tail -n 1)"
+  printf '%s, which failed: %s' "$how" "${out:-exit $rc}"
+  return 1
+}
+
+_gateway_catalog_save() { # <ids, one a line> [since restarted dns_said still_said]
+  local f tmp; f="$(_gateway_catalog_file)"
+  tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" || return 1
+  if jq -Rn --argjson s "${2:-0}" --argjson r "${3:-0}" --argjson d "${4:-0}" --argjson x "${5:-0}" \
+      '{ids: [inputs | select(length > 0)]}
+       + (if $s > 0 then {since: $s, restarted: $r, dns_said: $d, still_said: $x} else {} end)' \
+      <<<"$1" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+gateway_catalog_tick() {
+  gateway_installed && gateway_ready || return 0
+  local served; served="$(_gateway_served_ids)" || return 0
+  [ -n "$served" ] || return 0
+  local st kept missing now="$EPOCHSECONDS" since restarted dns_said still_said
+  st="$(jq -ce 'if type == "object" then . else empty end' "$(_gateway_catalog_file)" 2>/dev/null)" || st='{}'
+  kept="$(jq -r '.ids // [] | .[] | strings' <<<"$st" | LC_ALL=C sort -u)"
+  if [ -z "$kept" ]; then _gateway_catalog_save "$served"; return 0; fi
+  read -r since restarted dns_said still_said \
+    < <(jq -r '[.since, .restarted, .dns_said, .still_said] | map(if type == "number" then floor else 0 end) | @tsv' <<<"$st")
+  missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
+  if [ -z "$missing" ]; then
+    [ "${since:-0}" -eq 0 ] \
+      || printf 'say\tok\tthe model gateway serves every model it served before again%s\n' \
+        "$([ "${restarted:-0}" -gt 0 ] && printf ', after one restart')"
+    _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)"
+    return 0
+  fi
+  local lost host="$_GATEWAY_CATALOG_HOST" title="$_GATEWAY_CATALOG_TITLE"
+  lost="$(grep -c . <<<"$missing") of the $(grep -c . <<<"$kept") models it served before ($(paste -sd, <<<"$missing" | sed 's/,/, /g'))"
+  [ "${since:-0}" -gt 0 ] || since="$now"
+  if [ "${restarted:-0}" -eq 0 ]; then
+    if gateway_catalog_host_resolves; then
+      local how
+      restarted="$now"
+      if how="$(gateway_restart)"; then
+        printf 'say\tok\trestarted the model gateway once (%s): /v1/models lacked %s\n' "$how" "$lost"
+        printf 'notice\t%s\t%s\n' "$title" "/v1/models lacked $lost. CLIProxyAPI fetches its model catalog only when it starts, and $host resolves again, so the steward restarted the gateway once ($how) to fetch it; agents on those models failed until then. It is not restarted again for this."
+      else
+        still_said=1
+        printf 'say\terr\tthe model gateway lacks %s; its one restart failed: %s\n' "$lost" "$how"
+        printf 'notice\t%s\t%s\n' "$title" "/v1/models lacks $lost, and the one restart the steward tries failed: $how. It is not tried again for this - restart the gateway by hand once you know why."
+      fi
+    elif [ "${dns_said:-0}" -eq 0 ] && [ $((now - since)) -ge "${CEL_GATEWAY_DNS_WAIT_S:-600}" ]; then
+      dns_said=1
+      printf 'say\twarn\tthe model gateway lacks %s, and %s has not resolved for %s minutes\n' "$lost" "$host" "$(((now - since) / 60))"
+      printf 'notice\t%s\t%s\n' "$title" "The model gateway serves only the catalog built into cli-proxy-api: it lacks $lost. It started while $host did not resolve, and DNS has not come back in $(((now - since) / 60)) minutes. Agents on those models fail until it does. The gateway keeps serving what it has, and the steward restarts it once when $host resolves again."
+    else
+      printf 'say\twarn\tthe model gateway lacks %s - waiting for %s to resolve before restarting it\n' "$lost" "$host"
+    fi
+  elif [ "${still_said:-0}" -eq 0 ]; then
+    still_said=1
+    if gateway_catalog_host_resolves; then
+      printf 'say\twarn\tafter one restart the model gateway still lacks %s; %s resolves, so that is the catalog now\n' "$lost" "$host"
+      printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host resolves, so the catalog itself lists fewer models now. The steward keeps the shorter list from here and does not restart the gateway for these again."
+      _gateway_catalog_save "$served"
+      return 0
+    fi
+    printf 'say\twarn\tafter one restart the model gateway still lacks %s, and %s does not resolve\n' "$lost" "$host"
+    printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host does not resolve. The steward does not restart it again for this; once DNS works, restart it by hand: $(_gateway_restart_cmd)."
+  fi
+  _gateway_catalog_save "$kept" "$since" "$restarted" "$dns_said" "$still_said"
+}
+
 # --- the pi provider ------------------------------------------------------
 
 # pi's agent dir. An AMBIENT PI_CODING_AGENT_DIR is deliberately not read here:
@@ -1248,7 +1391,9 @@ cmd_gateway() {
         [ -f "$f" ] || continue
         case "$(basename "$f")" in "$p-$id"*) rm -f "$f"; found=1; c_ok "dropped $(basename "$f" .json)" ;; esac
       done
-      [ "$found" = 1 ] || die "cel gateway logout: no $p account whose id starts '$id'" ;;
+      [ "$found" = 1 ] || die "cel gateway logout: no $p account whose id starts '$id'"
+      # its models go with it on purpose: not a loss for the steward to restore
+      gateway_catalog_forget ;;
     panel)
       # The URL and the tunnel, never the key: the key is typed into the
       # panel from the 0600 file, by someone already on the box.

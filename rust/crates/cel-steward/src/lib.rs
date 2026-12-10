@@ -144,6 +144,8 @@ pub enum Native {
     UsagePace,
     SessionsNoteRoster,
     FleetCacheWarm,
+    GatewayCatalog,
+    TailnetBinds,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +340,12 @@ pub const STEPS: &[Step] = {
         // one suite runs at a time: a queued gate is not a stuck one, if said
         n("suite_lock", Native::SuiteLock).uses(&[Config, Procs], &[Shell, State, Mail]),
         n("servers", Native::Servers).uses(&[Config], &[Shell, State, Servers]),
+        // AFTER A BOOT (steps/boot.rs): a gateway serving fewer models than it
+        // did is restarted once when DNS answers, and the owner told; a box
+        // with no tailnet address past the bound is told once, naming what is
+        // on loopback (the servers step above moves dash and pages onto it).
+        n("gateway_catalog", Native::GatewayCatalog).uses(&[Config], &[Shell, Servers, Mail]),
+        n("tailnet_binds", Native::TailnetBinds).uses(&[Config, Servers], &[Shell, State, Mail]),
         n("orphan_servers", Native::OrphanServers)
             .uses(&[Config, Roster, Servers], &[Shell, Procs, Mail]),
         n("orchestrators", Native::Orchestrators)
@@ -904,6 +912,8 @@ impl Tick {
             Kind::Native(Native::Services) => steps::servers::services(self),
             Kind::Native(Native::SuiteLock) => steps::procs::suite_lock(self),
             Kind::Native(Native::Servers) => steps::servers::servers(self),
+            Kind::Native(Native::GatewayCatalog) => steps::boot::gateway_catalog(self),
+            Kind::Native(Native::TailnetBinds) => steps::boot::tailnet_binds(self),
             Kind::Native(Native::OrphanServers) => steps::procs::orphan_servers(self),
             Kind::Native(Native::ServeSweep) => steps::servers::serve_sweep(self),
             Kind::Native(Native::PreviewSweep) => steps::servers::preview_sweep(self),

@@ -1,0 +1,86 @@
+//! `gateway_catalog` and `tailnet_binds`: what a boot can leave half-settled.
+//!
+//! lib/gateway.sh `gateway_catalog_tick` (the model gateway serving fewer
+//! models than it did: CLIProxyAPI fetches its catalog only when it starts,
+//! so one started before DNS keeps the catalog built into the binary) and
+//! lib/steward.sh `tailnet_binds_tick` (no tailnet address, so the services
+//! that bind it are on loopback or waiting) decide and act, and keep the
+//! record that makes each thing said once; these say it. Each prints one
+//! record a line, tab-separated:
+//!
+//! ```text
+//! say <ok|warn|err> <line>        a line for the journal
+//! notice <title> <what happened>  the owner's routine `restart` notice
+//! ```
+//!
+//! A notice is filed in-process as the steward (cel_inbox::notice), in the
+//! box's first registered workspace: these are the box's, as a box service's
+//! blocker is. The same title while the owner's card is open updates it, so
+//! one loss reads as one card. A notice that could not be filed goes to root.
+
+use super::{done, Step};
+use crate::say::{err, ok, warn};
+use crate::{End, Tick};
+
+pub(crate) fn gateway_catalog(t: &mut Tick) -> End {
+    done(relay(t, "gateway_catalog_tick", "gateway-catalog"))
+}
+
+pub(crate) fn tailnet_binds(t: &mut Tick) -> End {
+    done(relay(t, "tailnet_binds_tick", "tailnet"))
+}
+
+fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {
+    let r = t.ask(&[f])?;
+    if r.status != 0 {
+        warn(&format!(
+            "{f} failed (exit {}) - nothing was checked",
+            r.status
+        ));
+    }
+    let mut ws: Option<String> = None;
+    for l in r.out.split('\n') {
+        let mut p = l.splitn(3, '\t');
+        match (p.next(), p.next(), p.next()) {
+            (Some("say"), Some("ok"), Some(s)) => ok(s),
+            (Some("say"), Some("warn"), Some(s)) => warn(s),
+            (Some("say"), Some("err"), Some(s)) => err(s),
+            (Some("notice"), Some(title), Some(happened)) => {
+                if ws.is_none() {
+                    let names = t.ask_quiet(&["registry_names"])?.out;
+                    ws = Some(names.split('\n').next().unwrap_or("").to_string());
+                }
+                let w = ws.as_deref().unwrap_or("");
+                if w.is_empty() {
+                    continue;
+                }
+                if !notice(t, w, title, happened, group) {
+                    t.inbox.send(
+                        w,
+                        "root",
+                        "escalation",
+                        "",
+                        &format!("steward: {title} - {happened}"),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The routine `restart` notice, filed in-process as the steward: this code
+/// path is the sender's proof, the command line takes no sender. False when
+/// it could not be filed.
+fn notice(t: &Tick, ws: &str, title: &str, happened: &str, group: &str) -> bool {
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "restart",
+        title,
+        happened,
+        group_key: group,
+        cwd: &cel_inbox::pwd(),
+    };
+    cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_ok()
+}

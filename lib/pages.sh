@@ -115,9 +115,8 @@ _pages_public_url() {
 # is exactly right - private means private to this machine.
 _pages_host() {
   if [ -n "${CEL_PAGES_HOST:-}" ]; then printf '%s' "$CEL_PAGES_HOST"; return 0; fi
-  local ip
-  ip="$(tailscale ip -4 2>/dev/null | head -1)"
-  [ -n "$ip" ] && printf '%s' "$ip" || printf '127.0.0.1'
+  local ip; ip="$(tailnet_ip)"
+  printf '%s' "${ip:-127.0.0.1}"
 }
 
 # Box services, not workspace services: one pages server per machine, so no
@@ -197,7 +196,7 @@ _pages_unit_install() { # <unit> <log> [--public]
 }
 
 _pages_ensure() { # <public 0|1>
-  local public="$1" port host log url tier
+  local public="$1" port host log url tier moved=""
   # NOT ${public:+...}: "0" is a non-empty string, so that expansion fires on
   # the private tier too and would launch the public server against the
   # private port. Branch on the value.
@@ -213,6 +212,16 @@ _pages_ensure() { # <public 0|1>
   if curl -sf -m 3 -o /dev/null "$url"; then
     c_ok "pages$tier already serving on $port"
     return 0
+  fi
+  # ON LOOPBACK WHILE THE TAILNET ADDRESS IS THERE: a server that started
+  # before tailscaled had an address (a boot) settled on 127.0.0.1, where no
+  # other device reaches it. It is stopped and started again below, on the
+  # address it would have chosen had there been one.
+  if [ "$public" != 1 ] && [ -z "${CEL_PAGES_HOST:-}" ] && [ "$host" != 127.0.0.1 ] \
+    && curl -sf -m 3 -o /dev/null "http://127.0.0.1:$port/"; then
+    c_warn "pages: serving on 127.0.0.1:$port only - moving it to the tailnet address $host"
+    _pages_stop 0
+    moved=" on the tailnet address $host"
   fi
   mkdir -p "$(_pages_log_dir)"
   local unit=""
@@ -238,7 +247,7 @@ _pages_ensure() { # <public 0|1>
   local i
   for i in 1 2 3 4 5 6 7 8; do
     sleep 0.5
-    curl -sf -m 3 -o /dev/null "$url" && { c_ok "pages$tier started on $port (log: $log)"; return 0; }
+    curl -sf -m 3 -o /dev/null "$url" && { c_ok "pages$tier started on $port$moved (log: $log)"; return 0; }
   done
   c_err "pages$tier did not come up on $port - see $log"
   return 1
@@ -317,7 +326,12 @@ cmd_pages() { # [--public] [--ensure] [--restart] [--reindex] [--port n] [--host
     port="${port:-$(_pages_public_port)}"; host="${host:-127.0.0.1}"
   else
     root="$(_pages_root)"
-    port="${port:-$(_pages_port)}"; host="${host:-$(_pages_host)}"
+    port="${port:-$(_pages_port)}"
+    # pinned (--host, CEL_PAGES_HOST), else the tailnet address - waited for
+    # while tailscaled is still coming up after a boot - else loopback
+    if [ -z "$host" ]; then
+      if [ -n "${CEL_PAGES_HOST:-}" ]; then host="$CEL_PAGES_HOST"; else host="$(tailnet_bind_host "cel pages")"; fi
+    fi
   fi
   mkdir -p "$root"
   # feedback + promote controls exist ONLY on the private tier: the public
