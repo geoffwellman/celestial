@@ -368,6 +368,161 @@ test_gateway_doctor_line_names_the_verb_for_a_provider_with_nothing_usable() {
   _gw_teardown
 }
 
+# --- account ids and pools ------------------------------------------------
+
+# CLIProxyAPI names a claude file after its ORGANISATION (the hash in the
+# name), so two seats of one organisation share it. Each account's own id is
+# 6 hex of sha256 of the file's account_uuid (codex: account_id).
+_gw_acct_id() { printf '%s' "$1" | sha256sum | cut -c1-6; }
+_gw_seats_fixture() { # <dir>
+  local d="$1"
+  mkdir -p "$d"; chmod 700 "$d"
+  printf '{"type":"claude","access_token":"%s","account_uuid":"uuid-seat-one","organization_uuid":"org-shared"}\n' \
+    "$GW_FIXTURE_SECRET" >"$d/claude-c0ffee11-seat-one@example.com.json"
+  printf '{"type":"claude","access_token":"%s","account_uuid":"uuid-seat-two","organization_uuid":"org-shared","disabled":true}\n' \
+    "$GW_FIXTURE_SECRET" >"$d/claude-c0ffee11-seat-two@example.com.json"
+  printf '{"type":"claude","access_token":"%s","account_uuid":"uuid-solo","organization_uuid":"org-solo"}\n' \
+    "$GW_FIXTURE_SECRET" >"$d/claude-d00d0001-solo@example.com.json"
+  printf '{"type":"codex","access_token":"%s","account_id":"acct-codex"}\n' \
+    "$GW_FIXTURE_SECRET" >"$d/codex-9f8e7d6c-coder@example.com-plus.json"
+  chmod 600 "$d"/*.json
+  SEAT1="$(_gw_acct_id uuid-seat-one)"; SEAT2="$(_gw_acct_id uuid-seat-two)"; SOLO="$(_gw_acct_id uuid-solo)"
+}
+_gw_pools_config() { # <yaml under gateway:> - keeps the installed port
+  local port; port="$(gateway_port)"
+  printf 'gateway:\n  port: %s\n%s\n' "$port" "$1" >"$CEL_CONFIG_FILE"
+}
+_gw_pools_check() { # -> output in POOLS_OUT, rc in POOLS_RC
+  POOLS_RC=0; POOLS_OUT="$(cmd_gateway pools --check 2>&1)" || POOLS_RC=$?
+}
+
+test_gateway_status_gives_two_seats_of_one_organisation_two_ids() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local js; js="$(cmd_gateway status --json)"
+  assert_eq "$(jq -r '[.accounts[] | select(.provider == "claude") | .id] | unique | length' <<<"$js")" 3
+  assert_eq "$(jq -r --arg a "$SEAT1" '.accounts[] | select(.id == $a) | .org' <<<"$js")" c0ffee
+  assert_eq "$(jq -r --arg a "$SEAT2" '.accounts[] | select(.id == $a) | .org' <<<"$js")" c0ffee
+  local out; out="$(cmd_gateway status)"
+  assert_contains "$out" "ACCOUNT"
+  assert_contains "$out" "ORG"
+  assert_contains "$out" "$SEAT1"
+  assert_contains "$out" "$SEAT2"
+  _gw_teardown
+}
+
+# An organisation id names two seats, so it drops neither: the refusal names
+# both account ids, and an account id drops exactly its own file.
+test_gateway_logout_by_id_drops_one_seat_only() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  local d; d="$(gateway_auth_dir)"
+  _gw_seats_fixture "$d"
+  local out rc=0
+  out="$(cmd_gateway logout claude c0ffee 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an organisation id with two seats was dropped"; _gw_teardown; return 1; }
+  assert_contains "$out" "$SEAT1"
+  assert_contains "$out" "$SEAT2"
+  assert_eq "$(ls "$d" | grep -c '^claude-c0ffee11-')" 2
+  cmd_gateway logout claude "$SEAT1" >/dev/null 2>&1 || { echo "logout by account id failed"; _gw_teardown; return 1; }
+  [ ! -e "$d/claude-c0ffee11-seat-one@example.com.json" ] || { echo "the named seat is still in the vault"; _gw_teardown; return 1; }
+  [ -e "$d/claude-c0ffee11-seat-two@example.com.json" ] || { echo "the other seat of the organisation was dropped too"; _gw_teardown; return 1; }
+  [ -e "$d/claude-d00d0001-solo@example.com.json" ] || { echo "an unrelated account was dropped"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_gateway_pools_not_set_is_valid_and_says_so() {
+  _gw_setup
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0
+  assert_contains "$POOLS_OUT" "pools are not set"
+  assert_eq "$(cmd_gateway pools --check --json | jq -c '[.set, .ok]')" '[false,true]'
+  case "$(cmd_gateway status)" in *POOL*) echo "status shows a POOL column with no pools set"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
+test_gateway_pools_valid_config_passes_and_status_names_each_pool() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work
+  default_overflow: personal"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0
+  assert_contains "$POOLS_OUT" "work"
+  assert_contains "$POOLS_OUT" "$SEAT1"
+  local js; js="$(cmd_gateway pools --check --json)"
+  assert_eq "$(jq -c '[.set, .ok, (.faults | length), .default_pool, .default_overflow]' <<<"$js")" '[true,true,0,"work","personal"]'
+  assert_eq "$(cmd_gateway status --json | jq -r --arg a "$SOLO" '.accounts[] | select(.id == $a) | .pool')" personal
+  assert_contains "$(cmd_gateway status)" "POOL"
+  assert_contains "$(gateway_doctor_line)" "pools: work, personal"
+  case "$POOLS_OUT$js" in *@example.com*) echo "the pool check printed an email"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
+test_gateway_pools_refuse_an_unknown_account_naming_its_field() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, ffffff] }"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "an unknown account passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.pools.work.accounts[1]: 'ffffff' is no claude account in the vault"
+  assert_contains "$(gateway_doctor_line)" "cel gateway pools --check"
+  _gw_teardown
+}
+
+test_gateway_pools_refuse_an_account_in_two_pools() {
+  _gw_setup
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO, $SEAT1] }"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "an account in two pools passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.pools.personal.accounts[1]: $SEAT1 is already in gateway.pools.work.accounts[0]"
+  _gw_teardown
+}
+
+test_gateway_pools_refuse_an_organisation_id_with_two_accounts() {
+  _gw_setup
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [c0ffee] }"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "an organisation id passed as an account"; _gw_teardown; return 1; }
+  local ids; ids="$(printf '%s\n' "$SEAT1" "$SEAT2" | sort | paste -sd, | sed 's/,/, /')"
+  assert_contains "$POOLS_OUT" "gateway.pools.work.accounts[0]: 'c0ffee' is an organisation with 2 accounts ($ids)"
+  _gw_teardown
+}
+
+test_gateway_pools_refuse_an_unknown_default_pool() {
+  _gw_setup
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+  default_pool: wrok
+  default_overflow: nowhere"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "an unknown default pool passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.default_pool: 'wrok' is no pool in gateway.pools"
+  assert_contains "$POOLS_OUT" "gateway.default_overflow: 'nowhere' is no pool in gateway.pools"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+  default_pool: work
+  default_overflow: work"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "an overflow naming its own pool passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.default_overflow: 'work' is gateway.default_pool itself"
+  _gw_teardown
+}
+
 # --- the pi provider ------------------------------------------------------
 
 # models.json is the OWNER's file: a writer that rebuilt the document from the

@@ -6,9 +6,10 @@ one has left.
 
 ```bash
 cel gateway install          # CLIProxyAPI as one box service, loopback only (--no-start)
-cel gateway status           # one row per account: provider, id, plan, email
+cel gateway status           # one row per account: provider, account id, org, plan, email
 cel gateway login claude     # sign another subscription in (--no-browser: device flow)
-cel gateway logout <provider> <id>
+cel gateway logout <provider> <id>   # by account id
+cel gateway pools --check    # check gateway.pools in the box config (--json)
 cel gateway panel            # the loopback management panel's URL and an ssh -L tunnel
 cel gateway refresh          # re-apply config, service and pi/omp model registrations (cel update runs it)
 cel gateway rotate-key       # a client-key rotation: accepted keys, old-key holders, restart plan
@@ -94,6 +95,45 @@ Three things are worth knowing before you rely on it:
 - **One api-key grants every subscription in the vault** to anything that can
   reach the port. The service binds loopback only, the config is `0600`, and
   nothing prints the key.
+
+**Account ids.** `cel gateway status` names each account by its own id
+(ACCOUNT): 6 hex of the sha256 of the account's uuid in its vault file
+(`account_uuid` for Claude, `account_id` for Codex). It survives a token
+refresh and a re-login, and no email is needed to name it. ORG is the 6 hex
+in the file's name, which CLIProxyAPI derives from the *organisation*: two
+seats of one organisation share it, so it is not an account. `cel gateway
+logout <provider> <id>` takes the account id and drops exactly that account;
+an organisation id that names two seats is refused, naming both account ids.
+
+**Account pools.** `gateway.pools` in the box config (`cel_config_file`,
+never a repo) groups the claude accounts into named pools, with a default
+pool and overflow for launches whose profile names no `pool:` or
+`overflow:` of its own:
+
+```yaml
+gateway:
+  pools:
+    work:     { accounts: [a1b2c3, d4e5f6] }
+    personal: { accounts: [0a1b2c] }
+  default_pool: work
+  default_overflow: personal
+```
+
+A pool name is lowercase letters, digits and `-`, starting with a letter;
+`omp` is reserved while omp's own pool (`cel gateway omp-scope`) exists. An id
+YAML would read as a number (all digits) must be quoted. `cel gateway pools
+--check` (`--json` for the same as data) lists each pool's accounts with
+their org ids, so seats of one organisation are seen together, and refuses -
+each fault on its own line naming its field - an account id that is not a
+claude account in the vault, an organisation id given as an account id, an
+account in two pools, a pool name or shape it cannot read, and a
+`default_pool` or `default_overflow` that is no pool (or an overflow that is
+the default pool itself). It warns of a claude account in no pool and of a
+pool with no usable account. A box with no `gateway.pools` is valid: the
+check says pools are not set. `cel doctor` prints the same as one line, and
+`cel gateway status` adds a POOL column once pools are set. The check only
+reads the config and the vault: nothing is applied to the gateway yet, and
+agents are served exactly as before.
 
 **Rotating the client key (owner only).** A running agent keeps the key it
 was launched with, so the key is replaced in stages, with no downtime:

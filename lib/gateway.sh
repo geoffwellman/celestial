@@ -262,17 +262,33 @@ gateway_models_json_existing() {
 #
 # Rows come out in the shape a subscription row has, so the QUOTA view can
 # list gateway accounts beside the direct ones:
-#   { source, provider, id, email, plan, type, ok, windows: [] }
+#   { source, provider, id, org, pool, email, plan, type, ok, disabled, windows: [] }
+#
+# THE HASH IN THE NAME IS AN ORGANISATION, NOT AN ACCOUNT: CLIProxyAPI hashes
+# the claude file's organization_uuid into it (internal/auth/claude/filename.go),
+# so two seats of one organisation share it. `id` is the account's own: 6 hex
+# of sha256 of the file's account_uuid (codex: account_id), which survives a
+# token refresh and a re-login and needs no email. `org` is the name's 6 hex.
+# A file with neither (or one that is not JSON) falls back to `org` as its id.
+# `pool` is the gateway.pools entry naming the id (null when none names it).
 #
 # `windows` is EMPTY, always, and that is not a bug: CLIProxyAPI has no
 # built-in usage accounting, and its per-credential quota snapshot is the last
 # upstream response's rate-limit headers - empty until an account serves
 # traffic, so "no usage probe" and not "0% used". lib/quota.sh reads usage
 # from these same files.
+_gateway_file_account() { # <file> -> "<ok true|false> <disabled true|false> <account id or empty>"
+  local ok disabled uuid
+  read -r ok disabled uuid < <(jq -r 'if type == "object"
+      then [true, (.disabled == true), (.account_uuid // .account_id // "" | tostring)]
+      else [false, false, ""] end | map(tostring) | join(" ")' "$1" 2>/dev/null || printf 'false false\n')
+  [ -z "$uuid" ] || uuid="$(printf '%s' "$uuid" | sha256sum | cut -c1-6)"
+  printf '%s %s %s' "${ok:-false}" "${disabled:-false}" "$uuid"
+}
 gateway_accounts_json() {
   local d; d="$(gateway_auth_dir)"
   [ -d "$d" ] || { printf '[]'; return 0; }
-  local f base rest provider hash email plan ok rows=""
+  local f base rest provider hash email plan ok disabled acct rows=""
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
     base="$(basename "$f" .json)"
@@ -290,12 +306,17 @@ gateway_accounts_json() {
     esac
     # PRESENT IS NOT USABLE: a file that is not a JSON object is no credential
     # the proxy can load, so it is listed (it exists) but never counted.
-    ok=true; jq -e 'type == "object"' "$f" >/dev/null 2>&1 || ok=false
-    rows="$rows$(jq -nc --arg p "$provider" --arg i "${hash:0:6}" --arg e "$email" --arg pl "$plan" --argjson ok "$ok" \
-      '{source:"gateway", provider:$p, id:$i, email:$e, plan:$pl, type:"oauth", ok:$ok, windows:[]}')
+    read -r ok disabled acct <<<"$(_gateway_file_account "$f")"
+    rows="$rows$(jq -nc --arg p "$provider" --arg i "${acct:-${hash:0:6}}" --arg o "${hash:0:6}" --arg e "$email" --arg pl "$plan" \
+      --argjson ok "$ok" --argjson dis "$disabled" \
+      '{source:"gateway", provider:$p, id:$i, org:$o, email:$e, plan:$pl, type:"oauth", ok:$ok, disabled:$dis, windows:[]}')
 "
   done
-  printf '%s' "$rows" | jq -sc '.' 2>/dev/null || printf '[]'
+  local pools; pools="$(cel_config_get_json gateway pools 2>/dev/null)" || pools=""
+  printf '%s' "$rows" | jq -sc --argjson pools "${pools:-null}" '
+    ([$pools | objects | to_entries[] | .key as $k | .value | objects | .accounts | arrays | .[] | strings
+      | {key: ascii_downcase, value: $k}] | reverse | from_entries) as $of
+    | map(. + {pool: (if .provider == "claude" then ($of[.id] // null) else null end)})' 2>/dev/null || printf '[]'
 }
 
 # How many accounts the balancer could actually pick from, all providers or
@@ -1149,6 +1170,156 @@ _gateway_omp_scope_cmd() { # [--check|--apply|--json]
   esac
 }
 
+# --- named account pools --------------------------------------------------
+#
+# `gateway.pools` in the box config (never a repo): each pool a list of the
+# account ids `cel gateway status` prints, plus `default_pool` and
+# `default_overflow` - what a launch takes when its profile names no `pool:`
+# or `overflow:` of its own. Nothing here touches the gateway: the check reads
+# the config and the vault's files only.
+#
+#   gateway:
+#     pools:
+#       work:     { accounts: [a1b2c3, d4e5f6] }
+#       personal: { accounts: [0a1b2c] }
+#     default_pool: work
+#     default_overflow: personal
+#
+# -> { set, ok, pools: [{name, accounts: [{id, org, usable}]}], default_pool,
+#      default_overflow, faults: [{field, line}], warnings: [line] }
+# Each fault names its field. rc 1 when the config file cannot be read.
+_GATEWAY_POOL_NAME_RE='^[a-z][a-z0-9-]*$'
+gateway_pools_json() {
+  local f pools dp dov
+  f="$(cel_config_file)"
+  pools="$(cel_config_get_json gateway pools)" \
+    && dp="$(cel_config_get_json gateway default_pool)" \
+    && dov="$(cel_config_get_json gateway default_overflow)" \
+    || { c_err "$f is unreadable, so gateway.pools is unknown"; return 1; }
+  jq -nc --argjson acc "$(gateway_accounts_json)" --argjson P "${pools:-null}" \
+      --argjson dp "${dp:-null}" --argjson dov "${dov:-null}" --arg re "$_GATEWAY_POOL_NAME_RE" '
+    def fault($f; $m): {field: $f, line: "\($f): \($m)"};
+    def n($k; $w): "\($k) \($w)\(if $k == 1 then "" else "s" end)";
+    ($acc | map(select(.provider == "claude"))) as $cl
+    | ($P | if type == "object" then to_entries else [] end) as $E
+    | ([ if $P != null and ($P | type) != "object"
+           then fault("gateway.pools"; "must be a map of pool name to { accounts: [...] }") else empty end,
+         ($E[] | "gateway.pools.\(.key)" as $pf
+           | if (.key | test($re) | not) then fault($pf; "a pool name is lowercase letters, digits and -, starting with a letter")
+             elif .key == "omp" then fault($pf; "the name is reserved while the omp-scope pool (cel gateway omp-scope) exists")
+             elif (.value | type) != "object" or (.value.accounts | type) != "array"
+               then fault("\($pf).accounts"; "must be a list of account ids (cel gateway status lists them)")
+             else empty end) ]) as $shape
+    | [ $E[] | select((.key | test($re)) and .key != "omp") | .key as $k
+        | (.value | objects | .accounts | arrays | to_entries[]) | {pool: $k, i: .key, v: .value} ] as $flat
+    | (reduce $flat[] as $x ({seen: {}, faults: [], members: {}};
+        "gateway.pools.\($x.pool).accounts[\($x.i)]" as $f
+        | if ($x.v | type) != "string"
+            then .faults += [fault($f; "\($x.v | tojson) is not an account id - quote it, YAML read it as a \($x.v | type)")]
+          else ($x.v | ascii_downcase) as $id
+          | ($cl | map(select(.id == $id))) as $hit
+          | ($cl | map(select(.org == $id) | .id) | unique) as $org
+          | if ($hit | length) == 0 then
+              if ($org | length) > 0
+                then .faults += [fault($f; "\u0027\($id)\u0027 is an organisation with \(n($org | length; "account")) (\($org | join(", "))) - name each")]
+                else .faults += [fault($f; "\u0027\($id)\u0027 is no claude account in the vault (cel gateway status lists them)")] end
+            elif .seen[$id] then .faults += [fault($f; "\($id) is already in \(.seen[$id]) - an account belongs to one pool")]
+            else .seen[$id] = $f | .members[$x.pool] += [$hit[0]] end
+          end)) as $acc_check
+    | ([$E[] | .key]) as $names
+    | def dflt($k; $v):
+        if $v == null then empty
+        elif ($v | type) != "string" then fault("gateway.\($k)"; "must be a pool name")
+        elif ($names | index($v)) == null then fault("gateway.\($k)"; "\u0027\($v)\u0027 is no pool in gateway.pools")
+        else empty end;
+      ([dflt("default_pool"; $dp), dflt("default_overflow"; $dov),
+        (if $dp != null and $dp == $dov
+           then fault("gateway.default_overflow"; "\u0027\($dov)\u0027 is gateway.default_pool itself - an overflow names another pool")
+           else empty end)]) as $defaults
+    | ($shape + $acc_check.faults + $defaults) as $faults
+    | [ $E[] | select((.key | test($re)) and .key != "omp" and (.value | type) == "object" and (.value.accounts | type) == "array")
+        | {name: .key, accounts: [($acc_check.members[.key] // [])[]
+            | {id, org, usable: (.ok != false and .disabled != true)}]} ] as $pools
+    | { set: ($P != null), ok: ($faults | length == 0), pools: $pools,
+        default_pool: $dp, default_overflow: $dov, faults: $faults,
+        warnings: (if $P == null then [] else
+          [ ($pools[] | select(.accounts | length > 0) | select([.accounts[] | .usable] | any | not)
+              | "gateway.pools.\(.name): no usable account (all disabled or unreadable)"),
+            ($cl[] | select($acc_check.seen[.id] == null)
+              | "claude account \(.id) (org \(.org)) is in no pool - it would serve any request; place it") ] end) }'
+}
+
+# The table, then every fault (each its own line). rc 1 on any fault.
+gateway_pools_check() { # [--json]
+  local js; js="$(gateway_pools_json)" || return 1
+  if [ "${1:-}" = --json ]; then
+    printf '%s\n' "$js"
+  elif [ "$(jq -r .set <<<"$js")" != true ]; then
+    printf '  gateway pools are not set (gateway.pools in %s) - every claude account serves every request\n' "$(cel_config_file)"
+  else
+    printf '  %-10s %s\n' POOL ACCOUNTS
+    jq -r '.pools[] | "  \(.name | .[0:10] | . + (" " * (10 - length))) " +
+      ([.accounts[] | "\(.id) (org \(.org)\(if .usable then "" else ", not usable" end))"] | join("  ") | if . == "" then "-" else . end)' <<<"$js"
+    printf '  default pool %s, overflow %s\n' \
+      "$(jq -r '.default_pool // "- (each profile names its pool:)"' <<<"$js")" "$(jq -r '.default_overflow // "-"' <<<"$js")"
+    local w; while IFS= read -r w; do [ -z "$w" ] || c_warn "$w"; done < <(jq -r '.warnings[]' <<<"$js")
+  fi
+  local line; while IFS= read -r line; do [ -z "$line" ] || c_err "$line" >&2; done < <(jq -r '.faults[].line' <<<"$js")
+  [ "$(jq -r .ok <<<"$js")" = true ] || return 1
+  [ "${1:-}" = --json ] || [ "$(jq -r .set <<<"$js")" != true ] || c_ok "gateway pools: no fault"
+  return 0
+}
+
+# One line for `cel doctor`, or nothing when no pools are set.
+gateway_pools_doctor_line() {
+  local js; js="$(gateway_pools_json 2>/dev/null)" \
+    || { printf '  gateway pools: %s is unreadable - cel gateway pools --check\n' "$(cel_config_file)"; return 0; }
+  [ "$(jq -r .set <<<"$js")" = true ] || return 0
+  if [ "$(jq -r .ok <<<"$js")" = true ]; then
+    jq -r '"  gateway pools: \([.pools[].name] | join(", ")) (default \(.default_pool // "-"), overflow \(.default_overflow // "-"))"' <<<"$js"
+  else
+    jq -r '"  gateway pools: \(.faults | length) fault(s), first \(.faults[0].line) - cel gateway pools --check"' <<<"$js"
+  fi
+}
+
+_gateway_pools_cmd() { # [--check] [--json]
+  local json="" a
+  for a in "$@"; do
+    case "$a" in
+      --check) ;;
+      --json) json=--json ;;
+      *) die "cel gateway pools: unknown option '$a' (--check, --json)" ;;
+    esac
+  done
+  gateway_pools_check $json
+}
+
+# Logout names an ACCOUNT id. An id that is no account but an organisation is
+# accepted only while it names one account: two seats of one organisation
+# share it, and dropping both on one word is the hazard per-account ids fix.
+# (The 8-hex name hash, today's spelling, still reaches a lone account.)
+_gateway_logout() { # <provider> <id>
+  local p="$1" id; id="$(printf '%s' "$2" | tr 'A-Z' 'a-z')"
+  local f base hash acct pick=() orgs=() ids=""
+  for f in "$(gateway_auth_dir)/$p"-*.json; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f" .json)"; hash="${base#"$p"-}"; hash="${hash%%-*}"
+    acct="$(_gateway_file_account "$f")"; acct="${acct#* * }"; acct="${acct:-${hash:0:6}}"
+    if [ "$acct" = "$id" ]; then pick+=("$f")
+    else case "$hash" in "$id"*) orgs+=("$f"); ids="$ids $acct" ;; esac; fi
+  done
+  if [ "${#pick[@]}" = 0 ] && [ "${#orgs[@]}" -gt 0 ]; then
+    ids="$(printf '%s\n' $ids | sort -u)"
+    [ "$(wc -l <<<"$ids")" = 1 ] \
+      || die "cel gateway logout: '$id' is an organisation with $(wc -l <<<"$ids" | tr -d ' ') $p accounts ($(paste -sd, <<<"$ids" | sed 's/,/, /g')) - name the account id (cel gateway status lists them)"
+    pick=("${orgs[@]}")
+  fi
+  [ "${#pick[@]}" -gt 0 ] || die "cel gateway logout: no $p account with id '$id' (cel gateway status lists them)"
+  for f in "${pick[@]}"; do rm -f "$f"; c_ok "dropped $(basename "$f" .json)"; done
+  # its models go with it on purpose: not a loss for the steward to restore
+  gateway_catalog_forget
+}
+
 # --- refresh after `cel update` -------------------------------------------
 #
 # Re-applies everything the plane writes for the gateway, whether or not
@@ -1199,6 +1370,7 @@ gateway_doctor_line() {
     printf '  gateway: not installed - cel gateway install\n'
     return 0
   fi
+  gateway_pools_doctor_line
   if ! gateway_ready; then
     printf '  gateway: installed, NOT ready on %s - cel gateway status\n' "$(gateway_url)"
     return 0
@@ -1270,7 +1442,12 @@ cel gateway - several subscriptions behind one loopback door
   cel gateway status [--json]        the door, and one row per account
   cel gateway login <provider>       sign another subscription in
                                      --no-browser: device flow, headless box
-  cel gateway logout <provider> <id> drop one account from the vault
+  cel gateway logout <provider> <id> drop one account from the vault, by the
+                                     ACCOUNT id status prints (an organisation
+                                     id naming two seats is refused)
+  cel gateway pools --check [--json] check gateway.pools in the box config:
+                                     each pool's accounts, the default pool and
+                                     overflow; each fault names its field
   cel gateway panel [--json]         the web panel's loopback URL, and the
                                      ssh tunnel that reaches it from a laptop
   cel gateway omp-scope [--check|--apply|--json]
@@ -1344,15 +1521,25 @@ _gateway_status_text() {
   printf '  health   %s  %s\n' "$(gateway_health_url)" \
     "$([ "$ready" = true ] && echo ready || echo "NOT ready")"
   printf '  vault    %s\n' "$(gateway_auth_dir)"
-  printf '\n  %-10s %-8s %-8s %s\n' PROVIDER ACCOUNT PLAN EMAIL
+  # ACCOUNT is the id logout and gateway.pools take; ORG is the hash in the
+  # file's name, shared by every seat of one organisation. POOL once pools
+  # are set (- for an account no pool names).
+  local pooled=0
+  [ -z "$(cel_config_get_json gateway pools 2>/dev/null)" ] || pooled=1
+  if [ "$pooled" = 1 ]; then
+    printf '\n  %-10s %-8s %-8s %-10s %-8s %s\n' PROVIDER ACCOUNT ORG POOL PLAN EMAIL
+  else
+    printf '\n  %-10s %-8s %-8s %-8s %s\n' PROVIDER ACCOUNT ORG PLAN EMAIL
+  fi
   local line
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     printf '  %s\n' "$line"
-  done < <(printf '%s' "$js" | jq -r '.accounts[] |
-    "\(.provider | .[0:10] | . + (" " * (10 - length))) " +
-    "\(.id | .[0:8] | . + (" " * (8 - length))) " +
-    "\((if .plan == "" then "-" else .plan end) | .[0:8] | . + (" " * (8 - length))) " +
+  done < <(printf '%s' "$js" | jq -r --argjson pooled "$pooled" 'def col($n): .[0:$n] | . + (" " * ($n - length));
+    .accounts[] |
+    "\(.provider | col(10)) \(.id | col(8)) \(.org | col(8)) " +
+    (if $pooled == 1 then "\(.pool // "-" | col(10)) " else "" end) +
+    "\((if .plan == "" then "-" else .plan end) | col(8)) " +
     .email')
   [ "$(printf '%s' "$js" | jq -r '.accounts | length')" != 0 ] \
     || printf '  no account in the vault - cel gateway login <provider>\n'
@@ -1391,17 +1578,10 @@ cmd_gateway() {
     logout)
       # Dropping an account is deleting its file: the vault has no other
       # registry, and the proxy rereads the directory.
-      local p="${1:-}" id="${2:-}"
-      [ -n "$p" ] && [ -n "$id" ] \
+      [ -n "${1:-}" ] && [ -n "${2:-}" ] \
         || die "cel gateway logout: name a provider and an account id (cel gateway status lists them)"
-      local f found=0
-      for f in "$(gateway_auth_dir)/$p"-*.json; do
-        [ -f "$f" ] || continue
-        case "$(basename "$f")" in "$p-$id"*) rm -f "$f"; found=1; c_ok "dropped $(basename "$f" .json)" ;; esac
-      done
-      [ "$found" = 1 ] || die "cel gateway logout: no $p account whose id starts '$id'"
-      # its models go with it on purpose: not a loss for the steward to restore
-      gateway_catalog_forget ;;
+      _gateway_logout "$1" "$2" ;;
+    pools) _gateway_pools_cmd "$@" ;;
     panel)
       # The URL and the tunnel, never the key: the key is typed into the
       # panel from the 0600 file, by someone already on the box.
