@@ -330,6 +330,12 @@ cel - the celestial plane
                                 may name as a step's owner, shared:<name>;
                                 each problem names its field and why
                                 (docs/shared-agents.md)
+  cel shared tick [--json]      the box's dispatcher, one pass (the steward
+                                runs it each tick): each shared agent's
+                                queued jobs, from every registered
+                                workspace, launched in their products' fair
+                                turns within its concurrency and the box's
+                                budget (docs/shared-agents.md)
   cel image build <product> [--variant code|platform]
                                 build the product's agent image in host Docker,
                                 in the box's build slot: the tools layer
