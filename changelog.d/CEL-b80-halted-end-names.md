@@ -1,0 +1,2 @@
+### Fixed
+- Ending a run whose record had problems (halted), on the card that asked you whether to end it - another app's stop, or a run made for a task the app canceled - now records that you ended it, like any other run: a `stopped` event naming you, the card, how you answered and why you were asked (b80). The run stays halted for good, its record otherwise as it was; the app's task reads `CANCELED`, not `FAILED`.

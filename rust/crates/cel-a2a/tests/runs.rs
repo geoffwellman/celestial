@@ -512,3 +512,34 @@ fn a_parked_or_halted_run_asks_on_the_owners_card_and_one_ended_for_good_fails()
         t.status_text
     );
 }
+
+/// A halted run the owner ends on a card that asked him whether to - the
+/// peer's stop card, say - is canceled, not failed: its record names him.
+#[test]
+fn a_halted_run_the_owner_ends_on_a_stop_card_is_canceled() {
+    let ws = Ws::new("halted-end");
+    let now = t0();
+    let mut cards = Decide::default();
+    let (mut t, run) = task_and_run(&ws.0);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"{\"seq\":99,\"at\":\"2026-12-07T11:21:00+11:00\",\"by\":\"x\",\"event\":\"cost\",\"usd\":1}\n").unwrap();
+    advance(&run, now, &mut cards).unwrap();
+    runs::observe(&mut t).unwrap();
+    assert_eq!(t.state, store::INPUT_REQUIRED);
+    cel_pipeline::engine::end(&run, now, "D-9", "shell", "the ff app asked to stop it").unwrap();
+    runs::observe(&mut t).unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.status_text.as_str()),
+        (
+            store::CANCELED,
+            format!(
+                "The owner stopped widget run {} on his decision card D-9; its record had problems, and is kept as it was.",
+                run.id()
+            )
+            .as_str()
+        )
+    );
+}

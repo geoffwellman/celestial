@@ -956,8 +956,9 @@ cannot be trusted to say where the run is, so:
 - **The run is parked**: nothing more is written to it - `Run::update`, and
   so every cel command and the engine, refuses to append while the record
   has a problem or the run waits on the halt's card - and no step of it
-  runs. `cel pipeline run show` and `run list` show it as `halted`, with
-  the first problem.
+  runs. The one line written to it is the owner's end of it, on a card
+  that asked him whether to ([Ending a run](#ending-a-run)).
+  `cel pipeline run show` and `run list` show it as `halted`, with the first problem.
 - **The owner gets one plain-English card**: what is wrong (the first
   problems, and the record's path), and two options: **repaired** (he has
   fixed or removed the bad lines; the run goes on from where its good
@@ -1001,9 +1002,15 @@ says who ended it - and then:
   latest), so what it spent is still read and recorded. No step starts
   after the `stopped` event.
 
-A halted run stays halted for good, as **end** on its own card leaves it.
 `cel pipeline run show` shows the run `done`; an A2A task that is the run
-reads `CANCELED`. **Keep it running** changes nothing.
+reads `CANCELED`. **A run halted over its record** gets the same
+`stopped` event, written after its good lines - the one line ever written
+to a halted run, so its record names who ended it too - and stays halted
+for good, its problem lines kept as they were, as **end** on its own card
+leaves it: nothing more is written to it, and no step of it runs. Its A2A
+task reads `CANCELED` ("The owner stopped ... on his decision card ...;
+its record had problems, and is kept as it was."), not `FAILED`: it ended
+because he chose to end it. **Keep it running** changes nothing.
 
 ### Showing a run
 

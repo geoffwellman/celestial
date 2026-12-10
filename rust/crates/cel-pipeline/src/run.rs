@@ -2734,6 +2734,37 @@ impl Run {
         Ok(out)
     }
 
+    /// THE OWNER'S END OF A HALTED RUN ([`crate::engine::end`]): his
+    /// `stopped` event, by owner, written as the run's next event after its
+    /// good lines, under the run's lock (`f`, its healed `bytes`), though
+    /// the record has problems - the one line written to a halted run, so
+    /// its record names who ended it. Checked as any event is (a person's
+    /// answer, once); the problem lines stay as they are.
+    pub(crate) fn write_halted_end(
+        &self,
+        f: &mut fs::File,
+        bytes: &[u8],
+        now: i64,
+        ev: &Event,
+    ) -> Result<(), RunError> {
+        if !matches!(ev, Event::Stopped { .. }) {
+            return Err(RunError::Refused(format!(
+                "a halted run is written to only for the owner's end of it, not {}",
+                ev.name()
+            )));
+        }
+        let mut st = replay(&self.product, &self.id, bytes, true)?;
+        let at = not_before(now, &st.updated_at);
+        st.take(ev, "owner", &at).map_err(RunError::Refused)?;
+        let mut out = String::new();
+        if bytes.last().is_some_and(|b| *b != b'\n') {
+            out.push('\n');
+        }
+        out.push_str(&line(st.last_seq, &at, "owner", ev.name(), &ev.body()));
+        f.write_all(out.as_bytes())
+            .map_err(|e| io_err("append to", &self.events_path(), &e))
+    }
+
     /// [`Run::update_at`], each event with its own writer. Only the run
     /// engine (`engine`) writes the owner's decision (read from his answer
     /// on the run's card) and the move out of `ask` or `park` it makes;

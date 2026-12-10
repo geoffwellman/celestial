@@ -1228,3 +1228,90 @@ fn the_owner_ends_a_run_wherever_it_is_and_its_record_names_him() {
     assert!(st.stopped.is_none());
     assert_eq!(st.status(), "new");
 }
+
+/// THE OWNER'S END OF A HALTED RUN NAMES HIM TOO: on a card that asked him
+/// whether to end it, a run halted over its record gets the same `stopped`
+/// event as any run - by owner, the card, how he answered and why he was
+/// asked - written after its good lines, the problem lines left as they
+/// are; it then stays halted for good. Ended once: a second answer writes
+/// nothing, and no answer but a person's ends it.
+#[test]
+fn the_owner_ending_a_halted_run_is_named_in_its_record() {
+    let ws = Ws::new("ended-halted");
+    let mut cards = Fake::default();
+    let now = t0();
+    let why = "the ff app asked to stop it over A2A (task t-1)";
+    let halted = || {
+        let run = new_run(&ws.0, &pipeline());
+        let at = run.state().unwrap().updated_at;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(run.events_path())
+            .unwrap();
+        std::io::Write::write_all(
+            &mut f,
+            format!(
+                "{}\n",
+                json!({"seq": 9, "at": at, "by": "x", "event": "cost", "usd": 1})
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        run
+    };
+    let run = halted();
+    advance(&run, now, &mut cards).unwrap();
+    assert_eq!(run.state().unwrap().status(), "halted");
+    let before = log_len(&run);
+    assert_eq!(
+        end(&run, now, "card-7", "shell", why).unwrap(),
+        format!(
+            "the owner ended widget run {} on card card-7: it was halted over its record, and stays halted for good",
+            run.id()
+        )
+    );
+    let l = lines(&run, before + 1);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(
+        (
+            &l[0]["seq"],
+            &l[0]["event"],
+            &l[0]["by"],
+            &l[0]["card"],
+            &l[0]["via"],
+            &l[0]["note"]
+        ),
+        (
+            &json!(2),
+            &json!("stopped"),
+            &json!("owner"),
+            &json!("card-7"),
+            &json!("shell"),
+            &json!(why)
+        )
+    );
+    let st = run.state().unwrap();
+    let s = st.stopped.as_ref().unwrap();
+    assert_eq!((s.by.as_str(), s.card.as_str()), ("owner", "card-7"));
+    assert!(st.halt.as_ref().is_some_and(|h| h.ended));
+    assert_eq!(st.status(), "halted");
+    // the problem line is kept as it was
+    assert_eq!(st.problems.len(), 1, "{:?}", st.problems);
+    // ended once
+    assert_eq!(
+        end(&run, now, "card-8", "shell", why).unwrap(),
+        format!("widget run {} was ended already, on card card-7", run.id())
+    );
+    assert_eq!(log_len(&run), before + 1);
+    assert!(advance(&run, now, &mut cards).unwrap().is_empty());
+    // no answer but a person's ends one
+    let run = halted();
+    advance(&run, now, &mut cards).unwrap();
+    let e = end(&run, now, "card-9", "core", why)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("ending a run is a person's answer"), "{e}");
+    let st = run.state().unwrap();
+    assert!(st.stopped.is_none());
+    assert!(st.halt.as_ref().is_some_and(|h| !h.ended));
+}
