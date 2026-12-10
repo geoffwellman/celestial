@@ -1703,6 +1703,50 @@ _guard_runs_write() { # <command> -> 0 when a piece writes to the runs folder
   _guard_shell_writes_to _guard_runs_target "$1"
 }
 
+# THE BOX'S SHARED AGENTS ARE THE OWNER'S (docs/shared-agents.md).
+# ${XDG_DATA_HOME:-~/.local/share}/cel/shared/ holds agents.yaml, the agents
+# any product's pipeline may name as a step's owner (shared:<name>), so no
+# agent declares one or changes what one is: every role's edit tools and a
+# shell command that writes there are refused, as for a product's pipeline -
+# the folder spelt out, from a variable ($XDG_DATA_HOME/cel/shared/...), by
+# a glob, or from inside it. Reading it and `cel shared validate` stay open
+# to everyone; the owner edits it himself. Best-effort, like every
+# same-user rule here.
+_guard_shared_dir() { printf ${1:+-v "$1"} '%s/cel/shared' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_shared_path() { # <absolute path> -> 0 when it is the shared agents folder or in it
+  local d; _guard_shared_dir d
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_GUARD_SHARED_DENY='deny the box'"'"'s shared agents (~/.local/share/cel/shared/) are the owner'"'"'s to declare, by hand - read them, and check them with cel shared validate'
+_guard_shared_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches the folder
+  local w="$1" d head last s
+  local -a ds
+  [[ "$w" =~ (^|/)cel/shared(/|$) ]] && return 0
+  IFS=$'\t' read -r -a ds <<< "$2"
+  _guard_shared_dir s
+  for d in "${ds[@]}"; do
+    if [[ "$w" == *[\*\?\[]* ]]; then
+      # a glob: its folder resolved, its last component matched against the folder's
+      head="${w%/*}" last="${w##*/}"
+      [[ "$w" == */* ]] || head=.
+      [[ "$head" != *[\*\?\[\$\`]* ]] || continue
+      _guard_norm "$d" "$head" || continue
+      _guard_shared_path "$_GN" && return 0
+      # shellcheck disable=SC2053 # the component is a pattern on purpose
+      [ "$_GN/shared" = "$s" ] && [[ shared == $last ]] && return 0
+      continue
+    fi
+    _guard_norm "$d" "$w" || continue
+    _guard_shared_path "$_GN" && return 0
+    _guard_shared_path "$(_guard_resolve "$_GN")" && return 0
+  done
+  return 1
+}
+_guard_shared_write() { # <command> -> 0 when a piece writes to the shared agents folder
+  [[ "$1" == *shared* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1
+  _guard_shell_writes_to _guard_shared_target "$1"
+}
+
 # ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
 # service's environ or command line can carry what it was started with (a
 # token, a key). Any line naming /proc together with environ or cmdline is
@@ -3303,6 +3347,7 @@ guard_classify() { # <role> <command>
   if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_shared_write "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
@@ -3501,6 +3546,7 @@ _guard_classify_write() { # <role> <file_path>, one spelling
   if _guard_path_reaches _guard_checkpoint_path "$path"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_path_reaches _guard_pipelines_path "$path"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_path_reaches _guard_runs_path "$path"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_path_reaches _guard_shared_path "$path"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every

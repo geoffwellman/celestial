@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use cel_a2a::runs::{self, status_of};
 use cel_a2a::store::{self, Task};
 use cel_pipeline::engine::{advance, Answer, CardAsk, Cards};
+use cel_pipeline::shared::Declared;
 use cel_pipeline::start::{start, Ask};
 use cel_pipeline::{A2aTask, Event, Run, A2A};
 use serde_json::{json, Map, Value};
@@ -122,12 +123,17 @@ fn task_and_run(ws: &Path) -> (Task, Run) {
     let products = ["widget".to_string()];
     let a2a: A2aTask = runs::a2a_of(&t);
     assert!(runs::existing_run(ws, &t).unwrap().is_none());
+    let none = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(Vec::new()),
+    };
     let run = start(
         ws,
         &Ask {
             product: "widget",
             products: &products,
             pipeline: Ok(Some(&doc)),
+            shared: &none,
             start: A2A,
             request: &runs::brief(&t),
             a2a: Some(&a2a),

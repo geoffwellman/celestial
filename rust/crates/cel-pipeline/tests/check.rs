@@ -2,7 +2,10 @@
 //! tests/pipeline.test.sh): a complete pipeline passes, and each refusal
 //! names its field and says why.
 
-use cel_pipeline::{check, Decision, JobRole, Kind, Lifespan, Problem, RunsOn, Target};
+use cel_pipeline::shared::{Declared, SharedAgent, SharedKind};
+use cel_pipeline::{
+    check, check_declared, Decision, JobRole, Kind, Lifespan, Problem, RunsOn, Target,
+};
 use serde_json::{json, Value};
 
 /// A complete pipeline: intake, implement (sandbox), review (a recurring
@@ -519,7 +522,7 @@ fn a_long_lived_step_names_a_real_agent_and_a_one_time_step_none() {
         &d,
         "steps.review.owner",
         &[
-            "not product-agent or a recurring job's id",
+            "not product-agent, a recurring job's id or shared:<name>",
             "reviewer, nightly-qa",
         ],
     );
@@ -849,4 +852,202 @@ fn a_repo_reviewer_is_one_pr_head_job_on_this_host() {
         "recurring.reviewer.role",
         &["\"lead\" is not a job's role", "solo", "reviewer"],
     );
+}
+
+/// The box's shared agents: a reviewer and a QA agent with the browser
+/// focus, declared in `/box/cel/shared/agents.yaml`.
+fn the_box() -> Declared {
+    Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(vec![
+            SharedAgent {
+                name: "reviewer".into(),
+                kind: SharedKind::Reviewer,
+                focus: None,
+                about: None,
+                concurrency: 1,
+            },
+            SharedAgent {
+                name: "qa".into(),
+                kind: SharedKind::Qa,
+                focus: Some("browser".into()),
+                about: None,
+                concurrency: 1,
+            },
+        ]),
+    }
+}
+
+/// `product`'s pipeline whose review step the box's shared reviewer owns
+/// and whose QA step its shared QA agent owns.
+fn shared(product: &str) -> Value {
+    json!({
+        "pipeline": product, "version": 1,
+        "limits": {"budget_usd": 6, "active_time": "3h", "back_edges": 3},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"request": "text"}, "returns": {"pr": "pr", "head": "sha", "plan": "text"}},
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "shared:reviewer",
+             "takes": {"pr": "pr", "head": "sha", "plan": "text"},
+             "returns": {"verdict": "approved|changes", "findings": "finding[]"},
+             "next": [{"if": "verdict=changes", "to": "implement"}]},
+            {"id": "qa", "kind": "agent", "lifespan": "long-lived", "owner": "shared:qa",
+             "takes": {"pr": "pr", "head": "sha"},
+             "returns": {"outcome": "pass|fail|untraceable", "results": "result[]"}},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}", "takes": {"pr": "pr"}}
+        ]
+    })
+}
+
+/// The one problem at `field` when `doc` is checked against `declared`,
+/// whose reason says each of `says`.
+fn refused_by(doc: &Value, declared: &Declared, field: &str, says: &[&str]) {
+    let stem = doc["pipeline"].as_str();
+    let ps = check_declared(doc, stem, declared).expect_err("the file should have been refused");
+    let at: Vec<&Problem> = ps.iter().filter(|p| p.field == field).collect();
+    assert!(!at.is_empty(), "no problem at {field}; got {ps:#?}");
+    for s in says {
+        assert!(
+            at.iter().any(|p| p.reason.contains(s)),
+            "no problem at {field} says {s:?}; got {at:#?}"
+        );
+    }
+}
+
+/// SHARED AGENTS (docs/shared-agents.md): any product's pipeline names one
+/// of the box's shared agents as a long-lived step's owner - its reviewer
+/// on a review step, its QA agent on a QA step - and validate gives the
+/// owner as written.
+#[test]
+fn a_step_names_a_shared_agent_of_the_box_in_any_products_pipeline() {
+    for product in ["widget", "gadget"] {
+        let p = check_declared(&shared(product), Some(product), &the_box())
+            .unwrap_or_else(|e| panic!("{product}: {e:#?}"));
+        assert!(matches!(
+            &p.steps[1].kind,
+            Kind::Agent { lifespan: Lifespan::LongLived, owner: Some(o), .. } if o == "shared:reviewer"
+        ));
+        let j = p.to_json();
+        assert_eq!(
+            [&j["steps"][1]["owner"], &j["steps"][2]["owner"]],
+            [&json!("shared:reviewer"), &json!("shared:qa")]
+        );
+    }
+}
+
+/// The name is the box's, and its kind fits what the step returns: a
+/// reviewer's step a review's verdict, a QA agent's QA's outcome. A box
+/// file that is not valid is no box to check against, and says so.
+#[test]
+fn a_shared_owner_is_declared_by_the_box_and_of_a_kind_that_fits_its_step() {
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("shared:reviewr");
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &["\"shared:reviewr\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: reviewer, qa)"],
+    );
+    let none = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(Vec::new()),
+    };
+    refused_by(
+        &shared("widget"),
+        &none,
+        "steps.qa.owner",
+        &["\"shared:qa\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)"],
+    );
+
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("shared:qa");
+    step(&mut d, "qa")["owner"] = json!("shared:reviewer");
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &["shared:qa is a QA agent, and review returns a review's verdict (approved|changes): a step a QA agent owns returns QA's outcome (pass|fail)"],
+    );
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.qa.owner",
+        &["shared:reviewer is a reviewer, and qa returns QA's outcome (pass|fail)"],
+    );
+    let mut d = shared("widget");
+    step(&mut d, "review")["returns"] = json!({"findings": "finding[]"});
+    step(&mut d, "review")
+        .as_object_mut()
+        .unwrap()
+        .remove("next");
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &["shared:reviewer is a reviewer, and review returns no verdict"],
+    );
+
+    let broken = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Err("is not valid (1 problem, the first: agents.qa.focus: missing)".into()),
+    };
+    refused_by(
+        &shared("widget"),
+        &broken,
+        "steps.review.owner",
+        &["\"shared:reviewer\" cannot be checked: the box's shared agents file (/box/cel/shared/agents.yaml) is not valid (1 problem, the first: agents.qa.focus: missing) - see cel shared validate"],
+    );
+}
+
+/// What the file alone says is checked whatever the box declares: a shared
+/// agent owns a long-lived step - never a one-time step, and with no
+/// profile, runs_on or env of its own - by its name, and the step takes the
+/// PR and the head its job works on.
+#[test]
+fn a_shared_owner_owns_a_long_lived_step_that_takes_a_pr_at_a_head() {
+    assert!(check(&shared("widget"), Some("widget")).is_ok());
+    let mut d = shared("widget");
+    step(&mut d, "review")["lifespan"] = json!("one-time");
+    refused(
+        &d,
+        "steps.review.owner",
+        &["a one-time step's agent is made for the step"],
+    );
+    let mut d = shared("widget");
+    step(&mut d, "review")["profile"] = json!("opus");
+    refused(&d, "steps.review.profile", &["keeps its own profile"]);
+    let mut d = shared("widget");
+    step(&mut d, "qa")["runs_on"] = json!({"sandbox": "daytona"});
+    refused(&d, "steps.qa.runs_on", &["runs where its agent lives"]);
+    let mut d = shared("widget");
+    step(&mut d, "qa")["takes"] = json!({"pr": "pr"});
+    refused(
+        &d,
+        "steps.qa.takes",
+        &["qa is owned by shared:qa, whose job is a PR at a head: it takes a pr and a sha"],
+    );
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("shared:Review Bot");
+    refused(
+        &d,
+        "steps.review.owner",
+        &["\"shared:Review Bot\" names no shared agent"],
+    );
+}
+
+/// A shared reviewer and the product's own repo reviewer cannot serve one
+/// product: both read and sign as each PR's review alias. A shared QA agent
+/// beside a repo reviewer is fine.
+#[test]
+fn a_shared_reviewer_is_refused_beside_the_products_repo_reviewer() {
+    let mut d = shared("widget");
+    d["recurring"] = json!([{"id": "reviewer", "trigger": "pr_head", "role": "reviewer"}]);
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &["shared:reviewer is a shared reviewer, and recurring.reviewer is this product's repo reviewer", "keep one"],
+    );
+    step(&mut d, "review")["owner"] = json!("product-agent");
+    assert!(check_declared(&d, Some("widget"), &the_box()).is_ok());
 }

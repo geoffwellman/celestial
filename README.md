@@ -140,6 +140,9 @@ fields, moves runs by their rules and parks them at their limits as decision
 cards. A run starts from the owner's own ask (`cel pipeline run start`, or
 Start run on the dashboard), another app's task over A2A, or an open PR
 adopted into its product's pipeline.
+**[Shared agents](docs/shared-agents.md)**: a reviewer and a QA agent the
+owner declares once for the box, which any product's pipeline names as a
+step's owner (`shared:reviewer`), checked by `cel shared validate`.
 **[Agent images](docs/agent-images.md)**: `cel image build` makes a
 product's tools and dependencies layers in host Docker from its recipe, so
 one-time steps start warm.

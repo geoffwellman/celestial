@@ -237,6 +237,12 @@ celestial.yaml: not valid - 6 problems
 by `lib/yaml.sh` and checked by `rust/crates/cel-pipeline`, the crate the run
 engine will use.
 
+A step a shared agent owns (`owner: shared:<name>`) is checked against the
+box's shared agents too: the name is declared there, and its kind fits the
+step ([shared-agents.md](shared-agents.md)). `save` and `run start` check
+it the same way; a run's own copy of its pipeline is never checked against
+the box.
+
 With `--json`, each file's object also holds the file as written (`text`,
 null when there is none) and, for a valid file, the pipeline as it is read
 (`pipeline`): each step's kind, lifespan, owner, where it runs (a default
@@ -370,7 +376,7 @@ Every step has these keys:
 | Key | | What it is |
 |---|---|---|
 | `lifespan` | required | `one-time`: an agent made for this step, and shut down when the step ends ([When a step ends](#when-a-step-ends)). `long-lived`: an agent that outlives the run. |
-| `owner` | long-lived: required | The long-lived agent: `product-agent`, or a recurring job's `id`. A one-time step has none. |
+| `owner` | long-lived: required | The long-lived agent: `product-agent`, a recurring job's `id`, or a shared agent of the box, `shared:<name>` ([shared-agents.md](shared-agents.md)). A one-time step has none. |
 | `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
 | `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
 | `env` | one-time only | Its environment, `NAME: value`. |
@@ -1174,7 +1180,7 @@ is spent (it starts next tick):
 | Kind | How it runs | How it hands over |
 |---|---|---|
 | `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane> --session-backend rex`, with `--profile` when the step names one: its session is a Rex session whatever the workspace's `session_backend`, as that is the one its shutdown closes. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it; on `local-docker` also `--sandbox-image <digest>`, its product's current image of the step's `image` variant, which `step_started` records ([agent-images.md](agent-images.md#steps-start-from-it)). Its start runs detached from the tick ([Time](#time)); once it is up, a later tick gives it its [step key](#step-keys) and mails it its task, from `steward`, and says how long its start took. It is shut down when its round ends ([When a step ends](#when-a-step-ends)). | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
-| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails - the job's agent runs on its own triggers only ([Recurring jobs](#recurring-jobs)), and a run's step it owns does not run yet (factory plan P6, the repo reviewer). | As a one-time agent's, from `<product>-orch`. |
+| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails - the job's agent runs on its own triggers only ([Recurring jobs](#recurring-jobs)), and a run's step it owns does not run yet (factory plan P6, the repo reviewer). Owned by a shared agent: it fails, starting nothing - shared agents take no jobs yet ([shared-agents.md](shared-agents.md#when-a-run-reaches-one)). | As a one-time agent's, from `<product>-orch`. |
 | `script` | Its `run`, each `{field}` replaced by the field's value in single quotes (so a value is one word of the command, never code), runs detached from the steward's tick (a user unit of its own, as the tick's end would end it; `setsid` when there is no user manager), in the workspace's folder. On this host it runs with **exactly** `PATH` (cel's own `bin`, then `/usr/local/bin:/usr/bin:/bin`), `HOME`, `CEL_HANDOVER` and the step's `env` - no other variable of the steward's. In a sandbox it runs in a fresh one through `cel sandbox dispatch`, on the commit of the latest field of type `sha` handed over (else the checkout's `HEAD`), capped at what the run has left to spend (or the step's `budget_usd`, when that is less), with exactly `PATH`, `HOME`, `CEL_HANDOVER` and its `env` there. | It writes its fields to `$CEL_HANDOVER` as one JSON object; a command that exits 0 and writes nothing hands over no fields. One that exits non-zero fails, the reason its exit code and its last line of output. |
 | `decision`, `owner` | One card for the owner, the step's `card`: its choice and options (and `recommend`, `if_ignored`, `group_key`, `urgent`), what happened saying what it was handed over. | A person's answer, one of its options, is what it returns (`answer`), written as `owner`. An answer relayed by `core`, or one that is not an option, or a card closed with no answer, gets one new card saying so; the step keeps running meanwhile, and its time counts as active time. |
 | `decision`, `checkpoint` | `cel checkpoint record --json -- <pr>` on the PR it takes, detached as a script is, with the steward's environment (the checkpoint is cel's own). | Its call: `call`, `score`, and `reasons` - its floors, process signals and points, one line each. |

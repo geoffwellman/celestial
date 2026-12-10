@@ -17,6 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 use cel_a2a::runs::{self, END_IT, KEEP_IT, NOT_TAKEN};
 use cel_a2a::store::{self, Task};
 use cel_pipeline::engine::{Answer, CardAsk, Cards};
+use cel_pipeline::shared::Declared;
 use cel_pipeline::start::{start, Ask, NotStarted};
 use cel_pipeline::{A2aTask, Event, Position, Run, A2A};
 use serde_json::{json, Map, Value};
@@ -77,12 +78,17 @@ fn task(id: &str, peer: &str, at: &str) -> Task {
 fn start_widget(ws: &Path, t: &Task, a: &A2aTask) -> Result<Run, NotStarted> {
     let doc = pipeline();
     let products = ["widget".to_string()];
+    let none = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(Vec::new()),
+    };
     start(
         ws,
         &Ask {
             product: "widget",
             products: &products,
             pipeline: Ok(Some(&doc)),
+            shared: &none,
             start: A2A,
             request: &runs::brief(t),
             a2a: Some(a),
@@ -397,12 +403,17 @@ fn working(ws: &Path, id: &str) -> (Task, Run) {
     let t = task(id, "ff", "2026-12-01T00:00:01Z");
     let doc = two_steps();
     let products = ["widget".to_string()];
+    let none = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(Vec::new()),
+    };
     let run = start(
         ws,
         &Ask {
             product: "widget",
             products: &products,
             pipeline: Ok(Some(&doc)),
+            shared: &none,
             start: A2A,
             request: &runs::brief(&t),
             a2a: Some(&runs::a2a_of(&t)),

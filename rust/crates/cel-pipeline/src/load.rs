@@ -80,7 +80,7 @@ exit 1"#,
         Some(d) => d.map_err(|e| format!("its JSON form ({path}) does not parse: {e}"))?,
     };
     if docs.next().is_some() {
-        return Err("it holds more than one YAML document (---): a pipeline file is one".into());
+        return Err("it holds more than one YAML document (---): the file is one".into());
     }
     Ok(first)
 }

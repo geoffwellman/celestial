@@ -2292,3 +2292,70 @@ fn an_owner_ended_run_keeps_what_its_running_sandbox_script_spent() {
     assert_eq!(st.at, Position::Done);
     assert_eq!(hands.spawned.len(), 1, "land started after the owner's end");
 }
+
+/// A STEP A SHARED AGENT OWNS STARTS NOTHING YET (docs/shared-agents.md): a
+/// run that reaches it gives no one a step key, mails no task and launches
+/// nothing; the step fails saying why, and the run waits at its unmatched
+/// on one card that says it too.
+#[test]
+fn a_step_a_shared_agent_owns_starts_nothing_and_its_run_waits_on_one_card() {
+    let ws = Ws::new("shared");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"request": "text"}, "returns": {"pr": "pr", "head": "sha"}},
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "shared:reviewer",
+             "takes": {"pr": "pr", "head": "sha"}, "returns": {"verdict": "approved|changes"}},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}", "takes": {"pr": "pr"}}
+        ]
+    });
+    let run = new_run(&ws.0, &p, "Add a widget");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        "widget-orch",
+        &json!({"pr": "widget#7", "head": H1}).to_string(),
+    );
+    cards.log = Some(run.events_path());
+    let why = "its owner is the shared agent shared:reviewer, and shared agents take no jobs yet: nothing was started for it";
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did,
+        [
+            "implement returned its fields".to_string(),
+            "moved implement > review, the next step in the file".into(),
+            format!("started review (round 1), and it failed: {why}"),
+            "moved review > park: review failed, and goes to its unmatched".into(),
+            "filed card card-1 for its wait at park".into(),
+            "told widget-orch it is parked with it".into(),
+        ]
+    );
+    assert!(hands.launched.is_empty() && hands.spawned.is_empty());
+    assert_eq!(
+        hands.mailed.len(),
+        1,
+        "only implement's task: {:?}",
+        hands.mailed
+    );
+    assert!(!hands.keys.contains_key(&("review".into(), 1)));
+    let st = run.state().unwrap();
+    assert_eq!(
+        (st.at, st.steps[1].status),
+        (Position::Park, StepStatus::Failed)
+    );
+    assert!(
+        cards.asked[0]
+            .1
+            .happened
+            .contains(&format!("its step review failed: {why}")),
+        "{:?}",
+        cards.asked[0].1
+    );
+    assert!(pass(&ws.0, &mut cards, &mut hands, now + 60).is_empty());
+    assert_eq!((cards.asked.len(), hands.launched.len()), (1, 0));
+}

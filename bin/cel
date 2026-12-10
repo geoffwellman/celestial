@@ -324,6 +324,12 @@ cel - the celestial plane
                                 the step key of a running agent step, for
                                 its own agent alone (or a person): its
                                 handover carries it
+  cel shared validate [--json]  check the box's shared agents (the owner's
+                                ~/.local/share/cel/shared/agents.yaml): the
+                                reviewer and QA agents any product's pipeline
+                                may name as a step's owner, shared:<name>;
+                                each problem names its field and why
+                                (docs/shared-agents.md)
   cel image build <product> [--variant code|platform]
                                 build the product's agent image in host Docker,
                                 in the box's build slot: the tools layer

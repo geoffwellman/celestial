@@ -19,7 +19,9 @@
 //! through [`adopt`] (`cel pipeline adopt`),
 //! at the step its review and checks imply. Its recurring jobs
 //! ([`recurring`]) run in the same tick: each trigger starts a fresh
-//! session of the job's long-lived agent.
+//! session of the job's long-lived agent. A long-lived step may name a
+//! shared agent instead, one the owner declares once for the box
+//! ([`shared`], `cel shared validate`).
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
 //! reader the plane has - so [`check`] takes the JSON it produces.
@@ -35,13 +37,14 @@ mod model;
 pub mod recurring;
 mod run;
 mod secret;
+pub mod shared;
 pub mod start;
 pub mod steps;
 mod ty;
 pub mod verdicts;
 
 pub use cards::Decide;
-pub use check::{check, Problem};
+pub use check::{check, check_declared, Problem};
 pub use hands::Host;
 pub use model::*;
 pub use run::{

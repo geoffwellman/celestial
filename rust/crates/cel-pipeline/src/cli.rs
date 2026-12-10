@@ -16,13 +16,14 @@ use cel_format::time;
 use serde_json::{json, Value};
 
 use crate::cards::Decide;
-use crate::check::{check, Problem};
+use crate::check::{check_declared, Problem};
 use crate::engine;
 use crate::hands::Host;
 use crate::load;
 use crate::model::Pipeline;
 use crate::recurring;
 use crate::run::{dur, Position, Run, RunState, StepStatus, OWNER};
+use crate::shared::{self, Declared};
 use crate::start::{self, NotStarted};
 use crate::steps::{self, Hands};
 
@@ -45,7 +46,9 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
   .cel/pipelines/<product>.yaml; a path reads that file. Each problem names
-  its field and says why. With --json, each file's object also holds the
+  its field and says why. A step a shared agent owns (owner:
+  shared:<name>) is checked against the box's shared agents (cel shared
+  validate). With --json, each file's object also holds the
   file as written (text) and, when it is valid, the pipeline as read.
   save writes <product>'s pipeline file, .cel/pipelines/<product>.yaml in
   this workspace, from --file <path> or what is piped in. It is checked
@@ -215,10 +218,11 @@ fn validate(args: &[String]) -> i32 {
         files.push((p.display().to_string(), p));
     }
 
+    let declared = shared::declared();
     let mut valid = true;
     let mut report = Vec::new();
     for (shown, path) in &files {
-        let r = one(path);
+        let r = one(path, &declared);
         valid &= r.is_ok();
         if json_out {
             let text = std::fs::read_to_string(path).ok();
@@ -283,9 +287,9 @@ fn whole(reason: impl Into<String>) -> Vec<Problem> {
 }
 
 /// One file: its pipeline, or every problem with it - those of the schema,
-/// and, for a file in a workspace's .cel/pipelines/, a product that
-/// workspace does not have.
-fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
+/// those against the box's shared agents, and, for a file in a workspace's
+/// .cel/pipelines/, a product that workspace does not have.
+fn one(path: &Path, declared: &Declared) -> Result<Pipeline, Vec<Problem>> {
     if !path.is_file() {
         return Err(whole(
             "does not exist: a product without a pipeline file has no pipeline",
@@ -298,16 +302,23 @@ fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    judge(load::yaml_json(path), stem, load::ws_of(path).as_deref())
+    judge(
+        load::yaml_json(path),
+        stem,
+        load::ws_of(path).as_deref(),
+        declared,
+    )
 }
 
 /// A file's YAML (as JSON, or what kept it from being read) judged as the
-/// file `<stem>.yaml` is: the schema, and, in the workspace at `ws`, that
-/// the product it names is one of the workspace's.
+/// file `<stem>.yaml` is: the schema, against the box's shared agents
+/// `declared`, and, in the workspace at `ws`, that the product it names is
+/// one of the workspace's.
 fn judge(
     doc: Result<Value, String>,
     stem: &str,
     ws: Option<&Path>,
+    declared: &Declared,
 ) -> Result<Pipeline, Vec<Problem>> {
     let doc = doc.map_err(|e| whole(format!("is not YAML that can be read: {e}")))?;
     let mut extra = Vec::new();
@@ -328,7 +339,7 @@ fn judge(
             }),
         }
     }
-    match check(&doc, Some(stem)) {
+    match check_declared(&doc, Some(stem), declared) {
         Ok(p) if extra.is_empty() => Ok(p),
         Ok(_) => Err(extra),
         Err(mut ps) => {
@@ -350,11 +361,17 @@ pub struct Saved {
 }
 
 /// `<ws>/.cel/pipelines/<product>.yaml` from `text`: judged as that file is
-/// by `cel pipeline validate`, and, when it is valid and `write`, written
-/// beside it and renamed over it, so a reader sees the old file or the new
-/// one whole. An invalid one writes nothing. Err: it could not be read or
-/// written at all.
-pub fn save_draft(ws: &Path, product: &str, text: &str, write: bool) -> Result<Saved, String> {
+/// by `cel pipeline validate`, against the box's shared agents `declared`,
+/// and, when it is valid and `write`, written beside it and renamed over
+/// it, so a reader sees the old file or the new one whole. An invalid one
+/// writes nothing. Err: it could not be read or written at all.
+pub fn save_draft(
+    ws: &Path,
+    product: &str,
+    text: &str,
+    write: bool,
+    declared: &Declared,
+) -> Result<Saved, String> {
     let dir = ws.join(".cel/pipelines");
     let file = dir.join(format!("{product}.yaml"));
     if write {
@@ -387,7 +404,7 @@ pub fn save_draft(ws: &Path, product: &str, text: &str, write: bool) -> Result<S
     }
     let (tmp_s, file_s) = (tmp.display().to_string(), file.display().to_string());
     let doc = load::yaml_json(&tmp).map_err(|e| e.replace(&tmp_s, &file_s));
-    let result = judge(doc, product, Some(ws));
+    let result = judge(doc, product, Some(ws), declared);
     if !write || result.is_err() {
         let _ = std::fs::remove_file(&tmp);
         return Ok(Saved {
@@ -481,7 +498,7 @@ fn save(args: &[String]) -> i32 {
         Err(why) if why.starts_with("usage: ") => return usage(&why["usage: ".len()..]),
         Err(why) => return fail("error", format!("cel pipeline save: {why}")),
     };
-    let s = match save_draft(&ws, product, &text, !check_only) {
+    let s = match save_draft(&ws, product, &text, !check_only, &shared::declared()) {
         Ok(s) => s,
         Err(why) => return fail("error", format!("cel pipeline save: {why}")),
     };
