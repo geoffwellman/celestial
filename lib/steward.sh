@@ -478,11 +478,13 @@ _tailnet_bound_services() {
   if [ -z "${CEL_PAGES_HOST:-}" ]; then
     p="$(_pages_port)"
     if curl -sf -m 3 -o /dev/null "http://127.0.0.1:$p/"; then printf 'cel pages - on 127.0.0.1:%s only\n' "$p"
+    elif tailnet_waiter "$(_pages_wait_file "$p")" >/dev/null; then printf 'cel pages - waiting for the address before it listens on :%s\n' "$p"
     else printf 'cel pages - not serving on :%s\n' "$p"; fi
   fi
   if [ -z "$(cel_config_get dash host)" ]; then
     p="$(dash_port)"
     if _dash_answers 127.0.0.1 "$p"; then printf 'cel dash - on 127.0.0.1:%s only\n' "$p"
+    elif tailnet_waiter "$(_dash_wait_file "$p")" >/dev/null; then printf 'cel dash - waiting for the address before it listens on :%s\n' "$p"
     else printf 'cel dash - not serving on :%s\n' "$p"; fi
   fi
   while IFS= read -r ep; do

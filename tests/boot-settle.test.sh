@@ -120,9 +120,10 @@ test_a_gateway_whose_list_shrinks_is_restarted_once_and_says_so() {
 }
 
 # a2, the other way: a list that stays short after the one restart is never
-# restarted again. DNS answers, so the catalog itself lists fewer models now:
-# the owner is told once more, the shorter list is kept, and later ticks are
-# quiet.
+# restarted again. It is looked at once more a tick later (the gateway may
+# still be loading); DNS answers, so the catalog itself lists fewer models
+# now: the owner is told once more, the shorter list is kept, and later
+# ticks are quiet.
 test_a_gateway_that_stays_short_is_restarted_once_never_in_a_loop() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
@@ -130,6 +131,9 @@ test_a_gateway_that_stays_short_is_restarted_once_never_in_a_loop() {
   _gw_tick >/dev/null 2>&1
   assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
   local out
+  out="$(_gw_tick 2>&1)"
+  assert_contains "$out" "looking again next tick before keeping the shorter list" || { _gw_down; return 1; }
+  assert_eq "$(_bs_records)" 1 || { echo "told before looking again"; _gw_down; return 1; }
   out="$(_gw_tick 2>&1)"
   assert_contains "$out" "after one restart the model gateway still lacks 2 of the 5 models it served before (claude-fable-5-2, claude-sonnet-5-5)" || { _gw_down; return 1; }
   assert_contains "$(_bs_said)" "After one restart /v1/models still lacks 2 of the 5 models it served before (claude-fable-5-2, claude-sonnet-5-5), and raw.githubusercontent.com resolves, so the catalog itself lists fewer models now." || { _gw_down; return 1; }
@@ -139,6 +143,31 @@ test_a_gateway_that_stays_short_is_restarted_once_never_in_a_loop() {
   # one card, the restart and its outcome
   assert_eq "$(_bs_cards)" 1 || { _gw_down; return 1; }
   assert_eq "$(_bs_records)" 2 || { _gw_down; return 1; }
+  _gw_down
+}
+
+# a2, just after the restart: the gateway answers before it has loaded its
+# catalog, so the first tick after the restart finds it short though the
+# catalog host resolves. That is not the catalog shrinking: the full list is
+# kept, nothing is said, and a tick later it serves every model again.
+test_a_gateway_still_loading_after_its_restart_keeps_the_full_list() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
+  # still loading: the built-in catalog for the moment
+  cp "$T/builtin" "$T/served"
+  local out
+  out="$(_gw_tick 2>&1)"
+  assert_eq "$(_bs_records)" 1 || { echo "told while it loaded: $(_bs_said)"; _gw_down; return 1; }
+  [[ "$out" != *"that is the catalog now"* ]] || { echo "kept the shorter list: $out"; _gw_down; return 1; }
+  cp "$T/catalog" "$T/served"
+  out="$(_gw_tick 2>&1)"
+  assert_contains "$out" "the model gateway serves every model it served before again, after one restart" || { _gw_down; return 1; }
+  assert_eq "$(jq -r '.ids | join(" ")' "$T/gateway/catalog.json")" "claude-fable-5-1 claude-fable-5-2 claude-opus-5-5 claude-sonnet-5-5 gpt-6.1-sol" || { _gw_down; return 1; }
+  assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
+  assert_eq "$(_bs_records)" 1 || { _gw_down; return 1; }
   _gw_down
 }
 
@@ -205,7 +234,7 @@ EOF
 }
 _tn_down() {
   local pid
-  for pid in $(pgrep -f 'tools/(pages|dash)/server\.mjs' 2>/dev/null || true); do
+  for pid in $(pgrep -f 'bin/cel (pages|dash)|tools/(pages|dash)/server\.mjs' 2>/dev/null || true); do
     tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "TN=$T" && kill "$pid" 2>/dev/null
   done
   [ -z "${LISTEN_PID:-}" ] || kill -- "-$LISTEN_PID" 2>/dev/null || true
@@ -304,6 +333,89 @@ test_dash_on_loopback_is_moved_to_the_tailnet_address_once_it_appears() {
   ! curl -sf -m 2 -o /dev/null "http://127.0.0.1:$PORT/api/session" || { echo "still on loopback"; _tn_down; return 1; }
   _tn_down
 }
+
+# A user manager for the units ensure writes into $CEL_SYSTEMD_DIR: one
+# process a unit, run the way its ExecStart says.
+_tn_unit_manager() {
+  cat > "$T/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = --user ] && shift
+verb="${1:-}"; unit="${2:-}"; unit="${unit%.service}"; pid="$TN/units/$unit.pid"
+alive() { [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; }
+run() {
+  # shellcheck disable=SC2046
+  setsid $(sed -n 's/^ExecStart=//p' "$TN/units/$unit.service") >> "$TN/logs/$unit.unit.log" 2>&1 &
+  echo $! > "$pid"
+}
+case "$verb" in
+  is-active) if alive; then echo active; exit 0; fi; echo inactive; exit 3 ;;
+  start) alive || run ;;
+  restart) if alive; then kill "$(cat "$pid")"; sleep 0.3; fi; run ;;
+  stop) if alive; then kill "$(cat "$pid")"; fi; rm -f "$pid" ;;
+esac
+exit 0
+EOF
+  chmod +x "$T/bin/systemctl"
+  export CEL_SYSTEMD_DIR="$T/units"
+}
+
+# This test's servers for one port, one a process: a server waiting for the
+# address is its `cel` process (its wait runs in a subshell of it, not
+# counted again), then the node server it becomes.
+_tn_servers() { # <pages|dash> <port>
+  local pat pids pid ppid n=0
+  if [ "$1" = pages ]; then pat='bin/cel pages$|tools/pages/server\.mjs'
+  else pat="bin/cel dash --port $2\$|tools/dash/server\\.mjs"; fi
+  pids="$(pgrep -f "$pat" 2>/dev/null || true)"
+  for pid in $pids; do
+    tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "TN=$T" || continue
+    [ "$1" != pages ] || tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "CEL_PAGES_PORT=$2" || continue
+    read -r _ _ _ ppid _ < "/proc/$pid/stat" 2>/dev/null || continue
+    grep -qx "$ppid" <<<"$pids" && continue
+    n=$((n+1))
+  done
+  echo "$n"
+}
+_tn_servers_tick() { # one tick of the servers step
+  env CEL_STEWARD_STATE="$T/state" CEL_STEWARD_LOCK="$T/tick.lock" "$CEL_ROOT/bin/cel" steward --step servers
+}
+
+# a4, every tick while the servers wait for the address: the steward's
+# servers step ensures cel pages and cel dash each tick, for as long as
+# CEL_TAILNET_WAIT_S after a boot. The server it started is waiting, not
+# down: no tick says it would not start and none starts a second one beside
+# it. When the address appears the one server listens there, and only there.
+_tn_waiting_ensure() { # <unit|fork>
+  _tn_setup
+  local pp dp pub out i
+  port_reserve pp && port_reserve dp && port_reserve pub || { _tn_down; return 1; }
+  _tn_dash "$dp"
+  export CEL_PAGES_PORT="$pp" CEL_PAGES_PUBLIC_PORT="$pub" CEL_TAILNET_WAIT_S=60
+  [ "$1" = fork ] || _tn_unit_manager
+  out="$(_tn_servers_tick 2>&1)"
+  [[ "$out" != *"would not start"* ]] || { echo "$out"; _tn_down; return 1; }
+  out="$("$CEL_ROOT/bin/cel" pages --ensure 2>&1)" || { echo "$out"; _tn_down; return 1; }
+  assert_contains "$out" "pages: waiting for the tailnet address before it listens on $pp" || { _tn_down; return 1; }
+  out="$("$CEL_ROOT/bin/cel" dash --ensure 2>&1)" || { echo "$out"; _tn_down; return 1; }
+  assert_contains "$out" "dash: waiting for the tailnet address before it listens on $dp" || { _tn_down; return 1; }
+  out="$(_tn_servers_tick 2>&1)"
+  [[ "$out" != *"would not start"* ]] || { echo "$out"; _tn_down; return 1; }
+  assert_eq "$(_tn_servers pages "$pp") $(_tn_servers dash "$dp")" "1 1" || { _tn_down; return 1; }
+  echo 127.0.0.2 > "$T/tsip"
+  for i in $(seq 1 60); do
+    _tn_answers "127.0.0.2:$pp" && _tn_answers "127.0.0.2:$dp" && break
+    sleep 0.25
+  done
+  out="$(_tn_servers_tick 2>&1)"
+  [[ "$out" != *"would not start"* ]] || { echo "$out"; _tn_down; return 1; }
+  assert_eq "$(_tn_servers pages "$pp") $(_tn_servers dash "$dp")" "1 1" || { _tn_down; return 1; }
+  _tn_answers "127.0.0.2:$pp" && _tn_answers "127.0.0.2:$dp" \
+    || { echo "not on the tailnet address: $(cat "$T/logs/"*.log)"; _tn_down; return 1; }
+  ! _tn_answers "127.0.0.1:$pp" && ! _tn_answers "127.0.0.1:$dp" || { echo "on loopback too"; _tn_down; return 1; }
+  _tn_down
+}
+test_servers_waiting_for_the_tailnet_address_under_their_units_are_not_down_or_doubled() { _tn_waiting_ensure unit; }
+test_servers_waiting_for_the_tailnet_address_forked_are_not_down_or_doubled() { _tn_waiting_ensure fork; }
 
 # Something answering on 127.0.0.1:<port>, as pages or the dashboard does on
 # loopback.

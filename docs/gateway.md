@@ -151,13 +151,20 @@ step). It keeps the models the gateway served at its fullest, in
 - once the host resolves, it restarts the gateway once - through its user
   unit `cel-auth-gateway.service` when that is what runs it, else its
   box-service pane - and tells you (the same notice, updated).
-- if the list is still short after that one restart, it tells you once more
-  and never restarts the gateway again for this loss. With the host
-  resolving, the catalog itself lists fewer models now, and the shorter list
-  is what it keeps from then on.
+- if the list is still short at the next tick after that one restart, it
+  looks once more a tick later (a gateway restarted moments before may still
+  be loading its catalog), then tells you once more and never restarts the
+  gateway again for this loss. With the host resolving, the catalog itself
+  lists fewer models now, and the shorter list is what it keeps from then
+  on.
 
 Every model back clears it. `cel gateway logout` forgets the kept list:
-dropping an account drops its models on purpose.
+dropping an account drops its models on purpose. An account dropped any
+other way (its file deleted by hand) looks like a loss: one restart and one
+notice, then the shorter list is kept. So, rarely, does a logout that lands
+while a tick is reading `/v1/models`: that tick can write the old list back
+after the logout forgot it, and the dropped account's models cost one
+restart and one notice for nothing.
 
 Its accounts land in the same places the signed-in
 [subscriptions](profiles.md#subscriptions) do: the

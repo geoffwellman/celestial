@@ -240,8 +240,12 @@ url_is_loopback() { # <url>
 # bounded by CEL_TAILNET_WAIT_S (default 600 s), and tailnet_bind_host is
 # where a server that binds it starts: the address once it is there, else
 # 127.0.0.1 - said - which `--ensure` (the steward, every tick) moves onto
-# the address when it appears. tailnet_addr_p: is <address> in Tailscale's
-# ranges (100.64.0.0/10, fd7a:115c:a1e0::/48)?
+# the address when it appears. While a server waits it is up but answers
+# nowhere, so it says so in a waiting file (its pid) for as long as it waits:
+# tailnet_waiter prints that pid while the server is alive and still a cel
+# process, and `--ensure` then starts no second server beside it (the two
+# would race for the port once the address comes). tailnet_addr_p: is
+# <address> in Tailscale's ranges (100.64.0.0/10, fd7a:115c:a1e0::/48)?
 tailnet_ip() {
   local ip
   ip="$(tailscale ip -4 2>/dev/null | head -1)" || ip=""
@@ -259,24 +263,40 @@ tailnet_expected() {
   # its daemon does not answer yet: an address comes when it starts at boot
   have systemctl && systemctl is-enabled --quiet tailscaled.service 2>/dev/null
 }
-tailnet_wait() { # [seconds] -> the address on stdout; 1 when none came within the bound
-  local bound="${1:-${CEL_TAILNET_WAIT_S:-600}}" t0=$SECONDS ip said=0
+tailnet_wait() { # [seconds] [waiting file] -> the address on stdout; 1 when none came within the bound
+  local bound="${1:-${CEL_TAILNET_WAIT_S:-600}}" mark="${2:-}" t0=$SECONDS ip said=0 rc=1
   while :; do
     ip="$(tailnet_ip)"
-    [ -z "$ip" ] || { printf '%s' "$ip"; return 0; }
-    tailnet_expected && [ $((SECONDS - t0)) -lt "$bound" ] || return 1
-    [ "$said" = 1 ] || { printf 'waiting up to %ss for the tailnet address (tailscaled has none yet)\n' "$bound" >&2; said=1; }
+    [ -z "$ip" ] || { printf '%s' "$ip"; rc=0; break; }
+    tailnet_expected && [ $((SECONDS - t0)) -lt "$bound" ] || break
+    if [ "$said" = 0 ]; then
+      printf 'waiting up to %ss for the tailnet address (tailscaled has none yet)\n' "$bound" >&2; said=1
+      [ -z "$mark" ] || { mkdir -p "${mark%/*}" && printf '%s\n' "$$" > "$mark"; } 2>/dev/null || true
+    fi
+    # $(...) runs this in a subshell: a server stopped while it waits leaves
+    # no loop behind
+    kill -0 "$$" 2>/dev/null || break
     sleep 1
   done
+  # its own record only: a later server may be waiting under the same name
+  [ -z "$mark" ] || [ "$(cat "$mark" 2>/dev/null)" != "$$" ] || rm -f "$mark"
+  return "$rc"
 }
-tailnet_bind_host() { # <server name> -> the address to bind
+tailnet_bind_host() { # <server name> [waiting file] -> the address to bind
   local ip
-  if ip="$(tailnet_wait)"; then printf '%s' "$ip"; return 0; fi
+  if ip="$(tailnet_wait "" "${2:-}")"; then printf '%s' "$ip"; return 0; fi
   if tailnet_expected; then
     printf '%s: no tailnet address after %ss - serving on 127.0.0.1 only until one appears; the steward moves it there\n' \
       "$1" "${CEL_TAILNET_WAIT_S:-600}" >&2
   fi
   printf '127.0.0.1'
+}
+tailnet_waiter() { # <waiting file> -> the waiting server's pid; 1 when none is waiting
+  local pid
+  pid="$(cat "$1" 2>/dev/null)" || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'bin/cel ' || return 1
+  printf '%s' "$pid"
 }
 tailnet_addr_p() { # <address>
   local a="${1#[}" o1 o2

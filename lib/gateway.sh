@@ -466,9 +466,11 @@ _gateway_start() {
 #     are missing. The gateway keeps serving what it has;
 #   - once the host resolves, restarts the gateway ONCE - it fetches the
 #     catalog as it starts - and tells the owner;
-#   - still short at a later tick, tells the owner once more and never
-#     restarts it again for this loss. With the host resolving, the catalog
-#     itself lists fewer models now: the shorter list is kept from then on.
+#   - still short at a later tick, looks once more a tick after that - a
+#     gateway that was restarted moments before may still be loading its
+#     catalog - then tells the owner once more and never restarts it again
+#     for this loss. With the host resolving, the catalog itself lists fewer
+#     models now: the shorter list is kept from then on.
 # All of them back clears it. One loss is at most one restart and one notice
 # (updated as it goes), never a loop. `cel gateway logout` forgets the kept
 # list: dropping an account drops its models on purpose.
@@ -524,12 +526,12 @@ gateway_restart() { # -> the command it ran; on failure, with the last line it s
   return 1
 }
 
-_gateway_catalog_save() { # <ids, one a line> [since restarted dns_said still_said]
+_gateway_catalog_save() { # <ids, one a line> [since restarted dns_said still_said looked]
   local f tmp; f="$(_gateway_catalog_file)"
   tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" || return 1
-  if jq -Rn --argjson s "${2:-0}" --argjson r "${3:-0}" --argjson d "${4:-0}" --argjson x "${5:-0}" \
+  if jq -Rn --argjson s "${2:-0}" --argjson r "${3:-0}" --argjson d "${4:-0}" --argjson x "${5:-0}" --argjson l "${6:-0}" \
       '{ids: [inputs | select(length > 0)]}
-       + (if $s > 0 then {since: $s, restarted: $r, dns_said: $d, still_said: $x} else {} end)' \
+       + (if $s > 0 then {since: $s, restarted: $r, dns_said: $d, still_said: $x, looked: $l} else {} end)' \
       <<<"$1" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f"; then
     return 0
   fi
@@ -541,12 +543,12 @@ gateway_catalog_tick() {
   gateway_installed && gateway_ready || return 0
   local served; served="$(_gateway_served_ids)" || return 0
   [ -n "$served" ] || return 0
-  local st kept missing now="$EPOCHSECONDS" since restarted dns_said still_said
+  local st kept missing now="$EPOCHSECONDS" since restarted dns_said still_said looked
   st="$(jq -ce 'if type == "object" then . else empty end' "$(_gateway_catalog_file)" 2>/dev/null)" || st='{}'
   kept="$(jq -r '.ids // [] | .[] | strings' <<<"$st" | LC_ALL=C sort -u)"
   if [ -z "$kept" ]; then _gateway_catalog_save "$served"; return 0; fi
-  read -r since restarted dns_said still_said \
-    < <(jq -r '[.since, .restarted, .dns_said, .still_said] | map(if type == "number" then floor else 0 end) | @tsv' <<<"$st")
+  read -r since restarted dns_said still_said looked \
+    < <(jq -r '[.since, .restarted, .dns_said, .still_said, .looked] | map(if type == "number" then floor else 0 end) | @tsv' <<<"$st")
   missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
   if [ -z "$missing" ]; then
     [ "${since:-0}" -eq 0 ] \
@@ -577,6 +579,12 @@ gateway_catalog_tick() {
     else
       printf 'say\twarn\tthe model gateway lacks %s - waiting for %s to resolve before restarting it\n' "$lost" "$host"
     fi
+  elif [ "${still_said:-0}" -eq 0 ] && [ "${looked:-0}" -eq 0 ]; then
+    # the first look after the restart: a gateway that came back moments ago
+    # may still be loading its catalog. Nothing is kept or said until a tick
+    # later finds it short too.
+    looked="$now"
+    printf 'say\twarn\tthe model gateway lacks %s just after its one restart - looking again next tick before keeping the shorter list\n' "$lost"
   elif [ "${still_said:-0}" -eq 0 ]; then
     still_said=1
     if gateway_catalog_host_resolves; then
@@ -588,7 +596,7 @@ gateway_catalog_tick() {
     printf 'say\twarn\tafter one restart the model gateway still lacks %s, and %s does not resolve\n' "$lost" "$host"
     printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host does not resolve. The steward does not restart it again for this; once DNS works, restart it by hand: $(_gateway_restart_cmd)."
   fi
-  _gateway_catalog_save "$kept" "$since" "$restarted" "$dns_said" "$still_said"
+  _gateway_catalog_save "$kept" "$since" "$restarted" "$dns_said" "$still_said" "$looked"
 }
 
 # --- the pi provider ------------------------------------------------------

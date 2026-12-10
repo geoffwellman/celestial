@@ -125,6 +125,10 @@ _pages_host() {
 # tick, which is what makes a dead server come back without a human noticing.
 _pages_log_dir() { printf '%s' "${CEL_PAGES_LOG_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/logs}"; }
 
+# The private server's record that it is waiting for the tailnet address
+# (tailnet_wait), one per port, beside its log.
+_pages_wait_file() { printf '%s/pages-%s.waiting' "$(_pages_log_dir)" "$1"; }
+
 _pages_unit() { if [ "$1" = 1 ]; then printf cel-pages-public; else printf cel-pages; fi; }
 
 # A user manager to run the servers under; under the suite only a fixture
@@ -196,7 +200,7 @@ _pages_unit_install() { # <unit> <log> [--public]
 }
 
 _pages_ensure() { # <public 0|1>
-  local public="$1" port host log url tier moved=""
+  local public="$1" port host log url tier moved="" wait="" pid
   # NOT ${public:+...}: "0" is a non-empty string, so that expansion fires on
   # the private tier too and would launch the public server against the
   # private port. Branch on the value.
@@ -207,10 +211,18 @@ _pages_ensure() { # <public 0|1>
   else
     port="$(_pages_port)"; host="$(_pages_host)"
     log="$(_pages_log_dir)/pages.log"; tier=""
+    [ -n "${CEL_PAGES_HOST:-}" ] || wait="$(_pages_wait_file "$port")"
   fi
   url="http://$host:$port/"
   if curl -sf -m 3 -o /dev/null "$url"; then
     c_ok "pages$tier already serving on $port"
+    return 0
+  fi
+  # WAITING FOR THE TAILNET ADDRESS: a server started before tailscaled had
+  # one (a boot) waits for it and answers nowhere meanwhile. That is not
+  # down, and a second server beside it would race it for the port.
+  if [ -n "$wait" ] && pid="$(tailnet_waiter "$wait")"; then
+    c_ok "pages: waiting for the tailnet address before it listens on $port (pid $pid) - not starting a second one"
     return 0
   fi
   # ON LOOPBACK WHILE THE TAILNET ADDRESS IS THERE: a server that started
@@ -248,6 +260,10 @@ _pages_ensure() { # <public 0|1>
   for i in 1 2 3 4 5 6 7 8; do
     sleep 0.5
     curl -sf -m 3 -o /dev/null "$url" && { c_ok "pages$tier started on $port$moved (log: $log)"; return 0; }
+    if [ -n "$wait" ] && pid="$(tailnet_waiter "$wait")"; then
+      c_ok "pages started (pid $pid), waiting for the tailnet address before it listens on $port (log: $log)"
+      return 0
+    fi
   done
   c_err "pages$tier did not come up on $port - see $log"
   return 1
@@ -290,6 +306,10 @@ _pages_stop() { # <public 0|1>
     env="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep '^CEL_PAGES_PORT=' || true)"
     [ "$env" = "CEL_PAGES_PORT=$port" ] && { kill "$pid" 2>/dev/null && c_ok "stopped pages on $port (pid $pid)"; }
   done
+  # and one still waiting for the tailnet address, which is no node server yet
+  if [ "$1" != 1 ] && pid="$(tailnet_waiter "$(_pages_wait_file "$port")")"; then
+    kill "$pid" 2>/dev/null && c_ok "stopped pages waiting for the tailnet address on $port (pid $pid)"
+  fi
   return 0
 }
 
@@ -330,7 +350,8 @@ cmd_pages() { # [--public] [--ensure] [--restart] [--reindex] [--port n] [--host
     # pinned (--host, CEL_PAGES_HOST), else the tailnet address - waited for
     # while tailscaled is still coming up after a boot - else loopback
     if [ -z "$host" ]; then
-      if [ -n "${CEL_PAGES_HOST:-}" ]; then host="$CEL_PAGES_HOST"; else host="$(tailnet_bind_host "cel pages")"; fi
+      if [ -n "${CEL_PAGES_HOST:-}" ]; then host="$CEL_PAGES_HOST"
+      else host="$(tailnet_bind_host "cel pages" "$(_pages_wait_file "$port")")"; fi
     fi
   fi
   mkdir -p "$root"

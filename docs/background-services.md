@@ -532,7 +532,10 @@ So each waits for the address as it starts, up to `CEL_TAILNET_WAIT_S`
 (default 600 seconds), and listens there once tailscaled has it. It waits
 only when an address is on its way: tailscale is installed and its daemon is
 up, starting, or starts at boot. A box with no tailnet, or one logged out of
-it, starts on `127.0.0.1` at once. One whose wait ran out serves on
+it, starts on `127.0.0.1` at once. While a server waits it answers nowhere;
+it says so in a `.waiting` file beside its log (its pid), and `--ensure`
+reads that as waiting, not down: it starts no second server beside it and
+the steward reports no failure. One whose wait ran out serves on
 `127.0.0.1` and says so in its log; `--ensure` stops it and starts it again
 on the address once the address is there, so the steward's next tick moves
 it. The dashboard's unit carries `--host` only when the host is pinned.
