@@ -352,10 +352,16 @@ test_shared_agents_file_is_the_owners_to_edit() {
     assert_eq "$(_GUARD_CWD="$T/repos/widget" guard_classify solo "$c")" allow || { echo "a repo's cel/shared file was refused: $c"; rm -rf "$T"; return 1; }
   done
   assert_eq "$(guard_classify_path solo "$T/repos/widget/cel/shared/y.txt")" allow || { rm -rf "$T"; return 1; }
-  # ...while the data folder stays refused in each spelling the line can give
-  for c in 'echo x > ${XDG_DATA_HOME}/cel/shared/agents.yaml' 'echo x > ${XDG_DATA_HOME:-$HOME/.local/share}/cel/shared/agents.yaml' \
-           'echo x > $HOME/.local/share/cel/shared/agents.yaml' 'echo x > "${HOME}/.local/share/cel/shared/agents.yaml"'; do
-    _deny "$(guard_classify solo "$c")" "solo: $c" || { rm -rf "$T"; return 1; }
+  # ...while the data folder stays refused in each spelling the line can give,
+  # however its value reaches the word: a line naming the data home refuses
+  # any word through cel/shared
+  for r in solo orchestrator root core other; do
+    for c in 'echo x > ${XDG_DATA_HOME}/cel/shared/agents.yaml' 'echo x > ${XDG_DATA_HOME:-$HOME/.local/share}/cel/shared/agents.yaml' \
+             'echo x > $HOME/.local/share/cel/shared/agents.yaml' 'echo x > "${HOME}/.local/share/cel/shared/agents.yaml"' \
+             'D=$HOME/.local/share; echo x > $D/cel/shared/agents.yaml' 'echo x > ${XDG_DATA_HOME:-/anything}/cel/shared/a' \
+             'echo x > "${XDG_DATA_HOME:-$HOME/.local/share/}/cel/shared/a"'; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
   done
   rm -rf "$T"
 }

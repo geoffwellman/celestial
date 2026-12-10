@@ -167,17 +167,26 @@ run's. The local gate of `cel pr land` never runs in a job's checkout.
   (written by the stop command still to come);
 - `--focus`, `--job`, or a model flag beside `--shared`.
 
-**Kept to its own product.** With `CEL_SHARED_AGENT` set, the guard
+**Kept to its own product and its own job.** With `CEL_SHARED_AGENT` set,
+the guard lets the job read and write its product's `MEMORY.md` and its own
+job's folder (`<seq>/job`) under `.cel/shared/`, and nothing else there. It
 refuses the job's read, edit and search tools and any shell line that
-reaches a path in a `.cel/shared/` folder other than its own product's -
-another product's in its workspace or another, the agent's folder above
-its products - or the box's shared folder, spelt out, relative, by a glob
-or built from pieces the line gives. A search from above its workspace, or
-a workspace beside it, is refused unless its patterns keep out. A launch
-that names no folder of its own has none, and every one is refused.
+reaches another path in a `.cel/shared/` folder - an earlier job's folder
+of the same product (another PR's checkout, pi memory and brief, kept until
+that job's end sweep), the product's record, another product's folder in
+its workspace or another, the agent's folder above its products - or the
+box's shared folder: spelt out, relative, by a glob or built from pieces
+the line gives. A search tool from above its workspace, or a workspace
+beside it, is refused unless its patterns keep out; so is a recursive
+read, search, copy or pack at the shell (`grep -r`, `rg`, `find`, `tar`,
+`cp -r`, `rsync`, ...) given such a folder, or one the line gives no value
+for (`grep -r x $CEL_WORKSPACE`), or run in one with no folder named. A
+launch that names no job of its own has none, and every `.cel/shared/` path
+is refused.
 
-**Limits.** The guard is a tripwire, not a wall: a path a program builds,
-or a workspace elsewhere on the box walked into from above, is not seen.
+**Limits.** The guard is a tripwire, not a wall: a path a program builds
+(a script's own directory walk), a variable set by an earlier command, or a
+workspace elsewhere on the box walked into from above, is not seen.
 Hindsight memory is outside Celestial: the box's Hindsight plugin keeps one
 bank per repo, named after the repo, so a job in a product's checkout reads
 and writes that repo's bank as the product's own agents do, and two
