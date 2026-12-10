@@ -47,6 +47,44 @@ and how a source that is loading or unavailable reads.
 `tests/dash-app.test.sh` serves the committed build from the real server and
 walks it with real keys in headless Chrome, in both color schemes.
 
+## A preview of a dashboard PR
+
+`tools/dash/preview.sh --host <host> --port <port> --data <dir>` serves a
+checkout's own dashboard - its `server.mjs` and the `dist/` it commits - on
+fixture data, so a dashboard change can be used in a browser before it lands
+(a QA agent's `cel serve preview --qa`, or anyone's `cel serve preview`). It
+makes a world of its own under `<dir>/world` from `tests/fixtures/dash-v2`,
+afresh at every start, its times moved to now: two workspaces (`alpha`
+building `widget`, `bundle` building `gadget`) with their agents, open PRs,
+decisions, backlog, checkpoint record, pipeline, runs and shared agents, so
+every screen has something on it. The server runs under `env -i` with that
+world's HOME, registry, inbox and state, and `cel`, `gh`, `herdr` and `rex`
+are stand-ins that answer from it (`tools/dash/preview/standin.mjs`, every
+call logged to `<dir>/world/calls.log`): nothing live is read, nothing
+outside `<dir>` is written, no forge or provider is asked, and the box's own
+dashboard is never touched - the preview never goes through `cel dash`.
+Answering or dropping a decision takes it off the list and mail lands in the
+world's inbox; saving a pipeline, starting a run and anything that would
+start or drive an agent is refused in words the page shows. A product with
+no pipeline file shows no example pipeline here, since the stand-in reads no
+YAML.
+
+A workspace that builds Celestial declares it as the `preview:` block of its
+`celestial` repo entry (beside the entry's `name` and `url`):
+
+```yaml
+repos:
+  - name: celestial
+    preview:
+      cmd: "tools/dash/preview.sh --host {host} --port {port} --data {data}"
+      url: "http://{host}:{port}"
+```
+
+No `setup:` (the build is committed) and no `seed:` (the script makes its own
+data). It needs `node`, `yq` and `python3` on the PATH `cel serve preview`
+passes on, as `cel dash` does. `tests/dash-preview.test.sh` runs it from a
+copy of the checkout, and through `cel serve preview` with exactly this block.
+
 ## Design skill pin
 
 The design pass (factory plan P4, PR 6) uses the `impeccable` skill. It is
