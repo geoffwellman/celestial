@@ -40,7 +40,10 @@ pub fn card(url: &str) -> Value {
                 "description": "Hand core a task with a brief: what to do and how far to take it. Core moves it \
                     forward through the product agents and hands back what was done, what is left and what it \
                     needs. It returns INPUT_REQUIRED with its question when it needs the owner; answer in the same \
-                    task to resume it.",
+                    task to resume it. Name a product of the box in metadata.product and the task is a run of that \
+                    product's pipeline instead, the brief its ask: its state is the run's, INPUT_REQUIRED while the \
+                    run waits on the owner's decision card (only his answer moves it on, in the same task), and once \
+                    it is done its artifacts are the run's output and verdicts.",
                 "tags": ["handoff", "task", "brief"],
                 "examples": ["Get the release notes for the next version started; hand back what you need from me."],
                 "inputModes": ["text/plain"],

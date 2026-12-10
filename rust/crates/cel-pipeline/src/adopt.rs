@@ -1024,17 +1024,10 @@ impl Reads for HostReads {
 
 /// A product's pipeline file as JSON, or why there is none to read.
 fn pipeline_doc(ws: &Path, product: &str) -> Result<Value, String> {
-    let path: PathBuf = ws.join(".cel/pipelines").join(format!("{product}.yaml"));
-    if !path.is_file() {
-        return Err(format!(
-            "{product} has no pipeline file ({}), so there is no step to adopt it at",
-            path.display()
-        ));
-    }
-    load::yaml_json(&path).map_err(|e| {
+    load::pipeline_file(ws, product)?.ok_or_else(|| {
         format!(
-            "{product}'s pipeline file ({}) is not YAML that can be read: {e}",
-            path.display()
+            "{product} has no pipeline file ({}), so there is no step to adopt it at",
+            load::pipeline_path(ws, product).display()
         )
     })
 }

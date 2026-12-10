@@ -85,6 +85,26 @@ exit 1"#,
     Ok(first)
 }
 
+/// A product's pipeline file: `<ws>/.cel/pipelines/<product>.yaml`.
+pub fn pipeline_path(ws: &Path, product: &str) -> PathBuf {
+    ws.join(".cel/pipelines").join(format!("{product}.yaml"))
+}
+
+/// A product's pipeline file as JSON; None when it has none. A file that
+/// cannot be read as YAML is an error, saying so.
+pub fn pipeline_file(ws: &Path, product: &str) -> Result<Option<Value>, String> {
+    let path = pipeline_path(ws, product);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    yaml_json(&path).map(Some).map_err(|e| {
+        format!(
+            "{product}'s pipeline file ({}) is not YAML that can be read: {e}",
+            path.display()
+        )
+    })
+}
+
 /// The products of the workspace at `ws`, in workspace.yaml's order.
 pub fn products(ws: &Path) -> Result<Vec<String>, String> {
     let w = ws.to_string_lossy();

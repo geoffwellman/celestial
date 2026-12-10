@@ -1,0 +1,6 @@
+### Added
+- An A2A task that names a product (`metadata.product`) is now a run of that product's pipeline, its brief the run's ask (b34). The steward starts the run on its next tick (`cel a2a start-runs`), from the pipeline the owner saved, and the run names the app and task that asked (`cel pipeline run show` says so). GetTask, the stream and ListTasks read the task's state from its run through one table (docs/a2a.md): working while it runs, INPUT_REQUIRED with the card's question while it waits on the owner's decision card, completed with the run's output and verdicts as artifacts. Only the owner's own answer on that card moves the run, and the same task goes on in the same context; the app's own reply answers no card of his.
+- A run another app starts is held to exactly what one the owner starts is: the same budget, active-time cap, risk checkpoint and land step, and the pipeline's `start` decides whether another app may start one at all. A task whose run cannot be started fails, saying why.
+
+### Changed
+- `CancelTask` on a task that is a run is refused: a run ends by its pipeline or by the owner's `stop` on one of its cards. `cel a2a reply` and `cel a2a progress` refuse such a task; its state is the run's. Tasks that name no product go to core's mailbox as before.

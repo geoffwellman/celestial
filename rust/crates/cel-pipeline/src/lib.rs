@@ -12,10 +12,12 @@
 //! is at by its kind ([`steps`]: an agent's, a command's, a decision's),
 //! checking what it hands over against the fields it declares; the steward
 //! runs it each tick (`cel pipeline tick`). Runs are created from the file
-//! through [`check`], so what validates is exactly what runs. An open PR
-//! built before its product had runs becomes one through [`adopt`] (`cel
-//! pipeline adopt`), at the step its review and checks imply. Its recurring
-//! jobs ([`recurring`]) run in the same tick: each trigger starts a fresh
+//! through [`check`], so what validates is exactly what runs. A run is
+//! started from an ask - another app's task over A2A, today - through
+//! [`start`], the one way an ask becomes a run. An open PR built before its
+//! product had runs becomes one through [`adopt`] (`cel pipeline adopt`),
+//! at the step its review and checks imply. Its recurring jobs
+//! ([`recurring`]) run in the same tick: each trigger starts a fresh
 //! session of the job's long-lived agent.
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
@@ -32,6 +34,7 @@ mod model;
 pub mod recurring;
 mod run;
 mod secret;
+pub mod start;
 pub mod steps;
 mod ty;
 pub mod verdicts;
@@ -41,8 +44,8 @@ pub use check::{check, Problem};
 pub use hands::Host;
 pub use model::*;
 pub use run::{
-    is_run_id, runs_dir, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision, Parked,
-    Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Verdict, ADOPT, EVENTS,
-    HALT, SPEND_FLOOR_USD,
+    is_run_id, runs_dir, A2aTask, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision,
+    Parked, Position, Run, RunError, RunState, StepImage, StepState, StepStatus, Verdict, A2A,
+    ADOPT, EVENTS, HALT, SPEND_FLOOR_USD,
 };
-pub use ty::Ty;
+pub use ty::{is_word, Ty};

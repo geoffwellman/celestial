@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 cel-format = { path = "../cel-format" }
 cel-inbox = { path = "../cel-inbox" }
+cel-pipeline = { path = "../cel-pipeline" }
 cel-proc = { path = "../cel-proc" }
 cel-sandbox = { path = "../cel-sandbox" }
 serde = { version = "1", features = ["derive"] }

@@ -1128,6 +1128,16 @@ fn unit(product: &str, run: &str, step: &str, round: u32) -> String {
         .collect()
 }
 
+/// The one line owner decision step `i`'s card asks: the step's own
+/// `card.choice`.
+pub(crate) fn owner_choice(st: &RunState, i: usize) -> String {
+    let p = &st.pipeline.steps[i];
+    p.card
+        .as_ref()
+        .and_then(|c| c.choice.clone())
+        .unwrap_or_else(|| format!("What should {} run {} do at {}?", st.product, st.id, p.id))
+}
+
 /// Files the card of owner decision step `i` (the step's `card`): a new
 /// card event, or nothing when it could not be filed (filed next pass).
 fn owner_card(
@@ -1161,9 +1171,7 @@ fn owner_card(
                 .map(|a| format!(" ({})", a.trim_end_matches('.')))
                 .unwrap_or_default()
         ),
-        choice: c
-            .choice
-            .unwrap_or_else(|| format!("What should {prod} run {id} do at {sid}?")),
+        choice: owner_choice(st, i),
         options: c.options.clone(),
         if_ignored: c.if_ignored.unwrap_or_else(|| {
             format!("The run waits at {sid}: no step of it runs and it spends nothing until you answer.")

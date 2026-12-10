@@ -666,6 +666,28 @@ pub struct Adopted {
 /// Who starts an adopted run: its `run_created`'s `start`.
 pub const ADOPT: &str = "adopt";
 
+/// Who starts a run for another app's task over A2A: its `run_created`'s
+/// `start`, one of the pipeline's.
+pub const A2A: &str = "a2a";
+
+/// THE A2A TASK A RUN WAS STARTED FOR (docs/a2a.md "A task for a product
+/// is a run"): the peer that asked - another app, on the owner's behalf -
+/// and its task's id and context. Its `run_created` says so (`start` is
+/// [`A2A`], `a2a` holds these); the task store keeps the link the other
+/// way, and reads the task's state from the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2aTask {
+    pub peer: String,
+    pub task: String,
+    pub context: String,
+}
+
+impl A2aTask {
+    fn to_json(&self) -> Value {
+        serde_json::json!({"peer": self.peer, "task": self.task, "context": self.context})
+    }
+}
+
 /// A run, as its log says it is now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunState {
@@ -713,6 +735,8 @@ pub struct RunState {
     pub log: Vec<Value>,
     /// How it began, when `cel pipeline adopt` made it from an open PR.
     pub adopted: Option<Adopted>,
+    /// The A2A task it was started for, when another app asked for it.
+    pub a2a: Option<A2aTask>,
     /// The step the run is at has ended (returned, failed or been skipped)
     /// since the run got to it.
     ended_here: bool,
@@ -1956,6 +1980,7 @@ impl RunState {
             "adopted": self.adopted.as_ref().map(|a| serde_json::json!({
                 "pr": a.pr, "head": a.head, "review": a.review, "checks": a.checks, "events": a.events,
             })),
+            "a2a": self.a2a.as_ref().map(A2aTask::to_json),
             "created_at": self.created_at, "created_by": self.created_by,
             "updated_at": self.updated_at, "events": self.events,
             "cost_usd": self.cost_usd(), "budget_usd": self.pipeline.limits.budget_usd,
@@ -2277,13 +2302,27 @@ impl Run {
     /// `start`) with `input` (exactly the pipeline's `input` fields, each of
     /// its type); `by` is who writes it. The pipeline must be valid: the run
     /// keeps it as it is now. The run is at its first step, not started.
-    /// It is made under its product's lock ([`Creating`]).
+    /// It is made under its product's lock ([`Creating`]). A run another
+    /// app asks for over A2A names its task: [`Run::create_for`].
     pub fn create(
         ws: &Path,
         doc: &Value,
         start: &str,
         input: Map<String, Value>,
         by: &str,
+    ) -> Result<Run, RunError> {
+        Run::create_for(ws, doc, start, input, by, None)
+    }
+
+    /// [`Run::create`], naming the A2A task it is started for: a run
+    /// started by [`A2A`] names one, and no other run does.
+    pub fn create_for(
+        ws: &Path,
+        doc: &Value,
+        start: &str,
+        input: Map<String, Value>,
+        by: &str,
+        a2a: Option<&A2aTask>,
     ) -> Result<Run, RunError> {
         check_by(by)?;
         let p = check(doc, None).map_err(RunError::Pipeline)?;
@@ -2294,6 +2333,19 @@ impl Run {
                 p.start.join(" or ")
             )));
         }
+        match (start == A2A, a2a) {
+            (true, None) => {
+                return Err(RunError::Refused(
+                    "a run started by a2a names the A2A task it is started for".into(),
+                ))
+            }
+            (false, Some(_)) => {
+                return Err(RunError::Refused(format!(
+                "only a run started by a2a names an A2A task, and this one is started by {start}"
+            )))
+            }
+            _ => {}
+        }
         let bad = fields_problems("the run", "takes", &p.input, &input);
         if !bad.is_empty() {
             return Err(RunError::Refused(format!("its input: {}", bad.join("; "))));
@@ -2302,6 +2354,9 @@ impl Run {
         body.insert("pipeline".into(), doc.clone());
         body.insert("start".into(), start.into());
         body.insert("input".into(), Value::Object(input));
+        if let Some(t) = a2a {
+            body.insert("a2a".into(), t.to_json());
+        }
         let held = Creating::take(ws, &p.product)?;
         let at = time::iso_now();
         held.file(&at, &line(1, &at, by, "run_created", &body))
@@ -2883,6 +2938,29 @@ fn created(
             }
         }
     };
+    let a2a = match body.get("a2a") {
+        None | Some(Value::Null) => None,
+        Some(a) => {
+            let s = |k: &str| {
+                a.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.trim().is_empty())
+                    .map(String::from)
+            };
+            match (s("peer"), s("task"), s("context")) {
+                (Some(peer), Some(task), Some(context)) if start == A2A => {
+                    Some(A2aTask {
+                        peer,
+                        task,
+                        context,
+                    })
+                }
+                _ => return Err(bad(format!(
+                    "its run_created names an A2A task, but not its peer, task and context, or the run is started by {start}, not a2a"
+                ))),
+            }
+        }
+    };
     Ok(RunState {
         product: product.to_string(),
         id: id.to_string(),
@@ -2906,6 +2984,7 @@ fn created(
         halt: None,
         log: vec![logged(1, at, by, "run_created", body, "")],
         adopted,
+        a2a,
         ended_here: false,
         decided: None,
     })

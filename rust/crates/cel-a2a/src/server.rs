@@ -14,16 +14,21 @@
 //!   input for one) is mailed to core's `root` mailbox and stays WORKING until
 //!   core answers with `cel a2a reply` - minutes or hours later. Nothing here
 //!   ever invents an answer. A resend with a messageId this peer already
-//!   sent is the same task: never a second one for core.
+//!   sent is the same task: never a second one for core. A new task that
+//!   names a product (`metadata.product`) is a run of that product's
+//!   pipeline instead: recorded for the steward to start, not mailed, its
+//!   state read from the run (runs.rs).
 //! * The stream's first event is the task (its id and contextId); then every
-//!   status and artifact event core's verbs record, read from the task file,
-//!   with a `: keepalive` comment every 15 s; it ends at COMPLETED,
+//!   status and artifact event core's verbs record, or its run's state
+//!   records, read from the task file (through its run), with a
+//!   `: keepalive` comment every 15 s; it ends at COMPLETED,
 //!   INPUT_REQUIRED, FAILED or CANCELED. A dropped stream loses nothing:
 //!   GetTask (or SubscribeToTask) reads the same file, after a restart too.
-//! * CancelTask cancels and mails core. Push notifications are not offered.
+//! * CancelTask cancels and mails core; a task that is a run is not the
+//!   peer's to cancel. Push notifications are not offered.
 
 use crate::store::{self, Task};
-use crate::{card, mail};
+use crate::{card, mail, runs};
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
 use hyper::body::{Frame, Incoming};
@@ -420,6 +425,18 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
         Some(s @ ("chat" | "handoff")) => s.to_string(),
         _ => String::new(),
     };
+    // A PRODUCT NAMED is a run of its pipeline: a word, as a product's name
+    // is, so it can name no place but a product's own.
+    let product = match m.pointer("/metadata/product") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(p)) if cel_pipeline::is_word(p) => p.clone(),
+        Some(_) => {
+            return Err(RpcErr(
+                INVALID_PARAMS,
+                "metadata.product names one product of the box, a word (a-z 0-9 _ -)".into(),
+            ))
+        }
+    };
     let _l =
         store::lock().map_err(|e| RpcErr(INTERNAL, format!("cannot lock the task store: {e}")))?;
     let all = store::all_tasks();
@@ -430,7 +447,9 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
         .iter()
         .find(|t| t.peer == peer && t.message_ids.contains(&mid))
     {
-        let deliver = (t.state == store::SUBMITTED).then(|| {
+        // a task that is a run mails nothing when it is made: the steward
+        // starts its run
+        let deliver = (t.state == store::SUBMITTED && t.product.is_empty()).then(|| {
             (
                 "A message (sent again).".to_string(),
                 text.clone(),
@@ -446,6 +465,9 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
         let mut t = store::load_task(&task_id)?
             .filter(|t| t.peer == peer)
             .ok_or_else(|| not_found(&task_id))?;
+        if let Err(e) = runs::observe(&mut t) {
+            eprintln!("cel a2a-serve: task {task_id}: its run could not be read now: {e}");
+        }
         if store::terminal(&t.state) {
             return Err(RpcErr(
                 UNSUPPORTED,
@@ -460,6 +482,32 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
                 INVALID_PARAMS,
                 "contextId is not this task's context".into(),
             ));
+        }
+        if !t.product.is_empty() {
+            // A TASK THAT IS A RUN takes more words, mailed to core as any
+            // task's are, and they move nothing: its state stays its run's,
+            // which only its pipeline and the owner's own answers on its
+            // cards move - a peer answers no card of the owner's.
+            let run = match &t.run {
+                Some(r) => format!("{} run {}", r.product, r.id),
+                None => format!("a run of {} the steward has not started yet", t.product),
+            };
+            let mut what = format!(
+                "More from them on a task that is {run}. A run moves by its pipeline and by the owner's own answers on its decision cards: these words answer none of them, and move nothing."
+            );
+            if t.state == store::INPUT_REQUIRED && !t.card.is_empty() {
+                what.push_str(&format!(
+                    "\nIt waits on the owner's decision card {}, which only he answers: \"{}\"",
+                    t.card,
+                    t.status_text.trim()
+                ));
+            }
+            t.add_user_message(m);
+            store::save_task(&t)?;
+            return Ok(Accepted {
+                task: t,
+                deliver: Some((what, text, mid)),
+            });
         }
         let what = if t.state == store::INPUT_REQUIRED {
             let mut w = format!(
@@ -498,6 +546,32 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
     };
     let mut t = Task::new(&store::uuid4(), &ctx, peer, &skill);
     t.add_user_message(m);
+    if !product.is_empty() {
+        // A NEW TASK FOR A PRODUCT is recorded for the steward, which starts
+        // its run (runs.rs); nothing is mailed. The workspace is the one the
+        // config names now, the one core's tasks go to.
+        let cfg = store::load_config()?;
+        if cfg.workspace.is_empty() {
+            return Err(RpcErr(
+                INTERNAL,
+                "no workspace is set for A2A (cel a2a on --workspace <w>), so no product's run can be started".into(),
+            ));
+        }
+        t.product = product;
+        t.workspace = cfg.workspace;
+        t.set_status(
+            store::SUBMITTED,
+            &format!(
+                "A run of {}'s pipeline: the steward starts it on its next pass.",
+                t.product
+            ),
+        );
+        store::save_task(&t)?;
+        return Ok(Accepted {
+            task: t,
+            deliver: None,
+        });
+    }
     t.set_status(store::SUBMITTED, "");
     store::save_task(&t)?;
     let what = match skill.as_str() {
@@ -512,9 +586,16 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
 }
 
 /// Mails core, then records WORKING (or FAILED: core was not reached) -
-/// unless the task moved on meanwhile (a cancel).
+/// unless the task moved on meanwhile (a cancel). A task that is a run
+/// takes its state from its run, never from this mail.
 fn deliver(task: &Task, d: &Delivery) {
     let r = mail::deliver(task, &d.0, &d.1, &d.2, &format!("a2a/{}/{}", task.id, d.2));
+    if !task.product.is_empty() {
+        if let Err(e) = r {
+            eprintln!("cel a2a-serve: task {}: core was not mailed: {e}", task.id);
+        }
+        return;
+    }
     let res = store::update(&task.id, |t| {
         if t.state == store::SUBMITTED {
             match &r {
@@ -567,7 +648,7 @@ async fn send(
     let start = Instant::now();
     loop {
         let tid = task.clone();
-        let t = blocking(move || store::load_task(&tid))
+        let t = blocking(move || runs::observed(&tid))
             .await
             .ok_or_else(|| RpcErr(INTERNAL, "the task store failed".into()))??
             .ok_or_else(|| not_found(&task))?;
@@ -626,7 +707,7 @@ fn sse(srv: Arc<Srv>, id: Value, first: Task) -> Response<Body> {
                 return;
             }
             let tid = first.id.clone();
-            if let Some(Ok(Some(t))) = blocking(move || store::load_task(&tid)).await {
+            if let Some(Ok(Some(t))) = blocking(move || runs::observed(&tid)).await {
                 let mut end = false;
                 for ev in t.events.iter().skip(last) {
                     if tx.send(sse_event(&id, ev.clone())).await.is_err() {
@@ -667,7 +748,7 @@ async fn load_own(peer: &str, params: &Value) -> Result<Task, RpcErr> {
         return Err(RpcErr(INVALID_PARAMS, "params.id is required".into()));
     }
     let t2 = tid.clone();
-    blocking(move || store::load_task(&t2))
+    blocking(move || runs::observed(&t2))
         .await
         .ok_or_else(|| RpcErr(INTERNAL, "the task store failed".into()))??
         .filter(|t| t.peer == peer)
@@ -721,12 +802,27 @@ fn cancel_locked(peer: &str, tid: &str) -> Result<Task, RpcErr> {
     let mut t = store::load_task(tid)?
         .filter(|t| t.peer == peer)
         .ok_or_else(|| not_found(tid))?;
+    if let Err(e) = runs::observe(&mut t) {
+        eprintln!("cel a2a-serve: task {tid}: its run could not be read now: {e}");
+    }
     if store::terminal(&t.state) {
         return Err(RpcErr(
             NOT_CANCELABLE,
             format!(
                 "task {tid} is {} and cannot be canceled",
                 store::plain(&t.state)
+            ),
+        ));
+    }
+    // A RUN IS NOT A PEER'S TO END: it ends by its pipeline, or by the
+    // owner's own `stop` on one of its decision cards, and by nothing else -
+    // the owner's own ask has no other way to end one either.
+    if let Some(r) = &t.run {
+        return Err(RpcErr(
+            NOT_CANCELABLE,
+            format!(
+                "task {tid} is {} run {}, which ends only by its pipeline or by the owner's own answer (stop) on one of its decision cards: ask the owner",
+                r.product, r.id
             ),
         ));
     }
@@ -743,6 +839,11 @@ async fn cancel(peer: &str, id: &Value, params: &Value) -> Result<Reply, RpcErr>
     let p = peer.to_string();
     let t = blocking(move || {
         let t = cancel_locked(&p, &tid)?;
+        // core was mailed only a task for core; a run not yet started is
+        // simply never started
+        if !t.product.is_empty() {
+            return Ok(t);
+        }
         let what = format!("CANCELED by {p}: stop work on it (a reply to it is refused now).");
         if let Err(e) = mail::deliver(&t, &what, "", "", &format!("a2a/{}/cancel", t.id)) {
             eprintln!(
@@ -771,7 +872,7 @@ async fn list(peer: &str, id: &Value, params: &Value) -> Result<Reply, RpcErr> {
         .clamp(1, 100) as usize;
     let hist = history_length(params).or(Some(0));
     let p = peer.to_string();
-    let mut tasks: Vec<Task> = blocking(store::all_tasks)
+    let mut tasks: Vec<Task> = blocking(runs::all_observed)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -828,7 +929,8 @@ async fn accept_loop(l: TcpListener, srv: Arc<Srv>, slots: Arc<Semaphore>) {
 /// are mailed when the service starts; `via` keeps each to one mail.
 fn redeliver_pending() {
     for t in store::all_tasks() {
-        if t.state != store::SUBMITTED {
+        // a task that is a run is the steward's to start, not core's mail
+        if t.state != store::SUBMITTED || !t.product.is_empty() {
             continue;
         }
         let Some(m) = t
