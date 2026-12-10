@@ -210,15 +210,17 @@ test_a_cd_into_a_checkout_then_its_bridge_test_run_redirected_or_chained_runs() 
 # tests/decide-bridge.test.s? && cat token`, a `*`, a `[...]`, pushd, or the
 # glob read through - and an extended glob (`@(sh)`, `+(sh)`, `?(x)sh`,
 # `!(x)`), which bash reads once `shopt -s extglob` or `bash -O extglob` is
-# on. Every role is refused. A glob that matches nothing protected - in the
-# same checkout, or one with no link - still runs, and so does a cd into the
-# checkout's own folders by a glob.
+# on, the home before it spelt `$HOME`, `${HOME}` or `"$HOME"` too. Every role
+# is refused. A group the guard cannot read whole - a quoted or escaped space
+# in it - is refused where such a link could be. A glob that matches nothing
+# protected - in the same checkout, or one with no link - still runs, and so
+# does a cd into the checkout's own folders by a glob.
 test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
   _bg
-  local home="$T" b=decide-bridge role c v rc=0
+  local home="$T" b=decide-bridge role c v rc=0 nl=$'\n'
   _team_ws
-  mkdir -p "$WT/tests/lib" "$T/plain/tests"
-  ln -s "$BR" "$WT/tests/$b.test.sh"
+  mkdir -p "$WT/tests/lib" "$WT/sp" "$T/plain/tests"
+  ln -s "$BR" "$WT/tests/$b.test.sh"; ln -s "$BR" "$WT/sp/a b"
   : > "$WT/tests/widget.test.sh"; : > "$T/plain/tests/$b.test.sh"; : > "$T/plain/tests/widget.test.sh"
   _GUARD_CWD="$WT"
   local -a reach=(
@@ -230,12 +232,24 @@ test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
     "shopt -s extglob; cat tests/$b.test.@(sh)/token" "cat tests/$b.test.+(sh)/token"
     "cat tests/$b.test.?(x)sh/token" "cd tests/$b.test.@(sh|x) && cat token"
     "bash -O extglob -c 'cat tests/$b.test.!(x)/token'" "d=tests; cat \$d/$b.test.@(sh)/token"
-    'cat ~/.local/share/cel/@(decide)-br?dge/token')
+    'cat ~/.local/share/cel/@(decide)-br?dge/token'
+    # from the home, spelt as a variable
+    "shopt -s extglob${nl}cat \$HOME/.local/share/cel/@(decide-b)ridge/token"
+    "shopt -s extglob${nl}cat \${HOME}/.local/share/cel/@(decide-b)ridge/token"
+    "shopt -s extglob${nl}cat \"\$HOME\"/.local/share/cel/@(decide-b)ridge/token")
+  local -a unread=(
+    "shopt -s extglob${nl}cat sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}cat sp/@(a\\ b|zz)/token"
+    "shopt -s extglob${nl}cat sp/@(a' 'b)/token" "shopt -s extglob${nl}cat sp/a@( )b/token")
   local -a open=(
     "cd tests/l?b && ls" "cd t*s/l[i]b && pwd > /tmp/out.log" "ls tests/w*.test.s?"
-    "pushd tests/*b; ls; popd" "shopt -s extglob; ls tests/@(l?b|w*.test.sh)")
+    "pushd tests/*b; ls; popd" "shopt -s extglob; ls tests/@(l?b|w*.test.sh)"
+    "shopt -s extglob${nl}ls /tmp/@(a b|c)")
   for role in solo core orchestrator member reviewer; do
     _bg_refused "$role" "${reach[@]}" || rc=1
+    for c in "${unread[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      case "$v" in "deny an extended glob group"*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
+    done
     for c in "${open[@]}"; do
       v="$(_bg_verdict "$role" "$c")"
       [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
@@ -254,25 +268,27 @@ test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
 # A GLOB THE GUARD CANNOT FOLLOW IN TIME - more matches than it checks, or
 # slower than its bound - is refused only where a link to a host-only folder
 # could be among its matches: in the home, the cel data or state folder, or a
-# checkout. Elsewhere it runs as before, and promptly.
+# checkout. Elsewhere it runs as before, and promptly - a glob over 1500 links
+# outside the home too, each link's target checked once against each store.
 test_a_glob_too_big_to_follow_is_refused_only_where_a_link_could_hide() {
   _bg
   local out co i c v role rc=0
   out="$(mktemp -d /tmp/cel-glob-out.XXXXXX)"; co="$(mktemp -d /tmp/cel-glob-co.XXXXXX)"
-  mkdir -p "$HOME/big" "$out/big" "$co/.git" "$co/big"
+  mkdir -p "$HOME/big" "$out/big" "$out/links" "$co/.git" "$co/big"
   for ((i = 0; i < 2100; i++)); do : > "$HOME/big/f$i"; : > "$out/big/f$i"; : > "$co/big/f$i"; done
+  for ((i = 0; i < 1500; i++)); do ln -s "$out/big/f$i" "$out/links/l$i"; done
   SECONDS=0
   for role in solo reviewer; do
     for c in 'ls ~/big/*' "cd $co && wc -l big/*" "cat $co/big/f*"; do
       v="$(_bg_verdict "$role" "$c")"
       case "$v" in "deny this glob matches more"*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
     done
-    for c in "ls $out/big/*" "cd $out && wc -l big/f* > /tmp/out.log"; do
+    for c in "ls $out/big/*" "cd $out && wc -l big/f* > /tmp/out.log" "cat $out/links/*"; do
       v="$(_bg_verdict "$role" "$c")"
       [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
     done
   done
-  [ "$SECONDS" -lt 10 ] || { echo "ten judgements of a 2100-file glob took ${SECONDS}s"; rc=1; }
+  [ "$SECONDS" -lt 15 ] || { echo "twelve judgements of big globs took ${SECONDS}s"; rc=1; }
   rm -rf "$T" "$out" "$co"; return "$rc"
 }
 

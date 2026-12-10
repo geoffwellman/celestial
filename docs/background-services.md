@@ -315,7 +315,12 @@ refuses:
   lead into it: `cd tests/decide-bridge.test.s? && cat token`, where that
   test file is a link to the bridge's folder, is refused as the link's own
   name is - extended globs (`@(sh)`, `+(sh)`, `?(x)sh`, `!(x)`) included,
-  as bash reads them once `shopt -s extglob` is on;
+  as bash reads them once `shopt -s extglob` is on, and with the home
+  written `~`, `$HOME`, `${HOME}` or `"$HOME"`;
+* an extended glob group with a space, quote, backslash, `;`, `&`, `<` or
+  `>` inside it (`@("a b"|x)`, `a@( )b`), which the guard does not read,
+  when the text before it starts in the home, the cel data or state folder,
+  or a checkout - write such a group without them (`?` for a space);
 * a glob the guard cannot follow - over 2000 matches, or over a second to
   list - whose plain start is in the home, the cel data or state folder, or
   a checkout, where such a link could be among its matches (narrow it);
@@ -377,10 +382,11 @@ That is a tripwire, not a wall. As the same user, an agent could still:
   `set --` (`cd "$1"`), or is xargs' `-I` mark. Once the link exists, each
   of these is refused by where the word points; before, only a program the
   guard does not read could have made the link on the same line;
-* **hide a link in a glob too big to follow, outside the home** - a glob
-  over 2000 matches or a second to list is let through when its plain start
-  is outside the home, the cel data and state folders and every checkout
-  (`ls /usr/*/*`, `cat /*/*/*/x`), unchecked, as before; a link to the
+* **hide a link in a glob the guard does not follow, outside the home** - a
+  glob over 2000 matches or a second to list, or an extended glob group the
+  guard does not read (a quoted or escaped space in it), is let through when
+  its plain start is outside the home, the cel data and state folders and
+  every checkout (`ls /usr/*/*`, `cat /*/*/*/x`), unchecked; a link to the
   bridge's folder planted among its matches there is not seen;
 * **use a reader the guard does not judge** - codex, which has no guard at
   all; a tool with no adapter (an MCP server's own file tools); a link

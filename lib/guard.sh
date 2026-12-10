@@ -1152,13 +1152,15 @@ _GUARD_LAUNCH_TOKEN_DENY='deny team launch tokens (<ws>/.cel/teams/<feature>/lau
 _guard_names_sandbox_state() { # <command-or-path> - the literal spelling
   [[ "$1" =~ (^|/)cel/sandbox([^A-Za-z0-9_.-]|$) ]]
 }
-_guard_sandbox_dir() { printf '%s/cel/sandbox' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+# Each store's folder is printed, or set in the variable named (a path check
+# runs once per word, a glob's matches included, so it starts no process).
+_guard_sandbox_dir() { printf ${1:+-v "$1"} '%s/cel/sandbox' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_sandbox_path() { # <absolute path> -> 0 when it is the sandbox state folder or in it
-  local d; d="$(_guard_sandbox_dir)"
+  local d; _guard_sandbox_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _guard_sandbox_key_path() { # <absolute path> -> 0 when it is the key folder or in it
-  local d; d="$(_guard_sandbox_dir)/keys"
+  local d; _guard_sandbox_dir d; d+=/keys
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox units'"'"' key files (~/.local/share/cel/sandbox/) are host-only - read them with cel sandbox list|status|cost; nothing else writes them'
@@ -1176,7 +1178,7 @@ _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox uni
 # bridge's pass (no `cel decide` argv records one), and a pass does only what
 # his Focus Flow answers say. Running the bridge (an early poll, at most) and
 # the refused `--via`/`--answer-id` are refused to every agent here too.
-_guard_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_bridge_dir() { printf ${1:+-v "$1"} '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_names_bridge_state() { # <command-or-path> - the literal spelling
   # a "test file" that is a folder - gone into or read through - is a link.
   # The cd's words end with its command: the line spelt out has one command
@@ -1265,7 +1267,7 @@ _guard_unname_bridge_test() { # <command> -> _GUB: it with the bridge's test fil
   _GUB="${c//decide-bridge.test.sh/x.test.sh}"
 }
 _guard_bridge_path() { # <absolute path> -> 0 when it is the bridge's folder or in it
-  local d; d="$(_guard_bridge_dir)"
+  local d; _guard_bridge_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _GUARD_BRIDGE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only - cel doctor shows how it is doing; its timer alone reads and writes them'
@@ -1750,11 +1752,12 @@ _guard_resolve() { # <absolute path...> -> each with symlinks followed, one per 
 # AN EXTENDED GLOB IS ONE WORD. `@(sh)`, `+(sh)`, `?(x)sh`, `*(s)`, `!(x)`
 # are patterns once `shopt -s extglob` (or `bash -O extglob`) is on, but the
 # readers below split a line at `(`, `)` and `|`. A group - an operator, `(`,
-# a pattern list with no space, `;`, `&`, `<` or `>` in it, `)` - has its `(`,
-# `)` and `|` written \005 \006 \007, innermost first, so the word reaches
-# the glob rules whole; _guard_extglob_word puts them back.
+# a pattern list with no space, quote, backslash, `;`, `&`, `<` or `>` in it,
+# `)` - has its `(`, `)` and `|` written \005 \006 \007, innermost first, so
+# the word reaches the glob rules whole; _guard_extglob_word puts them back.
+# A group with any of those is left as it is (_guard_extglob_unread).
 _guard_extglob_protect() { # <text> -> _GXP
-  local s="$1" g re='^(.*[@?*+!])\(([^()[:space:];&<>]*)\)(.*)$'
+  local s="$1" g re='^(.*[@?*+!])\(([^()[:space:];&<>\\'"'"'"]*)\)(.*)$'
   while [[ "$s" =~ $re ]]; do
     g="${BASH_REMATCH[2]//|/$'\007'}"
     s="${BASH_REMATCH[1]}"$'\005'"$g"$'\006'"${BASH_REMATCH[3]}"
@@ -1837,6 +1840,19 @@ _guard_glob_prefix() { # <word> -> _GGP: its plain text before the first wildcar
   [ "${#b}" -ge "${#a}" ] || a="$b"
   _GGP="$a"
 }
+# A word that starts with the home - `~`, `$HOME`, `${HOME}`, quoted or not -
+# has that start spelt out, so a glob written from the home is judged as one
+# written with the path; any other `$` stays, and the word stays unknown.
+_guard_home_word() { # <word> -> _GHW
+  local w="$1" r
+  case "$w" in '"$HOME"'*|'"${HOME}"'*) w="${w#\"}"; r="${w#*\"}"; w="${w%%\"*}$r" ;; esac
+  case "$w" in
+    '~'|'~/'*) w="$HOME${w#'~'}" ;;
+    '$HOME'|'$HOME/'*) w="$HOME${w#'$HOME'}" ;;
+    '${HOME}'|'${HOME}/'*) w="$HOME${w#'${HOME}'}" ;;
+  esac
+  _GHW="$w"
+}
 _guard_ext_match() { # <string> <pattern> -> 0 when it matches, extended globs read
   local r=1
   # shellcheck disable=SC2053 # the pattern is a pattern on purpose
@@ -1893,7 +1909,8 @@ _guard_glob_reaches() { # <folder> <command> -> 0 when a glob word does
 # the store's path). It is BOUNDED: more than _GUARD_GLOB_CAP matches, or
 # over _GUARD_GLOB_SECS seconds, and nothing is known of them - _GGB=1, and
 # _guard_glob_local says whether that refuses. Once per line: guard_classify
-# empties the cache (_GUARD_GM) and every store's rule shares it. A word the
+# empties the cache (_GUARD_GM) and every store's rule shares it. The home at
+# its start is spelt out (_guard_home_word); a word with any other part the
 # line gives no value for ($, `) or one under ~user is not expanded.
 _GUARD_GLOB_CAP=2000 _GUARD_GLOB_SECS=1
 declare -gA _GUARD_GM=()
@@ -1901,10 +1918,11 @@ _guard_glob_matches() { # <folder> <glob word> -> _GGM: each match's resolved pa
   local w k="$1"$'\t'"$2" out to=/usr/bin/timeout
   _GGM=(); _GGB=0
   [ -n "$1" ] && [ "$1" != '?' ] || return 0
-  case "$2" in *'$'*|*'`'*|'~'[!/]*) return 0 ;; esac
+  _guard_home_word "$2"
+  case "$_GHW" in *'$'*|*'`'*|'~'[!/]*) return 0 ;; esac
   if [ -z "${_GUARD_GM[$k]+x}" ]; then
-    _guard_extglob_word "$2"; w="${_GXW//[\\\'\"]/}"
-    case "$w" in '~') w="$HOME" ;; '~/'*) w="$HOME/${w#'~/'}" ;; /*) ;; *) w="${1%/}/$w" ;; esac
+    _guard_extglob_word "$_GHW"; w="${_GXW//[\\\'\"]/}"
+    case "$w" in /*) ;; *) w="${1%/}/$w" ;; esac
     [ -x "$to" ] || to=timeout
     # shellcheck disable=SC2016 # the child's own script
     out="$("$to" "$_GUARD_GLOB_SECS" /bin/bash -O extglob -O nullglob -c '
@@ -1926,7 +1944,7 @@ _guard_glob_matches() { # <folder> <glob word> -> _GGM: each match's resolved pa
 # Elsewhere - /usr, /tmp, / - it runs, as an unexpanded glob always did.
 _guard_glob_local() { # <folder> <glob word> -> 0 when it is there
   local a h p
-  _guard_glob_prefix "$2"; p="${_GGP//[\\\'\"]/}"
+  _guard_home_word "$2"; _guard_glob_prefix "$_GHW"; p="${_GGP//[\\\'\"]/}"
   case "$p" in */*) p="${p%/*}"; [ -n "$p" ] || p=/ ;; *) p=. ;; esac
   _guard_norm "$1" "$p" || return 0
   a="$_GN"
@@ -1940,6 +1958,29 @@ _guard_glob_local() { # <folder> <glob word> -> 0 when it is there
   done
 }
 _GUARD_GLOB_BOUND_DENY="deny this glob matches more than $_GUARD_GLOB_CAP files, or takes over ${_GUARD_GLOB_SECS}s to list, in your home, the cel data or state folder or a checkout - where a link to a host-only folder (the decide bridge's token, a launch token, the sandbox keys) could be among them and the guard cannot check them all; narrow it (name the folder, or fewer wildcards). (The guard judges shell commands only: a tripwire, not a wall.)"
+# AN EXTENDED GLOB GROUP THE GUARD CANNOT KEEP WHOLE - a space, a quote, a
+# backslash, `;`, `&`, `<` or `>` inside it (`@("a b"|x)`, `a@( )b`) - is
+# read by bash as one word and by the guard as pieces. No attempt is made to
+# read its quoting: the line is refused when the text before such a group
+# starts where a link to a host-only folder could live (_guard_glob_local,
+# against every folder the line runs in); elsewhere it runs.
+_guard_extglob_unread() { # <text, groups kept whole by _guard_extglob_protect> -> 0 when one starts there
+  local s="$1" re='([^[:space:];&|<>]*)[@?*+!]\(' p d i
+  local -a ds
+  local -A dirs=()
+  [[ "$s" =~ $re ]] || return 1
+  _guard_walk "$s"
+  for i in "${!_GW_DIRS[@]}"; do
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    for d in "${ds[@]}"; do dirs[$d]=1; done
+  done
+  while [[ "$s" =~ $re ]]; do
+    p="${BASH_REMATCH[1]}"; s="${s#*"${BASH_REMATCH[0]}"}"
+    for d in "${!dirs[@]}"; do _guard_glob_local "$d" "$p*" && return 0; done
+  done
+  return 1
+}
+_GUARD_EXTGLOB_UNREAD_DENY="deny an extended glob group with a space, quote, backslash or one of ; & < > inside it is read by bash as one word and by the guard as pieces, and this one starts in your home, the cel data or state folder or a checkout, where a link to a host-only folder could be among its matches - write the group without them (\`?\` for a space, one name per alternative). (The guard judges shell commands only: a tripwire, not a wall.)"
 _guard_none() { return 1; }
 # Does any word of the command, resolved against the directories it may run
 # in, satisfy <predicate> (a function of one absolute path)? A glob word is
@@ -1949,7 +1990,7 @@ _guard_none() { return 1; }
 _guard_cmd_reaches() { # <predicate> <command> -> 0 when one does
   local pred="$1"; shift
   local i w c d r k
-  local -a t ds cands abs=()
+  local -a t ds cands abs=() gabs=()
   local -A seen=()
   local -; set -f   # split words below without globbing them
   _guard_walk "$1"
@@ -1966,13 +2007,15 @@ _guard_cmd_reaches() { # <predicate> <command> -> 0 when one does
         for d in "${ds[@]}"; do
           k="$d"$'\t'"$c"; [ -z "${seen[$k]+x}" ] || continue; seen[$k]=1
           if [[ "$c" == *[*?[]* || "$c" == *$'\005'* ]]; then
-            _guard_glob_matches "$d" "$c"; abs+=("${_GGM[@]}")
+            _guard_glob_matches "$d" "$c"; gabs+=("${_GGM[@]}")
             [ "$_GGB" = 0 ] || ! _guard_glob_local "$d" "$c" || { _GUARD_GLOB_PAST=1; return 0; }
           else _guard_norm "$d" "$c" && abs+=("$_GN"); fi
         done
       done
     done
   done
+  # a glob's matches come resolved already: each is checked once
+  for r in "${gabs[@]}"; do "$pred" "$r" && return 0; done
   [ "${#abs[@]}" -gt 0 ] || return 1
   for r in "${abs[@]}"; do "$pred" "$r" && return 0; done
   while IFS= read -r r; do "$pred" "$r" && return 0; done < <(_guard_resolve "${abs[@]}")
@@ -2200,7 +2243,7 @@ _GUARD_TREE_VIEWERS=' head tail wc sort uniq grep egrep fgrep cut tr column nl l
 _guard_store_reached() { # <store folder> <command> <its commands, spelt out> -> 0 and _GSR_WHY (in, glob, unknown or tree) when a word reaches the store
   local store="$1" raw="$2" sp="$3" U="$_GUARD_U" dh="${XDG_DATA_HOME:-$HOME/.local/share}"
   local re='(^|[^A-Za-z0-9_.-])(e?grep|[fz]grep|rgrep|ugrep|rg|ag|ack|find|fd|fdfind|(bsd)?tar|zip|7za?|cp|rsync|scp|diff|mv)([^A-Za-z0-9_-]|$)'
-  [[ "$sp" == *"$U"* || "$sp" == *[*?[]* || "$sp" =~ $re ]] || return 1
+  [[ "$sp" == *"$U"* || "$sp" == *[*?[]* || "$sp" == *$'\005'* || "$sp" =~ $re ]] || return 1
   local w d k t v r S DH head pat kind verb rest IFS=$' \t\n'
   local -i i j n last pati handed=0 fed=0 blind=0 near=0 readers=0 hit
   local -a ds bases nb words ek=() ep=() ex=() res pats parts
@@ -2275,13 +2318,15 @@ _guard_store_reached() { # <store folder> <command> <its commands, spelt out> ->
       fi
       w="${w#*=}"; w="${w##*[<>]}"
       [ -n "$w" ] || continue
-      if [[ "$w" == *"$U"* || "$w" == *[*?[]* ]]; then
+      if [[ "$w" == *"$U"* || "$w" == *[*?[]* || "$w" == *$'\005'* ]]; then
         k=w
         if [[ "$w" == *"$U"* ]]; then k=u; [ -z "$kind" ] || [[ "${words[j]}" == -* ]] || blind=1; fi
-        # the plain head (the parts before the first wildcard or unknown) and the rest
-        head="${w%%[*?[\$]*}"
+        # the plain head (the parts before the first wildcard, extended
+        # group or unknown) and the rest, the group as bash reads it
+        _guard_glob_prefix "$w"; head="${_GGP%%\$*}"
         if [[ "$head" == */* ]]; then head="${head%/*}"; pat="${w#"$head"}"; pat="${pat#/}"; [ -n "$head" ] || head=/
         else pat="$w"; head=.; fi
+        _guard_extglob_word "$pat"; pat="$_GXW"
         for d in "${ds[@]}"; do ! _guard_norm "$d" "$head" || { ek+=("$k"); ep+=("$_GN"); ex+=("$pat"); }; done
         continue
       fi
@@ -2315,8 +2360,7 @@ _guard_store_reached() { # <store folder> <command> <its commands, spelt out> ->
         hit=1
         for j in "${!pats[@]}"; do
           [ "$j" -lt "${#parts[@]}" ] || break
-          # shellcheck disable=SC2053 # the part is a pattern on purpose
-          [[ "${parts[j]}" == ${pats[j]} ]] || { hit=0; break; }
+          _guard_ext_match "${parts[j]}" "${pats[j]}" || { hit=0; break; }
         done
         [ "$hit" = 1 ] || continue
         if [ "${ek[i]}" = u ]; then _GSR_WHY=unknown; else _GSR_WHY=glob; fi
@@ -3214,7 +3258,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
 }
 
 guard_classify() { # <role> <command>
-  local role="$1" raw="$2" code cmd pcmd hr
+  local role="$1" raw="$2" code cmd pcmd xg="" hr
   # The commands the line runs, one per line, as bash reads it (_guard_lines),
   # with each cel message or note argument blanked (_guard_data_blank): every
   # rule that looks for a COMMAND, or for a CEL_* assignment, reads this. The
@@ -3227,7 +3271,7 @@ guard_classify() { # <role> <command>
   # the same commands with each extended glob's group kept in its word, for
   # the rules that read where a spelt-out word points (_guard_extglob_protect)
   pcmd="$cmd"
-  if [[ "$code" =~ [@?*+!]\( ]]; then _guard_extglob_protect "$code"; pcmd="$(_guard_lines "$_GXP")"; fi
+  if [[ "$code" =~ [@?*+!]\( ]]; then _guard_extglob_protect "$code"; xg="$_GXP"; pcmd="$(_guard_lines "$xg")"; fi
   # Every role, `other` included (a reviewer stands outside any workspace).
   if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
@@ -3239,6 +3283,8 @@ guard_classify() { # <role> <command>
   if _guard_cel_sandbox_shed "$code" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
+  # an extended glob group read as pieces, where a link could hide
+  if [ -n "$xg" ] && _guard_extglob_unread "$xg"; then printf '%s' "$_GUARD_EXTGLOB_UNREAD_DENY"; return 0; fi
   # a glob too big to follow, where a link to a host-only folder could hide
   if [[ "$raw" == *[*?[]* || "$raw" =~ [@+!]\( ]]; then
     _GUARD_GLOB_PAST=0; _guard_spell "$pcmd"
@@ -4033,9 +4079,9 @@ _guard_lead_path() { # <file_path> -> allow | deny <reason>
 # refused whole, and no tool reads or writes under it. Best-effort, like
 # every same-user rule here. Agents read it with cel a2a status|list|show,
 # and core answers with cel a2a reply|progress.
-_guard_a2a_dir() { printf '%s/cel/a2a' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_a2a_dir() { printf ${1:+-v "$1"} '%s/cel/a2a' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_a2a_path() { # <absolute path> -> 0 when it is the A2A folder or in it
-  local d; d="$(_guard_a2a_dir)"
+  local d; _guard_a2a_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _guard_names_a2a_state() { # <command-or-path> - the literal spelling
@@ -4068,9 +4114,9 @@ _GUARD_A2A_VERB_DENY='deny cel a2a on|off and peer add|remove are the owner'"'"'
 # it - spelt out, by a glob, or built from the data folder and pieces - is
 # refused whole, and no tool reads or writes under it. Best-effort, like
 # every same-user rule here.
-_guard_step_keys_dir() { printf '%s/cel/step-keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_step_keys_dir() { printf ${1:+-v "$1"} '%s/cel/step-keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_step_keys_path() { # <absolute path> -> 0 when it is the step-keys folder or in it
-  local d; d="$(_guard_step_keys_dir)"
+  local d; _guard_step_keys_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _guard_names_step_keys() { # <command-or-path> - the literal spelling
