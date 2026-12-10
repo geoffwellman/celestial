@@ -504,3 +504,133 @@ EOS
   jq -e '.on == true' "$XDG_DATA_HOME/cel/a2a/config.json" >/dev/null || { echo "parking switched it off for good"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A TASK FOR A PRODUCT IS A RUN (docs/a2a.md "A task for a product is a
+# run"): a workspace `demo` - the one the config names - registered in a
+# registry of the test's own, its products widget and gadget, widget's
+# pipeline one owner decision, started by whom $1 says.
+_a2a_ws() { # <start, e.g. "owner, a2a"> -> WS
+  WS="$T/ws"
+  mkdir -p "$WS/.cel/pipelines" "$CEL_INBOX_DIR"
+  : >>"$CEL_INBOX_DIR/demo.jsonl"
+  printf 'name: demo\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n  - name: gadget\n    url: git@github.com:acme/gadget.git\n' \
+    >"$WS/workspace.yaml"
+  cat >"$WS/.cel/pipelines/widget.yaml" <<YAML
+pipeline: widget
+version: 1
+start: [$1]
+output: [answer]
+limits:
+  budget_usd: 5
+  active_time: 2h
+steps:
+  - id: approve
+    kind: decision
+    decision: owner
+    takes:
+      request: text
+    card:
+      choice: Ship the widget as the ff app asked?
+      options:
+        - { name: ship, effect: The run ends as done. }
+        - { name: hold, effect: The run is parked with widget-orch. }
+    next:
+      - { if: answer=hold, to: park }
+YAML
+  export CEL_REGISTRY="$T/registry.yaml"
+  printf 'workspaces:\n  demo:\n    path: %s\n' "$WS" >"$CEL_REGISTRY"
+}
+_start_runs() { _unmarked "$CEL_ROOT/bin/cel" a2a start-runs; }
+_wtick() { (cd "$WS" && "$CEL_ROOT/bin/cel" pipeline tick); }
+_peer_mails() { _mail | grep -c '"from":"a2a-ff"'; }
+_task() { _rpc GetTask "$(jq -cn --arg i "$1" '{id: $i}')"; }
+
+# The steward starts the task's run; GetTask and the stream say what the run
+# says. Its owner decision files his card: the task asks for input with the
+# card's question; the peer's own words answer no card of his, and a cancel
+# ends no run; his answer moves the run on - and the task, in its context.
+test_a2a_a_task_for_a_product_is_a_run_read_from_the_run_and_the_owners_answer_resumes_it() {
+  _a2a || { _done; return 1; }
+  _a2a_ws "owner, a2a"
+  local first id out run card r rc=0
+  _stream "$T/s" 60 "$(_msg 'Ship the blue widget' '{"contextId":"ctx-9","metadata":{"skill":"handoff","product":"widget"}}')"
+  _until "grep -q '^data:' '$T/s'" || { echo "no first event"; _done; return 1; }
+  first="$(_events "$T/s" | head -1)"
+  id="$(jq -r .task.id <<<"$first")"
+  jq -e '.task.status.state == "TASK_STATE_SUBMITTED" and .task.contextId == "ctx-9" and .task.metadata.product == "widget"' \
+    <<<"$first" >/dev/null || { echo "$first"; _done; return 1; }
+  # recorded for the steward, not mailed to core
+  sleep 0.5
+  assert_eq "$(_peer_mails)" 0 || { _done; return 1; }
+  out="$(_start_runs 2>&1)" || { echo "$out"; _done; return 1; }
+  assert_contains "$out" "task $id (from the ff app): started widget run " || { _done; return 1; }
+  run="$(sed -n 's/.*started widget run \([0-9a-f-]*\).*/\1/p' <<<"$out")"
+  # the run names its task; a second pass starts nothing more
+  jq -e --arg id "$id" '.start == "a2a" and .a2a == {peer: "ff", task: $id, context: "ctx-9"}
+    and .input == {request: "Ship the blue widget"} and .status == "new"' \
+    <<<"$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$run" --json)" >/dev/null || { _done; return 1; }
+  assert_eq "$(_start_runs 2>&1)" "" || { _done; return 1; }
+  # the steward's tick starts the owner decision, which files his card
+  out="$(_wtick 2>&1)" || { echo "$out"; _done; return 1; }
+  card="$(jq -sr '[.[] | select(.kind == "decision")][0].id' "$CEL_INBOX_DIR/demo.jsonl")"
+  [ -n "$card" ] && [ "$card" != null ] || { echo "no card: $out"; _done; return 1; }
+  wait "$STREAM" || true
+  assert_eq "$(_kinds "$T/s" | paste -sd' ')" \
+    "task:TASK_STATE_SUBMITTED status:TASK_STATE_SUBMITTED status:TASK_STATE_INPUT_REQUIRED" || { cat "$T/s"; _done; return 1; }
+  r="$(_task "$id")"
+  jq -e --arg c "$card" --arg run "$run" '.result.status.state == "TASK_STATE_INPUT_REQUIRED"
+    and (.result.status.message.parts[0].text | startswith("Ship the widget as the ff app asked? (the owner'"'"'s decision card " + $c))
+    and .result.metadata.card == $c and .result.metadata.run == $run and .result.contextId == "ctx-9"' \
+    <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  # the peer's own answer is mailed to core, says only the owner answers the
+  # card, and moves nothing
+  r="$(_rpc SendMessage "$(_msg 'yes, ship it' "$(jq -cn --arg i "$id" '{taskId: $i}')")")"
+  jq -e '.result.task.status.state == "TASK_STATE_INPUT_REQUIRED"' <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  _until '[ "$(_peer_mails)" = 1 ]' || { _done; return 1; }
+  out="$(_mail | jq -rs '[.[] | select(.from == "a2a-ff")][0].message')"
+  for want in "widget run $run" "decision card $card, which only he answers" "| yes, ship it" "cel a2a reply does not take it"; do
+    assert_contains "$out" "$want" || { _done; return 1; }
+  done
+  _wtick >/dev/null 2>&1
+  jq -e '.result.status.state == "TASK_STATE_INPUT_REQUIRED"' <<<"$(_task "$id")" >/dev/null || { _done; return 1; }
+  # a peer's cancel ends no run, and core's reply sets no state of it
+  r="$(_rpc CancelTask "$(jq -cn --arg i "$id" '{id: $i}')")"
+  jq -e '.error.code == -32002 and (.error.message | contains("ends only by its pipeline or by the owner'"'"'s own answer"))' \
+    <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  out="$(_core reply "$id" "done" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "core's reply set the task"; _done; return 1; }
+  assert_contains "$out" "its state is the run's" || { _done; return 1; }
+  # the owner answers his card from his shell: the run goes on to its end,
+  # and the same task completes in the same context, the run's output its artifact
+  out="$(CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$card" --option 1 --by owner 2>&1)" \
+    || { echo "cel decide answer failed: $out"; _done; return 1; }
+  out="$(_wtick 2>&1)" || { echo "$out"; _done; return 1; }
+  r="$(_task "$id")"
+  jq -e --arg id "$id" '.result.id == $id and .result.contextId == "ctx-9" and .result.status.state == "TASK_STATE_COMPLETED"
+    and .result.artifacts == [{artifactId: "output-answer", name: "answer", parts: [{text: "ship"}]}]' \
+    <<<"$r" >/dev/null || { echo "$out"; echo "$r"; _done; return 1; }
+  _done
+}
+
+# The run is the owner's pipeline's, as it says who may start one: a peer's
+# task for a product whose pipeline is started by owner only, or that has no
+# pipeline file, fails saying why, and no run is written.
+test_a2a_a_task_for_a_product_whose_pipeline_does_not_take_it_fails_saying_why() {
+  _a2a || { _done; return 1; }
+  _a2a_ws "owner"
+  local a b r out
+  a="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"widget"}}')" | jq -r .result.task.id)"
+  b="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"gadget"}}')" | jq -r .result.task.id)"
+  r="$(_rpc SendMessage "$(_msg 'Ship it' '{"metadata":{"product":"../etc"}}')")"
+  jq -e '.error.code == -32602' <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  out="$(_start_runs 2>&1)" || { echo "$out"; _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_FAILED"
+    and (.result.status.message.parts[0].text | contains("widget'"'"'s pipeline is started by owner, not a2a"))' \
+    <<<"$(_task "$a")" >/dev/null || { echo "$out"; _task "$a"; _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_FAILED"
+    and (.result.status.message.parts[0].text | contains("gadget has no pipeline file"))' \
+    <<<"$(_task "$b")" >/dev/null || { echo "$out"; _task "$b"; _done; return 1; }
+  [ ! -e "$WS/.cel/runs" ] || { echo "a refused run left a record"; _done; return 1; }
+  assert_eq "$(_peer_mails)" 0 || { _done; return 1; }
+  _done
+}
