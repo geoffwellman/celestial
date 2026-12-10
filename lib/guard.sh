@@ -1393,6 +1393,25 @@ _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and d
   return 1
 }
 
+# A SHARED AGENT IS STOPPED AND STARTED BY THE OWNER (docs/shared-agents.md
+# "Stop and start"). `cel shared stop` ends every product's running job of
+# it and `cel shared start` lets it take jobs again; each refuses an agent
+# itself, by its launch (cel-inbox agent_mailbox). This is the tripwire in
+# front of them, for every agent role (a person's own shell, `other` with
+# no CEL_ROLE, is untouched): a line that runs either, however the
+# segmenter reads it. `cel shared list`, `validate` and reading the code
+# stay open.
+_GUARD_SHARED_STOP_DENY='deny stopping or starting a shared agent is the owner'"'"'s, from his own shell, never an agent'"'"'s - cel shared list says what each is doing; tell the owner what you would stop or start, and why'
+_guard_shared_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *shared* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    if [[ "$seg" =~ ^cel\ shared\ (stop|start)(\ |$) ]]; then printf '%s' "$_GUARD_SHARED_STOP_DENY"; return 0; fi
+  done < <(_guard_segments "$2")
+  return 1
+}
+
 # AN AGENT READS ITS OWN MAIL. `cel inbox read --for <someone else>` moves
 # their cursor, so their mail is gone before they see it; watch prints it,
 # wait holds their one waiter's lock, count reports their backlog. The
@@ -3538,6 +3557,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_pipeline_owner "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever

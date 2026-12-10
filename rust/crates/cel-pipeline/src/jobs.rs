@@ -200,6 +200,22 @@ pub struct Judged {
     pub note: String,
 }
 
+/// A job that has ended, for `cel shared list`'s recent jobs: how
+/// (`done`, `ended`, `failed`, `cancelled`), why, the verdict its PR was
+/// given while it ran, when it was launched and when it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub id: JobId,
+    pub pr: String,
+    pub head: String,
+    pub seq: Option<u32>,
+    pub outcome: String,
+    pub why: Option<String>,
+    pub verdict: Option<String>,
+    pub launched: Option<i64>,
+    pub at: i64,
+}
+
 /// A product's record of a shared agent, as its events say.
 #[derive(Clone, Debug, Default)]
 pub struct Jobs {
@@ -213,6 +229,10 @@ pub struct Jobs {
     /// The seq of the last job that ended with the memory file not
     /// screened: the next launch drops every line it added first.
     unscreened: Option<u32>,
+    /// The owner's stop (its time) the product's agent was last told of.
+    pub told: Option<String>,
+    /// Each job that has ended, in the order it ended.
+    pub ended: Vec<Ended>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -258,6 +278,10 @@ impl Events for Jobs {
             self.unscreened = None;
             return;
         }
+        if event == "told" {
+            self.told = Some(s(e, "stopped"));
+            return;
+        }
         if let Some(n) = seq {
             self.max_seq = self.max_seq.max(n);
         }
@@ -266,6 +290,7 @@ impl Events for Jobs {
             return;
         };
         let was = j.seq();
+        let launched = j.launched_at();
         match event {
             "cancelled" => j.now = Now::Cancelled(s(e, "why")),
             "launching" => {
@@ -311,6 +336,23 @@ impl Events for Jobs {
             }
             _ => {}
         }
+        if matches!(event, "cancelled" | "failed" | "done" | "ended") {
+            self.ended.push(Ended {
+                id: j.id.clone(),
+                pr: j.pr.clone(),
+                head: j.head.clone(),
+                seq: j.seq(),
+                outcome: event.to_string(),
+                why: e
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .filter(|w| !w.is_empty())
+                    .map(String::from),
+                verdict: e.get("verdict").and_then(Value::as_str).map(String::from),
+                launched,
+                at,
+            });
+        }
     }
 }
 
@@ -330,13 +372,45 @@ impl Jobs {
     }
 }
 
-/// An agent's box record, as its events say: the owner's stop (PR 4's
-/// `cel shared stop` and `start` write it), the dispatcher's launches,
-/// and the reason it launches nothing, said once.
+/// The owner's stop of a shared agent, as its box record says: when, and
+/// the note he gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub at: String,
+    pub note: Option<String>,
+}
+
+impl Stop {
+    /// `at <time> ("<note>")`.
+    fn when(&self) -> String {
+        match &self.note {
+            Some(n) => format!("at {} (\"{n}\")", self.at),
+            None => format!("at {}", self.at),
+        }
+    }
+
+    /// `shared:<name> was stopped by the owner at <time> ("<note>")`: what
+    /// a running job's step fails with.
+    pub fn said(&self, name: &str) -> String {
+        format!("shared:{name} was stopped by the owner {}", self.when())
+    }
+
+    /// What a step queued for agent `name` says it waits for.
+    pub fn waiting(&self, name: &str) -> String {
+        format!(
+            "waiting for shared:{name}, which the owner stopped {}: it takes no job from any product until he starts it again (cel shared start {name})",
+            self.when()
+        )
+    }
+}
+
+/// An agent's box record, as its events say: the owner's stop (`cel shared
+/// stop` and `start` write it), the dispatcher's launches, and the reason
+/// it launches nothing, said once.
 #[derive(Clone, Debug, Default)]
 pub struct BoxRecord {
-    /// When the owner stopped it, while it is stopped.
-    pub stopped: Option<String>,
+    /// The owner's stop, while it is stopped.
+    pub stop: Option<Stop>,
     /// Why it launches nothing now, as last said.
     pub held: Option<String>,
     pub max_seq: u32,
@@ -345,8 +419,21 @@ pub struct BoxRecord {
 impl Events for BoxRecord {
     fn apply(&mut self, e: &Value) {
         match e.get("event").and_then(Value::as_str).unwrap_or_default() {
-            "stopped" => self.stopped = Some(s(e, "at")),
-            "started" => self.stopped = None,
+            "stopped" => {
+                self.stop = Some(Stop {
+                    at: s(e, "at"),
+                    note: e
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .filter(|n| !n.is_empty())
+                        .map(String::from),
+                });
+            }
+            // what held it is said again, once, if it still holds
+            "started" => {
+                self.stop = None;
+                self.held = None;
+            }
             "held" => self.held = Some(s(e, "why")),
             "admitted" => self.held = None,
             "launched" => {
@@ -356,6 +443,91 @@ impl Events for BoxRecord {
             }
             _ => {}
         }
+    }
+}
+
+/// The owner's stop of agent `name` (declared in `file`), while it is
+/// stopped: none when it is not, or its box record cannot be read.
+pub fn stopped(file: &Path, name: &str) -> Option<Stop> {
+    peek::<BoxRecord>(&box_dir(file, name).join(EVENTS))
+        .ok()?
+        .stop
+}
+
+/// THE OWNER STOPS AGENT `name` (declared in `file`): `stopped` - by the
+/// owner, when, his `note` - in its box record, under its lock. From then
+/// the dispatcher launches nothing of it for any product, and each run's
+/// next pass ends its running job and tells its product's agent, once
+/// ([`crate::steps`]). An agent stopped already is left as it is. What it
+/// did, in a line.
+pub fn stop(file: &Path, name: &str, note: Option<&str>, now: i64) -> Result<String, String> {
+    let mut b: Record<BoxRecord> = Record::open(box_dir(file, name).join(EVENTS), now)?;
+    if let Some(s) = &b.st.stop {
+        return Ok(format!(
+            "{} - it is stopped already: nothing written",
+            s.said(name)
+        ));
+    }
+    let mut ev = json!({"by": "owner"});
+    if let Some(n) = note.filter(|n| !n.is_empty()) {
+        ev["note"] = n.into();
+    }
+    b.put("stopped", ev)?;
+    Ok(format!(
+        "stopped shared:{name}: it takes no job from any product until you start it again (cel shared start {name}) - its running jobs are ended on their runs' next pass, each step failing to its run's card, and its queued jobs wait"
+    ))
+}
+
+/// THE OWNER STARTS AGENT `name` AGAIN: `started` (by the owner) in its box
+/// record, under its lock; the dispatcher's next pass launches its waiting
+/// jobs, the product served least recently first. One not stopped is left
+/// as it is. What it did, in a line.
+pub fn start(file: &Path, name: &str, now: i64) -> Result<String, String> {
+    let mut b: Record<BoxRecord> = Record::open(box_dir(file, name).join(EVENTS), now)?;
+    let Some(s) = b.st.stop.clone() else {
+        return Ok(format!(
+            "shared:{name} is not stopped: it takes jobs - nothing written"
+        ));
+    };
+    b.put("started", json!({"by": "owner"}))?;
+    Ok(format!(
+        "started shared:{name} again (stopped since {}): the dispatcher's next pass launches its waiting jobs, the product served least recently first",
+        s.at
+    ))
+}
+
+/// WHAT A PRODUCT'S AGENT IS TOLD, ONCE, of the owner's stop of agent
+/// `name`, through its open record `rec`: by mail from the steward, and
+/// `told` written so that the same stop is not told again - each later
+/// pass of each of its runs says nothing. One the mail could not reach is
+/// told next time. What was said.
+pub(crate) fn tell(
+    rec: &mut Record<Jobs>,
+    name: &str,
+    product: &str,
+    stop: &Stop,
+    hands: &mut dyn Hands,
+) -> Vec<String> {
+    if rec.st.told.as_deref() == Some(stop.at.as_str()) {
+        return Vec::new();
+    }
+    let to = format!("{product}-orch");
+    let text = format!(
+        "shared:{name}, a shared agent of this box, was stopped by the owner {}: it takes no job from any product until he starts it again (cel shared start {name}). {product}'s steps it owns wait for it: a job of it still queued stays queued, and one that was running is ended - its step fails to its run's card. Each is in {product}'s record of it, .cel/shared/{name}/{product}/events.jsonl.",
+        stop.when()
+    );
+    if let Err(e) = hands.mail(&to, &text) {
+        return vec![format!(
+            "could not tell {to} that shared:{name} is stopped: {e} - told next time"
+        )];
+    }
+    match rec.put("told", json!({ "stopped": stop.at })) {
+        Ok(()) => vec![format!(
+            "told {to}, once, that the owner stopped shared:{name}"
+        )],
+        Err(e) => vec![format!(
+            "told {to} that shared:{name} is stopped, but that could not be written ({e}): it may be told again"
+        )],
     }
 }
 
@@ -520,8 +692,10 @@ pub trait Dispatch {
     /// the launch's own template (lib/run.sh `_run_shared_memory`) - and
     /// never writes over one.
     fn memory(&mut self, ws: &Path, name: &str, product: &str) -> Result<(), String>;
-    /// Is the dispatcher's time in this tick spent? Nothing more launches.
-    fn late(&mut self) -> bool;
+    /// What is left of the dispatcher's time in this tick: none once it is
+    /// spent, when nothing more launches - and no lock is waited for
+    /// longer than this.
+    fn left(&mut self) -> Duration;
 }
 
 /// One product's record of an agent, as the dispatcher reads it.
@@ -534,15 +708,24 @@ pub struct Product {
 }
 
 /// Every product's record of agent `name` in the workspaces `wss`
-/// (name, folder), in their order, products by name. A record that cannot
-/// be read is said, and left out.
+/// (name, folder), in their order, products by name. A record, or a
+/// workspace's folder of them, that cannot be read is said, and left out.
 pub fn products(name: &str, wss: &[(String, PathBuf)], said: &mut Vec<String>) -> Vec<Product> {
     let mut out = Vec::new();
     for (ws, dir) in wss {
         let root = dir.join(".cel").join("shared").join(name);
-        let mut names: Vec<String> = fs::read_dir(&root)
-            .into_iter()
-            .flatten()
+        let entries = match fs::read_dir(&root) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                said.push(format!(
+                    "{ws}'s records of shared:{name} could not be read, so its jobs wait: cannot read {}: {e}",
+                    root.display()
+                ));
+                continue;
+            }
+        };
+        let mut names: Vec<String> = entries
             .flatten()
             .filter(|e| e.path().join(EVENTS).is_file())
             .filter_map(|e| e.file_name().into_string().ok())
@@ -606,8 +789,10 @@ pub fn order(ps: &[Product]) -> Vec<(usize, JobId)> {
 /// be passed over.
 pub type Passed = Vec<(String, Result<Vec<String>, String>)>;
 
-/// THE BOX'S DISPATCHER, ONE PASS FOR EVERY DECLARED AGENT ([`dispatch`]).
-/// Each: (agent, what it did, or why it could not be passed over).
+/// THE BOX'S DISPATCHER, ONE PASS FOR EVERY DECLARED AGENT ([`dispatch`]),
+/// within its time in the tick: once that is spent, the agents it has not
+/// reached are passed over next tick, said once. Each: (agent, what it
+/// did, or why it could not be passed over).
 pub fn tick(d: &Declared, hands: &mut dyn Dispatch, now: i64) -> Result<Passed, String> {
     let agents = d.agents.as_ref().map_err(|why| {
         format!(
@@ -620,7 +805,21 @@ pub fn tick(d: &Declared, hands: &mut dyn Dispatch, now: i64) -> Result<Passed, 
         return Ok(out);
     }
     let wss = hands.workspaces()?;
-    for a in agents {
+    for (n, a) in agents.iter().enumerate() {
+        if hands.left().is_zero() {
+            let rest: Vec<String> = agents[n..]
+                .iter()
+                .map(|a| format!("shared:{}", a.name))
+                .collect();
+            out.push((
+                a.name.clone(),
+                Ok(vec![format!(
+                    "the dispatcher's time in this tick was spent before it reached {}: passed over next tick",
+                    rest.join(", ")
+                )]),
+            ));
+            break;
+        }
         out.push((a.name.clone(), dispatch(a, &d.file, &wss, hands, now)));
     }
     Ok(out)
@@ -651,21 +850,31 @@ pub fn dispatch(
     fs::create_dir_all(&bd).map_err(|e| format!("cannot make {}: {e}", bd.display()))?;
     let lf = bd.join(DISPATCH_LOCK);
     let held = lock::open_append(&lf).map_err(|e| format!("cannot open {}: {e}", lf.display()))?;
-    if !lock::lock_within(&held, LOCK_WAIT)
-        .map_err(|e| format!("cannot lock {}: {e}", lf.display()))?
-    {
+    // never waited for past the tick's time
+    let wait = LOCK_WAIT.min(hands.left());
+    if !lock::lock_within(&held, wait).map_err(|e| format!("cannot lock {}: {e}", lf.display()))? {
+        if wait < LOCK_WAIT {
+            return Ok(vec![format!(
+                "its time in this tick ran out waiting for {}, which another dispatcher holds: it goes on next tick",
+                lf.display()
+            )]);
+        }
         return Err(format!(
             "another dispatcher has held {} for {}s",
             lf.display(),
             LOCK_WAIT.as_secs()
         ));
     }
-    let mut b: Record<BoxRecord> = Record::open(bd.join(EVENTS), now)?;
+    let mut b: Record<BoxRecord> =
+        Record::open_within(bd.join(EVENTS), now, LOCK_WAIT.min(hands.left()))?;
     let mut said = Vec::new();
-    if let Some(at) = b.st.stopped.clone() {
+    if let Some(s) = b.st.stop.clone() {
         hold(
             &mut b,
-            &format!("the owner stopped it at {at}: it takes no job from any product until he starts it again"),
+            &format!(
+                "the owner stopped it {}: it takes no job from any product until he starts it again",
+                s.when()
+            ),
             &mut said,
         )?;
         return Ok(said);
@@ -685,7 +894,7 @@ pub fn dispatch(
         let Some((i, id)) = next else {
             break;
         };
-        if hands.late() {
+        if hands.left().is_zero() {
             said.push("its time in this tick is spent: it goes on next tick".into());
             break;
         }
@@ -697,7 +906,11 @@ pub fn dispatch(
         let (who, ws) = (format!("{}'s {}", p.ws, p.product), p.dir.clone());
         // the job is read again, under its record's lock: still waiting,
         // and its run still waiting for it
-        let mut rec = open(&ws, &a.name, &p.product, now)?;
+        let mut rec: Record<Jobs> = Record::open_within(
+            product_dir(&ws, &a.name, &p.product).join(EVENTS),
+            now,
+            LOCK_WAIT.min(hands.left()),
+        )?;
         let still = rec
             .st
             .job(&id)
@@ -880,8 +1093,9 @@ pub fn nth(n: usize) -> String {
 /// WHERE A QUEUED JOB STANDS: its place in the order the dispatcher would
 /// launch every waiting job of agent `name` (declared in `file`) in
 /// ([`order`]), of how many wait (the product's own workspace being the one
-/// at `ws`), and why the agent launches nothing now, when it says so. None
-/// when the job is not waiting.
+/// at `ws`), and, while the agent launches nothing, what it waits for: the
+/// owner's stop ([`Stop::waiting`]), or why the dispatcher said it launches
+/// no job now. None when the job is not waiting.
 pub fn standing(
     name: &str,
     file: &Path,
@@ -900,10 +1114,106 @@ pub fn standing(
         .position(|(i, j)| same(&ps[*i].dir) && ps[*i].product == product && j == id)?;
     let held = peek::<BoxRecord>(&box_dir(file, name).join(EVENTS))
         .ok()
-        .and_then(|b| {
-            b.stopped
-                .map(|at| format!("the owner stopped it at {at}"))
-                .or(b.held)
+        .and_then(|b| match b.stop {
+            Some(s) => Some(s.waiting(name)),
+            None => b
+                .held
+                .map(|h| format!("shared:{name} launches no job now: {h}")),
         });
     Some((place + 1, o.len(), held))
+}
+
+/// How many of an agent's ended jobs [`list`] gives, the latest first.
+pub const RECENT: usize = 10;
+
+/// WHAT EACH SHARED AGENT IS DOING, BOX-WIDE (`cel shared list`,
+/// docs/shared-agents.md "Listing"), read only: each agent the box
+/// declares in `d`, as declared; its `state` from its box record (`taking
+/// jobs`, or `stopped by the owner at ...`); and from every registered
+/// workspace's records of it - never a handover's text - its live `jobs`,
+/// its `queue` by product, and its `recent` ended jobs ([`RECENT`], the
+/// latest first). A workspace or record that cannot be read is named in
+/// the agent's `unread`, and the rest is given. Err when the box's file is
+/// not valid.
+pub fn list(d: &Declared, hands: &mut dyn Dispatch) -> Result<Value, String> {
+    let agents = d.agents.as_ref().map_err(|why| {
+        format!(
+            "the box's shared agents file ({}) {why} - see cel shared validate",
+            d.file.display()
+        )
+    })?;
+    let wss = if agents.is_empty() {
+        Ok(Vec::new())
+    } else {
+        hands.workspaces()
+    };
+    let iso = |t: i64| Value::from(time::iso_local(t));
+    let mut out = Vec::new();
+    for a in agents {
+        let mut unread = Vec::new();
+        let ps = match &wss {
+            Ok(w) => products(&a.name, w, &mut unread),
+            Err(e) => {
+                unread.push(e.clone());
+                Vec::new()
+            }
+        };
+        let (state, stopped) = match peek::<BoxRecord>(&box_dir(&d.file, &a.name).join(EVENTS)) {
+            Ok(BoxRecord { stop: Some(s), .. }) => (
+                format!("stopped by the owner {}", s.when()),
+                json!({"at": s.at, "note": s.note}),
+            ),
+            Ok(_) => ("taking jobs".to_string(), Value::Null),
+            Err(e) => {
+                unread.push(format!("its box record could not be read: {e}"));
+                (
+                    "unknown: its box record could not be read".to_string(),
+                    Value::Null,
+                )
+            }
+        };
+        let (mut jobs, mut queue, mut recent) = (Vec::new(), Vec::new(), Vec::new());
+        for p in &ps {
+            for j in &p.jobs.jobs {
+                let (word, since) = match j.now {
+                    Now::Launching { at, .. } => ("launching", at),
+                    Now::Started { at, .. } => ("started", at),
+                    _ => continue,
+                };
+                jobs.push(json!({"ws": p.ws, "product": p.product, "run": j.id.run,
+                    "step": j.id.step, "round": j.id.round, "pr": j.pr, "head": j.head,
+                    "job": j.seq().map(|n| label(&a.name, n)), "state": word, "since": iso(since)}));
+            }
+            let waiting: Vec<i64> = p.jobs.waiting().map(|j| j.queued_at).collect();
+            if let Some(oldest) = waiting.iter().min() {
+                queue.push(json!({"ws": p.ws, "product": p.product,
+                    "waiting": waiting.len(), "oldest": iso(*oldest)}));
+            }
+            for e in &p.jobs.ended {
+                recent.push((
+                    e.at,
+                    json!({"ws": p.ws, "product": p.product, "run": e.id.run, "step": e.id.step,
+                        "round": e.id.round, "pr": e.pr, "head": e.head,
+                        "job": e.seq.map(|n| label(&a.name, n)), "outcome": e.outcome,
+                        "why": e.why, "verdict": e.verdict, "ended": iso(e.at),
+                        "took_secs": e.launched.map(|l| e.at - l)}),
+                ));
+            }
+        }
+        recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        recent.truncate(RECENT);
+        let mut v = a.to_json();
+        v["state"] = state.into();
+        v["stopped"] = stopped;
+        v["jobs"] = jobs.into();
+        v["queue"] = queue.into();
+        v["recent"] = recent
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect::<Vec<_>>()
+            .into();
+        v["unread"] = unread.into();
+        out.push(v);
+    }
+    Ok(json!({"file": d.file.display().to_string(), "agents": out}))
 }

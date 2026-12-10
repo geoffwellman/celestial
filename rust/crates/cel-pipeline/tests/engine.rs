@@ -178,8 +178,13 @@ impl Hands for Started {
     fn job_runtime(&mut self, _: &str, _: u32) -> Option<cel_pipeline::recurring::Runtime> {
         None
     }
-    fn job_gone(&mut self, _: &str, _: u32, _: &(i64, String)) -> Option<String> {
-        None
+    fn job_gone(
+        &mut self,
+        _: &str,
+        _: u32,
+        _: &(i64, String),
+    ) -> cel_pipeline::recurring::AgentNow {
+        cel_pipeline::recurring::AgentNow::Working
     }
     fn job_reviewed(
         &mut self,

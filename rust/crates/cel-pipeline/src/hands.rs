@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -365,22 +365,13 @@ impl Hands for Host {
         runtime_of(&out)
     }
 
-    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> Option<String> {
+    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> AgentNow {
         let ws = self.ws.display().to_string();
-        let out = self
-            .lib(
-                READ_SECS,
-                "pipeline_job_agent",
-                &[&ws, name, &format!("j{seq}"), "", &rt.0.to_string(), &rt.1],
-            )
-            .ok()?;
-        let line = out.lines().next().unwrap_or_default();
-        let (word, why) = line.split_once('\t').unwrap_or((line, ""));
-        match word.trim() {
-            "died" | "stopped" => Some(why.to_string()),
-            "absent" => Some("no session of it runs".to_string()),
-            _ => None,
-        }
+        agent_now(self.lib(
+            READ_SECS,
+            "pipeline_job_agent",
+            &[&ws, name, &format!("j{seq}"), "", &rt.0.to_string(), &rt.1],
+        ))
     }
 
     fn job_reviewed(&mut self, r: &Review, inbox: &str, since: i64) -> Result<Reviewed, String> {
@@ -417,6 +408,26 @@ impl Hands for Host {
             ],
         )
         .map(|_| ())
+    }
+}
+
+/// How an agent is, from `pipeline_job_agent`'s line: unknown when it
+/// could not be asked.
+fn agent_now(out: Result<String, String>) -> AgentNow {
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return AgentNow::Unknown(e),
+    };
+    let line = out.lines().next().unwrap_or_default();
+    let (word, why) = line.split_once('\t').unwrap_or((line, ""));
+    match word.trim() {
+        "idle" => AgentNow::Idle,
+        "working" => AgentNow::Working,
+        "absent" => AgentNow::Absent,
+        "died" => AgentNow::Died(why.to_string()),
+        "stopped" => AgentNow::Stopped(why.to_string()),
+        "unknown" => AgentNow::Unknown(why.to_string()),
+        w => AgentNow::Unknown(format!("its state read \"{w}\"")),
     }
 }
 
@@ -516,7 +527,7 @@ impl Jobs for Host {
         let (pid, start) = last.map_or((String::new(), String::new()), |(p, s)| {
             (p.to_string(), s.clone())
         });
-        let out = match self.lib(
+        agent_now(self.lib(
             READ_SECS,
             "pipeline_job_agent",
             &[
@@ -527,21 +538,7 @@ impl Jobs for Host {
                 &pid,
                 &start,
             ],
-        ) {
-            Ok(o) => o,
-            Err(e) => return AgentNow::Unknown(e),
-        };
-        let line = out.lines().next().unwrap_or_default();
-        let (word, why) = line.split_once('\t').unwrap_or((line, ""));
-        match word.trim() {
-            "idle" => AgentNow::Idle,
-            "working" => AgentNow::Working,
-            "absent" => AgentNow::Absent,
-            "died" => AgentNow::Died(why.to_string()),
-            "stopped" => AgentNow::Stopped(why.to_string()),
-            "unknown" => AgentNow::Unknown(why.to_string()),
-            w => AgentNow::Unknown(format!("its state read \"{w}\"")),
-        }
+        ))
     }
 
     fn runtime(&mut self, a: &JobAgent) -> Option<Runtime> {
@@ -723,7 +720,9 @@ for n in $(registry_names); do p="$(registry_path "$n")" && [ -n "$p" ] && print
         .map(|_| ())
     }
 
-    fn late(&mut self) -> bool {
-        self.until.is_some_and(|u| Instant::now() >= u)
+    fn left(&mut self) -> Duration {
+        self.until.map_or(Duration::MAX, |u| {
+            u.saturating_duration_since(Instant::now())
+        })
     }
 }

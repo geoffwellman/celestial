@@ -330,6 +330,19 @@ cel - the celestial plane
                                 may name as a step's owner, shared:<name>;
                                 each problem names its field and why
                                 (docs/shared-agents.md)
+  cel shared list [--json]      what each shared agent is doing, box-wide:
+                                taking jobs or stopped by the owner, its
+                                jobs running, its queue by product and its
+                                last 10 ended (docs/shared-agents.md)
+  cel shared stop <name> [--note <text>]
+                                the owner stops a shared agent: it takes no
+                                job from any product, its running jobs are
+                                ended to their runs' cards, its queued ones
+                                wait, each product's agent is told once.
+                                Refused to an agent
+  cel shared start <name>       the owner starts it again: its waiting jobs
+                                launch, the product served least recently
+                                first. Refused to an agent
   cel shared tick [--json]      the box's dispatcher, one pass (the steward
                                 runs it each tick): each shared agent's
                                 queued jobs, from every registered
