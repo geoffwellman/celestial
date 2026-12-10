@@ -68,7 +68,10 @@ mod tests {
         assert!(is_held(&p));
         assert!(!lock_within(&b, Duration::from_millis(30)).unwrap());
         drop(a);
-        assert!(try_lock(&b).unwrap());
+        // A sibling test spawning a process (time.rs runs `date`) can hold a
+        // copy of `a`'s descriptor until its child execs, keeping the flock a
+        // moment longer: wait for it rather than try once.
+        assert!(lock_within(&b, Duration::from_secs(5)).unwrap());
         std::fs::remove_dir_all(d).unwrap();
     }
 }
