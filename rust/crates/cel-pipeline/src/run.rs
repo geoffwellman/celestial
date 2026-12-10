@@ -128,10 +128,21 @@ fn io_err(what: &str, path: &Path, e: &io::Error) -> RunError {
 }
 
 /// What a writer appends to a run. The log holds each as one line, its
-/// `event` field naming it: `step_started`, `step_returned`, `step_failed`,
-/// `step_skipped`, `verdict`, `cost`, `moved`, `decided` and `card`.
+/// `event` field naming it: `step_queued`, `step_started`, `step_returned`,
+/// `step_failed`, `step_skipped`, `verdict`, `cost`, `moved`, `decided` and
+/// `card`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The step the run is at, owned by a shared agent (`agent`,
+    /// `shared:<name>`), waits for that agent's job: queued in its
+    /// product's record of the agent, for the box's dispatcher to launch.
+    /// The job reads and signs as `inbox`, the PR's review (or QA) alias.
+    /// Written only by the run engine, before the round's `step_started`.
+    Queued {
+        step: String,
+        agent: String,
+        inbox: String,
+    },
     /// The step the run is at starts a round - from its product's image,
     /// when it starts from one.
     Started {
@@ -313,6 +324,7 @@ pub const PERSON_VIAS: &[&str] = &["shell", "dashboard", "focus_flow", "voice"];
 impl Event {
     fn name(&self) -> &'static str {
         match self {
+            Event::Queued { .. } => "step_queued",
             Event::Started { .. } => "step_started",
             Event::Returned { .. } => "step_returned",
             Event::Failed { .. } => "step_failed",
@@ -336,6 +348,11 @@ impl Event {
         };
         let opt = |s: &Option<String>| s.clone().map_or(Value::Null, Value::String);
         match self {
+            Event::Queued { step, agent, inbox } => {
+                put("step", step.clone().into());
+                put("agent", agent.clone().into());
+                put("inbox", inbox.clone().into());
+            }
             Event::Started { step, image } => {
                 put("step", step.clone().into());
                 put(
@@ -421,6 +438,11 @@ impl Event {
         };
         let opt = |k: &str| o.get(k).and_then(Value::as_str).map(String::from);
         Ok(match kind {
+            "step_queued" => Event::Queued {
+                step: s("step")?,
+                agent: s("agent")?,
+                inbox: s("inbox")?,
+            },
             "step_started" => Event::Started {
                 step: s("step")?,
                 image: match o.get("image") {
@@ -674,6 +696,35 @@ pub struct StepState {
     /// `ask` or is parked.
     pub active_secs: i64,
     running_since: Option<i64>,
+    /// A step a shared agent owns, while it waits for that agent's job
+    /// (its `step_queued`, until its round's `step_started` or the run
+    /// leaves it): queue time is not active time.
+    pub queued: Option<QueuedFor>,
+    /// The mailbox of the shared agent's job of its latest queued round,
+    /// the PR's review (or QA) alias: the agent that round's step key is
+    /// given to, and its verdict's writer.
+    pub inbox: Option<String>,
+}
+
+/// A step's wait for a shared agent's job ([`Event::Queued`]): the agent,
+/// the job's mailbox, and when it was queued.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedFor {
+    pub agent: String,
+    pub inbox: String,
+    pub at: String,
+}
+
+impl StepState {
+    /// Its state in a word: its status's, or `queued` while it waits for a
+    /// shared agent's job.
+    pub fn state_word(&self) -> &'static str {
+        if self.queued.is_some() && self.status != StepStatus::Running {
+            "queued"
+        } else {
+            self.status.word()
+        }
+    }
 }
 
 /// How a run began when `cel pipeline adopt` made it from an open PR
@@ -1253,10 +1304,12 @@ impl RunState {
     }
 
     /// The agent that does step `i`, as the run engine names it: a
-    /// one-time step's lane for its latest round, once it has started, and
-    /// the product's agent for a long-lived step it owns. None for any other
-    /// step: a script, a decision, or one a recurring job or a shared agent
-    /// owns (neither has an agent of the run's yet).
+    /// one-time step's lane for its latest round, once it has started; the
+    /// product's agent for a long-lived step it owns; and, for a step a
+    /// shared agent owns, its job's mailbox (the PR's review or QA alias),
+    /// once its round is queued. None for any other step: a script, a
+    /// decision, or one a recurring job owns (it has no agent of the run's
+    /// yet).
     pub fn step_agent(&self, i: usize) -> Option<String> {
         let Kind::Agent {
             lifespan, owner, ..
@@ -1265,9 +1318,14 @@ impl RunState {
             return None;
         };
         let round = self.steps[i].rounds;
+        let owner = owner.as_deref().unwrap_or_default();
         match lifespan {
             Lifespan::OneTime if round == 0 => None,
-            Lifespan::LongLived if owner.as_deref() != Some("product-agent") => None,
+            Lifespan::LongLived
+                if owner != "product-agent" && !owner.starts_with(crate::shared::PREFIX) =>
+            {
+                None
+            }
             _ => crate::steps::step_key(self, i, round.max(1)).map(|k| k.agent),
         }
     }
@@ -1345,6 +1403,70 @@ impl RunState {
             ));
         }
         match ev {
+            Event::Queued { step, agent, inbox } => {
+                let i = self.step_index(step)?;
+                if by != crate::engine::ENGINE {
+                    return Err(format!(
+                        "a step is queued for a shared agent's job by the run engine ({}) alone, not {by}",
+                        crate::engine::ENGINE
+                    ));
+                }
+                self.must_be_at(i, "is queued")?;
+                if let Some(s) = &self.stopped {
+                    return Err(format!(
+                        "the owner ended the run on card {}: no step is queued",
+                        s.card
+                    ));
+                }
+                let owner = match &self.pipeline.steps[i].kind {
+                    Kind::Agent {
+                        lifespan: Lifespan::LongLived,
+                        owner: Some(o),
+                        ..
+                    } if o.starts_with(crate::shared::PREFIX) => o,
+                    _ => {
+                        return Err(format!(
+                            "{step} is not owned by a shared agent: only a shared agent's step is queued for its job"
+                        ))
+                    }
+                };
+                if agent != owner {
+                    return Err(format!("{step} is owned by {owner}, not {agent}"));
+                }
+                let s = &self.steps[i];
+                if s.status == StepStatus::Running {
+                    return Err(format!(
+                        "{step} is running (round {}): a step is queued before it starts, not after",
+                        s.rounds
+                    ));
+                }
+                if self.ended_here {
+                    return Err(format!(
+                        "{step} has {} here: the run moves - back to it, by a rule - before it is queued again",
+                        s.status.word()
+                    ));
+                }
+                if let Some(q) = &s.queued {
+                    return Err(format!(
+                        "{step} is queued for {} already, since {}: its job starts it",
+                        q.agent, q.at
+                    ));
+                }
+                if let Some(l) = self.limit_before(i) {
+                    return Err(format!(
+                        "the run is at a limit ({}) - {}: no step is queued until the owner lets it go on, and the run parks at that limit",
+                        self.limit_key(l),
+                        self.limit_said(l)
+                    ));
+                }
+                let s = &mut self.steps[i];
+                s.queued = Some(QueuedFor {
+                    agent: agent.clone(),
+                    inbox: inbox.clone(),
+                    at: at.to_string(),
+                });
+                s.inbox = Some(inbox.clone());
+            }
             Event::Started { step, .. } => {
                 let i = self.step_index(step)?;
                 self.must_be_at(i, "starts")?;
@@ -1378,6 +1500,7 @@ impl RunState {
                 s.ended_at = None;
                 s.reason = None;
                 s.running_since = when;
+                s.queued = None;
             }
             Event::Returned { step, handover } => {
                 let i = self.running(step, "returns")?;
@@ -1526,6 +1649,7 @@ impl RunState {
                         by: by.to_string(),
                         at: at.to_string(),
                     });
+                    self.leave(from);
                     self.at = target;
                     self.ended_here = false;
                     self.decided = None;
@@ -1605,6 +1729,7 @@ impl RunState {
                     by: by.to_string(),
                     at: at.to_string(),
                 });
+                self.leave(from);
                 self.at = target;
                 self.ended_here = false;
                 self.decided = None;
@@ -1722,6 +1847,14 @@ impl RunState {
             ));
         }
         Ok(i)
+    }
+
+    /// The run leaves `from`: a step that waited there for a shared agent's
+    /// job waits no more (its job is cancelled by the run engine's sweep).
+    fn leave(&mut self, from: Position) {
+        if let Position::Step(j) = from {
+            self.steps[j].queued = None;
+        }
     }
 
     /// Where `to` names: a step (by its id), ask, park or done.
@@ -2045,7 +2178,7 @@ impl RunState {
                     })
                     .collect();
                 serde_json::json!({
-                    "id": s.id, "name": opt(&p.name), "about": opt(&p.about), "state": s.status.word(),
+                    "id": s.id, "name": opt(&p.name), "about": opt(&p.about), "state": s.state_word(),
                     "kind": kind, "lifespan": lifespan, "owner": owner, "agent": self.step_agent(i),
                     "decision": p.kind.decision_json(),
                     "run": match &p.kind { Kind::Script { run } => Value::from(run.clone()), _ => Value::Null },
@@ -2054,6 +2187,7 @@ impl RunState {
                     "timeout_secs": self.pipeline.timeout_minutes(i).map(|m| i64::from(m) * 60),
                     "cost_usd": s.cost_usd, "active_secs": s.active_secs,
                     "started_at": opt(&s.started_at), "ended_at": opt(&s.ended_at),
+                    "queued": s.queued.as_ref().map(|q| serde_json::json!({"agent": q.agent, "inbox": q.inbox, "since": q.at})),
                     "reason": opt(&s.reason),
                     "takes": takes, "returns": returns,
                     "handover": s.handover.clone().map_or(Value::Null, Value::Object),
@@ -2407,6 +2541,15 @@ impl Run {
     /// The run's folder: `<ws>/.cel/runs/<product>/<id>/`.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The workspace the run is in (`<ws>` of `<ws>/.cel/runs/<product>/<id>/`).
+    pub fn ws(&self) -> PathBuf {
+        self.dir
+            .ancestors()
+            .nth(4)
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
     }
 
     pub fn events_path(&self) -> PathBuf {
@@ -3066,6 +3209,8 @@ fn created(
             ended_at: None,
             active_secs: 0,
             running_since: None,
+            queued: None,
+            inbox: None,
         })
         .collect();
     let adopted = match body.get("adopted") {
@@ -3165,6 +3310,8 @@ fn logged(
         "verdict",
         "head",
         "scope_drift",
+        "agent",
+        "inbox",
         "card",
         "via",
         "start",

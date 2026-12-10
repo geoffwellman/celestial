@@ -1295,52 +1295,15 @@ fn shared_owner(
     let Some(d) = ctx.shared else {
         return true;
     };
-    let file = d.file.display();
-    let agents = match &d.agents {
+    let a = match shared::find(d, name) {
         Ok(a) => a,
         Err(why) => {
-            ck.bad(
-                &f,
-                format!("\"{owner}\" cannot be checked: the box's shared agents file ({file}) {why} - see cel shared validate"),
-            );
+            ck.bad(&f, why);
             return true;
         }
     };
-    let Some(a) = agents.iter().find(|a| a.name == name) else {
-        let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
-        let names = if names.is_empty() {
-            "none".to_string()
-        } else {
-            names.join(", ")
-        };
-        ck.bad(
-            &f,
-            format!("\"{owner}\" is not a shared agent of this box (declared in {file}: {names})"),
-        );
-        return true;
-    };
-    let says = |j: Judges| match j {
-        Judges::Review => "a review's verdict (approved|changes)",
-        Judges::Qa => "QA's outcome (pass|fail)",
-    };
-    let (want, noun) = (a.kind.judges(), a.kind.noun());
-    match judgement_of(returns) {
-        Some((_, j)) if j == want => {}
-        Some((_, j)) => ck.bad(
-            &f,
-            format!(
-                "{owner} is {noun}, and {label} returns {}: a step {noun} owns returns {}",
-                says(j),
-                says(want)
-            ),
-        ),
-        None => ck.bad(
-            &f,
-            format!(
-                "{owner} is {noun}, and {label} returns no verdict: a step {noun} owns returns {}",
-                says(want)
-            ),
-        ),
+    if let Err(why) = shared::kind_fits(a, label, judgement_of(returns).map(|(_, j)| j)) {
+        ck.bad(&f, why);
     }
     if let (SharedKind::Reviewer, Some(j)) = (a.kind, ctx.reviewer_job) {
         ck.bad(

@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use crate::cards::Decide;
 use crate::check::{check_declared, Problem};
 use crate::engine;
-use crate::hands::Host;
+use crate::hands::{BoxHost, Host};
+use crate::jobs;
 use crate::load;
 use crate::model::Pipeline;
 use crate::recurring;
@@ -743,13 +744,15 @@ fn show(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
             return 1;
         }
     };
+    let queued = queued_said(ws, &st);
     if json_out {
         let mut j = st.to_json();
         j["said"] = where_is(&st).into();
+        j["queued_said"] = queued.as_deref().map(str::trim_end).into();
         j["record"] = run.events_path().display().to_string().into();
         println!("{j}");
     } else {
-        print!("{}", text(&st));
+        print!("{}", text(&st, queued.as_deref()));
     }
     0
 }
@@ -1324,6 +1327,14 @@ fn where_is(s: &RunState) -> String {
             let st = &s.steps[i];
             if st.status == StepStatus::Running {
                 format!("{}, {} is running (round {})", s.status(), st.id, st.rounds)
+            } else if let Some(q) = &st.queued {
+                format!(
+                    "{}, {} is queued for {} since {}",
+                    s.status(),
+                    st.id,
+                    q.agent,
+                    hh_mm(&q.at)
+                )
             } else {
                 format!("{}, at {}", s.status(), st.id)
             }
@@ -1345,6 +1356,56 @@ fn where_is(s: &RunState) -> String {
         Position::Park => format!("parked with the product agent{reason}"),
         Position::Done => format!("done{reason}"),
     }
+}
+
+/// An event's time as `run show` says a queue time: its hour and minute.
+fn hh_mm(at: &str) -> &str {
+    at.get(11..16).unwrap_or(at)
+}
+
+/// WHERE A QUEUED STEP'S JOB STANDS, for `run show`: "review: queued for
+/// shared:reviewer since 10:02, 2nd of 3 waiting" - its place in the order
+/// the box's dispatcher launches every waiting job of the agent in - and,
+/// when the agent launches nothing now (the box's budget, the owner's
+/// stop), why. None when the run's step waits for no job.
+fn queued_said(ws: &Path, s: &RunState) -> Option<String> {
+    let Position::Step(i) = s.at else {
+        return None;
+    };
+    let st = &s.steps[i];
+    let q = st.queued.as_ref()?;
+    let name = q.agent.strip_prefix(shared::PREFIX)?;
+    let id = jobs::JobId {
+        run: s.id.clone(),
+        step: st.id.clone(),
+        round: st.rounds + 1,
+    };
+    let mut out = format!("{}: queued for {} since {}", st.id, q.agent, hh_mm(&q.at));
+    let mut hands = BoxHost::until(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    match jobs::standing(
+        name,
+        &shared::declared().file,
+        ws,
+        &s.product,
+        &id,
+        &mut hands,
+    ) {
+        Some((place, of, held)) => {
+            out += &format!(", {} of {of} waiting", jobs::nth(place));
+            if let Some(h) = held {
+                out += &format!("\n{}: {} launches no job now: {h}", st.id, q.agent);
+            }
+        }
+        None => {
+            let j = jobs::read(ws, name, &s.product)
+                .ok()
+                .and_then(|r| r.job(&id).cloned());
+            if let Some(seq) = j.as_ref().filter(|j| j.live()).and_then(jobs::Job::seq) {
+                out += &format!(", its job {} starting", jobs::label(name, seq));
+            }
+        }
+    }
+    Some(out + "\n")
 }
 
 /// Rows as columns, each as wide as its widest cell, two spaces apart.
@@ -1391,8 +1452,9 @@ fn short(v: &Value) -> String {
 }
 
 /// `cel pipeline run show`'s text.
-fn text(s: &RunState) -> String {
+fn text(s: &RunState, queued: Option<&str>) -> String {
     let mut out = format!("{} run {}: {}\n", s.product, s.id, where_is(s));
+    out += queued.unwrap_or_default();
     out += &format!(
         "started by {} at {}; last event at {}, {} event{}\n",
         s.start,
@@ -1459,7 +1521,7 @@ fn text(s: &RunState) -> String {
         );
         rows.push([
             st.id.clone(),
-            st.status.word().into(),
+            st.state_word().into(),
             st.rounds.to_string(),
             format!("{:.2}", st.cost_usd),
             if st.rounds == 0 {

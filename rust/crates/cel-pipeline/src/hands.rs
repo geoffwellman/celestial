@@ -17,11 +17,13 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::jobs::{Dispatch, JobLaunch};
 use crate::load::{bash_in, mailbox_records, READ_SECS};
 use crate::recurring::{AgentNow, Head, JobAgent, JobStart, Jobs, Review, Reviewed, Runtime};
 use crate::run::StepImage;
+use crate::shared::Declared;
 use crate::steps::{
-    lane, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
+    lane, Hands, JobEnd, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
     SHUTDOWN_SECS,
 };
 
@@ -344,6 +346,118 @@ impl Hands for Host {
     fn out_of_time(&mut self) -> bool {
         self.until.is_some_and(|u| Instant::now() >= u)
     }
+
+    fn declared(&mut self) -> Declared {
+        crate::shared::declared()
+    }
+
+    /// Its session's record is the one a lane `j<seq>` of a product named
+    /// `<name>` would have: `<name>-j<seq>`.
+    fn job_runtime(&mut self, name: &str, seq: u32) -> Option<Runtime> {
+        let ws = self.ws.display().to_string();
+        let out = self
+            .lib(
+                READ_SECS,
+                "pipeline_job_runtime",
+                &[&ws, name, &format!("j{seq}")],
+            )
+            .ok()?;
+        runtime_of(&out)
+    }
+
+    fn job_gone(&mut self, name: &str, seq: u32, rt: &(i64, String)) -> Option<String> {
+        let ws = self.ws.display().to_string();
+        let out = self
+            .lib(
+                READ_SECS,
+                "pipeline_job_agent",
+                &[&ws, name, &format!("j{seq}"), "", &rt.0.to_string(), &rt.1],
+            )
+            .ok()?;
+        let line = out.lines().next().unwrap_or_default();
+        let (word, why) = line.split_once('\t').unwrap_or((line, ""));
+        match word.trim() {
+            "died" | "stopped" => Some(why.to_string()),
+            "absent" => Some("no session of it runs".to_string()),
+            _ => None,
+        }
+    }
+
+    fn job_reviewed(&mut self, r: &Review, inbox: &str, since: i64) -> Result<Reviewed, String> {
+        let ws = self.ws.display().to_string();
+        let out = self.lib(
+            READ_SECS,
+            "pipeline_shared_reviewed",
+            &[
+                &ws,
+                &r.repo,
+                &r.pr.to_string(),
+                &r.head,
+                &since.to_string(),
+                inbox,
+            ],
+        )?;
+        reviewed_of(&out)
+    }
+
+    fn end_job(&mut self, e: &JobEnd) -> Result<(), String> {
+        let (ws, dir) = (self.ws.display().to_string(), e.dir.display().to_string());
+        self.lib(
+            READ_SECS,
+            "pipeline_detach",
+            &[
+                &e.unit,
+                &dir,
+                &ws,
+                "endjob",
+                &SHUTDOWN_SECS.to_string(),
+                &e.product,
+                &e.name,
+                &e.seq.to_string(),
+            ],
+        )
+        .map(|_| ())
+    }
+}
+
+/// A running runtime, from `pipeline_job_runtime`'s TSV line: none while
+/// none runs.
+fn runtime_of(out: &str) -> Option<Runtime> {
+    let mut f = out.trim_end_matches('\n').split('\t');
+    let pid = f.next()?.parse().ok()?;
+    let start = f.next().filter(|x| !x.is_empty())?.to_string();
+    let inbox = f.next().filter(|x| !x.is_empty())?.to_string();
+    let session = f.next().filter(|x| !x.is_empty()).map(String::from);
+    Some(Runtime {
+        pid,
+        start,
+        inbox,
+        session,
+    })
+}
+
+/// What a review left, from `pipeline_job_reviewed`'s answer.
+fn reviewed_of(out: &str) -> Result<Reviewed, String> {
+    let v: Value = serde_json::from_str(out.trim())
+        .map_err(|e| format!("what it left does not parse: {e}"))?;
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+    };
+    Ok(Reviewed {
+        verdict: s("verdict"),
+        head: s("head"),
+        note: s("note").unwrap_or_default(),
+        text: v
+            .get("text")
+            .and_then(Value::as_array)
+            .ok_or("what it left names no text of its PR")?
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+    })
 }
 
 /// The pairs a trigger read answers, `[{<a>: ..., <b>: ...}, ...]`.
@@ -439,17 +553,7 @@ impl Jobs for Host {
                 &[&ws, &a.product, &a.lane],
             )
             .ok()?;
-        let mut f = out.trim_end_matches('\n').split('\t');
-        let pid = f.next()?.parse().ok()?;
-        let start = f.next().filter(|x| !x.is_empty())?.to_string();
-        let inbox = f.next().filter(|x| !x.is_empty())?.to_string();
-        let session = f.next().filter(|x| !x.is_empty()).map(String::from);
-        Some(Runtime {
-            pid,
-            start,
-            inbox,
-            session,
-        })
+        runtime_of(&out)
     }
 
     /// Read once `to` has read the mail of condition key `fp` (its own
@@ -532,29 +636,94 @@ impl Jobs for Host {
                 &since.to_string(),
             ],
         )?;
-        let v: Value = serde_json::from_str(out.trim())
-            .map_err(|e| format!("what it left does not parse: {e}"))?;
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_str)
-                .filter(|x| !x.is_empty())
-                .map(String::from)
-        };
-        Ok(Reviewed {
-            verdict: s("verdict"),
-            head: s("head"),
-            note: s("note").unwrap_or_default(),
-            text: v
-                .get("text")
-                .and_then(Value::as_array)
-                .ok_or("what it left names no text of its PR")?
-                .iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect(),
-        })
+        reviewed_of(&out)
     }
 
     fn late(&mut self) -> bool {
         Hands::out_of_time(self)
+    }
+}
+
+/// THE BOX DISPATCHER'S HANDS (src/jobs.rs, `cel shared tick`): the
+/// registry, the box's agent budget and memory floor, and a job's launch,
+/// detached, in its product's workspace - through cel's own libraries.
+pub struct BoxHost {
+    until: Option<Instant>,
+}
+
+impl BoxHost {
+    /// These hands, for a tick whose time is spent at `until`.
+    pub fn until(until: Instant) -> BoxHost {
+        BoxHost { until: Some(until) }
+    }
+}
+
+impl Dispatch for BoxHost {
+    fn workspaces(&mut self) -> Result<Vec<(String, PathBuf)>, String> {
+        let out = bash_in(
+            READ_SECS,
+            None,
+            &[],
+            r#". "$1/lib/registry.sh" || exit 3
+for n in $(registry_names); do p="$(registry_path "$n")" && [ -n "$p" ] && printf '%s\t%s\n' "$n" "$p"; done; true"#,
+            &[],
+        )
+        .map_err(|e| format!("the box's workspaces could not be read: {e}"))?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
+            .collect())
+    }
+
+    fn admit(&mut self) -> Result<(), String> {
+        bash_in(
+            READ_SECS,
+            None,
+            &[],
+            r#". "$1/lib/budget.sh" || exit 3; budget_admit reviewer"#,
+            &[],
+        )
+        .map(|_| ())
+    }
+
+    fn launch(&mut self, l: &JobLaunch) -> Result<(), String> {
+        let (ws, dir) = (l.ws.display().to_string(), l.dir.display().to_string());
+        let (secs, pr) = (LAUNCH_SECS.to_string(), l.pr.to_string());
+        bash_in(
+            READ_SECS,
+            Some(&l.ws),
+            &[],
+            r#". "$1/lib/pipeline.sh" || exit 3; pipeline_detach "${@:2}""#,
+            &[
+                &l.unit,
+                &dir,
+                &ws,
+                "shared",
+                &secs,
+                &l.product,
+                &l.name,
+                &l.repo,
+                &pr,
+                l.focus.as_deref().unwrap_or(""),
+            ],
+        )
+        .map(|_| ())
+    }
+
+    fn memory(&mut self, ws: &Path, name: &str, product: &str) -> Result<(), String> {
+        let f = crate::jobs::product_dir(ws, name, product).join(crate::recurring::MEMORY);
+        bash_in(
+            READ_SECS,
+            Some(ws),
+            &[],
+            r#". "$1/lib/run.sh" || exit 3; _run_shared_memory "$2" "$3" "$4""#,
+            &[&f.display().to_string(), name, product],
+        )
+        .map(|_| ())
+    }
+
+    fn late(&mut self) -> bool {
+        self.until.is_some_and(|u| Instant::now() >= u)
     }
 }
