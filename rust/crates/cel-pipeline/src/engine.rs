@@ -235,7 +235,28 @@ fn halt_pass(
                 file_halt(run, &st, now, cards, said, Some(&not_a_person(&card, &via)))?;
                 Ok(true)
             }
-            Heard::Chose(a, _) if is(&a, END) => {
+            Heard::Chose(a, via) if is(&a, END) => {
+                // his end, named in the record as any end is (an older
+                // record ended this way before has none, and reads as before)
+                if st.stopped.is_none() {
+                    let why = match (st.problems.first(), st.problems.len()) {
+                        (None, _) => "its record was halted".to_string(),
+                        (Some(p), 1) => format!("its record has 1 problem ({p})"),
+                        (Some(p), n) => format!("its record has {n} problems ({p})"),
+                    };
+                    run.write_halted_end(
+                        f,
+                        &bytes,
+                        now,
+                        &Event::Stopped {
+                            card: card.clone(),
+                            via: Some(via),
+                            note: Some(format!(
+                                "{why}: the owner was asked to repair it or end the run"
+                            )),
+                        },
+                    )?;
+                }
                 run.set_halt(
                     Some(&Halt {
                         ended: true,

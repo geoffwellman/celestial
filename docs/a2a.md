@@ -200,8 +200,8 @@ word; anything else is `-32602`.
 | `waiting` or `parked`, its card not filed yet | `WORKING` |
 | `halted`, its card about its record filed | `INPUT_REQUIRED`, the card's question |
 | `halted`, that card not filed yet | `WORKING` |
-| `halted` for good, ended by the owner on a card that asked whether to (its `stopped` event) | `CANCELED` |
-| `halted` for good, ended on the card about its record | `FAILED` |
+| `halted` for good, the owner's end of it in its record (`stopped`) - on the card about its record, or one that asked whether to end it | `CANCELED` |
+| `halted` for good with no `stopped` event (a record ended before its end was named in it) | `FAILED` |
 | ended by the owner, the step it was at still being stopped | `WORKING` |
 | `done` by the owner's `stop` on one of its cards, or his end of it | `CANCELED` |
 | `done` | `COMPLETED`, with its artifacts |

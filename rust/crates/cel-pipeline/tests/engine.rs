@@ -1315,3 +1315,85 @@ fn the_owner_ending_a_halted_run_is_named_in_its_record() {
     assert!(st.stopped.is_none());
     assert!(st.halt.as_ref().is_some_and(|h| !h.ended));
 }
+
+/// THE OWNER'S "END" ON A HALTED RUN'S OWN CARD NAMES HIM: the same
+/// `stopped` event as any end - by owner, that card, how he answered and
+/// why he was asked - written after the good lines; the run stays halted
+/// for good. A second answer writes nothing; an answer not a person's ends
+/// nothing (a new card says a person must answer).
+#[test]
+fn the_owners_end_on_a_halted_runs_own_card_is_named_in_its_record() {
+    let ws = Ws::new("halt-card-end");
+    let mut cards = Fake::default();
+    let now = t0();
+    let halted = || {
+        let run = new_run(&ws.0, &pipeline());
+        let at = run.state().unwrap().updated_at;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(run.events_path())
+            .unwrap();
+        std::io::Write::write_all(
+            &mut f,
+            format!(
+                "{}\n",
+                json!({"seq": 9, "at": at, "by": "x", "event": "cost", "usd": 1})
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        run
+    };
+    let run = halted();
+    advance(&run, now, &mut cards).unwrap();
+    let card = cards.asked.last().unwrap().0.clone();
+    let before = log_len(&run);
+    cards.answer_last(by_hand("end"));
+    advance(&run, now, &mut cards).unwrap();
+    let l = lines(&run, before + 1);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(
+        (
+            &l[0]["seq"],
+            &l[0]["event"],
+            &l[0]["by"],
+            &l[0]["card"],
+            &l[0]["via"]
+        ),
+        (
+            &json!(2),
+            &json!("stopped"),
+            &json!("owner"),
+            &json!(card),
+            &json!("shell")
+        )
+    );
+    assert!(l[0]["note"]
+        .as_str()
+        .is_some_and(|n| n.starts_with("its record has 1 problem")));
+    let st = run.state().unwrap();
+    assert_eq!(st.status(), "halted");
+    assert!(st.halt.as_ref().is_some_and(|h| h.ended));
+    assert_eq!(
+        st.stopped.as_ref().map(|s| s.card.as_str()),
+        Some(card.as_str())
+    );
+    // a second answer writes nothing
+    for _ in 0..2 {
+        assert!(advance(&run, now, &mut cards).unwrap().is_empty());
+    }
+    assert_eq!(log_len(&run), before + 1);
+    // an answer through core ends nothing
+    let run = halted();
+    advance(&run, now, &mut cards).unwrap();
+    let asked = cards.asked.len();
+    cards.answer_last(Answer::Chose {
+        answer: "end".into(),
+        via: Some("core".into()),
+    });
+    advance(&run, now, &mut cards).unwrap();
+    assert_eq!(cards.asked.len(), asked + 1);
+    let st = run.state().unwrap();
+    assert!(st.stopped.is_none());
+    assert!(st.halt.as_ref().is_some_and(|h| !h.ended));
+}

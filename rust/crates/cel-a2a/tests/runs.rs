@@ -443,7 +443,7 @@ fn input_required_is_the_owners_card_and_only_his_answer_resumes_the_task_in_its
 }
 
 #[test]
-fn a_parked_or_halted_run_asks_on_the_owners_card_and_one_ended_for_good_fails() {
+fn a_parked_or_halted_run_asks_on_the_owners_card_and_one_he_ends_is_canceled() {
     let ws = Ws::new("parked");
     let now = t0();
     let mut cards = Decide::default();
@@ -481,7 +481,8 @@ fn a_parked_or_halted_run_asks_on_the_owners_card_and_one_ended_for_good_fails()
     );
 
     // a line that is not its next event halts it: working until the card
-    // about its record is filed, then asking on it; ended for good, failed
+    // about its record is filed, then asking on it; his end on that card,
+    // named in its record, cancels it
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(run.events_path())
@@ -504,12 +505,42 @@ fn a_parked_or_halted_run_asks_on_the_owners_card_and_one_ended_for_good_fails()
     )));
     cards.answer_last("end", "shell");
     advance(&run, now, &mut cards).unwrap();
+    let card = cards.asked.last().unwrap().0.clone();
+    let st = run.state().unwrap();
+    assert_eq!(
+        st.stopped
+            .as_ref()
+            .map(|s| (s.by.as_str(), s.card.as_str())),
+        Some(("owner", card.as_str()))
+    );
+    let mut old = t.clone();
     runs::observe(&mut t).unwrap();
-    assert_eq!(t.state, store::FAILED);
+    assert_eq!(
+        (t.state.as_str(), t.status_text.as_str()),
+        (
+            store::CANCELED,
+            format!(
+                "The owner stopped widget run {} on his decision card {card}; its record had problems, and is kept as it was.",
+                run.id()
+            )
+            .as_str()
+        )
+    );
+    // a record ended so before its end was named in it reads as it did:
+    // halted for good, failed
+    let lines: Vec<String> = std::fs::read_to_string(run.events_path())
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("\"stopped\""))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(run.events_path(), lines.concat()).unwrap();
+    runs::observe(&mut old).unwrap();
+    assert_eq!(old.state, store::FAILED);
     assert!(
-        t.status_text.contains("is halted for good"),
+        old.status_text.contains("is halted for good"),
         "{}",
-        t.status_text
+        old.status_text
     );
 }
 
