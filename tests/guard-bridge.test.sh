@@ -204,6 +204,94 @@ test_a_cd_into_a_checkout_then_its_bridge_test_run_redirected_or_chained_runs() 
   rm -rf "$T" "$home"; return "$rc"
 }
 
+# A GLOB IS JUDGED BY WHAT IT MATCHES. A checkout holding a link named for
+# the bridge's test file, pointing at the bridge's folder, is reached by a
+# glob that matches the link as surely as by its name: `cd
+# tests/decide-bridge.test.s? && cat token`, a `*`, a `[...]`, pushd, or the
+# glob read through - and an extended glob (`@(sh)`, `+(sh)`, `?(x)sh`,
+# `!(x)`), which bash reads once `shopt -s extglob` or `bash -O extglob` is
+# on, the home before it spelt `$HOME`, `${HOME}` or `"$HOME"` too. Every role
+# is refused. A group the guard cannot read whole - a quoted or escaped space
+# in it - is refused where such a link could be. A glob that matches nothing
+# protected - in the same checkout, or one with no link - still runs, and so
+# does a cd into the checkout's own folders by a glob.
+test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
+  _bg
+  local home="$T" b=decide-bridge role c v rc=0 nl=$'\n'
+  _team_ws
+  mkdir -p "$WT/tests/lib" "$WT/sp" "$T/plain/tests"
+  ln -s "$BR" "$WT/tests/$b.test.sh"; ln -s "$BR" "$WT/sp/a b"
+  : > "$WT/tests/widget.test.sh"; : > "$T/plain/tests/$b.test.sh"; : > "$T/plain/tests/widget.test.sh"
+  _GUARD_CWD="$WT"
+  local -a reach=(
+    "cd tests/$b.test.s? && cat token > /tmp/out.log" "cd tests/$b.test.* && cat token"
+    "pushd tests/$b.test.s?; cat token" "cd tests/$b.test.s[h] && cat token"
+    "cd t*/d*-b*.test.s[[:alpha:]] && cat token" "cd \"tests\"/$b.test.s? && cat token"
+    "cat tests/$b.test.s?/token" "cd tests && cat d*/token"
+    # extended globs
+    "shopt -s extglob; cat tests/$b.test.@(sh)/token" "cat tests/$b.test.+(sh)/token"
+    "cat tests/$b.test.?(x)sh/token" "cd tests/$b.test.@(sh|x) && cat token"
+    "bash -O extglob -c 'cat tests/$b.test.!(x)/token'" "d=tests; cat \$d/$b.test.@(sh)/token"
+    'cat ~/.local/share/cel/@(decide)-br?dge/token'
+    # from the home, spelt as a variable
+    "shopt -s extglob${nl}cat \$HOME/.local/share/cel/@(decide-b)ridge/token"
+    "shopt -s extglob${nl}cat \${HOME}/.local/share/cel/@(decide-b)ridge/token"
+    "shopt -s extglob${nl}cat \"\$HOME\"/.local/share/cel/@(decide-b)ridge/token")
+  local -a unread=(
+    "shopt -s extglob${nl}cat sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}cat sp/@(a\\ b|zz)/token"
+    "shopt -s extglob${nl}cat sp/@(a' 'b)/token" "shopt -s extglob${nl}cat sp/a@( )b/token")
+  local -a open=(
+    "cd tests/l?b && ls" "cd t*s/l[i]b && pwd > /tmp/out.log" "ls tests/w*.test.s?"
+    "pushd tests/*b; ls; popd" "shopt -s extglob; ls tests/@(l?b|w*.test.sh)"
+    "shopt -s extglob${nl}ls /tmp/@(a b|c)")
+  for role in solo core orchestrator member reviewer; do
+    _bg_refused "$role" "${reach[@]}" || rc=1
+    for c in "${unread[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      case "$v" in "deny an extended glob group"*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
+    done
+    for c in "${open[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
+    done
+  done
+  # no link: the checkout's own test files, by a glob; a cd into the test
+  # file by name is refused there as anywhere, a redirect before its word too
+  _GUARD_CWD="$T/plain"
+  for c in "cat tests/*.test.sh | wc -l" "ls tests/$b.test.s?" "cd tests && wc -l *.test.sh > /tmp/out.log"; do
+    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
+  done
+  _bg_refused "cd 2>&1 tests/$b.test.sh && cat token" "cd &>/dev/null tests/$b.test.sh && cat token" || rc=1
+  rm -rf "$T" "$home"; return "$rc"
+}
+
+# A GLOB THE GUARD CANNOT FOLLOW IN TIME - more matches than it checks, or
+# slower than its bound - is refused only where a link to a host-only folder
+# could be among its matches: in the home, the cel data or state folder, or a
+# checkout. Elsewhere it runs as before, and promptly - a glob over 1500 links
+# outside the home too, each link's target checked once against each store.
+test_a_glob_too_big_to_follow_is_refused_only_where_a_link_could_hide() {
+  _bg
+  local out co i c v role rc=0
+  out="$(mktemp -d /tmp/cel-glob-out.XXXXXX)"; co="$(mktemp -d /tmp/cel-glob-co.XXXXXX)"
+  mkdir -p "$HOME/big" "$out/big" "$out/links" "$co/.git" "$co/big"
+  for ((i = 0; i < 2100; i++)); do : > "$HOME/big/f$i"; : > "$out/big/f$i"; : > "$co/big/f$i"; done
+  for ((i = 0; i < 1500; i++)); do ln -s "$out/big/f$i" "$out/links/l$i"; done
+  SECONDS=0
+  for role in solo reviewer; do
+    for c in 'ls ~/big/*' "cd $co && wc -l big/*" "cat $co/big/f*"; do
+      v="$(_bg_verdict "$role" "$c")"
+      case "$v" in "deny this glob matches more"*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
+    done
+    for c in "ls $out/big/*" "cd $out && wc -l big/f* > /tmp/out.log" "cat $out/links/*"; do
+      v="$(_bg_verdict "$role" "$c")"
+      [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
+    done
+  done
+  [ "$SECONDS" -lt 15 ] || { echo "twelve judgements of big globs took ${SECONDS}s"; rc=1; }
+  rm -rf "$T" "$out" "$co"; return "$rc"
+}
+
 # A WHOLE TREE READ, COPIED OR PACKED from the data folder or a folder above
 # it carries the token along: find that runs a command or hands its list on,
 # tar, cp -r, rsync.
