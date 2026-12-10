@@ -311,7 +311,10 @@ refuses:
   joined from pieces (`dec""ide-bridge`, `$d-bridge`), a symlink that
   already exists, a path that climbs back out of `logs/..`;
 * a glob that could match it, however the folder before it is spelt
-  (`"$HOME"/.local/share/cel/*/token`);
+  (`"$HOME"/.local/share/cel/*/token`), and a glob whose matches on disk
+  lead into it: `cd tests/decide-bridge.test.s? && cat token`, where that
+  test file is a link to the bridge's folder, is refused as the link's own
+  name is;
 * a path under the cel data folder with a part the line gives no value for
   (`.../cel/$x/token`, a `$(...)`, xargs' `{}`): that fails closed;
 * a command that reads, copies or packs a whole tree, given the bridge's
@@ -363,6 +366,13 @@ That is a tripwire, not a wall. As the same user, an agent could still:
   folder an earlier call left in its shell, a file of names read later
   (`xargs -a list cat`), a variable set before the agent started. A line
   says nothing of those unless it also names the data folder;
+* **cd into a link that does not exist yet, spelt so the name rule does not
+  read it** - a cd into a link named for the bridge's test file is refused
+  by name even before the link exists, but not when the folder word is
+  quoted with a `;` or `&` inside it (`cd "x;y/../tests/<it>"`), comes from
+  `set --` (`cd "$1"`), or is xargs' `-I` mark. Once the link exists, each
+  of these is refused by where the word points; before, only a program the
+  guard does not read could have made the link on the same line;
 * **use a reader the guard does not judge** - codex, which has no guard at
   all; a tool with no adapter (an MCP server's own file tools); a link
   under a skills folder searched through omp's `skill://`; also an archiver

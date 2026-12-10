@@ -1,0 +1,3 @@
+### Fixed
+- The guard judges a glob by what it matches on disk (b81): in a checkout where a file is a link to the decide bridge's folder, `cd tests/decide-bridge.test.s? && cat token`, a `*` or `[...]` in its place, `pushd`, or `cat tests/decide-bridge.test.s?/token` is refused for every agent, as the link's own name already was. The same holds for the other host-only folders the guard keeps (the sandbox keys, core's A2A state, the step keys, a team's launch tokens). A glob that matches nothing protected runs as before.
+- A cd into a file named for the decide bridge's test is refused by name with a redirection before its folder word too (`cd 2>&1 tests/decide-bridge.test.sh`).

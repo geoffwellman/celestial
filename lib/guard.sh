@@ -1181,10 +1181,14 @@ _guard_names_bridge_state() { # <command-or-path> - the literal spelling
   # a "test file" that is a folder - gone into or read through - is a link.
   # The cd's words end with its command: the line spelt out has one command
   # to a line, and `cd <checkout>` above a run of the test is no cd into it;
-  # a backslash-newline joins a command's words, as bash joins them.
+  # a backslash-newline joins a command's words, as bash joins them, and a
+  # redirection's `&` (2>&1, &>) splits none (as _guard_walk folds them).
   [[ "$1" == *decide-bridge.test.sh/* ]] && return 0
+  local s="${1//$'\\\n'/}" f='[0-9]*>&[0-9-]+'
+  while [[ "$s" =~ $f ]]; do s="${s/"${BASH_REMATCH[0]}"/ }"; done
+  s="${s//&>/>}"
   local re='(^|[;&|({[:space:]])(cd|pushd)[[:blank:]]+([^;&|'$'\n'']*[[:blank:]])?[^;&|[:space:]]*decide-bridge\.test\.sh'
-  [[ "${1//$'\\\n'/}" =~ $re ]] && return 0
+  [[ "$s" =~ $re ]] && return 0
   _guard_unname_bridge_test "$1"; local c="$_GUB"
   [[ "$c" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
   # the folder's name as a path component of its own ("decide-bridge",
@@ -1844,8 +1848,42 @@ _guard_glob_reaches() { # <folder> <command> -> 0 when a glob word does
   done
   return 1
 }
+# What a glob word matches on disk that resolves elsewhere: a link named for
+# something harmless (tests/decide-bridge.test.sh -> the bridge's folder) is
+# reached by `tests/decide-bridge.test.s?`, a `*` or a `[...]` as by its
+# name. Matches are taken against the folder the word's command runs in and
+# resolved in one call; a match that is already its own resolved path is
+# left to the store's own glob rule (_guard_glob_reaches, which reads the
+# glob against the store's path), so a glob over hundreds of plain files is
+# one realpath, not a check per file - once per line: guard_classify empties
+# the cache (_GUARD_GM) and every store's rule shares it. A word the line
+# gives no value for ($, `) or one under ~user is not expanded.
+declare -gA _GUARD_GM=()
+_guard_glob_matches() { # <folder> <glob word> -> _GGM: each match's resolved path that differs
+  local w="$2" k="$1"$'\t'"$2" ng=0 fg=0 i
+  local -a m r
+  _GGM=()
+  [ -n "$1" ] && [ "$1" != '?' ] || return 0
+  case "$w" in *'$'*|*'`'*|'~'[!/]*) return 0 ;; esac
+  if [ -z "${_GUARD_GM[$k]+x}" ]; then
+    case "$w" in '~') w="$HOME" ;; '~/'*) w="$HOME/${w#'~/'}" ;; /*) ;; *) w="${1%/}/$w" ;; esac
+    shopt -q nullglob && ng=1; shopt -q failglob && fg=1
+    shopt -s nullglob; shopt -u failglob
+    local -; set +f
+    # shellcheck disable=SC2206 # the glob is the point
+    local IFS=; m=($w)
+    [ "$ng" = 1 ] || shopt -u nullglob; [ "$fg" = 0 ] || shopt -s failglob
+    _GUARD_GM[$k]=""
+    if [ "${#m[@]}" -gt 0 ]; then
+      mapfile -t r < <(realpath -m -- "${m[@]}" 2>/dev/null)
+      for i in "${!r[@]}"; do [ "${r[i]}" = "${m[i]}" ] || _GUARD_GM[$k]+="${r[i]}"$'\n'; done
+    fi
+  fi
+  [ -z "${_GUARD_GM[$k]}" ] || mapfile -t _GGM <<< "${_GUARD_GM[$k]%$'\n'}"
+}
 # Does any word of the command, resolved against the directories it may run
-# in, satisfy <predicate> (a function of one absolute path)?
+# in, satisfy <predicate> (a function of one absolute path)? A glob word is
+# judged by each match on disk that resolves elsewhere (_guard_glob_matches).
 _guard_cmd_reaches() { # <predicate> <command> -> 0 when one does
   local pred="$1"; shift
   local i w c d r k
@@ -1865,7 +1903,8 @@ _guard_cmd_reaches() { # <predicate> <command> -> 0 when one does
         [ -n "$c" ] && [[ "$c" != -* ]] || continue
         for d in "${ds[@]}"; do
           k="$d"$'\t'"$c"; [ -z "${seen[$k]+x}" ] || continue; seen[$k]=1
-          _guard_norm "$d" "$c" && abs+=("$_GN")
+          if [[ "$c" == *[*?[]* ]]; then _guard_glob_matches "$d" "$c"; abs+=("${_GGM[@]}")
+          else _guard_norm "$d" "$c" && abs+=("$_GN"); fi
         done
       done
     done
@@ -3118,6 +3157,7 @@ guard_classify() { # <role> <command>
   # tripwires that look for a NAME anywhere in the text - the forge token,
   # lib/forge.sh, the suite's environment, a team launch token, the sandbox
   # state - read every character of it as written, heredoc bodies included.
+  _GUARD_GM=()   # what a glob matches is read afresh for each line
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"
   # Every role, `other` included (a reviewer stands outside any workspace).

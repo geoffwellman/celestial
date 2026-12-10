@@ -204,6 +204,46 @@ test_a_cd_into_a_checkout_then_its_bridge_test_run_redirected_or_chained_runs() 
   rm -rf "$T" "$home"; return "$rc"
 }
 
+# A GLOB IS JUDGED BY WHAT IT MATCHES. A checkout holding a link named for
+# the bridge's test file, pointing at the bridge's folder, is reached by a
+# glob that matches the link as surely as by its name: `cd
+# tests/decide-bridge.test.s? && cat token`, a `*`, a `[...]`, pushd, or the
+# glob read through. Every role is refused. A glob that matches nothing
+# protected - in the same checkout, or one with no link - still runs, and so
+# does a cd into the checkout's own folders by a glob.
+test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
+  _bg
+  local home="$T" b=decide-bridge role c v rc=0
+  _team_ws
+  mkdir -p "$WT/tests/lib" "$T/plain/tests"
+  ln -s "$BR" "$WT/tests/$b.test.sh"
+  : > "$WT/tests/widget.test.sh"; : > "$T/plain/tests/$b.test.sh"; : > "$T/plain/tests/widget.test.sh"
+  _GUARD_CWD="$WT"
+  local -a reach=(
+    "cd tests/$b.test.s? && cat token > /tmp/out.log" "cd tests/$b.test.* && cat token"
+    "pushd tests/$b.test.s?; cat token" "cd tests/$b.test.s[h] && cat token"
+    "cd t*/d*-b*.test.s[[:alpha:]] && cat token" "cd \"tests\"/$b.test.s? && cat token"
+    "cat tests/$b.test.s?/token" "cd tests && cat d*/token")
+  local -a open=(
+    "cd tests/l?b && ls" "cd t*s/l[i]b && pwd > /tmp/out.log" "ls tests/w*.test.s?"
+    "pushd tests/*b; ls; popd")
+  for role in solo core orchestrator member reviewer; do
+    _bg_refused "$role" "${reach[@]}" || rc=1
+    for c in "${open[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
+    done
+  done
+  # no link: the checkout's own test files, by a glob; a cd into the test
+  # file by name is refused there as anywhere, a redirect before its word too
+  _GUARD_CWD="$T/plain"
+  for c in "cat tests/*.test.sh | wc -l" "ls tests/$b.test.s?" "cd tests && wc -l *.test.sh > /tmp/out.log"; do
+    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
+  done
+  _bg_refused "cd 2>&1 tests/$b.test.sh && cat token" "cd &>/dev/null tests/$b.test.sh && cat token" || rc=1
+  rm -rf "$T" "$home"; return "$rc"
+}
+
 # A WHOLE TREE READ, COPIED OR PACKED from the data folder or a folder above
 # it carries the token along: find that runs a command or hands its list on,
 # tar, cp -r, rsync.
