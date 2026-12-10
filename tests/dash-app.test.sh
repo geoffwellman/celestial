@@ -603,6 +603,55 @@ test_dash_app_pipelines_read_check_and_save_through_cel() {
   _da_down
 }
 
+# START RUN, through the real `cel pipeline run start` and the real server,
+# on the sample workspace: the owner's dashboard makes the owner's ask a run
+# of widget at its first step, started and written by owner; refused without
+# the page's token, for a product with no pipeline file, and when the
+# dashboard is an agent's - no run made for any of them.
+test_dash_app_pipelines_start_run_through_cel() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local R="$SAMPLE_WS/.cel/runs/widget" ask tok before id i
+  ask='{"ws": "sample", "product": "widget", "request": "Export the audit log"}'
+  before="$(ls "$R")"
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  # refused without the page's token, and for a product with no file
+  assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask")" 403 || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/pipeline/start '{"ws": "sample", "product": "gadget", "request": "Export the audit log"}' "$tok")" 403 || { _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "cel pipeline run start: gadget has no pipeline file" || { _da_down; return 1; }
+  assert_eq "$(ls "$R")" "$before" || { _da_down; return 1; }
+  # the owner's dashboard: a run at widget's first step, his
+  assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  id="$(jq -r .id "$T/body")"
+  assert_eq "$(jq -c '[.ws, .product, .at]' "$T/body")" '["sample","widget","intake"]' || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id" --json | jq -c '[.status, .at, .start, .created_by, .input.request]')" \
+    '["new","intake","owner","owner","Export the audit log"]' || { _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # a dashboard an agent started starts nothing: cel refuses its agent
+  before="$(ls "$R")"
+  CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "starting a run of widget from an ask is the owner's, and this is an agent (widget-orch) - no run started" || { _da_down; return 1; }
+  assert_eq "$(ls "$R")" "$before" || { _da_down; return 1; }
+  _da_down
+}
+
 # THE CANVAS VIEW, in a real browser against the real server and `cel`: the
 # sample workspace's gadget has no file, so its canvas draws Celestial's
 # documented example (six steps, the end nodes, each rule labelled, the
