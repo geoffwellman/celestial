@@ -123,7 +123,8 @@ box later never makes a run that names it unreadable; the step finds out
 when it starts.
 
 `validate --json` gives the owner as written (`"owner": "shared:reviewer"`),
-so the dashboard's Pipelines screen shows it unchanged.
+and the dashboard's Pipelines screen names it as the box declares it
+([On the dashboard](#on-the-dashboard)).
 
 ## A job's session
 
@@ -393,8 +394,9 @@ its words ("Could not read the shared agents: ..."), never drawn as none.
 The panel is read only: stopping and starting an agent stays yours, from
 your shell.
 
-In a run, a step a shared agent owns names it as the box declares it -
-`shared:reviewer, a shared reviewer` (or `a shared QA agent`; `a shared
-agent` when the box no longer declares it) - and, while its job is queued,
-the step reads `queued` and gives `cel pipeline run show`'s line on where
-its job stands, or what it waits for while you have stopped the agent.
+On the Pipelines screen and in a run, a step a shared agent owns names it
+as the box declares it - `shared:reviewer, a shared reviewer` (or `a
+shared QA agent`; `a shared agent` when the box no longer declares it, or
+its list could not be read). In a run, while its job is queued, the step
+reads `queued` and gives `cel pipeline run show`'s line on where its job
+stands, or what it waits for while you have stopped the agent.

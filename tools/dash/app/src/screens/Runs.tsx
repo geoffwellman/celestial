@@ -16,6 +16,7 @@ import {
   mail,
   parseRunKey,
   runKey,
+  sharedOwner,
   usePane,
   useRun,
   useRuns,
@@ -62,14 +63,11 @@ const STATE_WORD: Record<Step["state"], string> = {
   skipped: "skipped",
 }
 
-const KIND_WORD: Record<SharedAgent["kind"], string> = { reviewer: "a shared reviewer", qa: "a shared QA agent" }
-
 const whereOf = (s: Step) =>
   s.runs_on === "host" ? "host" : `sandbox · ${s.runs_on.sandbox} · ${s.runs_on.image} image${s.runs_on.size ? ` · ${s.runs_on.size}` : ""}`
 
 // Who does the step, as the strip says it: the agent, the command or the
-// decision. A shared agent's kind is the box's declaration of it, when the
-// box still declares it.
+// decision.
 function ownerOf(s: Step, product: string, shared: SharedAgent[]) {
   if (s.kind === "script") return s.run ?? "a command"
   if (s.kind === "decision") {
@@ -78,10 +76,7 @@ function ownerOf(s: Step, product: string, shared: SharedAgent[]) {
   }
   if (s.lifespan === "long-lived") {
     if (s.owner === "product-agent") return `${product} product agent`
-    if (s.owner?.startsWith(SHARED)) {
-      const a = shared.find((x) => SHARED + x.name === s.owner)
-      return `${s.owner}, ${a ? KIND_WORD[a.kind] : "a shared agent"}`
-    }
+    if (s.owner?.startsWith(SHARED)) return sharedOwner(s.owner, shared)
     return `${s.owner}, a recurring job`
   }
   return `one-time agent · ${s.runs_on === "host" ? "host" : `sandbox ${s.runs_on.sandbox}`}`

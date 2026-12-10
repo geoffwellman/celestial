@@ -272,6 +272,16 @@ export const usePane = (r: RunRef | null, step: string | null) =>
 export const useShared = (ask: boolean) => usePoll<SharedFeed>(ask ? "/api/v2/shared" : null)
 export const SHARED = "shared:"
 
+const KIND_WORD: Record<SharedAgent["kind"], string> = { reviewer: "a shared reviewer", qa: "a shared QA agent" }
+
+// A step's shared owner as the box declares it ("shared:reviewer, a shared
+// reviewer"); "a shared agent" when the box no longer declares it, or its
+// list could not be read. The Runs and Pipelines screens both say it so.
+export function sharedOwner(owner: string, agents: SharedAgent[]) {
+  const a = agents.find((x) => SHARED + x.name === owner)
+  return `${owner}, ${a ? KIND_WORD[a.kind] : "a shared agent"}`
+}
+
 // `<ws>/<product>/<id>`, the run's place in the page's address
 export const runKey = (r: RunRef) => `${r.ws}/${r.product}/${r.id}`
 export function parseRunKey(key: string | null): RunRef | null {
