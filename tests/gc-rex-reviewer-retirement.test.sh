@@ -1236,7 +1236,7 @@ test_stop_reviewer_reconciles_a_reviewer_whose_runtime_and_terminal_are_gone() {
   local rc=0
   _rr_stop --dry-run || rc=$?
   assert_eq "$rc" 0 || return
-  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'eligible runtime_already_ended' || return
+  assert_eq "$(jq -r '[.status, .reason, .terminal] | join(" ")' "$RR_T/stop.out")" 'eligible runtime_already_ended gone' || return
   assert_contains "$(cat "$RR_T/stop.err")" 'would reconcile: runtime already ended' || return
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
   rc=0; _rr_stop || rc=$?
@@ -1251,12 +1251,55 @@ test_stop_reviewer_reconciles_a_reviewer_whose_runtime_and_terminal_are_gone() {
   _rr_preserved
 }
 
-# Alive, or not provably ended, is today's answer, and the row stays: a
-# runtime that still runs (its terminal gone or not), a terminal Rex still
-# shows (a shell restored in its place), a Rex that does not answer.
-test_stop_reviewer_keeps_its_answer_while_the_runtime_lives_or_its_terminal_may() {
+# A REVIEWER THAT DIED WITH THE BOX: its PID generation exited, and the
+# terminal a restarted Rex server restored in its place is still shown -
+# holding only the finished program (Rex omits child and foreground and
+# records the last exit). `cel agent stop reviewer` (`cel gc
+# retire-reviewer`) answered unknown (runtime_generation_exited) and kept the
+# row that refused every relaunch; it reconciles it now, its PR still open:
+# only the row goes, the receipt, native session and verdict stay, nothing is
+# closed, its forge is not asked, and the reconcile is recorded beside the
+# retirement proofs.
+test_stop_reviewer_reconciles_a_reviewer_whose_runtime_died_with_its_terminal_still_shown() {
+  export RR_WINDOW=1
   _rr_fixture
-  local rc=0
+  _rr_set '.windowScope=true | .prState="OPEN"'
+  _rr_no_roster
+  _rr_end_runtime
+  local rc=0 record
+  _rr_stop --dry-run || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason, .terminal] | join(" ")' "$RR_T/stop.out")" 'eligible runtime_already_ended finished 0' || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'would reconcile: runtime already ended' || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'its terminal shows only its finished program (exit 0)' || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  ! compgen -G "$CEL_REX_STATE/retirements/*" >/dev/null || { echo 'a dry run recorded a reconcile'; return 1; }
+  rc=0; _rr_stop || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason, .terminal, .pane] | join(" ")' "$RR_T/stop.out")" "reconciled runtime_already_ended finished 0 $RR_PANE" || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'reconciled: runtime already ended' || return
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  [ -f "$RR_RECEIPT" ] || return 1
+  assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+  record="$(jq -r .evidence "$RR_T/stop.out")"
+  assert_eq "$record" "$CEL_REX_STATE/retirements/reconciled/$RR_ALIAS-$RR_PID-$RR_PID_START.json" || return
+  jq -e --arg n "$RR_NATIVE" --arg h "${RR_NATIVE_BEFORE%% *}" --argjson pid "$RR_PID" \
+    '.stage == "reconciled" and .reason == "runtime_already_ended" and .terminal == "finished 0" and .pr == "71"
+     and .receipt.identity.pid == $pid and .native.path == $n and .native.sha256 == $h' "$record" >/dev/null || { cat "$record"; return 1; }
+  # nothing closed or killed, its forge never asked
+  assert_eq "$(jq -s '[.[] | select((.cmd == "rex" and ((.args | index("kill")) or (.args | index("close")))) or .cmd == "gh")] | length' "$RR_T/calls.jsonl")" 0 || return
+  _rr_preserved || return
+  unset RR_WINDOW
+}
+
+# Everything else gets the answer it got before, and the row stays: a runtime
+# that still runs (the answer of its PR; or, with Rex not answering, never a
+# reconcile), and - its runtime ended - a terminal running something after
+# it, a terminal whose exit Rex did not record, a Rex that does not answer,
+# a receipt that cannot be read.
+test_stop_reviewer_keeps_its_answer_while_the_runtime_lives_or_its_end_is_unproven() {
+  _rr_fixture
+  local rc=0 condition
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN" | .sessionGone=true'
   _rr_stop || rc=$?
@@ -1264,18 +1307,52 @@ test_stop_reviewer_keeps_its_answer_while_the_runtime_lives_or_its_terminal_may(
   assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected pull_request_open' || return
   _rr_kept || return
   _rr_no_roster
+  _rr_set '.prState="MERGED" | .sessionGone=false | .inspectFailure=true | .listFailure=true'
+  rc=0; _rr_stop || rc=$?
+  [ "$rc" != 0 ] || { cat "$RR_T/stop.out"; return 1; }
+  [ "$(jq -r .status "$RR_T/stop.out")" != reconciled ] || return 1
+  _rr_kept || return
   _rr_end_runtime
-  _rr_set '.prState="MERGED" | .sessionGone=false'
+  for condition in '.replacementAfterExit=true' '.unknownLastExit=true' '.inspectFailure=true | .listFailure=true'; do
+    _rr_set '.inspectFailure=false | .listFailure=false | .replacementAfterExit=false | .unknownLastExit=false'
+    _rr_set "$condition"
+    rc=0; _rr_stop || rc=$?
+    assert_eq "$rc" 2 || { echo "$condition"; return 1; }
+    assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown runtime_generation_exited' || { echo "$condition"; return 1; }
+    assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || { echo "$condition"; return 1; }
+    ! grep -q reconcile "$RR_T/stop.err" || { echo "$condition"; return 1; }
+  done
+  _rr_set '.inspectFailure=false | .listFailure=false'
+  printf 'not json\n' > "$RR_RECEIPT"
   rc=0; _rr_stop || rc=$?
   assert_eq "$rc" 2 || return
-  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown runtime_generation_exited' || return
+  [ "$(jq -r .status "$RR_T/stop.out")" = unknown ] || return 1
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  _rr_set '.inspectFailure=true | .listFailure=true'
+  ! compgen -G "$CEL_REX_STATE/retirements/reconciled/*" >/dev/null || return 1
+  _rr_preserved
+}
+
+# A process the dead runtime started that outlived it (a tool's job) still
+# carries its launch: the row stays until that ends too, then it reconciles.
+test_stop_reviewer_keeps_a_dead_reviewer_while_a_process_it_started_runs_on() {
+  export RR_JOB=1
+  _rr_fixture
+  _rr_no_roster
+  local job rc=0 i
+  job="$(cat "$RR_T/job.pid")"
+  kill -9 "$RR_PID"; wait "$RR_PID" 2>/dev/null || true
+  kill -0 "$job" || return 1
+  _rr_stop || rc=$?
+  assert_eq "$rc" 2 || { kill "$job"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown runtime_generation_exited' || { kill "$job"; return 1; }
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || { kill "$job"; return 1; }
+  kill "$job"
+  for ((i = 0; i < 100; i++)); do [ -e "/proc/$job" ] || break; sleep .05; done
   rc=0; _rr_stop || rc=$?
-  assert_eq "$rc" 2 || return
-  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  ! grep -q reconcile "$RR_T/stop.err" || return 1
-  [ -f "$RR_RECEIPT" ] || return 1
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out"; return 1; }
+  assert_eq "$(jq -r '[.status, .terminal] | join(" ")' "$RR_T/stop.out")" 'reconciled finished 0' || return
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  unset RR_JOB
   _rr_preserved
 }
 

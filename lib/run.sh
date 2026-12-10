@@ -1402,6 +1402,48 @@ _run_reviewer_owned() { # <agents-json> <pane> <wsdir> <repo> <pr>; dies unless 
     || die "cel agent start reviewer: the live reviewer for $4#$5 in pane $2 cannot be proven to be this workspace's, and another workspace has $4; no checkout changed"
 }
 
+# A RECORDED REVIEWER THAT IS NOT LIVE is replaced only when its runtime is
+# provably gone: its Rex receipt names its row's pane, its PID generation has
+# exited, and the one targeted retirement (`cel gc retire-target`, the same
+# `cel agent stop reviewer` and the Rex restore run) reconciles it - Rex says
+# its run in its terminal ended and nothing carries it on (rust/crates/cel-gc
+# retire.rs). Only its row goes; its receipt, checkout, native session and
+# verdicts stay, and the reconcile is recorded. A dry run asks the same and
+# changes nothing. Anything else - a live, missing or unreadable receipt, a
+# Herdr row, Rex not answering, a terminal still running something, a
+# process that outlived the runtime - keeps the row: 1, _RUN_RECONCILE_WHY
+# saying why.
+_run_reviewer_reconcile() { # <wsdir> <repo> <pr> <focus> <kind> <pane> <agent> <dry-run 0|1> <who>
+  local f rr rc=0 status reason terminal evidence
+  _RUN_RECONCILE_WHY=""
+  f="$(_rex_file "$7")"
+  if [[ "$6" != rex/* ]] || [ ! -f "$f" ] || [ -L "$f" ] || ! _rex_receipt_valid "$f" \
+     || [ "$(jq -r '.pane_id // ""' "$f" 2>/dev/null)" != "$6" ]; then
+    _RUN_RECONCILE_WHY="no Rex receipt of its own shows how it ended"; return 1
+  fi
+  if _rex_live "$f"; then
+    _RUN_RECONCILE_WHY="its runtime still runs (pid $(jq -r .pid "$f"))"; return 1
+  fi
+  rr="$(_rex_cel gc retire-target "$1" "$2" "$3" "$8" "$4" "$5" 2>/dev/null)" || rc=$?
+  IFS=$'\x1f' read -r status reason terminal evidence < <(jq -r 'if type == "object" then [.status, .reason, .terminal, .evidence]
+    | map(if type == "string" then . else "" end) else ["", "", "", ""] end | join("\u001f")' <<<"${rr:-null}" 2>/dev/null) || true
+  if [ "$rc" = 0 ] && [ "$reason" = runtime_already_ended ] && [ -n "$terminal" ]; then
+    case "$terminal" in
+      'finished '*) terminal="its terminal shows only its finished program, exit ${terminal#finished }" ;;
+      *) terminal="its terminal is $terminal" ;;
+    esac
+    if [ "$8" = 1 ] && [ "$status" = eligible ]; then
+      c_ok "$9 is not live: its runtime already ended ($terminal) - its row would be reconciled (receipt, checkout, native session and verdicts kept) and a fresh one started"
+      return 0
+    elif [ "$8" != 1 ] && [ "$status" = reconciled ]; then
+      c_ok "$9 was not live: its runtime already ended ($terminal) - its row was reconciled (receipt, checkout, native session and verdicts kept; recorded in $evidence); starting a fresh one"
+      return 0
+    fi
+  fi
+  _RUN_RECONCILE_WHY="its retirement answered ${status:-nothing}${reason:+: $reason}"
+  return 1
+}
+
 reviewers_write() { # <json-array> - the whole file, under the lock
   reviewers_update --argjson rows "$1" '$rows'
 }
@@ -4012,9 +4054,13 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         recorded_agent="$(printf '%s' "$existing" | jq -r '.agent // ""')"
         [ -n "$recorded_agent" ] || die 'cel agent start reviewer: recorded reviewer identity is incomplete'
         recorded_live="$(printf '%s' "$reviewer_roster" | jq -r --arg p "$recorded_pane" --arg a "$recorded_agent" '[.result.agents[] | select(.pane_id == $p and .name == $a)] | length')"
-        [ "$recorded_live" = 1 ] || die "cel agent start reviewer: recorded $rv_who is not confirmed live; reconcile its canonical retirement before relaunching"
-        c_ok "$rv_who is already running as $(printf '%s' "$existing" | jq -r '.agent // "?"') in pane $recorded_pane - reusing it"
-        return 0
+        if [ "$recorded_live" = 1 ]; then
+          c_ok "$rv_who is already running as $(printf '%s' "$existing" | jq -r '.agent // "?"') in pane $recorded_pane - reusing it"
+          return 0
+        fi
+        # Not live: a fresh one only when this one's runtime is provably gone.
+        _run_reviewer_reconcile "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind" "$recorded_pane" "$recorded_agent" "$dry_run" "$rv_who" \
+          || die "cel agent start reviewer: recorded $rv_who is not confirmed live, and it could not be reconciled ($_RUN_RECONCILE_WHY); reconcile its canonical retirement before relaunching"
       fi
       # Registry loss must not create a duplicate when a preserved round uses
       # a non-default checkout pathname. The canonical alias is another key.

@@ -108,10 +108,11 @@ agents are back, the restore takes each reviewer that died with the server:
    Rex proves nothing runs there (never a session found by its label), and
    it goes through the targeted retirement (`cel agent stop
    reviewer`, [below](#retire-a-completed-rex-reviewer-keep-its-evidence)).
-   With its PID generation exited and its Rex terminal gone, only its
-   registry row is dropped; its receipt, checkout, native session and verdicts
-   stay. One that cannot be proven ended is listed under "Not resumed" with
-   the two lines to run by hand.
+   With its PID generation exited and its run in Rex ended (its terminal
+   gone, or still shown holding only the finished program), only its
+   registry row is dropped; its receipt, checkout, native session and
+   verdicts stay, and the reconcile is recorded. One that cannot be proven
+   ended is listed under "Not resumed" with the two lines to run by hand.
 2. **Ask its forge** (`cel pr view`). A merged or closed PR's review is over:
    that reviewer is listed under "Left alone", saying why. A PR that cannot
    be read is listed under "Not resumed" with the line that relaunches it.
@@ -572,21 +573,40 @@ round, or an approval of an older head. Either way the reviewer's last
 finished turn must come after the last verdict it recorded, if it recorded
 one (`native_stop_not_after_verdict`), and retirement never changes a verdict.
 
-A reviewer whose runtime has already ended - a Rex server restart, a crash -
-has nothing left to retire, and its row would refuse every relaunch for its
-PR ("recorded reviewer ... is not confirmed live"). The targeted command
-**reconciles** it instead, and says `reconciled: runtime already ended`
-(status `reconciled`, reason `runtime_already_ended`; `eligible` with that
-reason on a dry run), when all of these hold, checked under its receipt's
-lock: its receipt is the row's, the PID generation it records (pid and start
-time) has exited, no retirement of that generation has begun, no launch for
-it is unresolved, and Rex says its terminal is gone (no window of its session
-holds its block, or the session is gone). Only the registry row goes; the
-receipt, checkout, native session and verdicts stay, and `cel agent start
-reviewer` then starts a fresh reviewer for the PR. A runtime still alive, a
-terminal Rex still shows (a shell restored in its place: once it runs
-nothing, `rex kill` it first), or a Rex that does not answer keeps the
-retirement's own answer.
+A reviewer whose runtime has already ended - a Rex server restart, a box
+reset, a crash - has nothing left to retire, and its row would refuse every
+relaunch for its PR. The targeted command **reconciles** it instead, whatever
+its PR's state, and says `reconciled: runtime already ended` (status
+`reconciled`, reason `runtime_already_ended`; `eligible` with that reason on
+a dry run), when all of these hold, checked under its receipt's lock: its
+receipt is the row's, the PID generation it records (pid and start time) has
+exited - the pid is gone, or now another process's - no retirement of that
+generation has begun, no launch for it is unresolved, Rex says that launch's
+run in its terminal has ended, and no process still carries the launch (one
+whose environment names its receipt: a tool's job or a background task that
+outlived it). Rex's word is one of two: its terminal is gone (no window of its
+session holds its block, or the session is gone), or the terminal it still
+shows holds only the finished program - Rex reports no child and no
+foreground there and records its last exit, which is how a Rex server that
+restarted restores an agent's terminal. The JSON names which (`terminal`:
+`gone` or `finished <exit status>`).
+
+Only the registry row goes; the receipt, checkout, native session and
+verdicts stay, nothing is closed and the PR's forge is not asked. The
+reconcile is recorded beside the retirement proofs, in
+`~/.local/state/cel/rex/retirements/reconciled/<alias>-<pid>-<pid start>.json`
+(`evidence` in the JSON): the basis, the receipt whole with its hash (a
+fresh launch writes over the receipt file), what Rex said of its terminal,
+and the native session's path, hash and size. `cel agent start reviewer`
+then starts a fresh reviewer for the PR - and given a PR whose recorded
+reviewer is not live, it runs this same reconcile first (a dry run asks it
+and changes nothing), then goes on to the fresh one. A runtime still alive
+(Rex answering or not), a terminal running anything after it (a shell
+started in the restored terminal: once it runs nothing, the reconcile can
+go ahead), a terminal whose exit Rex did not record, a Rex that does not
+answer, a receipt that cannot be read, or a process the runtime started that
+still runs keeps the retirement's own answer, and `cel agent start reviewer`
+starts no second reviewer beside it.
 
 After a successful merge, `cel pr land` retires that PR's Rex reviewer the
 same way. A reviewer it has to keep (still mid-turn, mail owed, proof

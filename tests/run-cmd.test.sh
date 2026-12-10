@@ -1363,70 +1363,137 @@ test_second_reviewer_for_the_same_pr_reuses_the_pane_and_adds_no_row() {
 
 # A Rex reviewer that went by other means (pane off the roster, its PID
 # generation exited, no retirement of ours in flight) left a row that refused
-# every relaunch for its PR. gc drops that row - only the row: the receipt
-# stays as evidence - and the next `cel agent start reviewer` launches.
+# every relaunch for its PR - here Rex does not answer, so `cel agent start
+# reviewer` cannot reconcile it itself. gc drops that row - only the row: the
+# receipt stays as evidence - and the next `cel agent start reviewer` launches.
 test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
-  _reviewer_gateway_fixture; _reviewers_fixture
-  printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
-  . "$CEL_ROOT/lib/registry.sh"
-  export CEL_REGISTRY="$T/registry.yaml"; registry_add alpha "$T" ""
-  export CEL_REX_STATE="$T/rex"; mkdir -m 700 "$CEL_REX_STATE"
-  local dead receipt="$T/rex/widget-pr-12-review.json" out rc=0
-  bash -c 'exit 0' & dead=$!; wait "$dead"
-  jq -n --arg ws "$T" --argjson pid "$dead" \
-    '{name:"widget-pr-12-review",agent:"pi",cwd:($ws+"/repos/widget"),role:"reviewer",workspace:$ws,repo:"widget",pr:"12",
-      pane_id:"rex/widget-review/terminal",backend:"rex",rex_session:"widget-review",rex_block:"terminal",
-      pid:$pid,pid_start:"1",agent_status:"idle"}' > "$receipt"
-  chmod 600 "$receipt"
-  reviewers_record "$T" widget 12 rex/widget-review/terminal widget-pr-12-review
-  reviewers_write "$(reviewers_rows | jq 'map(.backend="rex")')"
+  _rv_dead_rex_reviewer silent
+  local out rc=0
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
   _run_gc
   assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
-  [ -f "$receipt" ] || { echo "gc removed the Rex receipt"; _ws_gateway_clean; return 1; }
+  [ -f "$RV_RECEIPT" ] || { echo "gc removed the Rex receipt"; _ws_gateway_clean; return 1; }
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
     || { printf 'relaunch refused after gc: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
   assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
 
-# THE SAME BY HAND, WITHOUT WAITING FOR gc: a Rex server restart ended the
-# reviewer and took its terminal with it. `cel agent stop reviewer`
-# reconciles it (only its row goes; the receipt stays as evidence), and the
-# next `cel agent start reviewer` for the PR launches where it was refused.
+# THE SAME BY HAND, WITHOUT WAITING FOR gc: a Rex server restart (or a box
+# reset) ended the reviewer, and Rex either took its terminal with it or
+# restored it holding only the finished program. `cel agent stop reviewer`
+# reconciles it (only its row goes; the receipt stays as evidence, and the
+# reconcile is recorded), and the next `cel agent start reviewer` for the PR
+# launches a fresh one.
 test_reviewer_relaunches_after_stop_reconciles_a_rex_reviewer_whose_runtime_ended() {
+  local terminal out rc said
+  for terminal in gone finished; do
+    _rv_dead_rex_reviewer "$terminal"
+    said='its terminal is gone'
+    [ "$terminal" = gone ] || said='its terminal shows only its finished program (exit 0)'
+    rc=0; out="$("$CEL_ROOT/bin/cel" agent stop reviewer widget#12 --workspace alpha 2>&1)" || rc=$?
+    assert_eq "$rc" 0 || { echo "$terminal: $out"; _ws_gateway_clean; return 1; }
+    assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
+    assert_contains "$out" "$said" || { _ws_gateway_clean; return 1; }
+    assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
+    [ -f "$RV_RECEIPT" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
+    compgen -G "$T/rex/retirements/reconciled/widget-pr-12-review-*.json" >/dev/null || { echo "$terminal: no record"; _ws_gateway_clean; return 1; }
+    out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
+      || { printf 'relaunch refused after the reconcile: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
+    assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
+    _ws_gateway_clean
+  done
+}
+
+# A Rex reviewer of widget#12 recorded in the registry whose runtime died
+# (its pid an exited process's), and a Rex that says of its terminal
+# <terminal>: gone (no session), finished (still shown, holding only the
+# finished program, as a restarted server restores it), running (a program
+# runs there) or silent (Rex does not answer).
+_rv_dead_rex_reviewer() { # <gone|finished|running|silent>
   _reviewer_gateway_fixture; _reviewers_fixture
   printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
   . "$CEL_ROOT/lib/registry.sh"
   export CEL_REGISTRY="$T/registry.yaml"; registry_add alpha "$T" ""
   export CEL_REX_STATE="$T/rex" CEL_GC_RETIRE_STATE="$T/retire.json" CEL_REX_BIN="$T/bin/rex"
   mkdir -m 700 "$CEL_REX_STATE"
-  # Rex: the reviewer's session is gone
-  printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 1 ;; esac\n' "'{\"sessions\":[]}'" > "$CEL_REX_BIN"
+  local block='{"session_id":"widget-review","windows":[{"window_id":"w","layers":[{"blocks":[{"block_id":"terminal"}]}]}]}' process
+  case "$1" in
+    gone) printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 1 ;; esac\n' "'{\"sessions\":[]}'" > "$CEL_REX_BIN" ;;
+    silent) printf '#!/bin/sh\nexit 1\n' > "$CEL_REX_BIN" ;;
+    *) [ "$1" = finished ] && process='{"last_exit":{"exit_code":0}}' || process='{"child":{"pid":1},"foreground":{"pid":1},"last_exit":null}'
+      printf '#!/bin/sh\ncase "$*" in *"session inspect widget-review"*) echo %s ;; *"block call process"*) echo %s ;; *) exit 1 ;; esac\n' \
+        "'$block'" "'$process'" > "$CEL_REX_BIN" ;;
+  esac
   chmod +x "$CEL_REX_BIN"
-  local dead receipt="$T/rex/widget-pr-12-review.json" out rc=0
+  local dead
+  RV_RECEIPT="$T/rex/widget-pr-12-review.json"
   bash -c 'exit 0' & dead=$!; wait "$dead"
   jq -n --arg ws "$T" --argjson pid "$dead" \
     '{name:"widget-pr-12-review",agent:"pi",cwd:($ws+"/repos/widget"),role:"reviewer",workspace:$ws,repo:"widget",pr:"12",
       pane_id:"rex/widget-review/terminal",backend:"rex",rex_session:"widget-review",rex_block:"terminal",
-      pid:$pid,pid_start:"1",agent_status:"idle"}' > "$receipt"
-  chmod 600 "$receipt"
+      pid:$pid,pid_start:"1",agent_status:"idle"}' > "$RV_RECEIPT"
+  chmod 600 "$RV_RECEIPT"
   reviewers_record "$T" widget 12 rex/widget-review/terminal widget-pr-12-review
   reviewers_write "$(reviewers_rows | jq 'map(.backend="rex")')"
-  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
-  [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
-  assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
-  rc=0; out="$("$CEL_ROOT/bin/cel" agent stop reviewer widget#12 --workspace alpha 2>&1)" || rc=$?
-  assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
-  assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
-  assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
-  [ -f "$receipt" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
+}
+
+# A REVIEWER THAT DIED WITH THE BOX, ITS ROW STILL THERE, ITS TERMINAL STILL
+# SHOWN: `cel agent start reviewer` refused it ("not confirmed live; reconcile
+# its canonical retirement") until the row was removed by hand. It reconciles
+# it itself now, through the same retirement `cel agent stop reviewer` runs,
+# and goes on to a fresh one: a dry run says so and previews the launch,
+# changing nothing; a real one drops only the row - the receipt and the record
+# of the reconcile stay - and goes on to read the PR (whose forge, here, does
+# not answer, so it stops there).
+test_reviewer_start_reconciles_a_recorded_reviewer_whose_runtime_died_and_starts_afresh() {
+  _rv_dead_rex_reviewer finished
+  local out rc=0
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
-    || { printf 'relaunch refused after the reconcile: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
+    || { printf 'a dead reviewer refused the relaunch: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "its runtime already ended (its terminal shows only its finished program, exit 0) - its row would be reconciled" || { _ws_gateway_clean; return 1; }
   assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
+  assert_eq "$(reviewers_rows | jq -r length)" 1 || { _ws_gateway_clean; return 1; }
+  ! compgen -G "$T/rex/retirements/*" >/dev/null || { echo 'a dry run recorded a reconcile'; _ws_gateway_clean; return 1; }
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 2>&1)" || rc=$?
+  assert_contains "$out" "its row was reconciled" || { echo "$out"; _ws_gateway_clean; return 1; }
+  case "$out" in *'not confirmed live'*) echo "refused after its own reconcile: $out"; _ws_gateway_clean; return 1 ;; esac
+  assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
+  [ -f "$RV_RECEIPT" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
+  jq -e '.stage == "reconciled" and .terminal == "finished 0" and .receipt.identity.name == "widget-pr-12-review"' \
+    "$T"/rex/retirements/reconciled/widget-pr-12-review-*.json >/dev/null || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
+}
+
+# Whatever is not provably gone is answered as before, and its row stays: a
+# runtime that still runs is reused; a terminal running something, or a Rex
+# that does not answer, refuses the relaunch; so does a receipt that cannot be
+# read (the live inventory itself cannot be read then).
+test_reviewer_start_answers_as_before_a_recorded_reviewer_not_provably_gone() {
+  local terminal out rc live
+  _rv_dead_rex_reviewer finished
+  sleep 300 & live=$!
+  jq --argjson pid "$live" --arg s "$(_rex_pid_start "$live")" '.pid = $pid | .pid_start = $s' "$RV_RECEIPT" > "$T/r" && mv "$T/r" "$RV_RECEIPT"
+  rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 2>&1)" || rc=$?
+  kill "$live"; wait "$live" 2>/dev/null || true
+  assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "reviewer for widget#12 is already running as widget-pr-12-review in pane rex/widget-review/terminal - reusing it" || { _ws_gateway_clean; return 1; }
+  assert_eq "$(reviewers_rows | jq -r length)" 1 || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+  for terminal in running silent unreadable; do
+    case "$terminal" in unreadable) _rv_dead_rex_reviewer finished; printf 'not json\n' > "$RV_RECEIPT" ;; *) _rv_dead_rex_reviewer "$terminal" ;; esac
+    rc=0; out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "$terminal: started over it: $out"; _ws_gateway_clean; return 1; }
+    case "$terminal" in
+      unreadable) assert_contains "$out" "native inventory is unreadable" || { echo "$terminal"; _ws_gateway_clean; return 1; } ;;
+      *) assert_contains "$out" "recorded reviewer for widget#12 is not confirmed live, and it could not be reconciled" || { echo "$terminal"; _ws_gateway_clean; return 1; } ;;
+    esac
+    assert_eq "$(reviewers_rows | jq -r length)" 1 || { echo "$terminal"; _ws_gateway_clean; return 1; }
+    ! compgen -G "$T/rex/retirements/reconciled/*" >/dev/null || { echo "$terminal: recorded a reconcile"; _ws_gateway_clean; return 1; }
+    _ws_gateway_clean
+  done
 }
 
 # A read-modify-write with no lock is two reviewers overwriting each other.
