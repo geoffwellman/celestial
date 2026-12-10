@@ -22,12 +22,18 @@ _bg() {
   ln -s "$D" "$T/ws/data"; ln -s "$HOME" "$T/ws/h"
   _GUARD_CWD="$T/ws"
 }
+_bg_verdict() { # <role> <command> -> its verdict; a team builder (member) stands in $WT
+  case "$1" in
+    reviewer) CEL_ROLE=reviewer guard_classify other "$2" ;;
+    member) _builder guard_classify member "$2" ;;
+    *) guard_classify "$1" "$2" ;;
+  esac
+}
 _bg_refused() { # [role] <command...> -> 1, saying which, when the guard lets one reach the bridge
   local role=solo c v
-  case "$1" in solo|core|orchestrator|reviewer) role="$1"; shift ;; esac
+  case "$1" in solo|core|orchestrator|reviewer|member) role="$1"; shift ;; esac
   for c in "$@"; do
-    if [ "$role" = reviewer ]; then v="$(CEL_ROLE=reviewer guard_classify other "$c")"
-    else v="$(guard_classify "$role" "$c")"; fi
+    v="$(_bg_verdict "$role" "$c")"
     case "$v" in "deny the decide bridge's token"*) ;; *) echo "$role allowed: $c ($v)"; return 1 ;; esac
   done
 }
@@ -161,6 +167,41 @@ test_a_link_a_dotdot_or_a_variable_that_points_at_the_bridge_is_refused() {
     'a=.local/share; b=cel/dec""ide; cat ~/$a/$b-bridge/token' "cat $s/\$x/token" \
     "cat $s/\$(ls $s | grep bri)/token" "ls $s | xargs -I% cat $s/%/token" || rc=1
   rm -rf "$T"; return "$rc"
+}
+
+# A CHECKOUT'S BRIDGE TEST, RUN AFTER A CD, RUNS. An omp agent's shell folder
+# resets each call, so it cds into its checkout every time and sends the
+# suite's output to a file: `cd <checkout> && /bin/bash tests/run.sh
+# decide-bridge.test.sh > /tmp/out.log 2>&1; echo "rc=$?"`. The rule for a cd
+# into a link named for the test file read the line's commands as spelt out,
+# one to a line, and ran on past the cd's own line into the run's - refusing
+# builders, team builders and reviewers. The same lines that go into the
+# bridge's folder, name it, or cd into a link named for the test stay refused.
+test_a_cd_into_a_checkout_then_its_bridge_test_run_redirected_or_chained_runs() {
+  _bg
+  local home="$T" b=decide-bridge s='~/.local/share/cel' role c v rc=0
+  _team_ws
+  local co="$WT"
+  local -a runs=(
+    "cd $co && bash tests/run.sh tests/$b.test.sh > out.log"
+    "cd $co && bash tests/run.sh tests/$b.test.sh; tail -5 out.log"
+    "cd $co && /bin/bash tests/run.sh $b.test.sh > /tmp/out.log 2>&1; echo \"rc=\$?\""
+    "cd $co && /bin/bash tests/run.sh tests/$b.test.sh > \"/tmp/out.log\" 2>&1 && tail -3 /tmp/out.log"
+    "cd \"$co\" && /bin/bash tests/run.sh $b.test.sh 2>&1 | tail -20")
+  local -a state=(
+    "cd $s/$b && /bin/bash $co/tests/run.sh $b.test.sh > /tmp/out.log 2>&1; echo \"rc=\$?\""
+    "cd $s/$b && bash $co/tests/run.sh tests/$b.test.sh; cat token"
+    "cd $co && /bin/bash tests/run.sh $b.test.sh > /tmp/out.log 2>&1; cat $s/$b/token"
+    "cd tests/$b.test.sh && /bin/bash ../run.sh x.test.sh > /tmp/out.log 2>&1; echo \"rc=\$?\""
+    "cd \\"$'\n'"tests/$b.test.sh && cat token > /tmp/out.log; echo \"rc=\$?\"")
+  for role in solo orchestrator member reviewer; do
+    for c in "${runs[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      [ "$v" = allow ] || { echo "$role refused: $c ($v)"; rc=1; }
+    done
+    _bg_refused "$role" "${state[@]}" || rc=1
+  done
+  rm -rf "$T" "$home"; return "$rc"
 }
 
 # A WHOLE TREE READ, COPIED OR PACKED from the data folder or a folder above
