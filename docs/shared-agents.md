@@ -57,6 +57,10 @@ to everyone.
 ```
 cel shared validate             the box's file: one line, or one per problem
 cel shared validate --json      one object: file, exists, valid, problems, agents
+cel shared list [--json]        what each agent is doing, box-wide (Listing, below)
+cel shared stop <name> [--note <text>]
+                                the owner stops an agent (Stop and start, below)
+cel shared start <name>         the owner starts it again
 cel shared tick                 the box's dispatcher, one pass: what each agent launched, or why not
 cel shared tick --json          one object: agents, each with what it did or why it could not pass
 ```
@@ -165,8 +169,8 @@ run's. The local gate of `cel pr land` never runs in a job's checkout.
   the kind does not fit: a reviewer takes no `--qa`, a QA agent takes
   `--qa` with its declared focus;
 - the owner stopped the agent: its box record,
-  `~/.local/share/cel/shared/<name>/events.jsonl`, ends in `stopped`
-  (written by the stop command still to come);
+  `~/.local/share/cel/shared/<name>/events.jsonl`, says `stopped`
+  ([Stop and start](#stop-and-start));
 - `--focus`, `--job`, or a model flag beside `--shared`.
 
 **Kept to its own product and its own job.** With `CEL_SHARED_AGENT` set,
@@ -247,8 +251,9 @@ lock):
    `cel pr review`, which writes the run's verdict as for any reviewer.
    There is no other verdict path.
 5. **Ended.** When the step returns, fails or times out, or the job's
-   session is gone (its terminal closed, it died, its record removed - the
-   step fails "its job's session `<name>-j<seq>` is gone"), the record
+   session is gone (it died, its record was removed - the step fails "its
+   job's session `<name>-j<seq>` is gone"; its terminal closed by the
+   owner - see [Stop and start](#stop-and-start)), the record
    says `done` or `ended`, and the memory file is **screened**: each line
    the job added that copies a line of its PR's text - its diff, the
    findings its alias mailed (the PR's review or QA alias), its verdict's
@@ -277,19 +282,101 @@ review: queued for shared:reviewer since 10:02, 2nd of 3 waiting
 review: shared:reviewer launches no job now: box agent budget: 8 helper agents live, the limit is 8 ...
 ```
 
-The second line only while the agent launches nothing (the box's budget,
-the owner's stop).
+The second line only while the agent launches nothing: why the box's
+budget refuses it, or, while the owner has stopped it,
+
+```
+review: waiting for shared:reviewer, which the owner stopped at 2026-12-11T10:02:00+00:00 ("box work"): it takes no job from any product until he starts it again (cel shared start reviewer)
+```
 
 **Limits.** A shared job runs on this host, where no USD is recorded for
 an agent: `active_time` and the step's `timeout` bound it. A QA job's
 findings mail is screened from the memory file, but its outcome's note is
 not read for the screen - only a review's verdict note is.
 
+## Stop and start
+
+```
+cel shared stop <name> [--note <text>]
+cel shared start <name>
+```
+
+**The owner's alone.** Each refuses an agent - by the test `cel pipeline
+resume` uses, the agent's own launch - says so and writes nothing, and
+`lib/guard.sh` refuses the line to every agent role, a shared job's own
+session included. A name the box's file does not declare is refused too.
+
+`stop` writes `stopped` - `by: owner`, when, and the note - in the agent's
+box record, `~/.local/share/cel/shared/<name>/events.jsonl`; `start`
+writes `started`. Stopping a stopped agent, or starting one that is not
+stopped, writes nothing and says so. While the agent is stopped:
+
+- **the dispatcher launches nothing** of it, for any product, and says so
+  once;
+- **its running jobs are ended.** On each run's next pass, a step whose
+  job was launched and has not handed over fails, "shared:reviewer was
+  stopped by the owner at ... ("box work"); its job's session ... is shut
+  down", and the run goes to the step's `unmatched` with its one card
+  ([pipelines.md](pipelines.md#when-a-step-ends)); the job's session is
+  then closed and its folder removed by the end sweep, as any ended job's;
+- **its queued jobs wait**, still queued, and `cel pipeline run show` says
+  what for (the line above);
+- **each product's agent is told once**: `<product>-orch` is mailed from
+  the steward, on its first run's pass after the stop, that the agent was
+  stopped, what that means for its steps, and that it waits for `cel
+  shared start` - not again on later passes. A later stop is told again.
+
+Once he starts it again, the dispatcher's next pass launches its waiting
+jobs in [fair turns](#fair-turns): the product served least recently
+first.
+
+**Closing one job's terminal ends that job only.** When the owner closes a
+job's session from its own terminal (Rex says it was stopped, not that it
+died), its step fails "its session was closed by the owner
+(`<name>-j<seq>`: ...) before it handed over: this job is not started
+again, and shared:<name> goes on taking other jobs". Nothing launches
+that job again; the agent goes on taking every other product's, and its
+own product's next, jobs.
+
+## Listing
+
+```
+cel shared list [--json]
+```
+
+What each shared agent is doing, box-wide and read only: from the box's
+file, each agent's box record and every registered workspace's records of
+it - never a handover's text. A workspace or record that cannot be read
+is named, and the rest is given. It exits 0, or 1 when the box's file is
+not valid. A person gets one short block an agent:
+
+```
+shared:reviewer (reviewer, 1 at a time) - taking jobs
+  running: alpha's widget, run 261211-100200-a1b2 review (round 1), widget#7 at 777777777777, started since 10:02 (reviewer-j3)
+  waiting: alpha's gadget 2, the oldest since 10:01; beta's doohickey 1, the oldest since 10:03
+  ended: alpha's widget, run 261211-093000-c3d4 review (round 1), widget#6 at 666666666666: done, approved at 09:58, took 12m
+```
+
+(the 3 latest ended; `--json` has 10). With `--json`, one object - what
+the dashboard reads, kept stable:
+
+| Field | What it is |
+|---|---|
+| `file` | The box's shared agents file. |
+| `error` | Only when the file is not valid (then `agents` is empty): why. |
+| `agents[]` | One per declared agent, in the file's order: |
+| `.name`, `.kind`, `.focus`, `.about`, `.concurrency` | As declared (`focus` and `about` may be null). |
+| `.state` | `taking jobs`, `stopped by the owner at <time> ("<note>")`, or `unknown: its box record could not be read`. |
+| `.stopped` | `{at, note}` while the owner has stopped it, else null. |
+| `.jobs[]` | Its live jobs: `ws`, `product`, `run`, `step`, `round`, `pr` (`<repo>#<n>`), `head`, `job` (its session, `<name>-j<seq>`), `state` (`launching` or `started`), `since` (when it was launched). |
+| `.queue[]` | Per product with jobs waiting: `ws`, `product`, `waiting` (how many), `oldest` (when the oldest was queued). |
+| `.recent[]` | Its last 10 ended jobs, the latest first: `ws`, `product`, `run`, `step`, `round`, `pr`, `head`, `job` (null when none was launched), `outcome` (`done`, `ended`, `failed` or `cancelled`), `why` (null when it returned), `verdict` (the PR's, when one was recorded while it ran, else null), `ended`, `took_secs` (from its launch; null when none). |
+| `.unread[]` | Each workspace or record that could not be read, and why. |
+
+Times are local ISO 8601 (`2026-12-11T10:02:00+00:00`).
+
 ## Coming next
 
-- **Stop and start.** `cel shared stop <name>` and `cel shared start
-  <name>`, the owner's alone: a stopped agent takes no job from any
-  product.
-- **Listing.** `cel shared list` and a Shared agents panel on the
-  dashboard's Runs screen: what each agent is working on, its queue by
-  product, and its recent jobs.
+- **The dashboard.** A Shared agents panel on the Runs screen: what each
+  agent is working on, its queue by product, and its recent jobs, from
+  `cel shared list --json`.

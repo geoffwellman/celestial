@@ -1,0 +1,9 @@
+### Added
+- You can stop and start a shared agent (b84, fourth part): `cel shared stop <name> [--note <text>]` and `cel shared start <name>`, yours alone - an agent running either is refused, and nothing is written. While it is stopped, the dispatcher launches nothing of it for any product; each of its running jobs is ended on its run's next pass, the step failing to its run's card with "shared:reviewer was stopped by the owner at ...", and its session shut down; each queued job waits, and `cel pipeline run show` says "waiting for shared:reviewer, which the owner stopped at ...: it takes no job from any product until he starts it again (cel shared start reviewer)". Each product's agent is mailed once about the stop, not once a tick. When you start it again, the product served least recently launches first.
+- `cel shared list [--json]` says what each shared agent is doing, box-wide: whether it takes jobs or you stopped it, its jobs running (workspace, product, run, step, PR, head, since when), its jobs waiting by product (how many, the oldest) and its last 10 ended (how each ended or its verdict, when, and how long it took). A workspace whose records cannot be read is named, and the rest is still given. The `--json` fields, which the dashboard will read, are listed in docs/shared-agents.md.
+
+### Changed
+- Closing one shared job's own terminal ends that job only: its step fails "its session was closed by the owner ... before it handed over", nothing starts that job again, and the agent goes on taking other jobs. A job whose session died is still said as gone.
+
+### Fixed
+- The shared agents' dispatcher keeps to its 20 seconds of the steward's tick: it no longer waits up to 30 seconds for a lock another dispatcher holds, an agent it has not reached by then is passed over to the next tick (said once), and the steward stops `cel shared tick` at 60 seconds.

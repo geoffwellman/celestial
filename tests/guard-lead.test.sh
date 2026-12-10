@@ -292,6 +292,33 @@ test_pipeline_run_start_is_the_owners_alone() {
   assert_eq "$(guard_classify other 'cel pipeline run start widget --request x')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# STOPPING AND STARTING A SHARED AGENT IS THE OWNER'S (docs/shared-agents.md
+# "Stop and start"): no agent - a shared agent's own job, a reviewer by its
+# launch, included - runs cel shared stop or start, however it is wrapped;
+# listing and checking them stay open, and a person's own shell is
+# untouched.
+test_shared_stop_and_start_are_the_owners_alone() {
+  _team_ws
+  local c r v="CEL""_ROLE"
+  for r in solo orchestrator root core; do
+    for c in 'cel shared stop reviewer' "cel shared stop reviewer --note 'box work'" 'cel shared start reviewer' \
+             "env -u $v cel shared stop reviewer" "bash -c 'cel shared start reviewer'" \
+             '/home/x/bin/cel shared stop qa' 'cel shared list && cel shared stop reviewer' \
+             'cd /tmp; cel shared start qa'; do
+      case "$(guard_classify "$r" "$c")" in "deny stopping or starting a shared agent is the owner's"*) ;;
+        *) echo "$r allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$r" 'cel shared list --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel shared list')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel shared validate')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'grep -n "cel shared stop" docs/shared-agents.md')" allow || { rm -rf "$T"; return 1; }
+  done
+  case "$(CEL_ROLE=reviewer guard_classify other 'cel shared stop reviewer')" in "deny stopping or starting a shared agent is the owner's"*) ;;
+    *) echo "a reviewer's launch stopped a shared agent"; rm -rf "$T"; return 1;; esac
+  assert_eq "$(guard_classify other 'cel shared stop reviewer --note x')" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify other 'cel shared start reviewer')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A RUN'S RECORD IS WRITTEN ONLY THROUGH CEL (docs/pipelines.md "Runs"): no
 # role writes <ws>/.cel/runs/ by shell or edit tool, however it is spelled,
 # so no agent rewrites the record of its own work; everyone reads it and runs

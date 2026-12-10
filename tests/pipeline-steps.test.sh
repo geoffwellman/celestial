@@ -852,6 +852,100 @@ YAML
   eval "$down"
 }
 
+# THE OWNER STOPS AND STARTS A SHARED AGENT, AND LISTS IT, FROM OUTSIDE
+# (docs/shared-agents.md "Stop and start", "Listing"): with widget's and
+# gadget's review steps queued for shared:reviewer by the real `cel pipeline
+# tick`, an agent's `cel shared stop` or `start` is refused and writes
+# nothing; the owner's stop is in the agent's box record, `cel shared tick`
+# launches nothing (said once), both runs' `cel pipeline run show` say what
+# they wait for, each product's agent is mailed once over two ticks, and
+# `cel shared list` says it is stopped, with both products' queues - naming
+# a workspace whose record cannot be read, and giving the rest. Once the
+# owner starts it again, the next tick launches a job.
+test_pipeline_steps_the_owner_stops_starts_and_lists_a_shared_agent_through_the_real_commands() {
+  _ps_setup omp || return 1
+  local H=7777777777777777777777777777777777777777 G=8888888888888888888888888888888888888888 box out rc p id pr h
+  local GID=261208-100001-c3d4
+  box="$XDG_DATA_HOME/cel/shared"
+  mkdir -p "$box" "$CEL_INBOX_DIR" "$RT/beta/.cel/shared/reviewer/doohickey" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
+  printf 'review:\n  model: claude-opus-5-5\n' >>"$WS/workspace.yaml"
+  printf 'version: 1\nagents:\n  - name: reviewer\n    kind: reviewer\n' >"$box/agents.yaml"
+  export CEL_REGISTRY="$RT/registry.yaml"
+  printf 'workspaces:\n  alpha: {path: %s}\n' "$WS" >"$CEL_REGISTRY"
+  printf '#!/usr/bin/env bash\necho "the stand-in forge answers nothing: $*" >&2\nexit 9\n' >"$RT/gh" && chmod +x "$RT/gh"
+  export CEL_FORGE_GH="$RT/gh"
+  local down='{ unset CEL_REGISTRY CEL_FORGE_GH; _ps_down; }'
+  for p in "widget $_PS_ID widget#7 $H" "gadget $GID gadget#3 $G"; do
+    read -r p id pr h <<<"$p"
+    mkdir -p "$WS/.cel/runs/$p/$id" || { eval "$down"; return 1; }
+    jq -cn --arg at "$(date -Is)" --arg p "$p" --arg pr "$pr" --arg h "$h" '{seq: 1, at: $at, by: "owner", event: "run_created", start: "owner",
+        input: {pr: $pr, head: $h},
+        pipeline: {pipeline: $p, version: 1, start: ["owner"], input: {pr: "pr", head: "sha"},
+          limits: {budget_usd: 5, active_time: "2h"},
+          steps: [{id: "review", kind: "agent", lifespan: "long-lived", owner: "shared:reviewer",
+            takes: {pr: "pr", head: "sha"}, returns: {verdict: "approved|changes"}}]}}' >"$WS/.cel/runs/$p/$id/events.jsonl" \
+      || { eval "$down"; return 1; }
+  done
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "queued review (round 1) for shared:reviewer: its job judges gadget#3@$G" || { eval "$down"; return 1; }
+
+  # an agent's stop and start are refused, and write nothing
+  rc=0; out="$(CEL_ROLE=solo CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" shared stop reviewer --note mine 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "stopping shared:reviewer is the owner's, and this is an agent (widget-orch) - nothing done" || { eval "$down"; return 1; }
+  [ ! -e "$box/reviewer/events.jsonl" ] || { echo "an agent's stop wrote: $(cat "$box/reviewer/events.jsonl")"; eval "$down"; return 1; }
+
+  # the owner's stop
+  out="$("$CEL_ROOT/bin/cel" shared stop reviewer --note 'box work' 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "stopped shared:reviewer: it takes no job from any product until you start it again (cel shared start reviewer)" || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | [.event, .by, .note]]' "$box/reviewer/events.jsonl")" '[["stopped","owner","box work"]]' || { eval "$down"; return 1; }
+  rc=0; out="$(CEL_ROLE=solo CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" shared start reviewer 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | .event]' "$box/reviewer/events.jsonl")" '["stopped"]' || { eval "$down"; return 1; }
+
+  # the dispatcher launches nothing, said once
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" 'shared:reviewer: launches no job now: the owner stopped it at' || { eval "$down"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$out" "" || { eval "$down"; return 1; }
+  [ ! -e "$WS/.cel/shared/reviewer/widget/1" ] && [ ! -e "$WS/.cel/shared/reviewer/gadget/1" ] || { echo "a job launched while stopped"; eval "$down"; return 1; }
+
+  # both runs say what they wait for; each product's agent is told once
+  for p in "widget $_PS_ID" "gadget $GID"; do
+    read -r p id <<<"$p"
+    out="$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show "$p" "$id")" || { echo "$out"; eval "$down"; return 1; }
+    assert_contains "$out" 'review: waiting for shared:reviewer, which the owner stopped at' || { echo "$out"; eval "$down"; return 1; }
+    assert_contains "$out" '("box work"): it takes no job from any product until he starts it again (cel shared start reviewer)' || { echo "$out"; eval "$down"; return 1; }
+  done
+  _ps_tick >/dev/null 2>&1 && _ps_tick >/dev/null 2>&1 || { eval "$down"; return 1; }
+  for p in widget gadget; do
+    assert_eq "$(_ps_mail "select(.to == \"$p-orch\" and .from == \"steward\") | .message" alpha | jq length)" 1 || { eval "$down"; return 1; }
+    assert_contains "$(_ps_mail "select(.to == \"$p-orch\") | .message" alpha)" "shared:reviewer, a shared agent of this box, was stopped by the owner" || { eval "$down"; return 1; }
+  done
+
+  # the list: stopped, both products' queues, and a workspace it cannot read
+  printf 'workspaces:\n  alpha: {path: %s}\n  beta: {path: %s}\n' "$WS" "$RT/beta" >"$CEL_REGISTRY"
+  printf 'not an event\n{}\n' >"$RT/beta/.cel/shared/reviewer/doohickey/events.jsonl"
+  out="$("$CEL_ROOT/bin/cel" shared list --json 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$(jq -c '.agents[0] | [.name, (.state | startswith("stopped by the owner at")), .stopped.note, .jobs, [.queue[] | [.ws, .product, .waiting]], .recent]' <<<"$out")" \
+    '["reviewer",true,"box work",[],[["alpha","gadget",1],["alpha","widget",1]],[]]' || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$(jq -r '.agents[0].unread[]' <<<"$out")" "beta's record of doohickey could not be read" || { echo "$out"; eval "$down"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" shared list 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" 'shared:reviewer (reviewer, 1 at a time) - stopped by the owner at' || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "  waiting: alpha's gadget 1, the oldest since" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "  not read: beta's record of doohickey could not be read" || { echo "$out"; eval "$down"; return 1; }
+  printf 'workspaces:\n  alpha: {path: %s}\n' "$WS" >"$CEL_REGISTRY"
+
+  # started again: the next tick launches a job
+  out="$("$CEL_ROOT/bin/cel" shared start reviewer 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "started shared:reviewer again" || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | [.event, .by]]' "$box/reviewer/events.jsonl")" '[["stopped","owner"],["held",null],["started","owner"]]' || { eval "$down"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" shared tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "launched job reviewer-j1 for review (round 1)" || { eval "$down"; return 1; }
+  _ps_wait "$(ls -d "$WS"/.cel/shared/reviewer/*/1 | head -1)/launch/exit" || { eval "$down"; return 1; }
+  eval "$down"
+}
+
 # A WORKSPACE WITH A PIPELINE FILE BUT NO RUNS AND NO RECURRING JOBS - which
 # the steward now ticks, as it has a .cel/pipelines folder - gets nothing from
 # a tick: it says nothing, asks no forge, starts nothing and writes nothing.
