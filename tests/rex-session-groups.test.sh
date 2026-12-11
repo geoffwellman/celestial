@@ -255,6 +255,48 @@ test_rex_stop_closes_only_the_guest_terminal() {
   _sg_down
 }
 
+# CLOSING THE LAST AGENT WINDOW OF A PRODUCT SESSION closes that session and its
+# record, and nothing else. A session still holding a window that is no agent's
+# (the owner moved one in) stays, record and all; another product's session is
+# never touched. The product session is named for the product, as a launch
+# records it.
+test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
+  local case S G owner_json ows oww
+  for case in empty owner; do
+    _sg_setup
+    _sg_host; _sg_reviewer >/dev/null || { _sg_down; return 1; }
+    S="$(_sg_field widget-orch .rex_session)"
+    "$CEL_REX_BIN" session rename "$S" widget >/dev/null
+    rex_product_session_write alpha widget "$S" widget adopted
+    _sg_host gadget-orch
+    G="$(_sg_field gadget-orch .rex_session)"
+    rex_product_session_write alpha gadget "$G" gadget adopted
+    # the product agent stops: its window goes, the reviewer's window stays
+    rex_agent_stop "$(_sg_field widget-orch .pane_id)" || { echo "$case: the orchestrator did not stop"; _sg_down; return 1; }
+    [ "$(rex_product_session_ids | grep -cx "$S")" = 1 ] || { echo "$case: its record went with the orchestrator's window"; _sg_down; return 1; }
+    if [ "$case" = owner ]; then
+      owner_json="$("$CEL_REX_BIN" new owner-shell --cwd "$RT" --window owner -- sleep 300)"
+      ows="$(jq -r .session_id <<<"$owner_json")"; oww="$(jq -r '.initial_windows[0].window_id' <<<"$owner_json")"
+      "$CEL_REX_BIN" window move "$oww" -s "$ows" --to "$S" >/dev/null || { _sg_down; return 1; }
+    fi
+    rex_agent_close "$CEL_REX_STATE/widget-pr-7-review.json" || { echo "$case: the reviewer's window was not closed"; _sg_down; return 1; }
+    if [ "$case" = owner ]; then
+      assert_eq "$(_sg_windows "$S")" owner || { _sg_down; return 1; }
+      [ "$(rex_product_session_ids | grep -cx "$S")" = 1 ] || { echo 'the record of a session holding the owner window went'; _sg_down; return 1; }
+      ! grep -qx "kill $S" "$FAKE_REX_DIR/calls" || { echo 'a session holding the owner window was killed'; _sg_down; return 1; }
+    else
+      jq -e --arg s "$S" 'any(.sessions[]; .session_id == $s)' "$FAKE_REX_DIR/state.json" >/dev/null \
+        && { echo 'the empty product session was not closed'; _sg_down; return 1; }
+      grep -qx "kill $S" "$FAKE_REX_DIR/calls" || { echo 'the empty product session was not killed'; _sg_down; return 1; }
+      assert_eq "$(rex_product_session_ids)" "$G" || { _sg_down; return 1; }
+    fi
+    jq -e --arg s "$G" 'any(.sessions[]; .session_id == $s)' "$FAKE_REX_DIR/state.json" >/dev/null \
+      || { echo "$case: another product's session was closed"; _sg_down; return 1; }
+    ! grep -qx "kill $G" "$FAKE_REX_DIR/calls" || { echo "$case: another product's session was killed"; _sg_down; return 1; }
+    _sg_down
+  done
+}
+
 # After a Rex server restart the product agent comes back in a new session
 # (its recorded line); a reviewer or member never resumes from its receipt,
 # and its door - cel agent start reviewer, cel team add - opens it as a window in the

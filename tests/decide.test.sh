@@ -736,6 +736,31 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
   rm -rf "$T"
 }
 
+# A PRODUCT'S SESSION IS AGENT TERRITORY, whatever its windows are. A reviewer's
+# window in a session with no session-scoped receipt, and a product record that
+# names a session no receipt is left in: a person's shell in either is an agent's
+# pane, so its answer is refused. A person's own pane is still answered.
+test_decide_counts_a_shell_in_a_product_session_as_an_agents() {
+  _decide_fixture
+  local id out
+  export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
+  printf '{"name":"alpha-pr-1-review","rex_session":"session:window","rex_block":"block:review","rex_scope":"window","rex_window":"window:review","rex_host":"alpha-orch"}' > "$CEL_REX_STATE/alpha-pr-1-review.json"
+  rex_product_session_write alpha gadget session:recorded gadget adopted
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _da() { ( CEL_PROC_DIR="$T/proc" cmd_decide answer "$id" 1 --by ana ) 2>&1; }
+  rm -rf "$T/proc"; _dp_rex_pane block:owner session:window
+  out="$(_da)" && { echo "a shell in a reviewer's product session answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-pr-1-review's, an agent's" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/proc"; _dp_rex_pane block:owner session:recorded
+  out="$(_da)" && { echo "a shell in a recorded product session answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "the Rex pane it runs in is in a product's session, an agent's" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/proc"; _dp_rex_pane block:mine session:mine
+  out="$(_da)" || { echo "a person's Rex pane was refused: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE SEAMS ARE THE SUITE'S. "Under the suite" is decided by ancestry
 # (cel_under_suite), never by a variable: a process detached from the runner
 # - as a script an agent starts would be - with CEL_DECIDE_TTY=1, a person's

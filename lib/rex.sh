@@ -76,6 +76,82 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
+# THE TERMINAL A PROCESS STANDS IN, by its block. A window Rex moves to another
+# session keeps its block, and the receipt that names the block takes the
+# window's new pane; a process started before the move still carries the session
+# it was started in, so its readers ask by the block, never by that session.
+# -> the pane of the live receipt that names <block>; with none, the environment's
+# rex/<session>/<block>; rc 1 when neither says.
+rex_terminal_pane() { # <REX_SESSION|""> <REX_BLOCK|""> -> pane
+  local s="$1" b="$2" f
+  [ -n "$b" ] || return 1
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -e --arg b "$b" '.rex_block == $b' "$f" >/dev/null 2>&1 || continue
+    _rex_receipt_valid "$f" && _rex_live "$f" || continue
+    jq -r .pane_id "$f"; return 0
+  done
+  [ -n "$s" ] || return 1
+  printf 'rex/%s/%s' "$s" "$b"
+}
+
+# PRODUCT SESSIONS. One Rex session per (workspace, product), named for the
+# product, whose windows are its agents. Celestial records each one it creates
+# or adopts in product-sessions/<workspace>__<product>.json - a folder of its
+# own, because rex_agent_list reads every *.json directly under the state dir
+# as a receipt. A record is the only proof that a session is a product's: a
+# session no record names is never joined, adopted or settled.
+_rex_product_dir() { printf '%s/product-sessions' "$(_rex_state)"; }
+rex_product_session_write() { # <workspace> <product> <session> <label> <created|adopted>
+  local dir f tmp
+  dir="$(_rex_product_dir)"; mkdir -p "$dir"; chmod 700 "$dir"
+  f="$dir/$1__$2.json"
+  tmp="$(mktemp "$dir/.product.XXXXXX")" || return 1; chmod 600 "$tmp"
+  jq -n --arg ws "$1" --arg p "$2" --arg s "$3" --arg l "$4" --arg how "$5" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{workspace:$ws, product:$p, session_id:$s, label:$l, how:$how, at:$at}' > "$tmp" \
+    && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+}
+# The session each product record names. A record that cannot be read names none.
+rex_product_session_ids() {
+  local f
+  for f in "$(_rex_product_dir)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -r 'select(.session_id | type == "string" and length > 0) | .session_id' "$f" 2>/dev/null
+  done
+}
+# SETTLE A PRODUCT SESSION AFTER A CLOSE: the session a close has just left.
+# A session no record names is never touched; a recorded
+# session Rex no longer has loses its record; one with no window left is killed
+# and loses it; one still holding a window (an owner's, a finished agent's)
+# stays, record and all. Rex not answering keeps everything. Always rc 0: the
+# close it follows has happened, and a settle never fails it.
+_rex_product_settle() { # <session>
+  local f lk
+  for f in "$(_rex_product_dir)"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] || continue
+    exec {lk}>"${f%.json}.lock" || return 0
+    flock "$lk" || { exec {lk}>&-; return 0; }
+    # the record may have been settled by another while this one waited
+    [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] && _rex_product_settle_locked "$f" "$1"
+    exec {lk}>&-
+    return 0
+  done
+  return 0
+}
+_rex_product_settle_locked() { # <record> <session>; the caller holds the record's lock
+  local f="$1" s="$2" j
+  if j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)"; then
+    jq -e '.windows | type == "array" and length == 0' <<<"$j" >/dev/null 2>&1 || return 0
+    _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || return 0
+    rm -f -- "$f"
+    return 0
+  fi
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 0
+  jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) == null' <<<"$j" >/dev/null 2>&1 && rm -f -- "$f"
+  return 0
+}
+
 # THE AGENT RUNTIMES, by argv[0], or argv[1] for a script node or bun runs;
 # prints the name it matched. One rule for every /proc scan that asks "is this
 # an agent?" (run_session_resumers, run_lane_duplicates, the herdr check below).
@@ -446,12 +522,15 @@ _rex_agent_scope() { # <agent name>
 # script waits for the receipt), so two runtimes never share one session
 # file. Its old terminal gone, it gets a new window in that session. Only a
 # session that is gone gets a new one - and that is said.
-_rex_prev_session() { # <receipt> <name> -> session<TAB>block when it names a session of the agent's own
+# A window-scoped receipt names its terminal in its window of the host's
+# session: the window stays the host's, so the host comes back with it (the
+# third field, empty for a session of its own).
+_rex_prev_session() { # <receipt> <name> -> session<TAB>block<TAB>host, when it names a terminal of the agent's own
   local f="$1"
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
-  jq -er --arg n "$2" "select(.name == \$n and .backend == \"rex\" and $_REX_SCOPE_JQ and (.rex_scope // \"session\") == \"session\"
+  jq -er --arg n "$2" "select(.name == \$n and .backend == \"rex\" and $_REX_SCOPE_JQ
     and (.rex_session | type == \"string\" and length > 0) and (.rex_block | type == \"string\" and length > 0))
-    | [.rex_session, .rex_block] | @tsv" "$f" 2>/dev/null
+    | [.rex_session, .rex_block, (if (.rex_scope // \"session\") == \"window\" then .rex_host else \"\" end)] | @tsv" "$f" 2>/dev/null
 }
 # 0 come back into <session>: _REX_PT_W/_REX_PT_B are the old terminal's
 # window and block while Rex still has it there; 1 the session is gone; 2
@@ -606,6 +685,7 @@ _rex_close_old_block() { # <session> <window> <block> <receipt|"">
     [ "$rc" = 1 ] || [ "$rc" = 4 ] || return 3
   fi
   _rex_cli --autostart=false block close -s "$s" -w "$w" "$b" >/dev/null 2>&1 || return 1
+  _rex_product_settle "$s"
   [ -n "$pid" ] || return 0
   for ((i = 0; i < 50; i++)); do _rex_live "$f" || return 0; sleep 0.1; done
   return 1
@@ -661,7 +741,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     native="$_REX_NATIVE"
   fi
   local d file script resp session block pid start bin window="" host="${_REX_HOST:-}" host_session=""
-  local prev="" ps="" pb="" place=4 inplace=0 old="" still=""
+  local prev="" ps="" pb="" ph="" place=4 inplace=0 old="" still=""
   local -a _REX_SCOPE=()
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   file="$(_rex_file "$name")"
@@ -676,7 +756,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
       || c_warn "Rex: $host has no live session Celestial can prove is its own - $name opens in a session of its own"
   fi
   if [ -z "$host_session" ] && prev="$(_rex_prev_session "$file" "$name")"; then
-    IFS=$'\t' read -r ps pb <<<"$prev"
+    IFS=$'\t' read -r ps pb ph <<<"$prev"
     place=0; _rex_place "$ps" "$pb" || place=$?
     case "$place" in
       1) c_warn "Rex: session $ps of $name is gone - $name opens in a new session" ;;
@@ -715,7 +795,9 @@ _rex_launch() { # name runtime cwd label envprefix args...
     window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no window identity'
     block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no terminal identity'
   elif [ "$place" = 0 ]; then
-    host=""
+    # In place, the window stays with the host it was opened for (empty for a
+    # session of its own): the receipt keeps the scope it had.
+    host="$ph"
     # A timeout can have opened the terminal: the pending markers stay and a
     # blind retry is refused, as for a new session.
     if [ -n "$_REX_PT_B" ]; then
@@ -828,8 +910,8 @@ _rex_launch() { # name runtime cwd label envprefix args...
     printf 'Rex window: %s in %s'"'"'s session %s\nTerminal: %s\n' "$window" "$host" "$session" "$block"
   else
     printf 'Rex session: %s\nTerminal: %s\n' "$session" "$block"
-    [ "$inplace" = 0 ] || printf 'In place: back in window %s of its Rex session, which keeps its id, label and other windows\n' "$window"
   fi
+  [ "$inplace" = 0 ] || printf 'In place: back in window %s of its Rex session, which keeps its id, label and other windows\n' "$window"
 }
 # The receipt a restart set aside goes back while its agent was not stopped.
 _rex_unreplace() { # <set-aside receipt|""> <receipt>
@@ -856,7 +938,7 @@ _rex_stop_receipt() { # <receipt>
   # the owner added; an empty session shell is left intact too. (A window
   # whose last block closes goes with it.)
   _rex_cli block close -s "$session" ${window:+-w "$window"} "$block" || return 1
-  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; return 0; }; sleep 0.1; done
+  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; _rex_product_settle "$session"; return 0; }; sleep 0.1; done
   return 1
 }
 # A RELAUNCH IS UP ONCE ITS RUNTIME HAS CLEARED ITS OWN ADMISSION, not when
@@ -1018,6 +1100,7 @@ _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
   _rex_container_present "$f" || prc=$?
   [ "$prc" = 1 ] || return 1
   rm -f -- "$f"
+  _rex_product_settle "$s"
 }
 # A LAUNCH THAT CAME BACK IN A SESSION IT SHARES (rex_reap "block") closes
 # its own block and nothing else: never the session, which holds other
@@ -1044,6 +1127,7 @@ _rex_close_launch_block() { # <receipt>; its caller holds the launch lock
   _rex_block_present "$s" "$b" || prc=$?
   [ "$prc" = 1 ] || return 1
   rm -f -- "$f"
+  _rex_product_settle "$s"
 }
 
 # Prove the reporting process descends from this exact launch. An environment
@@ -1595,6 +1679,7 @@ _rex_close_restored_shells() {
     if [ "$rc" = 1 ] || [ "$rc" = 4 ]; then rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?; fi
     if [ "$rc" != 1 ] && [ "$rc" != 4 ]; then kept+="${kept:+, }$name ($_REX_KEPT_WHY)"; continue; fi
     _rex_cli --autostart=false block close -s "$s" ${w:+-w "$w"} "$b" >/dev/null 2>&1 || true
+    _rex_product_settle "$s"
     rc=0; _rex_block_present "$s" "$b" || rc=$?
     if [ "$rc" = 1 ]; then closed+="${closed:+, }$name"
     else kept+="${kept:+, }$name (its close was not seen through - close it: rex block close -s $s $b)"; fi
@@ -2310,9 +2395,9 @@ rex_upgrade_candidate() {
 # _REX_HELD ("name: why" for launches that could not be resumed),
 # _REX_REVIEWERS (live reviewers: never resumed, so a restart would end their
 # runtime; the restore relaunches those of open PRs fresh) and _REX_FOREIGN
-# (sessions on the server that are not a live managed launch: a server stop
-# would end them, and nothing would bring them back). rc 1 when a receipt is
-# unreadable, 2 when the server's session list is.
+# (sessions on the server that are neither a live managed launch's nor a recorded
+# product session: a server stop would end them, and nothing would bring them
+# back). rc 1 when a receipt is unreadable, 2 when the server's session list is.
 _rex_upgrade_plan() {
   local f name status veto managed='' j
   _REX_PLAN=""; _REX_BUSY=""; _REX_HELD=""; _REX_REVIEWERS=""; _REX_FOREIGN=""
@@ -2332,6 +2417,8 @@ _rex_upgrade_plan() {
     _REX_PLAN+="$(jq -r --arg n "$name" '[$n, (.pid | tostring), .pid_start] | @tsv' "$f")"$'\n'
     managed+="$(jq -r '.rex_session // ""' "$f")"$'\n'
   done
+  # A recorded product session is the product's, whether or not a live agent is in it.
+  managed+="$(rex_product_session_ids)"$'\n'
   # No server answering has no sessions to end.
   _rex_server_status >/dev/null || return 0
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
