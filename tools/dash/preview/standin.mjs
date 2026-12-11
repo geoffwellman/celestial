@@ -79,9 +79,16 @@ const cel = () => {
     appendFileSync(join(world, 'answered.jsonl'), `${JSON.stringify({ id, how: b, args: args.slice(3), at: new Date().toISOString() })}\n`);
     out(`${b === 'drop' ? 'dropped' : 'answered'} ${id}`);
   }
-  if (a === 'backlog' && b === 'list') {
+  if (a === 'backlog' && (b === 'list' || b === 'search')) {
+    // the real list: the open items, or with --done the done ones; a search takes the words too
     const p = opt('--product');
-    out((A.backlog[opt('--workspace')] || []).filter((it) => !p || it.product === p));
+    const ws = opt('--workspace');
+    const done = ['accepted', 'landed', 'dropped'];
+    const stop = args.findIndex((w, i) => i >= 2 && w.startsWith('--'));
+    const words = b === 'search' ? args.slice(2, stop < 0 ? undefined : stop).map((w) => w.toLowerCase()) : [];
+    const items = (A.backlog[ws] || []).filter((it) => !p || it.product === p)
+      .filter((it) => b === 'search' || (args.includes('--done') ? done.includes(it.status) : !done.includes(it.status)));
+    out(items.filter((it) => words.every((w) => JSON.stringify(it).toLowerCase().includes(w))));
   }
   if (a === 'inbox' && b === 'send') {
     const ws = opt('--workspace');

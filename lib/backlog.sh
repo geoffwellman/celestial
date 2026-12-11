@@ -22,6 +22,9 @@
 #   create {item: {title, why, acceptance, rank?, status}, by, note} -> item
 #   update {id, rev, set: {...}, by, note}     -> item  (`by` and `note` are the audit line)
 #   link   {id, pr: {repo, number, url}, by}   -> item
+#   archive {cutoff, dry_run, by}              -> {dry_run, items}   (optional: a backend with no archive leaves it out)
+#   restore {id, by}                           -> item               (optional)
+#   archived {id?}                             -> [item]             (optional: the archive's items)
 # The canonical item:
 #   {id, url, rev, title, why, acceptance: [{id, text, evidence}], rank,
 #    status, ready: {by, at}|null, assignee, builder, prs: [{repo, number, url}],
@@ -41,6 +44,13 @@
 # writers never drop each other's item and a reader never sees half a file. A
 # file that is not a backlog - a hand edit that broke it - is refused, never
 # overwritten. Each write appends one line to backlog.log.jsonl.
+#
+# THE ARCHIVE (backlog.archive.yaml, beside the working file). A done item
+# (accepted or dropped) last changed at or before the cutoff moves there whole,
+# with its verdict, links and history; nothing is deleted. The cutoff comes from
+# the product's archive_after_days (workspace.yaml, 7 by default), in `cel
+# backlog archive`, and after each accept or drop. Every reader reads the
+# working file; the archive is read when asked for (--archived, search, show).
 #
 # THE CACHE: every list a verb reads is kept at
 # <ws>/.cel/products/<p>/backlog.cache.json. A read whose backend fails shows
@@ -73,7 +83,11 @@ _CEL_BACKLOG=1
 
 BACKLOG_STATUSES="proposed ready building built accepted rejected landed dropped"
 BACKLOG_BACKENDS="file"
-BACKLOG_OPS="caps list get create update link"
+# archive, restore and archived are optional: a backend without them has no
+# archive, and its verbs refuse that by name.
+BACKLOG_OPS="caps list get create update link archive restore archived"
+BACKLOG_OPEN_STATUSES="proposed ready building built rejected"
+BACKLOG_DONE_STATUSES="accepted landed dropped"
 
 _backlog_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 _backlog_dir() { printf '%s/.cel/products/%s' "$1" "$2"; }               # <wsdir> <product>
@@ -107,19 +121,42 @@ backlog_backend() { # <wsdir> <product> -> the backend's name
 }
 
 # Every backend op goes through here: the request gains `product`, and the
-# backend's functions do the rest.
+# backend's functions do the rest. An optional op a backend leaves out answers
+# 5 and prints nothing.
 backlog_op() { # <op> <wsdir> <product> [request-json]
   local op="$1" wsdir="$2" p="$3" req="${4:-}" b
   [ -n "$req" ] || req='{}'
   case " $BACKLOG_OPS " in *" $op "*) ;; *) printf 'cel backlog: no backend op %s\n' "$op" >&2; return 1 ;; esac
   b="$(backlog_backend "$wsdir" "$p")" || return 1
+  declare -F "_backlog_${b}_$op" >/dev/null || return 5
   req="$(jq -c --arg p "$p" '. + {product: $p}' <<<"$req")" || { printf 'cel backlog: the %s request is not JSON\n' "$op" >&2; return 1; }
   "_backlog_${b}_$op" "$wsdir" "$p" "$req"
+}
+
+# The archive's age in days: products[].backlog.archive_after_days, else
+# backlog.archive_after_days, else 7. Read from the committed workspace.yaml
+# only, as the backend is. Status 1 with the reason for a value that is not a
+# whole number of days from 1 to 3650.
+backlog_archive_days() { # <wsdir> <product> -> the days
+  local out
+  out="$(_yqr -r --arg p "$2" '
+    ((.products // []) | if type == "array" then (map(select(type == "object" and .name == $p))[0].backlog) else null end) as $pb
+    | (if ($pb | type) == "object" and $pb.archive_after_days != null then ["products[\($p)].backlog", $pb.archive_after_days]
+       elif (.backlog | type) == "object" and .backlog.archive_after_days != null then ["backlog", .backlog.archive_after_days]
+       else ["the default", 7] end) as [$src, $v]
+    | if ($v | type) == "number" and $v == ($v | floor) and $v >= 1 and $v <= 3650 then "\($v)"
+      else "!\($src).archive_after_days is not a whole number of days from 1 to 3650" end' "$1/workspace.yaml" 2>/dev/null)" \
+    || { printf "cel backlog: %s/workspace.yaml does not parse - nothing read or written\n" "$1" >&2; return 1; }
+  case "$out" in
+    '!'*) printf 'cel backlog: %s - nothing archived\n' "${out#!}" >&2; return 1 ;;
+  esac
+  printf '%s' "$out"
 }
 
 # --- the file backend --------------------------------------------------------
 
 _backlog_file_path() { printf '%s/backlog.yaml' "$(_backlog_dir "$1" "$2")"; }
+_backlog_archive_path() { printf '%s/backlog.archive.yaml' "$(_backlog_dir "$1" "$2")"; }
 
 # IS IT A BACKLOG: the first problem, or "" when there is none. Shared by the
 # read before every op and the check of every document a write would leave.
@@ -160,30 +197,67 @@ def problem($p; $statuses):
        // "")
   end;'
 
-# The document, as compact JSON. A missing file is an empty backlog; anything
-# that is not exactly one backlog document is refused (status 4) with what is
-# wrong with it.
-_backlog_file_load() { # <wsdir> <product>
-  local f doc why
-  f="$(_backlog_file_path "$1" "$2")"
+# A document file as compact JSON. A missing file is an empty backlog of
+# <product>; anything that is not exactly one backlog document is refused
+# (status 4) with what is wrong with it. The working file and the archive are
+# both read this way.
+_backlog_doc_read() { # <file> <product>
+  local f="$1" p="$2" doc why
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
-    jq -nc --arg p "$2" '{product: $p, next: 1, items: []}'; return 0
+    jq -nc --arg p "$p" '{product: $p, next: 1, items: []}'; return 0
   fi
   [ -f "$f" ] && [ -r "$f" ] || { printf 'file backend: %s is not a readable file - nothing read or written\n' "$f" >&2; return 4; }
   doc="$(yq -c . "$f" 2>/dev/null | jq -sc 'if length == 1 then .[0] else error("documents") end' 2>/dev/null)" || {
     printf 'file backend: %s is not one YAML document - nothing read or written; fix it by hand or move it aside (cel backlog never overwrites it)\n' "$f" >&2
     return 4
   }
-  why="$(jq -r --arg p "$2" --arg st "$BACKLOG_STATUSES" "$_BACKLOG_JQ_CHECK"' problem($p; $st | split(" "))' <<<"$doc" 2>/dev/null)" \
-    || why="it could not be checked"
+  why="$(_backlog_doc_problem "$p" "$doc")"
   [ -z "$why" ] || {
     printf 'file backend: %s is not a backlog (%s) - nothing read or written; fix it by hand or move it aside (cel backlog never overwrites it)\n' "$f" "$why" >&2
     return 4
   }
   printf '%s' "$doc"
 }
+_backlog_file_load() { _backlog_doc_read "$(_backlog_file_path "$1" "$2")" "$2"; }
+_backlog_archive_load() { _backlog_doc_read "$(_backlog_archive_path "$1" "$2")" "$2"; }
+
+# The first problem with a document, or "" when there is none. Shared by every
+# read and every check of a document a write would leave.
+_backlog_doc_problem() { # <product> <doc> -> the problem
+  jq -r --arg p "$1" --arg st "$BACKLOG_STATUSES" "$_BACKLOG_JQ_CHECK"' problem($p; $st | split(" "))' <<<"$2" 2>/dev/null \
+    || printf 'it could not be checked'
+}
+
+# Runs <fn> <args...> under the product's backlog.lock, in a subshell: its
+# stdout is the answer, and an exit inside it ends only the subshell.
+_backlog_locked() { # <wsdir> <product> <fn> [args...]
+  local dir fn
+  dir="$(_backlog_dir "$1" "$2")"; fn="$3"; shift 3
+  mkdir -p "$dir" || { printf 'file backend: cannot make %s - nothing recorded\n' "$dir" >&2; return 1; }
+  (
+    flock -w "${CEL_BACKLOG_LOCK_WAIT:-30}" 9 \
+      || { printf 'file backend: %s/backlog.lock is held by another writer - nothing recorded; run it again\n' "$dir" >&2; exit 1; }
+    "$fn" "$@"
+  ) 9>"$dir/backlog.lock"
+}
+
+# One document, replaced whole: a temporary file beside it, then a rename. The
+# header names which document it is (backlog or archive).
+_backlog_doc_put() { # <file> <product> <what> <json-doc> -> status 1 when not written
+  local f="$1" p="$2" what="$3" tmp
+  tmp="$(mktemp "$f.tmp.XXXXXX")" || return 1
+  if { printf '# %s %s - written by cel backlog only (cel backlog help).\n# A hand edit that breaks it is refused, never overwritten.\n' "$p" "$what"
+       jq '.' <<<"$4" | yq -y .; } > "$tmp" && [ -s "$tmp" ]; then
+    mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+  else
+    rm -f -- "$tmp"; printf 'file backend: could not write %s - nothing recorded\n' "$f" >&2; return 1
+  fi
+}
 
 _BACKLOG_JQ_CANON='def canon: . + {url: null};'
+# The archive's next id is a floor for every write: no id a write allocates is
+# one the archive already holds, even when the working file's counter was lost.
+_BACKLOG_JQ_FLOOR='.next |= ([., $floor] | max) |'
 # Ranks run 1..k without gaps over the items that have one; landed and
 # dropped items have none.
 _BACKLOG_JQ_RANK='
@@ -222,42 +296,34 @@ _backlog_file_get() { # <wsdir> <product> <request>
 # (it answers {doc, item} or {error: notfound|conflict|refused, why}), check
 # the document it leaves, replace the file whole and append the audit line.
 _backlog_file_write() { # <wsdir> <product> <op> <request> <jq-program>
-  local wsdir="$1" p="$2" op="$3" req="$4" prog="$5" dir
+  _backlog_locked "$1" "$2" _backlog_file_write_now "$1" "$2" "$3" "$4" "$5"
+}
+_backlog_file_write_now() { # <wsdir> <product> <op> <request> <jq-program>
+  local wsdir="$1" p="$2" op="$3" req="$4" prog="$5" dir doc arc floor res err why item
   dir="$(_backlog_dir "$wsdir" "$p")"
-  mkdir -p "$dir" || { printf 'file backend: cannot make %s - nothing recorded\n' "$dir" >&2; return 1; }
-  (
-    flock -w "${CEL_BACKLOG_LOCK_WAIT:-30}" 9 \
-      || { printf 'file backend: %s/backlog.lock is held by another writer - nothing recorded; run it again\n' "$dir" >&2; exit 1; }
-    local doc res err why f tmp item
-    doc="$(_backlog_file_load "$wsdir" "$p")" || exit
-    res="$(jq -c --argjson req "$req" --arg now "$(_backlog_now)" "$_BACKLOG_JQ_RANK$_BACKLOG_JQ_CANON$prog" <<<"$doc")" \
-      || { printf 'file backend: the %s could not be applied - nothing recorded\n' "$op" >&2; exit 1; }
-    err="$(jq -r '.error // ""' <<<"$res")"
-    case "$err" in
-      notfound) printf 'file backend: no item %s\n' "$(jq -r '.id' <<<"$req")" >&2; exit 2 ;;
-      conflict) printf 'file backend: %s\n' "$(jq -r '.why' <<<"$res")" >&2; exit 3 ;;
-      refused) printf 'file backend: %s\n' "$(jq -r '.why' <<<"$res")" >&2; exit 4 ;;
-      "") ;;
-      *) printf 'file backend: %s\n' "$err" >&2; exit 1 ;;
-    esac
-    why="$(jq -r --arg p "$p" --arg st "$BACKLOG_STATUSES" "$_BACKLOG_JQ_CHECK"' .doc | problem($p; $st | split(" "))' <<<"$res")" \
-      || why="it could not be checked"
-    [ -z "$why" ] || { printf 'file backend: the %s would leave something that is not a backlog (%s) - nothing recorded\n' "$op" "$why" >&2; exit 4; }
-    f="$(_backlog_file_path "$wsdir" "$p")"
-    tmp="$(mktemp "$f.tmp.XXXXXX")" || exit 1
-    if { printf '# %s backlog - written by cel backlog only (cel backlog help).\n# A hand edit that breaks it is refused, never overwritten.\n' "$p"
-         jq '.doc' <<<"$res" | yq -y .; } > "$tmp" && [ -s "$tmp" ]; then
-      mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; exit 1; }
-    else
-      rm -f -- "$tmp"; printf 'file backend: could not write %s - nothing recorded\n' "$f" >&2; exit 1
-    fi
-    item="$(jq -c '.item + {url: null}' <<<"$res")"
-    jq -nc --arg at "$(_backlog_now)" --arg op "$op" --argjson req "$req" --argjson item "$item" \
-      '{at: $at, op: $op, id: $item.id, rev: $item.rev, by: ($req.by // null), note: ($req.note // null),
-        set: (if $op == "update" then ($req.set | keys) elif $op == "link" then {pr: $req.pr} else null end)}' \
-      >> "$dir/backlog.log.jsonl" 2>/dev/null || true
-    printf '%s\n' "$item"
-  ) 9>"$dir/backlog.lock"
+  doc="$(_backlog_file_load "$wsdir" "$p")" || exit
+  arc="$(_backlog_archive_load "$wsdir" "$p")" || exit
+  floor="$(jq -r .next <<<"$arc")"
+  res="$(jq -c --argjson req "$req" --arg now "$(_backlog_now)" --argjson floor "$floor" \
+    "$_BACKLOG_JQ_RANK$_BACKLOG_JQ_CANON$_BACKLOG_JQ_FLOOR$prog" <<<"$doc")" \
+    || { printf 'file backend: the %s could not be applied - nothing recorded\n' "$op" >&2; exit 1; }
+  err="$(jq -r '.error // ""' <<<"$res")"
+  case "$err" in
+    notfound) printf 'file backend: no item %s\n' "$(jq -r '.id' <<<"$req")" >&2; exit 2 ;;
+    conflict) printf 'file backend: %s\n' "$(jq -r '.why' <<<"$res")" >&2; exit 3 ;;
+    refused) printf 'file backend: %s\n' "$(jq -r '.why' <<<"$res")" >&2; exit 4 ;;
+    "") ;;
+    *) printf 'file backend: %s\n' "$err" >&2; exit 1 ;;
+  esac
+  why="$(_backlog_doc_problem "$p" "$(jq -c '.doc' <<<"$res")")"
+  [ -z "$why" ] || { printf 'file backend: the %s would leave something that is not a backlog (%s) - nothing recorded\n' "$op" "$why" >&2; exit 4; }
+  _backlog_doc_put "$(_backlog_file_path "$wsdir" "$p")" "$p" backlog "$(jq -c '.doc' <<<"$res")" || exit 1
+  item="$(jq -c '.item + {url: null}' <<<"$res")"
+  jq -nc --arg at "$(_backlog_now)" --arg op "$op" --argjson req "$req" --argjson item "$item" \
+    '{at: $at, op: $op, id: $item.id, rev: $item.rev, by: ($req.by // null), note: ($req.note // null),
+      set: (if $op == "update" then ($req.set | keys) elif $op == "link" then {pr: $req.pr} else null end)}' \
+    >> "$dir/backlog.log.jsonl" 2>/dev/null || true
+  printf '%s\n' "$item"
 }
 
 _backlog_file_create() { # <wsdir> <product> <request>
@@ -299,6 +365,98 @@ _backlog_file_link() { # <wsdir> <product> <request>
         | .items[$ix] |= (if any(.prs[]; .repo == $pr.repo and .number == $pr.number) then .
                           else .prs += [$pr] | .rev += 1 | .updated_at = $now end)
         | {doc: ., item: .items[$ix]} end'
+}
+
+# THE ARCHIVE. A done item (accepted or dropped) last changed at or before the
+# cutoff moves to backlog.archive.yaml. The archive is written first and the
+# working file second, each by a rename, under the lock: a crash between them
+# leaves the item in both files, never in neither. The next archive settles it -
+# the working copy is the record, and an archive copy newer than it is refused
+# for a hand fix. A dry run writes nothing.
+_backlog_file_archive() { # <wsdir> <product> <request> -> {dry_run, items}
+  _backlog_locked "$1" "$2" _backlog_file_archive_now "$1" "$2" "$3"
+}
+_backlog_file_archive_now() { # <wsdir> <product> <request>
+  local wsdir="$1" p="$2" req="$3" f af doc arc dupes moving ids new_arc new_doc why cut by
+  f="$(_backlog_file_path "$wsdir" "$p")"; af="$(_backlog_archive_path "$wsdir" "$p")"
+  doc="$(_backlog_file_load "$wsdir" "$p")" || exit
+  arc="$(_backlog_archive_load "$wsdir" "$p")" || exit
+  cut="$(jq -r .cutoff <<<"$req")"; by="$(jq -r '.by // ""' <<<"$req")"
+  dupes="$(jq -c --argjson d "$doc" '[.items[] as $a | $d.items[] | select(.id == $a.id) | {id: $a.id, working: .rev, archive: $a.rev}]' <<<"$arc")"
+  if jq -e 'any(.[]; .archive > .working)' <<<"$dupes" >/dev/null; then
+    printf 'file backend: %s is in both files and its archive copy is newer - fix it by hand; nothing recorded\n' \
+      "$(jq -r '[.[] | select(.archive > .working)][0].id' <<<"$dupes")" >&2
+    exit 4
+  fi
+  arc="$(jq -c --argjson d "$dupes" '.items |= map(select(.id as $i | ($d | map(.id) | index($i)) == null))' <<<"$arc")"
+  moving="$(jq -c --arg cut "$cut" '[.items[] | select((.status == "accepted" or .status == "dropped") and .updated_at <= $cut)] | sort_by(.id[1:] | tonumber)' <<<"$doc")"
+  if [ "$(jq -r .dry_run <<<"$req")" = true ]; then
+    jq -nc --argjson m "$moving" '{dry_run: true, items: ($m | map(. + {url: null}))}'; exit 0
+  fi
+  if [ "$(jq length <<<"$moving")" = 0 ] && [ "$(jq length <<<"$dupes")" = 0 ]; then
+    jq -nc '{dry_run: false, items: []}'; exit 0
+  fi
+  new_arc="$arc"; new_doc="$doc"
+  if [ "$(jq length <<<"$moving")" != 0 ]; then
+    ids="$(jq -c '[.[].id]' <<<"$moving")"
+    new_arc="$(jq -c --argjson m "$moving" --argjson n "$(jq .next <<<"$doc")" \
+      '.items += ($m | map(.rank = null)) | .items |= sort_by(.id[1:] | tonumber) | .next = ([.next, $n] | max)' <<<"$arc")"
+    new_doc="$(jq -c --argjson ids "$ids" "$_BACKLOG_JQ_RANK"' reduce $ids[] as $id (.; unrank($id))
+      | .items |= map(select(.id as $i | ($ids | index($i)) == null))' <<<"$doc")"
+  fi
+  why="$(_backlog_doc_problem "$p" "$new_arc")"
+  [ -z "$why" ] || { printf 'file backend: the archive would leave something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
+  why="$(_backlog_doc_problem "$p" "$new_doc")"
+  [ -z "$why" ] || { printf 'file backend: the working file would be left something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
+  _backlog_doc_put "$af" "$p" archive "$new_arc" || exit 1
+  _backlog_doc_put "$f" "$p" backlog "$new_doc" || exit 1
+  jq -c --arg at "$(_backlog_now)" --arg by "$by" --arg cut "$cut" \
+    '.[] | {at: $at, op: "archive", id: .id, rev: .rev, by: $by, note: ("archived: done, last changed at or before " + $cut), set: null}' \
+    <<<"$moving" >> "$(_backlog_dir "$wsdir" "$p")/backlog.log.jsonl" 2>/dev/null || true
+  jq -nc --argjson m "$moving" '{dry_run: false, items: ($m | map(. + {url: null}))}'
+}
+
+# RESTORE: an archived item comes back to the working file, open - ready if its
+# criteria were signed off, else proposed - unbuilt, ranked last, with its
+# verdict, links and history kept. Its rev goes up.
+_backlog_file_restore() { # <wsdir> <product> <request> -> the item
+  _backlog_locked "$1" "$2" _backlog_file_restore_now "$1" "$2" "$3"
+}
+_backlog_file_restore_now() { # <wsdir> <product> <request>
+  local wsdir="$1" p="$2" req="$3" f af doc arc id by item restored new_doc new_arc why
+  f="$(_backlog_file_path "$wsdir" "$p")"; af="$(_backlog_archive_path "$wsdir" "$p")"
+  doc="$(_backlog_file_load "$wsdir" "$p")" || exit
+  arc="$(_backlog_archive_load "$wsdir" "$p")" || exit
+  id="$(jq -r .id <<<"$req")"; by="$(jq -r '.by // ""' <<<"$req")"
+  jq -e --arg id "$id" 'any(.items[]; .id == $id)' <<<"$doc" >/dev/null && exit 2
+  item="$(jq -c --arg id "$id" 'first(.items[] | select(.id == $id)) // empty' <<<"$arc")"
+  [ -n "$item" ] || exit 2
+  restored="$(jq -c --arg now "$(_backlog_now)" '.rev += 1 | .updated_at = $now | .rank = null | .builder = null
+    | .status = (if .ready != null then "ready" else "proposed" end)' <<<"$item")"
+  new_doc="$(jq -c --argjson it "$restored" "$_BACKLOG_JQ_RANK"' .items += [$it] | place($it.id; null)' <<<"$doc")"
+  new_arc="$(jq -c --arg id "$id" '.items |= map(select(.id != $id))' <<<"$arc")"
+  why="$(_backlog_doc_problem "$p" "$new_doc")"
+  [ -z "$why" ] || { printf 'file backend: the restore would leave something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
+  why="$(_backlog_doc_problem "$p" "$new_arc")"
+  [ -z "$why" ] || { printf 'file backend: the archive would be left something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
+  _backlog_doc_put "$f" "$p" backlog "$new_doc" || exit 1
+  _backlog_doc_put "$af" "$p" archive "$new_arc" || exit 1
+  jq -nc --arg at "$(_backlog_now)" --arg by "$by" --argjson it "$restored" \
+    '{at: $at, op: "restore", id: $it.id, rev: $it.rev, by: $by, note: "restored: work on it reopens", set: null}' \
+    >> "$(_backlog_dir "$wsdir" "$p")/backlog.log.jsonl" 2>/dev/null || true
+  jq -c --arg id "$id" 'first(.items[] | select(.id == $id)) | . + {url: null}' <<<"$new_doc"
+}
+
+# THE ARCHIVED ITEMS, those the working file does not also hold: by id when one
+# is named. Read only.
+_backlog_file_archived() { # <wsdir> <product> <request> -> [item]
+  local doc arc
+  doc="$(_backlog_file_load "$1" "$2")" || return
+  arc="$(_backlog_archive_load "$1" "$2")" || return
+  jq -c --argjson r "$3" --argjson d "$doc" "$_BACKLOG_JQ_CANON"'
+    [.items[] | select(.id as $i | ([$d.items[].id] | index($i)) == null)
+      | select(($r.id // null) == null or .id == $r.id) | canon]
+    | sort_by(.id[1:] | tonumber)' <<<"$arc"
 }
 
 # --- the cache ---------------------------------------------------------------
@@ -475,8 +633,34 @@ _backlog_get() { # <wsdir> <product> <verb> <id> -> the item
   out="$(backlog_op get "$1" "$2" "$(jq -nc --arg id "$4" '{id: $id}')")" || rc=$?
   case "$rc" in
     0) printf '%s' "$out" ;;
-    2) _backlog_fail "cel backlog $3: no item $4 in $2's backlog (cel backlog list --product $2)" ;;
+    2) [ -z "$(_backlog_archived_item "$1" "$2" "$4")" ] \
+         || _backlog_fail "cel backlog $3: $4 is archived - cel backlog restore $4 brings it back; nothing recorded"
+       _backlog_fail "cel backlog $3: no item $4 in $2's backlog (cel backlog list --product $2)" ;;
     *) _backlog_fail "cel backlog $3: $2's backlog could not be read - nothing recorded" ;;
+  esac
+}
+
+# An archived item by id, as JSON with archived: true, or nothing when there is
+# none (a backend with no archive has none).
+_backlog_archived_item() { # <wsdir> <product> <id> -> the item, or nothing
+  local out rc=0
+  out="$(backlog_op archived "$1" "$2" "$(jq -nc --arg id "$3" '{id: $id}')")" || rc=$?
+  case "$rc" in
+    0) ;;
+    5) return 0 ;;
+    *) _backlog_fail "cel backlog: $2's archive could not be read" ;;
+  esac
+  jq -c 'first(.[] | . + {archived: true}) // empty' <<<"$out"
+}
+
+# Every archived item of a product: [] for a backend with no archive.
+_backlog_archive_items() { # <wsdir> <product> -> [item]
+  local out rc=0
+  out="$(backlog_op archived "$1" "$2" '{}')" || rc=$?
+  case "$rc" in
+    0) printf '%s' "$out" ;;
+    5) printf '[]' ;;
+    *) _backlog_fail "cel backlog: $2's archive could not be read" ;;
   esac
 }
 
@@ -541,10 +725,12 @@ def prs: [.prs[] | "\(.repo)#\(.number)"] | join(" ");
 def line: "  \(.id | pad(5))\((.rank // "-") | pad(4))\(.status | pad(10))\(.title)"
   + (if .assignee then "  (for \(.assignee))" else "" end)
   + (if .builder then "  [\(.builder)]" else "" end)
-  + (if (.prs | length) > 0 then "  " + prs else "" end);
+  + (if (.prs | length) > 0 then "  " + prs else "" end)
+  + (if .archived then "  archived" else "" end);
 def show:
   "\(.id)  \(.title)",
   "  status      \(.status)" + (if .rank then " (rank \(.rank))" else "" end),
+  (if .archived then "  archived    yes - cel backlog restore \(.id) brings it back" else empty end),
   "  ready       " + (if .ready then "signed off by \(.ready.by) at \(.ready.at)" else "not signed off" end),
   "  assignee    \(.assignee // "-")",
   "  builder     \(.builder // "-")",
@@ -572,8 +758,12 @@ criteria, its rank and its state, kept by the product's backend
 (products[].backlog.backend; default: file, <ws>/.cel/products/<p>/backlog.yaml)
 
 Read (anyone):
-  cel backlog list [--status s[,s]] [--all] [--json]   items in rank order (--all: every product)
-  cel backlog show <id> [--json]                       one item, whole
+  cel backlog list [--status s[,s]] [--done] [--archived] [--all] [--json]
+                                                       the open items in rank order; --done the
+                                                       done items still in the working list,
+                                                       --archived the archive (--all: every product)
+  cel backlog show <id> [--json]                       one item, whole (an archived one too)
+  cel backlog search <words>... [--all] [--json]       find items by id or words, the archive too
   cel backlog next [--json]                            the top-ranked ready item for this
                                                        builder (assigned to it or nobody)
   cel backlog sync [--all]                             read the backend now and refresh the cache
@@ -588,6 +778,11 @@ The lead seat (<p>-lead, a person holding product-lead, or an owner):
   cel backlog reject <id> --pr <repo>#<n> --head <sha> --note T [--evidence f]...
                                                        judge a built item at its PRs' current
                                                        heads (accept names every linked PR)
+  cel backlog archive [--older-than Nd] [--dry-run] [--json]
+                                                       move the done items last changed before
+                                                       the age (backlog.archive_after_days, 7)
+                                                       to the archive; nothing is deleted
+  cel backlog restore <id>                             bring an archived item back, open
 The builder (<p>-orch or one of its lanes):
   cel backlog take <id>                                ready -> building, as this builder
   cel backlog link <id> --pr <repo>#<n>                the PR that builds it
@@ -608,6 +803,7 @@ cmd_backlog() {
   case "$verb" in
     list)    _backlog_verb list "$@" ;;
     show)    _backlog_verb show "$@" ;;
+    search)  _backlog_verb search "$@" ;;
     next)    _backlog_verb next "$@" ;;
     sync)    _backlog_verb sync "$@" ;;
     add)     _backlog_verb add "$@" ;;
@@ -622,6 +818,8 @@ cmd_backlog() {
     release) _backlog_verb release "$@" ;;
     accept)  _backlog_verb accept "$@" ;;
     reject)  _backlog_verb reject "$@" ;;
+    archive) _backlog_verb archive "$@" ;;
+    restore) _backlog_verb restore "$@" ;;
     help|-h|--help) _backlog_usage ;;
     *) c_err "cel backlog: unknown verb '$verb' (cel backlog help)" >&2; return 2 ;;
   esac
@@ -634,11 +832,15 @@ _backlog_verb() {
   BL_JSON=0 BL_ALL=0 BL_WSNAME="" BL_PRODUCT="" BL_STATUS="" BL_TITLE="" BL_WHY="" BL_WHY_SET=0 BL_WHY_FILE=""
   BL_ACC_FILE="" BL_RANK="" BL_TO="" BL_TO_SET=0 BL_NOTE=""
   BL_POS=(); BL_PRS=(); BL_HEADS=(); BL_EVIDENCE=()
+  BL_OLDER="" BL_DRY=0 BL_DONE=0 BL_ARCHIVED=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) BL_JSON=1; shift ;;
       --all) BL_ALL=1; shift ;;
-      --workspace|--product|--status|--title|--why|--why-file|--acceptance-file|--rank|--to|--pr|--head|--evidence|--note)
+      --dry-run) BL_DRY=1; shift ;;
+      --done) BL_DONE=1; shift ;;
+      --archived) BL_ARCHIVED=1; shift ;;
+      --workspace|--product|--status|--title|--why|--why-file|--acceptance-file|--rank|--to|--pr|--head|--evidence|--note|--older-than)
         [ $# -ge 2 ] || _backlog_fail "cel backlog $verb: $1 needs a value"
         case "$1" in
           --workspace) BL_WSNAME="$2" ;;
@@ -654,6 +856,7 @@ _backlog_verb() {
           --head) BL_HEADS+=("$2") ;;
           --evidence) BL_EVIDENCE+=("$2") ;;
           --note) BL_NOTE="$2" ;;
+          --older-than) BL_OLDER="$2" ;;
         esac
         shift 2 ;;
       -h|--help) _backlog_usage; return 0 ;;
@@ -663,7 +866,7 @@ _backlog_verb() {
   done
   BL_WS="$(_backlog_wsdir "$BL_WSNAME")" || exit 1
   if [ "$BL_ALL" = 1 ]; then
-    case "$verb" in list|sync) ;; *) _backlog_fail "cel backlog $verb: --all is for list and sync" ;; esac
+    case "$verb" in list|sync|search) ;; *) _backlog_fail "cel backlog $verb: --all is for list, search and sync" ;; esac
     [ -z "$BL_PRODUCT" ] || _backlog_fail "cel backlog $verb: --all and --product name different things - pass one"
     BL_P=""
   else
@@ -677,36 +880,43 @@ _backlog_pos() { # <verb> <count> <usage>
 }
 
 _backlog_do_list() {
-  _backlog_pos list 0 "list [--status s[,s]] [--all] [--json]"
-  local st='null' s p items all='[]' products shown=0
+  _backlog_pos list 0 "list [--status s[,s]] [--done] [--archived] [--all] [--json]"
+  local st='null' s p items all='[]' products shown=0 done_n what
+  if [ -n "$BL_STATUS" ] && [ "$BL_DONE" = 1 ]; then _backlog_fail "cel backlog list: --done and --status both choose statuses - pass one"; fi
   if [ -n "$BL_STATUS" ]; then
     for s in ${BL_STATUS//,/ }; do
       case " $BACKLOG_STATUSES " in *" $s "*) ;; *) _backlog_fail "cel backlog list: '$s' is not a status ($BACKLOG_STATUSES)" ;; esac
     done
     st="$(jq -nc --arg s "$BL_STATUS" '$s | split(",") | map(select(length > 0))')"
+  elif [ "$BL_DONE" = 1 ]; then st="$(jq -nc --arg s "$BACKLOG_DONE_STATUSES" '$s | split(" ")')"
+  elif [ "$BL_ARCHIVED" = 0 ]; then st="$(jq -nc --arg s "$BACKLOG_OPEN_STATUSES" '$s | split(" ")')"
   fi
+  what=backlog; [ "$BL_ARCHIVED" = 1 ] && what=archive
   if [ "$BL_ALL" = 1 ]; then products="$(ws_product_names "$BL_WS")"; else products="$BL_P"; fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    if [ "$BL_ALL" = 1 ]; then
-      # One product's refusal is said and the rest are still listed.
-      items="$(_backlog_items "$BL_WS" "$p" list)" || continue
-    else
-      items="$(_backlog_items "$BL_WS" "$p" list)" || exit 1
+    # One product's refusal is said and the rest are still listed.
+    items="$(_backlog_read_list "$BL_WS" "$p" "$BL_ARCHIVED")" || { [ "$BL_ALL" = 1 ] && continue; exit 1; }
+    done_n=0
+    if [ -z "$BL_STATUS" ] && [ "$BL_DONE" = 0 ] && [ "$BL_ARCHIVED" = 0 ]; then
+      done_n="$(jq '[.[] | select(.status == "accepted" or .status == "landed" or .status == "dropped")] | length' <<<"$items")"
     fi
-    items="$(jq -c --argjson st "$st" --arg p "$p" --argjson all "$BL_ALL" \
-      'map(select($st == null or (.status as $s | $st | index($s)) != null) | if $all == 1 then . + {product: $p} else . end)' <<<"$items")"
+    items="$(jq -c --argjson st "$st" --arg p "$p" --argjson all "$BL_ALL" --argjson arch "$BL_ARCHIVED" '
+      map(select($st == null or (.status as $s | $st | index($s)) != null)
+          | if $all == 1 then . + {product: $p} else . end
+          | if $arch == 1 then . + {archived: true} else . end)' <<<"$items")"
     if [ "$BL_JSON" = 1 ]; then
       # On stdin, never as an argument: one argument is capped at 128 KiB
       # (MAX_ARG_STRLEN), and a long backlog passes that.
       all="$(printf '%s\n%s\n' "$all" "$items" | jq -sc 'add')"
     elif [ "$items" = "[]" ]; then
-      [ "$BL_ALL" = 1 ] || printf "%s's backlog has no items%s\n" "$p" "${BL_STATUS:+ that are $BL_STATUS}"
+      [ "$BL_ALL" = 1 ] || printf "%s's %s has no items%s%s\n" "$p" "$what" "${BL_STATUS:+ that are $BL_STATUS}" "$([ "$BL_DONE" = 1 ] && echo ' that are done')"
     else
       printf '%s (%s backend)\n' "$p" "$(backlog_backend "$BL_WS" "$p")"
       jq -r "$_BACKLOG_JQ_FMT"'.[] | line' <<<"$items"
       shown=1
     fi
+    if [ "$BL_JSON" = 0 ] && [ "$done_n" -gt 0 ]; then printf '  %s done item(s) not shown - cel backlog list --done\n' "$done_n"; fi
   done <<<"$products"
   [ "$BL_JSON" = 1 ] || [ "$BL_ALL" = 0 ] || [ "$shown" = 1 ] \
     || printf "no product in workspace '%s' has backlog items%s\n" "$(ws_name "$BL_WS")" "${BL_STATUS:+ that are $BL_STATUS}"
@@ -719,6 +929,7 @@ _backlog_do_show() {
   local items item
   items="$(_backlog_items "$BL_WS" "$BL_P" show)" || exit 1
   item="$(jq -c --arg id "${BL_POS[0]}" 'first(.[] | select(.id == $id)) // empty' <<<"$items")"
+  [ -n "$item" ] || item="$(_backlog_archived_item "$BL_WS" "$BL_P" "${BL_POS[0]}")"
   [ -n "$item" ] || _backlog_fail "cel backlog show: no item ${BL_POS[0]} in $BL_P's backlog"
   if [ "$BL_JSON" = 1 ]; then printf '%s\n' "$item"; else jq -r "$_BACKLOG_JQ_FMT"'show' <<<"$item"; fi
 }
@@ -754,6 +965,130 @@ _backlog_do_sync() {
   done <<<"$products"
   [ "$failed" = 0 ] || exit 1
   [ "$BL_JSON" = 0 ] || printf '{"synced":true}\n'
+}
+
+# THE LIST OF ITEMS. A list reads the working file, or with --archived the
+# archive, which a backend without one refuses by name.
+_backlog_read_list() { # <wsdir> <product> <archived 0|1> -> items JSON
+  local out rc=0 b
+  if [ "$3" = 0 ]; then _backlog_items "$1" "$2" list; return; fi
+  out="$(backlog_op archived "$1" "$2" '{}')" || rc=$?
+  case "$rc" in
+    0) printf '%s' "$out" ;;
+    5) b="$(backlog_backend "$1" "$2" 2>/dev/null)" || b=backend
+       printf 'cel backlog list: the %s backend keeps no archive\n' "$b" >&2; return 1 ;;
+    *) printf "cel backlog list: %s's archive could not be read\n" "$2" >&2; return 1 ;;
+  esac
+}
+
+# FIND AN ITEM by id, or by words, the archive included. An id names one item;
+# words match every item whose title, why, criteria, evidence or verdict note
+# holds each of them, ignoring case. A working item is listed before an
+# archived one, and an archived one is marked.
+_backlog_do_search() {
+  [ "${#BL_POS[@]}" -ge 1 ] || _backlog_fail "cel backlog search: give the words or an item id to find (cel backlog search <words> [--all] [--json])"
+  local ws p items arch hits all='[]' products shown=0
+  ws="$(printf '%s\n' "${BL_POS[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase | split(" ")[] | select(length > 0))')"
+  [ "$(jq length <<<"$ws")" -gt 0 ] || _backlog_fail "cel backlog search: give the words or an item id to find"
+  if [ "$BL_ALL" = 1 ]; then products="$(ws_product_names "$BL_WS")"; else products="$BL_P"; fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    items="$(_backlog_items "$BL_WS" "$p" search)" || { [ "$BL_ALL" = 1 ] && continue; exit 1; }
+    arch="$(_backlog_archive_items "$BL_WS" "$p")"
+    hits="$(jq -c --argjson ws "$ws" --argjson arch "$arch" '
+      def text: [.id, .title, (.why // ""), (.acceptance[]? | .text, (.evidence // "")), (.verdict.note // "")] | join("\n") | ascii_downcase;
+      def hit: if ($ws | length) == 1 and ($ws[0] | test("^b[1-9][0-9]*$")) then .id == $ws[0]
+               else text as $t | all($ws[]; . as $w | $t | contains($w)) end;
+      (. + ($arch | map(. + {archived: true}))) | map(select(hit))' <<<"$items")"
+    if [ "$BL_ALL" = 1 ]; then hits="$(jq -c --arg p "$p" 'map(. + {product: $p})' <<<"$hits")"; fi
+    if [ "$BL_JSON" = 1 ]; then
+      all="$(printf '%s\n%s\n' "$all" "$hits" | jq -sc 'add')"
+    elif [ "$hits" != "[]" ]; then
+      jq -r "$_BACKLOG_JQ_FMT"'.[] | line' <<<"$hits"
+      shown=1
+    fi
+  done <<<"$products"
+  [ "$BL_JSON" = 0 ] || printf '%s\n' "$all"
+  [ "$BL_JSON" = 1 ] || [ "$shown" = 1 ] || printf "no item in %s matches: %s\n" "${BL_P:-$(ws_name "$BL_WS")}" "${BL_POS[*]}"
+}
+
+# The cutoff of an archive pass: a done item last changed at or before it moves.
+_backlog_cutoff() { # <days> -> the UTC time that many days ago
+  date -u -d "@$(( $(date +%s) - $1 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# THE ARCHIVE PASS, through the backend's archive op: {dry_run, items}, the
+# items moved (for a dry run, those that would move).
+_backlog_archive_move() { # <verb> <days> <dry 0|1> <by> -> the answer
+  local verb="$1" days="$2" dry="$3" by="$4" out rc=0 b
+  out="$(backlog_op archive "$BL_WS" "$BL_P" "$(jq -nc --arg c "$(_backlog_cutoff "$days")" --argjson d "$dry" --arg by "$by" \
+    '{cutoff: $c, dry_run: ($d == 1), by: $by}')")" || rc=$?
+  case "$rc" in
+    0) printf '%s' "$out" ;;
+    5) b="$(backlog_backend "$BL_WS" "$BL_P" 2>/dev/null)" || b=backend
+       _backlog_fail "cel backlog $verb: the $b backend keeps no archive - nothing moved" ;;
+    *) _backlog_write_failed "$rc" "$verb" "$BL_P" "" ;;
+  esac
+}
+
+_backlog_do_archive() {
+  _backlog_pos archive 0 "archive [--older-than Nd] [--dry-run] [--json]"
+  local days out n ids
+  if [ -n "$BL_OLDER" ]; then
+    [[ "$BL_OLDER" =~ ^(0|[1-9][0-9]{0,3})d$ ]] || _backlog_fail "cel backlog archive: --older-than takes a number of days, as 7d (not '$BL_OLDER')"
+    days="${BL_OLDER%d}"
+  else
+    days="$(backlog_archive_days "$BL_WS" "$BL_P")" || exit 1
+  fi
+  _backlog_seat "$BL_WS" "$BL_P" archive
+  out="$(_backlog_archive_move archive "$days" "$BL_DRY" "$_BL_BY")" || exit 1
+  [ "$BL_DRY" = 1 ] || _backlog_refresh_cache "$BL_WS" "$BL_P"
+  if [ "$BL_JSON" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+  n="$(jq '.items | length' <<<"$out")"
+  ids="$(jq -r '[.items[].id] | join(", ")' <<<"$out")"
+  if [ "$BL_DRY" = 1 ] && [ "$n" -gt 0 ]; then printf 'would archive %s item(s) of %s: %s - nothing moved\n' "$n" "$BL_P" "$ids"
+  elif [ "$BL_DRY" = 1 ]; then printf 'no done item of %s is older than %s day(s) - nothing to archive\n' "$BL_P" "$days"
+  elif [ "$n" -gt 0 ]; then printf "moved %s item(s) to %s's archive: %s\n" "$n" "$BL_P" "$ids"
+  else printf 'no done item of %s is older than %s day(s) - nothing moved\n' "$BL_P" "$days"
+  fi
+}
+
+# After an accept or a drop, the done items past the age move to the archive
+# under the same lock. The verdict is recorded before this runs: a pass that
+# cannot run is said, and the verb's answer stands.
+_backlog_auto_archive() { # <accept|drop>
+  local days out n ids
+  if ! days="$(backlog_archive_days "$BL_WS" "$BL_P")"; then
+    printf 'cel backlog: the archive pass did not run for %s - this %s is recorded; cel backlog archive runs it once the setting is fixed\n' "$BL_P" "$1" >&2
+    return 0
+  fi
+  if ! out="$(_backlog_archive_move "$1" "$days" 0 "$_BL_BY")"; then
+    printf 'cel backlog: the archive pass did not run for %s - this %s is recorded; cel backlog archive runs it again\n' "$BL_P" "$1" >&2
+    return 0
+  fi
+  n="$(jq '.items | length' <<<"$out")"
+  if [ "$n" -gt 0 ]; then
+    ids="$(jq -r '[.items[].id] | join(", ")' <<<"$out")"
+    printf "cel backlog: moved %s item(s) to %s's archive: %s\n" "$n" "$BL_P" "$ids" >&2
+  fi
+  _backlog_refresh_cache "$BL_WS" "$BL_P"
+}
+
+_backlog_do_restore() {
+  _backlog_pos restore 1 "restore <id> [--json]"
+  _backlog_id_ok "${BL_POS[0]}"
+  _backlog_seat "$BL_WS" "$BL_P" restore
+  local out rc=0 b
+  out="$(backlog_op restore "$BL_WS" "$BL_P" "$(jq -nc --arg id "${BL_POS[0]}" --arg by "$_BL_BY" '{id: $id, by: $by}')")" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) _backlog_fail "cel backlog restore: no archived item ${BL_POS[0]} in $BL_P's backlog - nothing recorded" ;;
+    5) b="$(backlog_backend "$BL_WS" "$BL_P" 2>/dev/null)" || b=backend
+       _backlog_fail "cel backlog restore: the $b backend keeps no archive - nothing moved" ;;
+    *) _backlog_write_failed "$rc" restore "$BL_P" "${BL_POS[0]}" ;;
+  esac
+  _backlog_refresh_cache "$BL_WS" "$BL_P"
+  _backlog_said "$out" "$(jq -r --arg p "$BL_P" '"\(.id) restored to \($p)'"'"'s backlog: \(.status), rank \(.rank)"' <<<"$out")"
 }
 
 # --why or --why-file: both, or a file that cannot be read, is refused before
@@ -856,6 +1191,7 @@ _backlog_do_drop() {
   _backlog_status_in "$item" drop proposed ready building built accepted rejected
   out="$(_backlog_set drop "$item" '{"status":"dropped"}' "$BL_WHY")" || exit 1
   _backlog_said "$out" "$(jq -r '"\(.id) dropped"' <<<"$out")"
+  _backlog_auto_archive drop
 }
 
 _backlog_do_ready() {
@@ -980,4 +1316,5 @@ _backlog_judge() { # <accept|reject>
     --argjson h "$heads" --arg note "$BL_NOTE" --argjson ev "$ev" \
     '{status: $r, verdict: {result: $r, by: $by, at: $at, heads: $h, note: (if $note == "" then null else $note end), evidence: $ev}}')" "$BL_NOTE")" || exit 1
   _backlog_said "$out" "$(jq -r '"\(.id) \(.verdict.result) by \(.verdict.by) at " + ([.verdict.heads | to_entries[] | "\(.key) @ \(.value[0:12])"] | join(", "))' <<<"$out")"
+  if [ "$verb" = accept ]; then _backlog_auto_archive accept; fi
 }

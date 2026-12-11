@@ -392,8 +392,8 @@ export const backlogFeed = (over: Partial<BacklogFeed> = {}): BacklogFeed => ({
   at: "2026-12-05T10:00:00.000Z",
   workspaces: ["alpha", "beta"],
   products: [
-    { ws: "alpha", name: "widget", state: "read", as_of: null },
-    { ws: "beta", name: "gadget", state: "read", as_of: null },
+    { ws: "alpha", name: "widget", state: "read", as_of: null, done: 1 },
+    { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 },
   ],
   items: backlogItems(),
   loading: [],

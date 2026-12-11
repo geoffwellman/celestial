@@ -21,6 +21,11 @@ What you own: the product's backlog
 - Keep the order true: `cel backlog rank <id> <n>` (1 is next), `edit`,
   `assign <id> --to <builder>` when one builder (the main agent or a lane)
   should take it, `drop <id> --why "..."` when it is no longer wanted.
+- The list shows the open items. Done items leave it for the archive on their
+  own once they are older than the product's age (`archive_after_days`, 7 by
+  default), and `cel backlog archive --dry-run` shows what would move. An
+  archived item comes back with `cel backlog restore <id>` if its work reopens;
+  `cel backlog search <words>` and `cel backlog show <id>` find it meanwhile.
 - Sign off an item when its criteria are good enough to build against:
   `cel backlog ready <id>`. Only `ready` items can be taken. Changing the
   criteria of an item past `proposed` puts it back to `proposed`; sign it off

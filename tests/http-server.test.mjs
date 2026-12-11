@@ -213,14 +213,16 @@ test('dashboard: a checkpoint record gate.py cannot count is unavailable, never 
   assert.deepEqual(feed.products.map((p) => [p.product, p.unavailable === true, p.unlabelled]), [['widget', false, 1]]);
 });
 
-test('dashboard: the backlog feed reads one known workspace with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {
+test('dashboard: the backlog feed reads one known workspace, open and done items, with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {
   const bin = await mkdtemp(join(tmpdir(), 'cel-backlog-'));
   const items = [
     { id: 'b2', product: 'widget', title: 'second', rank: 2, status: 'proposed', acceptance: [], prs: [] },
     { id: 'b1', product: 'widget', title: 'first', rank: 1, status: 'building', builder: 'widget-orch',
       acceptance: [{ id: 'a1', text: 'works', evidence: 'test' }], prs: [{ repo: 'widget', number: 7, url: null }] },
   ];
-  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] && printf '%s' '${JSON.stringify(items)}'\n`, { mode: 0o700 });
+  const done = [{ id: 'b3', product: 'widget', title: 'third', rank: 3, status: 'accepted', acceptance: [], prs: [] }];
+  // `backlog list` answers the open items, `backlog list --done` the done ones, as cel does
+  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] || exit 1\ncase " $* " in *" --done "*) printf '%s' '${JSON.stringify(done)}' ;; *) printf '%s' '${JSON.stringify(items)}' ;; esac\n`, { mode: 0o700 });
   t.after(() => rm(bin, { recursive: true, force: true }));
   const s = await boot(t, 'dash', { CEL_DASH_CEL: join(bin, 'cel') });
   const token = await session(s);
@@ -231,7 +233,8 @@ test('dashboard: the backlog feed reads one known workspace with its PR reviews,
   assert.equal(res.status, 200);
   assert.equal(res.headers['cache-control'], 'no-store');
   const feed = JSON.parse(res.text);
-  assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank]), [['test', 'widget', 'b1', 1], ['test', 'widget', 'b2', 2]]);
+  assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank]), [['test', 'widget', 'b1', 1], ['test', 'widget', 'b2', 2], ['test', 'widget', 'b3', 3]]);
+  assert.deepEqual(feed.products.filter((p) => p.name === 'widget').map((p) => [p.name, p.state, p.done]), [['widget', 'read', 1]]);
   assert.deepEqual(feed.items[0].prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
   assert.deepEqual(feed.items[0].acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);
   assert.deepEqual([feed.loading, feed.unavailable], [[], []]);

@@ -10,7 +10,7 @@ import {
 } from "@ui-sdk/react/drawer"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useState } from "react"
-import { STATUSES, itemKey, productKey, useBacklog, type Item, type LinkedPr } from "../backlog"
+import { DONE_STATUSES, STATUSES, itemKey, productKey, useBacklog, useBacklogSearch, type Item, type LinkedPr } from "../backlog"
 import { clock, plural } from "../format"
 
 const short = (head: string | null) => (head ? head.slice(0, 7) : "?")
@@ -162,8 +162,11 @@ function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }
 export function Backlog({ ws }: { ws: string }) {
   const feed = useBacklog(ws)
   const [product, setProduct] = useState("all")
-  const [status, setStatus] = useState("all")
+  const [status, setStatus] = useState("open")
   const [drawer] = useState(() => createDrawerController<string>())
+  const [query, setQuery] = useState("")
+  const [words, setWords] = useState("")
+  const search = useBacklogSearch(ws, words)
 
   const data = feed.data
   const products = data?.products ?? []
@@ -171,9 +174,16 @@ export function Backlog({ ws }: { ws: string }) {
     { value: "all", label: "All products" },
     ...products.map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` })),
   ]
-  const statusChoices = [{ value: "all", label: "All statuses" }, ...STATUSES.map((s) => ({ value: s, label: s }))]
   const picked = products.filter((p) => product === "all" || productKey(p) === product)
-  const items = (data?.items ?? []).filter((i) => status === "all" || i.status === status)
+  const doneCount = picked.reduce((n, p) => n + p.done, 0)
+  const statusChoices = [
+    { value: "open", label: "Open items" },
+    { value: "done", label: `Done items (${doneCount})` },
+    ...STATUSES.map((s) => ({ value: s, label: s })),
+  ]
+  const items = (data?.items ?? []).filter((i) =>
+    status === "open" ? !DONE_STATUSES.includes(i.status) : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status
+  )
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
@@ -202,6 +212,7 @@ export function Backlog({ ws }: { ws: string }) {
           <header>
             <h2 id={hid}>{title}</h2>
             {(p.state === "read" || p.state === "stale") && <p>{plural(own.length, "item")}</p>}
+            {p.done > 0 && <p className="meta">{p.done} done</p>}
             {p.state === "stale" && p.as_of && <p className="meta">as of {hhmm(p.as_of)}, couldn't refresh</p>}
           </header>
           {p.state === "loading" ? (
@@ -246,7 +257,7 @@ export function Backlog({ ws }: { ws: string }) {
             </table>
           ) : (
             <p className="empty">
-              {status === "all" ? `${p.name}'s backlog has no items yet.` : `No ${status} item in ${p.name}'s backlog.`}
+              {status === "open" ? `${p.name}'s backlog has no open items.` : status === "done" ? `${p.name}'s backlog has no done items.` : `No ${status} item in ${p.name}'s backlog.`}
             </p>
           )}
         </section>
@@ -311,12 +322,56 @@ export function Backlog({ ws }: { ws: string }) {
           <p key={l}>{l}</p>
         ))}
       </div>
+      <form role="search" className="bl-search" onSubmit={(e) => { e.preventDefault(); setWords(query) }}>
+        <label htmlFor="bl-q">Search the backlog and its archive, by id or words</label>
+        <input id="bl-q" type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </form>
+      {words.trim() && (
+        <section className="panel" aria-labelledby="bl-search-h">
+          <header>
+            <h2 id="bl-search-h">Search: {words.trim()}</h2>
+            {search.pending && <p className="meta">Searching.</p>}
+            {search.error && <p className="meta">The search did not answer ({search.error}).</p>}
+          </header>
+          {search.data && search.data.items.length > 0 ? (
+            <table className="ck-calls bl-items" aria-labelledby="bl-search-h">
+              <thead>
+                <tr>
+                  <th scope="col">Item</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Where</th>
+                  <th scope="col">Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                {search.data.items.map((i) => (
+                  <tr key={itemKey(i)}>
+                    <th scope="row" className="bl-title">
+                      <DrawerTrigger controller={drawer} payload={itemKey(i)} className="ck-open">
+                        {i.title}
+                      </DrawerTrigger>
+                      <span className="meta">{i.id}</span>
+                    </th>
+                    <td>
+                      <Status status={i.status} />
+                    </td>
+                    <td>{i.archived ? "archived" : "working list"}</td>
+                    <td>{i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "none yet"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : search.data ? (
+            <p className="empty">Nothing in a backlog or its archive matches {words.trim()}.</p>
+          ) : null}
+        </section>
+      )}
       {body()}
       <Drawer controller={drawer} side="end">
         <DrawerBackdrop />
         <DrawerContent<string> className="ck-drawer" keepMounted>
           {(state) => {
-            const item = data?.items.find((i) => itemKey(i) === state.payload)
+            const item = data?.items.find((i) => itemKey(i) === state.payload) ?? search.data?.items.find((i) => itemKey(i) === state.payload)
             return (
               <>
                 <Details item={item} unknown={!!item && reviewsUnknown(item.ws)} />

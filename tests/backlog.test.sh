@@ -492,12 +492,279 @@ test_backlog_ranks_stay_unique_and_gapless() {
   _b add --title d --rank 2 >/dev/null
   assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b3",1],["b4",2],["b1",3],["b2",4]]'
   _b drop b4 --why x >/dev/null
-  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b3",1],["b1",2],["b2",3],["b4",null]]'
+  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b3",1],["b1",2],["b2",3]]'
   _b rank b2 9 >/dev/null
-  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b3",1],["b1",2],["b2",3],["b4",null]]'
+  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b3",1],["b1",2],["b2",3]]'
+  assert_eq "$(_b list --done --json | jq -c 'map([.id, .rank])')" '[["b4",null]]'
   assert_eq "$(_b list --status dropped --json | jq -c 'map(.id)')" '["b4"]'
   assert_contains "$(_b list)" "  b3   1   proposed  c"
   if out="$(_b list --status nope)"; then echo "listed a status that does not exist"; return 1; fi
   assert_contains "$out" "'nope' is not a status"
+  rm -rf "$T"
+}
+
+# --- b96: done items leave the working list for a kept archive ---------------
+
+# The clock the verbs read is set back while BL_AGO says so (each test is its
+# own process, so it cannot leak into a neighbour).
+_backlog_now() {
+  if [ -n "${BL_AGO:-}" ]; then date -u -d "$BL_AGO ago" +%Y-%m-%dT%H:%M:%SZ; else date -u +%Y-%m-%dT%H:%M:%SZ; fi
+}
+# An item taken, linked, built and accepted on web#<pr> at HA; the accept's
+# own answer is returned.
+_accepted() { # <id> <pr> [accept args...]
+  local id="$1" pr="$2"; shift 2
+  _orch take "$id" >/dev/null && _orch link "$id" --pr "web#$pr" >/dev/null && _orch built "$id" >/dev/null || return 1
+  printf '%s' "$HA" > "$T/head-web-$pr"
+  _b accept "$id" --pr "web#$pr" --head "$HA" "$@"
+}
+
+test_backlog_list_shows_open_items_and_counts_done_ones() {
+  _bl_fixture
+  _b add --title proposed-one >/dev/null
+  _ready_item ready-one b2
+  _ready_item judged b3
+  _accepted b3 12 >/dev/null
+  _b add --title dropped-one >/dev/null
+  _b drop b4 --why "not now" >/dev/null
+  assert_eq "$(_b list --json | jq -c 'map(.id)')" '["b1","b2"]'
+  assert_eq "$(_b list --all --json | jq -c 'map(.id)')" '["b1","b2"]'
+  assert_contains "$(_b list)" "2 done item(s) not shown - cel backlog list --done"
+  assert_eq "$(_b list --done --json | jq -c 'map(.id)')" '["b3","b4"]'
+  assert_eq "$(_b list --status dropped --json | jq -c 'map(.id)')" '["b4"]'
+  if out="$(_b list --done --status ready)"; then echo "listed --done and --status together"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "cel backlog list: --done and --status both choose statuses - pass one"
+  rm -rf "$T"
+}
+
+test_backlog_archive_dry_run_then_moves_done_items_whole() {
+  _bl_fixture
+  _ready_item judged b1
+  printf 'the proof\n' > "$T/proof.txt"
+  _orch take b1 >/dev/null; _orch link b1 --pr web#12 >/dev/null; _orch built b1 >/dev/null
+  printf '%s' "$HA" > "$T/head-web-12"
+  _b accept b1 --pr web#12 --head "$HA" --evidence "$T/proof.txt" --note "meets a1" >/dev/null
+  _b add --title open-one >/dev/null
+  _b add --title dropped-old >/dev/null
+  _b drop b3 --why "not now" >/dev/null
+  local f="$W/.cel/products/shop/backlog.yaml" arch="$W/.cel/products/shop/backlog.archive.yaml" before snap
+  before="$(_item b1 | jq -c 'del(.rank, .updated_at)')"
+  snap="$(sha256sum "$f")"
+  assert_contains "$(_b archive --older-than 0d --dry-run)" "would archive 2 item(s) of shop: b1, b3"
+  assert_eq "$(sha256sum "$f")" "$snap"
+  [ ! -e "$arch" ] || { echo "a dry run wrote the archive"; rm -rf "$T"; return 1; }
+  assert_contains "$(_b archive --older-than 0d)" "moved 2 item(s) to shop's archive: b1, b3"
+  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b2",1]]'
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1","b3"]'
+  # Whole: the same item with its verdict, links and evidence. Only the rank and the archived mark differ.
+  assert_eq "$(_item b1 | jq -c 'del(.rank, .updated_at, .archived)')" "$before"
+  assert_eq "$(_item b1 | jq -c '[.archived, .rank, .verdict.result, .verdict.note, (.prs | length), (.verdict.evidence | length)]')" '[true,null,"accepted","meets a1",1,1]'
+  assert_eq "$(jq -r 'select(.op == "archive") | .id' "$W/.cel/products/shop/backlog.log.jsonl" | tr '\n' ' ')" "b1 b3 "
+  rm -rf "$T"
+}
+
+test_backlog_accept_archives_done_items_past_the_age() {
+  _bl_fixture
+  BL_AGO="10 days"
+  _ready_item judged b1
+  out="$(_accepted b1 12)"
+  assert_contains "$out" "moved 1 item(s) to shop's archive: b1"
+  BL_AGO=""
+  _ready_item fresh b2
+  _accepted b2 13 >/dev/null
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b list --done --json | jq -c 'map(.id)')" '["b2"]'
+  rm -rf "$T"
+}
+
+test_backlog_archive_setting_is_read_and_checked() {
+  _bl_fixture 'backlog: {archive_after_days: 30}'
+  BL_AGO="10 days"
+  _ready_item judged b1
+  _accepted b1 12 >/dev/null
+  BL_AGO=""
+  _b add --title fresh >/dev/null
+  _b drop b2 --why "not now" >/dev/null
+  assert_eq "$(_b list --archived --json)" '[]'
+  assert_eq "$(_b list --done --json | jq -c 'map(.id)')" '["b1","b2"]'
+  rm -rf "$T"
+  # A product's own value wins over the workspace's.
+  _bl_fixture
+  cat > "$W/workspace.yaml" <<'EOS'
+name: alpha
+backlog: {archive_after_days: 30}
+products:
+  - name: shop
+    repos: [web, api]
+    backlog: {archive_after_days: 1}
+repos:
+  - name: web
+    url: git@github.com:someone/web.git
+  - name: api
+    url: git@github.com:someone/api.git
+EOS
+  BL_AGO="3 days"
+  _ready_item judged b1
+  assert_contains "$(_accepted b1 12)" "moved 1 item(s) to shop's archive: b1"
+  BL_AGO=""
+  rm -rf "$T"
+  # A value that is not a day count is refused by the verb; the drop it
+  # follows is still recorded, and the auto pass says why it did not run.
+  _bl_fixture 'backlog: {archive_after_days: 0}'
+  _b add --title one >/dev/null
+  out="$(_b drop b1 --why "not now")"
+  assert_contains "$out" "b1 dropped"
+  assert_contains "$out" "archive_after_days is not a whole number of days from 1 to 3650"
+  if out="$(_b archive)"; then echo "archived with a setting that is not a day count"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "archive_after_days is not a whole number of days from 1 to 3650"
+  rm -rf "$T"
+}
+
+test_backlog_archive_and_restore_belong_to_the_lead_seat() {
+  _bl_fixture
+  _b add --title one >/dev/null
+  _b drop b1 --why "not now" >/dev/null
+  local verb out
+  for verb in "archive --older-than 0d" "restore b1"; do
+    # shellcheck disable=SC2086 # the verb's words
+    if out="$(_orch $verb)"; then echo "the builder ran $verb"; rm -rf "$T"; return 1; fi
+    assert_contains "$out" "only shop's lead seat (shop-lead, or a person holding product-lead for shop, or an owner) does this - this process is CEL_ROLE=solo"
+    # shellcheck disable=SC2086
+    if out="$(_as core "" root $verb)"; then echo "core ran $verb"; rm -rf "$T"; return 1; fi
+    assert_contains "$out" "core does not edit a product's backlog - ask shop-lead"
+  done
+  assert_contains "$(_lead archive --older-than 0d)" "moved 1 item(s) to shop's archive: b1"
+  assert_contains "$(_lead restore b1)" "b1 restored to shop's backlog: proposed, rank 1"
+  rm -rf "$T"
+}
+
+test_backlog_an_archive_move_cut_short_is_finished_without_loss() {
+  _bl_fixture
+  _b add --title one >/dev/null
+  _b add --title two >/dev/null
+  _b drop b1 --why "not now" >/dev/null
+  local f="$W/.cel/products/shop/backlog.yaml"
+  cp "$f" "$T/working.before"
+  _b archive --older-than 0d >/dev/null
+  # The crash: the working file's rename never happened, so b1 is in both files.
+  cp "$T/working.before" "$f"
+  assert_eq "$(_b list --done --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b search one --json | jq -c 'map(.id)')" '["b1"]'
+  _b archive --older-than 0d >/dev/null
+  assert_eq "$(_b list --done --json | jq length)" 0
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b list --json | jq -c 'map([.id, .rank])')" '[["b2",1]]'
+  rm -rf "$T"
+}
+
+test_backlog_a_restore_cut_short_is_finished_without_loss() {
+  _bl_fixture
+  _b add --title one >/dev/null
+  _b drop b1 --why "not now" >/dev/null
+  _b archive --older-than 0d >/dev/null
+  local arch="$W/.cel/products/shop/backlog.archive.yaml"
+  cp "$arch" "$T/archive.before"
+  _b restore b1 >/dev/null
+  # The crash: the archive's rename never happened, so b1 is in both files.
+  cp "$T/archive.before" "$arch"
+  assert_eq "$(_item b1 | jq -r .status)" proposed
+  _b archive --older-than 0d >/dev/null
+  assert_eq "$(_b list --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b list --archived --json | jq length)" 0
+  rm -rf "$T"
+}
+
+test_backlog_show_and_search_find_archived_items_by_id_or_words() {
+  _bl_fixture
+  _ready_item "Sign in with a magic link" b1
+  _ready_item "Export the report as CSV" b2
+  _b drop b1 --why "replaced" >/dev/null
+  _b archive --older-than 0d >/dev/null
+  local out
+  out="$(_b show b1)"
+  assert_contains "$out" "Sign in with a magic link"
+  assert_contains "$out" "yes - cel backlog restore b1 brings it back"
+  assert_eq "$(_item b1 | jq -c '[.id, .status, .archived]')" '["b1","dropped",true]'
+  assert_eq "$(_b search magic --json | jq -c 'map([.id, .archived])')" '[["b1",true]]'
+  assert_eq "$(_b search CSV --json | jq -c 'map([.id, .archived])')" '[["b2",null]]'
+  assert_eq "$(_b search b1 --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b search magic link --json | jq -c 'map(.id)')" '["b1"]'
+  assert_eq "$(_b search magic CSV --json | jq -c 'map(.id)')" '[]'
+  out="$(_b search magic)"
+  assert_contains "$out" "b1"
+  assert_contains "$out" "archived"
+  if out="$(_b search)"; then echo "a search with no words ran"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "cel backlog search: give the words or an item id to find"
+  # An archived item is read, never changed, until it is restored.
+  if out="$(_b edit b1 --title renamed)"; then echo "an archived item was edited"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "b1 is archived - cel backlog restore b1 brings it back"
+  rm -rf "$T"
+}
+
+test_backlog_ids_stay_unique_across_working_and_archive() {
+  _bl_fixture
+  _b add --title one >/dev/null
+  _b add --title two >/dev/null
+  _b drop b1 --why x >/dev/null
+  _b drop b2 --why y >/dev/null
+  _b archive --older-than 0d >/dev/null
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1","b2"]'
+  # The working file is lost (a box restored from an older copy of it): the
+  # archive still names b1 and b2, so the next id is not one of them.
+  rm -f "$W/.cel/products/shop/backlog.yaml"
+  assert_contains "$(_b add --title three)" "b3 added"
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1","b2"]'
+  rm -rf "$T"
+}
+
+test_backlog_restore_brings_an_archived_item_back_as_open() {
+  _bl_fixture
+  BL_AGO="10 days"
+  _ready_item judged b1
+  _accepted b1 12 >/dev/null
+  BL_AGO=""
+  assert_eq "$(_b list --archived --json | jq -c 'map(.id)')" '["b1"]'
+  _b add --title second >/dev/null
+  assert_contains "$(_b restore b1)" "b1 restored to shop's backlog: ready, rank 2"
+  assert_eq "$(_item b1 | jq -c '[.status, .rank, .builder, .archived, .verdict.result, (.prs | length), .verdict.heads["web#12"]]')" "[\"ready\",2,null,null,\"accepted\",1,\"$HA\"]"
+  assert_eq "$(_b list --archived --json)" '[]'
+  assert_eq "$(tail -1 "$W/.cel/products/shop/backlog.log.jsonl" | jq -r .op)" restore
+  if out="$(_b restore b1)"; then echo "restored an item that is not archived"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "no archived item b1 in shop's backlog"
+  if out="$(_b restore b9)"; then echo "restored an unknown id"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "no archived item b9 in shop's backlog"
+  assert_contains "$(_orch take b1)" "b1 is shop-orch's to build"
+  rm -rf "$T"
+}
+
+test_backlog_backend_without_an_archive_refuses_it_clearly() {
+  _bl_fixture 'backlog: { backend: tracker }'
+  local BACKLOG_BACKENDS="file tracker"
+  _backlog_tracker_list() { printf '[]'; }
+  local out
+  if out="$(_b archive --older-than 0d)"; then echo "a tracker backend archived"; unset -f _backlog_tracker_list; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "the tracker backend keeps no archive - nothing moved"
+  if out="$(_b restore b1)"; then echo "a tracker backend restored"; unset -f _backlog_tracker_list; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "the tracker backend keeps no archive - nothing moved"
+  unset -f _backlog_tracker_list
+  rm -rf "$T"
+}
+
+test_backlog_readers_read_the_working_file_unless_done_items_are_asked_for() {
+  _bl_fixture
+  BL_AGO="10 days"
+  _ready_item judged b1
+  _accepted b1 12 >/dev/null
+  BL_AGO=""
+  _b add --title open-one >/dev/null
+  _b archive --older-than 0d >/dev/null
+  assert_eq "$(_b list --json | jq -c 'map(.id)')" '["b2"]'
+  assert_eq "$(_b list --all --json | jq -c 'map(.id)')" '["b2"]'
+  assert_eq "$(_b list --done --json)" '[]'
+  assert_eq "$(_b next --json)" null
+  assert_eq "$(_b sync)" "shop: 1 item(s) from the file backend"
+  assert_eq "$(jq -c '[.items | map(.id)]' "$W/.cel/products/shop/backlog.cache.json")" '[["b2"]]'
+  # Asked for by id, an archived item is found and says where it is.
+  assert_eq "$(_item b1 | jq -r .archived)" true
   rm -rf "$T"
 }

@@ -1565,13 +1565,18 @@ _guard_backlog_target() { # <word> <dirs, tab-separated> -> 0 when the word reac
   [[ "$w" =~ \.cel/products/[^/[:space:]]+/backlog\. ]] && return 0
   for d in "${ds[@]}"; do
     if [[ "$w" == *[\*\?\[]* ]]; then
-      # a glob: its folder resolved, its last component matched against the store's name
+      # a glob: its folder resolved, its last component matched against every store
+      # file's name (the working file, its archive, lock, log and cache)
       head="${w%/*}" last="${w##*/}"
       [[ "$w" == */* ]] || head=.
       [[ "$head" != *[\*\?\[\$\`]* ]] || continue
       _guard_norm "$d" "$head" || continue
-      # shellcheck disable=SC2053 # the component is a pattern on purpose
-      [[ "$_GN" =~ /\.cel/products/[^/]+$ ]] && [[ backlog.yaml == $last ]] && return 0
+      [[ "$_GN" =~ /\.cel/products/[^/]+$ ]] || continue
+      local f
+      for f in backlog.yaml backlog.archive.yaml backlog.lock backlog.log.jsonl backlog.cache.json; do
+        # shellcheck disable=SC2053 # the component is a pattern on purpose
+        [[ $f == $last ]] && return 0
+      done
       continue
     fi
     _guard_norm "$d" "$w" || continue
@@ -1628,7 +1633,7 @@ _guard_shell_writes_to() { # <target-fn> <command> -> 0 when a piece does
 # every agent but a product lead (CEL_ROLE=lead), the builder's to every
 # role but the product's solo agent and its lanes. The verbs still check the
 # product and the launch themselves; this only stops the person path.
-_GUARD_BACKLOG_SEAT_VERBS='add|edit|rank|assign|drop|ready|accept|reject'
+_GUARD_BACKLOG_SEAT_VERBS='add|edit|rank|assign|drop|ready|accept|reject|archive|restore'
 _GUARD_BACKLOG_BUILDER_VERBS='take|link|built|release'
 _guard_backlog_verb() { # <role> <commands> -> deny <reason>, or nothing
   if [ "${CEL_ROLE:-}" != lead ] && _guard_starts "$2" "cel backlog ($_GUARD_BACKLOG_SEAT_VERBS)"; then
@@ -3110,7 +3115,7 @@ _guard_member() { # <command> -> allow | deny <reason>
     [ "$_GM_ROLE" != builder ] || continue
     case "$seg" in cel|cel\ *) ;; *) continue ;; esac
     [[ "$seg" =~ ^cel\ (serve|inbox|fleet|version|services|help)(\ |$) \
-    || "$seg" =~ ^cel\ backlog\ (list|show|next|help)(\ |$) \
+    || "$seg" =~ ^cel\ backlog\ (list|show|search|next|help)(\ |$) \
     || "$seg" =~ ^cel\ box\ budget(\ |$) \
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
     || "$seg" =~ ^cel\ repo\ (info|whoami)(\ |$) \

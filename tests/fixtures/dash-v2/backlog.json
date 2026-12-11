@@ -8,13 +8,15 @@
       "ws": "alpha",
       "name": "widget",
       "state": "read",
-      "as_of": null
+      "as_of": null,
+      "done": 1
     },
     {
       "ws": "alpha",
       "name": "gadget",
       "state": "read",
-      "as_of": null
+      "as_of": null,
+      "done": 0
     }
   ],
   "items": [

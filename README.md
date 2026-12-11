@@ -232,7 +232,7 @@ stderr (the table is `lib/renames.sh`):
 | `cel mode [<p>] [solo]` | show a product's mode, or set it to solo |
 | `cel here <verb>` | what `/cel-<verb>` runs inside an agent |
 | `cel team start · add · ack · event · verdict · status · retire · close · cap` | a [feature team](docs/feature-teams.md#feature-teams) under the product's lead |
-| `cel backlog list · show · next · sync · add · edit · rank · assign · drop · ready · take · link · built · release · accept · reject` | a product's [backlog](docs/backlog.md): the lead seat adds, ranks, signs off and judges at the PR's head, the product's builder takes, links and marks built, anyone reads; kept by `products[].backlog.backend` (default `file`, box-local) |
+| `cel backlog list · show · search · next · sync · add · edit · rank · assign · drop · ready · take · link · built · release · accept · reject · archive · restore` | a product's [backlog](docs/backlog.md): the lead seat adds, ranks, signs off, judges at the PR's head, archives done items past their age and restores them; the product's builder takes, links and marks built; anyone reads, and `search` finds archived items too; kept by `products[].backlog.backend` (default `file`, box-local) |
 | `cel inbox send · read · count · watch · wait` | agent messages that never type into a pane; `--all-workspaces` for core |
 | `cel inbox open [--ranked] · resolve · whoami · prune · migrate` | decisions stay open until resolved; reading one does not answer it |
 | `cel decide ask · list · answer · drop · withdraw · confirm` | the owner's one queue of decisions, every workspace; `ask --pr <repo>#<n>` holds that PR's nudges; mirrored into Focus Flow by the [decide bridge](docs/background-services.md#the-decide-bridge) when configured |

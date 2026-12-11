@@ -15,6 +15,8 @@ cel backlog link b1 --pr web#12
 cel backlog built b1
 cel backlog accept b1 --pr web#12 --head <full-40-char-sha>   # the lead, at the PR's current head
 cel backlog list --all --json                          # every product's items, for a script
+cel backlog archive --dry-run                           # the done items that would move to the archive
+cel backlog search magic link                           # find an item by its id or words, the archive too
 ```
 
 ## An item
@@ -45,8 +47,8 @@ A criterion without an `id` gets `a1`, `a2` and so on.
 
 | Verb | Who |
 |---|---|
-| `list`, `show <id>`, `next`, `sync` | anyone |
-| `add`, `edit`, `rank`, `assign`, `drop`, `ready`, `accept`, `reject` | the product's **lead seat** |
+| `list`, `show <id>`, `search`, `next`, `sync` | anyone |
+| `add`, `edit`, `rank`, `assign`, `drop`, `ready`, `accept`, `reject`, `archive`, `restore` | the product's **lead seat** |
 | `take`, `link`, `built`, `release` | the product's **builder** |
 
 - **The lead seat** is one of these:
@@ -121,8 +123,46 @@ cel agent start lead --product shop --restart          # relaunch it on its own 
 - `release --why` hands a `building` item back as `ready`.
 - `accept` and `reject` judge a `built` item, one `--pr <repo>#<n> --head <sha>` pair per PR. Each head must be that PR's current head on its forge, read the way `cel pr review` reads it. `accept` must name every linked PR. `reject` needs `--note`. `--evidence f` (repeatable) records `{path, sha256}`.
 - `drop --why` ends an item that has not landed.
+- An accepted or dropped item older than the product's age moves to the archive (see [the archive](#the-archive)). `archive` and `restore` belong to the lead seat.
 
 Acceptance is recorded on the item and does not gate `cel pr land`.
+
+## The archive
+
+Accepted and dropped items do not stay in the working list forever. An
+accepted or dropped item last changed longer ago than the product's age moves to
+`backlog.archive.yaml`, beside the working file, whole: its verdict, links,
+evidence and history are kept, and nothing is deleted.
+
+- **The age** is `archive_after_days` in the committed `workspace.yaml`: under a
+  product's `backlog:` for that product, else under the workspace's `backlog:`,
+  else 7 days. It must be a whole number of days from 1 to 3650. A value that is
+  not is refused by `archive`, and an accept or drop says the pass did not run.
+- **When it moves.** `cel backlog archive [--older-than Nd] [--dry-run]` moves
+  the items now; `--older-than 0d` takes every done item. Each accept or drop
+  also runs the pass for the product, after its own verdict is recorded. An
+  install never runs it. On a box with many done items, run `--dry-run` first,
+  then the real archive.
+- **Reading.** `list` shows the open items; `list --done` the done items still
+  in the working file; `list --archived` the archive. Each takes `--status`, and
+  `--all` for every product. `show <id>` finds an item in either file, and
+  `search <words>` searches both: an id matches exactly, and words match every
+  item whose title, why, criteria, evidence or verdict note holds each of them.
+  An archived item says so, and it is read, never changed: a write to it is
+  refused until it is restored.
+- **Restore.** `cel backlog restore <id>` (the lead seat) brings an archived item
+  back into the working list, open: `ready` if its criteria were signed off,
+  else `proposed`. It has no builder, it is last in rank, and its verdict and
+  links are kept.
+- **Ids are never reused.** A new item's id is past every id the archive holds,
+  even if the working file's counter was lost.
+- **Crash safety.** A move writes the archive first and the working file second,
+  each by an atomic rename, under the backlog lock. A crash between them leaves
+  the item in both files and loses nothing. The next archive or restore settles
+  it: the working copy is the record, and an archive copy newer than it is
+  refused for a hand fix.
+- **The log** (`backlog.log.jsonl`) gets one `archive` line per archived item and
+  one `restore` line per restored item.
 
 ## Backends
 
@@ -157,9 +197,12 @@ note) and the cache.
 A product with no items has no file, and reading it creates nothing.
 
 **The backend seam.** Each backend implements six ops (`caps`, `list`, `get`,
-`create`, `update`, `link`). Each op takes one JSON request and prints one
-JSON value: exit `0` ok, `2` not found, `3` conflict, `4` refused. The
-contract is at the top of `lib/backlog.sh`.
+`create`, `update`, `link`). A backend may also implement three more for an
+archive: `archive`, `restore` and `archived`. Each op takes one JSON request and
+prints one JSON value: exit `0` ok, `2` not found, `3` conflict, `4` refused,
+`5` an optional op the backend does not have. A backend without an archive
+refuses `archive` and `restore` by name, and nothing moves. The contract is at
+the top of `lib/backlog.sh`.
 
 ## The cache
 
