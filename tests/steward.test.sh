@@ -427,7 +427,7 @@ test_steward_raises_no_pool_item_while_pools_are_not_applied() {
 test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs() {
   have flock || return 0
   _quota_setup
-  _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)"
+  _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)" "$(_claude_body 30 45)"
   printf '3000\n' > "$T/delay"
   export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
   mkdir -p "$T/alpha" "$CEL_INBOX_DIR"
@@ -448,8 +448,8 @@ test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs(
   if flock -n "$lock" true 2>/dev/null; then echo "the first read had finished before the second tick"; return 1; fi
   assert_eq "$(_steward_reads_queued "$CEL_CACHE")" 0 || return 1
   while [ "$i" -lt 300 ] && [ ! -s "$reading" ]; do i=$((i + 1)); sleep 0.1; done
-  assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct] | sort' "$reading")" '[9,16,16,41,41,62]' || return 1
-  # one read: a request for each Claude login and for the Codex one
+  # two Claude logins with their own windows, and the Codex one: three accounts, each read once
+  assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct] | sort' "$reading")" '[9,16,30,41,45,62]' || return 1
   assert_eq "$(wc -l < "$T/hits" | tr -d ' ')" 3
   _quota_stub_stop
   _quota_teardown
