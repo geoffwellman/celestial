@@ -97,32 +97,102 @@ export interface Draft {
   workspace_pools: Record<string, string>
 }
 
-// The owner's moves on the screen, over the saved feed: an account's pool (null
-// for none), a workspace's pool (null for the box default). Nothing is moved until
-// the owner moves it, so the saved state is the feed's own.
-export interface Moves {
-  accounts: Record<string, string | null>
-  workspaces: Record<string, string | null>
+// The pool name cel checks (lib/gateway.sh _GATEWAY_POOL_NAME_RE), and why it
+// refuses one beside the draft's other pools: taken, or omp, which is reserved.
+const POOL_NAME = /^[a-z][a-z0-9-]*$/
+
+// Why cel would refuse this pool name beside the others; null when it is fine.
+export function poolNameFault(name: string, others: string[]): string | null {
+  if (!POOL_NAME.test(name)) return "A pool name is lowercase letters, digits and -, starting with a letter."
+  if (name === "omp") return "omp is reserved for omp's own pool (cel gateway omp-scope)."
+  if (others.includes(name)) return `${name} is already a pool.`
+  return null
 }
 
-export const NO_MOVES: Moves = { accounts: {}, workspaces: {} }
-
-export function draftOf(feed: AccountsFeed, moves: Moves): Draft {
-  const poolOf = (a: GatewayAccount) => (a.id in moves.accounts ? moves.accounts[a.id] : a.pool)
-  const pools = Object.fromEntries(
-    feed.pools.map((p) => [p.name, feed.accounts.filter((a) => a.provider === "claude" && poolOf(a) === p.name).map((a) => a.id)])
-  )
-  const workspace_pools = Object.fromEntries(
-    feed.workspaces.flatMap((w) => {
-      const pool = w.name in moves.workspaces ? moves.workspaces[w.name] : w.mapped
-      return pool ? [[w.name, pool]] : []
-    })
-  )
-  return { pools, default_pool: feed.default_pool, default_overflow: feed.default_overflow, workspace_pools }
+// The draft as the feed saved it: each pool's claude accounts, the box default and each mapped workspace.
+export function savedDraftOf(feed: AccountsFeed): Draft {
+  return {
+    pools: Object.fromEntries(feed.pools.map((p) => [p.name, feed.accounts.filter((a) => a.provider === "claude" && a.pool === p.name).map((a) => a.id)])),
+    default_pool: feed.default_pool,
+    default_overflow: feed.default_overflow,
+    workspace_pools: Object.fromEntries(feed.workspaces.flatMap((w) => (w.mapped ? [[w.name, w.mapped]] : []))),
+  }
 }
 
-export const isDirty = (feed: AccountsFeed, moves: Moves) =>
-  JSON.stringify(draftOf(feed, moves)) !== JSON.stringify(draftOf(feed, NO_MOVES))
+// Drafts are the same when they hold the same pools, maps and default, whatever order their keys were added in.
+export function sameDraft(a: Draft, b: Draft): boolean {
+  const pairs = (r: Record<string, unknown>) => Object.keys(r).sort().map((k) => [k, r[k]])
+  return JSON.stringify([pairs(a.pools), a.default_pool, a.default_overflow, pairs(a.workspace_pools)]) === JSON.stringify([pairs(b.pools), b.default_pool, b.default_overflow, pairs(b.workspace_pools)])
+}
+
+// Puts an account in one pool, or in none; each pool keeps its members in the feed's order.
+export function placeAccount(d: Draft, id: string, pool: string | null, order: string[]): Draft {
+  const pools = Object.fromEntries(Object.entries(d.pools).map(([name, ids]) => [name, ids.filter((x) => x !== id)]))
+  if (pool !== null) pools[pool] = [...pools[pool], id].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  return { ...d, pools }
+}
+
+// Maps a workspace to a pool, or to the box default (null).
+export function mapWorkspace(d: Draft, workspace: string, pool: string | null): Draft {
+  const workspace_pools = { ...d.workspace_pools }
+  if (pool === null) delete workspace_pools[workspace]
+  else workspace_pools[workspace] = pool
+  return { ...d, workspace_pools }
+}
+
+export const setDefaultPool = (d: Draft, pool: string | null): Draft => ({ ...d, default_pool: pool })
+
+export const addPool = (d: Draft, name: string): Draft => ({ ...d, pools: { ...d.pools, [name]: [] } })
+
+// A pool renamed keeps its accounts, and the workspaces, the default and the overflow that name it follow it.
+export function renamePool(d: Draft, from: string, to: string): Draft {
+  const rename = (name: string) => (name === from ? to : name)
+  return {
+    pools: Object.fromEntries(Object.entries(d.pools).map(([name, ids]) => [rename(name), ids])),
+    default_pool: d.default_pool === null ? null : rename(d.default_pool),
+    default_overflow: d.default_overflow === null ? null : rename(d.default_overflow),
+    workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).map(([w, pool]) => [w, rename(pool)])),
+  }
+}
+
+export interface Removal {
+  draft: Draft
+  unmapped: string[]
+  defaultCleared: boolean
+}
+
+// A removed pool's accounts are in no pool, its workspaces go to the box default, and it stops being the default.
+export function removePool(d: Draft, name: string): Removal {
+  const unmapped = Object.keys(d.workspace_pools).filter((w) => d.workspace_pools[w] === name)
+  const defaultCleared = d.default_pool === name
+  return {
+    draft: {
+      pools: Object.fromEntries(Object.entries(d.pools).filter(([n]) => n !== name)),
+      default_pool: defaultCleared ? null : d.default_pool,
+      default_overflow: d.default_overflow === name ? null : d.default_overflow,
+      workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).filter(([, pool]) => pool !== name)),
+    },
+    unmapped,
+    defaultCleared,
+  }
+}
+
+// What Save posts: the whole draft, with an empty pool list or map absent, which cel removes from the box config.
+export interface SaveBody {
+  pools: Record<string, string[]> | null
+  default_pool: string | null
+  default_overflow: string | null
+  workspace_pools: Record<string, string> | null
+}
+
+export function bodyOf(d: Draft): SaveBody {
+  return {
+    pools: Object.keys(d.pools).length ? d.pools : null,
+    default_pool: d.default_pool,
+    default_overflow: d.default_overflow,
+    workspace_pools: Object.keys(d.workspace_pools).length ? d.workspace_pools : null,
+  }
+}
 
 export interface AccountsState {
   data: AccountsFeed | null
@@ -190,7 +260,7 @@ function parseAnswer(text: string): WriteAnswer | null {
   }
 }
 
-async function post(url: string, body?: Draft): Promise<WriteResult> {
+async function post(url: string, body?: SaveBody): Promise<WriteResult> {
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -209,7 +279,7 @@ async function post(url: string, body?: Draft): Promise<WriteResult> {
 
 // The owner's Save: the whole draft, through `cel gateway pools set`, which checks
 // it, refuses an agent and writes nothing when it is invalid.
-export const saveDraft = (draft: Draft) => post("/api/v2/accounts/save", draft)
+export const saveDraft = (body: SaveBody) => post("/api/v2/accounts/save", body)
 
 // The owner's Apply, through `cel gateway pools --apply`: the saved pools, never
 // the draft on the screen.

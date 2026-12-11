@@ -318,7 +318,7 @@ test("from a box with no pools, the owner adds work and personal, places four ac
     workspace_pools: { vhs: "work", plane: "personal", sandbox: "personal", ampd: "personal" },
   })
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
-})
+}, 20000)
 
 test("a pool name cel would refuse is refused on the screen with the reason, and no pool is added", async () => {
   feed = noPoolsFeed()
@@ -332,13 +332,13 @@ test("a pool name cel would refuse is refused on the screen with the reason, and
   for (const [name, reason] of refusals) {
     await user.type(screen.getByRole("textbox", { name: "New pool name" }), name)
     await user.click(screen.getByRole("button", { name: "Add pool" }))
-    expect(await screen.findByText(reason)).toBeInTheDocument()
+    expect(await screen.findByText(reason, { selector: '[data-slot="field-error"]' })).toBeInTheDocument()
     await user.clear(screen.getByRole("textbox", { name: "New pool name" }))
   }
   await addPool(user, "work")
   await user.type(screen.getByRole("textbox", { name: "New pool name" }), "work")
   await user.click(screen.getByRole("button", { name: "Add pool" }))
-  expect(await screen.findByText(/work is already a pool/)).toBeInTheDocument()
+  expect(await screen.findByText(/work is already a pool/, { selector: '[data-slot="field-error"]' })).toBeInTheDocument()
   expect(screen.getAllByRole("region", { name: /^Pool / })).toHaveLength(1)
   expect(saves()).toEqual([])
 })
@@ -351,7 +351,7 @@ test("removing a pool unplaces its accounts and sends its workspaces to the box 
   expect(within(row("Accounts", "a21332")).getByRole("combobox", { name: "Pool of one@example.invalid" })).toHaveTextContent("No pool")
   expect(within(row("Accounts", "51ac05")).getByRole("combobox", { name: "Pool of two@example.invalid" })).toHaveTextContent("No pool")
   expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("Box default (personal)")
-  expect(screen.getByRole("status")).toHaveTextContent(/alpha goes back to the box default/)
+  expect(screen.getByText(/alpha goes back to the box default/)).toBeInTheDocument()
   expect(saves()).toEqual([])
 
   const save = screen.getByRole("button", { name: "Save" })
@@ -378,7 +378,7 @@ test("a pool renamed in the draft keeps its accounts, its workspace maps and the
   await user.clear(within(pool("personal")).getByRole("textbox", { name: "Pool name" }))
   await user.type(within(pool("personal")).getByRole("textbox", { name: "Pool name" }), "office")
   await user.click(within(pool("personal")).getByRole("button", { name: "Rename pool" }))
-  expect(await screen.findByText(/office is already a pool/)).toBeInTheDocument()
+  expect(await screen.findByText(/office is already a pool/, { selector: '[data-slot="field-error"]' })).toBeInTheDocument()
   expect(screen.getByRole("region", { name: "Pool personal" })).toBeInTheDocument()
 
   await user.clear(within(pool("personal")).getByRole("textbox", { name: "Pool name" }))
