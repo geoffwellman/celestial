@@ -1,0 +1,7 @@
+### Added
+- `cel gateway pools --apply` puts the named pools to work (b89): each claude account is given its pool as its prefix, through the gateway's management API, so a pool's models are served only by that pool's accounts, and the gateway then refuses a claude model that names no pool. `--dry-run` shows each account's change and changes nothing. It refuses, changing nothing, while `--check` finds a fault or a claude account is in no pool. Until it is run, nothing changes: every agent launches exactly as before.
+- A profile can name its gateway pool and overflow with `pool:` and `overflow:` (usually in `workspace.local.yaml`); reviewers take `review.pool`, core takes `core.pool` in the box config, and anything that names none takes `gateway.default_pool` (b89).
+
+### Changed
+- Once pools are applied, every gateway Claude launch names its pool - omp `celgw/<pool>/<id>`, pi `ompgw-claude/<pool>/<id>`, reviewers, core, team members, OpenCode and sandbox agents alike - and `cel profiles` says which pool, why, its overflow and how many of its accounts are usable. A launch that resolves to no pool, or names one the box does not have (an old `celgw/omp/...` line included), is refused by name before its pane opens (b89).
+- The pi and OMP model files, the reviewer's model lookup, OpenCode's model catalog and the steward's model-catalog watch all understand pool model ids, so applying pools is not mistaken for lost models and does not restart the gateway (b89).

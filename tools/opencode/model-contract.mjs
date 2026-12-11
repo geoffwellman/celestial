@@ -9,7 +9,10 @@ export const PINNED_CATALOG = Object.freeze({ schemaVersion: 1, models: [{
   contextWindow: 500000, maxTokens: 128000, input: ['text', 'image'], output: ['text'], tools: true,
   reasoning: true, thinking: { mode: 'effort', efforts: ['medium'] },
 }], excluded: [], sources: [] });
-const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// A Claude id may carry one pool segment (<pool>/claude-...) once named
+// gateway pools are applied: that is the id the gateway serves.
+const idPattern = /^(?:[a-z][a-z0-9-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const bareID = id => id.slice(id.indexOf('/') + 1);
 const modes = new Set(['effort', 'anthropic-adaptive', 'budget', 'anthropic-budget-effort']);
 const efforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -49,7 +52,8 @@ export function catalogModels(catalog = PINNED_CATALOG) {
   for (const row of catalog.models) {
     requireValue(object(row) && keys(row, ['id', 'providerID', 'api', 'name', 'contextWindow', 'maxTokens', 'input', 'output', 'tools', 'reasoning', 'thinking', 'source'])
       && typeof row.id === 'string' && idPattern.test(row.id)
-      && !row.id.startsWith('gpt-image-') && !row.id.startsWith('omp-')
+      && !row.id.startsWith('gpt-image-') && !row.id.startsWith('omp-') && !row.id.startsWith('omp/')
+      && (!row.id.includes('/') || row.providerID === 'ompgw-claude' && bareID(row.id).startsWith('claude-'))
       && !omitted.has(row.id) && typeof row.name === 'string' && row.name.length > 0 && row.name.length <= 256
       && !/[\x00-\x1f\x7f]/.test(row.name), 'Invalid exact model identity');
     const codex = row.api === 'openai-responses' && row.providerID === 'ompgw-codex';
@@ -57,7 +61,7 @@ export function catalogModels(catalog = PINNED_CATALOG) {
     requireValue(codex || claude, 'Unsupported or mismatched scoped transport');
     if (row.source?.kind === 'gateway-advertised') {
       requireValue(keys(row.source, ['kind']) && keys(row, ['id', 'providerID', 'api', 'name', 'source'])
-        && (codex ? /^(?:gpt-|codex-)/.test(row.id) : row.id.startsWith('claude-')),
+        && (codex ? /^(?:gpt-|codex-)/.test(row.id) : bareID(row.id).startsWith('claude-')),
       'Invalid advertised chat fallback');
       const key = `${row.providerID}/${row.id}`;
       requireValue(!models.has(key), 'Duplicate scoped model');

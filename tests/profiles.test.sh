@@ -584,6 +584,83 @@ EOS
   _gws_clean
 }
 
+# ONCE POOLS ARE APPLIED (cel gateway pools --apply) a gateway Claude profile
+# resolves to its pool's id: the box default when the profile names none, its
+# own pool: when it does (workspace.local.yaml can set it), and a veto by
+# name for a pool the box does not have.
+_gws_pools() { # applied: 1 writes the applied file
+  _gws
+  cat >>"$T/workspace.yaml" <<'YAML'
+  gpi: { runtime: pi, model: claude/claude-opus-5-5, via: gateway }
+  gomp: { runtime: omp, model: anthropic/claude-opus-5-5, thinking: low, via: gateway }
+  gpers: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: personal, overflow: work }
+  gbad: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: wrok }
+YAML
+  local w p; w="$(printf uuid-w | sha256sum | cut -c1-6)"; p="$(printf uuid-p | sha256sum | cut -c1-6)"
+  printf '{"type":"claude","account_uuid":"uuid-w"}' >"$GWT/state/auth/claude-11111111-w@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-w2","disabled":true}' >"$GWT/state/auth/claude-11111111-w2@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-p"}' >"$GWT/state/auth/claude-22222222-p@example.com.json"
+  local w2; w2="$(printf uuid-w2 | sha256sum | cut -c1-6)"
+  cat >>"$CEL_CONFIG_FILE" <<EOF
+  pools:
+    work: { accounts: ["$w", "$w2"] }
+    personal: { accounts: ["$p"] }
+  default_pool: work
+  default_overflow: personal
+EOF
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models) printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"gpt-5.5"}]}' ;;
+esac
+EOS
+  [ "${1:-1}" = 0 ] || printf '{}' >"$GWT/state/pools-applied.json"
+}
+test_profile_pi_via_gateway_resolves_to_its_pool_id() {
+  _gws_pools
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gpi >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "ompgw-claude/work/claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_VETO" ""
+  assert_eq "$PROFILE_GATEWAY_ACCOUNTS" 1
+  assert_contains "$PROFILE_NOTE" "pool work (box default), overflow personal, 1 of 2 accounts usable"
+  profile_resolve "$T" gpers >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "ompgw-claude/personal/claude-opus-5-5"
+  assert_contains "$PROFILE_NOTE" "pool personal (profile gpers pool:), overflow work"
+  profile_resolve "$T" gbad >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "'wrok' (profile gbad pool:) is no pool in gateway.pools"
+  # codex is not pooled: its route is the one it always was
+  profile_resolve "$T" gw >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "ompgw-codex/gpt-5.5"
+  _gws_clean
+}
+test_profile_omp_via_gateway_resolves_to_its_pool_id() {
+  _gws_pools
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gomp >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "celgw/work/claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_THINKING" low
+  assert_eq "$PROFILE_VETO" ""
+  assert_contains "$PROFILE_NOTE" "pool work (box default)"
+  _gws_clean
+}
+# A launch that resolves to no pool is refused before a pane spawns: with no
+# default pool and no pool: the gateway would answer model_not_found.
+test_profile_via_gateway_with_no_pool_is_vetoed_once_pools_apply() {
+  _gws_pools
+  sed -i '/default_pool:/d; /default_overflow:/d' "$CEL_CONFIG_FILE"
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gpi >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "names no pool and gateway.default_pool is unset"
+  # before apply the same profile resolves exactly as it always did
+  rm -f "$GWT/state/pools-applied.json"
+  profile_resolve "$T" gpi >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "ompgw-claude/claude-opus-5-5"
+  assert_eq "$PROFILE_VETO" ""
+  _gws_clean
+}
+
 # --- workspace.local.yaml: per-box override --------------------------------
 #
 # A team box under one login per person, each on a different provider, needs

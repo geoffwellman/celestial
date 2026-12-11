@@ -119,6 +119,25 @@ test_a_gateway_whose_list_shrinks_is_restarted_once_and_says_so() {
   _gw_down
 }
 
+# Applying named pools (cel gateway pools --apply) turns every bare claude id
+# into one id per pool: the same models under their pools' names, not lost
+# ones - no restart and no notice. A model gone from every pool is still lost.
+test_catalog_watch_does_not_restart_when_bare_ids_become_pool_ids() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  printf '  pools:\n    work: { accounts: [] }\n    personal: { accounts: [] }\n' >> "$T/config.yaml"
+  { sed -n 's|^claude-|work/claude-|p' "$T/catalog"; sed -n 's|^claude-|personal/claude-|p' "$T/catalog"; grep -v '^claude-' "$T/catalog"; } > "$T/served"
+  local out
+  out="$(_gw_tick 2>&1)"
+  assert_eq "$(_gw_restarts)" 0 || { echo "restarted on pool ids: $out"; _gw_down; return 1; }
+  assert_eq "$(_bs_records)" 0 || { _gw_down; return 1; }
+  grep -v 'claude-sonnet-5-5' "$T/served" > "$T/x" && mv "$T/x" "$T/served"
+  out="$(_gw_tick 2>&1)"
+  assert_eq "$(_gw_restarts)" 1 || { echo "a model gone from every pool was not seen: $out"; _gw_down; return 1; }
+  assert_contains "$out" "lacked 1 of the 5 models it served before (claude-sonnet-5-5)" || { _gw_down; return 1; }
+  _gw_down
+}
+
 # a2, the other way: a list that stays short after the one restart is never
 # restarted again. It is looked at once more a tick later (the gateway may
 # still be loading); DNS answers, so the catalog itself lists fewer models

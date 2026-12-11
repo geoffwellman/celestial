@@ -577,6 +577,148 @@ test_gateway_pools_refuse_an_unknown_default_pool() {
   _gw_teardown
 }
 
+# --- applying pools ---------------------------------------------------------
+
+_gw_two_pools() { # the seats fixture split into work (both seats) and personal
+  _gw_pools_config "  pools:
+    work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
+    personal: { accounts: [\"$SOLO\"] }
+  default_pool: work
+  default_overflow: personal"
+}
+
+# a2: each claude account is prefixed with its OWN pool, through the running
+# gateway's management API (key on stdin, never a proxy), and nothing else -
+# the codex account is never touched. Only then is the applied file written.
+test_gateway_pools_apply_prefixes_each_account_with_its_pool_only() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  local out; out="$(HTTPS_PROXY=http://proxy.example.invalid:3128 cmd_gateway pools --apply 2>&1)" \
+    || { echo "apply failed: $out"; _gw_teardown; return 1; }
+  assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 3
+  assert_contains "$(grep 'auth-files/fields' "$T/curl.argv")" "--noproxy *"
+  assert_eq "$(sort -u "$T/curl.proxyenv")" ""
+  local bodies; bodies="$(jq -sc 'map({(.name): .prefix}) | add' "$T/curl.body")"
+  assert_eq "$bodies" '{"claude-c0ffee11-seat-one@example.com.json":"work","claude-c0ffee11-seat-two@example.com.json":"work","claude-d00d0001-solo@example.com.json":"personal"}'
+  ! grep -q codex "$T/curl.body" || { echo "apply touched the codex account"; _gw_teardown; return 1; }
+  local mk; mk="$(cat "$(gateway_state_dir)/management-key")"
+  ! grep -qF "$mk" "$T/curl.argv" || { echo "the management key reached argv"; _gw_teardown; return 1; }
+  local f; f="$(gateway_pools_applied_file)"
+  assert_eq "$(stat -c %a "$f")" 600
+  assert_eq "$(jq -c '.pools | map_values(sort)' "$f")" "$(jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg s "$SOLO" '{personal: [$s], work: ([$a, $b] | sort)}')"
+  case "$out$(cat "$f")" in *@example.com*|*"$GW_FIXTURE_SECRET"*) echo "apply printed an email or a token"; _gw_teardown; return 1 ;; esac
+  # an account that already carries its pool's prefix is not patched again
+  : >"$T/curl.argv"
+  jq '.prefix = "personal"' "$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json" >"$T/x" \
+    && mv "$T/x" "$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json"
+  out="$(cmd_gateway pools --apply 2>&1)" || { echo "second apply failed: $out"; _gw_teardown; return 1; }
+  assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 2
+  _gw_teardown
+}
+
+# An account in no pool would serve whatever an agent asks for, and a fault
+# is a fault: both refuse the whole apply - no PATCH, no applied file.
+test_gateway_pools_apply_refuses_an_unpooled_account_or_a_fault() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "  pools:
+    work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
+  default_pool: work"
+  local out rc=0
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an unpooled account was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "$SOLO in no pool"
+  _gw_pools_config "  pools:
+    work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
+    personal: { accounts: [\"$SOLO\"] }
+  default_pool: wrok"
+  rc=0; out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a faulty config was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "gateway.default_pool: 'wrok' is no pool"
+  [ ! -e "$T/curl.argv" ] || ! grep -q 'auth-files/fields' "$T/curl.argv" \
+    || { echo "a refused apply sent a PATCH"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a refused apply wrote the applied file"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A PATCH that fails leaves the gateway as it was: no applied file, so no
+# forced prefix and every launch unchanged.
+test_gateway_pools_apply_with_a_failed_patch_writes_nothing() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  sed -i 's|printf .{"status":"ok"}. ;;|exit 22 ;;|' "$T/bin/curl"
+  local rc=0; cmd_gateway pools --apply >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a failed apply wrote the applied file"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
+  _gw_teardown
+}
+
+# The dry run says what would change, account by account, and changes
+# nothing: no PATCH, no applied file, the config byte for byte as it was.
+test_gateway_pools_apply_dry_run_changes_nothing() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  local before; before="$(sha256sum <"$(gateway_config_file)")"
+  local out; out="$(cmd_gateway pools --apply --dry-run 2>&1)" || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "claude $SEAT1: prefix - -> work"
+  assert_contains "$out" "claude $SOLO: prefix - -> personal"
+  assert_contains "$out" "force-model-prefix: true"
+  assert_contains "$out" "nothing was changed"
+  [ ! -e "$T/curl.argv" ] || ! grep -q 'auth-files/fields' "$T/curl.argv" \
+    || { echo "the dry run sent a PATCH"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "the dry run wrote the applied file"; _gw_teardown; return 1; }
+  assert_eq "$(sha256sum <"$(gateway_config_file)")" "$before"
+  _gw_teardown
+}
+
+# a3 at the gateway: force-model-prefix follows the applied file and nothing
+# else - box config pools alone (and a refresh) leave it false, apply turns it
+# true, and removing the file and rewriting the config turns it back.
+test_gateway_config_forces_prefixes_only_after_pools_are_applied() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" true
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" true
+  rm -f "$(gateway_pools_applied_file)"
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
+  _gw_teardown
+}
+
+# Pools route by prefix, so the route helpers read them from the box config:
+# a pool id is the bare id served by that pool, a different pool is a
+# different route, and a segment naming no pool is never stripped.
+test_gateway_route_helpers_learn_pools_from_the_box_config() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  assert_eq "$(gateway_model_bare_id celgw/work/claude-opus-5-5)" claude-opus-5-5
+  assert_eq "$(gateway_model_bare_id ompgw-claude/personal/claude-opus-5-5)" claude-opus-5-5
+  assert_eq "$(gateway_model_bare_id celgw/elsewhere/claude-opus-5-5)" elsewhere/claude-opus-5-5
+  assert_eq "$(gateway_model_route celgw/work/claude-opus-5-5 | tr '\t' '|')" "gateway:work|claude-opus-5-5"
+  assert_eq "$(gateway_model_route ompgw-claude/work/claude-opus-5-5 | tr '\t' '|')" "gateway:work|claude-opus-5-5"
+  assert_eq "$(gateway_model_route work/claude-opus-5-5 | tr '\t' '|')" "gateway:work|claude-opus-5-5"
+  assert_eq "$(gateway_model_route celgw/personal/claude-opus-5-5 | tr '\t' '|')" "gateway:personal|claude-opus-5-5"
+  assert_eq "$(gateway_model_route celgw/omp/claude-opus-5-5 | tr '\t' '|')" "gateway|claude-opus-5-5"
+  assert_eq "$(gateway_pi_provider_for_model work/claude-opus-5-5)" ompgw-claude
+  _gw_teardown
+}
+
 # --- the pi provider ------------------------------------------------------
 
 # models.json is the OWNER's file: a writer that rebuilt the document from the
@@ -1090,6 +1232,47 @@ test_pi_models_skip_the_omp_scoped_ids() {
   export GW_MODELS='{"data":[{"id":"gpt-5.5"},{"id":"claude-sonnet-4-6"},{"id":"omp/claude-sonnet-4-6"}]}'
   gateway_pi_models_write "$T/pi/models.json"
   assert_eq "$(jq -r '[.providers[].models[].id] | sort | join(",")' "$T/pi/models.json")" "claude-sonnet-4-6,gpt-5.5"
+  unset GW_MODELS
+  _gw_teardown
+}
+
+# Once pools are applied the gateway lists <pool>/<id> and no bare claude id.
+# Each pool's ids are omp's to name (celgw/<pool>/<id>), metadata from omp's
+# catalog under the BARE id; an id with no metadata is still dropped, and a
+# segment that is no configured pool is not omp's.
+test_omp_models_yml_lists_each_pools_ids() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  export GW_MODELS='{"data":[{"id":"work/claude-sonnet-4-6"},{"id":"personal/claude-sonnet-4-6"},{"id":"work/claude-unknown-9"},{"id":"elsewhere/claude-sonnet-4-6"},{"id":"gpt-5.5"}]}'
+  _gw_omp_catalog "$T/cat.json"
+  mkdir -p "$T/omp"
+  gateway_omp_models_write "$T/omp/models.yml" "$T/cat.json" || { echo "write failed"; unset GW_MODELS; _gw_teardown; return 1; }
+  local f="$T/omp/models.yml" p='.providers.celgw'
+  assert_eq "$(yq -r "[$p.models[].id] | join(\",\")" "$f")" "work/claude-sonnet-4-6,personal/claude-sonnet-4-6"
+  assert_eq "$(yq -r "[$p.models[].contextWindow] | unique | join(\",\")" "$f")" 1000000
+  assert_eq "$(yq -r "[$p.models[].thinking.mode] | unique | join(\",\")" "$f")" anthropic-adaptive
+  unset GW_MODELS
+  _gw_teardown
+}
+
+# pi registers each pool's id under ompgw-claude with the BARE id's metadata:
+# a bare entry would fall back to Pi's 128K default and overflow a session.
+test_pi_models_register_pool_ids_with_the_bare_ids_metadata() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  export GW_MODELS='{"data":[{"id":"gpt-5.5"},{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"elsewhere/claude-opus-5-5"}]}'
+  gateway_pi_models_write "$T/pi/models.json" || { echo "write failed"; unset GW_MODELS; _gw_teardown; return 1; }
+  local f="$T/pi/models.json"
+  assert_eq "$(jq -r '[.providers["ompgw-claude"].models[].id] | join(",")' "$f")" "work/claude-opus-5-5,personal/claude-opus-5-5"
+  assert_eq "$(jq -r '[.providers["ompgw-claude"].models[].contextWindow] | unique | join(",")' "$f")" 1000000
+  assert_eq "$(jq -r '[.providers["ompgw-claude"].models[].reasoning] | unique | join(",")' "$f")" true
+  gateway_pi_registered ompgw-claude/work/claude-opus-5-5 "$f" || { echo "the pool id is not registered"; unset GW_MODELS; _gw_teardown; return 1; }
+  # a segment that is no pool stays omitted, said as such
+  assert_contains "$(gateway_pi_models_audit_json | jq -c .omitted)" '"id":"elsewhere/claude-opus-5-5"'
   unset GW_MODELS
   _gw_teardown
 }

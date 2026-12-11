@@ -168,6 +168,12 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
   local d="$1" name="$2" rt_default="${3:-}"
   PROFILE_WSDIR="$d"
   PROFILE_RUNTIME=""; PROFILE_MODEL=""; PROFILE_THINKING=""; PROFILE_NOTE=""; PROFILE_VETO=""; PROFILE_VIA=""; PROFILE_TOOLS=""
+  # The profile's pool: and overflow: (box pool names, so usually set in
+  # workspace.local.yaml), read only once pools are applied (_profile_gateway_pool).
+  PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE="profile $name pool:"
+  if gateway_pools_applied; then
+    PROFILE_POOL_WANT="$(profile_get "$d" "$name" pool)"; PROFILE_OVERFLOW_WANT="$(profile_get "$d" "$name" overflow)"
+  fi
   profile_exists "$d" "$name" \
     || die "no profile '$name' in $(ws_name "$d")/workspace.yaml profiles (have: $(profile_names "$d" | tr '\n' ' '))"
 
@@ -274,7 +280,7 @@ _profile_gateway_route() { # <profile name> [runtime]
 # has no profile to read a thinking level from (lib/run.sh _run_core).
 _profile_gateway_route_model() { # <name> [runtime]
   local name="$1"
-  PROFILE_GATEWAY_ACCOUNTS=0
+  PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_POOL_NOTE=""
   # The runtime is passed, not read from PROFILE_RUNTIME: the reviewer path
   # routes a pi reviewer while PROFILE_RUNTIME still names the profile's own.
   if gateway_codex_model_p "$PROFILE_MODEL"; then
@@ -301,6 +307,8 @@ _profile_gateway_route_model() { # <name> [runtime]
     PROFILE_VETO="no gateway on this box - cel gateway install"
   elif ! gateway_ready; then
     PROFILE_VETO="the gateway is not answering on $(gateway_url) - cel gateway status"
+  elif [[ "$PROFILE_MODEL" == ompgw-claude/* ]] && gateway_pools_applied; then
+    _profile_gateway_pool ompgw-claude || true
   else
     # The provider as the GATEWAY spells it: ompgw/openai-codex/gpt-5.5 is
     # three segments, and the account list is keyed by the middle one.
@@ -314,8 +322,26 @@ _profile_gateway_route_model() { # <name> [runtime]
     [ "$PROFILE_GATEWAY_ACCOUNTS" -gt 0 ] 2>/dev/null \
       || PROFILE_VETO="the gateway has no usable $prov account (a disabled credential is not listed at all) - cel gateway login $prov"
   fi
-  _profile_gateway_verdict "$name" "via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts usable)"
+  _profile_gateway_verdict "$name" "${PROFILE_POOL_NOTE:-via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts usable)}"
   return 0
+}
+
+# ONCE POOLS ARE APPLIED (cel gateway pools --apply) a gateway Claude model is
+# spelled with its pool, <provider>/<pool>/<id>: the gateway refuses an
+# unprefixed claude id, so a launch that resolves to no pool is vetoed here,
+# before a pane spawns. The pool is gateway_pool_for's: one spelled in the
+# model, else PROFILE_POOL_WANT (the profile's pool:, core.pool or
+# review.pool, which PROFILE_POOL_SOURCE names), else the box default.
+# Sets PROFILE_MODEL, PROFILE_GATEWAY_ACCOUNTS and PROFILE_POOL_NOTE, or
+# PROFILE_VETO (rc 1).
+_profile_gateway_pool() { # <provider: celgw|ompgw-claude>
+  if ! gateway_pool_for "$PROFILE_MODEL" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
+    PROFILE_VETO="$GATEWAY_POOL_VETO"
+    return 1
+  fi
+  PROFILE_MODEL="$1/$GATEWAY_POOL/$(gateway_model_bare_id "$PROFILE_MODEL")"
+  PROFILE_GATEWAY_ACCOUNTS="$GATEWAY_POOL_USABLE"
+  PROFILE_POOL_NOTE="via gateway, pool $GATEWAY_POOL ($GATEWAY_POOL_FROM), overflow ${GATEWAY_POOL_OVERFLOW:--}, $GATEWAY_POOL_USABLE of $GATEWAY_POOL_SIZE accounts usable"
 }
 
 # PROFILE_NOTE for a gateway route: the veto, said on stderr too, or <note>.
@@ -362,11 +388,11 @@ _profile_gateway_route_codex() { # <profile name> <pi|omp>
 # a substitute: no prefixed id for it is a veto by name. Claude only, because
 # only claude accounts are scoped.
 _profile_gateway_route_omp() { # <profile name>
-  local name="$1" id
+  local name="$1" id spelled="$PROFILE_MODEL"
   id="$(gateway_omp_bare_id "$PROFILE_MODEL")"
   PROFILE_MODEL="$GATEWAY_OMP_PROVIDER/$GATEWAY_OMP_PREFIX/$id"
   local models
-  case "$id" in
+  case "${id##*/}" in
     claude-*) ;;
     *) PROFILE_VETO="omp via gateway serves claude models only (got '$id')" ;;
   esac
@@ -375,6 +401,16 @@ _profile_gateway_route_omp() { # <profile name>
     PROFILE_VETO="no gateway on this box - cel gateway install"
   elif ! gateway_ready; then
     PROFILE_VETO="the gateway is not answering on $(gateway_url) - cel gateway status"
+  elif gateway_pools_applied; then
+    # celgw/<pool>/<id>; the omp-scope pool is what pools replace
+    PROFILE_MODEL="$spelled"
+    if _profile_gateway_pool "$GATEWAY_OMP_PROVIDER" \
+        && { ! models="$(_gateway_models_json_raw)" \
+             || ! jq -e --arg m "${PROFILE_MODEL#"$GATEWAY_OMP_PROVIDER"/}" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1; }; then
+      PROFILE_VETO="the gateway does not publish ${PROFILE_MODEL#"$GATEWAY_OMP_PROVIDER"/} (cel gateway pools --check)"
+    fi
+  elif [[ "$id" == */* ]]; then
+    PROFILE_VETO="omp via gateway serves claude models only (got '$id')"
   elif ! gateway_omp_scope_plan >/dev/null 2>&1; then
     PROFILE_VETO="no gateway.omp_exclude configured - the omp pool would include the personal account (set it, then cel gateway omp-scope --apply)"
   elif ! gateway_omp_scope_check >/dev/null 2>&1; then
@@ -388,7 +424,7 @@ _profile_gateway_route_omp() { # <profile name>
       PROFILE_VETO="the gateway does not publish $GATEWAY_OMP_PREFIX/$id (cel gateway omp-scope --check)"
     fi
   fi
-  _profile_gateway_verdict "$name" "via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts in the omp pool)"
+  _profile_gateway_verdict "$name" "${PROFILE_POOL_NOTE:-via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts in the omp pool)}"
   return 0
 }
 

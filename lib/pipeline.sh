@@ -86,7 +86,7 @@ _CEL_PIPELINE=1
 # same way, with --restart --fresh (src/recurring.rs): a fresh session each
 # job.
 pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--restart --fresh]
-  local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m
+  local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m sm
   local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex "${@:6}")
   [ -z "$profile" ] || args+=(--profile "$profile")
   if [ -n "$provider" ]; then
@@ -95,7 +95,15 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbo
     profile_exists "$ws" "$p" || { echo "there is no profile '$p' in workspace.yaml"; return 1; }
     m="$(profile_get "$ws" "$p" model)"
     [ -n "$m" ] || { echo "profile '$p' names no model, so the sandbox's capped model token could use none"; return 1; }
-    args+=(--sandbox "$provider" --sandbox-models "${m##*/}")
+    # once gateway pools are applied the gateway serves a Claude id only as
+    # <pool>/<id> (the profile's pool:, else the box default)
+    sm="${m##*/}"
+    if gateway_pools_applied && [ "$(profile_get "$ws" "$p" via)" = gateway ] && [[ "$sm" == claude-* ]]; then
+      gateway_pool_for "$m" "$(profile_get "$ws" "$p" pool)" "$(profile_get "$ws" "$p" overflow)" "profile $p pool:" \
+        || { echo "profile '$p': $GATEWAY_POOL_VETO"; return 1; }
+      sm="$GATEWAY_POOL/$sm"
+    fi
+    args+=(--sandbox "$provider" --sandbox-models "$sm")
   fi
   ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
 }

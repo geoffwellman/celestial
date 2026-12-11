@@ -476,6 +476,10 @@ cel - the celestial plane
   cel gateway pools --check [--json]
                                 check gateway.pools (named account pools) and
                                 the default pool and overflow in the box config
+  cel gateway pools --apply [--dry-run]
+                                apply them: prefix each claude account with its
+                                pool and refuse unprefixed claude ids; launches
+                                then name <pool>/<id>
   cel gateway panel [--json]    the web panel's loopback URL and the ssh tunnel
                                 that reaches it from a laptop (never the key)
   cel gateway pi-models [--list] [--json] [--refresh]

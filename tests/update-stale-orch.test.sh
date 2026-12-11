@@ -449,6 +449,22 @@ claude-opus-5-5|-|claude-opus-5-5
 CASES
 }
 
+# A POOL IS A ROUTE: celgw/work/<id> and ompgw-claude/work/<id> are one model,
+# and the same id from another pool is served by other accounts - a --model on
+# personal does not keep a session running on work.
+test_kept_model_on_another_pool_is_a_difference() {
+  local cfg; cfg="$(mktemp)"
+  printf 'gateway:\n  pools:\n    work: { accounts: [] }\n    personal: { accounts: [] }\n' >"$cfg"
+  export CEL_CONFIG_FILE="$cfg"
+  KEPT_PROVIDER=celgw KEPT_MODEL=work/claude-opus-5-5 _kept_setup ompgw-claude/work/claude-opus-5-5 medium
+  assert_contains "$(run_orchestrator_rows)" "	current	" || { orch_stub_teardown; unset CEL_CONFIG_FILE; rm -f "$cfg"; return 1; }
+  orch_stub_teardown
+  KEPT_PROVIDER=celgw KEPT_MODEL=work/claude-opus-5-5 _kept_setup celgw/personal/claude-opus-5-5 medium
+  assert_contains "$(run_orchestrator_rows)" ", --model celgw/personal/claude-opus-5-5;" || { orch_stub_teardown; unset CEL_CONFIG_FILE; rm -f "$cfg"; return 1; }
+  orch_stub_teardown
+  unset CEL_CONFIG_FILE; rm -f "$cfg"
+}
+
 # THE SAME ID OVER ANOTHER ROUTE IS ANOTHER MODEL: a session on direct
 # Anthropic is not kept by a gateway --model, nor the reverse, and a flag that
 # names no provider proves no route.
