@@ -22,6 +22,9 @@ _m_box() {
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  beta: {path: "%s/beta"}\n' "$SP_FX" "$SP_FX" > "$CEL_REGISTRY"
   printf 'name: alpha\n' > "$SP_FX/alpha/workspace.yaml"
   printf 'name: beta\n' > "$SP_FX/beta/workspace.yaml"
+  # the stored quota reading's refresh is other bash (lib/quota.sh): it starts a
+  # read of the providers, so here it is a no-op. Its own test is in steward.test.sh.
+  printf 'quota_refresh_behind() { :; }\n' >> "$SP_STUBS"
   # herdr: the roster as the parity box answers it; workspaces and panes
   # from $SP_FX/herdr-ws.json and herdr-panes.<id>.json, failing without them
   cat > "$T/bin/herdr" <<'SH'

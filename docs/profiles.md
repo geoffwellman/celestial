@@ -236,7 +236,7 @@ refreshed), then `omp usage --json`, then the credential files of pi, Claude
 Code and the Codex CLI for any provider neither answered for, and OpenCode
 Go. A read of the providers happens behind the answer when the reading is a
 minute old, and never two at once; `cel quota --refresh` waits for one, and
-`cel quota --cached` never starts one. Each window shows its percentage, its
+`cel quota --cached` never starts one. The steward's tick asks for the same read once, when there is no reading or it is due; its pool answer (`quota_pools --cached`) starts none. Each window shows its percentage, its
 reset as a local time with the time left (`resets 15:30, in 2h 14m`), and
 whether extra usage is still a path. The plan's renewal reads `plan renewal not
 known`, because no usage read this box makes carries a renewal date. A token is

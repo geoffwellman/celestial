@@ -1415,15 +1415,12 @@ _quota_pool_view() { # [--cached]
 }
 
 # The pools alone, a JSON array; `null` when gateway.pools is not set or not
-# applied - a pool the gateway does not enforce refuses nobody. The
-# steward's subscriptions step reads `quota_pools --cached`.
+# applied - a pool the gateway does not enforce refuses nobody. A PURE READ:
+# it starts no read of the providers. The steward's subscriptions step asks
+# `quota_refresh_behind` once a tick for that, and then reads this.
 quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
   local v; v="$(_quota_pool_view "$@")"
   if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
-  # THE STEWARD'S ASK STARTS THE READ. Its subscriptions step calls this with
-  # --cached every tick, and on a box where only the steward runs nothing else
-  # starts the read. It starts behind the answer, when due and none is running.
-  if [ "${1:-}" = --cached ]; then _quota_refresh_behind; fi
 }
 
 # NOT IN A POOL: the agents whose runtime is Claude Code (`claude`) on this
@@ -1656,9 +1653,10 @@ quota_refresh_if_due() {
   quota_refresh_now
 }
 
-# Starts `cel quota --refresh-if-due` behind this answer, when the reading is due
-# and no read is running. Its output goes nowhere: the answer is already given.
-_quota_refresh_behind() {
+# THE STEWARD'S REFRESH, ONCE A TICK. Starts `cel quota --refresh-if-due` behind
+# the caller's answer when the stored reading is missing or due and no read is
+# running. Its output goes nowhere: the answer is already given. Returns at once.
+quota_refresh_behind() {
   _quota_due || return 0
   _quota_refreshing && return 0
   ( "$CEL_ROOT/bin/cel" quota --refresh-if-due </dev/null >/dev/null 2>&1 & )
@@ -1783,7 +1781,7 @@ cmd_quota() { # [provider] [--json] [--cached] [--refresh]
   # reading is due; --cached starts nothing.
   if [ "$refresh" -eq 1 ]; then _quota_locked wait quota_refresh_now || true
   elif [ "$refresh" -eq 2 ]; then _quota_locked wait quota_refresh_if_due || true; return 0
-  elif [ "$cached" -eq 0 ]; then _quota_refresh_behind
+  elif [ "$cached" -eq 0 ]; then quota_refresh_behind
   fi
   local reading; reading="$(_quota_reading_now)"
   if [ "$json" -eq 1 ]; then _quota_json "$reading" "$only"
