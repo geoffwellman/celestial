@@ -263,6 +263,7 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
   for case in empty owner; do
     _sg_setup
     _sg_host; _sg_reviewer >/dev/null || { _sg_down; return 1; }
+    printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-pr-7-review.subagents.yml" || { _sg_down; return 1; }
     S="$(_sg_field widget-orch .rex_session)"
     "$CEL_REX_BIN" session rename "$S" widget >/dev/null
     rex_product_session_write alpha widget "$S" widget adopted
@@ -278,6 +279,7 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
       "$CEL_REX_BIN" window move "$oww" -s "$ows" --to "$S" >/dev/null || { _sg_down; return 1; }
     fi
     rex_agent_close "$CEL_REX_STATE/widget-pr-7-review.json" || { echo "$case: the reviewer's window was not closed"; _sg_down; return 1; }
+    [ ! -e "$CEL_REX_STATE/widget-pr-7-review.subagents.yml" ] || { echo "$case: the reviewer's overlay is left after its window closed"; _sg_down; return 1; }
     if [ "$case" = owner ]; then
       assert_eq "$(_sg_windows "$S")" owner || { _sg_down; return 1; }
       [ "$(rex_product_session_ids | grep -cx "$S")" = 1 ] || { echo 'the record of a session holding the owner window went'; _sg_down; return 1; }

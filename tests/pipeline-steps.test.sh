@@ -424,6 +424,9 @@ YAML
     && git -C "$lanedir/feat" add f && git -C "$lanedir/feat" -c user.name=t -c user.email=t@example.com commit -qm two \
     && printf 'three\n' >"$lanedir/feat/g" || { _ps_down; return 1; }
   tip="$(git -C "$lanedir/feat" rev-parse HEAD)"
+  # the step agent's and the product agent's overlays, as their launches left them
+  printf 'modelRoles:\n' >"$CEL_REX_STATE/$agent.subagents.yml" \
+    && printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-orch.subagents.yml" || { _ps_down; return 1; }
 
   # it hands over: its step has ended, and it is shut down
   (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch "{\"head\": \"$tip\"}" --from "$agent" \
@@ -446,6 +449,7 @@ YAML
   # the product's agent, whose step ended before: its runtime, its product's session (named widget)
   # and the session it resumes, as they were
   kill -0 "$orch" 2>/dev/null && [ -f "$CEL_REX_STATE/widget-orch.json" ] || { echo "the product's agent was shut down"; _ps_down; return 1; }
+  [ -e "$CEL_REX_STATE/widget-orch.subagents.yml" ] || { echo "the product's agent's overlay went"; _ps_down; return 1; }
   assert_eq "$(jq -r '[.sessions[].label] | join(",")' "$FAKE_REX_DIR/state.json")" widget || { _ps_down; return 1; }
   assert_eq "$(jq -r '[.[] | .session] | join(",")' "$CEL_ORCH_SESSIONS")" "$RT/sessions/widget-orch.jsonl" || { _ps_down; return 1; }
   # and the shutdown itself takes no name but a step's own lane: asked for
@@ -464,6 +468,20 @@ YAML
   assert_eq "$out" "" || { _ps_down; return 1; }
   [ -f "$R/agents-ended" ] || { echo "the finished run's agents are not marked ended"; _ps_down; return 1; }
   _ps_down
+}
+
+# A SHARED JOB'S OMP SUBAGENT OVERLAY GOES WITH THE JOB: its launch wrote
+# <job agent>.subagents.yml in the Rex state dir, and ending the job removes it.
+test_pipeline_steps_a_shared_jobs_subagent_overlay_goes_when_the_job_ends() {
+  local T ov
+  T="$(mktemp -d)" || return 1
+  mkdir -p "$T/rex" "$T/ws"
+  ov="$T/rex/job-reviewer-j3.subagents.yml"
+  printf 'modelRoles:\n' >"$ov" || { rm -rf "$T"; return 1; }
+  CEL_REX_STATE="$T/rex" CEL_REX_BIN=/bin/false /bin/bash -c '. "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_job "$@"' cel-end "$T/ws" widget job-reviewer 3 >/dev/null 2>&1 \
+    || { echo "the job did not end"; rm -rf "$T"; return 1; }
+  [ ! -e "$ov" ] || { echo "the job's overlay is left"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # TWO WORKTREES OF ONE NAME IN AN AGENT'S FOLDER EACH KEEP THEIR WORK: what
