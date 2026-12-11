@@ -1091,9 +1091,11 @@ test_omp_launch_passes_a_subagent_role_overlay_in_its_pool_once_applied() {
   local ov n; ov="$(_subagent_overlays)"; n="$(grep -c . <<<"$ov")"
   [ "$n" = 1 ] || { echo "$n overlays written, want 1"; _subagent_clean; return 1; }
   grep -qF -- "--config=$ov" "$T/herdr.log" || { echo "the launch does not pass $ov"; _subagent_clean; return 1; }
-  # every Claude role in the launch's pool, plan moved into it; Codex stays native
+  # the Claude roles in the launch's pool, plan moved into it; the Codex roles are
+  # not named at all: omp keeps the box's own for them
+  ! grep -q 'gpt-5' "$ov" || { echo "a Codex role is in the overlay"; _subagent_clean; return 1; }
   assert_eq "$(yq -c '.modelRoles' "$ov" | jq -cS .)" \
-    '{"advisor":"openai-codex/gpt-5.6-sol","default":"celgw/work/claude-opus-5-5","plan":"celgw/work/claude-fable-5:auto","smol":"openai-codex/gpt-5.6-sol","task":"celgw/work/claude-haiku-5-5:auto","tiny":"celgw/work/claude-haiku-5-5:auto"}' \
+    '{"default":"celgw/work/claude-opus-5-5","plan":"celgw/work/claude-fable-5:auto","task":"celgw/work/claude-haiku-5-5:auto","tiny":"celgw/work/claude-haiku-5-5:auto"}' \
     || { _subagent_clean; return 1; }
   assert_eq "$(stat -c %a "$ov")" 600 || { _subagent_clean; return 1; }
   _subagent_clean
@@ -1107,6 +1109,22 @@ test_omp_subagent_overlay_names_the_workspace_pool_not_the_box_default() {
   [ -n "$ov" ] || { echo "no overlay was written"; _subagent_clean; return 1; }
   assert_eq "$(yq -r '.modelRoles.task' "$ov")" celgw/personal/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
   ! grep -q 'celgw/work/' "$ov" || { echo "the box default pool leaked into the overlay"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+# A BOX WITH NO CLAUDE ROLE NAMES NO SUBAGENT ROLE: no overlay is written and no
+# --config is passed, so omp keeps the box's own roles as they are.
+test_a_box_with_no_claude_role_gets_no_subagent_overlay() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  cat >"$GWT/omp/config.yml" <<'YAML'
+modelRoles:
+  smol: openai-codex/gpt-5.6-sol
+  advisor: openai-codex/gpt-5.6-sol
+YAML
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  grep -q 'agent start' "$T/herdr.log" || { echo "the launch did not start"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written for a box with no Claude role"; _subagent_clean; return 1; }
+  ! grep -q 'subagents.yml' "$T/herdr.log" || { echo "the launch passes a subagent overlay"; _subagent_clean; return 1; }
   _subagent_clean
 }
 
@@ -1131,6 +1149,28 @@ test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
     || { echo "the pi launch is not on its pool model"; _subagent_clean; return 1; }
   # cel writes no subagent model for pi: its subagents take the parent's model
   ! grep -rqs 'subagents' "$GWT/pi" || { echo "a pi subagent setting was written"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+# THE SUBAGENT CHECK READS THE GATEWAY'S MODELS: when they cannot be read, the
+# launch is refused by name, before any roles file is written or a pane starts.
+test_a_subagent_overlay_is_refused_when_the_gateway_models_cannot_be_read() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  printf 'runtime: { orchestrator: omp }\n' >>"$T/workspace.yaml"
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models) exit 1 ;;
+esac
+EOS
+  chmod +x "$GWT/gwstub"
+  ( cd "$T" && cmd_run orchestrator --repo widget ) >"$T/launch.out" 2>&1 \
+    && { echo "a launch whose gateway models could not be read was admitted"; _subagent_clean; return 1; }
+  assert_contains "$(cat "$T/launch.out")" "the gateway's models could not be read - nothing was launched" \
+    || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  ! grep -q 'agent start' "$T/herdr.log" || { echo "a pane was started"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written"; _subagent_clean; return 1; }
   _subagent_clean
 }
 

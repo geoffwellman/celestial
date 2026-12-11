@@ -253,6 +253,22 @@ test_rex_stop_closes_only_the_guest_terminal() {
   _sg_down
 }
 
+# STOPPING AN AGENT THROUGH ITS RECEIPT (cel agent stop, ws down, retirement:
+# rex_agent_stop) removes the record and the agent's omp subagent overlay with it,
+# and leaves another agent's overlay alone.
+test_rex_stop_removes_the_stopped_agents_subagent_overlay() {
+  _sg_setup
+  _sg_host
+  _sg_reviewer >/dev/null
+  printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-pr-7-review.subagents.yml" \
+    && printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-orch.subagents.yml" || { _sg_down; return 1; }
+  rex_agent_stop "$(_sg_field widget-pr-7-review .pane_id)" || { _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-pr-7-review.json" ] || { echo 'receipt kept'; _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-pr-7-review.subagents.yml" ] || { echo "the stopped agent's overlay is left"; _sg_down; return 1; }
+  [ -e "$CEL_REX_STATE/widget-orch.subagents.yml" ] || { echo "another agent's overlay went"; _sg_down; return 1; }
+  _sg_down
+}
+
 # CLOSING THE LAST AGENT WINDOW OF A PRODUCT SESSION closes that session and its
 # record, and nothing else. A session still holding a window that is no agent's
 # (the owner moved one in) stays, record and all; another product's session is
