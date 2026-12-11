@@ -1318,7 +1318,9 @@ _gateway_logout() { # <provider> <id>
     local named; named="$(printf '%s\n' "${pick_ids[@]}" | sort | paste -sd, | sed 's/,/, /g')"
     die "cel gateway logout: '$id' matches ${#pick[@]} vault files ($named) - nothing dropped; name an account id that matches one file (cel gateway status lists them)"
   fi
-  rm -f "${pick[0]}"; c_ok "dropped $(basename "${pick[0]}" .json)"
+  # Only `*.json` is an account; CLIProxyAPI's `<file>.json.lock` beside it is
+  # never counted, and goes with its own file.
+  rm -f "${pick[0]}" "${pick[0]}.lock"; c_ok "dropped $(basename "${pick[0]}" .json)"
   # its models go with it on purpose: not a loss for the steward to restore
   gateway_catalog_forget
 }

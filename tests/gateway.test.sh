@@ -526,6 +526,24 @@ test_gateway_logout_refuses_two_files_sharing_one_account_uuid() {
   _gw_teardown
 }
 
+# CLIProxyAPI keeps a `<file>.json.lock` beside a vault file. Only `*.json`
+# is an account; logging the account out takes its own lock with it.
+test_gateway_vault_lock_file_is_no_account_and_goes_with_its_logout() {
+  _gw_setup
+  local d; d="$(gateway_auth_dir)"; mkdir -p "$d"
+  printf '{"type":"claude","account_uuid":"uuid-locked"}\n' >"$d/claude-cccccc11-locked@example.com.json"
+  : >"$d/claude-cccccc11-locked@example.com.json.lock"
+  local id; id="$(_gw_acct_id uuid-locked)"
+  assert_eq "$(cmd_gateway status --json | jq '.accounts | length')" 1
+  _gw_pools_config "  pools:
+    work: { accounts: [$id] }"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0
+  cmd_gateway logout claude "$id" >/dev/null 2>&1 || { echo "logout of a locked account was refused"; _gw_teardown; return 1; }
+  [ -z "$(ls -A "$d")" ] || { echo "left behind: $(ls -A "$d" | sed 's/-[^-]*@.*//')"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 test_gateway_pools_refuse_an_organisation_id_with_two_accounts() {
   _gw_setup
   _gw_seats_fixture "$(gateway_auth_dir)"
