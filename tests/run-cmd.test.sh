@@ -904,7 +904,7 @@ case "$1" in
   ready) exit 0 ;;
   models)
     if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
-      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"personal/claude-sonnet-5-5"}]}'
+      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"personal/claude-sonnet-5-5"},{"id":"work/claude-haiku-5-5"},{"id":"personal/claude-haiku-5-5"},{"id":"work/claude-fable-5"},{"id":"personal/claude-fable-5"}]}'
     else
       printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-5"}]}'
     fi ;;
@@ -1055,7 +1055,7 @@ case "$1" in
   models)
     if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
       ids=""
-      for m in work/claude-opus-5-5 work/claude-sonnet-5-5 work/claude-haiku-5-5 work/claude-fable-5 personal/claude-opus-5-5; do
+      for m in work/claude-opus-5-5 work/claude-sonnet-5-5 work/claude-haiku-5-5 work/claude-fable-5 personal/claude-opus-5-5 personal/claude-haiku-5-5 personal/claude-fable-5; do
         [ "$m" = "${SUBAGENT_UNSERVED:-}" ] || ids+="{\"id\":\"$m\"},"
       done
       printf '{"data":[%s]}\n' "${ids%,}"
