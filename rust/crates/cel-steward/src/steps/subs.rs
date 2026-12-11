@@ -21,9 +21,11 @@
 //! free, and quotes its reset like the account items. A pool nothing can be
 //! said about leaves an open item as it is. `quota_pools --cached` decides
 //! (lib/quota.sh: the cached rows, the gateway's cooling, `gateway.pools`);
-//! with no pools set it answers `null` and nothing is said. An overflow
-//! episode is not reported here: the pool door that records one does not
-//! exist yet.
+//! with no pools set, or pools set but not applied (`cel gateway pools
+//! --apply` has not run, so the gateway serves every account to every agent
+//! and no pool refuses anyone), it answers `null` and nothing is said. An
+//! overflow episode is not reported here: the pool door that records one
+//! does not exist yet.
 //!
 //! WHAT AN OPEN ITEM QUOTES, KEPT (AH-261116). Each raise keeps the reset it
 //! quotes (`cite-<key> <epoch> <window>`); the first tick past it forgets

@@ -205,19 +205,24 @@ counts when its `reason` is `model_cooldown` or `unusable` and its `at` is
 today. With no such file nothing is said about overflow. The agents marked
 *not in a pool* run Claude Code (`runtime: claude`) on the box's own Claude
 login, which cel never routes through the gateway (an agent in a sandbox is
-not among them); a roster that cannot be read says `unknown`.
+not among them); a roster that cannot be read says `unknown`. Until `cel
+gateway pools --apply` has run, the gateway still serves every account to
+every agent, so the POOL section is a preview and says, in one line under
+the pools, that they are set but not applied.
 
 `cel quota --json` gains `pools` - per pool `name`, `default`, `overflow`,
 `total`, `usable`, `state` (`free`, `full` or `unknown`), `full`,
 `resets_at`, `tightest`, `cooling`, `cooling_unknown`, `unusable`, `out`,
 `accounts` (account ids, never emails), and `overflow_today` (`served` and
 `sent`, by pool) only when `overflow.jsonl` exists - plus
-`agents_not_in_a_pool` (`null` when the roster cannot be read), and each vault
-row in `subscriptions` carries `pool`. The steward's `subscriptions` step
-raises one `blocked` item per full pool to root (`pool-<name>`), naming the
-accounts that are out and the reset, and clears it when an account in the
-pool is free again. With no `gateway.pools`, `cel quota`, its JSON and the
-steward are exactly what they were before pools.
+`pools_applied`, `agents_not_in_a_pool` (`null` when the roster cannot be
+read), and each vault row in `subscriptions` carries `pool`. Once pools are
+applied, the steward's `subscriptions` step raises one `blocked` item per
+full pool to root (`pool-<name>`), naming the accounts that are out and the
+reset, and clears it when an account in the pool is free again; before that
+no pool refuses anyone and it says nothing about pools (each spent account
+is still said on its own). With no `gateway.pools`, `cel quota`, its JSON and
+the steward are exactly what they were before pools.
 
 **Rotating the client key (owner only).** A running agent keeps the key it
 was launched with, so the key is replaced in stages, with no downtime:

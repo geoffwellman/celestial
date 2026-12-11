@@ -1789,12 +1789,31 @@ test_quota_marks_claude_code_agents_as_not_in_a_pool() {
   _pool_teardown
 }
 
+# Set is not applied: until `cel gateway pools --apply` the gateway serves
+# every account to every agent, so the POOL section is a preview and says so
+# - and pools_applied says it in the JSON. Applied, the line goes.
+test_quota_says_pools_are_set_but_not_applied_until_they_are() {
+  _pool_box || { _pool_teardown; return 1; }
+  local note="  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)"
+  local out; out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$out" "$note"
+  assert_contains "$out" "  POOL       ACCOUNTS               STATE"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '[.pools_applied, (.pools | length)]')" '[false,2]'
+  printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  case "$out" in *'not applied'*) echo "applied pools were called not applied"; _pool_teardown; return 1 ;; esac
+  assert_contains "$out" "  POOL       ACCOUNTS               STATE"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '.pools_applied')" true
+  _pool_teardown
+}
+
 # NO POOLS, NOTHING CHANGES: with no `gateway.pools`, `cel quota` and `cel
-# quota --json` are byte for byte what they were before pools existed (the
-# commit this pins, run from its own tree on the same box), and nothing new
-# is asked - not the gateway, not the roster. Re-pin when the output changes
-# on purpose.
-_QUOTA_PRE_POOLS=5354a34f0b0cbad1e9110ccba52f0377e153d473
+# quota --json` are byte for byte what they were before this report existed
+# (the commit this pins - the gateway pools before it, applied or not, did
+# not change `cel quota` - run from its own tree on the same box), and
+# nothing new is asked - not the gateway, not the roster. Re-pin when the
+# output changes on purpose.
+_QUOTA_PRE_POOLS=eeb77ae26f0aa1cbb3dad962e89cf14b350533c7
 test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
   _pool_box no || { _pool_teardown; return 1; }
   git -C "$CEL_ROOT" cat-file -e "$_QUOTA_PRE_POOLS^{commit}" 2>/dev/null \

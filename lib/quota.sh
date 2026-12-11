@@ -1275,7 +1275,11 @@ _sub_line() { # <usage-json> [bar-width]
 # its member accounts' windows, read here like every other row, plus the
 # gateway's own per-credential cooling (`unavailable`, `next_retry_after`,
 # _cpa_gateway_states). With no `gateway.pools` set, none of this runs and
-# every surface reads exactly as it did before pools existed.
+# every surface reads exactly as it did before pools existed. SET IS NOT
+# APPLIED: until `cel gateway pools --apply` (gateway_pools_applied) the
+# gateway serves every account to every agent, so no pool refuses anyone -
+# `cel quota` shows the pools as a preview and says they are not applied,
+# and the steward says nothing about a pool (quota_pools answers null).
 #
 # AN ACCOUNT IS OUT when the gateway says it is cooling down, or when one of
 # its account-wide windows (no model scope) is at 100%. A scoped window at
@@ -1319,17 +1323,20 @@ _quota_overflow_today() {
 }
 
 # The subscription list (a JSON array on stdin, or the cached list with
-# --cached) grouped by pool: {pools: [...], keys: {"<row key>": <pool|null>},
-# faults: <n>} - `keys` names the pool of each vault row, null for a vault
-# account in no pool. `null` when gateway.pools is not set.
+# --cached) grouped by pool: {applied, pools: [...], keys: {"<row key>":
+# <pool|null>}, faults: <n>} - `applied` whether `cel gateway pools --apply`
+# has run, `keys` the pool of each vault row, null for a vault account in no
+# pool. `null` when gateway.pools is not set.
 _quota_pool_view() { # [--cached]
-  local p subs pj
+  local p subs pj applied=false
   p="$(cel_config_get_json gateway pools 2>/dev/null)" || p=""
   case "$p" in ''|null) printf null; return 0 ;; esac
   if [ "${1:-}" = --cached ]; then subs="$(subscription_list --cached)"; else subs="$(cat)"; fi
   command -v gateway_pools_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   pj="$(gateway_pools_json 2>/dev/null)" || { printf null; return 0; }
+  ! gateway_pools_applied || applied=true
   jq -nc --argjson subs "${subs:-[]}" --argjson pj "$pj" --argjson acc "$(gateway_accounts_json)" \
+    --argjson applied "$applied" \
     --argjson keys "$(_quota_vault_keys)" --argjson st "$(_cpa_gateway_states)" \
     --argjson ov "$(_quota_overflow_today)" "$_SUB_RESET_JQ$_SUB_KEY_JQ"'
     def ep: sub_epoch | if . == null then null else floor end;
@@ -1337,7 +1344,7 @@ _quota_pool_view() { # [--cached]
        ($r | sub_key) as $k | if has($k) then . else .[$k] = $r end)) as $row
     | (reduce ($acc[] | select(.provider == "claude")) as $a ({}; .[$a.id] = $a)) as $byid
     | (reduce ($pj.pools[] as $q | $q.accounts[] | {id, pool: $q.name}) as $m ({}; .[$m.id] = $m.pool)) as $poolof
-    | { faults: ($pj.faults | length),
+    | { applied: $applied, faults: ($pj.faults | length),
         keys: (reduce ($acc[] | select($keys[.file] != null)) as $a ({};
                  .[$keys[$a.file]] = (if $a.provider == "claude" then ($poolof[$a.id] // null) else null end))),
         pools: [ $pj.pools[] | .name as $n
@@ -1391,11 +1398,12 @@ _quota_pool_view() { # [--cached]
     2>/dev/null || printf null
 }
 
-# The pools alone, a JSON array; `null` when gateway.pools is not set. The
+# The pools alone, a JSON array; `null` when gateway.pools is not set or not
+# applied - a pool the gateway does not enforce refuses nobody. The
 # steward's subscriptions step reads `quota_pools --cached`.
 quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
   local v; v="$(_quota_pool_view "$@")"
-  if [ "$v" = null ]; then printf null; else jq -c '.pools' <<<"$v"; fi
+  if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
 }
 
 # NOT IN A POOL: the agents whose runtime is Claude Code (`claude`) on this
@@ -1463,6 +1471,8 @@ _quota_pool_lines() { # <view-json>
     | map(tostring) | @tsv' <<< "$1")
   local f; f="$(jq -r '.faults' <<< "$1")"
   [ "$f" = 0 ] || printf '  gateway.pools has %s fault(s) - accounts it could not place are left out: cel gateway pools --check\n' "$f"
+  [ "$(jq -r '.applied' <<< "$1")" = true ] \
+    || printf '  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)\n'
 }
 _quota_times() { if [ "$1" = 1 ]; then printf 'once'; else printf '%s times' "$1"; fi; }
 
@@ -1529,7 +1539,7 @@ cmd_quota() { # [provider] [--json]
     jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
       --argjson v "$view" --argjson a "$agents" \
       '{subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
-       + (if $v == null then {} else {pools: $v.pools, agents_not_in_a_pool: $a} end)'
+       + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a} end)'
     return 0
   fi
 
