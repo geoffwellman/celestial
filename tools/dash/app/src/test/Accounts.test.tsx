@@ -1,5 +1,5 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
@@ -255,4 +255,155 @@ test("the keyboard reaches Save, then Apply, asks from the keyboard, and Escape 
   const pool = screen.getByRole("combobox", { name: "Pool of one@example.invalid" })
   for (let i = 0; i < 80 && document.activeElement !== pool; i++) await user.tab()
   expect(pool).toHaveFocus()
+})
+
+type Owner = UserEvent
+
+// A box with no pools: every account in no pool, four workspaces, no default.
+const noPoolsFeed = (): AccountsFeed => {
+  const base = accountsFeed()
+  return accountsFeed({
+    set: false,
+    applied: false,
+    faults: [],
+    warnings: [],
+    pools: [],
+    default_pool: null,
+    usage: null,
+    accounts: base.accounts.map((a) => ({ ...a, pool: null })),
+    workspaces: ["vhs", "plane", "sandbox", "ampd"].map((name) => ({ name, kind: null, mapped: null, pool: null, from: "none" as const })),
+  })
+}
+const addPool = async (user: Owner, name: string) => {
+  await user.type(screen.getByRole("textbox", { name: "New pool name" }), name)
+  await user.click(screen.getByRole("button", { name: "Add pool" }))
+}
+const placeIn = async (user: Owner, account: string, pool: string) => {
+  await user.click(screen.getByRole("combobox", { name: `Pool of ${account}` }))
+  await user.click(await screen.findByRole("option", { name: pool }))
+}
+const mapWorkspace = async (user: Owner, workspace: string, pool: string) => {
+  await user.click(screen.getByRole("combobox", { name: `Pool for ${workspace}` }))
+  await user.click(await screen.findByRole("option", { name: pool }))
+}
+
+test("from a box with no pools, the owner adds work and personal, places four accounts, maps the workspaces and sets the default, and Save posts the split", async () => {
+  feed = noPoolsFeed()
+  const user = userEvent.setup()
+  await open()
+  expect(screen.getByRole("region", { name: "No pools are set" })).toHaveTextContent("Add a pool")
+  await addPool(user, "work")
+  await addPool(user, "personal")
+  expect(screen.getByRole("region", { name: "Pool work" })).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "Pool personal" })).toBeInTheDocument()
+  await placeIn(user, "one@example.invalid", "work")
+  await placeIn(user, "two@example.invalid", "work")
+  await placeIn(user, "three@example.invalid", "personal")
+  await placeIn(user, "four@example.invalid", "personal")
+  await mapWorkspace(user, "vhs", "work")
+  await mapWorkspace(user, "plane", "personal")
+  await mapWorkspace(user, "sandbox", "personal")
+  await mapWorkspace(user, "ampd", "personal")
+  await user.click(screen.getByRole("combobox", { name: "Box default pool" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(save)
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(saves()[0].body).toEqual({
+    pools: { work: ["a21332", "51ac05"], personal: ["61e9a2", "fa863d"] },
+    default_pool: "personal",
+    default_overflow: null,
+    workspace_pools: { vhs: "work", plane: "personal", sandbox: "personal", ampd: "personal" },
+  })
+  expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
+})
+
+test("a pool name cel would refuse is refused on the screen with the reason, and no pool is added", async () => {
+  feed = noPoolsFeed()
+  const user = userEvent.setup()
+  await open()
+  const refusals: [string, RegExp][] = [
+    ["Work", /lowercase letters, digits and -, starting with a letter/],
+    ["1work", /lowercase letters, digits and -, starting with a letter/],
+    ["omp", /omp is reserved/],
+  ]
+  for (const [name, reason] of refusals) {
+    await user.type(screen.getByRole("textbox", { name: "New pool name" }), name)
+    await user.click(screen.getByRole("button", { name: "Add pool" }))
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+    await user.clear(screen.getByRole("textbox", { name: "New pool name" }))
+  }
+  await addPool(user, "work")
+  await user.type(screen.getByRole("textbox", { name: "New pool name" }), "work")
+  await user.click(screen.getByRole("button", { name: "Add pool" }))
+  expect(await screen.findByText(/work is already a pool/)).toBeInTheDocument()
+  expect(screen.getAllByRole("region", { name: /^Pool / })).toHaveLength(1)
+  expect(saves()).toEqual([])
+})
+
+test("removing a pool unplaces its accounts and sends its workspaces to the box default, and nothing is saved until Save", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(within(pool("work")).getByRole("button", { name: "Remove pool" }))
+  expect(screen.queryByRole("region", { name: "Pool work" })).toBeNull()
+  expect(within(row("Accounts", "a21332")).getByRole("combobox", { name: "Pool of one@example.invalid" })).toHaveTextContent("No pool")
+  expect(within(row("Accounts", "51ac05")).getByRole("combobox", { name: "Pool of two@example.invalid" })).toHaveTextContent("No pool")
+  expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("Box default (personal)")
+  expect(screen.getByRole("status")).toHaveTextContent(/alpha goes back to the box default/)
+  expect(saves()).toEqual([])
+
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(save)
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(saves()[0].body).toEqual({
+    pools: { personal: ["61e9a2", "0a1b2c"] },
+    default_pool: "personal",
+    default_overflow: null,
+    workspace_pools: { bundle: "personal" },
+  })
+})
+
+test("a pool renamed in the draft keeps its accounts, its workspace maps and the default; a taken name is refused", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.clear(within(pool("work")).getByRole("textbox", { name: "Pool name" }))
+  await user.type(within(pool("work")).getByRole("textbox", { name: "Pool name" }), "office")
+  await user.click(within(pool("work")).getByRole("button", { name: "Rename pool" }))
+  expect(screen.getByRole("region", { name: "Pool office" })).toBeInTheDocument()
+  expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("office")
+
+  await user.clear(within(pool("personal")).getByRole("textbox", { name: "Pool name" }))
+  await user.type(within(pool("personal")).getByRole("textbox", { name: "Pool name" }), "office")
+  await user.click(within(pool("personal")).getByRole("button", { name: "Rename pool" }))
+  expect(await screen.findByText(/office is already a pool/)).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "Pool personal" })).toBeInTheDocument()
+
+  await user.clear(within(pool("personal")).getByRole("textbox", { name: "Pool name" }))
+  await user.type(within(pool("personal")).getByRole("textbox", { name: "Pool name" }), "home")
+  await user.click(within(pool("personal")).getByRole("button", { name: "Rename pool" }))
+  expect(screen.getByRole("combobox", { name: "Box default pool" })).toHaveTextContent("home")
+
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(save)
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(saves()[0].body).toEqual({
+    pools: { office: ["a21332", "51ac05"], home: ["61e9a2", "0a1b2c"] },
+    default_pool: "home",
+    default_overflow: null,
+    workspace_pools: { alpha: "office", bundle: "home" },
+  })
+})
+
+test("with no pools set the Workspaces section still lists the box's workspaces, and Apply is not offered", async () => {
+  feed = noPoolsFeed()
+  await open()
+  const alpha = within(screen.getByRole("table", { name: "Workspaces" }))
+  expect(alpha.getByRole("row", { name: /vhs/ })).toBeInTheDocument()
+  expect(within(row("Workspaces", "vhs")).getByRole("combobox", { name: "Pool for vhs" })).toHaveTextContent("Box default (no pool)")
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
 })
