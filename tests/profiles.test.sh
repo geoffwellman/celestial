@@ -1044,3 +1044,34 @@ test_profile_claude_via_gateway_serves_claude_models_only() {
   assert_contains "$PROFILE_VETO" "claude via gateway serves claude models only (got 'gpt-5.5')" || { _gws_clean; return 1; }
   _gws_clean
 }
+# Claude Code through the gateway follows the workspace map like Pi and omp: a
+# mapped workspace's claude profile bills its mapped pool, and one that spells
+# another pool, in its model or its pool:, is refused by name.
+test_profile_claude_via_gateway_follows_the_workspace_map() {
+  _gclaude
+  printf '  workspace_pools:\n    alpha: personal\n' >>"$CEL_CONFIG_FILE"
+  printf '{}' >"$GWT/state/pools-applied.json"
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gcl >/dev/null 2>&1
+  assert_eq "$PROFILE_VETO" "" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_MODEL" "personal/claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_contains "$PROFILE_NOTE" "pool personal (gateway.workspace_pools)" || { _gws_clean; return 1; }
+  profile_resolve "$T" gclspell >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "alpha's agents bill pool personal (gateway.workspace_pools); this launch names work (named in the model)" || { _gws_clean; return 1; }
+  _gws_clean
+}
+
+# Once pools apply, a workspace on the map bills its mapped pool through its
+# profiles: a profile naming another pool is vetoed by name, and the mapped
+# pool is named as the reason the choice is made.
+test_profile_pool_follows_the_workspace_map_and_refuses_another() {
+  _gws_pools
+  printf '  workspace_pools:\n    alpha: work\n' >>"$CEL_CONFIG_FILE"
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gpi >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "ompgw-claude/work/claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_contains "$PROFILE_NOTE" "pool work (gateway.workspace_pools)" || { _gws_clean; return 1; }
+  profile_resolve "$T" gpers >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "alpha's agents bill pool work (gateway.workspace_pools); this launch names personal (profile gpers pool:)" || { _gws_clean; return 1; }
+  _gws_clean
+}

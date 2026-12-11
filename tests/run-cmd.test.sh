@@ -887,6 +887,11 @@ worker_profiles:
 review:
   model: sonnet
 YAML
+  _pools_gateway
+}
+# The gateway half of the pools fixture on its own, for a test whose workspace
+# is built another way (a products workspace, say).
+_pools_gateway() {
   _gw_state
   CORE="$(mktemp -d)/core"
   printf 'pools-test-api-key\n' >"$GWT/state/api-key"
@@ -4044,5 +4049,91 @@ test_claude_profile_without_via_is_byte_identical() {
   _pools_apply
   after="$(_claude_launch gcln)"
   assert_eq "$after" "$before" || { echo "a non-gateway claude line changed once pools applied"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# --- pools by workspace: the map is strict ---------------------------------
+# A workspace on the map bills its mapped pool, whoever launches for it; a
+# launch that names another pool is refused by name. An unmapped workspace and
+# core keep the order they always had (the spelled pool, the profile's, then
+# the box default).
+_pools_other_ws() { # <name> -> a dir holding a copy of the launch workspace, renamed
+  local d; d="$(mktemp -d)/$1"; mkdir -p "$d/repos/widget"
+  sed "s/^name: alpha\$/name: $1/" "$T/workspace.yaml" >"$d/workspace.yaml"
+  printf '%s' "$d"
+}
+_pools_launch_in() { # <dir> <profile|reviewer> [args] - one dry-run launch line from <dir>
+  local dir="$1" what="$2"; shift 2
+  if [ "$what" = reviewer ]; then
+    ( cd "$dir" && cmd_run reviewer --repo widget --pr 12 --dry-run "$@" 2>&1 )
+  else
+    ( cd "$dir" && cmd_run orchestrator --repo widget --profile "$what" --dry-run "$@" 2>&1 )
+  fi
+}
+
+test_mapped_workspaces_bill_their_mapped_pool_and_core_the_box_default() {
+  _pools_ws; _pools_config work; _pools_apply
+  printf '  workspace_pools:\n    alpha: work\n    beta: personal\n' >>"$CEL_CONFIG_FILE"
+  local beta gamma out
+  beta="$(_pools_other_ws beta)"; gamma="$(_pools_other_ws gamma)"
+  out="$(_pools_launch gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch gpi)"; assert_contains "$out" "--model ompgw-claude/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/work/claude-sonnet-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch_in "$beta" gomp)"; assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch_in "$beta" reviewer)"; assert_contains "$out" "--model ompgw-claude/personal/claude-sonnet-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch_in "$gamma" gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  rm -rf "$(dirname "$beta")" "$(dirname "$gamma")"
+  _pools_clean
+}
+
+# A profile whose pool: is another pool than its workspace's mapped pool is
+# vetoed by name before a pane spawns, and no pane is named in the output.
+test_a_profile_pool_that_contradicts_the_workspace_map_is_refused_by_name() {
+  _pools_ws
+  cat >>"$T/workspace.yaml" <<'YAML'
+profiles:
+  gother: { runtime: omp, model: anthropic/claude-opus-5-5, via: gateway, pool: personal }
+YAML
+  _pools_config work; _pools_apply
+  printf '  workspace_pools:\n    alpha: work\n' >>"$CEL_CONFIG_FILE"
+  local out rc=0
+  out="$(_pools_launch gother)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a profile naming the other pool was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "alpha's agents bill pool work (gateway.workspace_pools); this launch names personal (profile gother pool:)" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# The same contradiction spelled in a --model: a celgw/<pool>/ id, and a
+# reviewer's pool-spelled --model. The mapped pool's own spelling is fine.
+test_a_model_spelling_another_pool_is_refused_in_a_mapped_workspace() {
+  _pools_ws; _pools_config work; _pools_apply
+  printf '  workspace_pools:\n    alpha: work\n' >>"$CEL_CONFIG_FILE"
+  local out rc=0
+  out="$(_pools_launch gomp --model celgw/personal/claude-opus-5-5)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a launch naming personal was admitted in work's workspace: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "alpha's agents bill pool work (gateway.workspace_pools); this launch names personal" || { _pools_clean; return 1; }
+  rc=0
+  out="$(_pools_launch reviewer --model personal/claude-sonnet-5-5)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a reviewer naming personal was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "this launch names personal" || { _pools_clean; return 1; }
+  out="$(_pools_launch gomp --model celgw/work/claude-opus-5-5)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A solo lane is a launch like any other: on a product of a workspace the map
+# moves to another pool, its lane bills that pool.
+test_a_mapped_solo_lane_bills_its_workspaces_pool() {
+  _ws_solo bundle
+  cat >>"$T/workspace.yaml" <<'YAML'
+profiles:
+  gomp: { runtime: omp, model: anthropic/claude-opus-5-5, thinking: low, via: gateway }
+role_profiles:
+  solo: gomp
+YAML
+  _pools_gateway; _pools_config work; _pools_apply
+  printf '  workspace_pools:\n    bundled: personal\n' >>"$CEL_CONFIG_FILE"
+  local out; out="$(cd "$T" && cmd_run solo --product bundle --lane ui --dry-run 2>&1)" || { echo "the lane was refused: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { _pools_clean; return 1; }
   _pools_clean
 }

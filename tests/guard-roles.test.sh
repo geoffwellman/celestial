@@ -734,3 +734,28 @@ test_core_writes_only_its_own_directory() {
 test_solo_agents_do_not_start_core() {
   assert_contains "$(guard_classify solo 'cel agent start core')" deny
 }
+# Saving the gateway pools and applying them is the owner's, from his own
+# shell: every agent is refused `cel gateway pools set` (without --check or
+# --dry-run) and `cel gateway pools --apply`, however it spells the call. Any
+# may check a draft and read the pools, the JSON included - a team member's
+# list of cel verbs does not have the pools on it.
+test_no_agent_saves_or_applies_the_gateway_pools_but_any_may_check_them() {
+  local role c o
+  for role in orchestrator root core solo member other; do
+    for c in 'cel gateway pools set' 'cel gateway pools set --file /home/u/pools.json' \
+             'cel gateway pools set --json --file pools.json' 'cel gateway pools --apply' \
+             'cel gateway pools --apply --dry-run' '/home/u/celestial/bin/cel gateway pools --apply' \
+             'env -u CEL_ROLE cel gateway pools set --file pools.json' 'cd /tmp && cel gateway pools --apply' \
+             "bash -c 'cel gateway pools set --file pools.json'"; do
+      case "$(guard_classify "$role" "$c")" in
+        deny*'owner'*) ;;
+        *) echo "$role allowed: $c"; return 1 ;;
+      esac
+    done
+    [ "$role" != member ] || continue
+    for o in 'cel gateway pools' 'cel gateway pools --check' 'cel gateway pools --json' \
+             'cel gateway pools set --check --file pools.json' 'cel gateway pools set --dry-run --file pools.json'; do
+      case "$(guard_classify "$role" "$o")" in deny*) echo "$role may not run: $o"; return 1 ;; esac
+    done
+  done
+}

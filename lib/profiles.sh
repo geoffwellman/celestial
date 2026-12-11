@@ -170,9 +170,11 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
   PROFILE_RUNTIME=""; PROFILE_MODEL=""; PROFILE_THINKING=""; PROFILE_NOTE=""; PROFILE_VETO=""; PROFILE_VIA=""; PROFILE_TOOLS=""
   # The profile's pool: and overflow: (box pool names, so usually set in
   # workspace.local.yaml), read only once pools are applied (_profile_gateway_pool).
-  PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE="profile $name pool:"
+  # PROFILE_POOL_WS is the launch's workspace - the one the map names a pool for.
+  PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE="profile $name pool:" PROFILE_POOL_WS=""
   if gateway_pools_applied; then
     PROFILE_POOL_WANT="$(profile_get "$d" "$name" pool)"; PROFILE_OVERFLOW_WANT="$(profile_get "$d" "$name" overflow)"
+    PROFILE_POOL_WS="$(ws_name "$d")"
   fi
   profile_exists "$d" "$name" \
     || die "no profile '$name' in $(ws_name "$d")/workspace.yaml profiles (have: $(profile_names "$d" | tr '\n' ' '))"
@@ -333,13 +335,14 @@ _profile_gateway_route_model() { # <name> [runtime]
 # ONCE POOLS ARE APPLIED (cel gateway pools --apply) a gateway Claude model is
 # spelled with its pool, <provider>/<pool>/<id>: the gateway refuses an
 # unprefixed claude id, so a launch that resolves to no pool is vetoed here,
-# before a pane spawns. The pool is gateway_pool_for's: one spelled in the
-# model, else PROFILE_POOL_WANT (the profile's pool:, core.pool or
-# review.pool, which PROFILE_POOL_SOURCE names), else the box default.
+# before a pane spawns. The pool is gateway_pool_for's, for PROFILE_POOL_WS (the
+# launch's workspace): one spelled in the model, else PROFILE_POOL_WANT (the
+# profile's pool:, core.pool or review.pool, which PROFILE_POOL_SOURCE names),
+# else the box default - or the workspace's own pool when the map names one.
 # Sets PROFILE_MODEL, PROFILE_GATEWAY_ACCOUNTS and PROFILE_POOL_NOTE, or
 # PROFILE_VETO (rc 1).
 _profile_gateway_pool() { # <provider: celgw|ompgw-claude>
-  if ! gateway_pool_for "$PROFILE_MODEL" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
+  if ! gateway_pool_for "${PROFILE_POOL_WS:-}" "$PROFILE_MODEL" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
     PROFILE_VETO="$GATEWAY_POOL_VETO"
     return 1
   fi
@@ -450,7 +453,7 @@ _profile_gateway_route_claude() { # <profile name>
   elif [ -z "$PROFILE_VETO" ] && ! gateway_ready; then
     PROFILE_VETO="the gateway is not answering on $(gateway_url) - cel gateway status"
   elif [ -z "$PROFILE_VETO" ] && gateway_pools_applied; then
-    if gateway_pool_for "$spelled" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
+    if gateway_pool_for "${PROFILE_POOL_WS:-}" "$spelled" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
       PROFILE_MODEL="$GATEWAY_POOL/$id"
       PROFILE_GATEWAY_ACCOUNTS="$GATEWAY_POOL_USABLE"
       PROFILE_POOL_NOTE="via gateway, pool $GATEWAY_POOL ($GATEWAY_POOL_FROM), $GATEWAY_POOL_USABLE of $GATEWAY_POOL_SIZE accounts usable"

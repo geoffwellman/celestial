@@ -102,3 +102,57 @@ cel_config_copy_section() { # <from> <to>
     chmod 600 "$f"
   ) 9>"$f.lock"
 }
+
+# THE BOX CONFIG WITH ONE SECTION'S KEYS SET OR REMOVED, printed and not
+# written: the caller writes it, under the same lock cel_config_set takes, once
+# its candidate has passed the check it needs (cel gateway pools set). Each op
+# is "S<TAB><key><TAB><yaml value>" - the key is replaced by that value, a block
+# value and the lines under the old key with it, or added to the section when
+# absent - or "U<TAB><key>", which removes the key and the lines under it.
+# Every other line is printed exactly as it was, so the other sections, their
+# comments and their order are kept. cel_config_set cannot do either: it
+# replaces one line and leaves a block's lines behind, and cannot remove a key.
+cel_config_section_rewrite() { # <section> <op>... -> the rewritten file, on stdout
+  local f in=/dev/null ops="" o
+  f="$(cel_config_file)"
+  [ ! -e "$f" ] || in="$f"
+  for o in "${@:2}"; do ops="$ops$o"$'\n'; done
+  CEL_CFG_SECTION="$1" CEL_CFG_OPS="$ops" awk '
+    function ind(s) { match(s, /^[ \t]*/); return RLENGTH }
+    function emit_missing(   i, k) {
+      for (i = 1; i <= m; i++) { k = order[i]; if (!(k in done)) { printf "  %s: %s\n", k, want[k]; done[k] = 1 } }
+    }
+    BEGIN {
+      sec = ENVIRON["CEL_CFG_SECTION"]
+      n = split(ENVIRON["CEL_CFG_OPS"], ops, "\n")
+      for (i = 1; i <= n; i++) {
+        if (ops[i] == "") continue
+        split(ops[i], f, "\t")
+        if (f[1] == "S") { if (!(f[2] in want)) order[++m] = f[2]; want[f[2]] = f[3]; delete drop[f[2]] }
+        else if (f[1] == "U") { drop[f[2]] = 1; delete want[f[2]] }
+      }
+      skip = -1
+    }
+    skip >= 0 && $0 ~ /[^ \t]/ && ind($0) > skip { next }
+    { skip = -1 }
+    /^[A-Za-z0-9_.-]+:/ {
+      if (insec) emit_missing()
+      insec = (index($0, sec ":") == 1)
+      if (insec) seensec = 1
+      print; next
+    }
+    insec && match($0, /^[ \t]+[A-Za-z0-9_.-]+:/) {
+      line = $0; key = substr(line, RSTART, RLENGTH); sub(/^[ \t]+/, "", key); sub(/:$/, "", key)
+      if (key in want) {
+        lead = line; sub(/[^ \t].*$/, "", lead)
+        printf "%s%s: %s\n", lead, key, want[key]; done[key] = 1; skip = ind(line); next
+      }
+      if (key in drop) { skip = ind(line); next }
+      print; next
+    }
+    { print }
+    END {
+      if (insec) emit_missing()
+      if (!seensec && m > 0) { printf "%s:\n", sec; emit_missing() }
+    }' "$in" || return 1
+}

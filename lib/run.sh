@@ -1803,7 +1803,9 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   # shipped anthropic/<id> reaches pi as ompgw-claude/<id>, omp as celgw/omp/<id>.
   local PROFILE_MODEL="$model" PROFILE_VIA="" PROFILE_VETO="" PROFILE_NOTE=""
   local PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_ISOLATE="" PROFILE_THINKING="" PROFILE_WSDIR=""
-  local PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE=core.pool PROFILE_POOL_NOTE=""
+  # core belongs to no workspace: PROFILE_POOL_WS "-" is the box, which the map never names,
+  # so gateway.default_pool (or core.pool) gives it its pool.
+  local PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE=core.pool PROFILE_POOL_NOTE="" PROFILE_POOL_WS=-
   ! gateway_pools_applied || { PROFILE_POOL_WANT="$(_run_core_default pool)"; PROFILE_OVERFLOW_WANT="$(_run_core_default overflow)"; }
   if [ "$via" = gateway ]; then
     PROFILE_VIA=gateway
@@ -4330,6 +4332,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE="" PROFILE_VETO=""
   local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_TOOLS=""
   local PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE="" PROFILE_POOL_NOTE=""
+  # the launch's workspace, which the pool map is read for (read only once pools are applied)
+  local PROFILE_POOL_WS=""
+  ! gateway_pools_applied || PROFILE_POOL_WS="$(ws_name "$wsdir")"
   if [ -n "$profile" ]; then
     profile_resolve "$wsdir" "$profile" "$runtime"
     [ -z "$PROFILE_VETO" ] || die "cel agent start: profile '$profile' is vetoed - $PROFILE_VETO"
