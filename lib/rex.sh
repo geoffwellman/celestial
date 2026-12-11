@@ -198,7 +198,7 @@ _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words
     resp="$(_rex_cli new "$_REX_PO_LABEL" --window "$name" --cwd "$cwd" --shell=none --keep-open --json -- ${@+"$@"} /bin/bash "$script")" \
       && _REX_PO_SESSION="$(jq -er '.session_id' <<<"$resp")" \
       && _REX_PO_BLOCK="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$resp")" \
-      && _REX_PO_WINDOW="$(jq -r '.initial_windows[0].window_id // "" | strings' <<<"$resp")" || rc=1
+      && _REX_PO_WINDOW="$(jq -er '.initial_windows[0].window_id | select(type == "string" and length > 0)' <<<"$resp")" || rc=1
     if [ "$rc" = 0 ] && ! rex_product_session_write "$ws" "$product" "$_REX_PO_SESSION" "$_REX_PO_LABEL" created; then rc=3; fi
   fi
   exec {lk}>&-; _REX_PRODUCT_FD=""

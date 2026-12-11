@@ -385,9 +385,9 @@ EOF
   _sg_down
 }
 
-# THE PRODUCT SESSION (b86, PR 3). Every product agent - orchestrator, lead,
-# lane, PR reviewer, team member - opens as a window named for the agent, in
-# one Rex session named for the product; core keeps a session of its own.
+# THE PRODUCT SESSION. Every product agent - orchestrator, lead, lane, PR
+# reviewer, team member - opens as a window named for the agent, in one Rex
+# session named for the product; core keeps a session of its own.
 test_rex_product_agents_open_as_windows_in_one_session_named_for_the_product() {
   _sg_setup
   _sg_host
@@ -488,7 +488,7 @@ test_rex_two_first_launches_of_a_product_share_one_session() {
   assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
   host="$(_sg_field widget-orch .rex_session)"
   assert_eq "$(_sg_field widget-lead .rex_session)" "$host" || { _sg_down; return 1; }
-  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-lead')" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host" | sort)" "$(printf 'widget-lead\nwidget-orch')" || { _sg_down; return 1; }
   assert_eq "$(rex_product_session_ids | wc -l | tr -d ' ')" 1 || { _sg_down; return 1; }
   _sg_down
 }
