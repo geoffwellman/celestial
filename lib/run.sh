@@ -3151,7 +3151,53 @@ _run_gateway_env() { # <runtime> <agent-name> [require-key] [session-id] mutates
   # writers use, so the file written and the file loaded cannot disagree.
   token="\"\$(cat '$key_file')\""
   printf -v session_var 'CEL_SESSION_ID=%q' "$session_id"
+  if [ "$runtime" = claude ]; then
+    _GATEWAY_SESSION_ID="$session_id"
+    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_url)" "ANTHROPIC_AUTH_TOKEN=$token" "$session_var")
+    return 0
+  fi
   GATEWAY_ENV=("OMP_GATEWAY_TOKEN=$token" "$session_var")
+}
+
+# Claude Code's gateway words: the base URL and the key as the pane's
+# substitution, never written; the session key rides the same launch scope.
+# The session id is kept for the settings header (_run_claude_settings).
+_GATEWAY_SESSION_ID=""
+
+# The dry-run masks of GATEWAY_ENV, per runtime: the same words with the values
+# masked, so a dry line shows what is sent without the key.
+_run_gateway_env_mask() { # <runtime> mutates GATEWAY_ENV (for a dry launch line)
+  if [ "$1" = claude ]; then
+    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_url)" "ANTHROPIC_AUTH_TOKEN=****" "CEL_SESSION_ID=****")
+  else
+    GATEWAY_ENV=("OMP_GATEWAY_TOKEN=****" "CEL_SESSION_ID=****")
+  fi
+}
+
+# ONE SETTINGS OBJECT PER CLAUDE LAUNCH. Claude Code reads only the last
+# --settings it is given, so a gateway route's env is merged INTO the runtime's
+# hooks JSON (agents.yaml launch_args) and never added as a second flag. Only a
+# gateway route carries env: any other claude launch keeps its argument
+# byte-identical, and a sandbox (which strips the hooks) returns before the
+# count. The aliases name the route's own pool, so no alias leaves it; the
+# session header is the gateway's balancing key (one agent, one key).
+_run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS' one --settings
+  local model="$1" via="$2" pool_prefix="" i n=0 at=-1 env_json
+  [ "$via" = 1 ] || return 0
+  for i in "${!AGENT_ARGS[@]}"; do
+    if [ "${AGENT_ARGS[$i]}" = --settings ]; then n=$((n + 1)); at=$i; fi
+  done
+  [ "$n" = 1 ] || die "cel agent start: claude's launch carries $n --settings flags, not one - nothing was launched"
+  case "$model" in */*) pool_prefix="${model%/*}/" ;; esac
+  env_json="$(jq -nc --arg p "$pool_prefix" --arg s "$_GATEWAY_SESSION_ID" '{
+    ANTHROPIC_DEFAULT_OPUS_MODEL: ($p + "claude-opus-5-5"),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: ($p + "claude-sonnet-5-5"),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: ($p + "claude-haiku-5-5"),
+    ANTHROPIC_DEFAULT_FABLE_MODEL: ($p + "claude-fable-5"),
+    ANTHROPIC_CUSTOM_HEADERS: ("x-session-id: " + $s)}')" \
+    || die "cel agent start: could not build claude's gateway env - nothing was launched"
+  AGENT_ARGS[$((at + 1))]="$(jq -c --argjson e "$env_json" '. + {env: $e}' <<<"${AGENT_ARGS[$((at + 1))]}")" \
+    || die "cel agent start: claude's settings are not JSON - nothing was launched"
 }
 
 _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-models] [session-id]
@@ -4645,10 +4691,17 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # Its stable unique agent name also retains this route on native restart.
   [ "$runtime" != opencode ] || [ "${PROFILE_VIA:-}" != gateway ] || affinity="$agent_name"
   _run_profile_gateway_setup "$runtime" "$agent_name" "$((1 - dry_run))" "$((1 - dry_run))" "$affinity"
+  # A claude gateway route: its one --settings carries the route env, and
+  # a sandbox cannot run it yet - refused before anything starts.
+  if [ "$runtime" = claude ]; then
+    [ "${PROFILE_VIA:-}" != gateway ] || [ -z "$sandbox" ] \
+      || die "cel agent start: a claude gateway route cannot run in a sandbox yet - give its profile no via: gateway"
+    _run_claude_settings "$model" "$([ "${PROFILE_VIA:-}" = gateway ] && echo 1 || echo 0)"
+  fi
   if [ "${#GATEWAY_ENV[@]}" -gt 0 ]; then
     prefix_required=1
     envprefix="$(_run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
-    dry_envprefix="$(GATEWAY_ENV=("OMP_GATEWAY_TOKEN=****" "CEL_SESSION_ID=****"); _run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
+    dry_envprefix="$(_run_gateway_env_mask "$runtime"; _run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
   fi
 
   # The terminal host is independent of runtime/profile/model. Existing

@@ -3930,3 +3930,119 @@ test_shared_job_launch_refusals_say_why_and_make_nothing() {
   [ ! -e "$T/.cel/shared/reviewer/widget/3" ] || { echo "a refused job made its folder"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# --- Claude Code through the gateway ---------------------
+# A `via: gateway` claude profile launches with Claude Code's gateway env: the
+# base URL and the key as a launch-scoped substitution (never written), one
+# generated --settings JSON that keeps the runtime's three hooks and carries
+# the route's model env, and --model spelled the way the gateway serves it.
+_claude_gw_ws() {
+  _ws
+  cat >>"$T/workspace.yaml" <<'YAML'
+worker_profiles:
+  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }
+  gclspell: { runtime: claude, model: work/claude-opus-5-5, via: gateway }
+  gcln: { runtime: claude, model: claude-opus-5-5 }
+YAML
+  _gw_state
+  printf 'claude-test-api-key\n' >"$GWT/state/api-key"
+  printf '{"type":"claude","account_uuid":"uuid-w","prefix":"omp"}' >"$GWT/state/auth/claude-11111111-w@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-p","prefix":"omp"}' >"$GWT/state/auth/claude-22222222-p@example.com.json"
+  printf '  omp_include_all: true\n' >>"$CEL_CONFIG_FILE"
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models)
+    if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
+      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-haiku-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"work/claude-fable-5"}]}'
+    else
+      printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"}]}'
+    fi ;;
+esac
+EOS
+  _pools_config
+  CORE="$(mktemp -d)/core"
+}
+_claude_launch() { # <profile> [args] - one dry-run launch line, the workspace is $T
+  ( cd "$T" && cmd_run orchestrator --repo widget --profile "$1" --dry-run "${@:2}" 2>&1 )
+}
+
+# Applied: the pool's model, the gateway's URL and the key as a substitution.
+test_claude_gateway_launch_names_the_pool_model_and_the_gateway_env() {
+  _claude_gw_ws; _pools_apply
+  local out; out="$(_claude_launch gcl)"
+  assert_contains "$out" "--model work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8317" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_AUTH_TOKEN=****" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q 'ompgw-claude' <<<"$out" || { echo "a claude launch used the pi route: $out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# Before apply the bare id is what the gateway serves, exactly as today.
+test_claude_gateway_launch_before_apply_keeps_the_bare_model() {
+  _claude_gw_ws
+  local out; out="$(_claude_launch gcl)"
+  assert_contains "$out" "--model claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_AUTH_TOKEN=****" || { _pools_clean; return 1; }
+  ! grep -q 'work/claude' <<<"$out" || { echo "pool named before apply: $out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# Exactly one --settings, the static hooks unchanged, the route's env
+# inside it - and the aliases name the same pool, so none leaves it.
+test_claude_gateway_settings_keep_the_three_hooks_and_carry_the_route_env() {
+  _claude_gw_ws; _pools_apply
+  local out; out="$(_claude_launch gcl)"
+  [ "$(grep -o -- '--settings' <<<"$out" | wc -l)" -eq 1 ] || { echo "not exactly one --settings: $out"; _pools_clean; return 1; }
+  local hook
+  for hook in SessionStart UserPromptSubmit 'claude-session.sh watch' 'inbox-stop.sh'; do
+    assert_contains "$out" "$hook" || { _pools_clean; return 1; }
+  done
+  assert_contains "$out" "ANTHROPIC_DEFAULT_OPUS_MODEL" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "work/claude-opus-5-5" || { _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_DEFAULT_HAIKU_MODEL" || { _pools_clean; return 1; }
+  assert_contains "$out" "work/claude-haiku-5-5" || { _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_DEFAULT_FABLE_MODEL" || { _pools_clean; return 1; }
+  assert_contains "$out" "x-session-id" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A pool-spelled claude model is refused before apply, by name (as a reviewer's
+# is): the gateway serves no pool yet.
+test_claude_gateway_pool_spelled_model_is_refused_before_apply() {
+  _claude_gw_ws
+  local out rc=0
+  out="$(_claude_launch gclspell)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a pool-spelled claude launch was admitted before apply: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "pools are not applied on this gateway yet" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# Fail closed: applied, a claude launch that resolves to no pool does not spawn.
+test_claude_gateway_launch_without_a_pool_is_vetoed_once_applied() {
+  _claude_gw_ws; _pools_apply
+  sed -i '/default_pool:/d; /default_overflow:/d' "$CEL_CONFIG_FILE"
+  local out rc=0
+  out="$(_claude_launch gcl)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude launch with no pool was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" " claude-opus-5-5 names no pool and gateway.default_pool is unset" || { printf "%s\n" "$out"; _pools_clean; return 1; }
+  ! grep -q -- '--kind' <<<"$out" || { echo "a vetoed claude launch reached the pane"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# INERT: a claude profile with no via: keeps today's launch exactly - no gateway
+# words, the one static --settings argument, and the same line with pools set
+# and unset.
+test_claude_profile_without_via_is_byte_identical() {
+  _claude_gw_ws
+  local before after
+  before="$(_claude_launch gcln)"
+  ! grep -q -E 'ANTHROPIC_|ompgw|celgw' <<<"$before" || { echo "a non-gateway claude launch carries gateway words: $before"; _pools_clean; return 1; }
+  [ "$(grep -o -- '--settings' <<<"$before" | wc -l)" -eq 1 ] || { echo "not exactly one --settings: $before"; _pools_clean; return 1; }
+  assert_contains "$before" "--model claude-opus-5-5" || { _pools_clean; return 1; }
+  _pools_apply
+  after="$(_claude_launch gcln)"
+  assert_eq "$after" "$before" || { echo "a non-gateway claude line changed once pools applied"; _pools_clean; return 1; }
+  _pools_clean
+}

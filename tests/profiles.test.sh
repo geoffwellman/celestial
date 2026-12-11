@@ -955,3 +955,92 @@ test_profiles_key_is_read_beside_the_old_worker_profiles_key() {
   assert_eq "$(profile_get "$T" both model)" from-profiles || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# --- Claude Code through the gateway ----------------------------------
+# A `via: gateway` claude profile reaches the gateway with Claude Code's own
+# spelling: the bare id (what a gateway with no pools serves, as today) and,
+# once pools are applied, <pool>/<id>. No provider prefix: claude has no
+# provider list, only one --model.
+_gclaude() {
+  _gws
+  cat >>"$T/workspace.yaml" <<'YAML'
+  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }
+  gclp: { runtime: claude, model: claude-opus-5-5, via: gateway, pool: personal }
+  gclspell: { runtime: claude, model: work/claude-opus-5-5, via: gateway }
+  gclbad: { runtime: claude, model: gpt-5.5, via: gateway }
+  gcln: { runtime: claude, model: claude-opus-5-5 }
+YAML
+  local w p; w="$(printf uuid-w | sha256sum | cut -c1-6)"; p="$(printf uuid-p | sha256sum | cut -c1-6)"
+  printf '{"type":"claude","account_uuid":"uuid-w"}' >"$GWT/state/auth/claude-11111111-w@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-p"}' >"$GWT/state/auth/claude-22222222-p@example.com.json"
+  cat >>"$CEL_CONFIG_FILE" <<EOF
+  pools:
+    work: { accounts: ["$w"] }
+    personal: { accounts: ["$p"] }
+  default_pool: work
+  default_overflow: personal
+EOF
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models)
+    if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
+      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"}]}'
+    else
+      printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"}]}'
+    fi ;;
+esac
+EOS
+}
+test_profile_claude_via_gateway_is_the_bare_id_before_pools_apply() {
+  _gclaude
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gcl >/dev/null 2>&1
+  assert_eq "$PROFILE_VETO" "" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_MODEL" "claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_VIA" gateway
+  _gws_clean
+}
+test_profile_claude_via_gateway_resolves_to_its_pool_id_once_applied() {
+  _gclaude
+  printf '{}' >"$GWT/state/pools-applied.json"
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gcl >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "work/claude-opus-5-5" || { _gws_clean; return 1; }
+  assert_eq "$PROFILE_VETO" "" || { _gws_clean; return 1; }
+  assert_contains "$PROFILE_NOTE" "pool work (box default)" || { _gws_clean; return 1; }
+  profile_resolve "$T" gclp >/dev/null 2>&1
+  assert_eq "$PROFILE_MODEL" "personal/claude-opus-5-5" || { _gws_clean; return 1; }
+  _gws_clean
+}
+# A pool spelled in the model is refused until pools apply: no account carries
+# the pool yet, and the gateway would answer the launch with an unknown model.
+test_profile_claude_via_gateway_refuses_a_pool_spelled_model_before_apply() {
+  _gclaude
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gclspell >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "pools are not applied on this gateway yet" || { _gws_clean; return 1; }
+  _gws_clean
+}
+# Once applied, a claude route that resolves to no pool is vetoed by name: the
+# gateway would refuse the unprefixed id.
+test_profile_claude_via_gateway_with_no_pool_is_vetoed_once_applied() {
+  _gclaude
+  printf '{}' >"$GWT/state/pools-applied.json"
+  sed -i '/default_pool:/d; /default_overflow:/d' "$CEL_CONFIG_FILE"
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gcl >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "names no pool and gateway.default_pool is unset" || { _gws_clean; return 1; }
+  case "$PROFILE_MODEL" in ompgw*) echo "a claude route used the pi provider: $PROFILE_MODEL"; _gws_clean; return 1 ;; esac
+  _gws_clean
+}
+# Claude Code takes Claude model ids only; a Codex id on a claude runtime is a
+# veto by name, never silently sent to the gateway.
+test_profile_claude_via_gateway_serves_claude_models_only() {
+  _gclaude
+  local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE PROFILE_VETO
+  profile_resolve "$T" gclbad >/dev/null 2>&1
+  assert_contains "$PROFILE_VETO" "claude via gateway serves claude models only (got 'gpt-5.5')" || { _gws_clean; return 1; }
+  _gws_clean
+}
