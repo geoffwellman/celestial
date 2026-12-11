@@ -21,7 +21,7 @@
 pub mod policy;
 pub mod shape;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use cel_proxy::{endpoint_ok, forward_query, loopback_only, send_upstream};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
@@ -46,15 +46,37 @@ pub const POLICY_FILE: &str = "door/policy.json";
 /// The gateway's own api-key file, relative to the gateway state dir.
 pub const KEY_FILE: &str = "api-key";
 
-/// Connections served at once; more wait for a slot.
-const MAX_CONNS: usize = 32;
-/// The largest request body judged (a model request is read whole to be judged).
-const MAX_BODY: usize = 6 << 20;
+/// Connections held at once, idle keep-alive ones included: a pane and each of its
+/// subagents keep one open. A connection holds no body memory (see BUFFER_SLOTS).
+const MAX_CONNS: usize = 512;
+/// Request bodies held at once. A body's slot is taken before it is read and
+/// released when the gateway has taken its bytes (see `Held`), so this, not
+/// MAX_CONNS, bounds the memory of request bodies.
+const BUFFER_SLOTS: usize = 8;
+/// The largest request body: Anthropic's request limit, so every request a caller
+/// can make is judged and forwarded.
+const MAX_BODY: usize = 32 << 20;
+/// The memory the door may hold in request bodies. A chunked body (no
+/// Content-Length) grows as it is read and may hold twice its length for a moment;
+/// the bound counts that.
+const BODY_CEILING: usize = 512 << 20;
+/// THE MEMORY BOUND for request bodies: BUFFER_SLOTS bodies, each at most twice
+/// MAX_BODY, within BODY_CEILING.
+pub const fn fits_memory_ceiling() -> bool {
+    BUFFER_SLOTS * 2 * MAX_BODY <= BODY_CEILING
+}
+const _: () = assert!(fits_memory_ceiling());
 /// The largest 429 body read whole, to be rewritten.
 const PAGE_MAX: usize = 64 << 10;
+/// The longest a request head may take. hyper also runs it while an idle
+/// keep-alive connection waits for its next request head, so a dead one is closed.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most the door waits for the gateway's first header. An upper bound far
+/// beyond any generation (a non-streaming reply can take minutes). The gateway's
+/// own request timeout is not in the box's config, so this is not derived from it;
+/// a gateway that never answers still frees its connection after this.
+const UPSTREAM_BACKSTOP: Duration = Duration::from_secs(30 * 60);
 /// The message when the door cannot serve (details on stderr).
 const UNAVAILABLE: &str = "the model door is unavailable";
 /// Response headers the door does not pass on from the gateway.
@@ -68,12 +90,25 @@ const HOP_BY_HOP: &[&str] = &[
     "proxy-connection",
 ];
 
-/// Where the door keeps what it reads, and the gateway it forwards to.
+/// Where the door keeps what it reads, the gateway it forwards to, and the slots
+/// its request bodies are held under.
 pub struct Cfg {
     /// The gateway state dir: the key file, and `door/policy.json`.
     pub state: PathBuf,
     /// The gateway's host:port.
     pub gateway_host: String,
+    /// Request-body slots (BUFFER_SLOTS).
+    pub buffers: Arc<Semaphore>,
+}
+
+impl Cfg {
+    pub fn new(state: PathBuf, gateway_host: String) -> Cfg {
+        Cfg {
+            state,
+            gateway_host,
+            buffers: Arc::new(Semaphore::new(BUFFER_SLOTS)),
+        }
+    }
 }
 
 type Body = BoxBody<Bytes, hyper::Error>;
@@ -138,6 +173,43 @@ async fn gateway_key(cfg: &Cfg) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// A judged request body, held under the buffering slot it was read under. The
+/// slot is released when the last of its bytes is dropped, which is once the
+/// gateway has taken the body, not before.
+struct Held {
+    body: Bytes,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// Why a request body was not read whole.
+enum BodyFail {
+    TooLarge,
+    Broken,
+}
+
+/// The body read whole, at most `max` bytes. A body that declares its length is
+/// read into a buffer of that size, so it is held once; a chunked one grows.
+async fn read_body(mut body: Incoming, max: usize) -> Result<Bytes, BodyFail> {
+    let hint = hyper::body::Body::size_hint(&body).lower().min(max as u64) as usize;
+    let mut buf = BytesMut::with_capacity(hint);
+    while let Some(frame) = body.frame().await {
+        let Ok(data) = frame.map_err(|_| BodyFail::Broken)?.into_data() else {
+            continue; // trailers are not part of the body
+        };
+        if buf.len() + data.len() > max {
+            return Err(BodyFail::TooLarge);
+        }
+        buf.extend_from_slice(&data);
+    }
+    Ok(buf.freeze())
+}
+
 async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_string();
@@ -180,32 +252,39 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
             ),
         ));
     }
-    let bytes =
-        match tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
-            Ok(Ok(b)) => b.to_bytes(),
-            Ok(Err(_)) => {
-                return closing(refuse(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    shape::error_body(
-                        &path,
-                        "invalid_request_error",
-                        "too_large",
-                        "request body too large or unreadable",
-                    ),
-                ))
-            }
-            Err(_) => {
-                return closing(refuse(
-                    StatusCode::REQUEST_TIMEOUT,
-                    shape::error_body(
-                        &path,
-                        "invalid_request_error",
-                        "timeout",
-                        "request body not sent in time",
-                    ),
-                ))
-            }
-        };
+    // A slot is taken before the body is read and held until the gateway has taken
+    // it (Held), so BUFFER_SLOTS bodies is the most body memory the door holds at once.
+    let Ok(slot) = cfg.buffers.clone().acquire_owned().await else {
+        return closing(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            shape::error_body(&path, "api_error", "unavailable", UNAVAILABLE),
+        ));
+    };
+    let bytes = match tokio::time::timeout(BODY_TIMEOUT, read_body(body, MAX_BODY)).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(BodyFail::TooLarge | BodyFail::Broken)) => {
+            return closing(refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                shape::error_body(
+                    &path,
+                    "invalid_request_error",
+                    "too_large",
+                    "request body too large or unreadable",
+                ),
+            ))
+        }
+        Err(_) => {
+            return closing(refuse(
+                StatusCode::REQUEST_TIMEOUT,
+                shape::error_body(
+                    &path,
+                    "invalid_request_error",
+                    "timeout",
+                    "request body not sent in time",
+                ),
+            ))
+        }
+    };
     match judge(&policy, &caller, &bytes) {
         Verdict::Refuse(r) => {
             eprintln!(
@@ -217,7 +296,13 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
                 shape::error_body(&path, r.kind, r.code, &r.message),
             )
         }
-        Verdict::Forward { pool } => forward(&cfg, &parts, Method::POST, bytes, pool).await,
+        Verdict::Forward { pool } => {
+            let held = Bytes::from_owner(Held {
+                body: bytes,
+                _slot: slot,
+            });
+            forward(&cfg, &parts, Method::POST, held, pool).await
+        }
     }
 }
 
@@ -260,7 +345,7 @@ async fn forward(
         &parts.headers,
         body,
     );
-    let resp = match tokio::time::timeout(UPSTREAM_TIMEOUT, sent).await {
+    let resp = match tokio::time::timeout(UPSTREAM_BACKSTOP, sent).await {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             eprintln!("cel gateway-door: gateway {}: {e}", cfg.gateway_host);
@@ -396,10 +481,7 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let cfg = Arc::new(Cfg {
-        state,
-        gateway_host: host,
-    });
+    let cfg = Arc::new(Cfg::new(state, host));
     rt.block_on(async move {
         let l = match TcpListener::bind(addr).await {
             Ok(l) => l,
@@ -515,7 +597,11 @@ mod tests {
                 let h = h.clone();
                 tokio::spawn(async move {
                     if let Some(seen) = read_request(&mut s).await {
-                        h.lock().unwrap().push(seen);
+                        // the door forwards only /v1 requests; a probe of this port by
+                        // anything else on the box is not the door's traffic
+                        if seen.path.starts_with("/v1/") {
+                            h.lock().unwrap().push(seen);
+                        }
                     }
                     let resp = format!(
                         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -559,10 +645,7 @@ mod tests {
     async fn start_door(state: PathBuf, gw: std::net::SocketAddr) -> std::net::SocketAddr {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let cfg = Arc::new(Cfg {
-            state,
-            gateway_host: gw.to_string(),
-        });
+        let cfg = Arc::new(Cfg::new(state, gw.to_string()));
         tokio::spawn(run(cfg, l));
         addr
     }
@@ -904,7 +987,14 @@ mod tests {
             "a 7 MiB request from a pooled caller is answered 200"
         );
         let seen = hits.lock().unwrap();
-        assert_eq!(seen.len(), 1, "the gateway was sent the 7 MiB request");
+        assert_eq!(
+            seen.len(),
+            1,
+            "the gateway was sent the 7 MiB request, once: {:?}",
+            seen.iter()
+                .map(|s| (s.path.clone(), s.body.len()))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(seen[0].body.len(), 7 << 20, "and got all of its body");
     }
 
@@ -967,5 +1057,10 @@ mod tests {
             text.starts_with("HTTP/1.1 200"),
             "a first header 61 s late was cut: {text}"
         );
+    }
+
+    #[test]
+    fn the_request_bodies_held_at_once_fit_their_ceiling() {
+        assert!(fits_memory_ceiling());
     }
 }
