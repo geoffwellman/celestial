@@ -1909,6 +1909,31 @@ test_the_cached_answer_does_not_wait_for_a_slow_provider() {
   assert_eq "$(printf '%s' "$out" | jq -r '[.subscriptions[].windows[].used_pct | floor] | sort | join(",")')" '9,16,41,62'
 }
 
+# THE STEWARD'S READ STARTS THE READING WHEN NONE IS STORED. On a box where only
+# the steward runs, its `quota_pools --cached` is the one ask that comes. The read
+# it starts runs behind that answer, and the reading appears without anyone asking
+# `cel quota`. A stub root stands in for bin/cel, so the detached read runs in this
+# test's own environment and reaches only the stub server.
+test_the_steward_cached_read_starts_the_reading_when_none_is_stored() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  local real="$CEL_ROOT" waited=0 hit
+  mkdir -p "$T/root/bin"
+  printf '#!/usr/bin/env bash\nexport CEL_ROOT=%q\n. "$CEL_ROOT/lib/common.sh"\n. "$CEL_ROOT/lib/quota.sh"\ncmd_quota --refresh-if-due\n' "$real" > "$T/root/bin/cel"
+  chmod +x "$T/root/bin/cel"
+  . "$real/lib/quota.sh"
+  CEL_ROOT="$T/root" quota_pools --cached </dev/null >/dev/null 2>&1
+  while [ ! -s "$CEL_CACHE/quota-reading.json" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  _quota_stub_stop
+  hit="$(wc -l < "$T/hits" 2>/dev/null | tr -d ' ')"
+  assert_eq "$([ -s "$CEL_CACHE/quota-reading.json" ] && echo yes || echo no)" yes
+  assert_eq "$([ "${hit:-0}" -gt 0 ] && echo yes || echo no)" yes
+  _quota_teardown
+}
+
 # THE CACHED ANSWER ASKS NOBODY. Once a read has answered, `--cached` is served
 # from it: no provider is called and omp is not run.
 test_the_cached_answer_asks_no_provider_and_runs_no_omp() {

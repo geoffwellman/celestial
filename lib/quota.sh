@@ -1420,6 +1420,10 @@ _quota_pool_view() { # [--cached]
 quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
   local v; v="$(_quota_pool_view "$@")"
   if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
+  # THE STEWARD'S ASK STARTS THE READ. Its subscriptions step calls this with
+  # --cached every tick, and on a box where only the steward runs nothing else
+  # starts the read. It starts behind the answer, when due and none is running.
+  if [ "${1:-}" = --cached ]; then _quota_refresh_behind; fi
 }
 
 # NOT IN A POOL: the agents whose runtime is Claude Code (`claude`) on this
