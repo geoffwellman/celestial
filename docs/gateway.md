@@ -65,7 +65,7 @@ and the generated provider stores only the variable name. Each agent uses its
 own alias as the session affinity key.
 
 **Pi and OMP never share an agent root.** Both read `PI_CODING_AGENT_DIR`, and
-OMP's startup renames every Pi-style `--home-...--` session directory under its
+OMP's startup renames every Pi-style `--blue-...--` session directory under its
 root, with no check that a Pi process is live; Pi never re-creates a vanished
 directory, so its later session writes fail (this lost the unsaved tail of two
 live agents on 2026-10-17). Every launch therefore *pins* the launched
@@ -216,7 +216,7 @@ directory, never in a launch line or log), and agents get that token, not the
 gateway key. The door's policy (`door/policy.json`, token hashes only) maps each
 token to its workspace's pool. A request whose model is `<pool>/<id>` with
 another pool is refused before it reaches the gateway, in the client's own
-error shape: `vhs's agents bill pool work; this request names
+error shape: `acme's agents bill pool work; this request names
 personal/claude-opus-5-5`. An unprefixed claude id is refused `pool_required`.
 A workspace not on the map, and core, follow the order above. A full pool's
 429 passes through with its text naming the pool; nothing is retried and

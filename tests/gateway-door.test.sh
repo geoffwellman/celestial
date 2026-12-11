@@ -65,12 +65,12 @@ _door_setup() {
   chmod 700 "$CEL_GATEWAY_STATE" "$CEL_GATEWAY_STATE/auth"
   printf '%s\n' "$DOOR_GW_KEY" >"$CEL_GATEWAY_STATE/api-key"
   chmod 600 "$CEL_GATEWAY_STATE/api-key"
-  printf '{"type":"claude","account_uuid":"uuid-vhs"}' >"$CEL_GATEWAY_STATE/auth/claude-11111111-vhs@example.invalid.json"
-  printf '{"type":"claude","account_uuid":"uuid-home"}' >"$CEL_GATEWAY_STATE/auth/claude-22222222-home@example.invalid.json"
+  printf '{"type":"claude","account_uuid":"uuid-acme"}' >"$CEL_GATEWAY_STATE/auth/claude-11111111-acme@example.invalid.json"
+  printf '{"type":"claude","account_uuid":"uuid-blue"}' >"$CEL_GATEWAY_STATE/auth/claude-22222222-blue@example.invalid.json"
   chmod 600 "$CEL_GATEWAY_STATE"/auth/*.json
   local work personal
-  work="$(printf uuid-vhs | sha256sum | cut -c1-6)"
-  personal="$(printf uuid-home | sha256sum | cut -c1-6)"
+  work="$(printf uuid-acme | sha256sum | cut -c1-6)"
+  personal="$(printf uuid-blue | sha256sum | cut -c1-6)"
   cat >"$CEL_CONFIG_FILE" <<EOF
 gateway:
   port: 8317
@@ -79,12 +79,12 @@ gateway:
     personal: { accounts: ["$personal"] }
   default_pool: work
   workspace_pools:
-    vhs: work
-    home: personal
+    acme: work
+    blue: personal
 EOF
   # applied: what `cel gateway pools --apply` leaves behind for the door
   printf '{}' >"$CEL_GATEWAY_STATE/pools-applied.json"
-  gateway_door_token_ensure vhs && gateway_door_token_ensure home || return 1
+  gateway_door_token_ensure acme && gateway_door_token_ensure blue || return 1
 }
 
 # Starts the fake gateway and the door; refuses (rc 1) when the door binary is
@@ -142,29 +142,29 @@ _door_post() { # <bearer> <body json>
 test_a_work_token_asking_personal_and_a_personal_token_asking_work_are_both_refused() {
   _door_setup || { echo "setup failed"; _door_teardown; return 1; }
   _door_start || { _door_teardown; return 1; }
-  local vhs home r
-  vhs="$(cat "$(gateway_door_token_file vhs)")"
-  home="$(cat "$(gateway_door_token_file home)")"
+  local acme blue r
+  acme="$(cat "$(gateway_door_token_file acme)")"
+  blue="$(cat "$(gateway_door_token_file blue)")"
 
-  r="$(_door_post "$vhs" '{"model":"personal/claude-opus-5-5","max_tokens":5}')"
+  r="$(_door_post "$acme" '{"model":"personal/claude-opus-5-5","max_tokens":5}')"
   assert_contains "$r" "403 " || { _door_teardown; return 1; }
-  assert_contains "$r" "vhs's agents bill pool work; this request names personal/claude-opus-5-5" || { _door_teardown; return 1; }
+  assert_contains "$r" "acme's agents bill pool work; this request names personal/claude-opus-5-5" || { _door_teardown; return 1; }
 
-  r="$(_door_post "$home" '{"model":"work/claude-opus-5-5","max_tokens":5}')"
+  r="$(_door_post "$blue" '{"model":"work/claude-opus-5-5","max_tokens":5}')"
   assert_contains "$r" "403 " || { _door_teardown; return 1; }
-  assert_contains "$r" "home's agents bill pool personal; this request names work/claude-opus-5-5" || { _door_teardown; return 1; }
+  assert_contains "$r" "blue's agents bill pool personal; this request names work/claude-opus-5-5" || { _door_teardown; return 1; }
 
   [ ! -s "$T/gw.log" ] || { echo "a refused request reached the gateway: $(cat "$T/gw.log")"; _door_teardown; return 1; }
 
-  r="$(_door_post "$vhs" '{"model":"work/claude-opus-5-5","max_tokens":5}')"
+  r="$(_door_post "$acme" '{"model":"work/claude-opus-5-5","max_tokens":5}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
-  r="$(_door_post "$home" '{"model":"personal/claude-opus-5-5","max_tokens":5}')"
+  r="$(_door_post "$blue" '{"model":"personal/claude-opus-5-5","max_tokens":5}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
   assert_eq "$(wc -l <"$T/gw.log")" 2 || { _door_teardown; return 1; }
   assert_eq "$(jq -r .auth "$T/gw.log" | sort -u)" "Bearer $DOOR_GW_KEY" \
     || { echo "the gateway was not sent the gateway key"; _door_teardown; return 1; }
 
-  r="$(_door_post "$vhs" '{"model":"claude-opus-5-5","max_tokens":5}')"
+  r="$(_door_post "$acme" '{"model":"claude-opus-5-5","max_tokens":5}')"
   assert_contains "$r" "400 " || { _door_teardown; return 1; }
   assert_contains "$r" "claude-opus-5-5 names no pool" || { _door_teardown; return 1; }
   r="$(_door_post "$DOOR_GW_KEY" '{"model":"work/claude-opus-5-5"}')"
@@ -172,8 +172,8 @@ test_a_work_token_asking_personal_and_a_personal_token_asking_work_are_both_refu
   assert_eq "$(wc -l <"$T/gw.log")" 2 || { _door_teardown; return 1; }
 
   # the door token is never in what the gateway saw, nor in the door's log
-  ! grep -qF "$vhs" "$T/gw.log" "$T/door.log" || { echo "a door token reached a log"; _door_teardown; return 1; }
-  ! grep -qF "$home" "$T/gw.log" "$T/door.log" || { echo "a door token reached a log"; _door_teardown; return 1; }
+  ! grep -qF "$acme" "$T/gw.log" "$T/door.log" || { echo "a door token reached a log"; _door_teardown; return 1; }
+  ! grep -qF "$blue" "$T/gw.log" "$T/door.log" || { echo "a door token reached a log"; _door_teardown; return 1; }
   _door_teardown
 }
 
@@ -182,12 +182,12 @@ test_a_work_token_asking_personal_and_a_personal_token_asking_work_are_both_refu
 test_the_door_reads_the_gateway_key_at_each_request_so_a_rotation_needs_no_restart() {
   _door_setup || { _door_teardown; return 1; }
   _door_start || { _door_teardown; return 1; }
-  local vhs r
-  vhs="$(cat "$(gateway_door_token_file vhs)")"
-  r="$(_door_post "$vhs" '{"model":"work/claude-opus-5-5"}')"
+  local acme r
+  acme="$(cat "$(gateway_door_token_file acme)")"
+  r="$(_door_post "$acme" '{"model":"work/claude-opus-5-5"}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
   printf 'gw-key-rotated-0123456789abcdef\n' >"$CEL_GATEWAY_STATE/api-key"
-  r="$(_door_post "$vhs" '{"model":"work/claude-opus-5-5"}')"
+  r="$(_door_post "$acme" '{"model":"work/claude-opus-5-5"}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
   assert_eq "$(jq -r .auth "$T/gw.log" | tail -n 1)" "Bearer gw-key-rotated-0123456789abcdef" \
     || { echo "the door kept the old key"; _door_teardown; return 1; }
@@ -198,8 +198,8 @@ test_the_door_reads_the_gateway_key_at_each_request_so_a_rotation_needs_no_resta
 test_the_door_policy_and_tokens_are_private_and_the_policy_holds_no_token() {
   _door_setup || { _door_teardown; return 1; }
   assert_eq "$(stat -c %a "$(gateway_door_policy_file)")" 600 || { _door_teardown; return 1; }
-  assert_eq "$(stat -c %a "$(gateway_door_token_file vhs)")" 600 || { _door_teardown; return 1; }
-  local vhs; vhs="$(cat "$(gateway_door_token_file vhs)")"
-  ! grep -qF "$vhs" "$(gateway_door_policy_file)" || { echo "the policy holds the raw token"; _door_teardown; return 1; }
+  assert_eq "$(stat -c %a "$(gateway_door_token_file acme)")" 600 || { _door_teardown; return 1; }
+  local acme; acme="$(cat "$(gateway_door_token_file acme)")"
+  ! grep -qF "$acme" "$(gateway_door_policy_file)" || { echo "the policy holds the raw token"; _door_teardown; return 1; }
   _door_teardown
 }

@@ -228,8 +228,8 @@ mod tests {
             "schema": SCHEMA,
             "pools": ["personal", "work"],
             "callers": [
-                {"sha256": sha256_hex(WORK.as_bytes()), "workspace": "vhs", "pool": "work"},
-                {"sha256": sha256_hex(PERSONAL.as_bytes()), "workspace": "home", "pool": "personal"},
+                {"sha256": sha256_hex(WORK.as_bytes()), "workspace": "acme", "pool": "work"},
+                {"sha256": sha256_hex(PERSONAL.as_bytes()), "workspace": "blue", "pool": "personal"},
                 {"sha256": sha256_hex(CORE.as_bytes()), "workspace": "-", "pool": null},
             ],
         });
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(r.code, "pool_mismatch");
         assert_eq!(
             r.message,
-            "vhs's agents bill pool work; this request names personal/claude-opus-5-5"
+            "acme's agents bill pool work; this request names personal/claude-opus-5-5"
         );
     }
 
@@ -283,7 +283,7 @@ mod tests {
         let r = refused(judged(PERSONAL, r#"{"model":"work/claude-sonnet-5-5"}"#));
         assert_eq!(r.code, "pool_mismatch");
         assert!(
-            r.message.contains("home's agents bill pool personal"),
+            r.message.contains("blue's agents bill pool personal"),
             "{}",
             r.message
         );
@@ -371,7 +371,7 @@ mod tests {
         assert!(p.caller_for("gw-api-key-the-gateway-holds").is_none());
         assert_eq!(
             p.caller_for(WORK).map(|c| c.workspace.as_str()),
-            Some("vhs")
+            Some("acme")
         );
     }
 

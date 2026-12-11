@@ -1663,7 +1663,7 @@ test_gateway_pool_for_refuses_a_launch_whose_workspace_is_unknown_and_gives_core
 # with their workspace's door token. Before they apply, none of this exists.
 _gw_door_config() { # the seats fixture's two pools, and the workspace map
   _gw_two_pools
-  printf '  workspace_pools:\n    vhs: work\n    home: personal\n' >>"$CEL_CONFIG_FILE"
+  printf '  workspace_pools:\n    acme: work\n    blue: personal\n' >>"$CEL_CONFIG_FILE"
 }
 _gw_door_bin_stub() { # a runtime that has the door: its probe answers the usage line
   cat >"$T/bin/cel-door" <<'EOS'
@@ -1702,18 +1702,18 @@ test_gateway_door_policy_maps_each_workspace_token_to_its_pool_and_holds_no_toke
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_door_config
-  gateway_door_token_ensure vhs || { echo "vhs's token was not written"; _gw_teardown; return 1; }
-  gateway_door_token_ensure home || { _gw_teardown; return 1; }
+  gateway_door_token_ensure acme || { echo "acme's token was not written"; _gw_teardown; return 1; }
+  gateway_door_token_ensure blue || { _gw_teardown; return 1; }
   gateway_door_token_ensure - || { _gw_teardown; return 1; }
   ! gateway_door_token_ensure 'bad name' 2>/dev/null || { echo "a workspace name with a space got a token"; _gw_teardown; return 1; }
   local pol vhs_tok
   pol="$(gateway_door_policy_file)"
   assert_eq "$(stat -c %a "$pol")" 600 || { _gw_teardown; return 1; }
-  vhs_tok="$(cat "$(gateway_door_token_file vhs)")"
-  assert_eq "$(stat -c %a "$(gateway_door_token_file vhs)")" 600 || { _gw_teardown; return 1; }
+  vhs_tok="$(cat "$(gateway_door_token_file acme)")"
+  assert_eq "$(stat -c %a "$(gateway_door_token_file acme)")" 600 || { _gw_teardown; return 1; }
   assert_eq "$(jq -c '.pools | sort' "$pol")" '["personal","work"]' || { _gw_teardown; return 1; }
   assert_eq "$(jq -c --arg s "$(printf '%s' "$vhs_tok" | sha256sum | cut -d' ' -f1)" \
-    '.callers[] | select(.sha256 == $s) | {workspace, pool}' "$pol")" '{"workspace":"vhs","pool":"work"}' \
+    '.callers[] | select(.sha256 == $s) | {workspace, pool}' "$pol")" '{"workspace":"acme","pool":"work"}' \
     || { _gw_teardown; return 1; }
   assert_eq "$(jq -c '.callers[] | select(.workspace == "-") | .pool' "$pol")" null || { _gw_teardown; return 1; }
   ! grep -qF "$vhs_tok" "$pol" || { echo "the policy holds a raw door token"; _gw_teardown; return 1; }

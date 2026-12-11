@@ -441,8 +441,8 @@ mod tests {
     }
     type Hits = Arc<StdMutex<Vec<Seen>>>;
 
-    /// A state dir with the gateway key and a policy: work (vhs), personal
-    /// (home) and core (unmapped).
+    /// A state dir with the gateway key and a policy: work (acme), personal
+    /// (blue) and core (unmapped).
     fn state_dir(name: &str) -> PathBuf {
         let d =
             std::env::temp_dir().join(format!("cel-gateway-door-{name}-{}", std::process::id()));
@@ -453,8 +453,8 @@ mod tests {
             "schema": policy::SCHEMA,
             "pools": ["personal", "work"],
             "callers": [
-                {"sha256": sha256_hex(WORK.as_bytes()), "workspace": "vhs", "pool": "work"},
-                {"sha256": sha256_hex(PERSONAL.as_bytes()), "workspace": "home", "pool": "personal"},
+                {"sha256": sha256_hex(WORK.as_bytes()), "workspace": "acme", "pool": "work"},
+                {"sha256": sha256_hex(PERSONAL.as_bytes()), "workspace": "blue", "pool": "personal"},
                 {"sha256": sha256_hex(CORE.as_bytes()), "workspace": "-", "pool": null},
             ],
         });
@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(status, 403);
         assert_eq!(
             json(&text)["error"]["message"],
-            "vhs's agents bill pool work; this request names personal/claude-opus-5-5"
+            "acme's agents bill pool work; this request names personal/claude-opus-5-5"
         );
         assert!(
             hits.lock().unwrap().is_empty(),
@@ -657,7 +657,7 @@ mod tests {
         assert!(json(&text)["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("home's agents bill pool personal"));
+            .contains("blue's agents bill pool personal"));
         assert!(hits.lock().unwrap().is_empty());
     }
 
