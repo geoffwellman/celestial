@@ -253,8 +253,11 @@ letter; `omp` is reserved), rename it or remove it, move an account into a pool 
 out of them, map a workspace to a pool or to the box default, and choose the box
 default pool. Nothing is written until Save, which runs `cel gateway pools set --json`
 with the whole draft (an empty pool list or map is removed from the box config).
-Removing a pool puts its accounts in no pool and sends its workspaces back to the
-box default; the screen says so before Save. Apply runs `cel gateway pools --apply
+Removing a pool puts its accounts in no pool and sends its workspaces to the box
+default; before Save the screen names where each lands - the default pool by name,
+or no pool - since that can be another person's pool. The draft holds only accounts
+the gateway lists and workspaces this box has, so Save drops a saved pool member or
+workspace map that names neither. Apply runs `cel gateway pools --apply
 --json` after a question that says what happens. Both are the owner's: cel refuses
 an agent, and an agent's request to either dashboard door is refused. The screen
 says whether the saved pools are applied or waiting to be applied.

@@ -137,6 +137,7 @@ test("a feed cel could not read is said in cel's words, never drawn as no accoun
   await open()
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read the gateway's accounts: gateway.pools is unreadable.")
   expect(screen.queryByText(/No pools are set/)).toBeNull()
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
 })
 
 test("the owner moves an account between pools, out of every pool, and maps a workspace; Save posts the whole draft with the page's token", async () => {
@@ -351,7 +352,7 @@ test("removing a pool unplaces its accounts and sends its workspaces to the box 
   expect(within(row("Accounts", "a21332")).getByRole("combobox", { name: "Pool of one@example.invalid" })).toHaveTextContent("No pool")
   expect(within(row("Accounts", "51ac05")).getByRole("combobox", { name: "Pool of two@example.invalid" })).toHaveTextContent("No pool")
   expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("Box default (personal)")
-  expect(screen.getByText(/alpha goes back to the box default/)).toBeInTheDocument()
+  expect(screen.getByText("Removed work. alpha goes to the box default (personal).")).toBeInTheDocument()
   expect(saves()).toEqual([])
 
   const save = screen.getByRole("button", { name: "Save" })
@@ -364,6 +365,18 @@ test("removing a pool unplaces its accounts and sends its workspaces to the box 
     default_overflow: null,
     workspace_pools: { bundle: "personal" },
   })
+})
+
+// Each removal keeps its notice until Save, and names where each workspace lands - another person's pool, or none.
+test("two removals keep both notices and each names where its workspaces land", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(within(pool("work")).getByRole("button", { name: "Remove pool" }))
+  await user.click(within(pool("personal")).getByRole("button", { name: "Remove pool" }))
+  expect(screen.getByText("Removed work. alpha goes to the box default (personal).")).toBeInTheDocument()
+  expect(screen.getByText("Removed personal. bundle goes to no pool. It was the box default pool, so there is none now.")).toBeInTheDocument()
+  expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("Box default (no pool)")
+  expect(saves()).toEqual([])
 })
 
 test("a pool renamed in the draft keeps its accounts, its workspace maps and the default; a taken name is refused", async () => {

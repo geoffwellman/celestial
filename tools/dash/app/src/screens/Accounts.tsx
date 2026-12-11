@@ -208,12 +208,15 @@ export function Accounts() {
 
   const rename = (from: string, to: string) => edit((d) => renamePool(d, from, to))
 
+  // A workspace mapped to the removed pool bills the box default from Save on: name where it lands, since that
+  // can be another person's pool. Notices add up until a Save or Apply replaces them.
   const remove = (name: string) => {
     if (!current) return
     const { draft: next, unmapped, defaultCleared } = removePool(current, name)
     setDraft(next)
-    const back = unmapped.length ? ` ${unmapped.join(", ")} ${unmapped.length === 1 ? "goes" : "go"} back to the box default.` : ""
-    setSaid([`Removed ${name}.${back}${defaultCleared ? " The box default pool is cleared." : ""}`])
+    const lands = next.default_pool ? `the box default (${next.default_pool})` : "no pool"
+    const back = unmapped.length ? ` ${unmapped.join(", ")} ${unmapped.length === 1 ? "goes" : "go"} to ${lands}.` : ""
+    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
   }
 
   const usageOf = (name: string) => feed?.usage?.pools.find((u) => u.name === name)
