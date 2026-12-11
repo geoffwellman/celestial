@@ -3209,16 +3209,23 @@ _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-mod
   fi
 }
 
-# The newest Sonnet the gateway serves, as a bare id. Once pools are applied
-# it serves only <pool>/<id>; the pool is the reviewer route's to add back
-# (review.pool, else the box default), so the pool segment is dropped here.
+# The newest Sonnet the gateway serves, as a bare id. Before pools are applied
+# only bare ids count - an omp/ or <pool>/ id is not what a bare launch is
+# served. Once applied it serves only <pool>/<id>, and the pool is the
+# reviewer route's to add back (review.pool, else the box default), so a
+# configured pool's segment is dropped - never any other prefix.
 _run_reviewer_catalog_model() { # <sonnet|opus> <gateway model catalog JSON>
   case "$1" in
     opus) printf 'claude-opus-5-5' ;;
     sonnet)
-      jq -r '
+      local pools='[]'
+      ! gateway_pools_applied || pools="$(_gateway_pool_names_json)"
+      jq -r --argjson pools "$pools" '
         [
-          .data[]?.id? // empty | split("/") | last
+          .data[]?.id? // empty | split("/")
+          | if length == 1 then .[0]
+            elif length == 2 and (.[0] as $p | $pools | index($p)) then .[1]
+            else empty end
           | select(test("^claude-sonnet-[0-9]+(-[0-9]+)?(-[0-9]{8})?$"))
           | . as $id
           | capture("^claude-sonnet-(?<major>[0-9]+)(-(?<minor>[0-9]+))?(-(?<date>[0-9]{8}))?$") as $v
@@ -4342,6 +4349,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       claude-*) PROFILE_MODEL="$model" ;;
       */claude-*) _gateway_is_pool "${model%%/*}" \
           || die "cel agent start reviewer: model '$model' names '${model%%/*}', which is no pool in gateway.pools"
+        gateway_pools_applied \
+          || die "cel agent start reviewer: model '$model' names pool '${model%%/*}', but pools are not applied on this gateway yet (cel gateway pools --apply) - use sonnet, opus or a bare Claude model id"
         PROFILE_MODEL="ompgw-claude/$model" ;;
       *) die "cel agent start reviewer: model '$model' is unsupported; use sonnet, opus, an advertised Claude model id, or a gateway Codex model (e.g. gpt-6.1-sol)" ;;
     esac
