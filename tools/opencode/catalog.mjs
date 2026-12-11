@@ -145,7 +145,10 @@ function capability(model, source) {
     source: provenance(source) };
 }
 
-export function resolveCatalog(published, sourceRecords) {
+// A pool id (<pool>/claude-..., once `cel gateway pools --apply` prefixed
+// every claude account) is the bare id served by that pool: listed under its
+// own id, with the bare id's metadata. `pools` are gateway.pools' names.
+export function resolveCatalog(published, sourceRecords, pools = []) {
   const data = Array.isArray(published) ? published : published?.data;
   if (!Array.isArray(data) || data.length > 4096) throw new Error('invalid_published_catalog');
   const ids = data.map(item => typeof item === 'string' ? item : item?.id);
@@ -160,13 +163,16 @@ export function resolveCatalog(published, sourceRecords) {
   const models = [], excluded = [];
   for (const id of [...new Set(ids)].sort()) {
     if (id.startsWith('omp/')) { excluded.push({ id, reason: 'policy_omp_alias' }); continue; }
+    const slash = id.indexOf('/');
+    const bare = slash > 0 && pools.includes(id.slice(0, slash)) && id.slice(slash + 1).startsWith('claude-') ? id.slice(slash + 1) : id;
     if (/^(?:gpt-image|chatgpt-image|dall-e)(?:[-.]|$)/.test(id)) { excluded.push({ id, reason: 'non_chat_model' }); continue; }
-    const providerID = id.startsWith('claude-') ? 'ompgw-claude'
+    const providerID = bare.startsWith('claude-') ? 'ompgw-claude'
       : /^(?:gpt-|codex(?:-|$))/.test(id) ? 'ompgw-codex' : null;
     const fallback = providerID && { id, providerID,
       api: providerID === 'ompgw-claude' ? 'anthropic-messages' : 'openai-responses',
       name: id, source: { kind: 'gateway-advertised' } };
-    const matches = selected.flatMap(source => source.models.filter(m => m.id === id).map(model => capability(model, source)));
+    const matches = selected.flatMap(source => source.models.filter(m => m.id === bare)
+      .map(model => capability(model, source)).map(c => (c.reason ? c : { ...c, id })));
     const signatures = matches.map(({ source, ...model }) => JSON.stringify(model));
     const reason = !matches.length ? 'metadata_unavailable'
       : new Set(signatures).size !== 1 ? 'conflicting_authoritative_metadata' : matches[0].reason;
@@ -180,7 +186,9 @@ export function resolveCatalog(published, sourceRecords) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length !== 2 || args[0] !== '--metadata-db') throw new Error('usage: catalog.mjs --metadata-db PATH');
+  const pools = args.length === 4 && args[2] === '--pools' ? JSON.parse(args[3]) : [];
+  if (!(args.length === 2 || args.length === 4 && args[2] === '--pools') || args[0] !== '--metadata-db'
+    || !Array.isArray(pools) || pools.some(p => typeof p !== 'string')) throw new Error('usage: catalog.mjs --metadata-db PATH [--pools JSON]');
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -196,7 +204,7 @@ async function main() {
   if (unsupported.length) {
     process.stderr.write(`OMP capability metadata refused: unsupported OMP model_cache schema ${unsupported.join(', ')} (this Celestial reads ${OMP_MODEL_CACHE_VERSIONS.join(', ')}); those providers' advertised chat models use native client defaults.\n`);
   }
-  const catalog = resolveCatalog(published, records.filter(validSource).map(sanitizeSource));
+  const catalog = resolveCatalog(published, records.filter(validSource).map(sanitizeSource), pools);
   // A silent all-defaults catalog removed every effort variant once; say so.
   if (!catalog.sources.length) process.stderr.write('No usable OMP capability metadata (unsupported cache version?); all advertised chat models use native client defaults.\n');
   process.stdout.write(`${JSON.stringify(catalog)}\n`);
@@ -204,7 +212,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
-    const safe = new Set(['metadata_database_required', 'metadata_read_failed', 'invalid_published_catalog', 'invalid_published_id', 'published_catalog_too_large', 'usage: catalog.mjs --metadata-db PATH']);
+    const safe = new Set(['metadata_database_required', 'metadata_read_failed', 'invalid_published_catalog', 'invalid_published_id', 'published_catalog_too_large', 'usage: catalog.mjs --metadata-db PATH [--pools JSON]']);
     process.stderr.write(`opencode catalog: ${safe.has(error.message) ? error.message : 'catalog_read_failed'}\n`);
     process.exitCode = 1;
   });

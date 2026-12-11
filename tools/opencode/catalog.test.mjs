@@ -69,6 +69,20 @@ test('advertised chat access survives missing or unusable capability metadata', 
     { id: 'omp/claude-legacy-chat', reason: 'policy_omp_alias' }]);
 });
 
+test('once pools are applied each pool id is an ompgw-claude model with the bare id metadata', async () => {
+  const claude = model('claude-opus-5-5', { api: 'anthropic-messages', thinking: { mode: 'anthropic-adaptive', efforts: ['low', 'max'] } });
+  const result = resolveCatalog(['work/claude-opus-5-5', 'personal/claude-opus-5-5', 'elsewhere/claude-opus-5-5', 'gpt-new-chat'],
+    [source([claude], { providerKey: 'anthropic' })], ['work', 'personal']);
+  const pooled = result.models.filter(m => m.providerID === 'ompgw-claude');
+  assert.deepEqual(pooled.map(m => m.id), ['personal/claude-opus-5-5', 'work/claude-opus-5-5']);
+  assert.ok(pooled.every(m => m.contextWindow === 500000 && m.thinking.mode === 'anthropic-adaptive'));
+  assert.deepEqual(result.excluded, [{ id: 'elsewhere/claude-opus-5-5', reason: 'metadata_unavailable' }]);
+  // the scoped model contract accepts a pool id and refuses a slash elsewhere
+  const { catalogModels } = await import('./model-contract.mjs');
+  assert.doesNotThrow(() => catalogModels({ ...result, excluded: [] }));
+  assert.throws(() => catalogModels({ ...result, excluded: [], models: [...result.models, { ...pooled[0], id: 'x/gpt-new-chat' }] }));
+});
+
 test('newest appropriate authoritative record wins without unrelated-provider or sibling borrowing', () => {
   const result = resolveCatalog(['exact-chat', 'sibling'], [source(), source([model('exact-chat', { contextWindow: 272000 })], { providerKey: 'openai-codex', updatedAt: 99 }),
     source([model('sibling')], { providerKey: 'nanogpt', updatedAt: 999 }), source([model('sibling')], { providerKey: 'anthropic', authoritative: false })]);

@@ -1648,10 +1648,11 @@ _run_core_dir() { printf '%s' "${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/sha
 _run_core_body() { cat "$CEL_ROOT/core/roles/core.md"; }
 
 # CORE'S LAUNCH SETTINGS, key by key: this box's own `core:` block in the box
-# config (cel_config_file; keys runtime, model, thinking, via), else agents.yaml
+# config (cel_config_file; keys runtime, model, thinking, via, and - once
+# gateway pools are applied - pool and overflow), else agents.yaml
 # `defaults.core`. The shipped default is every box's; a box that wants core
 # on another runtime or model says so in its own config and moves no other box.
-_RUN_CORE_KEYS='runtime model thinking via'
+_RUN_CORE_KEYS='runtime model thinking via pool overflow'
 _run_core_default() { # <runtime|model|thinking|via>
   local v; v="$(cel_config_get core "$1")"
   [ -n "$v" ] || v="$(manifest_default core | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null)"
@@ -1802,9 +1803,15 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   # shipped anthropic/<id> reaches pi as ompgw-claude/<id>, omp as celgw/omp/<id>.
   local PROFILE_MODEL="$model" PROFILE_VIA="" PROFILE_VETO="" PROFILE_NOTE=""
   local PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_ISOLATE="" PROFILE_THINKING="" PROFILE_WSDIR=""
+  local PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE=core.pool PROFILE_POOL_NOTE=""
+  ! gateway_pools_applied || { PROFILE_POOL_WANT="$(_run_core_default pool)"; PROFILE_OVERFLOW_WANT="$(_run_core_default overflow)"; }
   if [ "$via" = gateway ]; then
     PROFILE_VIA=gateway
-    case "$(gateway_model_bare_id "$model")" in claude-*) PROFILE_MODEL="$(gateway_model_bare_id "$model")" ;; esac
+    # a pool the model names is kept: it wins over core.pool
+    local core_bare core_pool=""
+    core_bare="$(gateway_model_bare_id "$model")"
+    ! gateway_pools_applied || core_pool="$(gateway_model_pool "$model")"
+    case "$core_bare" in claude-*) PROFILE_MODEL="${core_pool:+$core_pool/}$core_bare" ;; esac
     _profile_gateway_route_model core "$runtime"
     [ -z "$PROFILE_VETO" ] || die "cel agent start core: $PROFILE_VETO"
     model="$PROFILE_MODEL"
@@ -1987,7 +1994,9 @@ _run_sandbox_launch_args() {
 _run_sandbox_model() { # <runtime> <model> <sandbox-models> -> the caller's launch_model: the model as the runtime names it inside
   local rt="$1" m="$2" list="$3" id x ok=0
   [ -n "$m" ] || return 0
-  id="${m##*/}"
+  # a pool's id is <pool>/<id> at the gateway, and so at the proxy too
+  local pool; pool="$(gateway_model_pool "$m")"
+  id="${pool:+$pool/}${m##*/}"
   IFS=, read -ra _sbx_ids <<<"$list"
   for x in "${_sbx_ids[@]}"; do x="${x//[[:space:]]/}"; [ "$x" != "$id" ] || ok=1; done
   [ "$ok" = 1 ] || die "cel agent start --sandbox: the model $m is $id at the sandbox's proxy, and --sandbox-models ($list) does not name it: its capped token could not use it - nothing was made"
@@ -3200,13 +3209,16 @@ _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-mod
   fi
 }
 
+# The newest Sonnet the gateway serves, as a bare id. Once pools are applied
+# it serves only <pool>/<id>; the pool is the reviewer route's to add back
+# (review.pool, else the box default), so the pool segment is dropped here.
 _run_reviewer_catalog_model() { # <sonnet|opus> <gateway model catalog JSON>
   case "$1" in
     opus) printf 'claude-opus-5-5' ;;
     sonnet)
       jq -r '
         [
-          .data[]?.id? // empty
+          .data[]?.id? // empty | split("/") | last
           | select(test("^claude-sonnet-[0-9]+(-[0-9]+)?(-[0-9]{8})?$"))
           | . as $id
           | capture("^claude-sonnet-(?<major>[0-9]+)(-(?<minor>[0-9]+))?(-(?<date>[0-9]{8}))?$") as $v
@@ -4260,6 +4272,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
 
   local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE="" PROFILE_VETO=""
   local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_TOOLS=""
+  local PROFILE_POOL_WANT="" PROFILE_OVERFLOW_WANT="" PROFILE_POOL_SOURCE="" PROFILE_POOL_NOTE=""
   if [ -n "$profile" ]; then
     profile_resolve "$wsdir" "$profile" "$runtime"
     [ -z "$PROFILE_VETO" ] || die "cel agent start: profile '$profile' is vetoed - $PROFILE_VETO"
@@ -4281,6 +4294,16 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     _run_lane_model_valid "$runtime" "$model_opt" || die 'cel agent start: invalid explicit lane model for this runtime'
   fi
   [ -z "$model_opt" ]    || model="$model_opt"
+  # ONCE POOLS ARE APPLIED an explicit gateway Claude --model is spelled with
+  # its pool (one it names, else the profile's pool:, else the box default),
+  # and one naming no pool this box has - a stale celgw/omp/<id> included -
+  # is refused by name before anything moves: the gateway would refuse it.
+  if [ -n "$model_opt" ] && [ "$role" != reviewer ] && gateway_pools_applied && gateway_claude_route_p "$model"; then
+    PROFILE_MODEL="$model" PROFILE_VETO="" PROFILE_VIA=gateway
+    if [ "$runtime" = omp ]; then _profile_gateway_pool "$GATEWAY_OMP_PROVIDER"; else _profile_gateway_pool ompgw-claude; fi \
+      || die "cel agent start: --model $model is refused - $PROFILE_VETO"
+    model="$PROFILE_MODEL"
+  fi
   [ -z "$thinking_opt" ] || thinking="$thinking_opt"
   if [ -n "$remember_model_pid" ]; then
     _run_lane_remember_current_model "$cwd" "$(_run_agent_name "$alias_name")" "$runtime" "$model" "$remember_model_pid" "$dry_run"
@@ -4317,10 +4340,19 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ompgw/claude/*) PROFILE_MODEL="ompgw-claude/${model#ompgw/claude/}" ;;
       claude/*) PROFILE_MODEL="${model#claude/}" ;;
       claude-*) PROFILE_MODEL="$model" ;;
+      */claude-*) _gateway_is_pool "${model%%/*}" \
+          || die "cel agent start reviewer: model '$model' names '${model%%/*}', which is no pool in gateway.pools"
+        PROFILE_MODEL="ompgw-claude/$model" ;;
       *) die "cel agent start reviewer: model '$model' is unsupported; use sonnet, opus, an advertised Claude model id, or a gateway Codex model (e.g. gpt-6.1-sol)" ;;
     esac
     PROFILE_WSDIR="$wsdir"
     PROFILE_VIA=gateway
+    # review.pool / review.overflow, else a bound profile's pool:, else the
+    # box default - read only once pools are applied (_profile_gateway_pool)
+    local review_pool="" review_overflow=""
+    ! gateway_pools_applied || { review_pool="$(ws_review "$wsdir" pool)"; review_overflow="$(ws_review "$wsdir" overflow)"; }
+    [ -z "$review_pool" ] || { PROFILE_POOL_WANT="$review_pool"; PROFILE_POOL_SOURCE=review.pool; }
+    [ -z "$review_overflow" ] || PROFILE_OVERFLOW_WANT="$review_overflow"
     _profile_gateway_route reviewer
     [ -z "$PROFILE_VETO" ] || die "cel agent start reviewer: $PROFILE_VETO"
     reviewer_model_id="${PROFILE_MODEL#ompgw-claude/}"

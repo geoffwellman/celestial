@@ -873,6 +873,113 @@ EOS
   _ws_gateway_clean
 }
 
+# --- named pools (cel gateway pools --apply) --------------------------------
+# A workspace on gateway Claude for every launch path: pi and omp profiles, a
+# sonnet review block, and core (the shipped omp default). The gateway stub
+# serves what a real one serves: bare and omp/ ids before pools are applied,
+# and only <pool>/<id> after.
+_pools_ws() {
+  _ws
+  cat >>"$T/workspace.yaml" <<'YAML'
+worker_profiles:
+  gpi: { runtime: pi, model: claude/claude-opus-5-5, via: gateway }
+  gomp: { runtime: omp, model: anthropic/claude-opus-5-5, via: gateway }
+review:
+  model: sonnet
+YAML
+  _gw_state
+  CORE="$(mktemp -d)/core"
+  printf 'pools-test-api-key\n' >"$GWT/state/api-key"
+  printf '{"type":"claude","account_uuid":"uuid-w","prefix":"omp"}' >"$GWT/state/auth/claude-11111111-w@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-p","prefix":"omp"}' >"$GWT/state/auth/claude-22222222-p@example.com.json"
+  printf '  omp_include_all: true\n' >>"$CEL_CONFIG_FILE"
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models)
+    if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
+      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"personal/claude-sonnet-5-5"}]}'
+    else
+      printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-5"}]}'
+    fi ;;
+esac
+EOS
+}
+_pools_config() { # [default pool] - work and personal, one account each
+  local w p; w="$(printf uuid-w | sha256sum | cut -c1-6)"; p="$(printf uuid-p | sha256sum | cut -c1-6)"
+  cat >>"$CEL_CONFIG_FILE" <<EOF
+  pools:
+    work: { accounts: ["$w"] }
+    personal: { accounts: ["$p"] }
+EOF
+  [ "${1-work}" = "" ] || printf '  default_pool: %s\n  default_overflow: personal\n' "${1-work}" >>"$CEL_CONFIG_FILE"
+}
+_pools_apply() { printf '{}' >"$GWT/state/pools-applied.json"; }
+_pools_clean() { rm -rf "${CORE%/core}"; _ws_gateway_clean; }
+_pools_launch() { # <what> [extra args] - one dry-run launch line
+  case "$1" in
+    core) ( cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run "${@:2}" 2>&1 ) ;;
+    reviewer) ( cd "$T" && cmd_run reviewer --repo widget --pr 12 --dry-run "${@:2}" 2>&1 ) ;;
+    *) ( cd "$T" && cmd_run orchestrator --repo widget --profile "$1" --dry-run "${@:2}" 2>&1 ) ;;
+  esac
+}
+
+# Merging pools changes nothing on a box until the owner applies them: with
+# gateway.pools set but no pools-applied.json, every launch path - pi, omp,
+# reviewer, core - prints the line it printed before pools existed.
+test_without_pools_applied_every_launch_line_is_byte_identical_to_todays() {
+  _pools_ws
+  local what before after
+  for what in gpi gomp reviewer core; do
+    sed -i '/^  pools:/,$d' "$CEL_CONFIG_FILE"
+    before="$(_pools_launch "$what")"
+    case "$what" in
+      gpi|reviewer) assert_contains "$before" "--model ompgw-claude/claude-" || { _pools_clean; return 1; } ;;
+      *) assert_contains "$before" "--model celgw/omp/claude-opus-5-5" || { _pools_clean; return 1; } ;;
+    esac
+    _pools_config
+    after="$(_pools_launch "$what")"
+    assert_eq "$after" "$before" || { echo "$what changed with pools set but not applied"; _pools_clean; return 1; }
+  done
+  _pools_clean
+}
+
+# a3: once applied, every launch path names its pool - the box default here,
+# a pool the explicit --model spells when it spells one.
+test_gateway_claude_launch_lines_name_their_pool_once_pools_apply() {
+  _pools_ws; _pools_config; _pools_apply
+  local out
+  out="$(_pools_launch gpi)"; assert_contains "$out" "--model ompgw-claude/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/work/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch gomp --model celgw/personal/claude-opus-5-5)"
+  assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  # review.pool wins over the box default for reviewers
+  printf '  pool: personal\n' >>"$T/workspace.yaml"
+  out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/personal/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# The unprefixed refusal at launch: a gateway Claude model that resolves to no
+# pool, and a stale celgw/omp/<id>, are refused by name before a pane spawns.
+test_a_gateway_claude_launch_with_no_pool_is_vetoed_once_pools_apply() {
+  _pools_ws; _pools_config ""; _pools_apply
+  local out rc=0
+  out="$(_pools_launch gpi)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a launch with no pool was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "names no pool and gateway.default_pool is unset" || { _pools_clean; return 1; }
+  ! grep -q -- '--kind' <<<"$out" || { echo "a vetoed launch reached the pane"; _pools_clean; return 1; }
+  rc=0; out="$(_pools_launch core)" || rc=$?
+  [ "$rc" != 0 ] || { echo "core with no pool was admitted"; _pools_clean; return 1; }
+  printf '  default_pool: work\n' >>"$CEL_CONFIG_FILE"
+  rc=0; out="$(_pools_launch gomp --model celgw/omp/claude-opus-5-5)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a stale celgw/omp launch was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "'omp' (named in the model) is no pool in gateway.pools"
+  _pools_clean
+}
+
 
 test_run_gateway_env_reads_api_key_for_pi() {
   T="$(mktemp -d)"

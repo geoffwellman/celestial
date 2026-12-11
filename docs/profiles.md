@@ -46,6 +46,23 @@ profiles:
   opus-pi-codemode: { runtime: pi, model: ompgw-claude/claude-opus-5-5, via: gateway, thinking: medium, tools: [+codemode] }
 ```
 
+A `via: gateway` Claude profile may name the **gateway pool** it is served
+from, with `pool:`, and the pool it may overflow to, with `overflow:` - the
+names of `gateway.pools` in the box config ([gateway](gateway.md)). They count
+only once the pools are applied (`cel gateway pools --apply`); until then the
+profile launches as it always did. Pool names are this box's, so they usually
+go in `workspace.local.yaml`. A profile without them takes the box's
+`gateway.default_pool` and `default_overflow`, and `cel profiles` says which:
+`via gateway, pool work (box default), overflow personal, 1 of 2 accounts
+usable`. A pool the box does not have, or no pool at all, is a veto: the
+gateway would refuse the launch's unprefixed model.
+
+```yaml
+# workspace.local.yaml
+profiles:
+  opus: { runtime: pi, model: claude-opus-5-5, via: gateway, thinking: medium, pool: personal, overflow: work }
+```
+
 ## Team workspaces
 
 A team workspace has three layers:

@@ -212,7 +212,7 @@ _gateway_opencode_models() {
   fi
   raw="$(_gateway_models_json_readonly)" || return 1
   catalog="$(printf '%s' "$raw" | node "${BASH_SOURCE[0]%/*}/../tools/opencode/catalog.mjs" \
-    --metadata-db "$(gateway_omp_dir)/models.db")" || return 1
+    --metadata-db "$(gateway_omp_dir)/models.db" --pools "$(_gateway_pool_names_json)")" || return 1
   if [ "$sync" -eq 0 ]; then printf '%s\n' "$catalog"; return 0; fi
   local -a options=(--workspace-dir "$wsdir" --agent "$agent" --plugin-file "$CEL_ROOT/tools/opencode/plugin" --base-url "$(gateway_url)/v1")
   [ "$dry" -eq 0 ] || options+=(--dry-run)
@@ -358,11 +358,32 @@ _gateway_claude_cli_version() {
   fi
 }
 
+# force-model-prefix: true ONLY once pools are applied - the file
+# `cel gateway pools --apply` writes, never the box config, so a refresh
+# (cel update) cannot flip it before every claude account carries its pool's
+# prefix and every launch names one.
+_gateway_force_prefix_lines() {
+  if gateway_pools_applied; then
+    cat <<'EOS'
+# Named pools are applied (cel gateway pools --apply): every claude account
+# carries its pool's prefix, so an unprefixed claude id matches no account and
+# is refused - a launch names <pool>/<id>. Codex accounts carry no prefix and
+# still serve plain ids.
+force-model-prefix: true
+EOS
+  else
+    cat <<'EOS'
+# Provider prefixes stay off, so model ids reach pi plain (gpt-5.5, not
+# ompgw/openai-codex/gpt-5.5): the plane splits a model id on the first slash.
+force-model-prefix: false
+EOS
+  fi
+}
+
 # CLIProxyAPI HAS NO FLAG-ONLY MODE (cmd/server/main.go): every setting below
 # exists only in this file, so install writes it and the suite asserts each
 # line by key. The comments say WHY, because the next person to edit this file
 # is deciding whether a line matters.
-
 _gateway_config_write() {
   local f; f="$(gateway_config_file)"
   local d; d="$(gateway_state_dir)"
@@ -391,9 +412,7 @@ auth-dir: "$(gateway_auth_dir)"
 api-keys:
 $(_gateway_accepted_keys)
 
-# Provider prefixes stay off, so model ids reach pi plain (gpt-5.5, not
-# ompgw/openai-codex/gpt-5.5): the plane splits a model id on the first slash.
-force-model-prefix: false
+$(_gateway_force_prefix_lines)
 
 routing:
   # THE DEFAULT IS false AND false IS WORSE THAN ONE ACCOUNT: without affinity
@@ -513,11 +532,16 @@ gateway_catalog_host_resolves() {
 }
 
 # The ids /v1/models serves every client but omp, one per line, sorted; read
-# with the key that is there, never minting one.
+# with the key that is there, never minting one. A pool's <pool>/<id> counts
+# as <id>: applying pools (cel gateway pools --apply) turns every bare claude
+# id into pool ids, which is the same catalog served under another name, not
+# lost models to restart the gateway for.
 _gateway_served_ids() {
   local js
   js="$(gateway_models_json_existing 2>/dev/null)" || return 1
-  jq -r --arg p "$GATEWAY_OMP_PREFIX/" '.data[]? | .id // empty | select(startswith($p) | not)' \
+  jq -r --arg p "$GATEWAY_OMP_PREFIX/" --argjson pools "$(_gateway_pool_names_json)" '
+    .data[]? | .id // empty | select(startswith($p) | not)
+    | if contains("/") and (split("/")[0] | IN($pools[])) then sub("^[^/]+/"; "") else . end' \
     <<<"$js" 2>/dev/null | LC_ALL=C sort -u
 }
 
@@ -649,11 +673,15 @@ gateway_codex_model_p() { # <model id> - 0 when it names a Codex-family model
   return 1
 }
 # The omp route's spellings of one Claude id: celgw/omp/<id>, omp/<id>,
-# anthropic/<id> and claude/<id> are all <id> (_profile_gateway_route_omp).
+# anthropic/<id> and claude/<id> are all <id> (_profile_gateway_route_omp),
+# and so is a pool's <pool>/<id> under either route (celgw/<pool>/<id>) once
+# gateway.pools names that pool. A segment that names no configured pool is
+# kept: it is not this id.
 gateway_omp_bare_id() { # <model id> -> the bare id
   local id="$1"
   id="${id#"$GATEWAY_OMP_PROVIDER"/}"; id="${id#"$GATEWAY_OMP_PREFIX"/}"
   id="${id#anthropic/}"; id="${id#claude/}"
+  case "$id" in */*) ! _gateway_is_pool "${id%%/*}" || id="${id#*/}" ;; esac
   printf '%s' "$id"
 }
 # EVERY SPELLING OF ONE MODEL ID, reduced to the id the provider serves: the
@@ -663,26 +691,40 @@ gateway_model_bare_id() { # <model id> -> the bare id
   local id; id="$(gateway_codex_bare_id "$1")"
   gateway_omp_bare_id "${id#ompgw-claude/}"
 }
+# The configured pool a gateway spelling names - celgw/<pool>/<id>,
+# ompgw-claude/<pool>/<id> or <pool>/<id> - or nothing. Pools are the box
+# config's gateway.pools; omp is no pool (it is the omp-scope route).
+gateway_model_pool() { # <model spelling> -> pool name or nothing
+  local id="$1"
+  id="${id#"$GATEWAY_OMP_PROVIDER"/}"; id="${id#ompgw-claude/}"; id="${id#ompgw/claude/}"
+  case "$id" in */*) ;; *) return 0 ;; esac
+  ! _gateway_is_pool "${id%%/*}" || printf '%s' "${id%%/*}"
+}
 # THE ROUTE AND ID A MODEL SPELLING NAMES, for "is this the same model": the
 # same id over another route is another model. Every spelling the gateway
 # owns is `gateway` - omp's celgw/ and celgw-codex/, pi's ompgw/,
-# ompgw-claude/ and ompgw-codex/, and the gateway's own omp/-prefixed ids. A
+# ompgw-claude/ and ompgw-codex/, and the gateway's own omp/-prefixed ids -
+# and a pool's is `gateway:<pool>` (celgw/work/<id>, ompgw-claude/work/<id>,
+# work/<id>): the same id from another pool is served by other accounts. A
 # direct provider is itself: anthropic/, openai-codex/, openrouter/... A
 # spelling that names no provider - a bare id, or claude/<id>, a model
 # family - is route `-`, which proves no route.
 gateway_model_route() { # <model spelling> -> route<TAB>bare id
-  local s="$1" route
+  local s="$1" route pool
   case "$s" in
     "$GATEWAY_OMP_PROVIDER"/*|"$GATEWAY_OMP_PROVIDER"-codex/*|ompgw/*|ompgw-claude/*|ompgw-codex/*|"$GATEWAY_OMP_PREFIX"/*)
       route=gateway ;;
     claude/*) route=- ;;
-    */*) route="${s%%/*}"; s="${s#*/}" ;;
+    */*) if _gateway_is_pool "${s%%/*}"; then route=gateway; else route="${s%%/*}"; s="${s#*/}"; fi ;;
     *) route=- ;;
   esac
+  if [ "$route" = gateway ]; then pool="$(gateway_model_pool "$s")"; route="gateway${pool:+:$pool}"; fi
   printf '%s\t%s' "$route" "$(gateway_model_bare_id "$s")"
 }
 gateway_pi_provider_for_model() { # <model id>
-  case "${1#ompgw/}" in claude/*|claude-*) printf 'ompgw-claude'; return 0 ;; esac
+  local id="${1#ompgw/}"
+  case "$id" in */*) ! _gateway_is_pool "${id%%/*}" || id="${id#*/}" ;; esac
+  case "$id" in claude/*|claude-*) printf 'ompgw-claude'; return 0 ;; esac
   if gateway_codex_model_p "$1"; then printf 'ompgw-codex'; else printf 'ompgw'; fi
 }
 
@@ -752,7 +794,8 @@ gateway_pi_models_audit_json() {
   fi
   rm -f "$err"
   published="$(gateway_models_json_existing)" || return 1
-  jq -cn --argjson native "$native" --argjson published "$published" --arg codex_re "$GATEWAY_CODEX_ID_RE" --arg cause "$cause" '
+  jq -cn --argjson native "$native" --argjson published "$published" --arg codex_re "$GATEWAY_CODEX_ID_RE" --arg cause "$cause" \
+      --argjson pools "$(_gateway_pool_names_json)" '
     if ($native | type) != "array" or ($published.data | type) != "array"
     then error("invalid Pi metadata or gateway model catalog") else . end |
     ($native | map(select(.api == "anthropic-messages" or .api == "openai-responses"))
@@ -763,18 +806,25 @@ gateway_pi_models_audit_json() {
       if ($m.id | type) != "string" then error("gateway model ID is not a string")
       elif any(.[]; . == $m.id) then . else . + [$m.id] end)) as $ids |
     def image_only: test("^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))");
+    # A pool id (<pool>/claude-..., once pools are applied) is the bare
+    # id served by that pool: registered under its own id, with the bare
+    # id'"'"'s metadata.
+    def bare: if contains("/") and (split("/")[0] | IN($pools[])) then sub("^[^/]+/"; "") else . end;
+    def pooled: bare != . and (bare | startswith("claude-") and (contains("/") | not));
     def chat_api:
-      if contains("/") or image_only then null
+      if pooled then "anthropic-messages"
+      elif contains("/") or image_only then null
       elif startswith("claude-") then "anthropic-messages"
       elif test($codex_re) then "openai-responses"
       else null end;
     {enrichment: (if $cause == "" then {available:true} else {available:false,cause:$cause} end),
      models: [$ids[] | . as $id | (chat_api) as $api | select($api != null) |
-                $byid[$id] // {id:$id,api:$api}],
-     defaults: [$ids[] | . as $id | select(chat_api != null and $byid[$id] == null) |
+                (($byid[$id | bare] // null) | if . == null then null else . + {id:$id} end) // {id:$id,api:$api}],
+     defaults: [$ids[] | . as $id | select(chat_api != null and $byid[$id | bare] == null) |
                   {id:$id,reason:"no exact capability metadata; using Pi defaults"}],
      omitted: [$ids[] | . as $id |
-       if contains("/") then {id:$id,reason:"scoped or aliased model ID"}
+       if pooled then empty
+       elif contains("/") then {id:$id,reason:"scoped or aliased model ID"}
        elif image_only then {id:$id,reason:"image-only model API is unsupported by Pi chat"}
        elif chat_api == null then {id:$id,reason:"no supported gateway chat transport"}
        else empty end]}'
@@ -1065,9 +1115,10 @@ PY
 }
 
 # Merge the gateway's providers into omp's models.yml (omp 18.11 schema):
-#   celgw        Claude, one model per `omp/<id>` the gateway publishes AND
-#                omp's catalog describes - an id with no metadata is dropped,
-#                never given another model's (the omp-scoped pool).
+#   celgw        Claude, one model per `omp/<id>` - and, once gateway.pools
+#                names pools, per `<pool>/<id>` - the gateway publishes AND
+#                omp's catalog describes under the bare <id>; an id with no
+#                metadata is dropped, never given another model's.
 #   celgw-codex  Codex over `openai-responses`, every Codex-family
 #                id the gateway publishes, versioned ids included. Metadata is
 #                omp's own catalog entry when it has one for the EXACT id, else
@@ -1086,10 +1137,10 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
   [ -n "$codex_catalog" ] || codex_catalog='[]'
   claude_block='{"models":[]}'
   if [ -n "$catalog" ]; then
-    claude_block="$(jq -c --argjson cat "$catalog" --arg p "$GATEWAY_OMP_PREFIX/" --arg url "$(gateway_url)" '
+    claude_block="$(jq -c --argjson cat "$catalog" --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" --arg url "$(gateway_url)" '
       ($cat | map({key: .id, value: .}) | from_entries) as $byid
-      | [ (.data // [])[] | .id | select(startswith($p + "claude"))
-          | . as $full | ($full | ltrimstr($p)) as $id | $byid[$id] | select(. != null)
+      | [ (.data // [])[] | .id | select(split("/") | length == 2 and (.[0] | IN($pre[])) and (.[1] | startswith("claude")))
+          | . as $full | ($full | split("/")[1]) as $id | $byid[$id] | select(. != null)
           | { id: $full }
             + (with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","tokenizer"))))
             + (if .thinking then {thinking: (.thinking | with_entries(select(.key | IN("mode","efforts","supportsDisplay"))))} else {} end) ]
@@ -1283,15 +1334,186 @@ gateway_pools_doctor_line() {
   fi
 }
 
-_gateway_pools_cmd() { # [--check] [--json]
-  local json="" a
+# --- applying pools ---------------------------------------------------------
+#
+# `cel gateway pools --apply` makes the pools real: one management PATCH
+# `prefix=<pool>` per claude account (omp-scope's mechanism, the key on
+# stdin, curl_direct), so <pool>/<id> is served only by that pool's accounts.
+# Then it writes <state>/pools-applied.json, and the config it rewrites says
+# force-model-prefix: true, so an unprefixed claude id is refused. Every
+# launch path reads that same file: without it they spell what they did
+# before pools existed, and merging the code changes nothing on a box.
+gateway_pools_applied_file() { printf '%s/pools-applied.json' "$(gateway_state_dir)"; }
+gateway_pools_applied() { [ -f "$(gateway_pools_applied_file)" ]; }
+
+# gateway.pools' names (well-formed ones; never omp, the omp-scope route's
+# prefix), as a JSON array, or one a line.
+_gateway_pool_names_json() {
+  local p; p="$(cel_config_get_json gateway pools 2>/dev/null)" || p=""
+  jq -c --arg re "$_GATEWAY_POOL_NAME_RE" '[objects | keys[] | select(test($re) and . != "omp")]' <<<"${p:-null}" 2>/dev/null \
+    || printf '[]'
+}
+gateway_pool_names() { _gateway_pool_names_json | jq -r '.[]'; }
+_gateway_is_pool() { [ -n "$1" ] && gateway_pool_names | grep -qxF -- "$1"; }
+
+# A gateway Claude spelling: celgw/..., ompgw-claude/... or ompgw/claude/...
+# whose last segment is a claude id (celgw/omp/<id>, ompgw-claude/<id>,
+# celgw/<pool>/<id>, and a pool this box does not have).
+gateway_claude_route_p() { # <model spelling>
+  case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
+}
+
+# WHICH POOL SERVES A GATEWAY CLAUDE LAUNCH, once pools are applied. A pool
+# spelled in the model (celgw/<pool>/<id>, ompgw-claude/<pool>/<id>) wins;
+# then <pool setting> (a profile's pool:, core.pool, review.pool - <where>
+# names it); then gateway.default_pool. The overflow: <overflow setting>,
+# else gateway.default_overflow. Sets GATEWAY_POOL, GATEWAY_POOL_FROM,
+# GATEWAY_POOL_OVERFLOW, GATEWAY_POOL_USABLE and GATEWAY_POOL_SIZE; rc 1 with
+# GATEWAY_POOL_VETO saying why - a launch on it would be refused by the
+# gateway, so it is refused before a pane spawns.
+gateway_pool_for() { # <model spelling> <pool setting> <overflow setting> <where the settings are>
+  GATEWAY_POOL="" GATEWAY_POOL_FROM="" GATEWAY_POOL_OVERFLOW="" GATEWAY_POOL_USABLE=0 GATEWAY_POOL_SIZE=0 GATEWAY_POOL_VETO=""
+  local js rest names
+  if ! js="$(gateway_pools_json 2>/dev/null)"; then
+    GATEWAY_POOL_VETO="$(cel_config_file) is unreadable, so gateway.pools is unknown - cel gateway pools --check"; return 1
+  fi
+  if [ "$(jq -r .ok <<<"$js")" != true ]; then
+    GATEWAY_POOL_VETO="gateway.pools has a fault ($(jq -r '.faults[0].line' <<<"$js")) - cel gateway pools --check"; return 1
+  fi
+  names="$(jq -r '[.pools[].name] | join(", ")' <<<"$js")"
+  rest="${1#"$GATEWAY_OMP_PROVIDER"/}"; rest="${rest#ompgw-claude/}"; rest="${rest#ompgw/claude/}"
+  case "$rest" in anthropic/*|claude/*) rest="${rest#*/}" ;; esac
+  if [[ "$rest" == */* ]]; then
+    GATEWAY_POOL="${rest%%/*}"; GATEWAY_POOL_FROM="named in the model"
+  elif [ -n "$2" ]; then
+    GATEWAY_POOL="$2"; GATEWAY_POOL_FROM="$4"
+  else
+    GATEWAY_POOL="$(jq -r '.default_pool // empty' <<<"$js")"; GATEWAY_POOL_FROM="box default"
+  fi
+  if [ -z "$GATEWAY_POOL" ]; then
+    GATEWAY_POOL_VETO="$1 names no pool and gateway.default_pool is unset - the gateway refuses an unprefixed claude id; give the profile pool: or set gateway.default_pool in $(cel_config_file) (pools here: $names)"
+    return 1
+  fi
+  if ! jq -e --arg p "$GATEWAY_POOL" 'any(.pools[]; .name == $p)' <<<"$js" >/dev/null; then
+    GATEWAY_POOL_VETO="'$GATEWAY_POOL' ($GATEWAY_POOL_FROM) is no pool in gateway.pools (pools here: $names)"
+    return 1
+  fi
+  GATEWAY_POOL_OVERFLOW="${3:-$(jq -r '.default_overflow // empty' <<<"$js")}"
+  if [ -n "$GATEWAY_POOL_OVERFLOW" ]; then
+    if ! jq -e --arg p "$GATEWAY_POOL_OVERFLOW" 'any(.pools[]; .name == $p)' <<<"$js" >/dev/null; then
+      GATEWAY_POOL_VETO="overflow '$GATEWAY_POOL_OVERFLOW' is no pool in gateway.pools (pools here: $names)"; return 1
+    fi
+    # an overflow onto the pool itself is no overflow
+    [ "$GATEWAY_POOL_OVERFLOW" != "$GATEWAY_POOL" ] || GATEWAY_POOL_OVERFLOW=""
+  fi
+  read -r GATEWAY_POOL_USABLE GATEWAY_POOL_SIZE < <(jq -r --arg p "$GATEWAY_POOL" \
+    '.pools[] | select(.name == $p) | "\([.accounts[] | select(.usable)] | length) \(.accounts | length)"' <<<"$js")
+  if ! [ "${GATEWAY_POOL_USABLE:-0}" -gt 0 ] 2>/dev/null; then
+    GATEWAY_POOL_VETO="pool $GATEWAY_POOL ($GATEWAY_POOL_FROM) has no usable account (all disabled or unreadable) - cel gateway pools --check"
+    return 1
+  fi
+  return 0
+}
+
+# One row per claude credential in the vault: {file, id, prefix, pool};
+# pool is null for an account gateway.pools does not name.
+_gateway_pools_plan() { # <gateway_pools_json>
+  local f base hash acct prefix rows=""
+  for f in "$(gateway_auth_dir)"/claude-*.json; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"; hash="${base#claude-}"; hash="${hash%%-*}"
+    acct="$(_gateway_file_account "$f")"; acct="${acct#* * }"; acct="${acct:-${hash:0:6}}"
+    prefix="$(jq -r 'if type == "object" then (.prefix // "" | tostring) else "" end' "$f" 2>/dev/null)"
+    rows="$rows$(jq -nc --arg file "$base" --arg id "$acct" --arg pre "$prefix" --argjson P "$1" \
+      '{file: $file, id: $id, prefix: $pre, pool: ([$P.pools[] | select(any(.accounts[]; .id == $id)) | .name][0] // null)}')
+"
+  done
+  printf '%s' "$rows" | jq -sc '.'
+}
+
+# Refused - nothing patched, nothing written - while the check has a fault or
+# a claude account is in no pool: an unprefixed account would serve whatever
+# an agent asks for. A PATCH that fails leaves pools-applied.json unwritten,
+# so the gateway keeps serving unprefixed ids and every launch is unchanged.
+gateway_pools_apply() { # [--dry-run]
+  local dry=0; [ "${1:-}" != --dry-run ] || dry=1
+  local js plan unpooled line
+  js="$(gateway_pools_json)" || return 1
+  if [ "$(jq -r .set <<<"$js")" != true ]; then
+    c_err "no gateway.pools in $(cel_config_file) - nothing to apply (cel gateway pools --check)"; return 1
+  fi
+  if [ "$(jq -r .ok <<<"$js")" != true ]; then
+    while IFS= read -r line; do c_err "$line"; done < <(jq -r '.faults[].line' <<<"$js")
+    c_err "gateway.pools has a fault - nothing applied (cel gateway pools --check)"; return 1
+  fi
+  plan="$(_gateway_pools_plan "$js")" || return 1
+  [ "$(jq length <<<"$plan")" -gt 0 ] || { c_err "no claude account in the vault - nothing to apply"; return 1; }
+  unpooled="$(jq -r '[.[] | select(.pool == null) | .id] | join(", ")' <<<"$plan")"
+  if [ -n "$unpooled" ]; then
+    c_err "claude account(s) $unpooled in no pool - an unprefixed account would serve whatever an agent asks for; name each in gateway.pools - nothing applied"
+    return 1
+  fi
+  jq -r '.[] | "  claude \(.id): prefix \(if .prefix == "" then "-" else .prefix end) -> \(.pool)\(if .prefix == .pool then " (already)" else "" end)"' <<<"$plan"
+  if [ "$dry" = 1 ]; then
+    printf '  then: write %s, rewrite %s with force-model-prefix: true (an unprefixed claude id is refused), forget the kept model catalog\n' \
+      "$(gateway_pools_applied_file)" "$(gateway_config_file)"
+    printf '  dry run: nothing was changed\n'
+    return 0
+  fi
+  gateway_ready || { c_err "the gateway is not answering on $(gateway_url) - nothing applied (cel gateway status)"; return 1; }
+  local mk row file id pool body rc=0
+  mk="$(_gateway_mgmt_key)"
+  [ -n "$mk" ] || { c_err "no management key - cel gateway install"; return 1; }
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    file="$(jq -r .file <<<"$row")"; id="$(jq -r .id <<<"$row")"; pool="$(jq -r .pool <<<"$row")"
+    body="$(jq -nc --arg n "$file" --arg p "$pool" '{name: $n, prefix: $p}')"
+    # curl_direct (lib/common.sh): the management key never goes to a proxy
+    if printf 'Authorization: Bearer %s\n' "$mk" \
+        | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
+            -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
+      c_ok "claude $id: prefix '$pool'"
+    else
+      c_err "claude $id: management PATCH failed (is the gateway up? cel gateway status)"; rc=1
+    fi
+  done < <(jq -c '.[] | select(.prefix != .pool)' <<<"$plan")
+  if [ "$rc" != 0 ]; then
+    c_err "pools NOT applied: $(gateway_pools_applied_file) was not written and unprefixed ids are still served - fix the cause and run cel gateway pools --apply again"
+    return 1
+  fi
+  local f tmp; f="$(gateway_pools_applied_file)"
+  tmp="$(mktemp "$f.XXXXXX")" || return 1
+  # The prefixes before, by account id (never a file name: it holds the
+  # address), so they can be put back by hand (docs/gateway.md).
+  if ! jq -n --argjson plan "$plan" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
+        accounts: [$plan[] | {id, pool, prefix_before: .prefix}]}' >"$tmp" \
+     || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$f"; then
+    rm -f "$tmp"; c_err "could not write $f - pools NOT applied"; return 1
+  fi
+  _gateway_config_write || { c_err "could not rewrite $(gateway_config_file) - cel gateway refresh"; return 1; }
+  # Every bare claude id becomes pool ids: a changed catalog, not a loss.
+  gateway_catalog_forget
+  c_ok "pools applied: $(gateway_config_file) says force-model-prefix: true; launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
+}
+
+_gateway_pools_cmd() { # [--check] [--json] | --apply [--dry-run]
+  local json="" apply=0 dry="" a
   for a in "$@"; do
     case "$a" in
       --check) ;;
       --json) json=--json ;;
-      *) die "cel gateway pools: unknown option '$a' (--check, --json)" ;;
+      --apply) apply=1 ;;
+      --dry-run) dry=--dry-run ;;
+      *) die "cel gateway pools: unknown option '$a' (--check, --json, --apply, --dry-run)" ;;
     esac
   done
+  if [ "$apply" = 1 ]; then
+    [ -z "$json" ] || die "cel gateway pools: --apply takes no --json"
+    gateway_pools_apply $dry
+    return
+  fi
+  [ -z "$dry" ] || die "cel gateway pools: --dry-run goes with --apply"
   gateway_pools_check $json
 }
 
@@ -1453,6 +1675,11 @@ cel gateway - several subscriptions behind one loopback door
   cel gateway pools --check [--json] check gateway.pools in the box config:
                                      each pool's accounts, the default pool and
                                      overflow; each fault names its field
+  cel gateway pools --apply [--dry-run]
+                                     apply the pools: prefix each claude
+                                     account with its pool, then refuse
+                                     unprefixed claude ids; launches name
+                                     <pool>/<id>. --dry-run changes nothing
   cel gateway panel [--json]         the web panel's loopback URL, and the
                                      ssh tunnel that reaches it from a laptop
   cel gateway omp-scope [--check|--apply|--json]

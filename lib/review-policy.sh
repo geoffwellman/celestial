@@ -147,7 +147,7 @@ _REVIEW_JQ_GLOB='def review_glob_re:
 # The `review:` keys Celestial knows (lib/workspace.sh ws_review; extra here).
 # `post` is retired - cel doctor warns about it (doctor_review_post_line) -
 # and is tolerated here so a leftover one does not refuse every land.
-_REVIEW_KEYS_WS='["runtime","model","thinking","post","extra"]'
+_REVIEW_KEYS_WS='["runtime","model","thinking","post","extra","pool","overflow"]'
 _REVIEW_KEYS_REPO='["extra"]'
 
 # THE EXTRA REVIEWERS A REPO'S POLICY DECLARES, validated: a JSON array of

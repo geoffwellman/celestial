@@ -10,6 +10,7 @@ cel gateway status           # one row per account: provider, account id, org, p
 cel gateway login claude     # sign another subscription in (--no-browser: device flow)
 cel gateway logout <provider> <id>   # by account id
 cel gateway pools --check    # check gateway.pools in the box config (--json)
+cel gateway pools --apply    # serve each pool from its own accounts (--dry-run first)
 cel gateway panel            # the loopback management panel's URL and an ssh -L tunnel
 cel gateway refresh          # re-apply config, service and pi/omp model registrations (cel update runs it)
 cel gateway rotate-key       # a client-key rotation: accepted keys, old-key holders, restart plan
@@ -132,8 +133,50 @@ the default pool itself). It warns of a claude account in no pool and of a
 pool with no usable account. A box with no `gateway.pools` is valid: the
 check says pools are not set. `cel doctor` prints the same as one line, and
 `cel gateway status` adds a POOL column once pools are set. The check only
-reads the config and the vault: nothing is applied to the gateway yet, and
-agents are served exactly as before.
+reads the config and the vault: until the pools are applied, agents are served
+exactly as before.
+
+**Applying the pools.** `cel gateway pools --apply --dry-run` lists each claude
+account with the prefix it has and the pool it would get, and changes nothing.
+`cel gateway pools --apply` then:
+
+- sends one management `PATCH` per claude account setting its `prefix` to its
+  pool (the key on stdin, never through a proxy), so `<pool>/<id>` is served
+  only by that pool's accounts. Codex accounts are not touched;
+- writes `pools-applied.json` (0600, account ids and pools only) in the
+  gateway's state directory;
+- rewrites the config with `force-model-prefix: true`, so an unprefixed claude
+  id is refused (`unknown provider for model claude-...`) - Codex ids are still
+  served plain;
+- forgets the steward's kept model catalog: the bare claude ids become pool ids
+  on purpose.
+
+It refuses, changing nothing, while `--check` has a fault or a claude account is
+in no pool (it would serve whatever an agent asks for), and a PATCH that fails
+leaves `pools-applied.json` unwritten. Only that file turns the forced prefix on:
+pools in the box config alone, or a `cel update`, never do.
+
+From then on every launch names its pool. omp launches on `celgw/<pool>/<id>`,
+pi on `ompgw-claude/<pool>/<id>`, a reviewer on `review.pool` (in the
+workspace's `review:` block), core on `core.pool` in the box config's `core:`
+block, a profile on its `pool:` ([profiles](profiles.md)) - and each without one
+on `gateway.default_pool`. A pool spelled in an explicit `--model` wins, a
+sandbox's `--sandbox-models` names `<pool>/<id>`, and `cel profiles` says which
+pool, where it came from, the overflow and how many of its accounts are usable.
+A gateway Claude launch that resolves to no pool - or names one the box does not
+have, a stale `celgw/omp/<id>` included - is refused before a pane spawns. The
+pi and OMP model files register each pool's ids with the bare id's metadata,
+OpenCode's catalog lists them under `ompgw-claude`, and the steward's catalog
+watch counts `<pool>/<id>` as `<id>`, so applying is not read as lost models. A
+running agent keeps the id it was launched with: restart it to move it onto a
+pool. Run `cel gateway refresh` after applying to register the pool ids at once.
+
+**Undoing it.** Delete `pools-applied.json` and run `cel gateway refresh`: the
+config says `force-model-prefix: false` again and launches spell what they did
+before. The accounts keep their pool prefixes, so put each back to the
+`prefix_before` the file recorded (the `omp` prefix of `cel gateway omp-scope`)
+in the management panel (`cel gateway panel`) before deleting the file, then
+restart any agent launched on a pool id.
 
 **Rotating the client key (owner only).** A running agent keeps the key it
 was launched with, so the key is replaced in stages, with no downtime:
