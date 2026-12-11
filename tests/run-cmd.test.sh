@@ -945,6 +945,38 @@ test_without_pools_applied_every_launch_line_is_byte_identical_to_todays() {
   _pools_clean
 }
 
+# Before pools are applied a reviewer's sonnet is the newest BARE id the
+# gateway serves: a newer Sonnet listed only under omp/ (or under a pool
+# segment) is not what a bare launch is served, so it is never picked.
+test_reviewer_sonnet_before_pools_apply_counts_bare_ids_only() {
+  _pools_ws; _pools_config
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models) printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-9"},{"id":"work/claude-sonnet-6-0"}]}' ;;
+esac
+EOS
+  local out; out="$(_pools_launch reviewer)"
+  assert_contains "$out" "--model ompgw-claude/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A reviewer --model that spells a configured pool is refused by name until the
+# pools are applied: before that no account carries the pool, and the gateway
+# would answer the launch with an unknown model.
+test_reviewer_pool_spelled_model_is_refused_until_pools_apply() {
+  _pools_ws; _pools_config
+  local out rc=0
+  out="$(_pools_launch reviewer --model work/claude-sonnet-5-5)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a pool-spelled model launched before apply: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "pools are not applied on this gateway yet" || { _pools_clean; return 1; }
+  _pools_apply
+  out="$(_pools_launch reviewer --model work/claude-sonnet-5-5)"
+  assert_contains "$out" "--model ompgw-claude/work/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
 # a3: once applied, every launch path names its pool - the box default here,
 # a pool the explicit --model spells when it spells one.
 test_gateway_claude_launch_lines_name_their_pool_once_pools_apply() {
