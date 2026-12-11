@@ -171,6 +171,20 @@ watch counts `<pool>/<id>` as `<id>`, so applying is not read as lost models. A
 running agent keeps the id it was launched with: restart it to move it onto a
 pool. Run `cel gateway refresh` after applying to register the pool ids at once.
 
+**Claude Code through the gateway.** A `via: gateway` profile on
+`runtime: claude` reaches the gateway through Claude Code's own environment:
+`ANTHROPIC_BASE_URL` is the gateway and `ANTHROPIC_AUTH_TOKEN` is the gateway
+key, substituted by the pane at launch and never written to a file. Before pools
+are applied the model is the bare id the gateway serves today; once applied it is
+`<pool>/<id>`, and a launch that resolves to no pool is refused before a pane
+spawns. The launch's one `--settings` keeps the runtime's three hooks and carries
+the route's model env (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `_SONNET_`, `_HAIKU_`,
+`_FABLE_`, all in the same pool) and the session header
+`x-session-id`, the gateway's balancing key. Claude Code reads only the last
+`--settings`, so there is never a second one. A claude profile without
+`via: gateway` launches exactly as it always did. A claude gateway route cannot
+run in a sandbox yet; give that profile no `via: gateway`.
+
 **Undoing it.** Delete `pools-applied.json` and run `cel gateway refresh`: the
 config says `force-model-prefix: false` again and launches spell what they did
 before. The accounts keep their pool prefixes, so put each back to the

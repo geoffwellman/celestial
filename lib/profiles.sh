@@ -283,6 +283,10 @@ _profile_gateway_route_model() { # <name> [runtime]
   PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_POOL_NOTE=""
   # The runtime is passed, not read from PROFILE_RUNTIME: the reviewer path
   # routes a pi reviewer while PROFILE_RUNTIME still names the profile's own.
+  if [ "${2:-}" = claude ]; then
+    _profile_gateway_route_claude "$name"
+    return 0
+  fi
   if gateway_codex_model_p "$PROFILE_MODEL"; then
     _profile_gateway_route_codex "$name" "${2:-pi}"
     return 0
@@ -426,6 +430,51 @@ _profile_gateway_route_omp() { # <profile name>
   fi
   _profile_gateway_verdict "$name" "${PROFILE_POOL_NOTE:-via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts in the omp pool)}"
   return 0
+}
+
+# CLAUDE CODE THROUGH THE GATEWAY. Claude Code has no provider list: it
+# takes one --model id and reads its base URL and key from its environment, so
+# the route is a bare claude id (what a gateway with no pools serves today) or
+# <pool>/<id> once pools are applied - never a provider prefix. A pool spelled
+# in the model is refused until pools apply, as a reviewer's is (#559). Once
+# applied the pool is gateway_pool_for's; no pool resolves is a veto by name.
+_profile_gateway_route_claude() { # <profile name>
+  local name="$1" spelled="$PROFILE_MODEL" id="" pool="" models
+  case "$spelled" in
+    claude-*) id="$spelled" ;;
+    */claude-*) pool="${spelled%%/*}"; id="${spelled#*/}" ;;
+    *) PROFILE_VETO="claude via gateway serves claude models only (got '$spelled')" ;;
+  esac
+  if [ -z "$PROFILE_VETO" ] && ! gateway_installed; then
+    PROFILE_VETO="no gateway on this box - cel gateway install"
+  elif [ -z "$PROFILE_VETO" ] && ! gateway_ready; then
+    PROFILE_VETO="the gateway is not answering on $(gateway_url) - cel gateway status"
+  elif [ -z "$PROFILE_VETO" ] && gateway_pools_applied; then
+    if gateway_pool_for "$spelled" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
+      PROFILE_MODEL="$GATEWAY_POOL/$id"
+      PROFILE_GATEWAY_ACCOUNTS="$GATEWAY_POOL_USABLE"
+      PROFILE_POOL_NOTE="via gateway, pool $GATEWAY_POOL ($GATEWAY_POOL_FROM), $GATEWAY_POOL_USABLE of $GATEWAY_POOL_SIZE accounts usable"
+    else
+      PROFILE_VETO="$GATEWAY_POOL_VETO"
+    fi
+  elif [ -z "$PROFILE_VETO" ]; then
+    if [ -n "$pool" ]; then
+      PROFILE_VETO="$spelled names pool '$pool', but pools are not applied on this gateway yet (cel gateway pools --apply) - name no pool, or apply"
+    else
+      PROFILE_MODEL="$id"
+      PROFILE_GATEWAY_ACCOUNTS="$(gateway_usable_count claude 2>/dev/null || printf 0)"
+      [ "$PROFILE_GATEWAY_ACCOUNTS" -gt 0 ] 2>/dev/null \
+        || PROFILE_VETO="the gateway has no usable claude account (a disabled credential is not listed at all) - cel gateway login claude"
+    fi
+  fi
+  # The gateway must publish the id it will be sent, or the launch dies with
+  # "Unknown model" and looks like an agent thinking hard.
+  if [ -z "$PROFILE_VETO" ]; then
+    models="$(_gateway_models_json_raw)" \
+      && jq -e --arg m "$PROFILE_MODEL" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
+      || PROFILE_VETO="the gateway does not publish $PROFILE_MODEL (cel gateway status)"
+  fi
+  _profile_gateway_verdict "$name" "${PROFILE_POOL_NOTE:-via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts usable)}"
 }
 
 # QUOTA PREFLIGHT. A provider that is running dry is vetoed before the pane
