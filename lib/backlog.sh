@@ -309,7 +309,8 @@ _backlog_cache_put() { # <wsdir> <product> <backend> <items-json>
   [ -e "$f" ] || [ "$(jq -c . <<<"$4")" != "[]" ] || return 0
   mkdir -p "${f%/*}" 2>/dev/null || return 0
   tmp="$(mktemp "$f.tmp.XXXXXX" 2>/dev/null)" || return 0
-  if jq -nc --arg b "$3" --arg at "$(_backlog_now)" --argjson items "$4" '{backend: $b, at: $at, items: $items}' > "$tmp" 2>/dev/null; then
+  # The items on stdin, never as an argument (128 KiB cap, MAX_ARG_STRLEN).
+  if printf '%s' "$4" | jq -c --arg b "$3" --arg at "$(_backlog_now)" '{backend: $b, at: $at, items: .}' > "$tmp" 2>/dev/null; then
     mv -f -- "$tmp" "$f" 2>/dev/null || rm -f -- "$tmp"
   else
     rm -f -- "$tmp"

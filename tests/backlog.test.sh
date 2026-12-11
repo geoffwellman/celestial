@@ -204,16 +204,22 @@ test_backlog_backend_ignores_the_local_overlay() {
   rm -rf "$T"
 }
 
-# A long backlog still lists as JSON: past 128 KiB, a backlog handed to jq as
-# one argument fails with "Argument list too long", and the dashboard showed
-# the product's backlog as unavailable.
+# A long backlog still lists as JSON and still refreshes its cache: past
+# 128 KiB, a backlog handed to jq as one argument fails with "Argument list
+# too long" - the dashboard showed the product's backlog as unavailable, and
+# the cache it falls back on was never written.
 test_backlog_list_json_lists_a_backlog_longer_than_one_argument() {
   _bl_fixture
-  local why i out
+  local why i out cache="$W/.cel/products/shop/backlog.cache.json"
   why="$(head -c 6000 /dev/zero | tr '\0' 'w')"
   for i in $(seq 1 30); do _b add --title "item $i" --product shop --why "$why" >/dev/null; done
+  rm -f "$cache"
   out="$( (cd "$W" && cmd_backlog list --all --json) 2>"$T/err")" || { cat "$T/err"; rm -rf "$T"; return 1; }
   assert_eq "$(jq length <<<"$out")" 30 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq '.items | length' "$cache" 2>/dev/null)" 30 || { echo "list wrote no cache"; rm -rf "$T"; return 1; }
+  rm -f "$cache"
+  _b sync --all >/dev/null
+  assert_eq "$(jq '.items | length' "$cache" 2>/dev/null)" 30 || { echo "sync wrote no cache"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
