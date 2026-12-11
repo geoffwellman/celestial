@@ -165,24 +165,34 @@ _run_retry_overlay_args() { # <runtime> <role>
 # a role it does not name keeps the box's value. Before apply nothing is written
 # and no argument is added: the launch line is the one it was before pools.
 # A launch whose pool does not resolve is refused by name, before a pane spawns.
-_run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> <overflow> <where> <dry 0|1>
-  local rt="$1" agent="$2" ws="$3" model="$4" want="$5" over="$6" where="$7" dry="$8"
+_run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> <overflow> <where> <dry 0|1> [sandboxed 1]
+  local rt="$1" agent="$2" ws="$3" model="$4" want="$5" over="$6" where="$7" dry="$8" sandboxed="${9:-}"
   [ "$rt" = omp ] || return 0
   gateway_pools_applied || return 0
+  # An omp agent's subagent roles are not carried into a sandbox: a sandbox has no
+  # omp provider for a pool, and its model token names only --sandbox-models.
+  [ -z "$sandboxed" ] || die "cel agent start --sandbox: $agent is an omp agent with pools applied, and its subagents' pool roles cannot be carried into a sandbox yet - nothing was made"
   gateway_pool_for "$ws" "$model" "$want" "$over" "$where" \
     || die "cel agent start: the subagents of $agent need a pool: $GATEWAY_POOL_VETO - nothing was launched"
-  local pool="$GATEWAY_POOL" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp
+  local pool="$GATEWAY_POOL" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp models
   if [ -f "$box" ]; then
     map="$(yq -c '.modelRoles // {}' "$box" 2>/dev/null)" \
       && jq -e 'type == "object" and all(.[]; type == "string")' <<<"$map" >/dev/null \
       || die "cel agent start: $box: modelRoles must map each role to a model - nothing was launched"
   fi
   [ "$(jq length <<<"$map")" -gt 0 ] || return 0
+  # Every Claude role the overlay names must be one the pool serves: a missing
+  # one is refused here by name, not at the subagent's first call.
+  models="$(_gateway_models_json_raw)" || die "cel agent start: the subagent roles of $agent: the gateway's models could not be read - nothing was launched"
   while IFS=$'\t' read -r role value; do
     base="${value%%:*}"; suffix=""
     [ "$base" = "$value" ] || suffix=":${value#*:}"
     bare="$(gateway_model_bare_id "$base")"
-    case "$bare" in claude-*) value="$GATEWAY_OMP_PROVIDER/$pool/$bare$suffix" ;; esac
+    case "$bare" in claude-*)
+      jq -e --arg m "$pool/$bare" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
+        || die "cel agent start: the subagent role $role of $agent is $pool/$bare, which the gateway does not serve in pool $pool (cel gateway status) - nothing was launched"
+      value="$GATEWAY_OMP_PROVIDER/$pool/$bare$suffix" ;;
+    esac
     roles+="  $role: $(jq -Rn --arg v "$value" '$v')"$'\n'
   done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$map")
   file="$(_rex_subagent_overlay "$(_rex_file "$agent")")"
@@ -4613,7 +4623,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   _run_inbox_hook_args "$runtime" "$sandbox"
   _run_keep_model_args "$runtime"
   _run_retry_overlay_args "$runtime" "$role"
-  _run_subagent_overlay_args "$runtime" "$agent_name" "$(ws_name "$wsdir")" "$model" "$PROFILE_POOL_WANT" "$PROFILE_OVERFLOW_WANT" "$PROFILE_POOL_SOURCE" "$dry_run"
+  _run_subagent_overlay_args "$runtime" "$agent_name" "$(ws_name "$wsdir")" "$model" "$PROFILE_POOL_WANT" "$PROFILE_OVERFLOW_WANT" "$PROFILE_POOL_SOURCE" "$dry_run" "${sandbox:+1}"
 
   # Runtime-wide launch flags (agents.yaml launch_args) go ahead of the
   # role-injection args on every launch of that runtime.

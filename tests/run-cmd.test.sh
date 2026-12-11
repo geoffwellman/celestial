@@ -1041,8 +1041,31 @@ YAML
 {"id":"claude-fable-5","name":"Fable 5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000}]
 JSON
   export CEL_OMP_AGENT_DIR="$GWT/omp" CEL_REX_STATE="$GWT/rex" CEL_OMP_CATALOG_FILE="$GWT/catalog.json"
+  _subagent_gateway
 }
-_subagent_clean() { unset CEL_OMP_AGENT_DIR CEL_REX_STATE CEL_OMP_CATALOG_FILE; _pools_clean; }
+_subagent_clean() { unset CEL_OMP_AGENT_DIR CEL_REX_STATE CEL_OMP_CATALOG_FILE SUBAGENT_UNSERVED; _pools_clean; }
+# The gateway as the box serves it: before pools only bare and omp/ ids; once
+# applied, the pooled Claude ids the roles name. SUBAGENT_UNSERVED names one
+# pooled id the pool does not serve (the refusal test).
+_subagent_gateway() {
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  models)
+    if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
+      ids=""
+      for m in work/claude-opus-5-5 work/claude-sonnet-5-5 work/claude-haiku-5-5 work/claude-fable-5 personal/claude-opus-5-5; do
+        [ "$m" = "${SUBAGENT_UNSERVED:-}" ] || ids+="{\"id\":\"$m\"},"
+      done
+      printf '{"data":[%s]}\n' "${ids%,}"
+    else
+      printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-5"}]}'
+    fi ;;
+esac
+EOS
+  chmod +x "$GWT/gwstub"
+}
 # A herdr that answers the probes a launch makes and starts nothing, so a real
 # (not dry) launch runs to its agent start and writes what it writes.
 _subagent_herdr() {
@@ -1108,6 +1131,27 @@ test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
     || { echo "the pi launch is not on its pool model"; _subagent_clean; return 1; }
   # cel writes no subagent model for pi: its subagents take the parent's model
   ! grep -rqs 'subagents' "$GWT/pi" || { echo "a pi subagent setting was written"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_subagent_role_the_pool_does_not_serve_refuses_the_launch_by_name() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  export SUBAGENT_UNSERVED=work/claude-haiku-5-5
+  _subagent_launch gomp && { echo "a launch with a subagent role the pool does not serve was admitted"; _subagent_clean; return 1; }
+  assert_contains "$(cat "$T/launch.out")" "the subagent role task of widget-orch is work/claude-haiku-5-5, which the gateway does not serve in pool work" \
+    || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  ! grep -q 'agent start' "$T/herdr.log" || { echo "the agent was started"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written for the refused launch"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_pooled_omp_agent_is_refused_in_a_sandbox_and_writes_no_overlay() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  ( cd "$T" && cmd_run orchestrator --repo widget --profile gomp --sandbox fake --sandbox-models work/claude-opus-5-5 ) >"$T/launch.out" 2>&1 \
+    && { echo "a pooled omp agent went into a sandbox"; _subagent_clean; return 1; }
+  assert_contains "$(cat "$T/launch.out")" "nothing was made" || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  ! grep -q 'agent start' "$T/herdr.log" || { echo "a pane was started for the sandboxed launch"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written for the sandboxed launch"; _subagent_clean; return 1; }
   _subagent_clean
 }
 
