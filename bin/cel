@@ -470,7 +470,12 @@ cel - the celestial plane
                                 owner only except --status
   cel gateway refresh           re-apply the proxy config, service and pi/omp
                                 model registrations (cel update runs it)
-  cel gateway logout <provider> <id>  drop one account from the vault
+  cel gateway logout <provider> <id>  drop one account from the vault, by the
+                                ACCOUNT id status prints (an organisation id
+                                naming two seats is refused)
+  cel gateway pools --check [--json]
+                                check gateway.pools (named account pools) and
+                                the default pool and overflow in the box config
   cel gateway panel [--json]    the web panel's loopback URL and the ssh tunnel
                                 that reaches it from a laptop (never the key)
   cel gateway pi-models [--list] [--json] [--refresh]
