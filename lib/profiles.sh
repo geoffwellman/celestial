@@ -453,7 +453,7 @@ _profile_gateway_route_claude() { # <profile name>
   elif [ -z "$PROFILE_VETO" ] && ! gateway_ready; then
     PROFILE_VETO="the gateway is not answering on $(gateway_url) - cel gateway status"
   elif [ -z "$PROFILE_VETO" ] && gateway_pools_applied; then
-    if gateway_pool_for "$spelled" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
+    if gateway_pool_for "${PROFILE_POOL_WS:-}" "$spelled" "${PROFILE_POOL_WANT:-}" "${PROFILE_OVERFLOW_WANT:-}" "${PROFILE_POOL_SOURCE:-}"; then
       PROFILE_MODEL="$GATEWAY_POOL/$id"
       PROFILE_GATEWAY_ACCOUNTS="$GATEWAY_POOL_USABLE"
       PROFILE_POOL_NOTE="via gateway, pool $GATEWAY_POOL ($GATEWAY_POOL_FROM), $GATEWAY_POOL_USABLE of $GATEWAY_POOL_SIZE accounts usable"
