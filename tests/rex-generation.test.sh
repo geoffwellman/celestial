@@ -88,9 +88,11 @@ case "$*" in
     [ -n "$bb" ] || exit 1
     if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
       if [ "$k" = shell ]; then
+        # as real Rex reports a restored shell: child and foreground the same process
         fg="$p" fn=zsh; if [ -s "$S/busy.$b" ]; then fg=$((p + 1)) fn="$(cat "$S/busy.$b")"; fi
-        jq -n --argjson p "$p" --argjson f "$fg" --arg fn "$fn" \
-          '{last_exit:null, child:{pid:$p, name:"zsh", path:"/usr/bin/zsh"}, foreground:{pid:$f, name:$fn}}'
+        jq -n --argjson p "$p" --argjson f "$fg" --arg fn "$fn" --argjson u "$(id -u)" --arg user "$(id -un)" \
+          'def proc($p; $n): {pid:$p, user_id:$u, user:$user, name:$n, path:("/usr/bin/" + $n), invoked_path:("/usr/bin/" + $n), argv0:("/usr/bin/" + $n), cwd:"/"};
+           {last_exit:null, child:proc($p; "zsh"), foreground:proc($f; $fn), home:"/home/fixture"}'
       else jq -n --argjson p "$p" '{child:{pid:$p, name:"runtime"},foreground:{pid:$p, name:"runtime"},last_exit:null}'; fi
     else printf '{"last_exit":{"exit_code":0}}\n'; fi ;;
   'block close '*)

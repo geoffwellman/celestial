@@ -116,6 +116,7 @@ NODE
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 const root = process.env.RR_T;
 let args = process.argv.slice(2);
@@ -197,8 +198,9 @@ if (cmd === 'gh') {
     // it restored - a fresh login shell, last exit null; restoredBusy puts a
     // program in front of it
     else if(state.restoredShell) {
-      const sh={pid:state.restoredShell,name:'zsh',path:'/usr/bin/zsh',cwd:state.cwd};
-      emit({last_exit:null,child:sh,foreground:state.restoredBusy?{pid:state.restoredShell+1,name:'vim',cwd:state.cwd}:sh,home:process.env.HOME});
+      const proc=(pid,name)=>({pid,user_id:process.getuid(),user:os.userInfo().username,name,path:'/usr/bin/'+name,invoked_path:'/usr/bin/'+name,argv0:'/usr/bin/'+name,cwd:state.cwd});
+      const sh=proc(state.restoredShell,'zsh');
+      emit({last_exit:null,child:sh,foreground:state.restoredBusy?proc(state.restoredShell+1,'vim'):sh,home:process.env.HOME});
     }
     else {
       const stopped={home:process.env.HOME};

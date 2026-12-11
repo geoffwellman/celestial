@@ -18,9 +18,10 @@
 # appended to $FAKE_REX_DIR/calls (one argv per line, NUL-free).
 # `restart` plays a Rex server restart as real Rex does it: every program
 # ends, and every session, window and block comes back under the same ids,
-# each block running a fresh real process reported as the user's idle login
-# shell - last_exit null, child and foreground that same process, named
-# zsh (FAKE_REX_SHELL), /usr/bin/zsh. A file $FAKE_REX_DIR/bgjob.<block-id>
+# each block running a fresh real process in the block's directory, reported
+# as real Rex reports the user's idle login shell there: last_exit null, and
+# child and foreground the same process object (pid, user, name zsh -
+# FAKE_REX_SHELL - path /usr/bin/zsh, cwd). A file $FAKE_REX_DIR/bgjob.<block-id>
 # makes that block's restored shell one with a background job (a real child
 # process); a file $FAKE_REX_DIR/busy.<block-id> holding a program's name
 # reports that program in front of its shell (another foreground pid).
@@ -43,12 +44,16 @@ opt() { # <flag> args... -> value
   while [ $# -gt 0 ]; do [ "$1" = "$f" ] && { printf '%s' "${2:-}"; return 0; }; shift; done
   return 1
 }
-spawn() { # <block> <cwd> cmd... -> records the pid
+spawn() { # <block> <cwd> cmd... -> records the pid and the block's directory
   local b="$1" cwd="$2" pid; shift 2
   # The terminal's program must not inherit the state lock.
   (exec {lock}>&-; cd "$cwd" && exec "$@") </dev/null >/dev/null 2>&1 &
   pid=$!
-  jq --arg b "$b" --argjson p "$pid" '.pids[$b] = $p' "$st" | save
+  jq --arg b "$b" --argjson p "$pid" --arg c "$cwd" '.pids[$b] = $p | .cwds[$b] = $c' "$st" | save
+}
+proc_json() { # <pid> <name> <cwd> -> a process as Rex reports one
+  jq -nc --argjson p "$1" --arg n "$2" --arg c "$3" --argjson u "$(id -u)" --arg user "$(id -un)" \
+    '{pid:$p,user_id:$u,user:$user,name:$n,path:("/usr/bin/" + $n),invoked_path:("/usr/bin/" + $n),argv0:("/usr/bin/" + $n),cwd:$c}'
 }
 window_label() { # window new's positional LABEL, before --
   shift 2
@@ -129,10 +134,10 @@ case "${1:-} ${2:-}" in
       || { echo "Error: block target \"$b\" not found" >&2; exit 3; }
     p="$(jq -r --arg b "$b" '.pids[$b] // empty' "$st")"
     if alive "$p" && jq -e --arg b "$b" '.shells[$b] == true' "$st" >/dev/null; then
-      sh="${FAKE_REX_SHELL:-zsh}" fg="$p" fn="${FAKE_REX_SHELL:-zsh}"
-      if [ -s "$d/busy.$b" ]; then fn="$(cat "$d/busy.$b")"; fg=$((p + 1)); fi
-      jq -nc --argjson p "$p" --argjson f "$fg" --arg sh "$sh" --arg fn "$fn" \
-        '{last_exit:null,child:{pid:$p,name:$sh,path:("/usr/bin/" + $sh)},foreground:{pid:$f,name:$fn},home:"/home/fixture"}'
+      cwd="$(jq -r --arg b "$b" '.cwds[$b] // "/"' "$st")"
+      child="$(proc_json "$p" "${FAKE_REX_SHELL:-zsh}" "$cwd")" fg="$child"
+      [ ! -s "$d/busy.$b" ] || fg="$(proc_json $((p + 1)) "$(cat "$d/busy.$b")" "$cwd")"
+      jq -nc --argjson c "$child" --argjson f "$fg" '{last_exit:null,child:$c,foreground:$f,home:"/home/fixture"}'
     elif alive "$p"; then
       p="${FAKE_REX_CHILD_PID:-$p}"
       jq -nc --argjson p "$p" '{last_exit:null,child:{pid:$p,name:"runtime"},foreground:{pid:$p,name:"runtime"},home:"/home/fixture"}'
@@ -151,12 +156,13 @@ case "${1:-} ${2:-}" in
   "restart "*)
     for b in $(jq -r '.sessions[].windows[].layers[].blocks[].block_id' "$st"); do
       kill_block "$b"
+      cwd="$(jq -r --arg b "$b" '.cwds[$b] // "/"' "$st")"
       if [ -e "$d/bgjob.$b" ]; then
-        spawn "$b" / /bin/sh -c 'sleep 300 & wait'
+        spawn "$b" "$cwd" /bin/sh -c 'sleep 300 & wait'
         p="$(jq -r --arg b "$b" '.pids[$b]' "$st")"
         for ((i = 0; i < 50; i++)); do [ -n "$(cat /proc/"$p"/task/*/children 2>/dev/null)" ] && break; sleep 0.05; done
       else
-        spawn "$b" / sleep 300
+        spawn "$b" "$cwd" sleep 300
       fi
       jq --arg b "$b" '.shells[$b] = true' "$st" | save
     done ;;
