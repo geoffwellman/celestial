@@ -45,7 +45,7 @@ _steward_reading_fresh() {
 _steward_refreshes_alive() { # <cache dir>
   local p n=0
   for p in /proc/[0-9]*; do
-    case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *"quota --refresh-if-due"*) ;; *) continue ;; esac
+    case "$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" in *"quota --refresh-if-due"*) ;; *) continue ;; esac
     grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null && n=$((n + 1))
   done
   printf '%s' "$n"
