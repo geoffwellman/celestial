@@ -5,6 +5,7 @@ source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"   # sp_snapshot
 source "$CEL_ROOT/tests/lib/ports.sh"
 source "$CEL_ROOT/tests/lib/mail-record.sh"
+source "$CEL_ROOT/tests/lib/quota-stub.sh"   # the subscription fixture and its provider stub
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # THE STEP AS THE TICK RUNS IT. The subscription, usage-pace, root-mail and
@@ -22,6 +23,42 @@ _step() { # <name> [NAME=VALUE...]
   done
   env PATH="$T/bin:$PATH" CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" CEL_STEWARD_STATE="$_STEWARD_STATE" "$@" \
     "$CEL_ROOT/bin/cel" steward --step "$name"
+}
+
+# A STORED READING, STAMPED NOW. A tick starts a read of the providers
+# (quota_refresh_behind) when the stored reading is missing or due, and that read
+# is the providers' own - it would race the answer under test. The steward reads
+# no part of the stored reading (cel quota does), and these fixtures answer from
+# the subscription files they write, so a reading stamped now stands in and the
+# tick starts no read. The one test that wants a read stores none (below).
+_steward_reading_fresh() {
+  local d="${CEL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel}"
+  export CEL_QUOTA_REFRESH_SECS=86400
+  mkdir -p "$d"
+  jq -nc --argjson at "$(date +%s)" \
+    '{at: $at, doc: {subscriptions: [], balances: [], orch_pool: null, gateway: []}, pool_view: null, failed: null}' \
+    > "$d/quota-reading.json"
+}
+
+# How many `cel quota --refresh-if-due` reads are running that this cache directory
+# started. Asked of /proc, never waited for.
+_steward_refreshes_alive() { # <cache dir>
+  local p n=0
+  for p in /proc/[0-9]*; do
+    case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *"quota --refresh-if-due"*) ;; *) continue ;; esac
+    grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null && n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+
+# Waits, bounded, until a read holds the refresh lock: the moment a second tick
+# could start a second read by mistake. Fails when none takes it.
+_steward_wait_lock_held() { # <lock file>
+  local i=0
+  until [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 300 ] || return 1
+    sleep 0.1
+  done
 }
 
 # The dedup window is what separates a reminder from spam: first call for a
@@ -252,6 +289,7 @@ subscription_usage() {
       extra: {state: "enabled", reason: ""}}'
 }
 EOF
+  _steward_reading_fresh
 }
 
 test_steward_warns_once_about_a_subscription_window_over_the_threshold() {
@@ -324,6 +362,7 @@ _subscription_accounts() { :; }
 subscription_list() { cat "$T/subs.json"; }
 _cpa_gateway_states() { cat "$T/states.json"; }
 EOF
+  _steward_reading_fresh
 }
 _pool_steward_reading() { # <one 5h pct> <two 5h pct>; three has room
   jq -nc --argjson a "$1" --argjson b "$2" --arg r1 "$POOL_R1" --arg r2 "$POOL_R2" '
@@ -374,6 +413,46 @@ test_steward_raises_no_pool_item_while_pools_are_not_applied() {
   assert_eq "$(jq -s '[.[] | select(.fp == "pool-work")] | length' "$f")" 1
   unset CEL_GATEWAY_STATE CEL_CONFIG_FILE
   rm -rf "$T"
+}
+
+# THE STEWARD STARTS ONE READ WHERE NONE IS STORED, AND NO SECOND WHILE IT RUNS.
+# A box where only the steward runs has no stored reading, so its subscriptions
+# step asks quota_refresh_behind, and one `cel quota --refresh-if-due` starts
+# behind the tick's answer. The fixture's HOME holds the credentials and the stub
+# stands for both providers, so that read reaches only the stub, and the reading
+# it publishes carries the stub's windows. A second tick while the read holds the
+# lock starts none; once it has finished, exactly one read's requests went out.
+test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs() {
+  have flock || return 0
+  _quota_setup
+  _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)"
+  printf '1500\n' > "$T/delay"
+  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
+  mkdir -p "$T/alpha" "$CEL_INBOX_DIR"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
+  CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
+  # the steward's own account reads are none here: the only provider reads are the
+  # refresh's, and those go through the stub. The manifest names no balance.
+  printf '_subscription_accounts() { :; }\n' > "$T/stubs.sh"
+  printf 'providers: {}\n' > "$T/manifest.yaml"
+  export CEL_MANIFEST="$T/manifest.yaml"
+  local lock="$CEL_CACHE/quota-refresh.lock" reading="$CEL_CACHE/quota-reading.json" i=0
+  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 0 || return 1
+  _step subscriptions >/dev/null 2>&1
+  _steward_wait_lock_held "$lock" || { echo "the first tick started no read"; return 1; }
+  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 1 || return 1
+  _step subscriptions >/dev/null 2>&1
+  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 1 || return 1
+  while [ "$i" -lt 300 ] && { [ ! -s "$reading" ] || [ "$(_steward_refreshes_alive "$CEL_CACHE")" != 0 ]; }; do
+    i=$((i + 1)); sleep 0.1
+  done
+  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 0 || return 1
+  assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct] | sort' "$reading")" '[9,16,16,41,41,62]' || return 1
+  # one read: a request for each Claude login and for the Codex one
+  assert_eq "$(wc -l < "$T/hits" | tr -d ' ')" 3
+  _quota_stub_stop
+  _quota_teardown
 }
 
 # ── services ─────────────────────────────────────────────────────────────────
@@ -764,6 +843,7 @@ _reset_fixture() {
   export CEL_SUB_ANTHROPIC_URL="http://127.0.0.1:1/api/oauth/usage"
   _subscription_accounts() { printf 'claude\tpi\tfixture-token\n'; }
   declare -f _subscription_accounts > "$T/stubs.sh"
+  _steward_reading_fresh
 }
 _reset_reading() { # <window> <used-pct> <seconds-to-reset>: pi's reading, taken just now
   RESET_AT=$(( $(date +%s) + $3 ))
@@ -974,6 +1054,7 @@ _stk_fixture() {
     "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" "$real_git" > "$T/bin/git"
   chmod +x "$T/bin/"*
   export PATH="$T/bin:$PATH"
+  _steward_reading_fresh
 }
 
 # Every step of the tick, in the tick's order (yaml_warm first, the fleet
