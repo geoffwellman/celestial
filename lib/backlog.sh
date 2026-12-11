@@ -696,7 +696,9 @@ _backlog_do_list() {
     items="$(jq -c --argjson st "$st" --arg p "$p" --argjson all "$BL_ALL" \
       'map(select($st == null or (.status as $s | $st | index($s)) != null) | if $all == 1 then . + {product: $p} else . end)' <<<"$items")"
     if [ "$BL_JSON" = 1 ]; then
-      all="$(jq -c --argjson a "$all" --argjson i "$items" -n '$a + $i')"
+      # On stdin, never as an argument: one argument is capped at 128 KiB
+      # (MAX_ARG_STRLEN), and a long backlog passes that.
+      all="$(printf '%s\n%s\n' "$all" "$items" | jq -sc 'add')"
     elif [ "$items" = "[]" ]; then
       [ "$BL_ALL" = 1 ] || printf "%s's backlog has no items%s\n" "$p" "${BL_STATUS:+ that are $BL_STATUS}"
     else

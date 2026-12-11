@@ -204,6 +204,19 @@ test_backlog_backend_ignores_the_local_overlay() {
   rm -rf "$T"
 }
 
+# A long backlog still lists as JSON: past 128 KiB, a backlog handed to jq as
+# one argument fails with "Argument list too long", and the dashboard showed
+# the product's backlog as unavailable.
+test_backlog_list_json_lists_a_backlog_longer_than_one_argument() {
+  _bl_fixture
+  local why i out
+  why="$(head -c 6000 /dev/zero | tr '\0' 'w')"
+  for i in $(seq 1 30); do _b add --title "item $i" --product shop --why "$why" >/dev/null; done
+  out="$( (cd "$W" && cmd_backlog list --all --json) 2>"$T/err")" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq length <<<"$out")" 30 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_backlog_absent_config_behaves_as_today() {
   _bl_fixture "$TOOLS"
   local out
