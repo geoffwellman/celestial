@@ -8,8 +8,8 @@ opencode_validate_config() { # tag rolefile configfile [expected-baseURL]; read-
   local tag="$1" rolefile="$2" configfile="$3" base="${4:-}"
   [[ "$tag" =~ ^[a-zA-Z0-9_-]+$ && "$rolefile" = /* && "$configfile" = /* ]] || { printf 'OpenCode requires an explicit tag and absolute scoped paths\n' >&2; return 1; }
   if [ -z "$base" ]; then
-    declare -F gateway_url >/dev/null || { printf 'OpenCode validation requires the canonical gateway URL\n' >&2; return 1; }
-    base="$(gateway_url)/v1" || return 1
+    declare -F gateway_client_url >/dev/null || { printf 'OpenCode validation requires the canonical gateway URL\n' >&2; return 1; }
+    base="$(gateway_client_url)/v1" || return 1
   fi
   node "$CEL_ROOT/tools/opencode/config.mjs" --validate "$configfile" "cel-$tag" "$rolefile" "$CEL_ROOT/tools/opencode/plugin" "$base"
 }
@@ -38,7 +38,7 @@ opencode_validate_requested_selection() { # wsdir tag rolefile configfile provid
   fi
   printf '%s' "$selection" | node "$CEL_ROOT/tools/opencode/sync.mjs" --validate-selection \
     --workspace-dir "$wsdir" --agent "$alias" --plugin-file "$CEL_ROOT/tools/opencode/plugin" \
-    --base-url "$(gateway_url)/v1"
+    --base-url "$(gateway_client_url)/v1"
 }
 
 opencode_validate_session() { # native-id cwd scoped-agent [wsdir] [configfile]; read-only
@@ -130,7 +130,7 @@ PY
     if [ -n "$config" ]; then
       printf '%s' "$stored" | node "$CEL_ROOT/tools/opencode/sync.mjs" --validate-selection \
         --workspace-dir "$wsdir" --agent "$alias" --plugin-file "$CEL_ROOT/tools/opencode/plugin" \
-        --base-url "$(gateway_url)/v1" || exit 1
+        --base-url "$(gateway_client_url)/v1" || exit 1
     fi
   )
 }

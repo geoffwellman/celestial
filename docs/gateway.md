@@ -205,6 +205,34 @@ pool. Run `cel gateway refresh` after applying to register the pool ids at once.
 instead. Only the owner applies: the verb and the guard both refuse an agent, and
 `--apply --dry-run` is refused to agents as well.
 
+**The door (the pool fence).** A launch that names its workspace's pool is
+routing, not a fence: one gateway key reaches every pool, so an agent's
+`/model`, an omp subagent's per-call model or a hand-written file could name
+the other pool. Once pools are applied, every client goes through
+`cel-gateway-door` instead: a box service on loopback (`gateway.door_port`,
+8319 by default), watched by the steward like the gateway, in front of it. Each
+workspace gets its own door token (minted once, 0600 under the gateway's state
+directory, never in a launch line or log), and agents get that token, not the
+gateway key. The door's policy (`door/policy.json`, token hashes only) maps each
+token to its workspace's pool. A request whose model is `<pool>/<id>` with
+another pool is refused before it reaches the gateway, in the client's own
+error shape: `vhs's agents bill pool work; this request names
+personal/claude-opus-5-5`. An unprefixed claude id is refused `pool_required`.
+A workspace not on the map, and core, follow the order above. A full pool's
+429 passes through with its text naming the pool; nothing is retried and
+nothing overflows. Everything else streams through unchanged. Before pools are
+applied the door is not in the path: launch lines are byte-identical to
+before. Applying refuses while the door does not answer, and an applied launch
+is refused before a pane spawns while it is down. `cel gateway status` and
+`cel doctor` say whether it is up.
+
+The fence holds for clients that go through it, which is every agent Celestial
+launches. Everything runs as one OS user, so a process that reads the gateway
+key (`<state>/api-key`) or another workspace's token can still call the gateway
+or the door directly: the door keeps honest agents on their pool, it is not a
+security boundary against a process trying to get out. CLIProxyAPI 8.0.29 has no
+per-client-key pool binding of its own, which is why the door exists.
+
 **Saving the pools (owner only).** `cel gateway pools set` takes the whole pool
 settings as JSON, from `--file` or stdin:
 

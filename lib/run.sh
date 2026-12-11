@@ -3147,19 +3147,33 @@ _run_gateway_env() { # <runtime> <agent-name> [require-key] [session-id] mutates
   local session_id="${4:-${CEL_SESSION_ID:-$agent_name}}"
   # Both runtimes read the CLIProxyAPI api-key file; the gateway answers omp's
   # own `auth-gateway token` with 401.
-  local key_file; key_file="$(_gateway_key_file)"
-  if [ "$require_key" = 1 ] && { [ ! -r "$key_file" ] || [ ! -s "$key_file" ]; }; then
-    die "gateway API key file is missing, empty, or unreadable - cel gateway install"
-  fi
-  # K=V words for the launch's `env` prefix, NOT an `export`: the token is a
-  # substitution the pane evaluates, scoped to the launched process. The agent
-  # root is pinned by _run_launch_env from the same resolvers the models
-  # writers use, so the file written and the file loaded cannot disagree.
-  token="\"\$(cat '$key_file')\""
+  local key_file base
+  key_file="$(_gateway_key_file)"
   printf -v session_var 'CEL_SESSION_ID=%q' "$session_id"
+  base="$(gateway_client_url)"
+  if gateway_pools_applied; then
+    # THE DOOR. The client's bearer is this launch's workspace door token, read
+    # by the pane from its file when it starts: neither the value nor the
+    # gateway key is written into a launch word. A launch whose door does not
+    # answer is refused before any pane spawns - it never falls back to the key.
+    [ -n "${PROFILE_POOL_WS:-}" ] \
+      || die "cel run: this launch has no workspace to name its gateway door token - nothing was launched"
+    gateway_door_ready \
+      || die "the gateway door is not answering on $(gateway_door_url) - cel gateway status (an applied launch goes through it; nothing was launched)"
+    token="\"\$(cat '$(gateway_door_token_file "$PROFILE_POOL_WS")')\""
+  else
+    if [ "$require_key" = 1 ] && { [ ! -r "$key_file" ] || [ ! -s "$key_file" ]; }; then
+      die "gateway API key file is missing, empty, or unreadable - cel gateway install"
+    fi
+    # K=V words for the launch's `env` prefix, NOT an `export`: the token is a
+    # substitution the pane evaluates, scoped to the launched process. The agent
+    # root is pinned by _run_launch_env from the same resolvers the models
+    # writers use, so the file written and the file loaded cannot disagree.
+    token="\"\$(cat '$key_file')\""
+  fi
   if [ "$runtime" = claude ]; then
     _GATEWAY_SESSION_ID="$session_id"
-    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_url)" "ANTHROPIC_AUTH_TOKEN=$token" "$session_var")
+    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$base" "ANTHROPIC_AUTH_TOKEN=$token" "$session_var")
     return 0
   fi
   GATEWAY_ENV=("OMP_GATEWAY_TOKEN=$token" "$session_var")
@@ -3174,7 +3188,7 @@ _GATEWAY_SESSION_ID=""
 # masked, so a dry line shows what is sent without the key.
 _run_gateway_env_mask() { # <runtime> mutates GATEWAY_ENV (for a dry launch line)
   if [ "$1" = claude ]; then
-    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_url)" "ANTHROPIC_AUTH_TOKEN=****" "CEL_SESSION_ID=****")
+    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_client_url)" "ANTHROPIC_AUTH_TOKEN=****" "CEL_SESSION_ID=****")
   else
     GATEWAY_ENV=("OMP_GATEWAY_TOKEN=****" "CEL_SESSION_ID=****")
   fi
@@ -3209,6 +3223,12 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
 _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-models] [session-id]
   local runtime="$1" agent_name="$2" require_key="${3:-1}" write_models="${4:-1}" session_id="${5:-}"
   GATEWAY_ENV=()
+  # Applied pools: the launch's door token must be on disk before its pane reads
+  # it, and the policy must name it. A dry run writes nothing.
+  if gateway_pools_applied && [ "$write_models" = 1 ]; then
+    gateway_door_token_ensure "${PROFILE_POOL_WS:-}" \
+      || die "cel run: cannot write the gateway door's token and policy (gateway.pools) - nothing was launched"
+  fi
   # Before anything is written: pi and omp roots that overlap refuse the launch.
   case "$runtime" in pi|omp) agent_roots_check "$runtime" || die "launch refused: pi and omp agent roots overlap" ;; esac
   if [ "${PROFILE_VIA:-}" != gateway ]; then

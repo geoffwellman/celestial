@@ -1,0 +1,843 @@
+//! `cel gateway-door`: the pool fence in front of the model gateway
+//! (docs/gateway.md "The door"; design CEL-b89-gateway-pools section 3).
+//!
+//! * Listens on 127.0.0.1 only (`--port`). Once pools are applied, every client
+//!   of the gateway reaches it through here with its door token as the bearer -
+//!   one per workspace, in `<state>/door/tokens/` (0600). The gateway key never
+//!   reaches a client: this process reads it from the gateway's own key file
+//!   (`<state>/api-key`) for each request, so a rotation needs no restart.
+//! * The door token is looked up in `<state>/door/policy.json`, which cel
+//!   writes (the caller's workspace and the pool its agents bill). An unknown
+//!   bearer, the gateway key included, gets 401.
+//! * A model request is judged before the gateway sees it (`policy::judge`): a
+//!   caller of one pool naming another is refused 403, a bare claude id 400
+//!   pool_required, a body naming two models or no JSON object 400. Other
+//!   requests pass through unchanged. Only POST to a model endpoint and GET
+//!   /v1/models are forwarded.
+//! * A pooled request the gateway answers 429 gets its text made to name the
+//!   pool (`shape::pool_429_body`). Nothing is retried and nothing overflows.
+//! * Responses stream through frame by frame; only a pooled 429 is read whole.
+
+pub mod policy;
+pub mod shape;
+
+use bytes::Bytes;
+use cel_proxy::{endpoint_ok, forward_query, loopback_only, send_upstream};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::header::{HeaderValue, CONTENT_TYPE};
+use hyper::http::request::Parts;
+use hyper::{HeaderMap, Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use policy::{judge, Policy, Verdict};
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The gateway the door forwards to when `--gateway` is not given (CLIProxyAPI's default).
+pub const DEFAULT_GATEWAY: &str = "http://127.0.0.1:8317";
+/// The policy, relative to the gateway state dir.
+pub const POLICY_FILE: &str = "door/policy.json";
+/// The gateway's own api-key file, relative to the gateway state dir.
+pub const KEY_FILE: &str = "api-key";
+
+/// Connections served at once; more wait for a slot.
+const MAX_CONNS: usize = 32;
+/// The largest request body judged (a model request is read whole to be judged).
+const MAX_BODY: usize = 6 << 20;
+/// The largest 429 body read whole, to be rewritten.
+const PAGE_MAX: usize = 64 << 10;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(60);
+/// The message when the door cannot serve (details on stderr).
+const UNAVAILABLE: &str = "the model door is unavailable";
+/// Response headers the door does not pass on from the gateway.
+const HOP_BY_HOP: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "upgrade",
+    "trailer",
+    "te",
+    "proxy-connection",
+];
+
+/// Where the door keeps what it reads, and the gateway it forwards to.
+pub struct Cfg {
+    /// The gateway state dir: the key file, and `door/policy.json`.
+    pub state: PathBuf,
+    /// The gateway's host:port.
+    pub gateway_host: String,
+}
+
+type Body = BoxBody<Bytes, hyper::Error>;
+
+fn full(b: impl Into<Bytes>) -> Body {
+    Full::new(b.into()).map_err(|never| match never {}).boxed()
+}
+
+fn refuse(code: StatusCode, body: String) -> Response<Body> {
+    let mut r = Response::new(full(body));
+    *r.status_mut() = code;
+    r.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    r
+}
+
+/// A response after which the connection closes, saying so: used when the
+/// request body was not read, so the connection cannot serve another.
+fn closing(mut r: Response<Body>) -> Response<Body> {
+    r.headers_mut()
+        .insert("connection", HeaderValue::from_static("close"));
+    r
+}
+
+fn unauthorized(path: &str) -> Response<Body> {
+    closing(refuse(
+        StatusCode::UNAUTHORIZED,
+        shape::error_body(path, "authentication_error", "unauthorized", "unauthorized"),
+    ))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string)
+}
+
+/// Runs blocking file work off the async workers.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+/// The policy as it is on disk now, read at each request.
+async fn load_policy(cfg: &Cfg) -> Result<Policy, String> {
+    let path = cfg.state.join(POLICY_FILE);
+    let text = blocking(move || std::fs::read_to_string(path))
+        .await
+        .ok_or("the policy read did not finish")?
+        .map_err(|e| format!("cannot read the policy: {e}"))?;
+    Policy::parse(&text)
+}
+
+/// The gateway key, read at each forward so a rotation is picked up at once.
+async fn gateway_key(cfg: &Cfg) -> Option<String> {
+    let path = cfg.state.join(KEY_FILE);
+    blocking(move || std::fs::read_to_string(path))
+        .await?
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+}
+
+async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path().to_string();
+    if parts.method == Method::GET && path == "/healthz" {
+        return Response::new(full("ok\n"));
+    }
+    let Some(token) = bearer(&parts.headers) else {
+        return unauthorized(&path);
+    };
+    let policy = match load_policy(&cfg).await {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("cel gateway-door: {why} - refusing every request");
+            return closing(refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                shape::error_body(&path, "api_error", "unavailable", UNAVAILABLE),
+            ));
+        }
+    };
+    let Some(caller) = policy.caller_for(&token).cloned() else {
+        return unauthorized(&path);
+    };
+    if let Err(why) = route_ok(&parts.method, &parts.uri, &path) {
+        return closing(refuse(
+            StatusCode::NOT_FOUND,
+            shape::error_body(&path, "not_found_error", "not_found", &why),
+        ));
+    }
+    if parts.method == Method::GET {
+        return forward(&cfg, &parts, Method::GET, Bytes::new(), None).await;
+    }
+    if hyper::body::Body::size_hint(&body).lower() > MAX_BODY as u64 {
+        return closing(refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            shape::error_body(
+                &path,
+                "invalid_request_error",
+                "too_large",
+                "request body too large",
+            ),
+        ));
+    }
+    let bytes =
+        match tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
+            Ok(Ok(b)) => b.to_bytes(),
+            Ok(Err(_)) => {
+                return closing(refuse(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    shape::error_body(
+                        &path,
+                        "invalid_request_error",
+                        "too_large",
+                        "request body too large or unreadable",
+                    ),
+                ))
+            }
+            Err(_) => {
+                return closing(refuse(
+                    StatusCode::REQUEST_TIMEOUT,
+                    shape::error_body(
+                        &path,
+                        "invalid_request_error",
+                        "timeout",
+                        "request body not sent in time",
+                    ),
+                ))
+            }
+        };
+    match judge(&policy, &caller, &bytes) {
+        Verdict::Refuse(r) => {
+            eprintln!(
+                "cel gateway-door: refused {}: {}",
+                caller.workspace, r.message
+            );
+            refuse(
+                r.status,
+                shape::error_body(&path, r.kind, r.code, &r.message),
+            )
+        }
+        Verdict::Forward { pool } => forward(&cfg, &parts, Method::POST, bytes, pool).await,
+    }
+}
+
+/// Only the model endpoints, POST, and the model list, GET. Everything else -
+/// the gateway's management API included - is not the door's to pass.
+fn route_ok(method: &Method, uri: &hyper::Uri, path: &str) -> Result<(), String> {
+    if *method == Method::GET && path == "/v1/models" {
+        return Ok(());
+    }
+    endpoint_ok(method, uri, path)
+}
+
+/// Sends the request on to the gateway with the gateway key and streams the
+/// answer back. A pooled request's full-pool 429 is read whole and named.
+async fn forward(
+    cfg: &Cfg,
+    parts: &Parts,
+    method: Method,
+    body: Bytes,
+    pool: Option<String>,
+) -> Response<Body> {
+    let path = parts.uri.path().to_string();
+    let Some(key) = gateway_key(cfg).await else {
+        return closing(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            shape::error_body(
+                &path,
+                "api_error",
+                "unavailable",
+                "the gateway key is not readable",
+            ),
+        ));
+    };
+    let upstream_path = format!("{path}{}", forward_query(parts.uri.query()));
+    let sent = send_upstream(
+        method,
+        &cfg.gateway_host,
+        &key,
+        &upstream_path,
+        &parts.headers,
+        body,
+    );
+    let resp = match tokio::time::timeout(UPSTREAM_TIMEOUT, sent).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            eprintln!("cel gateway-door: gateway {}: {e}", cfg.gateway_host);
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                shape::error_body(
+                    &path,
+                    "api_error",
+                    "bad_gateway",
+                    "the model gateway could not be reached",
+                ),
+            );
+        }
+        Err(_) => {
+            return refuse(
+                StatusCode::GATEWAY_TIMEOUT,
+                shape::error_body(
+                    &path,
+                    "api_error",
+                    "timeout",
+                    "the model gateway did not answer within 60s",
+                ),
+            )
+        }
+    };
+    let (mut rparts, rbody) = resp.into_parts();
+    for h in HOP_BY_HOP {
+        rparts.headers.remove(*h);
+    }
+    match pool {
+        Some(pool) if rparts.status == StatusCode::TOO_MANY_REQUESTS => {
+            let page = Limited::new(rbody, PAGE_MAX)
+                .collect()
+                .await
+                .ok()
+                .map(|c| c.to_bytes())
+                .unwrap_or_default();
+            let mut r = refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                shape::pool_429_body(&path, &pool, &page),
+            );
+            if let Some(v) = rparts.headers.get("retry-after") {
+                r.headers_mut().insert("retry-after", v.clone());
+            }
+            r
+        }
+        _ => Response::from_parts(rparts, rbody.boxed()),
+    }
+}
+
+/// One connection, served until it closes; it holds its slot meanwhile.
+async fn serve<S>(cfg: Arc<Cfg>, permit: OwnedSemaphorePermit, s: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let _permit = permit;
+    let svc = hyper::service::service_fn(move |req| {
+        let cfg = cfg.clone();
+        async move { Ok::<_, Infallible>(handle(cfg, req).await) }
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(s), svc)
+        .await;
+}
+
+/// Accepts connections on `listener` until it fails.
+pub async fn run(cfg: Arc<Cfg>, listener: TcpListener) {
+    let slots = Arc::new(Semaphore::new(MAX_CONNS));
+    loop {
+        let Ok(permit) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let Ok((s, _)) = listener.accept().await else {
+            continue;
+        };
+        tokio::spawn(serve(cfg.clone(), permit, s));
+    }
+}
+
+fn usage() -> i32 {
+    eprintln!("usage: cel gateway-door --state <gateway state dir> --port <port> [--gateway http://host:port]");
+    2
+}
+
+/// `cel gateway-door`. `--probe` answers with the usage line alone, so a
+/// runtime from before the door is told apart from one that has it.
+pub fn main(args: &[String]) -> i32 {
+    if args.len() == 1 && args[0] == "--probe" {
+        eprintln!("usage: cel gateway-door");
+        return 2;
+    }
+    let (mut state, mut port, mut gateway) = (None, None, DEFAULT_GATEWAY.to_string());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let Some(v) = it.next() else { return usage() };
+        match a.as_str() {
+            "--state" => state = Some(PathBuf::from(v)),
+            "--port" => match v.parse::<u16>() {
+                Ok(p) => port = Some(p),
+                Err(_) => return usage(),
+            },
+            "--gateway" => gateway = v.clone(),
+            _ => return usage(),
+        }
+    }
+    let (Some(state), Some(port)) = (state, port) else {
+        return usage();
+    };
+    let Some(host) = gateway
+        .strip_prefix("http://")
+        .map(|h| h.trim_end_matches('/').to_string())
+    else {
+        eprintln!("cel gateway-door: --gateway must be http://host:port");
+        return 2;
+    };
+    let addr = match loopback_only(&format!("127.0.0.1:{port}")) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("cel gateway-door: {e}");
+            return 2;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("cel gateway-door: {e}");
+            return 1;
+        }
+    };
+    let cfg = Arc::new(Cfg {
+        state,
+        gateway_host: host,
+    });
+    rt.block_on(async move {
+        let l = match TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("cel gateway-door: cannot listen on {addr}: {e}");
+                return 1;
+            }
+        };
+        eprintln!(
+            "cel gateway-door: listening on {addr}, forwarding to {}",
+            cfg.gateway_host
+        );
+        run(cfg, l).await;
+        eprintln!("cel gateway-door: the accept loop ended - exiting so the steward restarts it");
+        1
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cel_sandbox::util::sha256_hex;
+    use std::sync::Mutex as StdMutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::Notify;
+
+    const GW_KEY: &str = "gw-api-key-the-gateway-holds";
+    const WORK: &str = "door-token-work";
+    const PERSONAL: &str = "door-token-personal";
+    const CORE: &str = "door-token-core";
+
+    /// What a fake gateway received.
+    #[derive(Debug, Clone)]
+    struct Seen {
+        path: String,
+        auth: String,
+        body: Vec<u8>,
+    }
+    type Hits = Arc<StdMutex<Vec<Seen>>>;
+
+    /// A state dir with the gateway key and a policy: work (vhs), personal
+    /// (home) and core (unmapped).
+    fn state_dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("cel-gateway-door-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("door")).unwrap();
+        std::fs::write(d.join(KEY_FILE), format!("{GW_KEY}\n")).unwrap();
+        let policy = serde_json::json!({
+            "schema": policy::SCHEMA,
+            "pools": ["personal", "work"],
+            "callers": [
+                {"sha256": sha256_hex(WORK.as_bytes()), "workspace": "vhs", "pool": "work"},
+                {"sha256": sha256_hex(PERSONAL.as_bytes()), "workspace": "home", "pool": "personal"},
+                {"sha256": sha256_hex(CORE.as_bytes()), "workspace": "-", "pool": null},
+            ],
+        });
+        std::fs::write(d.join(POLICY_FILE), policy.to_string()).unwrap();
+        d
+    }
+
+    async fn read_request(s: &mut TcpStream) -> Option<Seen> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let head_end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+            let n = s.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let mut lines = head.lines();
+        let path = lines.next()?.split_whitespace().nth(1)?.to_string();
+        let (mut auth, mut len) = (String::new(), 0usize);
+        for l in lines {
+            if let Some((k, v)) = l.split_once(':') {
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "authorization" => auth = v.trim().to_string(),
+                    "content-length" => len = v.trim().parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+        let mut body = buf[head_end + 4..].to_vec();
+        while body.len() < len {
+            let n = s.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(len);
+        Some(Seen { path, auth, body })
+    }
+
+    /// A fake gateway answering every request with one status and body, and
+    /// recording what it was sent.
+    async fn json_gateway(
+        status: &'static str,
+        body: &'static str,
+    ) -> (std::net::SocketAddr, Hits) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let hits: Hits = Arc::new(StdMutex::new(Vec::new()));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let h = h.clone();
+                tokio::spawn(async move {
+                    if let Some(seen) = read_request(&mut s).await {
+                        h.lock().unwrap().push(seen);
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (addr, hits)
+    }
+
+    /// A fake gateway that streams: one chunk, then it waits for `go`, then the rest.
+    async fn stream_gateway(
+        first: &'static str,
+        rest: &'static str,
+        go: Arc<Notify>,
+    ) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let go = go.clone();
+                tokio::spawn(async move {
+                    let _ = read_request(&mut s).await;
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s
+                        .write_all(format!("{:x}\r\n{first}\r\n", first.len()).as_bytes())
+                        .await;
+                    go.notified().await;
+                    let _ = s
+                        .write_all(format!("{:x}\r\n{rest}\r\n0\r\n\r\n", rest.len()).as_bytes())
+                        .await;
+                });
+            }
+        });
+        addr
+    }
+
+    async fn start_door(state: PathBuf, gw: std::net::SocketAddr) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let cfg = Arc::new(Cfg {
+            state,
+            gateway_host: gw.to_string(),
+        });
+        tokio::spawn(run(cfg, l));
+        addr
+    }
+
+    /// One request to the door; the whole answer, read until the door closes.
+    async fn send(
+        door: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let auth = token
+            .map(|t| format!("authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nhost: door\r\n{auth}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+            .await
+            .expect("the door answered")
+            .unwrap();
+        let text = String::from_utf8_lossy(&out).to_string();
+        let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    fn json(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|_| panic!("not JSON: {body}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pooled_caller_reaches_the_gateway_with_the_gateway_key_and_its_body_unchanged() {
+        let (gw, hits) = json_gateway("200 OK", r#"{"ok":true}"#).await;
+        let door = start_door(state_dir("forward"), gw).await;
+        let body = r#"{"model":"work/claude-opus-5-5","max_tokens":5,"messages":[]}"#;
+        let (status, _) = send(door, "POST", "/v1/messages?beta=true", Some(WORK), body).await;
+        assert_eq!(status, 200);
+        let seen = hits.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "the gateway was asked once");
+        assert_eq!(seen[0].path, "/v1/messages?beta=true");
+        assert_eq!(
+            seen[0].auth,
+            format!("Bearer {GW_KEY}"),
+            "the gateway got the gateway key, not the door token"
+        );
+        assert_eq!(
+            seen[0].body,
+            body.as_bytes(),
+            "the body reached the gateway byte for byte"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_naming_another_pool_is_refused_before_the_gateway_and_names_both() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("cross"), gw).await;
+        let body = r#"{"model":"personal/claude-opus-5-5","max_tokens":5}"#;
+        let (status, text) = send(door, "POST", "/v1/messages", Some(WORK), body).await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            json(&text)["error"]["message"],
+            "vhs's agents bill pool work; this request names personal/claude-opus-5-5"
+        );
+        assert!(
+            hits.lock().unwrap().is_empty(),
+            "a refused request never reaches the gateway"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_other_direction_is_refused_too() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("reverse"), gw).await;
+        let (status, text) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(PERSONAL),
+            r#"{"model":"work/claude-sonnet-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert!(json(&text)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("home's agents bill pool personal"));
+        assert!(hits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bare_claude_id_is_refused_for_every_caller_with_the_pool_required_message() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("bare"), gw).await;
+        let (status, text) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(CORE),
+            r#"{"model":"claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            json(&text)["error"]["message"],
+            "claude-opus-5-5 names no pool: launch through a profile with pool: (pools here: personal, work)"
+        );
+        assert!(hits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unmapped_caller_is_forwarded_to_any_pool_as_the_gateway_would_judge_it() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("core"), gw).await;
+        let (status, _) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(CORE),
+            r#"{"model":"personal/claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(hits.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_gateway_key_is_not_a_door_token_and_an_unknown_bearer_is_401() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("tokens"), gw).await;
+        let body = r#"{"model":"work/claude-opus-5-5"}"#;
+        assert_eq!(
+            send(door, "POST", "/v1/messages", Some(GW_KEY), body)
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            send(
+                door,
+                "POST",
+                "/v1/messages",
+                Some("door-token-nobody"),
+                body
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(send(door, "POST", "/v1/messages", None, body).await.0, 401);
+        assert!(hits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_no_readable_policy_every_request_is_refused_closed() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let state = state_dir("nopolicy");
+        std::fs::remove_file(state.join(POLICY_FILE)).unwrap();
+        let door = start_door(state, gw).await;
+        let (status, _) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(WORK),
+            r#"{"model":"work/claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert!(hits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_pool_is_answered_429_naming_the_pool_and_its_reset() {
+        let (gw, hits) = json_gateway(
+            "429 Too Many Requests",
+            r#"{"code":"model_cooldown","message":"all credentials for model work/claude-opus-5-5 are cooling down","model":"work/claude-opus-5-5","reset_seconds":7800}"#,
+        )
+        .await;
+        let door = start_door(state_dir("full"), gw).await;
+        let (status, text) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(WORK),
+            r#"{"model":"work/claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 429);
+        assert_eq!(
+            json(&text)["error"]["message"],
+            "pool work is full: every account in it is cooling down (resets in 2h10m)"
+        );
+        assert_eq!(
+            hits.lock().unwrap().len(),
+            1,
+            "one attempt, nothing re-sent or overflowed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_response_streams_through_before_the_gateway_has_finished_it() {
+        let go = Arc::new(Notify::new());
+        let gw = stream_gateway("data: first\n\n", "data: second\n\n", go.clone()).await;
+        let door = start_door(state_dir("stream"), gw).await;
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let body = r#"{"model":"work/claude-opus-5-5","stream":true}"#;
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\nauthorization: Bearer {WORK}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let mut tmp = [0u8; 1024];
+        // The first event must arrive while the gateway is still holding the rest.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let n = s.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "the door closed before the first event");
+                got.extend_from_slice(&tmp[..n]);
+                if String::from_utf8_lossy(&got).contains("data: first") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the first event streamed through while the gateway held the rest (not buffered)");
+        assert!(!String::from_utf8_lossy(&got).contains("data: second"));
+        go.notify_one();
+        s.read_to_end(&mut got).await.unwrap();
+        assert!(String::from_utf8_lossy(&got).contains("data: second"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_model_list_is_forwarded_and_other_paths_are_not() {
+        let (gw, hits) = json_gateway("200 OK", r#"{"data":[]}"#).await;
+        let door = start_door(state_dir("routes"), gw).await;
+        assert_eq!(send(door, "GET", "/v1/models", Some(WORK), "").await.0, 200);
+        assert_eq!(hits.lock().unwrap()[0].path, "/v1/models");
+        assert_eq!(
+            send(door, "GET", "/v0/management/config", Some(WORK), "")
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            send(
+                door,
+                "POST",
+                "/v0/management/auth-files/fields",
+                Some(WORK),
+                "{}"
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            hits.lock().unwrap().len(),
+            1,
+            "only the model list reached the gateway"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_health_check_answers_without_a_token() {
+        let (gw, _) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("health"), gw).await;
+        assert_eq!(send(door, "GET", "/healthz", None, "").await.0, 200);
+    }
+}

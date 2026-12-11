@@ -3978,7 +3978,8 @@ test_claude_gateway_launch_names_the_pool_model_and_the_gateway_env() {
   _claude_gw_ws; _pools_apply
   local out; out="$(_claude_launch gcl)"
   assert_contains "$out" "--model work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8317" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q 'ANTHROPIC_BASE_URL=http://127.0.0.1:8317' <<<"$out" || { echo "an applied launch still names the gateway: $out"; _pools_clean; return 1; }
   assert_contains "$out" "ANTHROPIC_AUTH_TOKEN=****" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   ! grep -q 'ompgw-claude' <<<"$out" || { echo "a claude launch used the pi route: $out"; _pools_clean; return 1; }
   _pools_clean
@@ -4135,5 +4136,72 @@ YAML
   printf '  workspace_pools:\n    bundled: personal\n' >>"$CEL_CONFIG_FILE"
   local out; out="$(cd "$T" && cmd_run solo --product bundle --lane ui --dry-run 2>&1)" || { echo "the lane was refused: $out"; _pools_clean; return 1; }
   assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+
+# --- the door's launch words (b89 a5b) -------------------------------------
+# Before pools apply, the claude words are the gateway's and its key file's,
+# exactly as they were: no door in the launch line.
+test_before_pools_apply_the_claude_words_name_the_gateway_and_its_key_file() {
+  _claude_gw_ws
+  _run_gateway_env claude gcl 1 sess-before
+  assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8317" || { _pools_clean; return 1; }
+  assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(_gateway_key_file)')\"" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# Applied, the words name the door and the launch's workspace door token FILE:
+# the pane reads the token when it starts, and the value is in no launch word.
+test_applied_claude_words_name_the_door_and_the_workspace_token_file_never_its_value() {
+  _claude_gw_ws; _pools_apply
+  gateway_door_token_ensure alpha || { _pools_clean; return 1; }
+  local tok; tok="$(cat "$(gateway_door_token_file alpha)")"
+  PROFILE_POOL_WS=alpha _run_gateway_env claude gcl 1 sess-after || { _pools_clean; return 1; }
+  assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { _pools_clean; return 1; }
+  assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(gateway_door_token_file alpha)')\"" || { _pools_clean; return 1; }
+  ! grep -qF "$tok" <<<"${GATEWAY_ENV[*]}" || { echo "the door token is in the launch words"; _pools_clean; return 1; }
+  ! grep -qF "$(cat "$(_gateway_key_file)")" <<<"${GATEWAY_ENV[*]}" || { echo "the gateway key is in the launch words"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# The dry-run launch line carries the door's URL and the masked token, and the
+# token's value is in no line the launch prints.
+test_applied_dry_launch_line_never_carries_the_door_token() {
+  _claude_gw_ws; _pools_apply
+  gateway_door_token_ensure alpha || { _pools_clean; return 1; }
+  local tok out; tok="$(cat "$(gateway_door_token_file alpha)")"
+  out="$(_claude_launch gcl)"
+  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -qF "$tok" <<<"$out" || { echo "the door token is in the launch line: $out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# Fail closed: applied, a launch whose door does not answer is refused before a
+# pane spawns - it never falls back to the raw key on the gateway.
+test_applied_launch_is_refused_before_a_pane_when_the_door_is_down() {
+  _claude_gw_ws; _pools_apply
+  cat >"$GWT/gwstub" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ready) exit 0 ;;
+  door) exit 1 ;;
+  models) printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"work/claude-haiku-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"work/claude-fable-5"}]}' ;;
+esac
+EOS
+  chmod +x "$GWT/gwstub"
+  local out rc=0
+  : > "$T/herdr.log"
+  herdr() {
+    case "$1 $2" in
+      "agent list") printf '{"result":{"agents":[]}}' ;;
+      *) printf 'herdr %s\n' "$*" >> "$T/herdr.log"; return 1 ;;
+    esac
+  }
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --profile gcl 2>&1)" || rc=$?
+  unset -f herdr
+  [ "$rc" != 0 ] || { echo "a launch went ahead with the door down: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "the gateway door is not answering on http://127.0.0.1:8319" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  [ ! -s "$T/herdr.log" ] || { echo "a pane call was made for a refused launch: $(cat "$T/herdr.log")"; _pools_clean; return 1; }
   _pools_clean
 }

@@ -15,6 +15,7 @@ members = [
     "crates/cel-mux",
     "crates/cel-a2a",
     "crates/cel-pipeline",
+    "crates/cel-gateway-door",
 ]
 
 [workspace.package]

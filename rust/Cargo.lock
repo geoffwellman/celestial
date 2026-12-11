@@ -30,6 +30,7 @@ dependencies = [
  "cel-a2a",
  "cel-disk",
  "cel-format",
+ "cel-gateway-door",
  "cel-gc",
  "cel-inbox",
  "cel-pipeline",
@@ -80,6 +81,21 @@ dependencies = [
 [[package]]
 name = "cel-format"
 version = "0.0.0"
+
+[[package]]
+name = "cel-gateway-door"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "cel-proxy",
+ "cel-sandbox",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "cel-gc"
