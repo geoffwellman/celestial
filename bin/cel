@@ -455,12 +455,13 @@ cel - the celestial plane
                                 forge logins and roles, which person this login
                                 is (me: in workspace.local.yaml), and which
                                 login runs each product (products[].home)
-  cel quota [provider] [--json] the signed-in Claude and Codex subscriptions -
-                                each window, its percentage and when it resets -
-                                above the API balance per provider, asked of
-                                the provider; a route below its floor or on a
-                                spent 5h window is vetoed before a pane spawns
-                                (unknown never vetoes)
+  cel quota [provider] [--json] [--cached] [--refresh]
+                                the signed-in Claude and Codex subscriptions from
+                                the last reading, which says how old it is; each
+                                window with its percentage, reset and time left;
+                                --refresh waits for a read, --cached starts none;
+                                a route below its floor or on a spent 5h window is
+                                vetoed before a pane spawns (unknown never vetoes)
   cel gateway install|status    several subscriptions behind one loopback door:
                                 CLIProxyAPI as one box service, one row per
                                 account; --json for the QUOTA view

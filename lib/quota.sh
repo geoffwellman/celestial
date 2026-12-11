@@ -141,6 +141,8 @@ quota_remaining() { # <provider> [wsdir]
 # match no current identity are swept on the next list.
 _sub_cache_dir() { printf '%s' "${CEL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel}"; }
 _SUB_TTL="${CEL_SUB_TTL:-60}"
+# A reading older than this starts a background read when `cel quota` is asked.
+_QUOTA_REFRESH_SECS="${CEL_QUOTA_REFRESH_SECS:-$_SUB_TTL}"
 
 # THE FILE NAME IS A HASH, NEVER THE ACCOUNT ID. Account ids come out of
 # credential and provider documents - a `/` or `..` in one is not a path the
@@ -1150,6 +1152,20 @@ sub_reset_human() { # <iso8601>
   else date -d "@$at" '+%a %H:%M'; fi
 }
 
+# The time left until a reset, as cel quota words it: `in 2h 14m`.
+sub_left_human() { # <iso8601>
+  [ -n "${1:-}" ] || return 0
+  local at d
+  at="$(date -d "$1" +%s 2>/dev/null || true)"
+  [ -n "$at" ] || return 0
+  d=$(( at - $(date +%s) ))
+  if [ "$d" -le 0 ]; then printf now
+  elif [ "$d" -lt 60 ]; then printf 'in under a minute'
+  elif [ "$d" -lt 3600 ]; then printf 'in %d min' $(( d / 60 ))
+  elif [ "$d" -lt 86400 ]; then printf 'in %dh %dm' $(( d / 3600 )) $(( d % 3600 / 60 ))
+  else printf 'in %dd %dh' $(( d / 86400 )) $(( d % 86400 / 3600 )); fi
+}
+
 # Is this provider's subscription spent? Prints the refusal, with the reset
 # time in it, and returns 0 when it is - so a caller can `if
 # subscription_veto anthropic; then` and have the sentence to say.
@@ -1247,7 +1263,7 @@ _sub_line() { # <usage-json> [bar-width]
     if [ "$p" = reset ]; then out="$out$n reset, no fresh reading   "; continue; fi
     local note=""
     [ -n "$k" ] && note="last known, read $(sub_reset_human "$k")"
-    [ -n "$r" ] && note="${note:+$note; }resets $(sub_reset_human "$r")"
+    [ -n "$r" ] && note="${note:+$note; }resets $(sub_reset_human "$r"), $(sub_left_human "$r")"
     out="$out$(printf '%s%s %s%%%s   ' "$n" \
       "$([ "$bw" -ge 6 ] 2>/dev/null && printf ' %s' "$(sub_bar "$p" "$bw")" || true)" \
       "$(printf '%.0f' "$p")" \
@@ -1488,102 +1504,286 @@ _quota_unpooled_line() { # <agents-json|null>
   fi
 }
 
-cmd_quota() { # [provider] [--json]
-  local json=0 only=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --json) json=1; shift ;;
-      -h|--help) printf 'usage: cel quota [provider] [--json]\n'; return 0 ;;
-      *) only="$1"; shift ;;
-    esac
-  done
-  local wsdir; wsdir="$(ws_current 2>/dev/null || true)"
+# --- THE ANSWER -------------------------------------------------------------
+#
+# A READING IS THE ANSWER, TAKEN ONCE. quota_refresh_now reads every provider the
+# way the live path always has - the subscriptions, the balances, omp's
+# orchestrator pool, the vault's list and the pools - and publishes the whole
+# document to quota-reading.json in the cache directory, stamped with when it was
+# taken. `cel quota` reads that one file and nothing else: no provider, no omp,
+# no gateway, no yq. So the answer comes back at once, and says how old it is.
+#
+# ONE REFRESHER, ONE AT A TIME. quota_refresh_now is the only read of the
+# providers behind the answer, and it runs under the refresh lock (_quota_locked),
+# so two reads never run at once. A plain `cel quota` starts one behind its
+# answer when the reading is older than _QUOTA_REFRESH_SECS; that run checks the
+# age again once it holds the lock, so an ask that lands behind another finds the
+# reading fresh and starts nothing. `--refresh` waits for a read and answers with
+# it; `--cached` starts none.
+#
+# A FAILED READ KEEPS THE LAST GOOD ONE, AND SAYS SO. A row whose provider could
+# not be read keeps its last windows (_sub_carry_last) and the answer says the
+# refresh failed, in cel's words; a read that cannot be assembled at all keeps
+# the document and records why.
+_quota_reading_file() { printf '%s/quota-reading.json' "$(_sub_cache_dir)"; }
 
+# THE REFRESH LOCK: flock on a file in the cache directory. <wait> blocks up to
+# two minutes for a read in progress; <now> gives up at once (75). Without flock
+# the read runs unlocked, as _sub_cache_locked's writes do.
+_quota_locked() { # <wait|now> <cmd...>
+  local mode="$1" dir lock fd="" rc=0
+  shift
+  dir="$(_sub_cache_dir)"
+  mkdir -p "$dir"; chmod 700 "$dir" 2>/dev/null || true
+  lock="$dir/quota-refresh.lock"
+  # braced: a bare `exec ... 2>/dev/null` silences every later stderr write
+  if command -v flock >/dev/null 2>&1 && { exec {fd}>>"$lock"; } 2>/dev/null; then
+    if [ "$mode" = wait ]; then flock -w 120 "$fd" || { exec {fd}>&-; return 75; }
+    else flock -n "$fd" || { exec {fd}>&-; return 75; }; fi
+  else fd=""; fi
+  "$@" || rc=$?
+  [ -z "$fd" ] || exec {fd}>&-
+  return "$rc"
+}
+
+# Is a read holding the refresh lock right now? Asked, never waited for.
+_quota_refreshing() {
+  local fd lock
+  lock="$(_sub_cache_dir)/quota-refresh.lock"
+  [ -e "$lock" ] && command -v flock >/dev/null 2>&1 || return 1
+  { exec {fd}>>"$lock"; } 2>/dev/null || return 1
+  if flock -n "$fd"; then exec {fd}>&-; return 1; fi
+  exec {fd}>&-
+  return 0
+}
+
+# Is the stored reading older than the refresh interval, or absent?
+_quota_due() {
+  local at
+  at="$(jq -r '.at // 0' "$(_quota_reading_file)" 2>/dev/null || true)"
+  [ $(( $(date +%s) - ${at:-0} )) -ge "$_QUOTA_REFRESH_SECS" ]
+}
+
+# The stored reading as it stands now: its document with every subscription row
+# aged to this moment (sub_row_now), and its time. null when none was taken.
+_quota_reading_now() {
+  local out
+  out="$(jq -c "$_SUB_RESET_JQ"'
+    select(type == "object" and (.doc | type) == "object")
+    | .doc.subscriptions |= map(select(type == "object") | sub_row_now)' \
+    "$(_quota_reading_file)" 2>/dev/null || true)"
+  printf '%s' "${out:-null}"
+}
+
+# A span of time for a reading's age: 12 s, 3 min, 2 h, 4 d.
+_quota_age() { # <seconds>
+  local s="$1"
+  [ "$s" -ge 0 ] 2>/dev/null || s=0
+  if [ "$s" -lt 60 ]; then printf '%s s' "$s"
+  elif [ "$s" -lt 3600 ]; then printf '%d min' $(( s / 60 ))
+  elif [ "$s" -lt 86400 ]; then printf '%d h' $(( s / 3600 ))
+  else printf '%d d' $(( s / 86400 )); fi
+}
+
+# THE DOCUMENT A READ TAKES: every subscription, balance, pool and gateway fact
+# as the live path reads them, and the pool view the human answer draws from.
+# Only quota_refresh_now calls this.
+quota_read_doc() {
+  local wsdir subs view="null" agents=null bal="[]" p wn wd acct vet k r st floor unit pool gw
+  wsdir="$(ws_current 2>/dev/null || true)"
   # SUBSCRIPTIONS FIRST, because they are what the fleet actually runs on: the
-  # API balances underneath are the fallback routes, and reading the cheap
-  # thing before the expensive one is the wrong order for a decision.
-  local subs; subs="$(subscription_list)"
-  # POOLS, only when gateway.pools is set: each vault row names its pool, and
-  # the agents no pool can hold are named. Unset, nothing here changes.
-  local view agents=null
+  # API balances underneath are the fallback routes.
+  subs="$(subscription_list)"
+  # POOLS, only when gateway.pools is set: each vault row names its pool, and the
+  # agents no pool can hold are named. Unset, nothing here changes.
   view="$(printf '%s' "$subs" | _quota_pool_view)"
   if [ "$view" != null ]; then
     subs="$(jq -c --argjson v "$view" "$_SUB_KEY_JQ"'
       map(if type == "object" and ((sub_key) as $k | $v.keys | has($k)) then . + {pool: $v.keys[sub_key]} else . end)' <<< "$subs")"
     agents="$(_quota_unpooled_agents)"
   fi
-  if [ "$json" -eq 1 ]; then
-    local bal="[]" p r wn wd
-    for p in $(_quota_providers "$only"); do
-      while IFS=$'\t' read -r wn wd; do
+  for p in $(_quota_providers ""); do
+    while IFS=$'\t' read -r wn wd; do
       r="$(quota_remaining "$p" "$wd")"
-      # The key's fingerprint (the one the balance cache is keyed on), so the
-      # usage card can say "one account, both workspaces" rather than draw the
-      # same dry key twice; and the veto as quota_vetoed decides it, so the
-      # card never re-derives the floor rule.
-      local acct="" vet=false k
+      acct="" vet=false
       k="$(_quota_key "$p" "$wd")"
       [ -n "$k" ] && acct="$(printf '%s' "$k" | sha256sum | cut -c1-12)"
       if quota_vetoed "$p" "$r"; then vet=true; fi
-      bal="$(printf '%s' "$bal" | jq -c --arg p "$p" \
-        --arg r "$r" --arg w "$wn" --arg a "$acct" --argjson v "$vet" \
-        --arg st "$(quota_state "$p" "$wd" "$r")" \
-        --arg f "$(provider_balance "$p" floor)" \
-        --arg u "$(provider_balance "$p" unit)" \
+      st="$(quota_state "$p" "$wd" "$r")"
+      floor="$(provider_balance "$p" floor)"
+      unit="$(provider_balance "$p" unit)"
+      bal="$(printf '%s' "$bal" | jq -c --arg p "$p" --arg r "$r" --arg w "$wn" --arg a "$acct" \
+        --argjson v "$vet" --arg st "$st" --arg f "$floor" --arg u "$unit" \
         '. + [{provider: $p, workspace: $w, remaining: $r, state: $st, floor: $f, unit: $u, account: $a, vetoed: $v}]')"
-      done < <(_quota_owners "$p" "$wsdir")
-    done
-    local pool gw
-    pool="$(quota_orch_pool)"
-    gw="$(_cpa_accounts | awk -F'\t' '{print tolower($1 "|" $3)}' | jq -Rsc 'split("\n") | map(select(length > 0))')"
-    jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
-      --argjson v "$view" --argjson a "$agents" \
-      '{subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
-       + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a} end)'
+    done < <(_quota_owners "$p" "$wsdir")
+  done
+  pool="$(quota_orch_pool)"
+  gw="$(_cpa_accounts | awk -F'\t' '{print tolower($1 "|" $3)}' | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
+    --argjson v "$view" --argjson a "$agents" \
+    '{doc: ({subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
+            + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a} end)),
+      pool_view: $v}'
+}
+
+# THE ONE REFRESHER. Reads the providers as quota_read_doc does and publishes the
+# reading. Runs under the refresh lock only. Its subscription reads are never
+# served from the per-account cache (_SUB_TTL 0): a refresh is a read.
+quota_refresh_now() {
+  local _SUB_TTL=0 doc now file old=""
+  now="$(date +%s)"
+  file="$(_quota_reading_file)"
+  doc="$(quota_read_doc 2>/dev/null || true)"
+  if printf '%s' "$doc" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    _sub_cache_put "$file" "$(jq -nc --argjson at "$now" --argjson r "$doc" \
+      '{at: $at, doc: $r.doc, pool_view: $r.pool_view, failed: null}')" || true
+  else
+    old="$(jq -c --argjson at "$now" \
+      --arg why "the providers could not be read - the last good reading is kept" \
+      '.failed = {at: $at, why: $why}' "$file" 2>/dev/null || true)"
+    [ -z "$old" ] || _sub_cache_put "$file" "$old" || true
+  fi
+}
+
+# What `cel quota` starts behind an answer: a read, when the reading is due and
+# none is running. The read it starts re-checks under the lock (see above).
+quota_refresh_if_due() {
+  _quota_due || return 0
+  quota_refresh_now
+}
+
+# Starts `cel quota --refresh-if-due` behind this answer, when the reading is due
+# and no read is running. Its output goes nowhere: the answer is already given.
+_quota_refresh_behind() {
+  _quota_due || return 0
+  _quota_refreshing && return 0
+  ( "$CEL_ROOT/bin/cel" quota --refresh-if-due </dev/null >/dev/null 2>&1 & )
+}
+
+# THE --json ANSWER: the reading's document, its balances narrowed to one provider
+# when one is named, and its time. `reading.at` is null when nothing was read.
+_quota_json() { # <reading> <provider>
+  local refreshing=false
+  _quota_refreshing && refreshing=true
+  jq -c --arg only "$2" --argjson refreshing "$refreshing" --argjson now "$(date +%s)" '
+    if . == null then
+      {subscriptions: [], balances: [], orch_pool: null, gateway: [],
+       reading: {at: null, age_s: null, refreshing: $refreshing, failed: null}}
+    else
+      (.doc | .balances |= map(select($only == "" or .provider == $only)))
+      + {reading: {at: (.at | todate), age_s: (($now - .at) | if . < 0 then 0 else . end),
+                   refreshing: $refreshing, failed: (.failed // null)}}
+    end' <<< "$1"
+}
+
+# A ROW WHOSE LATEST READ FAILED SAYS SO, in cel's words, and says what it still
+# shows: its windows are the last good reading, read at the time they carry.
+_quota_row_refresh_line() { # <row-json>
+  local st since epoch
+  st="$(jq -r '.extra.state // ""' <<< "$1")"
+  case "$st" in unreadable|needs_login) ;; *) return 0 ;; esac
+  since="$(jq -r '[.windows[]? | select(.stale == true) | .read_at // empty] | sort | last // empty' <<< "$1")"
+  if [ -n "$since" ]; then
+    epoch="$(date -d "$since" +%s 2>/dev/null || echo 0)"
+    printf '               refresh failed - the windows above are the last good reading, read %s (%s ago)\n' \
+      "$(sub_reset_human "$since")" "$(_quota_age $(( $(date +%s) - epoch )))"
+  else
+    printf '               refresh failed - there is no good reading to keep\n'
+  fi
+}
+
+# The balances table, from the reading. A provider the reading does not name is
+# simply not in it, as the live table never was for an unknown name either.
+_quota_balance_lines() { # <reading> <provider>
+  local rows p wn r unit floor state vet st
+  rows="$(jq -r --arg only "$2" '
+    def dash: if . == null or . == "" then "-" else tostring end;
+    .doc.balances[] | select($only == "" or .provider == $only)
+    | [.provider, (.workspace | dash), (.remaining | dash), (.unit | dash),
+       (.floor | dash), (.state | dash), (.vetoed | tostring)] | @tsv' <<< "$1")"
+  printf '  %-12s %-12s %-14s %-8s %s\n' PROVIDER WORKSPACE REMAINING FLOOR STATE
+  while IFS=$'\t' read -r p wn r unit floor state vet; do
+    [ -n "$p" ] || continue
+    if [ "$r" = unknown ]; then st="$(quota_state_human "$state")"
+    elif [ "$vet" = true ]; then st="VETOED - below floor; workers will not be sent here"
+    else st=ok; fi
+    [ "$r" = unknown ] || r="$(printf '%.2f' "$r")"
+    printf '  %-12s %-12s %-14s %-8s %s\n' "$p" "$wn" "$r $unit" "$floor" "$st"
+  done <<< "$rows"
+}
+
+# THE HUMAN ANSWER: how old the reading is and whether a read is running, the
+# subscriptions with each window's reset, the renewal, the pools when set, and the
+# balances.
+_quota_human() { # <reading> <provider>
+  local reading="$1" only="$2" at failed view subs cols bw acct prov row
+  if [ "$reading" = null ]; then
+    printf '  no reading yet - the providers have not been read on this box%s\n\n' \
+      "$(_quota_refreshing && printf ' - a read is running now' || true)"
     return 0
   fi
-
-  if [ "$view" = null ]; then printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS
-  else printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS; fi
+  at="$(jq -r '.at' <<< "$reading")"
+  printf '  read %s ago%s\n' "$(_quota_age $(( $(date +%s) - at )))" \
+    "$(_quota_refreshing && printf ' - a read is running now' || true)"
+  failed="$(jq -r '.failed.why // empty' <<< "$reading")"
+  [ -z "$failed" ] || printf '  the last read failed: %s - the readings below are the last good ones\n' "$failed"
+  view="$(jq -c '.pool_view' <<< "$reading")"
+  subs="$(jq -c '.doc.subscriptions' <<< "$reading")"
   # The track is sized to the terminal, and a terminal too narrow for one is
   # given the text it had before.
-  local cols="${COLUMNS:-0}"; [ "$cols" -gt 0 ] 2>/dev/null || cols="$(tput cols 2>/dev/null || echo 80)"
-  local bw=0; [ "$cols" -ge 100 ] 2>/dev/null && bw=10
-  if [ "$(printf '%s' "$subs" | jq -r 'length')" = 0 ]; then
+  cols="${COLUMNS:-0}"; [ "$cols" -gt 0 ] 2>/dev/null || cols="$(tput cols 2>/dev/null || echo 80)"
+  bw=0; [ "$cols" -ge 100 ] 2>/dev/null && bw=10
+  if [ "$view" = null ]; then printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS
+  else printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS; fi
+  if [ "$(jq -r length <<< "$subs")" = 0 ]; then
     printf '  none - no signed-in Claude or Codex credential on this box\n'
   fi
-  local row acct
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    # The label is what an operator reads - `pi + claude-code`, or the email
-    # the credential file carries. The account underneath it is an IDENTIFIER:
-    # Codex's is a 36-character uuid, and left whole it pushed every window off
-    # the right of the table.
-    acct="$(printf '%s' "$row" | jq -r '.label // .account')"
+    # The label is what an operator reads; the account underneath it is an
+    # identifier, and left whole it pushed every window off the table.
+    acct="$(jq -r '.label // .account' <<< "$row")"
+    prov="$(jq -r '.provider' <<< "$row")"
     if [ "$view" = null ]; then
-      printf '  %-12s %-24s %s\n' \
-        "$(printf '%s' "$row" | jq -r '.provider')" \
-        "${acct:0:24}" \
-        "$(_sub_line "$row" "$bw")"
+      printf '  %-12s %-24s %s\n' "$prov" "${acct:0:24}" "$(_sub_line "$row" "$bw")"
     else
-      # A vault row names its pool, `-` for one in none; any other row (a
-      # direct login, omp's or opencode's own) is no gateway account and
-      # names nothing.
-      printf '  %-12s %-24s %-10s %s\n' \
-        "$(printf '%s' "$row" | jq -r '.provider')" \
-        "${acct:0:24}" \
-        "$(printf '%s' "$row" | jq -r 'if has("pool") then (.pool // "-") else "" end')" \
-        "$(_sub_line "$row" "$bw")"
+      printf '  %-12s %-24s %-10s %s\n' "$prov" "${acct:0:24}" \
+        "$(jq -r 'if has("pool") then (.pool // "-") else "" end' <<< "$row")" "$(_sub_line "$row" "$bw")"
     fi
-  done < <(printf '%s' "$subs" | jq -c '.[]')
+    _quota_row_refresh_line "$row"
+    printf '               plan renewal not known\n'
+  done < <(jq -c '.[]' <<< "$subs")
   printf '\n'
   if [ "$view" != null ]; then
     _quota_pool_lines "$view"
-    _quota_unpooled_line "$agents"
+    _quota_unpooled_line "$(jq -c '.doc.agents_not_in_a_pool' <<< "$reading")"
     printf '\n'
   fi
+  _quota_balance_lines "$reading" "$only"
+}
 
-  _quota_balances "$only" "$wsdir"
+cmd_quota() { # [provider] [--json] [--cached] [--refresh]
+  local json=0 only="" cached=0 refresh=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      --cached) cached=1; shift ;;
+      --refresh) refresh=1; shift ;;
+      --refresh-if-due) refresh=2; shift ;;
+      -h|--help) printf 'usage: cel quota [provider] [--json] [--cached] [--refresh]\n'; return 0 ;;
+      *) only="$1"; shift ;;
+    esac
+  done
+  # The answer is the reading as it stands. A read happens only where asked for
+  # one: --refresh waits for it; a plain ask starts one behind the answer when the
+  # reading is due; --cached starts nothing.
+  if [ "$refresh" -eq 1 ]; then _quota_locked wait quota_refresh_now || true
+  elif [ "$refresh" -eq 2 ]; then _quota_locked wait quota_refresh_if_due || true; return 0
+  elif [ "$cached" -eq 0 ]; then _quota_refresh_behind
+  fi
+  local reading; reading="$(_quota_reading_now)"
+  if [ "$json" -eq 1 ]; then _quota_json "$reading" "$only"
+  else _quota_human "$reading" "$only"; fi
 }
 
 # WHO THE ORCHESTRATORS RUN ON. Root and every orchestrator use omp's own
@@ -1704,23 +1904,3 @@ _quota_owners() { # <provider> [wsdir]
   printf '%s\t%s\n' "$cn" "$cur"
 }
 
-_quota_balances() { # [provider] [wsdir]
-  local wsdir="${2:-}"
-  local p list; list="$(_quota_providers "${1:-}")"
-  printf '  %-12s %-12s %-14s %-8s %s\n' PROVIDER WORKSPACE REMAINING FLOOR STATE
-  local r floor st wn wd
-  for p in $list; do
-    while IFS=$'\t' read -r wn wd; do
-    r="$(quota_remaining "$p" "$wd")"; floor="$(provider_balance "$p" floor)"
-    # TWO KINDS OF `unknown`, AND THEY ARE NOT THE SAME NEWS. No key in this
-    # workspace is where you are standing - credit is workspace-scoped by
-    # decision, and a workspace without the key is behaving correctly.
-    # Asking and not being able to tell is a fault.
-    if [ "$r" = unknown ]; then st="$(quota_state_human "$(quota_state "$p" "$wd" "$r")")"
-    elif quota_vetoed "$p" "$r"; then st="VETOED - below floor; workers will not be sent here"
-    else st="ok"; fi
-    [ "$r" = unknown ] || r="$(printf '%.2f' "$r")"
-    printf '  %-12s %-12s %-14s %-8s %s\n' "$p" "${wn:--}" "$r $(provider_balance "$p" unit)" "${floor:--}" "$st"
-    done < <(_quota_owners "$p" "$wsdir")
-  done
-}
