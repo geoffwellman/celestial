@@ -1,20 +1,33 @@
 import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog"
 import { Button } from "@ui-sdk/react/button"
+import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
+import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useState } from "react"
 import {
-  NO_MOVES,
+  addPool,
   applyPools,
-  draftOf,
-  isDirty,
+  bodyOf,
+  mapWorkspace,
+  placeAccount,
+  poolNameFault,
+  removePool,
+  renamePool,
+  sameDraft,
   saveDraft,
+  savedDraftOf,
+  setDefaultPool,
   useAccounts,
+  type Draft,
   type GatewayAccount,
-  type Moves,
   type PoolUsage,
   type Window,
   type WriteResult,
 } from "../accounts"
+
+// The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
+const NO_POOL = "(none)"
+const BOX_DEFAULT = "(box default)"
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const windowWords = (w: Window) => `${w.name ?? "window"}${w.scope ? ` ${w.scope}` : ""} ${w.used_pct === null ? "no number" : `${Math.round(w.used_pct)}%`}`
@@ -31,10 +44,29 @@ function stateWords(u: PoolUsage | undefined): string {
   return "Unknown: the gateway did not say whether it has room"
 }
 
-const FROM = { map: "Set in the workspace map", "box default": "From the box default", none: "No pool" } as const
-
-// One pool's usage facts, each in cel's words, and each member's own windows.
-function PoolBox({ name, members, usage, accounts }: { name: string; members: string[]; usage: PoolUsage | undefined; accounts: GatewayAccount[] }) {
+// One pool: its usage facts in cel's words, its members' own windows, and its
+// name, renamed or removed in the draft. A pool not saved yet has no usage to show.
+function PoolBox({
+  name,
+  members,
+  usage,
+  saved,
+  accounts,
+  others,
+  onRename,
+  onRemove,
+}: {
+  name: string
+  members: string[]
+  usage: PoolUsage | undefined
+  saved: boolean
+  accounts: GatewayAccount[]
+  others: string[]
+  onRename: (to: string) => void
+  onRemove: () => void
+}) {
+  const [text, setText] = useState(name)
+  const [fault, setFault] = useState<string | null>(null)
   const facts: string[] = []
   if (usage) {
     facts.push(`${usage.usable ?? "?"} of ${usage.total ?? "?"} usable`)
@@ -45,10 +77,15 @@ function PoolBox({ name, members, usage, accounts }: { name: string; members: st
     for (const u of usage.unusable) facts.push(`unusable: ${u.account} (${u.why})`)
     if (usage.overflow) facts.push(`overflow -> ${usage.overflow}`)
   }
+  const rename = () => {
+    const next = poolNameFault(text, others)
+    if (next) setFault(next)
+    else onRename(text)
+  }
   return (
     <section aria-label={`Pool ${name}`} className="ac-pool">
       <h3>{name}</h3>
-      <p className="ac-state">{stateWords(usage)}</p>
+      <p className="ac-state">{saved ? stateWords(usage) : "Not saved yet: its usage shows once saved"}</p>
       {facts.length > 0 && (
         <ul className="ac-facts">
           {facts.map((f) => (
@@ -76,6 +113,29 @@ function PoolBox({ name, members, usage, accounts }: { name: string; members: st
           })}
         </ul>
       )}
+      <form
+        className="ac-pool-edit"
+        onSubmit={(e) => {
+          e.preventDefault()
+          rename()
+        }}
+      >
+        <Field invalid={fault !== null}>
+          <FieldLabel>Pool name</FieldLabel>
+          <Input
+            value={text}
+            onValueChange={(v) => {
+              setText(v)
+              setFault(null)
+            }}
+          />
+          <FieldError match>{fault}</FieldError>
+        </Field>
+        <Button type="submit">Rename pool</Button>
+        <Button type="button" onClick={onRemove}>
+          Remove pool
+        </Button>
+      </form>
     </section>
   )
 }
@@ -90,21 +150,31 @@ function reasonOf(r: WriteResult): string {
 
 export function Accounts() {
   const { data: feed, error, refresh } = useAccounts()
-  const [moves, setMoves] = useState<Moves>(NO_MOVES)
+  const [draft, setDraft] = useState<Draft | null>(null)
   const [askApply, setAskApply] = useState(false)
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string[]>([])
+  const [newName, setNewName] = useState("")
+  const [newFault, setNewFault] = useState<string | null>(null)
 
-  const dirty = feed ? isDirty(feed, moves) : false
+  // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
+  // gateway has no saved pools to start from, so there is no draft to edit or save.
+  const current: Draft | null = feed && feed.set !== null ? (draft ?? savedDraftOf(feed)) : null
+  const dirty = feed !== null && current !== null && draft !== null && !sameDraft(draft, savedDraftOf(feed))
   const canApply = !!feed && feed.set === true && !dirty && feed.applied === false && feed.ok === true && !busy
 
+  const edit = (change: (d: Draft) => Draft) => {
+    if (current) setDraft(change(current))
+  }
+
   const save = async () => {
-    if (!feed || busy || !dirty) return
+    if (!feed || !current || busy || !dirty) return
+    const sent = current
     setBusy(true)
-    const r = await saveDraft(draftOf(feed, moves))
+    const r = await saveDraft(bodyOf(sent))
     setBusy(false)
     if (r.ok && r.answer.saved) {
-      setMoves(NO_MOVES)
+      setDraft((d) => (d === sent ? null : d))
       setSaid(["Saved.", ...r.answer.changed])
       refresh()
       return
@@ -125,10 +195,37 @@ export function Accounts() {
     setSaid([`Not applied: ${reasonOf(r)}`])
   }
 
+  const addNew = () => {
+    if (!current) return
+    const fault = poolNameFault(newName, Object.keys(current.pools))
+    if (fault) {
+      setNewFault(fault)
+      return
+    }
+    edit((d) => addPool(d, newName))
+    setNewName("")
+  }
+
+  const rename = (from: string, to: string) => edit((d) => renamePool(d, from, to))
+
+  // A workspace mapped to the removed pool bills the box default from Save on: name where it lands, since that
+  // can be another person's pool. Notices add up until a Save or Apply replaces them.
+  const remove = (name: string) => {
+    if (!current) return
+    const { draft: next, unmapped, defaultCleared } = removePool(current, name)
+    setDraft(next)
+    const lands = next.default_pool ? `the box default (${next.default_pool})` : "no pool"
+    const back = unmapped.length ? ` ${unmapped.join(", ")} ${unmapped.length === 1 ? "goes" : "go"} to ${lands}.` : ""
+    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
+  }
+
   const usageOf = (name: string) => feed?.usage?.pools.find((u) => u.name === name)
-  const poolChoices = feed ? feed.pools.map((p) => ({ value: p.name, label: p.name })) : []
-  const accountChoices = [{ value: "none", label: "No pool" }, ...poolChoices]
-  const workspaceChoices = [{ value: "default", label: `Box default (${feed?.default_pool ?? "no pool"})` }, ...poolChoices]
+  const savedNames = feed ? feed.pools.map((p) => p.name) : []
+  const claudeOrder = feed ? feed.accounts.filter((a) => a.provider === "claude").map((a) => a.id) : []
+  const poolChoices = current ? Object.keys(current.pools).map((n) => ({ value: n, label: n })) : []
+  const accountChoices = [{ value: NO_POOL, label: "No pool" }, ...poolChoices]
+  const defaultChoices = [{ value: NO_POOL, label: "No default pool" }, ...poolChoices]
+  const workspaceChoices = [{ value: BOX_DEFAULT, label: `Box default (${current?.default_pool ?? "no pool"})` }, ...poolChoices]
 
   const lines: string[] = []
   if (error) lines.push(`The dashboard server did not answer (${error}).`)
@@ -158,12 +255,12 @@ export function Accounts() {
           <p key={l}>{l}</p>
         ))}
       </div>
-      {feed && feed.set === false && (
+      {feed && current && Object.keys(current.pools).length === 0 && (
         <section aria-label="No pools are set" className="ac-empty">
           <h2>No pools are set</h2>
           <p>
             A pool is a group of accounts that only its workspaces' agents may use, so personal and work usage never mix. Every agent on this box shares every
-            account today. Name the pools in the box config (cel gateway pools --check shows the form), then come back here to move accounts and map workspaces.
+            account today. Add a pool below, place accounts in it and map workspaces to it. Nothing is saved until you press Save.
           </p>
         </section>
       )}
@@ -193,35 +290,85 @@ export function Accounts() {
           )}
         </section>
       )}
-      {feed && feed.set === true && (
+      {feed && current && (
         <div className="ac-actions">
           <Button className="primary" focusableWhenDisabled aria-disabled={!dirty || busy} data-agent-confirm="Saves the gateway pools to the box config" onClick={() => void save()}>
             Save
           </Button>
-          <Button focusableWhenDisabled aria-disabled={!canApply} data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => canApply && setAskApply(true)}>
-            Apply
-          </Button>
-          {dirty ? <span className="meta">Save first, then Apply.</span> : <span className="meta">Nothing to save: the draft is the saved pools.</span>}
+          {feed.set === true && (
+            <Button focusableWhenDisabled aria-disabled={!canApply} data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => canApply && setAskApply(true)}>
+              Apply
+            </Button>
+          )}
+          {dirty ? (
+            <span className="meta">{feed.set === true ? "Save first, then Apply." : "Save the pools first."}</span>
+          ) : (
+            <span className="meta">Nothing to save: the draft is the saved pools.</span>
+          )}
           {feed.applied && <span className="meta">Already applied.</span>}
         </div>
       )}
-      {feed && feed.set === true && (
+      {feed && current && (
         <section aria-labelledby="ac-pools-h">
           <h2 id="ac-pools-h">Pools</h2>
-          <p className="meta">As saved. A move on the accounts or workspaces below takes effect here once it is saved.</p>
-          {feed.pools.length === 0 && <p className="meta">No pool has an account yet.</p>}
-          {feed.pools.map((p) => (
+          <p className="meta">A pool is the draft until you press Save. An account or workspace below moves with the pool it is in.</p>
+          <div className="ac-pools-tools">
+            <form
+              className="ac-add"
+              onSubmit={(e) => {
+                e.preventDefault()
+                addNew()
+              }}
+            >
+              <Field invalid={newFault !== null}>
+                <FieldLabel>New pool name</FieldLabel>
+                <Input
+                  value={newName}
+                  onValueChange={(v) => {
+                    setNewName(v)
+                    setNewFault(null)
+                  }}
+                />
+                <FieldError match>{newFault}</FieldError>
+              </Field>
+              <Button type="submit">Add pool</Button>
+            </form>
+            <Select
+              items={defaultChoices}
+              value={current.default_pool ?? NO_POOL}
+              onValueChange={(v) => {
+                if (v) edit((d) => setDefaultPool(d, v === NO_POOL ? null : v))
+              }}
+            >
+              <SelectLabel>Box default pool</SelectLabel>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {defaultChoices.map((c) => (
+                  <SelectItem key={c.value} value={c.value}>
+                    {c.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {Object.entries(current.pools).map(([name, ids]) => (
             <PoolBox
-              key={p.name}
-              name={p.name}
-              members={feed.accounts.filter((a) => a.pool === p.name).map((a) => a.id)}
-              usage={usageOf(p.name)}
+              key={name}
+              name={name}
+              members={ids}
+              usage={usageOf(name)}
+              saved={savedNames.includes(name)}
               accounts={feed.accounts}
+              others={Object.keys(current.pools).filter((n) => n !== name)}
+              onRename={(to) => rename(name, to)}
+              onRemove={() => remove(name)}
             />
           ))}
         </section>
       )}
-      {feed && (
+      {feed && current && (
         <section aria-labelledby="ac-accounts-h">
           <h2 id="ac-accounts-h">Accounts</h2>
           <table aria-label="Accounts">
@@ -237,7 +384,7 @@ export function Accounts() {
             <tbody>
               {feed.accounts.map((a) => {
                 const label = a.email ?? a.id
-                const current = a.id in moves.accounts ? moves.accounts[a.id] : a.pool
+                const pool = Object.keys(current.pools).find((n) => current.pools[n].includes(a.id)) ?? NO_POOL
                 return (
                   <tr key={`${a.provider}/${a.id}`}>
                     <td>{a.provider}</td>
@@ -248,9 +395,9 @@ export function Accounts() {
                       {a.provider === "claude" ? (
                         <Select
                           items={accountChoices}
-                          value={current ?? "none"}
+                          value={pool}
                           onValueChange={(v) => {
-                            if (v) setMoves((m) => ({ ...m, accounts: { ...m.accounts, [a.id]: v === "none" ? null : v } }))
+                            if (v) edit((d) => placeAccount(d, a.id, v === NO_POOL ? null : v, claudeOrder))
                           }}
                         >
                           <SelectLabel className="vh">{`Pool of ${label}`}</SelectLabel>
@@ -276,7 +423,7 @@ export function Accounts() {
           </table>
         </section>
       )}
-      {feed && feed.set === true && (
+      {feed && current && feed.workspaces.length > 0 && (
         <section aria-labelledby="ac-ws-h">
           <h2 id="ac-ws-h">Workspaces</h2>
           <table aria-label="Workspaces">
@@ -290,7 +437,8 @@ export function Accounts() {
             </thead>
             <tbody>
               {feed.workspaces.map((w) => {
-                const current = w.name in moves.workspaces ? moves.workspaces[w.name] : w.mapped
+                const mapped = current.workspace_pools[w.name] ?? null
+                const from = mapped !== null ? "Set in the workspace map" : current.default_pool !== null ? "From the box default" : "No pool"
                 return (
                   <tr key={w.name}>
                     <th scope="row">{w.name}</th>
@@ -298,9 +446,9 @@ export function Accounts() {
                     <td>
                       <Select
                         items={workspaceChoices}
-                        value={current ?? "default"}
+                        value={mapped ?? BOX_DEFAULT}
                         onValueChange={(v) => {
-                          if (v) setMoves((m) => ({ ...m, workspaces: { ...m.workspaces, [w.name]: v === "default" ? null : v } }))
+                          if (v) edit((d) => mapWorkspace(d, w.name, v === BOX_DEFAULT ? null : v))
                         }}
                       >
                         <SelectLabel className="vh">{`Pool for ${w.name}`}</SelectLabel>
@@ -316,7 +464,7 @@ export function Accounts() {
                         </SelectContent>
                       </Select>
                     </td>
-                    <td>{w.from ? FROM[w.from] : "Not known"}</td>
+                    <td>{from}</td>
                   </tr>
                 )
               })}
