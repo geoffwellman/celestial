@@ -36,7 +36,7 @@ SH
   ! grep -q 'tools/hooks' "$SBX/state/hooks/claude-settings.json" || { echo "the settings name a host hook"; rm -rf "$SBX"; return 1; }
   out="$(env CEL_ROOT="$SBX" CEL_IN_SANDBOX=1 CEL_INBOX_DIR="$SBX/inbox" CEL_OUTBOX_DIR="$SBX/outbox" \
     CEL_INBOX_WS=demo CEL_INBOX_ME=widget-orch timeout 60 python3 - "$SBX/state/hooks/claude-settings.json" <<'PY'
-import json, os, signal, socket, subprocess, sys, time, uuid
+import json, os, signal, socket, subprocess, sys, tempfile, time, uuid
 sbx = os.environ["CEL_ROOT"]
 settings = json.load(open(sys.argv[1]))
 native = str(uuid.uuid4())
@@ -58,10 +58,15 @@ def hook(event, **extra):
     outs = []
     for group in settings["hooks"][event]:
         for h in group["hooks"]:
-            p = subprocess.Popen(["sh", "-c", h["command"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 env=env, text=True, start_new_session=bool(h.get("async")))
-            p.stdin.write(payload)
-            p.stdin.close()
+            # The payload is the hook's whole stdin before the hook starts. A
+            # pipe written after the hook has exited fails with EPIPE, and the
+            # synchronous inbox-drain.sh never reads its input, so it can exit
+            # before the write; a file cannot race the hook's lifetime.
+            with tempfile.TemporaryFile("w+") as stdin:
+                stdin.write(payload)
+                stdin.seek(0)
+                p = subprocess.Popen(["sh", "-c", h["command"]], stdin=stdin, stdout=subprocess.PIPE,
+                                     env=env, text=True, start_new_session=bool(h.get("async")))
             if h.get("async"):
                 watchers.append(p)
             else:

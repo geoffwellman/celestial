@@ -5,20 +5,20 @@ source "$CEL_ROOT/lib/run.sh"   # reviewers_record: the reviewer pass's row
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/gc-parity-base.sh" # GC_PASSES_PARITY_BASE and its runtime
 
-# PARITY OF THE RUST `cel gc` WITH THE BASH ONE IT REPLACED (phase R1). The
-# last commit whose `cel gc` was bash is checked out beside this one. One
-# fixture is built and saved; each side starts from that same saved tree and
-# runs the same sequence:
+# THE RUST `cel gc` ON ONE FIXTURE (phase R1). One fixture is built and saved,
+# and the sweeps run the same sequence:
 #   cold   --reap 12 --dry-run with no keep cache
 #   warm   the same again, reading the cache it wrote
-#   mixed  a warm run on the cache the OTHER side wrote
 #   moved  a warm run after: a cached head moved, a PR flipped to MERGED, an
 #          entry expired, the forge listing showing a branch updated now
 #   blind  a warm run whose forge listing fails
 #   real   one sweep without --dry-run
-# and each run's stdout, stderr, exit status, keep cache (entries' read times
-# as "<clock>") and cel doctor's summary (less its clock) must be the same
-# on both sides; the real run's removals (herdr's and git's) too.
+# Each run exits 0 and says what it is; every row's decision, what the real
+# sweep removes and keeps, the forge calls a warm run batches, and that a
+# failing listing keeps the last good answer are asserted directly. The bash
+# gc these tests once compared with was deleted when the port landed (its
+# parity was checked then; the frozen tree stays in its old commit). Running
+# it doubled every sweep, and on a loaded box the test ran past its limit.
 #
 # The fixture's rows: managed herdr worktrees landed and busy; herdr orphans
 # unlanded, containing another worktree (claimed), symlinked, with an
@@ -36,14 +36,12 @@ source "$CEL_ROOT/tests/lib/gc-parity-base.sh" # GC_PASSES_PARITY_BASE and its r
 # Retire this file when gc's rules change on purpose: it pins the port, not
 # the rules.
 #
-# THE PASSES (test_gc_passes_rust_matches_the_bridged_bash): the same
-# mechanics against GC_PASSES_PARITY_BASE, the last commit whose reviewer,
-# review-checkout and empty-pane passes were bridged bash - cold and warm dry
-# runs, a real one, and a real one while another process holds the reviewer
-# launch lock - comparing as well each pass's state files (reviewers.json,
-# gc-reviewer-unknown/-retire/-stop.json, gc-idle-stop-last.txt,
-# gc-review-checkouts.json; their wall-clock fields as "<clock>") and what
-# was closed or removed. Rows: herdr reviewers idle on a MERGED PR, working
+# THE PASSES (test_gc_passes_decide_every_row_and_leave_what_they_should): the
+# same fixture's reviewer, review-checkout and empty-pane passes, cold and warm
+# dry runs, a real one, and a real one while another process holds the reviewer
+# launch lock, with each run's exit status, the reviewer and review-checkout
+# state a run leaves (asserted below), and what was closed or removed. Rows:
+# herdr reviewers idle on a MERGED PR, working
 # on a CLOSED one, finished (approved verdict for the head) past and inside
 # the stop window, a gone row, an unrecorded live one, one whose PR cannot be
 # read; review checkouts merged long ago, recent, with a recorded reviewer,
@@ -51,8 +49,7 @@ source "$CEL_ROOT/tests/lib/gc-parity-base.sh" # GC_PASSES_PARITY_BASE and its r
 # launch lock busy; empty panes clean, labelled, with a child, dirty, outside
 # the worktrees and Rex's; and a repo whose batched query and per-call
 # lookups both fail. Each row's expected decision is asserted too (the want
-# list), so the comparison is proven to have reached every row.
-GC_PARITY_BASE=57428a9b4e164887c8be50d414a09bfa6d5d6fe9
+# list), so the test is proven to have reached every row.
 
 _gp_fixture() {
   T="$(mktemp -d)"
@@ -193,13 +190,6 @@ SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   export PATH="$T/bin:$PATH"
   tar -C "$T" -cf "$T/fx.tar" fx
-  # The bash gc, as it last was, beside this checkout; its tests/run.sh is
-  # this runner, so its seams trust the stubs exactly as this checkout's do.
-  git -C "$CEL_ROOT" cat-file -e "$GC_PARITY_BASE^{commit}" 2>/dev/null \
-    || git -C "$CEL_ROOT" fetch -q origin "$GC_PARITY_BASE" 2>/dev/null || true
-  mkdir -p "$T/old"
-  git -C "$CEL_ROOT" archive "$GC_PARITY_BASE" | tar -x -C "$T/old" || return 1
-  ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
 }
 
 _gp_kill() {
@@ -217,6 +207,14 @@ _gp_restore() {
   printf '%s\n' "$!" > "$GP_PIDS"
 }
 
+# What is left on disk, sorted: herdr's sink and each worktree git still lists.
+_gp_left() { # <file>
+  { cat "$GP_SINK"; git -C "$GP_CLONE" worktree list --porcelain | grep '^worktree '; } | LC_ALL=C sort > "$1"
+}
+
+# A sweep's decision lines: its stdout without the summary lines, which count them.
+_gp_decisions() { grep -v '^gc: ' "$1" | LC_ALL=C sort; }
+
 # One sweep into <out dir>: stdout, stderr, status, the keep cache and doctor's
 # summary, and what was removed.
 _gp_sweep() { # <cel> <out dir> [gc args...]
@@ -228,7 +226,7 @@ _gp_sweep() { # <cel> <out dir> [gc args...]
   jq -S '.rows |= map_values(.at |= if test("^[0-9]+$") then "<clock>" else . end)' \
     "$XDG_STATE_HOME/cel/gc-cache.json" > "$o/cache" 2>/dev/null
   jq -S 'del(.at)' "$XDG_STATE_HOME/cel/gc-kept.json" > "$o/kept" 2>/dev/null
-  { cat "$GP_SINK"; git -C "$GP_CLONE" worktree list --porcelain | grep '^worktree '; } > "$o/left"
+  _gp_left "$o/left"
 }
 
 # The moved run's changes: a cached head moved, a PR flipped, an entry expired,
@@ -244,17 +242,14 @@ _gp_move() {
   GP_FEED="$(printf 'none-c\t%s\nopen-e2\t%s' "$EPOCHSECONDS" "$EPOCHSECONDS")"
 }
 
-_gp_side() { # <cel> <out dir> <the other side's cold cache, or empty>
+_gp_side() { # <cel> <out dir>
   local cel="$1" o="$2"
   _gp_restore
+  mkdir -p "$o"
+  _gp_left "$o/fixture-left"
   export GP_FLIP="" GP_FEED="" GP_FEED_FAIL=""
   _gp_sweep "$cel" "$o/cold" --dry-run
-  cp "$XDG_STATE_HOME/cel/gc-cache.json" "$o/cold.cache.json"
   _gp_sweep "$cel" "$o/warm" --dry-run
-  if [ -n "$3" ]; then
-    cp "$3" "$XDG_STATE_HOME/cel/gc-cache.json"
-    _gp_sweep "$cel" "$o/mixed" --dry-run
-  fi
   _gp_move
   _gp_sweep "$cel" "$o/moved" --dry-run
   export GP_FEED_FAIL=1
@@ -264,48 +259,91 @@ _gp_side() { # <cel> <out dir> <the other side's cold cache, or empty>
   _gp_sweep "$cel" "$o/real"
 }
 
-_gp_same() { # <run>
-  local f
-  for f in rc out err cache kept left; do
-    if ! diff -u "$T/old/r/$1/$f" "$T/new/r/$1/$f" > "$T/diff"; then
-      echo "$1: bash and Rust differ in $f:"; cat "$T/diff"; return 1
+test_gc_rust_decides_every_row_and_removes_what_it_should() {
+  _gp_fixture || { _gp_teardown; return 1; }
+  _gp_side "$CEL_ROOT/bin/cel" "$T/new/r"
+  local o="$T/new/r" run want changed
+  local -a wants=(
+    "kept $GP_WT/merged-outer: claimed"
+    "kept $GP_SIB/merged-locked: claimed"
+    "kept $GP_SIB/merged-occ: claimed"
+    "kept $GP_WT/linked: symlink"
+    "kept $GP_SIB/merged-live: live"
+    "kept $GP_WT/merged-late: live"
+    "kept $GP_WT/merged-unid: unidentified"
+    "kept $GP_SIB/local-fm: follow-main owned"
+    "kept $GP_SIB/unknown-u: open-pr"
+    "would prune stale entry $GP_SIB/gone"
+    "kept $GP_SIB/young: stale"
+    "parent-missing"
+    "would remove w1"
+    "would remove orphan ($GP_SIB/merged-d"
+    "review checkouts"
+  )
+  # every sweep exits 0 and says what it is (a dry run says so)
+  for run in cold warm moved blind; do
+    [ "$(cat "$o/$run/rc")" = 0 ] && [ "$(cat "$o/$run/err")" = "gc: sweeping 1 workspace(s) (dry run)" ] \
+      || { echo "$run: exit $(cat "$o/$run/rc"), stderr: $(cat "$o/$run/err")"; _gp_teardown; return 1; }
+  done
+  [ "$(cat "$o/real/rc")" = 0 ] && [ "$(cat "$o/real/err")" = "gc: sweeping 1 workspace(s)" ] \
+    || { echo "real: exit $(cat "$o/real/rc"), stderr: $(cat "$o/real/err")"; _gp_teardown; return 1; }
+  # every row reached, with its decision, in every dry run: the cache changes none of them
+  for run in cold warm moved blind; do
+    for want in "${wants[@]}"; do
+      assert_contains "$(cat "$o/$run/out")" "$want" || { echo "$run: no decision '$want'"; _gp_teardown; return 1; }
+    done
+  done
+  # warm decides as cold did; moved and blind differ from cold in one row only, open-e2, whose PR
+  # flipped to MERGED (none-c keeps its decision)
+  for run in warm moved blind; do
+    changed="$(diff <(_gp_decisions "$o/cold/out") <(_gp_decisions "$o/$run/out") | grep '^[<>]')" || true
+    if [ "$run" = warm ]; then
+      [ -z "$changed" ] || { echo "warm decides differently from cold:"; printf '%s\n' "$changed"; _gp_teardown; return 1; }
+    else
+      { [ "$(printf '%s\n' "$changed" | grep -c '^[<>]')" -eq 2 ] \
+        && assert_contains "$changed" "kept $GP_SIB/open-e2: open-pr" \
+        && assert_contains "$changed" "would remove orphan ($GP_SIB/open-e2, PR MERGED"; } \
+        || { echo "$run differs from cold by more than open-e2:"; printf '%s\n' "$changed"; _gp_teardown; return 1; }
     fi
   done
-}
-
-test_gc_rust_matches_the_bash_on_every_row() {
-  _gp_fixture || { _gp_teardown; return 1; }
-  _gp_side "$T/old/bin/cel" "$T/old/r" ""
-  _gp_side "$CEL_ROOT/bin/cel" "$T/new/r" "$T/old/r/cold.cache.json"
-  # the mixed run on the bash side reads the cache the Rust side wrote
-  _gp_restore
-  export GP_FLIP="" GP_FEED="" GP_FEED_FAIL=""
-  _gp_sweep "$T/old/bin/cel" "$T/old/r/discard" --dry-run
-  cp "$T/new/r/cold.cache.json" "$XDG_STATE_HOME/cel/gc-cache.json"
-  _gp_sweep "$T/old/bin/cel" "$T/old/r/mixed" --dry-run
-  local run
-  for run in cold warm mixed moved blind real; do _gp_same "$run" || { _gp_teardown; return 1; }; done
-  # and every row was reached: each reason, a removal of each kind, the prune
-  local o="$T/new/r"
-  for want in "kept $GP_WT/merged-outer: claimed" "kept $GP_SIB/merged-locked: claimed" \
-      "kept $GP_SIB/merged-occ: claimed" "kept $GP_WT/linked: symlink" "kept $GP_SIB/merged-live: live" \
-      "kept $GP_WT/merged-late: live" "kept $GP_WT/merged-unid: unidentified" "kept $GP_SIB/local-fm: follow-main owned" \
-      "kept $GP_SIB/unknown-u: open-pr" "would prune stale entry $GP_SIB/gone" "kept $GP_SIB/young: stale" \
-      "parent-missing" "would remove w1" "would remove orphan ($GP_SIB/merged-d" "review checkouts"; do
-    assert_contains "$(cat "$o/cold/out")" "$want" || { _gp_teardown; return 1; }
+  # no dry run changes what is left: each leaves the saved fixture's worktrees and an empty herdr sink
+  for run in cold warm moved blind; do
+    diff "$o/fixture-left" "$o/$run/left" > "$T/diff" || { echo "$run changed what is left:"; cat "$T/diff"; _gp_teardown; return 1; }
   done
-  assert_contains "$(cat "$o/real/left")" "herdr remove w1" || { _gp_teardown; return 1; }
-  ! grep -qx "worktree $GP_SIB/merged-d" "$o/real/left" || { echo "real run removed nothing"; _gp_teardown; return 1; }
-  grep -qx "worktree $GP_SIB/young" "$o/real/left" || { echo "a stale record inside its grace was pruned"; _gp_teardown; return 1; }
+  # the real sweep leaves exactly this set: herdr removes workspace w1, and the four rows the dry runs
+  # name for removal or pruning are gone (merged-d, merged-outer/inner, merged-solo, gone); the rest stay
+  local -a real_want=(
+    "herdr remove w1"
+    "worktree $GP_FX/code/widget"
+    "worktree $GP_FX/code/widget-wt/closed-f"
+    "worktree $GP_FX/code/widget-wt/detached-g"
+    "worktree $GP_FX/code/widget-wt/local-0123456789ab"
+    "worktree $GP_FX/code/widget-wt/local-fm"
+    "worktree $GP_FX/code/widget-wt/merged-live"
+    "worktree $GP_FX/code/widget-wt/merged-locked"
+    "worktree $GP_FX/code/widget-wt/merged-occ"
+    "worktree $GP_FX/code/widget-wt/open-e"
+    "worktree $GP_FX/code/widget-wt/open-e2"
+    "worktree $GP_FX/code/widget-wt/unknown-u"
+    "worktree $GP_FX/code/widget-wt/young"
+    "worktree $GP_FX/elsewhere/orphaned"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/merged-a"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/merged-late"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/merged-outer"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/merged-unid"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/none-c"
+    "worktree $GP_FX/home/.herdr/worktrees/widget/open-b"
+    "worktree $GP_FX/home/orca/workspaces/widget/Widget"
+    "worktree $GP_FX/reviews/widget-pr-71"
+    "worktree $GP_FX/workspace/.cel/solo/widget/none-solo"
+  )
+  printf '%s\n' "${real_want[@]}" | LC_ALL=C sort > "$T/real-want"
+  diff "$T/real-want" "$o/real/left" > "$T/diff" || { echo "real sweep left a different set:"; cat "$T/diff"; _gp_teardown; return 1; }
+  assert_contains "$(cat "$o/real/out")" "removed orphan $GP_SIB/merged-d" || { _gp_teardown; return 1; }
   [ "$(jq '.rows | length' "$o/cold/cache")" -gt 0 ] || { echo "nothing cached"; _gp_teardown; return 1; }
-  # the flipped PR, re-asked because the listing shows it moved, is landed now
-  assert_contains "$(cat "$o/moved/out")" "would remove orphan ($GP_SIB/open-e2" || { _gp_teardown; return 1; }
-  # the Rust side asked the forge in one batched query, not per worktree
-  local warm_new warm_old
-  warm_new="$(wc -l < "$o/warm/gh")" warm_old="$(wc -l < "$T/old/r/warm/gh")"
-  echo "gh processes on a warm dry run: bash $warm_old, Rust $warm_new"
-  [ "$warm_new" -lt "$warm_old" ] || { echo "the Rust side did not batch its forge calls"; _gp_teardown; return 1; }
-  # only the listing the batch could not answer (unknown-u) is asked alone
+  # the forge is asked in one batched query; only the listing the batch cannot answer (unknown-u) is asked alone
+  [ "$(grep -cx 'api graphql' "$o/warm/gh")" -eq 1 ] && [ "$(grep -cx 'pr list' "$o/warm/gh")" -le 1 ] \
+    || { echo "warm sweep's forge calls:"; cat "$o/warm/gh"; _gp_teardown; return 1; }
   [ "$(grep -cx 'pr list' "$o/cold/gh")" -le 1 ] \
     || { echo "worktree PRs asked one by one:"; cat "$o/cold/gh"; _gp_teardown; return 1; }
   _gp_teardown
@@ -458,22 +496,8 @@ esac
 SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   PATH="$T/bin:$PATH"; export PATH
-  # The base's `cel gc` is already Rust (its passes bridged): its own checkout
-  # (a shared clone, HEAD the base) for its bin/cel, and its runtime, built
-  # once (tests/lib/gc-parity-base.sh; CI builds it before the suite),
-  # installed beside this checkout's.
-  gc_parity_base_build "$T/old-build.log" \
-    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
-  git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
-    && git -C "$T/old" checkout -q --detach "$GC_PASSES_PARITY_BASE" || return 1
-  ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
-  # Installed in the saved fixture, beside this checkout's own: every restore
-  # brings both back, and `current` names the side's (_gpp_restore). This
-  # checkout at the base itself would compare the new runtime with itself.
+  # this checkout's runtime, which `current` names; _gpp_restore puts it back
   GPP_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
-  [ "$GPP_NEW_RT" != "$GC_PASSES_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
-  mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE" \
-    && ln -sfn "$(gc_parity_base_cel)" "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE/cel" || return 1
   tar -C "$T" -cf "$T/fx.tar" fx
 }
 
@@ -499,6 +523,12 @@ _gpp_restore() { # <runtime commit `current` names>
   sleep 0.2
 }
 
+# What a run leaves on disk, sorted: herdr's sink, each checkout git lists, and the review directory.
+_gpp_left() { # <file>
+  { cat "$GPP_SINK"; for f in widget gadget; do git -C "$GPP_FX/code/$f" worktree list --porcelain | grep '^worktree ' || :; done
+    ls -A "$GPP_RV"; } | LC_ALL=C sort > "$1"
+}
+
 _gpp_sweep() { # <cel> <out dir> [gc args...]
   local cel="$1" o="$2" s="$XDG_STATE_HOME/cel" f rc=0; shift 2
   mkdir -p "$o"; : > "$o/gh"
@@ -515,13 +545,14 @@ _gpp_sweep() { # <cel> <out dir> [gc args...]
   _gpp_jq . "$s/gc-reviewer-stop.json" "$o/stop"
   _gpp_jq 'map_values(.at = "<clock>")' "$s/gc-review-checkouts.json" "$o/checkouts"
   cat "$s/gc-idle-stop-last.txt" > "$o/idlelast" 2>/dev/null || : > "$o/idlelast"
-  { cat "$GPP_SINK"; for f in widget gadget; do git -C "$GPP_FX/code/$f" worktree list --porcelain | grep '^worktree ' || :; done
-    ls -a "$GPP_RV"; } > "$o/left"
+  _gpp_left "$o/left"
 }
 
 _gpp_side() { # <cel> <runtime commit> <out dir>
   local cel="$1" rt="$2" o="$3"
   _gpp_restore "$rt"
+  mkdir -p "$o"
+  _gpp_left "$o/fixture-left"
   _gpp_sweep "$cel" "$o/cold" --dry-run
   _gpp_sweep "$cel" "$o/warm" --dry-run
   _gpp_restore "$rt"
@@ -533,54 +564,104 @@ _gpp_side() { # <cel> <runtime commit> <out dir>
   _gpp_sweep "$cel" "$o/busy"
 }
 
-test_gc_passes_rust_matches_the_bridged_bash() {
+test_gc_passes_decide_every_row_and_leave_what_they_should() {
   _gpp_fixture || { _gpp_teardown; return 1; }
-  # each side runs its own commit's runtime, never the other's
-  local b="$XDG_DATA_HOME/cel/bin"
-  [ -x "$b/$GC_PASSES_PARITY_BASE/cel" ] && [ -x "$b/$GPP_NEW_RT/cel" ] \
-    && ! cmp -s "$b/$GC_PASSES_PARITY_BASE/cel" "$b/$GPP_NEW_RT/cel" \
-    || { echo "the two sides do not each have their own runtime"; _gpp_teardown; return 1; }
-  _gpp_side "$T/old/bin/cel" "$GC_PASSES_PARITY_BASE" "$T/old/r"
   _gpp_side "$CEL_ROOT/bin/cel" "$GPP_NEW_RT" "$T/new/r"
-  local run f
+  local run
   for run in cold warm real busy; do
-    for f in rc out err cache kept reviewers unknown retire stop idlelast checkouts left; do
-      if ! diff -u "$T/old/r/$run/$f" "$T/new/r/$run/$f" > "$T/diff"; then
-        echo "$run: bash and Rust differ in $f:"; cat "$T/diff"
-        echo "-- bash stderr:"; tail -n 30 "$T/old/r/$run/err"; echo "-- Rust stderr:"; tail -n 30 "$T/new/r/$run/err"
-        _gpp_teardown; return 1
-      fi
-    done
+    [ "$(cat "$T/new/r/$run/rc")" = 0 ] || { echo "$run exited $(cat "$T/new/r/$run/rc"):"; cat "$T/new/r/$run/err"; _gpp_teardown; return 1; }
   done
-  # every row reached, each with its decision
+  # every row reached, each with its decision, in both dry runs
   local o="$T/new/r" rv="$GPP_RV" want
-  for want in "would close the reviewer for widget#81 (PR MERGED, pane w5:p1)" \
-      "reviewer for widget#82 is working on a CLOSED PR - kept" \
-      "would close the finished reviewer for widget#83" \
-      "UNKNOWN: cannot read the state of gadget#91" \
-      "kept review checkout $rv/widget-pr-73: recent" "kept review checkout $rv/widget-pr-82: reviewer" \
-      "kept review checkout $rv/widget-pr-75: live" "kept review checkout $rv/widget-pr-76: live" \
-      "kept review checkout $rv/widget-pr-78: unique" "kept review checkout $rv/gadget-pr-92: unknown" \
-      "would remove review checkout $rv/widget-pr-71" \
-      "would close empty pane i1" "kept pane i2 " "declared" "kept pane i3 " "running sleep" \
-      "kept pane i4 " "dirty" "owner shell" "kept pane rex/i6 " \
-      "kept $GPP_WT/gadget/merged-g: open-pr" "kept $GPP_WT/tool/merged-t: open-pr"; do
-    assert_contains "$(cat "$o/cold/out" "$o/cold/err")" "$want" || { _gpp_teardown; return 1; }
+  local -a wants=(
+    "would close the reviewer for widget#81 (PR MERGED, pane w5:p1)"
+    "reviewer for widget#82 is working on a CLOSED PR - kept"
+    "would close the finished reviewer for widget#83"
+    "UNKNOWN: cannot read the state of gadget#91"
+    "kept review checkout $rv/widget-pr-73: recent"
+    "kept review checkout $rv/widget-pr-82: reviewer"
+    "kept review checkout $rv/widget-pr-75: live"
+    "kept review checkout $rv/widget-pr-76: live"
+    "kept review checkout $rv/widget-pr-78: unique"
+    "kept review checkout $rv/gadget-pr-92: unknown"
+    "would remove review checkout $rv/widget-pr-71"
+    "would close empty pane i1"
+    "kept pane i2 "
+    "declared"
+    "kept pane i3 "
+    "running sleep"
+    "kept pane i4 "
+    "dirty"
+    "owner shell"
+    "kept pane rex/i6 "
+    "kept $GPP_WT/gadget/merged-g: open-pr"
+    "kept $GPP_WT/tool/merged-t: open-pr"
+  )
+  for run in cold warm; do
+    for want in "${wants[@]}"; do
+      assert_contains "$(cat "$o/$run/out" "$o/$run/err")" "$want" || { echo "$run: no decision '$want'"; _gpp_teardown; return 1; }
+    done
+    if grep -q 'close the finished reviewer for widget#84' "$o/$run/out" "$o/$run/err"; then
+      echo "$run: the reviewer inside its stop window was closed"; _gpp_teardown; return 1
+    fi
   done
-  if grep -q 'close the finished reviewer for widget#84' "$o/cold/out" "$o/cold/err"; then
-    echo "the reviewer inside its stop window was closed"; _gpp_teardown; return 1
-  fi
-  for want in "herdr close w5:p1" "herdr close w5:p3" "herdr close i1"; do
-    assert_contains "$(cat "$o/real/left")" "$want" || { _gpp_teardown; return 1; }
+  # warm (the cache) decides as cold did, and neither dry run changes what is left
+  diff <(_gp_decisions "$o/cold/out") <(_gp_decisions "$o/warm/out") > "$T/diff" \
+    || { echo "warm decides differently from cold:"; cat "$T/diff"; _gpp_teardown; return 1; }
+  for run in cold warm; do
+    diff "$o/fixture-left" "$o/$run/left" > "$T/diff" || { echo "$run changed what is left:"; cat "$T/diff"; _gpp_teardown; return 1; }
   done
-  ! grep -qx "worktree $rv/widget-pr-71" "$o/real/left" || { echo "the long-merged checkout stayed"; _gpp_teardown; return 1; }
+  # the real sweep leaves exactly this set: herdr closes i1 and the reviewer panes w5:p1 and w5:p3 and
+  # no other pane (w5:p2, w5:p4, i2 to i6 and rex/i6 stay open); the review checkouts 71 and 77 and the
+  # idle orphans go; every other checkout stays, the kept ones included (73, 75, 76, 78, 81-84, 86, gadget-pr-92)
+  local -a real_want=(
+    "herdr close i1"
+    "herdr close w5:p1"
+    "herdr close w5:p3"
+    "gadget-pr-92"
+    "widget-pr-73"
+    "widget-pr-75"
+    "widget-pr-76"
+    "widget-pr-78"
+    "widget-pr-81"
+    "widget-pr-82"
+    "widget-pr-83"
+    "widget-pr-84"
+    "widget-pr-86"
+    "worktree $GPP_FX/code/gadget"
+    "worktree $GPP_FX/code/widget"
+    "worktree $GPP_FX/home/.herdr/worktrees/gadget/merged-g"
+    "worktree $GPP_FX/home/.herdr/worktrees/idle/dirty"
+    "worktree $GPP_FX/reviews/gadget-pr-92"
+    "worktree $GPP_FX/reviews/widget-pr-73"
+    "worktree $GPP_FX/reviews/widget-pr-75"
+    "worktree $GPP_FX/reviews/widget-pr-76"
+    "worktree $GPP_FX/reviews/widget-pr-78"
+    "worktree $GPP_FX/reviews/widget-pr-81"
+    "worktree $GPP_FX/reviews/widget-pr-82"
+    "worktree $GPP_FX/reviews/widget-pr-83"
+    "worktree $GPP_FX/reviews/widget-pr-84"
+    "worktree $GPP_FX/reviews/widget-pr-86"
+  )
+  printf '%s\n' "${real_want[@]}" | LC_ALL=C sort > "$T/real-want"
+  diff "$T/real-want" "$o/real/left" > "$T/diff" || { echo "real sweep left a different set:"; cat "$T/diff"; _gpp_teardown; return 1; }
   grep -qx "worktree $rv/widget-pr-71" "$o/busy/left" || { echo "removed while the launch lock was held"; _gpp_teardown; return 1; }
   assert_contains "$(cat "$o/busy/out")" "busy" || { _gpp_teardown; return 1; }
   # only gadget's refused listing is asked alone; the Forgejo worktree is not asked
-  [ "$(grep -cx 'pr list' "$o/cold/gh")" -eq 1 ] && [ "$(grep -cx 'pr list' "$T/old/r/cold/gh")" -ge 2 ] \
-    || { echo "per-call listings: bash $(grep -cx 'pr list' "$T/old/r/cold/gh"), Rust $(grep -cx 'pr list' "$o/cold/gh")"; _gpp_teardown; return 1; }
+  [ "$(grep -cx 'pr list' "$o/cold/gh")" -eq 1 ] \
+    || { echo "per-call listings: Rust $(grep -cx 'pr list' "$o/cold/gh")"; _gpp_teardown; return 1; }
   jq -e 'any(.[]; .pr == "86")' "$o/real/reviewers" >/dev/null || { echo "the unrecorded reviewer was not adopted"; _gpp_teardown; return 1; }
   ! jq -e 'any(.[]; .pane == "w5:p9")' "$o/real/reviewers" >/dev/null || { echo "the gone row stayed"; _gpp_teardown; return 1; }
+  # what each run leaves on disk: the stop window, the unknown forge answer, review checkouts,
+  # the idle stop's record, and each run's stderr
+  local head="$GPP_HEAD"
+  jq -e --arg k "w5:p3@$head" 'has($k)' "$o/cold/stop" >/dev/null || { echo "cold: widget#83's reviewer is not in the stop state"; _gpp_teardown; return 1; }
+  ! jq -e --arg k "w5:p3@$head" 'has($k)' "$o/real/stop" >/dev/null || { echo "real: widget#83's reviewer is still in the stop state after it was closed"; _gpp_teardown; return 1; }
+  jq -e 'has("w5:p7 gadget#91")' "$o/real/unknown" >/dev/null || { echo "real: gadget#91's unknown answer was not recorded"; _gpp_teardown; return 1; }
+  jq -e --arg k "$rv/widget-pr-73" 'has($k)' "$o/real/checkouts" >/dev/null || { echo "real: the recent review checkout is not recorded"; _gpp_teardown; return 1; }
+  grep -q 'widget#83 reviewer' "$o/real/idlelast" || { echo "real: the idle stop did not record widget#83"; _gpp_teardown; return 1; }
+  [ "$(cat "$o/cold/err")" = "gc: sweeping 1 workspace(s) (dry run)" ] && [ "$(cat "$o/real/err")" = "gc: sweeping 1 workspace(s)" ] \
+    || { echo "stderr: cold $(cat "$o/cold/err"), real $(cat "$o/real/err")"; _gpp_teardown; return 1; }
   _gpp_teardown
 }
 

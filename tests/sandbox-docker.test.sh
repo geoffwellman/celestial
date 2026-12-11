@@ -212,7 +212,8 @@ PY
       . /cel/state/model.env
       printf "proxy:%s\n" "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" \
         -H content-type:application/json -d "{\"model\":\"m1\",\"max_tokens\":5}" "$ANTHROPIC_BASE_URL/v1/messages")"
-      curl -s -m 10 -o /dev/null https://github.com/ && echo "reached github"')"
+      # the probe prints its answer; a probe that fails must not fail the exec, which would stop the test before its proxy assertion
+      if curl -s -m 10 -o /dev/null https://github.com/; then echo "reached github"; fi')"
     stdout="$(jq -r .stdout <<<"$out")"
     assert_contains "$stdout" "proxy:200"
     # Only where this host itself reaches the outside.
