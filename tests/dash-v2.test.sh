@@ -901,6 +901,20 @@ test_v2_usage_unread_spent_is_judged_on_the_raw_percentage() {
   _v2_down
 }
 
+# THE CARD SAYS HOW OLD ITS READING IS AND WHETHER A READ IS RUNNING. `cel quota
+# --json` answers with the time of the reading it drew from (lib/quota.sh); the
+# usage feed and the home feed carry that answer as it stands.
+test_v2_usage_carries_the_reading_time_and_whether_a_read_is_running() {
+  _v2_boot; _v2_quota_fixture
+  jq '. + {reading: {at: "2026-12-11T10:00:00Z", age_s: 70, refreshing: true, failed: null}}' "$T/quota.json" > "$T/q.json" && mv "$T/q.json" "$T/quota.json"
+  local u h
+  u="$(_v2_get "$(_v2_url usage)")"
+  assert_eq "$(printf '%s' "$u" | jq -c '.reading')" '{"at":"2026-12-11T10:00:00Z","age_s":70,"refreshing":true,"failed":null}'
+  h="$(_v2_get "$(_v2_url 'home?ws=all')")"
+  assert_eq "$(printf '%s' "$h" | jq -r '.usage.reading.refreshing')" true
+  _v2_down
+}
+
 test_v2_usage_merges_a_shared_balance_and_counts_below_floor() {
   _v2_boot; _v2_quota_fixture
   local u; u="$(_v2_get "$(_v2_url 'usage?ws=all')")"

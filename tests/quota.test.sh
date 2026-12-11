@@ -53,7 +53,7 @@ _quota_stub_server() { # <claude-json> <codex-json> [claude-code-json]
   export STUB_CC_TOKEN="$CC_TOKEN"
   cat >"$T/stub.mjs" <<'EOF'
 import { createServer } from 'node:http';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 const dir = process.env.STUB_DIR;
 // A DEAD MAN'S SWITCH, BECAUSE A TRAP IS NOT ENOUGH. On 2026-09-23 a stub
 // outlived the test that started it and the suite sat on the box-wide lock for
@@ -69,8 +69,19 @@ const s = createServer((req, res) => {
   const file = req.url.includes('codex') ? 'codex.json'
     : auth.includes(process.env.STUB_CC_TOKEN || '\u0000') ? 'claude-cc.json'
     : 'claude.json';
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(readFileSync(`${dir}/${file}`, 'utf8'));
+  // A SLOW OR FAILING PROVIDER, SET PER TEST: a `delay` file holds the
+  // milliseconds to wait before answering, a `fail` file the status to answer
+  // with. One stub then serves a good read and a bad one within one test.
+  const answer = () => {
+    if (existsSync(`${dir}/fail`)) {
+      res.writeHead(Number(readFileSync(`${dir}/fail`, 'utf8')) || 503, { 'content-type': 'text/plain' });
+      res.end('provider unavailable');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(readFileSync(`${dir}/${file}`, 'utf8'));
+  };
+  setTimeout(answer, existsSync(`${dir}/delay`) ? Number(readFileSync(`${dir}/delay`, 'utf8')) || 0 : 0);
 });
 s.listen(0, '127.0.0.1', () => { writeFileSync(`${dir}/port`, String(s.address().port)); });
 EOF
@@ -1838,4 +1849,199 @@ test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
   if grep -q '/v0/management' "$T/new.hits"; then echo "the gateway was asked with no pools set"; _pool_teardown; return 1; fi
   [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
   _pool_teardown
+}
+
+# --- the cached answer -------------------------------------------------------
+#
+# `cel quota` answers from the reading the last refresh published. It asks no
+# provider and runs no omp. A reading older than a minute starts one background
+# read, the only thing that spends provider calls; `--refresh` waits for a read,
+# and `--cached` never starts one.
+
+# Waits until no read holds the refresh lock. The caller clears any delay first.
+_quota_wait_refresh() {
+  local i=0 lock
+  lock="$(_sub_cache_dir)/quota-refresh.lock"
+  while [ "$i" -lt 800 ] && [ -e "$lock" ] && _quota_refreshing; do sleep 0.05; i=$((i + 1)); done
+}
+
+# Waits until a reading newer than <epoch> is published, then until no read
+# holds the lock: a background read can start a moment after the ask that
+# began it, so the lock alone is not the end of it.
+_quota_wait_reading_after() {
+  local i=0 at
+  while [ "$i" -lt 800 ]; do
+    at="$(jq -r '.at // 0' "$CEL_CACHE/quota-reading.json" 2>/dev/null || echo 0)"
+    [ "$at" -gt "$1" ] 2>/dev/null && break
+    sleep 0.05; i=$((i + 1))
+  done
+  _quota_wait_refresh
+}
+
+# A SLOW PROVIDER DOES NOT DELAY THE ANSWER. The reading is due, so one read
+# starts behind the answer, and every provider now takes six seconds to answer.
+test_the_cached_answer_does_not_wait_for_a_slow_provider() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  printf '%s' 6000 > "$T/delay"
+  jq '.at = 1000' "$CEL_CACHE/quota-reading.json" > "$T/reading.json"
+  mv "$T/reading.json" "$CEL_CACHE/quota-reading.json"
+  local t0 t1 out ms
+  t0="$(date +%s%N)"
+  out="$(cmd_quota --json 2>/dev/null)"
+  t1="$(date +%s%N)"
+  ms=$(( (t1 - t0) / 1000000 ))
+  printf '%s' 0 > "$T/delay"
+  _quota_wait_reading_after 1000
+  _quota_stub_stop
+  _quota_teardown
+  [ "$ms" -lt 4000 ] || { printf 'the cached answer took %s ms, waiting on a provider\n' "$ms" >&2; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r '[.subscriptions[].windows[].used_pct] | sort | join(",")')" '9,16,41,62'
+}
+
+# THE CACHED ANSWER ASKS NOBODY. Once a read has answered, `--cached` is served
+# from it: no provider is called and omp is not run.
+test_the_cached_answer_asks_no_provider_and_runs_no_omp() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  _omp_stub
+  printf '#!/usr/bin/env bash\nprintf call >> %s\ncat %s\n' "$T/omp-calls" "$T/omp-usage.json" > "$T/bin/omp"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  local hits omp out
+  hits="$(wc -l < "$T/hits")"
+  omp="$(cat "$T/omp-calls" 2>/dev/null | wc -l)"
+  out="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  assert_eq "$(wc -l < "$T/hits")" "$hits"
+  assert_eq "$(cat "$T/omp-calls" 2>/dev/null | wc -l)" "$omp"
+  assert_eq "$(printf '%s' "$out" | jq -r '[.subscriptions[].provider] | sort | join(",")')" 'claude,codex'
+  _quota_teardown
+}
+
+# THE ANSWER SAYS HOW OLD ITS READING IS, in words and in seconds.
+test_the_cached_answer_says_how_old_its_reading_is() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  local out js
+  out="$(cmd_quota --cached 2>/dev/null)"
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" 'read '
+  assert_contains "$out" ' ago'
+  assert_eq "$(printf '%s' "$js" | jq -r '.reading.age_s < 60')" true
+}
+
+# NO READING YET IS SAID, NOT SHOWN AS AN EMPTY LIST. Nothing has read the
+# providers on this box, so the cached answer says so and asks nobody.
+test_the_cached_answer_before_any_reading_says_so_and_asks_nobody() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  local out js hits
+  out="$(cmd_quota --cached 2>/dev/null)"
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  hits="$(cat "$T/hits" 2>/dev/null | wc -l)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" 'no reading yet'
+  assert_eq "$(printf '%s' "$js" | jq -c '[.reading.at, .subscriptions]')" '[null,[]]'
+  assert_eq "$hits" 0
+}
+
+# A REFRESH THAT FAILS KEEPS THE LAST GOOD READING, WITH ITS AGE, AND SAYS SO IN
+# CEL'S WORDS. The provider goes down after a good read: the windows stay on the
+# row as last known, the row says the refresh failed and why, and the next good
+# read clears it.
+test_a_failing_refresh_keeps_the_last_good_reading_and_says_so() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  printf '%s' 503 > "$T/fail"
+  local js out claude
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
+  out="$(cmd_quota --cached 2>/dev/null)"
+  claude="$(printf '%s' "$js" | jq -c '[.subscriptions[] | select(.provider == "claude")] | first')"
+  assert_eq "$(printf '%s' "$claude" | jq -r '.extra.state')" unreadable
+  assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .used_pct] | first')" 16
+  assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .stale] | first')" true
+  assert_contains "$out" 'refresh failed - unreadable: the usage endpoint could not be read'
+  assert_contains "$out" 'last good reading'
+  rm -f "$T/fail"
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s' "$js" | jq -r '[.subscriptions[] | select(.provider == "claude") | .extra.state] | first')" enabled
+}
+
+# EACH WINDOW SHOWS ITS RESET AS A LOCAL TIME AND AS TIME LEFT.
+test_each_window_shows_its_reset_as_local_time_and_time_left() {
+  _quota_setup
+  local at body out
+  at="$(date -u -d "@$(( $(date +%s) + 8100 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  body="$(jq -nc --arg r "$at" '{five_hour: {utilization: 16.0, resets_at: $r}, seven_day: {utilization: 41.0, resets_at: $r}, extra_usage: {disabled_reason: "out_of_credits"}, limits: []}')"
+  _quota_stub_server "$body" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  out="$(cmd_quota --refresh 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" "5h 16% (resets $(date -d "$at" +%H:%M), in 2h 14m)"
+}
+
+# THE PLAN'S RENEWAL IS SAID TO BE UNKNOWN: no provider this box reads gives a
+# renewal date, so every account says so.
+test_the_plan_renewal_is_not_known_where_no_provider_gives_one() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  local out
+  out="$(cmd_quota --refresh 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s\n' "$out" | grep -c 'plan renewal not known')" 2
+}
+
+# `--cached` IS A FLAG, NEVER A PROVIDER NAME. Read as a provider it put a
+# balance row for a provider called "--cached" into the answer.
+test_cached_is_a_flag_and_never_a_provider_name() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  local js
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s' "$js" | jq -c '[.balances[].provider | select(. == "--cached")] | length')" 0
+}
+
+# A DUE READING STARTS ONE BACKGROUND READ, AND A SECOND ASK WHILE IT RUNS
+# STARTS NO OTHER: the provider is hit once per window, as one whole read.
+test_a_due_reading_starts_one_background_read_and_no_second_one() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  : > "$T/hits"
+  cmd_quota --refresh >/dev/null 2>&1
+  local per n
+  per="$(wc -l < "$T/hits")"
+  jq '.at = 1000' "$CEL_CACHE/quota-reading.json" > "$T/reading.json"
+  mv "$T/reading.json" "$CEL_CACHE/quota-reading.json"
+  : > "$T/hits"
+  printf '%s' 1500 > "$T/delay"
+  cmd_quota --json >/dev/null 2>&1
+  cmd_quota --json >/dev/null 2>&1
+  printf '%s' 0 > "$T/delay"
+  _quota_wait_reading_after 1000
+  n="$(wc -l < "$T/hits")"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$n" "$per"
 }
