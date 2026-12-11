@@ -11,6 +11,7 @@ cel gateway login claude     # sign another subscription in (--no-browser: devic
 cel gateway logout <provider> <id>   # by account id
 cel gateway pools --check    # check gateway.pools in the box config (--json)
 cel gateway pools --apply    # serve each pool from its own accounts (--dry-run first)
+cel gateway pools set [--file f] [--check] [--dry-run] [--json]   # save the pool settings (owner; --check and --dry-run are open to agents)
 cel gateway panel            # the loopback management panel's URL and an ssh -L tunnel
 cel gateway refresh          # re-apply config, service and pi/omp model registrations (cel update runs it)
 cel gateway rotate-key       # a client-key rotation: accepted keys, old-key holders, restart plan
@@ -136,6 +137,35 @@ check says pools are not set. `cel doctor` prints the same as one line, and
 reads the config and the vault: until the pools are applied, agents are served
 exactly as before.
 
+**The workspace map (strict).** `gateway.workspace_pools` names the pool each
+workspace's agents bill, by workspace name:
+
+```yaml
+gateway:
+  workspace_pools:
+    alpha: work
+    beta: personal
+```
+
+A workspace on the map is strict. Its launches bill its mapped pool, whichever
+kind of agent starts them (orchestrator, lead, solo lane, team member, reviewer,
+sandbox), and a launch that names another pool is refused by name before a pane
+spawns: `alpha's agents bill pool work (gateway.workspace_pools); this launch
+names personal`. A pool is named by a model's `celgw/<pool>/<id>`, or set by a
+profile's `pool:`, the workspace's `review.pool`, or core's `core.pool`. A mapped
+workspace never overflows: an `overflow:` naming another pool is refused, and
+`gateway.default_overflow` does not reach it. Personal usage must bill personal
+agents and work usage must bill work agents, and a spill from one pool into
+another would break that. `cel gateway pools --check` gives the same refusal for
+each workspace profile or review block that names another pool than its
+workspace's mapped one, naming the workspace, the field and both pools.
+
+A workspace not on the map, and core, keep the order a launch always had: a pool
+named in the model, then the profile's `pool:`, then `gateway.default_pool`. A
+launch whose workspace cannot be told is refused rather than billed to a guessed
+pool. A map entry for a workspace this box does not have is a warning, since the
+map may be written before the workspace is created.
+
 **Applying the pools.** `cel gateway pools --apply --dry-run` lists each claude
 account with the prefix it has and the pool it would get, and changes nothing.
 `cel gateway pools --apply` then:
@@ -170,6 +200,37 @@ OpenCode's catalog lists them under `ompgw-claude`, and the steward's catalog
 watch counts `<pool>/<id>` as `<id>`, so applying is not read as lost models. A
 running agent keeps the id it was launched with: restart it to move it onto a
 pool. Run `cel gateway refresh` after applying to register the pool ids at once.
+
+`cel gateway pools --apply --json` prints `{ok, applied, changed, refused, faults}`
+instead. Only the owner applies: the verb and the guard both refuse an agent, and
+`--apply --dry-run` is refused to agents as well.
+
+**Saving the pools (owner only).** `cel gateway pools set` takes the whole pool
+settings as JSON, from `--file` or stdin:
+
+```json
+{"pools": {"work": ["a1b2c3", "d4e5f6"], "personal": ["0a1b2c"]},
+ "default_pool": "work", "default_overflow": "personal",
+ "workspace_pools": {"alpha": "work", "beta": "personal"}}
+```
+
+An absent key is removed from the box config. The settings are checked exactly
+as `--check` checks the file, and invalid settings are refused with the check's
+words, writing nothing. A save changes only those four keys of the box config,
+in one atomic rename: every other key and section, with its comments and order,
+is kept. Once pools are applied a save re-applies (the `--apply` path), so each
+account's prefix follows its new pool, and the JSON lists the accounts it
+changed. `--check` and `--dry-run` change nothing and are open to agents; a save
+and `--apply` are the owner's, from his own shell.
+
+`cel gateway pools --json` reads the whole picture as data, is open to agents,
+and exits 0 even with faults: `set`, `ok`, `applied`, `faults` and `warnings`
+(each `{field, line}`), `default_pool`, `default_overflow`, `pools` with their
+members, `accounts` (every gateway account with its pool and whether it is
+usable), and `workspaces` (every one on the box, with its `kind`, its `mapped`
+pool, the `pool` it gets and `from`: `map`, `box default` or `none`). The
+accounts carry each account's email, the owner's own surface; the human check
+prints none.
 
 **Claude Code through the gateway.** A `via: gateway` profile on
 `runtime: claude` reaches the gateway through Claude Code's own environment:

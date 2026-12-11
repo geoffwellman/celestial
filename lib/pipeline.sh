@@ -99,7 +99,7 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbo
     # <pool>/<id> (the profile's pool:, else the box default)
     sm="${m##*/}"
     if gateway_pools_applied && [ "$(profile_get "$ws" "$p" via)" = gateway ] && [[ "$sm" == claude-* ]]; then
-      gateway_pool_for "$m" "$(profile_get "$ws" "$p" pool)" "$(profile_get "$ws" "$p" overflow)" "profile $p pool:" \
+      gateway_pool_for "$(ws_name "$ws")" "$m" "$(profile_get "$ws" "$p" pool)" "$(profile_get "$ws" "$p" overflow)" "profile $p pool:" \
         || { echo "profile '$p': $GATEWAY_POOL_VETO"; return 1; }
       sm="$GATEWAY_POOL/$sm"
     fi

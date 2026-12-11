@@ -40,6 +40,8 @@ _gw_setup() {
   mkdir -p "$T/bin" "$T/pi"
   export CEL_CONFIG_FILE="$T/config.yaml"
   export CEL_GATEWAY_STATE="$T/state"
+  # The registry is a FIXTURE too: pools --check and --json read the box's workspaces from it, never the live one.
+  export CEL_REGISTRY="$T/registry.yaml"
   # services.d is a FIXTURE, always: `cel gateway install` registers a box
   # service, and a test that let it write to the real ~/.config/cel/services.d
   # left the live steward sweeping services this suite invented.
@@ -92,7 +94,14 @@ case "\$url" in
     if [ -n "\${GW_MODELS:-}" ]; then printf '%s\n' "\$GW_MODELS"; else
     printf '%s\n' '{"data":[{"id":"gpt-5.5","context_length":272000,"max_output_tokens":8192},{"id":"claude-sonnet-4-6","context_length":200000,"max_output_tokens":64000},{"id":"claude-opus-5-5","context_length":1000000,"max_output_tokens":128000},{"id":"claude-opus-4-8","context_length":1000000,"max_output_tokens":128000},{"id":"claude-custom-unknown","context_length":200000,"max_output_tokens":64000}]}'; fi ;;
   */v0/management/auth-files/fields)
-    prev=""; for a in "\$@"; do [ "\$prev" = -d ] && printf '%s\n' "\$a" >> "$T/curl.body"; prev="\$a"; done
+    prev=""; for a in "\$@"; do
+      if [ "\$prev" = -d ]; then
+        printf '%s\n' "\$a" >> "$T/curl.body"
+        # CLIProxyAPI rewrites the auth file a PATCH names; the stub does the same, so a later apply sees the prefix the gateway left.
+        f="$T/state/auth/\$(printf '%s' "\$a" | jq -r .name)"
+        [ -f "\$f" ] && jq --arg p "\$(printf '%s' "\$a" | jq -r .prefix)" '.prefix = \$p' "\$f" >"\$f.tmp" && mv "\$f.tmp" "\$f"
+      fi
+      prev="\$a"; done
     printf '%s\n' "\${http_proxy:-}\${HTTP_PROXY:-}\${https_proxy:-}\${HTTPS_PROXY:-}\${all_proxy:-}\${ALL_PROXY:-}" >> "$T/curl.proxyenv"
     cat >/dev/null
     printf '{"status":"ok"}' ;;
@@ -461,7 +470,8 @@ test_gateway_pools_valid_config_passes_and_status_names_each_pool() {
   assert_eq "$(cmd_gateway status --json | jq -r --arg a "$SOLO" '.accounts[] | select(.id == $a) | .pool')" personal
   assert_contains "$(cmd_gateway status)" "POOL"
   assert_contains "$(gateway_doctor_line)" "pools: work, personal"
-  case "$POOLS_OUT$js" in *@example.com*) echo "the pool check printed an email"; _gw_teardown; return 1 ;; esac
+  # The JSON carries emails by design (the owner's own surface, read by the dashboard); the human check must not print one.
+  case "$POOLS_OUT" in *@example.com*) echo "the pool check printed an email"; _gw_teardown; return 1 ;; esac
   _gw_teardown
 }
 
@@ -1321,4 +1331,284 @@ test_gateway_pinned_assets_match_the_version() {
     [[ "$(jq -r ".assets.$arch.sha256" <<<"$e")" =~ ^[0-9a-f]{64}$ ]] \
       || { echo "$arch sha256 is not a digest"; return 1; }
   done
+}
+
+# --- pools: workspaces, the JSON a dashboard reads, and pools set ----------
+#
+# A workspace on this box for the pools checks: the alpha fixture renamed and
+# given a kind, registered in this test's own registry.
+_gw_ws() { # <name> <kind> [workspace.yaml lines to append] -> its dir
+  local d="$T/ws-$1"
+  mkdir -p "$d"
+  cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$d/workspace.yaml"
+  sed -i "s/^name: alpha\$/name: $1/; s/^kind: hustle\$/kind: $2/" "$d/workspace.yaml"
+  [ -z "${3:-}" ] || printf '%s\n' "$3" >>"$d/workspace.yaml"
+  declare -F registry_add >/dev/null || . "$CEL_ROOT/lib/registry.sh"
+  registry_add "$1" "$d" ""
+  printf '%s' "$d"
+}
+
+# A map to an unknown pool is a fault naming its field; a workspace this box
+# does not have is a warning only - the owner may map before creating it.
+test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_workspace() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: nope
+    ghost: work"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "a map to an unknown pool passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.workspace_pools.alpha: 'nope' is no pool in gateway.pools"
+  assert_contains "$POOLS_OUT" "gateway.workspace_pools.ghost: no workspace named ghost on this box"
+  local js; js="$(cmd_gateway pools --check --json)"
+  assert_eq "$(jq -c '[.faults[].field]' <<<"$js")" '["gateway.workspace_pools.alpha"]'
+  assert_eq "$(jq -c '[.warnings[].field]' <<<"$js")" '["gateway.workspace_pools.ghost"]'
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work
+    ghost: personal"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0
+  assert_contains "$POOLS_OUT" "gateway.workspace_pools.ghost: no workspace named ghost on this box"
+  _gw_teardown
+}
+
+# The JSON a dashboard reads: accounts with their pool, the pools and their
+# members, every workspace on the box with its mapped pool, the pool it gets
+# and where that comes from, and whether pools are applied. Read-only, so an
+# agent may read it, and it exits 0 even with faults.
+test_gateway_pools_json_gives_accounts_workspaces_and_applied_for_a_dashboard() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_ws beta personal >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: personal
+  workspace_pools:
+    alpha: work"
+  local js rc=0
+  js="$(cmd_gateway pools --json)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c '[.set, .ok, .applied, (.faults | length), (.warnings | length), .default_pool, .default_overflow]' <<<"$js")" '[true,true,false,0,0,"personal",null]'
+  assert_eq "$(jq -c '[.pools[] | [.name, ([.accounts[].id] | sort)]]' <<<"$js")" "$(jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg s "$SOLO" '[["work", ([$a, $b] | sort)], ["personal", [$s]]]')"
+  assert_eq "$(jq -c --arg a "$SEAT2" '[.accounts[] | select(.id == $a) | [.provider, .pool, .usable]]' <<<"$js")" '[["claude","work",false]]'
+  assert_eq "$(jq -c --arg s "$SOLO" '[.accounts[] | select(.id == $s) | [.pool, .usable]]' <<<"$js")" '[["personal",true]]'
+  assert_eq "$(jq -c '[.accounts[] | select(.provider == "codex") | .pool]' <<<"$js")" '[null]'
+  assert_eq "$(jq -c '[.workspaces | sort_by(.name)[] | [.name, .kind, .mapped, .pool, .from]]' <<<"$js")" '[["alpha","hustle","work","work","map"],["beta","personal",null,"personal","box default"]]'
+  case "$js" in *"$GW_FIXTURE_SECRET"*) echo "the json carried a token"; _gw_teardown; return 1 ;; esac
+  CEL_ROLE=worker cmd_gateway pools --json >/dev/null || { echo "an agent could not read the pools"; _gw_teardown; return 1; }
+  # no default pool: a workspace nothing maps has no pool, and says where that comes from
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.workspaces | sort_by(.name)[] | [.mapped, .pool, .from]]' <<<"$js")" '[["work","work","map"],[null,null,"none"]]'
+  # applied is read from the applied file, and the JSON says so
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -r .applied)" true
+  # not set: every claude account is still listed, with no pool
+  _gw_pools_config ""
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.set, .pools, (.accounts | length), ([.workspaces[].from] | unique)]' <<<"$js")" '[false,[],4,["none"]]'
+  _gw_teardown
+}
+
+# pools set writes only the gateway pool keys: the other keys and sections of
+# the box config keep their values and their comments, the file stays 0600,
+# and a key the input leaves out is removed.
+test_gateway_pools_set_writes_only_the_pool_keys_and_keeps_the_rest_of_the_config() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO] }
+  default_pool: personal
+  default_overflow: work
+  workspace_pools:
+    alpha: work
+classifier:
+  provider: example-provider   # a comment the writer keeps"
+  local port; port="$(yq -r '.gateway.port' "$CEL_CONFIG_FILE")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"work\"}" >"$T/pools.json"
+  cmd_gateway pools set --file "$T/pools.json" >/dev/null || { echo "a valid set was refused"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.classifier.provider' "$CEL_CONFIG_FILE")" example-provider
+  assert_contains "$(cat "$CEL_CONFIG_FILE")" "  provider: example-provider   # a comment the writer keeps"
+  assert_eq "$(yq -r '.gateway.port' "$CEL_CONFIG_FILE")" "$port"
+  assert_eq "$(yq -r '.gateway.default_pool' "$CEL_CONFIG_FILE")" work
+  assert_eq "$(yq -r '.gateway.default_overflow' "$CEL_CONFIG_FILE")" null
+  assert_eq "$(yq -r '.gateway.workspace_pools' "$CEL_CONFIG_FILE")" null
+  assert_eq "$(yq -c '.gateway.pools' "$CEL_CONFIG_FILE" | jq -cS .)" "$(jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg s "$SOLO" '{work: {accounts: [$a, $b]}, personal: {accounts: [$s]}}' | jq -cS .)"
+  assert_eq "$(stat -c %a "$CEL_CONFIG_FILE")" 600
+  _gw_teardown
+}
+
+# Invalid input is refused with the same words --check gives, and nothing is
+# written: the config is byte for byte what it was.
+test_gateway_pools_set_refuses_invalid_settings_in_the_checks_words_and_writes_nothing() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO] }"
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"ffffff\"]},\"default_pool\":\"nowhere\"}" >"$T/bad.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --file "$T/bad.json" --json)" || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
+  assert_contains "$(jq -r '.refused' <<<"$js")" "nothing saved"
+  assert_contains "$(jq -r '[.faults[].line] | join(" | ")' <<<"$js")" "gateway.pools.work.accounts[1]: 'ffffff' is no claude account in the vault"
+  assert_contains "$(jq -r '[.faults[].line] | join(" | ")' <<<"$js")" "gateway.default_pool: 'nowhere' is no pool in gateway.pools"
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  rc=0
+  local out; out="$(cmd_gateway pools set --file "$T/bad.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "gateway.pools.work.accounts[1]: 'ffffff' is no claude account in the vault"
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  _gw_teardown
+}
+
+# An agent may not save or apply the pools - the owner does that from his own
+# shell - but may check a draft and read the JSON.
+test_gateway_pools_set_is_refused_to_an_agent_but_its_check_and_dry_run_are_open() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work"
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"personal\"}" >"$T/in.json"
+  local js rc=0
+  js="$(CEL_ROLE=worker cmd_gateway pools set --file "$T/in.json" --json)" || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
+  assert_contains "$(jq -r '.refused' <<<"$js")" "owner"
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  rc=0; CEL_ROLE=worker cmd_gateway pools set --file "$T/in.json" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  rc=0; js="$(CEL_ROLE=worker cmd_gateway pools set --check --file "$T/in.json" --json)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[true,false]'
+  rc=0; CEL_ROLE=worker cmd_gateway pools set --dry-run --file "$T/in.json" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  rc=0; CEL_ROLE=worker cmd_gateway pools --apply >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "an agent applied the pools"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# Once applied, a save re-applies: the account whose pool changed is patched
+# (and only it), the applied file follows the new membership, and the JSON
+# lists what changed.
+test_gateway_pools_set_reapplies_when_applied_and_lists_what_changed() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_two_pools
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "first apply failed"; _gw_teardown; return 1; }
+  local patches; patches="$(grep -c 'auth-files/fields' "$T/curl.argv")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\",\"$SOLO\"],\"personal\":[]},\"default_pool\":\"work\"}" >"$T/move.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --file "$T/move.json" --json)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c '[.ok, .saved, .applied]' <<<"$js")" '[true,true,true]'
+  assert_eq "$(jq -c '.changed' <<<"$js")" "$(jq -nc --arg s "$SOLO" '["claude \($s): prefix personal -> work"]')"
+  assert_eq "$(( $(grep -c 'auth-files/fields' "$T/curl.argv") - patches ))" 1
+  assert_eq "$(tail -1 "$T/curl.body" | jq -r '[.name, .prefix] | join(" ")')" "claude-d00d0001-solo@example.com.json work"
+  assert_eq "$(jq -c '.pools.work | sort' "$(gateway_pools_applied_file)")" "$(printf '%s\n' "$SEAT1" "$SEAT2" "$SOLO" | sort | jq -Rsc 'split("\n")[:-1]')"
+  _gw_teardown
+}
+
+# --dry-run changes nothing, even when pools are applied: no config write, no
+# applied-file write, no management PATCH.
+test_gateway_pools_set_dry_run_writes_nothing_even_when_applied() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  _gw_two_pools
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
+  local before_cfg before_applied patches
+  before_cfg="$(sha256sum <"$CEL_CONFIG_FILE")"
+  before_applied="$(sha256sum <"$(gateway_pools_applied_file)")"
+  patches="$(grep -c 'auth-files/fields' "$T/curl.argv")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\",\"$SOLO\"],\"personal\":[]},\"default_pool\":\"work\"}" >"$T/move.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --dry-run --file "$T/move.json" --json)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[true,false]'
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before_cfg"
+  assert_eq "$(sha256sum <"$(gateway_pools_applied_file)")" "$before_applied"
+  assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" "$patches"
+  _gw_teardown
+}
+
+# A workspace profile that names a pool or overflow other than its workspace's
+# mapped pool is a fault in --check and in pools set, naming the workspace,
+# the profile, the mapped pool and the contradicting one.
+test_gateway_pools_check_faults_a_workspace_profile_that_contradicts_its_mapped_pool() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle "worker_profiles:
+  gpers: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: personal }
+  gover: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: work, overflow: personal }" >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work
+  workspace_pools:
+    alpha: work"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "a profile that contradicts its workspace passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha.profiles.gpers.pool: alpha's agents bill pool work (gateway.workspace_pools); profile gpers names pool personal"
+  assert_contains "$POOLS_OUT" "workspace.alpha.profiles.gover.overflow: alpha's agents bill pool work (gateway.workspace_pools); profile gover names overflow personal"
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.faults[].field] | sort')" '["workspace.alpha.profiles.gover.overflow","workspace.alpha.profiles.gpers.pool"]'
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"work\",\"workspace_pools\":{\"alpha\":\"work\"}}" >"$T/same.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --file "$T/same.json" --json)" || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
+  assert_contains "$(jq -r '[.faults[].line] | join(" ")' <<<"$js")" "profile gpers names pool personal"
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  _gw_teardown
+}
+
+# A launch whose workspace is unknown cannot be given a pool by guessing: once
+# pools apply it is refused. The core caller ("-", a box-level launch) takes
+# the box default.
+test_gateway_pool_for_refuses_a_launch_whose_workspace_is_unknown_and_gives_core_the_default() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  local rc=0
+  gateway_pool_for "" "ompgw-claude/claude-opus-5-5" "" "" "profile gpi" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$GATEWAY_POOL_VETO" "cannot tell which workspace"
+  gateway_pool_for - "ompgw-claude/claude-opus-5-5" "" "" "core.pool" || { echo "core was refused"; _gw_teardown; return 1; }
+  assert_eq "$GATEWAY_POOL" work
+  _gw_teardown
 }

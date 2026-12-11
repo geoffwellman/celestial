@@ -1125,6 +1125,25 @@ _guard_gateway_rotate() { # <command> -> 0 when a piece changes a key rotation
 }
 _GUARD_GATEWAY_ROTATE_DENY='deny rotating the gateway client key (cel gateway rotate-key --stage|--finish|--abort) is the owner'"'"'s action, from the owner'"'"'s own shell - an agent reads it with cel gateway rotate-key --status and asks the owner'
 
+# THE GATEWAY POOLS ARE SAVED AND APPLIED BY THE OWNER (`cel gateway pools set`
+# without --check or --dry-run, and `cel gateway pools --apply` with or without
+# --dry-run): they decide which account each workspace's agents bill, so no agent
+# may change them. Checking a draft (set --check, set --dry-run) and reading the
+# pools (bare, --check, --json) stay open. Matched anywhere in a piece, as the
+# rotation's is.
+_guard_gateway_pools() { # <command> -> 0 when a piece saves or applies the gateway pools
+  local seg rest
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ (^|[\ /])cel\ gateway\ pools( |$) ]] || continue
+    rest="${seg#*gateway pools}"
+    [[ "$rest" =~ (^|\ )--apply(=|\ |$) ]] && return 0
+    [[ "$rest" =~ (^|\ )set(\ |$) ]] || continue
+    [[ "$rest" =~ (^|\ )--(check|dry-run)(=|\ |$) ]] || return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_GATEWAY_POOLS_DENY='deny saving or applying the gateway pools (cel gateway pools set, cel gateway pools --apply) is the owner'"'"'s action, from his own shell - an agent checks a draft with cel gateway pools set --check and reads them with cel gateway pools --json, then asks the owner'
+
 # A TEAM MEMBER'S LAUNCH TOKEN IS NOBODY'S TO READ EITHER: cel team add writes
 # <ws>/.cel/teams/<feature>/launch/<alias>.token and `cel agent start member` spends
 # it, both inside one process. An agent that could read or write one could
@@ -3514,6 +3533,7 @@ guard_classify() { # <role> <command>
   if _guard_cel_sandbox_shed "$code" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
+  if _guard_gateway_pools "$cmd"; then printf '%s' "$_GUARD_GATEWAY_POOLS_DENY"; return 0; fi
   # an extended glob group read as pieces, where a link could hide
   if [ -n "$xg" ] && _guard_extglob_unread "$xg"; then printf '%s' "$_GUARD_EXTGLOB_UNREAD_DENY"; return 0; fi
   # a glob too big to follow, where a link to a host-only folder could hide

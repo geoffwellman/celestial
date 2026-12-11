@@ -78,6 +78,11 @@ profiles:
   opus-gw: { runtime: claude, model: claude-opus-5-5, via: gateway, thinking: medium }
 ```
 
+A workspace on `gateway.workspace_pools` bills its mapped pool, so a profile in it
+that names a `pool:` or `overflow:` of another pool is refused by name, and
+`cel gateway pools --check` faults it ([gateway](gateway.md)). In a mapped
+workspace leave those two fields unset, or name the mapped pool.
+
 ## Team workspaces
 
 A team workspace has three layers:

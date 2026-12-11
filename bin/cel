@@ -474,12 +474,16 @@ cel - the celestial plane
                                 ACCOUNT id status prints (an organisation id
                                 naming two seats is refused)
   cel gateway pools --check [--json]
-                                check gateway.pools (named account pools) and
-                                the default pool and overflow in the box config
-  cel gateway pools --apply [--dry-run]
+                                check gateway.pools (named account pools), the
+                                workspace map and the default pool and overflow in
+                                the box config; --json gives it all as data
+  cel gateway pools --apply [--dry-run] [--json]
                                 apply them: prefix each claude account with its
                                 pool and refuse unprefixed claude ids; launches
                                 then name <pool>/<id>
+  cel gateway pools set [--file f] [--check] [--dry-run] [--json]
+                                save the pool settings as JSON (owner only; --check
+                                and --dry-run are open to agents)
   cel gateway panel [--json]    the web panel's loopback URL and the ssh tunnel
                                 that reaches it from a laptop (never the key)
   cel gateway pi-models [--list] [--json] [--refresh]
