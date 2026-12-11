@@ -88,6 +88,7 @@ printf '%s\n' "\$*" >> "$T/curl.argv"
 url=""
 for a in "\$@"; do case "\$a" in http://*|https://*) url="\$a" ;; esac; done
 case "\$url" in
+  *:8319/healthz) exit "\${GW_DOOR_DOWN:-0}" ;;
   */healthz)   exit "\${GW_DOWN:-0}" ;;
   */v1/models)
     [ -z "\${GW_MODELS_DOWN:-}" ] || exit 22
@@ -605,6 +606,7 @@ test_gateway_pools_apply_prefixes_each_account_with_its_pool_only() {
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_two_pools
+  _gw_door_bin_stub
   local out; out="$(HTTPS_PROXY=http://proxy.example.invalid:3128 cmd_gateway pools --apply 2>&1)" \
     || { echo "apply failed: $out"; _gw_teardown; return 1; }
   assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 3
@@ -695,6 +697,7 @@ test_gateway_config_forces_prefixes_only_after_pools_are_applied() {
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_two_pools
+  _gw_door_bin_stub
   cmd_gateway install --no-start >/dev/null
   assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
   cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
@@ -1386,6 +1389,7 @@ test_gateway_pools_json_gives_accounts_workspaces_and_applied_for_a_dashboard() 
   _gw_setup
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
   _gw_ws alpha hustle >/dev/null
   _gw_ws beta personal >/dev/null
   _gw_pools_config "  pools:
@@ -1524,6 +1528,7 @@ test_gateway_pools_set_reapplies_when_applied_and_lists_what_changed() {
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_ws alpha hustle >/dev/null
   _gw_two_pools
+  _gw_door_bin_stub
   cmd_gateway pools --apply >/dev/null 2>&1 || { echo "first apply failed"; _gw_teardown; return 1; }
   local patches; patches="$(grep -c 'auth-files/fields' "$T/curl.argv")"
   printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\",\"$SOLO\"],\"personal\":[]},\"default_pool\":\"work\"}" >"$T/move.json"
@@ -1546,6 +1551,7 @@ test_gateway_pools_set_dry_run_writes_nothing_even_when_applied() {
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_ws alpha hustle >/dev/null
   _gw_two_pools
+  _gw_door_bin_stub
   cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
   local before_cfg before_applied patches
   before_cfg="$(sha256sum <"$CEL_CONFIG_FILE")"
@@ -1649,5 +1655,131 @@ test_gateway_pool_for_refuses_a_launch_whose_workspace_is_unknown_and_gives_core
   assert_contains "$GATEWAY_POOL_VETO" "cannot tell which workspace"
   gateway_pool_for - "ompgw-claude/claude-opus-5-5" "" "" "core.pool" || { echo "core was refused"; _gw_teardown; return 1; }
   assert_eq "$GATEWAY_POOL" work
+  _gw_teardown
+}
+
+# --- the door (b89 a5b): the client URL, the policy, the service, the writers -
+# Once pools apply, clients reach the gateway through the door (cel gateway-door)
+# with their workspace's door token. Before they apply, none of this exists.
+_gw_door_config() { # the seats fixture's two pools, and the workspace map
+  _gw_two_pools
+  printf '  workspace_pools:\n    acme: work\n    blue: personal\n' >>"$CEL_CONFIG_FILE"
+}
+_gw_door_bin_stub() { # a runtime that has the door: its probe answers the usage line
+  cat >"$T/bin/cel-door" <<'EOS'
+#!/usr/bin/env bash
+[ "${1:-}" = gateway-door ] && [ "${2:-}" = --probe ] && { echo "usage: cel gateway-door" >&2; exit 2; }
+exit 9
+EOS
+  chmod +x "$T/bin/cel-door"
+  CEL_TEST_DOOR_BIN="$T/bin/cel-door"
+  export CEL_TEST_DOOR_BIN
+}
+
+# The port defaults to 8319 (not the gateway's 8317, nor the sandbox proxy's
+# 8318), and a configured gateway.door_port wins. The client URL is the gateway
+# until pools apply, and the door after.
+test_gateway_door_port_defaults_to_8319_and_the_client_url_is_the_door_once_applied() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(gateway_door_port)" 8319 || { _gw_teardown; return 1; }
+  assert_eq "$(gateway_client_url)" "$(gateway_url)" || { _gw_teardown; return 1; }
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  assert_eq "$(gateway_client_url)" "$(gateway_url)" || { _gw_teardown; return 1; }
+  printf '{}' >"$(gateway_pools_applied_file)"
+  assert_eq "$(gateway_client_url)" "http://127.0.0.1:8319" || { _gw_teardown; return 1; }
+  printf 'gateway:\n  port: 8317\n  door_port: 8420\n' >"$CEL_CONFIG_FILE"
+  assert_eq "$(gateway_door_port)" 8420 || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# One token per workspace, minted once, in a 0600 file. The policy maps each
+# token's SHA-256 to its workspace and that workspace's mapped pool (core and an
+# unmapped workspace have none), and it holds no token.
+test_gateway_door_policy_maps_each_workspace_token_to_its_pool_and_holds_no_token() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  gateway_door_token_ensure acme || { echo "acme's token was not written"; _gw_teardown; return 1; }
+  gateway_door_token_ensure blue || { _gw_teardown; return 1; }
+  gateway_door_token_ensure - || { _gw_teardown; return 1; }
+  ! gateway_door_token_ensure 'bad name' 2>/dev/null || { echo "a workspace name with a space got a token"; _gw_teardown; return 1; }
+  local pol vhs_tok
+  pol="$(gateway_door_policy_file)"
+  assert_eq "$(stat -c %a "$pol")" 600 || { _gw_teardown; return 1; }
+  vhs_tok="$(cat "$(gateway_door_token_file acme)")"
+  assert_eq "$(stat -c %a "$(gateway_door_token_file acme)")" 600 || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c '.pools | sort' "$pol")" '["personal","work"]' || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c --arg s "$(printf '%s' "$vhs_tok" | sha256sum | cut -d' ' -f1)" \
+    '.callers[] | select(.sha256 == $s) | {workspace, pool}' "$pol")" '{"workspace":"acme","pool":"work"}' \
+    || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c '.callers[] | select(.workspace == "-") | .pool' "$pol")" null || { _gw_teardown; return 1; }
+  ! grep -qF "$vhs_tok" "$pol" || { echo "the policy holds a raw door token"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# Applying starts the door as a box service the steward supervises (health and
+# restart: auto), with its policy written; the door's own probe must answer the
+# usage line, so a runtime from before the door refuses the apply.
+test_gateway_pools_apply_starts_the_door_as_a_steward_watched_service() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  _gw_door_bin_stub
+  local out; out="$(cmd_gateway pools --apply 2>&1)" || { echo "apply failed: $out"; _gw_teardown; return 1; }
+  local svc="$CEL_SERVICES_D/cel-gateway-door.json"
+  assert_eq "$(jq -r .restart "$svc")" auto || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r .health "$svc")" http://127.0.0.1:8319/healthz || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r .cmd "$svc")" "gateway-door --state $(gateway_state_dir) --port 8319" || { _gw_teardown; return 1; }
+  [ -f "$(gateway_door_policy_file)" ] || { echo "apply wrote no door policy"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A door that does not answer refuses the apply: nothing is marked applied, so
+# every launch keeps today's route rather than a door that is not there.
+test_gateway_pools_apply_is_refused_when_the_door_does_not_answer() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  _gw_door_bin_stub
+  local out rc=0
+  out="$(GW_DOOR_DOWN=1 cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply with no door reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "the gateway door is not answering on http://127.0.0.1:8319" || { _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "the applied file was written without a door"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# INERT before apply: no door service, no door policy, and no door line in the
+# status or the doctor - with the pools set, the same words as before.
+test_before_pools_apply_there_is_no_door_service_policy_or_line() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  [ ! -e "$CEL_SERVICES_D/cel-gateway-door.json" ] || { echo "a door service exists before apply"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_door_policy_file)" ] || { echo "a door policy exists before apply"; _gw_teardown; return 1; }
+  ! cmd_gateway status | grep -q door || { echo "status names a door before apply"; _gw_teardown; return 1; }
+  ! gateway_doctor_line | grep -q door || { echo "the doctor names a door before apply"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# Applied, the status and the doctor say the door is up on its port, and the
+# pi and OMP writers point their providers at it (the pi file is refreshed by
+# the apply itself: a launch alone keeps the URL a provider was written with).
+test_after_pools_apply_status_doctor_and_the_pi_writer_name_the_door() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_config
+  _gw_door_bin_stub
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_contains "$(cmd_gateway status)" "door     http://127.0.0.1:8319  ready" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_doctor_line)" "gateway door: ready on http://127.0.0.1:8319" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r '.providers["ompgw-codex"].baseUrl // empty' "$CEL_PI_AGENT_DIR/models.json")" "http://127.0.0.1:8319/v1" || { _gw_teardown; return 1; }
   _gw_teardown
 }

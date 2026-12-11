@@ -121,7 +121,7 @@ c.close()
   const seeded = await child('python3', ['-c', setup, database, f.options.workspaceDir]);
   assert.equal(seeded.code, 0, seeded.stderr);
   const before = await readFile(database);
-  const command = 'source "$CEL_ROOT/lib/opencode.sh"; gateway_url() { printf http://127.0.0.1:8317; }; opencode_validate_session "$1" "$2" cel-orchestrator "$2"';
+  const command = 'source "$CEL_ROOT/lib/opencode.sh"; gateway_url() { printf http://127.0.0.1:8317; }; gateway_client_url() { gateway_url; }; opencode_validate_session "$1" "$2" cel-orchestrator "$2"';
   const env = { ...process.env, CEL_ROOT: root, CEL_OPENCODE_CONFIG_FILE: f.configFile, XDG_DATA_HOME: dataHome, OPENCODE_DB: 'opencode.db' };
   const allowed = await child('bash', ['-c', command, 'fixture', 'ses_fixture', f.options.workspaceDir], '', env);
   assert.equal(allowed.code, 0, allowed.stderr);

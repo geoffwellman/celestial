@@ -214,7 +214,7 @@ _gateway_opencode_models() {
   catalog="$(printf '%s' "$raw" | node "${BASH_SOURCE[0]%/*}/../tools/opencode/catalog.mjs" \
     --metadata-db "$(gateway_omp_dir)/models.db" --pools "$(_gateway_pool_names_json)")" || return 1
   if [ "$sync" -eq 0 ]; then printf '%s\n' "$catalog"; return 0; fi
-  local -a options=(--workspace-dir "$wsdir" --agent "$agent" --plugin-file "$CEL_ROOT/tools/opencode/plugin" --base-url "$(gateway_url)/v1")
+  local -a options=(--workspace-dir "$wsdir" --agent "$agent" --plugin-file "$CEL_ROOT/tools/opencode/plugin" --base-url "$(gateway_client_url)/v1")
   [ "$dry" -eq 0 ] || options+=(--dry-run)
   printf '%s' "$catalog" | node "$CEL_ROOT/tools/opencode/sync.mjs" "${options[@]}"
 }
@@ -335,17 +335,23 @@ gateway_usable_count() { # [provider]
 }
 
 gateway_status_json() {
-  local accounts ready=false
+  local accounts ready=false door='{"applied":false,"url":null,"ready":false}'
   accounts="$(gateway_accounts_json)"
   gateway_ready && ready=true
+  if gateway_pools_applied; then
+    door="$(jq -nc --arg url "$(gateway_door_url)" --argjson ready "$(gateway_door_ready && echo true || echo false)" \
+      '{applied: true, url: $url, ready: $ready}')"
+  fi
   jq -n --argjson accounts "$accounts" \
         --arg port "$(gateway_port)" \
         --arg url "$(gateway_url)" \
         --arg authdir "$(gateway_auth_dir)" \
         --argjson installed "$(gateway_installed && echo true || echo false)" \
-        --argjson ready "$ready" '{
+        --argjson ready "$ready" \
+        --argjson door "$door" '{
     installed: $installed, ready: $ready,
     port: ($port | tonumber), url: $url, auth_dir: $authdir,
+    door: $door,
     credentials: ($accounts | length),
     accounts: $accounts }'
 }
@@ -885,7 +891,7 @@ _gateway_pi_publish() { # <real path> <models json>
   # is skipped entirely: no temp file, no rename, no mtime churn.
   local refresh=false metadata=false
   case "${GATEWAY_PI_WRITE:-launch}" in refresh) refresh=true ;; metadata) refresh=true; metadata=true ;; esac
-  jq --argjson models "$models" --arg url "$(gateway_url)/v1" --arg root "$(gateway_url)" --arg claude_provider "$claude_provider" --argjson refresh "$refresh" --argjson metadata "$metadata" '
+  jq --argjson models "$models" --arg url "$(gateway_client_url)/v1" --arg root "$(gateway_client_url)" --arg claude_provider "$claude_provider" --argjson refresh "$refresh" --argjson metadata "$metadata" '
     def mm($old; $new):
       [ $new[] | . as $x | (($old // []) | map(select(.id == $x.id)) | .[0]) as $e
         | if $e == null then $x
@@ -1140,7 +1146,7 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
   [ -n "$codex_catalog" ] || codex_catalog='[]'
   claude_block='{"models":[]}'
   if [ -n "$catalog" ]; then
-    claude_block="$(jq -c --argjson cat "$catalog" --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" --arg url "$(gateway_url)" '
+    claude_block="$(jq -c --argjson cat "$catalog" --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" --arg url "$(gateway_client_url)" '
       ($cat | map({key: .id, value: .}) | from_entries) as $byid
       | [ (.data // [])[] | .id | select(split("/") | length == 2 and (.[0] | IN($pre[])) and (.[1] | startswith("claude")))
           | . as $full | ($full | split("/")[1]) as $id | $byid[$id] | select(. != null)
@@ -1151,7 +1157,7 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
           apiKey: "OMP_GATEWAY_TOKEN", headers: { "x-session-id": "CEL_SESSION_ID" },
           models: . }' <<<"$raw")" || return 1
   fi
-  codex_block="$(jq -c --argjson cat "$codex_catalog" --arg re "$GATEWAY_CODEX_ID_RE" --arg url "$(gateway_url)/v1" '
+  codex_block="$(jq -c --argjson cat "$codex_catalog" --arg re "$GATEWAY_CODEX_ID_RE" --arg url "$(gateway_client_url)/v1" '
     ($cat | map({key: .id, value: .}) | from_entries) as $byid
     | [ (.data // [])[] | select(.id | test($re)) | . as $g
         | { id: $g.id }
@@ -1445,6 +1451,133 @@ gateway_pools_doctor_line() {
 gateway_pools_applied_file() { printf '%s/pools-applied.json' "$(gateway_state_dir)"; }
 gateway_pools_applied() { [ -f "$(gateway_pools_applied_file)" ]; }
 
+# --- the door (cel gateway-door, rust/crates/cel-gateway-door) --------------
+#
+# Once pools apply, every client of the gateway goes THROUGH the door, on
+# loopback, bearing its workspace's door token. The gateway cannot fence a
+# client to a pool (one key reaches every pool and a model id names the pool
+# it bills), so the door does: it holds the gateway key, judges each model
+# against the caller's pool, and only then forwards. Before pools apply the
+# door is not in the path: a client's words name the gateway and its key file,
+# exactly as they always did.
+#
+#   <state>/door/tokens/<workspace>  one door token per workspace (0600); "-" is core
+#   <state>/door/policy.json         each token's SHA-256 -> workspace and pool (0600)
+#   box service cel-gateway-door     steward-watched (health, restart: auto)
+_GATEWAY_DOOR_DEFAULT_PORT=8319
+gateway_door_port() { local v; v="$(cel_config_get gateway door_port)"; printf '%s' "${v:-$_GATEWAY_DOOR_DEFAULT_PORT}"; }
+gateway_door_url() { printf 'http://127.0.0.1:%s' "$(gateway_door_port)"; }
+gateway_door_health_url() { printf '%s/healthz' "$(gateway_door_url)"; }
+gateway_door_dir() { printf '%s/door' "$(gateway_state_dir)"; }
+gateway_door_token_file() { printf '%s/tokens/%s' "$(gateway_door_dir)" "$1"; }
+gateway_door_policy_file() { printf '%s/policy.json' "$(gateway_door_dir)"; }
+
+# The URL a client of the gateway is written with: the door once pools apply.
+gateway_client_url() { if gateway_pools_applied; then gateway_door_url; else gateway_url; fi; }
+
+# Does the door answer? Its health is unauthenticated, as the gateway's is.
+gateway_door_ready() {
+  _gateway_stub && { "$CEL_GATEWAY_STUB" door; return $?; }
+  curl -sf -m 5 -o /dev/null "$(gateway_door_health_url)" 2>/dev/null
+}
+
+# The runtime that runs the door: the suite's seam under the suite, else the
+# box's runtime for this checkout (lib/rt.sh). `gateway-door` is not a bash
+# command, so the path is the binary's own.
+_gateway_door_bin() {
+  if [ -n "${CEL_TEST_DOOR_BIN:-}" ] && cel_under_suite; then printf '%s' "$CEL_TEST_DOOR_BIN"; return 0; fi
+  declare -F rt_bin_dir >/dev/null || . "${BASH_SOURCE[0]%/*}/rt.sh"
+  printf '%s/cel' "$(rt_bin_dir)"
+}
+
+# The box service that runs the door: a services.d row like the gateway's own.
+gateway_door_service_spec() {
+  local p bin; p="$(gateway_door_port)"; bin="$(_gateway_door_bin)"
+  jq -n --arg cmd "$(printf '%q' "$bin") gateway-door --state $(printf '%q' "$(gateway_state_dir)") --port $p" \
+    --arg url "http://127.0.0.1:$p" --arg health "http://127.0.0.1:$p/healthz" '{
+      name: "cel-gateway-door", cmd: $cmd, url: $url, health: $health,
+      restart: "auto", env: {} }'
+}
+
+# The policy the door reads, from the box config: each door token's SHA-256 with
+# its workspace and that workspace's mapped pool (null for core and an unmapped
+# workspace), and the pool names. It is written from a config that reads clean
+# only: an unreadable or faulty gateway.pools writes nothing, so the door keeps
+# the policy it has and a launch of an unmapped workspace is never fenced by
+# mistake (the caller of a launch refuses on rc 1).
+gateway_door_policy_write() {
+  local d js pools map rows="" t ws tok sha pool tmp
+  d="$(gateway_door_dir)"
+  mkdir -p "$d/tokens" && chmod 700 "$d" "$d/tokens" || return 1
+  js="$(_gateway_pools_base_json 2>/dev/null)" && [ "$(jq -r .ok <<<"$js")" = true ] || return 1
+  pools="$(jq -c '[.pools[].name]' <<<"$js")"
+  map="$(jq -c '.workspace_pools // {}' <<<"$js")"
+  for t in "$d/tokens"/*; do
+    [ -f "$t" ] || continue
+    ws="${t##*/}"
+    tok="$(tr -d '\r\n' <"$t")"; [ -n "$tok" ] || return 1
+    sha="$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)"
+    pool="$(jq -r --arg w "$ws" '.[$w] // empty' <<<"$map")"
+    rows="$rows$(jq -nc --arg s "$sha" --arg w "$ws" --arg p "$pool" \
+      '{sha256: $s, workspace: $w, pool: (if $p == "" then null else $p end)}')"$'\n'
+  done
+  tmp="$(mktemp "$d/.policy.XXXXXX")" || return 1
+  if jq -nc --argjson pools "$pools" --argjson callers "$(printf '%s' "$rows" | jq -sc .)" \
+      '{schema: 1, pools: $pools, callers: $callers}' >"$tmp" \
+     && chmod 600 "$tmp" && mv -f "$tmp" "$(gateway_door_policy_file)"; then
+    return 0
+  fi
+  rm -f "$tmp"; return 1
+}
+
+# The workspace's door token, minted once in a 0600 file, and the policy written
+# with it. A name that is not a workspace name (or "-" for core) is refused.
+gateway_door_token_ensure() { # <workspace|->
+  local ws="$1" f
+  [[ "$ws" =~ ^(-|[A-Za-z0-9][A-Za-z0-9_-]*)$ ]] || return 1
+  f="$(gateway_door_token_file "$ws")"
+  mkdir -p "$(dirname "$f")" && chmod 700 "$(gateway_door_dir)" "$(dirname "$f")" || return 1
+  _gateway_mint_secret "$f" || return 1
+  chmod 600 "$f" || return 1
+  gateway_door_policy_write
+}
+
+# Apply's door step: the runtime has the door, the policy is written, the
+# service is registered and started, and the door answers. rc 1 otherwise, and
+# the caller marks nothing applied.
+_gateway_door_bring_up() {
+  local bin out i=0
+  bin="$(_gateway_door_bin)"
+  out="$("$bin" gateway-door --probe 2>&1)" || true
+  grep -qx 'usage: cel gateway-door' <<<"$out" \
+    || { _gwp_err "the runtime at $bin has no gateway door - cel update, then apply again"; return 1; }
+  gateway_door_policy_write \
+    || { _gwp_err "cannot write the door's policy from gateway.pools - nothing applied"; return 1; }
+  svc_box_write cel-gateway-door "$(gateway_door_service_spec)" \
+    || { _gwp_err "cannot register the door service - nothing applied"; return 1; }
+  svc_listening "$(gateway_door_port)" || svc_start "" cel-gateway-door >/dev/null 2>&1 || true
+  while [ "$i" -lt 10 ]; do
+    gateway_door_ready && return 0
+    sleep 0.5; i=$((i + 1))
+  done
+  _gwp_err "the gateway door is not answering on $(gateway_door_health_url) - nothing applied (cel gateway status)"
+  return 1
+}
+
+# Clients' provider files take the door's URL only on a refresh: a launch keeps
+# the URL a provider was written with, so apply refreshes pi's and OMP's files.
+_gateway_door_refresh_writers() {
+  if have pi || [ -d "$(gateway_pi_dir)" ]; then
+    GATEWAY_PI_WRITE=refresh gateway_pi_models_write >/dev/null 2>&1 \
+      || _gwp_warn "pi's model file keeps the gateway's URL - cel gateway refresh"
+  fi
+  if have "omp" || [ -d "$(gateway_omp_dir)" ]; then
+    GATEWAY_PI_WRITE=refresh gateway_omp_models_write >/dev/null 2>&1 \
+      || _gwp_warn "OMP's model file keeps the gateway's URL - cel gateway refresh"
+  fi
+  return 0
+}
+
 # gateway.pools' names (well-formed ones; never omp, the omp-scope route's
 # prefix), as a JSON array, or one a line.
 _gateway_pool_names_json() {
@@ -1563,6 +1696,7 @@ _gateway_pools_plan() { # <gateway_pools_json>
 _GWP_JSON=0 _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=()
 _gwp_say() { [ "$_GWP_JSON" = 1 ] || printf '%s\n' "$1"; }
 _gwp_ok() { [ "$_GWP_JSON" = 1 ] || c_ok "$1"; }
+_gwp_warn() { [ "$_GWP_JSON" = 1 ] || c_warn "$1"; }
 _gwp_err() { if [ "$_GWP_JSON" = 1 ]; then [ -n "$_GWP_REFUSED" ] || _GWP_REFUSED="$1"; else c_err "$1"; fi; }
 _gwp_changed_json() { printf '%s\n' "${_GWP_CHANGED[@]:-}" | jq -Rsc 'split("\n") | map(select(length > 0))'; }
 
@@ -1626,6 +1760,9 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
     _gwp_err "pools NOT applied: $(gateway_pools_applied_file) was not written and unprefixed ids are still served - fix the cause and run cel gateway pools --apply again"
     return 1
   fi
+  # The door must answer before anything is marked applied: a launch once
+  # applied goes through it, and a launch that cannot reach it is refused.
+  _gateway_door_bring_up || return 1
   f="$(gateway_pools_applied_file)"
   tmp="$(mktemp "$f.XXXXXX")" || return 1
   # The prefixes before, by account id (never a file name: it holds the
@@ -1639,6 +1776,7 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   _gateway_config_write || { _gwp_err "could not rewrite $(gateway_config_file) - cel gateway refresh"; return 1; }
   # Every bare claude id becomes pool ids: a changed catalog, not a loss.
   gateway_catalog_forget
+  _gateway_door_refresh_writers
   _gwp_ok "pools applied: $(gateway_config_file) says force-model-prefix: true; launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
   return 0
 }
@@ -1905,6 +2043,10 @@ gateway_doctor_line() {
     summary="${summary:+$summary, }$p $n"
   done <<< "$per"
   printf '  gateway: ready on %s - accounts signed in: %s\n' "$(gateway_url)" "${summary:-none}"
+  if gateway_pools_applied; then
+    if gateway_door_ready; then printf '  gateway door: ready on %s (pools applied)\n' "$(gateway_door_url)"
+    else printf '  gateway door: NOT ready on %s - cel gateway status\n' "$(gateway_door_url)"; fi
+  fi
   for p in ${CEL_GATEWAY_WATCH:-}; do
     n="$(gateway_usable_count "$p")"
     [ "$n" -gt 0 ] 2>/dev/null && continue
@@ -2050,6 +2192,10 @@ _gateway_status_text() {
   printf '  health   %s  %s\n' "$(gateway_health_url)" \
     "$([ "$ready" = true ] && echo ready || echo "NOT ready")"
   printf '  vault    %s\n' "$(gateway_auth_dir)"
+  if gateway_pools_applied; then
+    printf '  door     %s  %s  (pools applied: clients go through it)\n' "$(gateway_door_url)" \
+      "$(gateway_door_ready && echo ready || echo "NOT ready")"
+  fi
   # ACCOUNT is the id logout and gateway.pools take; ORG is the hash in the
   # file's name, shared by every seat of one organisation. POOL once pools
   # are set (- for an account no pool names).

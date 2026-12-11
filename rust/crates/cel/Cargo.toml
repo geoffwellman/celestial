@@ -17,6 +17,7 @@ cel-format = { path = "../cel-format" }
 cel-sandbox = { path = "../cel-sandbox" }
 cel-proxy = { path = "../cel-proxy" }
 cel-pipeline = { path = "../cel-pipeline" }
+cel-gateway-door = { path = "../cel-gateway-door" }
 cel-inbox = { path = "../cel-inbox" }
 cel-gc = { path = "../cel-gc" }
 cel-steward = { path = "../cel-steward" }

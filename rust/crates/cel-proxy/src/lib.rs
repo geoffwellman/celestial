@@ -495,6 +495,52 @@ fn forwardable(name: &str, connection_listed: &[String]) -> bool {
         || connection_listed.contains(&n))
 }
 
+/// The connection headers a request names in its own `Connection` header:
+/// they are hop-by-hop too, so they are not passed on.
+pub fn connection_listed(headers: &hyper::HeaderMap) -> Vec<String> {
+    headers
+        .get_all("connection")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect()
+}
+
+/// One request to the gateway at `host` (host:port): the gateway `key` as its
+/// bearer, the caller's forwardable headers (never its credentials) and `body`
+/// as given. The response is returned unread, so its body streams to the
+/// caller frame by frame. The caller bounds the wait.
+pub async fn send_upstream(
+    method: Method,
+    host: &str,
+    key: &str,
+    path: &str,
+    headers: &hyper::HeaderMap,
+    body: Bytes,
+) -> std::io::Result<Response<Incoming>> {
+    let listed = connection_listed(headers);
+    let stream = TcpStream::connect(host).await?;
+    let (mut tx, conn) = hyper::client::conn::http1::Builder::new()
+        .max_buf_size(FRAME_MAX)
+        .handshake(TokioIo::new(stream))
+        .await
+        .map_err(std::io::Error::other)?;
+    tokio::spawn(conn);
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", host)
+        .header("authorization", format!("Bearer {key}"));
+    for (k, val) in headers {
+        if forwardable(k.as_str(), &listed) {
+            b = b.header(k, val);
+        }
+    }
+    let req = b.body(Full::new(body)).map_err(std::io::Error::other)?;
+    tx.send_request(req).await.map_err(std::io::Error::other)
+}
+
 /// Only POST to an allowed endpoint, in origin form, with a plain path.
 pub fn endpoint_ok(method: &Method, uri: &hyper::Uri, path: &str) -> Result<(), String> {
     if method != Method::POST {
@@ -816,37 +862,14 @@ async fn answer(
         return refuse(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
     }
 
-    let listed: Vec<String> = parts
-        .headers
-        .get_all("connection")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(|s| s.trim().to_ascii_lowercase())
-        .collect();
-    let upstream = async {
-        let stream = TcpStream::connect(&cfg.gateway_host).await?;
-        let (mut tx, conn) = hyper::client::conn::http1::Builder::new()
-            .max_buf_size(FRAME_MAX)
-            .handshake(TokioIo::new(stream))
-            .await
-            .map_err(std::io::Error::other)?;
-        tokio::spawn(conn);
-        let mut b = Request::builder()
-            .method(Method::POST)
-            .uri(path.as_str())
-            .header("host", cfg.gateway_host.as_str())
-            .header("authorization", format!("Bearer {}", cfg.gateway_key));
-        for (k, val) in &parts.headers {
-            if forwardable(k.as_str(), &listed) {
-                b = b.header(k, val);
-            }
-        }
-        let req = b
-            .body(Full::new(Bytes::from(out_body)))
-            .map_err(std::io::Error::other)?;
-        tx.send_request(req).await.map_err(std::io::Error::other)
-    };
+    let upstream = send_upstream(
+        Method::POST,
+        &cfg.gateway_host,
+        &cfg.gateway_key,
+        &path,
+        &parts.headers,
+        Bytes::from(out_body),
+    );
     let resp = match tokio::time::timeout(Duration::from_secs(60), upstream).await {
         Ok(Ok(r)) => r,
         failed => {
@@ -945,7 +968,7 @@ where
         .await;
 }
 
-fn loopback_only(addr: &str) -> Result<SocketAddr, String> {
+pub fn loopback_only(addr: &str) -> Result<SocketAddr, String> {
     let a: SocketAddr = addr
         .parse()
         .map_err(|_| format!("not an address: {addr}"))?;
