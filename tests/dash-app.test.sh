@@ -175,13 +175,13 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # the backlog: rank order per product, read only, a drawer from Enter with
   # only Close to press, and Escape back to the row it came from
   assert_eq "$(j .backlog.loaded)" "true"
-  assert_eq "$(j -c .backlog.items)" '["alpha-widget 1 Sign-in remembers the last workspace","alpha-widget 2 Export the report as CSV","alpha-widget 3 Dark mode for the settings page","alpha-widget 4 Retire the legacy importer","alpha-gadget 1 Offline queue for uploads"]'
+  assert_eq "$(j -c .backlog.items)" '["alpha-widget 1 Sign-in remembers the last workspace","alpha-widget 3 Dark mode for the settings page","alpha-widget 4 Retire the legacy importer","alpha-gadget 1 Offline queue for uploads"]'
   assert_contains "$(j .backlog.banner)" "Read only. Nothing on this page changes a backlog"
-  assert_eq "$(j .backlog.drawer)" "b2 · Export the report as CSV"
+  assert_eq "$(j .backlog.drawer)" "b1 · Sign-in remembers the last workspace"
   assert_eq "$(j .backlog.drawerFocus)" "true"
   assert_eq "$(j -c .backlog.drawerButtons)" '["Close"]'
-  assert_eq "$(j -c .backlog.criteria)" '["The report downloads as CSV Evidence: test"]'
-  assert_eq "$(j .backlog.afterEscape)" "button Export the report as CSV"
+  assert_eq "$(j -c .backlog.criteria)" '["Signing in opens the last workspace Evidence: unit test","A removed workspace falls back to the default Evidence: screenshot"]'
+  assert_eq "$(j .backlog.afterEscape)" "button Sign-in remembers the last workspace"
   # the runs screen at 1280x800: the Shared agents panel above the list, one
   # row of aligned cells per run, nothing scrolled sideways; every handover
   # field clear of the terminal pane
@@ -422,6 +422,7 @@ test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   [ -f "${0%/*}/backlog-fails" ] && exit 1
+  case " $* " in *" --done "*) printf '[]'; exit 0 ;; esac
   printf '%s' '[{"id":"b9","product":"gadget","title":"g","rank":1,"status":"ready","prs":[]},{"id":"b2","product":"widget","title":"two","rank":2,"status":"proposed"},{"id":"b1","product":"widget","title":"one","rank":1,"status":"building","prs":[{"repo":"widget","number":7,"url":null},{"repo":"widget","number":8,"url":null}]}]'
   exit 0
 fi

@@ -45,6 +45,7 @@ export interface Item {
   created_at: string | null
   updated_at: string | null
   url: string | null
+  archived?: boolean
 }
 
 export interface BacklogProduct {
@@ -53,6 +54,7 @@ export interface BacklogProduct {
   state: "read" | "stale" | "loading" | "unavailable"
   // the time of the last good read, while a refresh after it fails
   as_of: string | null
+  done: number
 }
 
 export interface BacklogFeed {
@@ -109,3 +111,52 @@ export function useBacklog(ws: string): BacklogState {
 
 export const productKey = (p: { ws: string; name?: string; product?: string }) => `${p.ws}/${p.name ?? p.product}`
 export const itemKey = (i: Item) => `${i.ws}/${i.product}/${i.id}`
+
+export interface SearchFeed {
+  at: string
+  words: string[]
+  items: Item[]
+  unavailable: string[]
+}
+
+export interface SearchState {
+  data: SearchFeed | null
+  error: string | null
+  pending: boolean
+}
+
+// The words of a search over every product's backlog, the archive included.
+// Asked when the words change, once: a search is not a poll.
+export function useBacklogSearch(ws: string, query: string): SearchState {
+  const words = query.trim()
+  const key = `${ws} ${words}`
+  const [state, setState] = useState<SearchState & { key: string }>({ data: null, error: null, pending: false, key: "" })
+  useEffect(() => {
+    if (!words) return
+    let alive = true
+    const controller = new AbortController()
+    setState({ data: null, error: null, pending: true, key })
+    fetch(`/api/v2/backlog/search?ws=${encodeURIComponent(ws)}&q=${encodeURIComponent(words)}`, {
+      signal: controller.signal,
+      headers: { accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+        return (await response.json()) as SearchFeed
+      })
+      .then((data) => {
+        if (alive) setState({ data, error: null, pending: false, key })
+      })
+      .catch((error) => {
+        if (!alive || controller.signal.aborted) return
+        setState({ data: null, error: error instanceof Error ? error.message : String(error), pending: false, key })
+      })
+    return () => {
+      alive = false
+      controller.abort()
+    }
+  }, [key, ws, words])
+  return state.key === key ? { data: state.data, error: state.error, pending: state.pending } : { data: null, error: null, pending: !!words }
+}
+
+export const DONE_STATUSES = ["accepted", "landed", "dropped"]

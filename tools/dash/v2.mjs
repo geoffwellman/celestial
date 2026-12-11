@@ -875,9 +875,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const refresh = () => {
       if (!c.p) {
         c.tried = Date.now();
-        c.p = run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000).then((out) => {
+        c.p = Promise.all([
+          run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000),
+          run(CEL(), ['backlog', 'list', '--all', '--done', '--json', '--workspace', ws.name], 20000),
+        ]).then(([open, done]) => {
           let v = null;
-          try { const doc = JSON.parse(out || ''); if (Array.isArray(doc)) v = doc; } catch { /* a failed read */ }
+          try { const a = JSON.parse(open || ''), d = JSON.parse(done || ''); if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d }; } catch { /* a failed read */ }
           if (v) { c.v = v; c.good = Date.now(); c.failed = false; } else c.failed = true;
           return c;
         }).finally(() => { c.p = null; });
@@ -924,22 +927,43 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
-      const list = state === 'read' || state === 'stale' ? c.v.filter((it) => isObj(it) && isStr(it.id) && isStr(it.product)) : [];
+      const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
+      const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [] };
+      const list = [...read.open, ...read.done].filter(valid);
+      const done = {};
+      for (const it of read.done.filter(valid)) done[it.product] = (done[it.product] || 0) + 1;
       const reviews = list.length ? soloReviews(ws) : {};
       const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product)])];
       const order = (it) => names.indexOf(it.product);
       list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
-      return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names,
+      return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done,
         items: list.map((it) => blItem(ws, it, reviews)) };
     }));
     return {
       at: new Date(now).toISOString(),
       workspaces: wss.map((w) => w.name),
-      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of }))),
+      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of, done: p.done[name] || 0 }))),
       items: per.flatMap((p) => p.items),
       loading: per.filter((p) => p.state === 'loading').map((p) => `backlog:${p.ws.name}`),
       unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
         ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`)],
+    };
+  };
+  // the Backlog screen's search: `cel backlog search --all --json` per workspace,
+  // archive included, and each hit marked `archived` when it is one. Read only.
+  const backlogSearch = async (wss, words) => {
+    const per = await Promise.all(wss.map(async (ws) => {
+      const out = await run(CEL(), ['backlog', 'search', ...words, '--all', '--json', '--workspace', ws.name], 20000).catch(() => null);
+      let v = null;
+      try { const doc = JSON.parse(out || ''); if (Array.isArray(doc)) v = doc; } catch { /* a failed search */ }
+      return { ws, v };
+    }));
+    return {
+      at: new Date().toISOString(),
+      words,
+      items: per.flatMap((p) => (p.v || []).filter((it) => isObj(it) && isStr(it.id) && isStr(it.product))
+        .map((it) => ({ ...blItem(p.ws, it, soloReviews(p.ws) || {}), archived: it.archived === true }))),
+      unavailable: per.filter((p) => !p.v).map((p) => `backlog:${p.ws.name}`),
     };
   };
 
@@ -2239,6 +2263,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }
+    if (name === 'backlog/search') {
+      const words = (url.searchParams.get('q') || '').slice(0, 200).split(/\s+/).filter(Boolean);
+      if (!words.length || words.some((w) => w.startsWith('-'))) { res.writeHead(400).end('a search is words, none starting with -'); return true; }
+      json(res, 200, await backlogSearch(wss, words)); return true;
+    }
     if (!FEED_NAMES.has(name)) { res.writeHead(404).end('not found'); return true; }
     if (snapAsk.has(filterOf(url))) snapAsk.set(filterOf(url), Date.now());
     const r = await answer(name, req, url, wss);

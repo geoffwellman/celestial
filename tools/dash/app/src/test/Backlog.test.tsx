@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { BacklogFeed } from "../backlog"
+import type { BacklogFeed, SearchFeed } from "../backlog"
 import { backlogFeed, home } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
@@ -11,6 +11,7 @@ const agent = createAgent({ allow: () => true })
 let feed: BacklogFeed | Error | "hang" = backlogFeed()
 const asked: string[] = []
 const posted: string[] = []
+let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
 
 beforeEach(() => {
   feed = backlogFeed()
@@ -24,6 +25,7 @@ beforeEach(() => {
         throw new Error(`the backlog screen sent ${init.method} to ${url}`)
       }
       asked.push(url)
+      if (url.startsWith("/api/v2/backlog/search")) return Response.json(searched)
       if (url.startsWith("/api/v2/backlog")) {
         if (feed === "hang") return new Promise<Response>(() => {})
         if (feed instanceof Error) throw feed
@@ -47,13 +49,13 @@ test("each product's items in rank order with status, builder, linked PRs and th
   expect(asked).toContain("/api/v2/backlog?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Backlog")
   expect(screen.getByText(/Nothing on this page changes a backlog/)).toHaveTextContent("Read only.")
-  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV", "Dark mode for the settings page", "Offline queue for uploads"])
+  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
   expect(cells("Sign-in remembers the last workspace")).toEqual(["1", "building", "widget-orch", "widget#41 approved @ aaaaaaawidget#42 no review recorded review-security: changes @ ccccccc", "none yet"])
   expect(screen.getByRole("link", { name: "widget#41" })).toHaveAttribute("href", "https://forge.example/widget/pull/41")
-  expect(cells("Export the report as CSV")).toEqual(["2", "accepted", "widget-orch", "widget#39 approved @ bbbbbbb", "accepted by widget-lead"])
+  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent("1 done")
   expect(cells("Dark mode for the settings page")).toEqual(["3", "proposed", "none", "none", "none yet"])
   expect(screen.getByRole("table", { name: "gadget (beta)" })).toHaveTextContent("Offline queue for uploads")
-  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent("3 items")
+  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent("2 items")
 })
 
 test("filters by product and status; the top bar's workspace narrows the feed", async () => {
@@ -65,13 +67,13 @@ test("filters by product and status; the top bar's workspace narrows the feed", 
   expect(screen.getByText("No proposed item in gadget's backlog.")).toBeInTheDocument()
 
   await user.click(screen.getByRole("combobox", { name: "Status" }))
-  await user.click(await screen.findByRole("option", { name: "All statuses" }))
+  await user.click(await screen.findByRole("option", { name: "Open items" }))
   await user.click(screen.getByRole("combobox", { name: "Product" }))
   await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
   expect(titles()).toEqual(["Offline queue for uploads"])
   expect(screen.queryByRole("table", { name: "widget (alpha)" })).toBeNull()
 
-  feed = backlogFeed({ workspaces: ["beta"], products: [{ ws: "beta", name: "gadget", state: "read", as_of: null }], items: backlogFeed().items.filter((i) => i.ws === "beta") })
+  feed = backlogFeed({ workspaces: ["beta"], products: [{ ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 }], items: backlogFeed().items.filter((i) => i.ws === "beta") })
   await user.click(screen.getByRole("combobox", { name: "Workspace" }))
   await user.click(await screen.findByRole("option", { name: "beta" }))
   await waitFor(() => expect(asked).toContain("/api/v2/backlog?ws=beta"))
@@ -99,6 +101,8 @@ test("the drawer shows an item's why, criteria with evidence, linked PRs and ver
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(trigger).toHaveFocus()
 
+  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
   await user.click(screen.getByRole("button", { name: "Export the report as CSV" }))
   const judged = await screen.findByRole("dialog", { name: "b2 · Export the report as CSV" })
   const verdict = within(judged).getByRole("region", { name: "Verdict" })
@@ -113,7 +117,9 @@ test("read only: the only buttons are item openers, the filters and Close, and n
   const user = userEvent.setup()
   await open()
   const main = screen.getByRole("main")
-  expect(main.querySelector("form, input:not([aria-hidden]), textarea:not([aria-hidden])")).toBeNull()
+  const fields = [...main.querySelectorAll("form, input:not([aria-hidden]), textarea:not([aria-hidden])")]
+  expect(fields.map((f) => f.tagName)).toEqual(["FORM", "INPUT"])
+  expect(fields[0]).toHaveAttribute("role", "search")
   const allowed = new Set(titles())
   for (const b of within(main).getAllByRole("button")) expect(allowed.has(b.textContent), `${b.textContent} is not an item opener`).toBe(true)
   await user.click(screen.getByRole("button", { name: "Offline queue for uploads" }))
@@ -136,11 +142,11 @@ test("reviews that couldn't be read say review unknown on every PR, never no rev
 test("a backlog whose refresh failed keeps its items and says as of when", async () => {
   const asOf = "2026-12-05T09:42:00.000Z"
   const hhmm = new Date(asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-  feed = backlogFeed({ products: [{ ws: "alpha", name: "widget", state: "stale", as_of: asOf }, { ws: "beta", name: "gadget", state: "read", as_of: null }] })
+  feed = backlogFeed({ products: [{ ws: "alpha", name: "widget", state: "stale", as_of: asOf, done: 1 }, { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 }] })
   await open()
-  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV", "Dark mode for the settings page", "Offline queue for uploads"])
+  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
   expect(screen.getByRole("status")).toHaveTextContent(`Couldn't refresh alpha's backlog; showing it as of ${hhmm}.`)
-  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent(`3 itemsas of ${hhmm}, couldn't refresh`)
+  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent(`2 items1 doneas of ${hhmm}, couldn't refresh`)
   expect(screen.getByRole("heading", { name: "gadget (beta)" }).closest("header")).not.toHaveTextContent("couldn't refresh")
 })
 
@@ -171,8 +177,8 @@ test("reading, not answering, unreadable and empty each say so; never an empty b
 
   feed = backlogFeed({
     products: [
-      { ws: "alpha", name: "widget", state: "unavailable", as_of: null },
-      { ws: "beta", name: "gadget", state: "loading", as_of: null },
+      { ws: "alpha", name: "widget", state: "unavailable", as_of: null, done: 0 },
+      { ws: "beta", name: "gadget", state: "loading", as_of: null, done: 0 },
     ],
     items: [],
     unavailable: ["backlog:alpha"],
@@ -188,7 +194,7 @@ test("reading, not answering, unreadable and empty each say so; never an empty b
 
   feed = backlogFeed({ items: backlogFeed().items.filter((i) => i.ws === "alpha"), unavailable: ["reviews:beta"] })
   const fourth = render(<App />)
-  expect(await screen.findByText("gadget's backlog has no items yet.")).toBeInTheDocument()
+  expect(await screen.findByText("gadget's backlog has no open items.")).toBeInTheDocument()
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read beta's PR reviews, so review verdicts are unknown.")
   fourth.unmount()
 
@@ -216,4 +222,16 @@ test("an agent finds every control by name, filters and opens an item; nothing i
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(posted).toEqual([])
+})
+
+test("search finds an archived item by its words and says where it is", async () => {
+  const user = userEvent.setup()
+  const [, done] = backlogFeed().items
+  searched = { at: "2026-12-05T10:00:00.000Z", words: ["magic"], items: [{ ...done, id: "b9", title: "Magic link sign-in", status: "dropped", verdict: null, prs: [], archived: true }], unavailable: [] }
+  await open()
+  await user.type(screen.getByRole("searchbox", { name: "Search the backlog and its archive, by id or words" }), "magic{Enter}")
+  expect(await screen.findByRole("heading", { name: "Search: magic" })).toBeInTheDocument()
+  expect(asked).toContain("/api/v2/backlog/search?ws=all&q=magic")
+  const row = screen.getByRole("button", { name: "Magic link sign-in" }).closest("tr")!
+  expect([...row.querySelectorAll("td")].map((c) => c.textContent)).toEqual(["dropped", "archived", "none yet"])
 })

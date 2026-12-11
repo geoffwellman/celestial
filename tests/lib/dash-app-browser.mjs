@@ -170,7 +170,7 @@ const main = async () => {
     bl.items = await ev(`[...${items}].map((b) => b.closest('table').getAttribute('aria-labelledby').slice(5) + ' ' + b.closest('tr').querySelector('td').textContent + ' ' + b.textContent)`);
     bl.banner = await ev(`document.querySelector('.backlog .banner').textContent`);
     await schemes('backlog', true);
-    await ev(`[...${items}].find((b) => b.textContent === 'Export the report as CSV').focus()`);
+    await ev(`[...${items}].find((b) => b.textContent === 'Sign-in remembers the last workspace').focus()`);
     await key('Enter');
     await until(sheet);
     await sleep(600);

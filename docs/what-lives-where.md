@@ -11,7 +11,7 @@ The repo is **mechanism only**. Your setup never lands in it:
 | The runtime's cargo build cache | `~/.cache/cel/target` | never (pruned by `cel gc`) |
 | Reviewers' cargo builds, one folder per repo shared by its reviewers | `~/.cache/cel/target-review-<repo>` | never (see below) |
 | Workspace content + overrides | `~/ws/<name>` (own private repo) | yours |
-| A product's backlog under the file backend ([backlog](backlog.md)) | `<ws>/.cel/products/<p>/backlog.yaml`, beside its lock, log and cache | never (`.cel/` is gitignored; `cel backlog list --all --json` exports it) |
+| A product's backlog under the file backend ([backlog](backlog.md)) | `<ws>/.cel/products/<p>/backlog.yaml` (open and recently done items) and `backlog.archive.yaml` (archived done items), beside its lock, log and cache | never (`.cel/` is gitignored; `cel backlog list --all --json` exports the open items, `cel backlog list --archived --json` the archive) |
 | Secrets | `<ws>/env.local` (gitignored) | never |
 
 Workspace files always win over plane defaults: `externals.yaml` additively,
