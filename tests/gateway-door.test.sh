@@ -186,10 +186,10 @@ test_the_door_reads_the_gateway_key_at_each_request_so_a_rotation_needs_no_resta
   acme="$(cat "$(gateway_door_token_file acme)")"
   r="$(_door_post "$acme" '{"model":"work/claude-opus-5-5"}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
-  printf 'gw-key-rotated-0123456789abcdef\n' >"$CEL_GATEWAY_STATE/api-key"
+  printf 'not-a-rotated-gateway-key\n' >"$CEL_GATEWAY_STATE/api-key"
   r="$(_door_post "$acme" '{"model":"work/claude-opus-5-5"}')"
   assert_contains "$r" "200 " || { _door_teardown; return 1; }
-  assert_eq "$(jq -r .auth "$T/gw.log" | tail -n 1)" "Bearer gw-key-rotated-0123456789abcdef" \
+  assert_eq "$(jq -r .auth "$T/gw.log" | tail -n 1)" "Bearer not-a-rotated-gateway-key" \
     || { echo "the door kept the old key"; _door_teardown; return 1; }
   _door_teardown
 }
