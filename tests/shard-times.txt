@@ -150,6 +150,7 @@
 50	steward-unledgered.test.sh
 47	steward.test.sh
 4	suite-fence.test.sh
+15	suite-isolation.test.sh
 73	suite-lock.test.sh
 16	team.test.sh
 0	test-env.test.sh
