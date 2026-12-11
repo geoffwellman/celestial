@@ -247,12 +247,17 @@ the route's model env (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `_SONNET_`, `_HAIKU_`,
 run in a sandbox yet; give that profile no `via: gateway`.
 
 **The Accounts screen.** The dashboard's Accounts screen (`/accounts`) shows the
-accounts, the pools and each pool's usage in cel's words, moves an account between
-pools or out of them, and maps a workspace to a pool. Its Save runs `cel gateway
-pools set --json` with the whole draft, and its Apply runs `cel gateway pools
---apply --json` after a question that says what happens. Both are the owner's: cel
-refuses an agent, and an agent's request to either dashboard door is refused. The
-screen says whether the saved pools are applied or waiting to be applied.
+accounts, the pools and each pool's usage in cel's words, and builds the pools from
+nothing: add a pool by name (lowercase letters, digits and `-`, starting with a
+letter; `omp` is reserved), rename it or remove it, move an account into a pool or
+out of them, map a workspace to a pool or to the box default, and choose the box
+default pool. Nothing is written until Save, which runs `cel gateway pools set --json`
+with the whole draft (an empty pool list or map is removed from the box config).
+Removing a pool puts its accounts in no pool and sends its workspaces back to the
+box default; the screen says so before Save. Apply runs `cel gateway pools --apply
+--json` after a question that says what happens. Both are the owner's: cel refuses
+an agent, and an agent's request to either dashboard door is refused. The screen
+says whether the saved pools are applied or waiting to be applied.
 
 **Undoing it.** Delete `pools-applied.json` and run `cel gateway refresh`: the
 config says `force-model-prefix: false` again and launches spell what they did

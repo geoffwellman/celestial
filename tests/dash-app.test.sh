@@ -767,6 +767,25 @@ test_dash_app_accounts_save_and_apply_go_through_cel_and_keep_the_state_on_a_ref
   _da_down
 }
 
+# A box with no pools: the owner's first save builds the split from the screen's own
+# draft, through the real server and the stand-in cel, which reads it back as the feed.
+test_dash_app_accounts_save_from_no_pools_builds_the_split_through_cel() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" draft
+  printf '{"config":{},"applied":false}' > "$st"
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.set, .pools, .default_pool, [.workspaces[] | .pool]]')" '[false,[],null,[null,null,null]]' || { _da_down; return 1; }
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  draft='{"pools":{"work":["a21332","51ac05"],"personal":["61e9a2","fa863d"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work","bundle":"personal","beta":"personal"}}'
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.saved, .ok]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.config.pools, .config.default_pool, .config.workspace_pools]' "$st")" \
+    "$(jq -c '[.pools, .default_pool, .workspace_pools]' <<<"$draft")" || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.set, [.pools[] | [.name, [.accounts[].id]]], .default_pool, [.workspaces[] | [.name, .pool, .from]]]')" \
+    '[true,[["work",["a21332","51ac05"]],["personal",["61e9a2","fa863d"]]],"personal",[["alpha","work","map"],["bundle","personal","map"],["beta","personal","map"]]]' || { _da_down; return 1; }
+  _da_down
+}
+
 test_dash_app_accounts_save_and_apply_refused_for_an_agent_session() {
   _da_boot || return 1
   _da_acc_standin
