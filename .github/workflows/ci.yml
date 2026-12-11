@@ -169,7 +169,9 @@ jobs:
       - name: Install test prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends jq yq
+          # bubblewrap gives each test its own network namespace (tests/run.sh, CEL_TEST_NET_FENCE);
+          # without it the run falls back to the proxy fence and says so in its log.
+          sudo apt-get install -y --no-install-recommends jq yq bubblewrap
           git config --global user.name 'Example Test Author'
           git config --global user.email 'tests@example.invalid'
           git config --global init.defaultBranch main
