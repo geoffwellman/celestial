@@ -1628,7 +1628,7 @@ _guard_shell_writes_to() { # <target-fn> <command> -> 0 when a piece does
 # every agent but a product lead (CEL_ROLE=lead), the builder's to every
 # role but the product's solo agent and its lanes. The verbs still check the
 # product and the launch themselves; this only stops the person path.
-_GUARD_BACKLOG_SEAT_VERBS='add|edit|rank|assign|drop|ready|accept|reject'
+_GUARD_BACKLOG_SEAT_VERBS='add|edit|rank|assign|drop|ready|accept|reject|archive|restore'
 _GUARD_BACKLOG_BUILDER_VERBS='take|link|built|release'
 _guard_backlog_verb() { # <role> <commands> -> deny <reason>, or nothing
   if [ "${CEL_ROLE:-}" != lead ] && _guard_starts "$2" "cel backlog ($_GUARD_BACKLOG_SEAT_VERBS)"; then
@@ -3110,7 +3110,7 @@ _guard_member() { # <command> -> allow | deny <reason>
     [ "$_GM_ROLE" != builder ] || continue
     case "$seg" in cel|cel\ *) ;; *) continue ;; esac
     [[ "$seg" =~ ^cel\ (serve|inbox|fleet|version|services|help)(\ |$) \
-    || "$seg" =~ ^cel\ backlog\ (list|show|next|help)(\ |$) \
+    || "$seg" =~ ^cel\ backlog\ (list|show|search|next|help)(\ |$) \
     || "$seg" =~ ^cel\ box\ budget(\ |$) \
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
     || "$seg" =~ ^cel\ repo\ (info|whoami)(\ |$) \

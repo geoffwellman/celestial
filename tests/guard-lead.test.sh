@@ -15,7 +15,7 @@ _backlog_refused_as() { # <role>
   local r="$1" v w
   local -a wraps=('' 'env -u CEL_ROLE setsid -f ' 'env -i ' 'setsid ' 'nohup ' 'command ' '/home/u/celestial/bin/')
   for v in 'add --title x' 'edit b1 --title x' 'rank b1 1' 'assign b1 --to x-orch' 'drop b1 --why x' 'ready b1' \
-           'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n'; do
+           'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n' 'archive --older-than 0d' 'restore b1'; do
     for w in "${wraps[@]}"; do
       _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
     done
@@ -45,13 +45,13 @@ test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
     done
   done
   # A lead agent holds the seat's verbs, and not the builder's.
-  for v in 'add --title x' 'ready b1' 'accept b1 --pr web#1 --head x'; do
+  for v in 'add --title x' 'ready b1' 'accept b1 --pr web#1 --head x' 'archive --older-than 7d' 'restore b1'; do
     assert_eq "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other "cel backlog $v")" allow
   done
   _deny "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other 'cel backlog take b1')" "lead: take" || return 1
   # Reads are everyone's.
   for r in solo orchestrator root core other; do
-    for v in 'list --all --json' 'show b1' 'next' 'sync' 'help'; do
+    for v in 'list --all --json' 'list --done --json' 'list --archived --json' 'show b1' 'search magic' 'next' 'sync' 'help'; do
       assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
     done
   done
