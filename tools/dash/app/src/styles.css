@@ -2347,3 +2347,69 @@ td.meta {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.accounts .ac-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+}
+
+.accounts .ac-state-box,
+.accounts .ac-empty,
+.accounts .ac-pool {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  border: 1px solid var(--ui-border);
+}
+
+.accounts .ac-state-box p,
+.accounts .ac-empty p {
+  color: var(--ui-foreground);
+}
+
+.accounts .ac-empty h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.accounts .ac-pool {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.accounts .ac-pool h3 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.accounts .ac-state {
+  font-weight: 600;
+}
+
+.accounts .ac-facts,
+.accounts .ac-members,
+.accounts .ac-faults,
+.accounts .ac-warnings {
+  margin: 0;
+  padding-left: calc(var(--ui-spacing) * 4);
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.accounts .ac-faults li {
+  color: var(--down);
+}
+
+@media (min-width: 900px) {
+  .accounts > section[aria-labelledby="ac-pools-h"] {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    gap: calc(var(--ui-spacing) * 3);
+  }
+
+  .accounts > section[aria-labelledby="ac-pools-h"] > h2,
+  .accounts > section[aria-labelledby="ac-pools-h"] > p {
+    grid-column: 1 / -1;
+  }
+}

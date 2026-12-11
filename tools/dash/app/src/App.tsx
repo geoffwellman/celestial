@@ -19,6 +19,7 @@ import { plural } from "./format"
 import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Decisions } from "./screens/Decisions"
 import { Backlog } from "./screens/Backlog"
+import { Accounts } from "./screens/Accounts"
 import { Home } from "./screens/Home"
 import { Pipelines } from "./screens/Pipelines"
 import { Risk } from "./screens/Risk"
@@ -211,6 +212,8 @@ function Shell() {
             <Risk ws={ws} />
           ) : screen.path === "/runs" ? (
             <Runs ws={ws} />
+          ) : screen.path === "/accounts" ? (
+            <Accounts />
           ) : screen.path === "/talk" ? (
             <Talk ws={ws} />
           ) : (

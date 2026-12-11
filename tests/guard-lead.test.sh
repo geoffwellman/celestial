@@ -292,6 +292,29 @@ test_pipeline_run_start_is_the_owners_alone() {
   assert_eq "$(guard_classify other 'cel pipeline run start widget --request x')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# SAVING OR APPLYING THE GATEWAY POOLS FROM THE ACCOUNTS SCREEN IS THE OWNER'S,
+# as the pipeline's save is: no agent sends a request to the dashboard's save
+# or apply door, however it is wrapped. Reading the feed and the code stay open,
+# and a person's own shell is untouched.
+test_accounts_save_and_apply_are_the_owners_alone() {
+  _team_ws
+  local c r v="CEL""_ROLE"
+  for r in solo orchestrator root core; do
+    for c in "curl -s -X POST -H 'x-cel-csrf: t' -H 'content-type: application/json' -d @/tmp/d http://127.0.0.1:7770/api/v2/accounts/save" \
+             "curl -s -X POST -H 'x-cel-csrf: t' http://127.0.0.1:7770/api/v2/accounts/apply" \
+             "env -u $v curl -s -X POST http://127.0.0.1:7770/api/v2/accounts/apply" \
+             "bash -c 'curl -s -X POST -d @/tmp/d http://127.0.0.1:7770/api/v2/accounts/save'" \
+             "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:7770/api/v2/accounts/apply\", b\"{}\")'"; do
+      case "$(guard_classify "$r" "$c")" in "deny saving or applying the gateway pools is the owner"*) ;;
+        *) echo "$r allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$r" 'curl -s http://127.0.0.1:7770/api/v2/accounts')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'grep -n api/v2/accounts/save tools/dash/v2.mjs')" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify other "curl -s -X POST -d @/tmp/d http://127.0.0.1:7770/api/v2/accounts/save")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # STOPPING AND STARTING A SHARED AGENT IS THE OWNER'S (docs/shared-agents.md
 # "Stop and start"): no agent - a shared agent's own job, a reviewer by its
 # launch, included - runs cel shared stop or start, however it is wrapped;

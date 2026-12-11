@@ -10,6 +10,7 @@ source "$CEL_ROOT/tests/lib/checkpoint-card.sh"
 
 _da_boot() {
   DA_CHROME="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  DA_NODE="$(node -p process.execPath)"
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/inbox" "$T/home" "$T/shots" "$T/update"
   printf '#!/usr/bin/env bash\nprintf "{\\"result\\":{\\"agents\\":[]}}"\n' > "$T/bin/herdr"
@@ -37,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /talk; do
+  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /accounts /talk; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -79,7 +80,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas talk; do
+  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -192,6 +193,11 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[1,1,1,1]}'
   assert_eq "$(j .runs.view)" "true"
   assert_eq "$(j -c .runs.fields)" '[]'
+  # the accounts screen: each pool's state in cel's words, the saved-not-applied sentence, Apply enabled, its question asked and Escape back to Apply
+  assert_eq "$(j -c '[.accounts.loaded, .accounts.pools[0], (.accounts.pools[1] | startswith("Pool personal: Full until ")), .accounts.dialog]')" '[true,"Pool work: Has room",true,true]'
+  assert_eq "$(j .accounts.state)" "Saved, not applied yet: every agent still uses every account. Apply to start."
+  assert_eq "$(j .accounts.applyDisabled)" "false"
+  assert_eq "$(j .accounts.afterEscape)" "button Apply"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
@@ -704,6 +710,84 @@ test_dash_app_pipelines_start_run_through_cel() {
   assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
   assert_contains "$(cat "$T/body")" "starting a run of widget from an ask is the owner's, and this is an agent (widget-orch) - no run started" || { _da_down; return 1; }
   assert_eq "$(ls "$R")" "$before" || { _da_down; return 1; }
+  _da_down
+}
+
+# THE ACCOUNTS SCREEN'S FEED, SAVE AND APPLY, through the real server and a
+# stand-in cel (tests/lib/accounts-cel-standin.mjs) that answers the gateway
+# verbs from one state file under the test's HOME. The feed passes on only the
+# fields the screen names (the stand-in's token, key, vault path and secret
+# never arrive), its pools' usage is cel quota's own .pools, a save or apply cel
+# refuses is shown in its words and changes nothing, and an agent's session
+# saves and applies nothing.
+_da_acc_standin() { # the dashboard's cel (the $T/bin/cel stub _da_boot made) answers the gateway verbs
+  printf '#!/usr/bin/env bash\nexec "%s" "%s" "$@"\n' "$DA_NODE" "$CEL_ROOT/tests/lib/accounts-cel-standin.mjs" > "$T/bin/cel"
+  chmod +x "$T/bin/cel"
+}
+test_dash_app_accounts_feed_passes_named_fields_and_cel_quotas_pool_usage() {
+  _da_boot || return 1
+  _da_acc_standin
+  local body
+  body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+  assert_eq "$(jq -c '[.loading, .unavailable, .error]' <<<"$body")" '[[],[],null]' || { _da_down; return 1; }
+  # no token, key, vault path or the box's secret reaches the page
+  assert_eq "$(grep -c 'SECRET' <<<"$body")" 0 || { _da_down; return 1; }
+  assert_eq "$(jq -r '[.. | objects | keys[]] | map(select(. == "token" or . == "api_key" or . == "file" or . == "secret")) | length' <<<"$body")" 0 || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.set, .applied, [.pools[].name], [.accounts[] | select(.provider == "claude") | .pool]]' <<<"$body")" \
+    '[true,false,["work","personal"],["work","work","personal","personal",null]]' || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.workspaces[] | [.name, .pool, .from]]' <<<"$body")" '[["alpha","work","map"],["bundle","personal","map"],["beta","personal","box default"]]' || { _da_down; return 1; }
+  # the pools' usage: cel quota's own .pools, passed on unchanged
+  assert_eq "$(jq -c '.usage.pools' <<<"$body")" "$("$T/bin/cel" quota --json | jq -c '.pools')" || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.usage.pools[] | [.name, .state]]' <<<"$body")" '[["work","free"],["personal","full"]]' || { _da_down; return 1; }
+  _da_down
+}
+
+test_dash_app_accounts_save_and_apply_go_through_cel_and_keep_the_state_on_a_refusal() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" draft
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  draft='{"pools":{"work":["a21332","51ac05","fa863d"],"personal":["61e9a2","0a1b2c"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work","bundle":"personal"}}'
+  # a save without the page's token is refused by the dashboard, nothing written
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft")" 403 || { _da_down; return 1; }
+  # an invalid draft: cel's faults in its words, nothing written
+  assert_eq "$(_da_pl_post /api/v2/accounts/save '{"pools":{"work":["a21332","nope"]}}' "$tok")" 409 || { _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "'nope' is no claude account in the vault" || { _da_down; return 1; }
+  # apply while fa863d is in no pool: cel refuses in its words, nothing applied
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply "" "$tok")" 403 || { _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "claude account fa863d is in no pool" || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.applied, (.config.pools.work | length)]' "$st")" '[false,2]' || { _da_down; return 1; }
+  # a valid save: the feed reads it back; apply then applies it
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.saved, .ok]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.pools[] | select(.name == "work") | [.accounts[].id]]')" '[["a21332","51ac05","fa863d"]]' || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.applied, .ok]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '.applied')" true || { _da_down; return 1; }
+  _da_down
+}
+
+test_dash_app_accounts_save_and_apply_refused_for_an_agent_session() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" before
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/accounts"
+  before="$(cat "$st")"
+  # the dashboard is an agent's: cel refuses that agent, and nothing is written
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  CEL_DASH_CEL="$T/bin/cel" CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[],\"build\":\"v9.9.9 abc1234\"}" \
+    "$PATH" || { _da_down; return 1; }
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  local draft='{"pools":{"work":["a21332","51ac05","fa863d"],"personal":["61e9a2","0a1b2c"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work"}}'
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "gateway pools are the owner's, and this is an agent (widget-orch) - nothing written" || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply "" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "this is an agent (widget-orch)" || { _da_down; return 1; }
+  assert_eq "$(cat "$st")" "$before" || { _da_down; return 1; }
+  # reading the screen's feed stays open to it
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/accounts")" 200 || { _da_down; return 1; }
   _da_down
 }
 

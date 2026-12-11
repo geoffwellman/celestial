@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// A stand-in for the box's `cel` in the dashboard's Accounts tests
+// (tests/dash-app.test.sh): the gateway verbs the Accounts feed and its save and
+// apply call, answered from one state file (ACCOUNTS_STATE) seeded from the
+// dashboard's fixture (ACCOUNTS_FIXTURE). Its answers follow the contract the
+// dashboard reads (docs/gateway.md, `cel gateway pools --json`, `set`, `--apply
+// --json`, `cel quota --json`'s `pools`). It refuses an agent as cel does - by
+// the marks a launch puts in its environment - and writes nothing when it
+// refuses. The accounts carry secret-looking fields on purpose: the dashboard
+// must pass none of them on.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+
+// the state lives under the dashboard's HOME (the test's own folder), the fixture beside it
+const STATE = process.env.ACCOUNTS_STATE || `${process.env.HOME}/accounts-gateway.json`;
+const FX = JSON.parse(readFileSync(new URL('../fixtures/dash-v2/accounts.json', import.meta.url), 'utf8'));
+const args = process.argv.slice(2).join(' ');
+
+const out = (v, code = 0) => { process.stdout.write(`${JSON.stringify(v)}\n`); process.exit(code); };
+const failWith = (line, code = 1) => { process.stderr.write(`${line}\n`); process.exit(code); };
+const agent = () => (process.env.CEL_ROLE || process.env.CEL_INBOX_ME ? process.env.CEL_INBOX_ME || 'agent' : null);
+const claudeIds = () => new Set(FX.accounts.filter((a) => a.provider === 'claude').map((a) => a.id));
+
+if (!existsSync(STATE)) {
+  const pools = Object.fromEntries(FX.pools.map((p) => [p.name, p.accounts.map((a) => a.id)]));
+  const workspace_pools = Object.fromEntries(FX.workspaces.filter((w) => w.mapped).map((w) => [w.name, w.mapped]));
+  writeFileSync(STATE, JSON.stringify({ config: { pools, default_pool: FX.default_pool, default_overflow: null, workspace_pools }, applied: false }));
+}
+const state = () => JSON.parse(readFileSync(STATE, 'utf8'));
+const store = (s) => writeFileSync(STATE, JSON.stringify(s));
+
+function status(s) {
+  const c = s.config;
+  const poolOf = {};
+  for (const [name, ids] of Object.entries(c.pools ?? {})) for (const id of ids) poolOf[id] = name;
+  const accounts = FX.accounts.map((a) => ({
+    ...a, pool: a.provider === 'claude' ? (poolOf[a.id] ?? null) : null,
+    token: 'sk-SECRET-token', api_key: 'k-SECRET-key', file: `/vault/${a.provider}-${a.email}.json`,
+  }));
+  const pools = Object.entries(c.pools ?? {}).map(([name, ids]) => ({
+    name, accounts: ids.map((id) => { const a = FX.accounts.find((x) => x.id === id); return { id, org: a.org, usable: a.usable, token: 'sk-SECRET-token' }; }),
+  }));
+  const workspaces = FX.workspaces.map((w) => {
+    const mapped = c.workspace_pools?.[w.name] ?? null;
+    const pool = mapped ?? c.default_pool ?? null;
+    return { name: w.name, kind: w.kind, mapped, pool, from: mapped ? 'map' : pool ? 'box default' : 'none' };
+  });
+  const warnings = accounts
+    .filter((a) => a.provider === 'claude' && !a.pool)
+    .map((a) => ({ field: 'gateway.pools', line: `claude account ${a.id} (org ${a.org}) is in no pool - it would serve any request; place it` }));
+  return {
+    set: !!c.pools, ok: true, applied: s.applied, faults: [], warnings,
+    default_pool: c.default_pool ?? null, default_overflow: c.default_overflow ?? null,
+    pools, accounts, workspaces, secret: 'sk-SECRET-top',
+  };
+}
+
+// cel's check of a draft: an unknown account, or one in two pools
+function faultsOf(draft) {
+  const faults = [];
+  const seen = new Set();
+  const ids = claudeIds();
+  for (const [name, list] of Object.entries(draft.pools ?? {})) {
+    for (const id of list) {
+      if (!ids.has(id)) faults.push({ field: `gateway.pools.${name}.accounts`, line: `'${id}' is no claude account in the vault` });
+      else if (seen.has(id)) faults.push({ field: `gateway.pools.${name}.accounts`, line: `${id} is in two pools - an account belongs to one pool` });
+      seen.add(id);
+    }
+  }
+  return faults;
+}
+
+const DENY = (what) => `cel gateway pools ${what}: gateway pools are the owner's, and this is an agent (${agent()}) - nothing written`;
+
+if (args === 'gateway pools --json') out(status(state()));
+if (args === 'gateway pools set --json') {
+  const input = readFileSync(0, 'utf8');
+  const s = state();
+  if (agent()) out({ ok: false, saved: false, applied: s.applied, faults: [], warnings: [], changed: [], refused: DENY('set') }, 1);
+  let draft;
+  try { draft = JSON.parse(input); } catch { out({ ok: false, saved: false, applied: s.applied, faults: [{ field: '(input)', line: 'the draft is not JSON' }], warnings: [], changed: [], refused: null }, 1); }
+  const faults = faultsOf(draft);
+  if (faults.length) out({ ok: false, saved: false, applied: s.applied, faults, warnings: [], changed: [], refused: null }, 1);
+  s.config = {
+    ...(draft.pools !== undefined ? { pools: draft.pools } : {}),
+    ...(draft.default_pool ? { default_pool: draft.default_pool } : {}),
+    ...(draft.default_overflow ? { default_overflow: draft.default_overflow } : {}),
+    ...(draft.workspace_pools ? { workspace_pools: draft.workspace_pools } : {}),
+  };
+  store(s);
+  out({ ok: true, saved: true, applied: s.applied, faults: [], warnings: status(s).warnings, changed: [], refused: null });
+}
+if (args === 'gateway pools --apply --json') {
+  const s = state();
+  if (agent()) out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: DENY('--apply') }, 1);
+  if (!s.config.pools) failWith('cel gateway pools: no gateway.pools in the box config - nothing to apply');
+  const unpooled = FX.accounts.filter((a) => a.provider === 'claude' && !Object.values(s.config.pools).flat().includes(a.id));
+  if (unpooled.length) {
+    out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [],
+      refused: `claude account ${unpooled[0].id} is in no pool - an unprefixed account would serve whatever an agent asks for; name it in gateway.pools - nothing applied` }, 1);
+  }
+  s.applied = true;
+  store(s);
+  const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
+  out({ ok: true, saved: false, applied: true, faults: [], warnings: [], changed, refused: null });
+}
+if (args === 'quota --json') {
+  const s = state();
+  const quota = { subscriptions: [], balances: [], orch_pool: { live: [], disabled: [] }, gateway: [] };
+  if (s.config.pools) Object.assign(quota, { pools: FX.usage.pools, pools_applied: s.applied, agents_not_in_a_pool: [] });
+  out(quota);
+}
+out([]);

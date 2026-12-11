@@ -2,7 +2,7 @@
 
 The factory screens of `cel dash`, in React on UI SDK (`@ui-sdk/core` and
 `@ui-sdk/react`, both pinned to `0.1.0-beta.24`). `tools/dash/server.mjs`
-serves the build in `dist/` at `/` and at each screen's path (`/pipelines`,
+serves the build in `dist/` at `/` and at each screen's path (`/pipelines`, `/accounts`,
 `/runs`, `/decisions`, `/backlog`, `/risk`); the classic page stays at `/classic` for one
 release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
 `/api/v2/home`, Decisions `/api/v2/decisions` (every open record of `cel decide
@@ -15,7 +15,14 @@ gate`'s), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's
 recorded reviews, plain and extra slots, from `.cel/solo-reviews.json`, read
 only; a failed refresh keeps the last good read for at most 5 minutes, marked
-stale), Runs `/api/v2/runs` (each workspace's `cel pipeline run list
+stale), Accounts `/api/v2/accounts` (the box's gateway accounts and pools as
+`cel gateway pools --json` gives them, each pool's usage as `cel quota --json`
+gives its `pools`; the server passes on only the fields the screen names, so no
+token, key or vault path reaches the page; Save and Apply post the pool settings
+to `/api/v2/accounts/save` and `/api/v2/accounts/apply`, which run `cel gateway
+pools set --json` and `cel gateway pools --apply --json` - the owner's: cel
+refuses an agent, and guard.sh refuses an agent's request to either door),
+Runs `/api/v2/runs` (each workspace's `cel pipeline run list
 --latest 20 --json` and `cel pipeline validate --json`: every run not done,
 and the latest finished ones), one run `/api/v2/run` (`cel pipeline run show
 --json`), and a step's agent terminal `/api/v2/run-pane`. Nothing reads a
@@ -64,7 +71,7 @@ call logged to `<dir>/world/calls.log`): nothing live is read, nothing
 outside `<dir>` is written, no forge or provider is asked, and the box's own
 dashboard is never touched - the preview never goes through `cel dash`.
 Answering or dropping a decision takes it off the list and mail lands in the
-world's inbox; saving a pipeline, starting a run and anything that would
+world's inbox; saving a pipeline or the gateway pools, starting a run and anything that would
 start or drive an agent is refused in words the page shows. A product with
 no pipeline file shows no example pipeline here, since the stand-in reads no
 YAML.

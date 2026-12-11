@@ -1,0 +1,258 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { createAgent } from "@ui-sdk/react/agent"
+import { beforeEach, expect, test, vi } from "vitest"
+import { App } from "../App"
+import type { AccountsFeed } from "../accounts"
+import { accountsFeed, home } from "./fixture"
+
+const agent = createAgent({ allow: (step) => !step.confirm })
+
+let feed: AccountsFeed | Error = accountsFeed()
+let saveReply: { status: number; body: string } | null = null
+let applyReply: { status: number; body: string } | null = null
+const asked: string[] = []
+const posted: { url: string; body: unknown; csrf: string | null }[] = []
+
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
+beforeEach(() => {
+  feed = accountsFeed()
+  saveReply = null
+  applyReply = null
+  asked.length = 0
+  posted.length = 0
+  const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
+  token.setAttribute("content", "test-token")
+  document.head.append(token)
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        const reply = url.endsWith("/save") ? saveReply : applyReply
+        if (reply) return new Response(reply.body, { status: reply.status })
+        const answer = url.endsWith("/save")
+          ? { ok: true, saved: true, applied: false, faults: [], warnings: [], changed: [], refused: null }
+          : { ok: true, saved: false, applied: true, faults: [], warnings: [], changed: ["claude a21332: prefix 'work'"], refused: null }
+        return Response.json(answer, { status: 200 })
+      }
+      asked.push(url)
+      if (url === "/api/v2/accounts") {
+        if (feed instanceof Error) throw feed
+        return Response.json(feed)
+      }
+      return Response.json(home())
+    })
+  )
+})
+
+const open = async (path = "/accounts") => {
+  history.replaceState(null, "", path)
+  render(<App />)
+  return screen.findByRole("heading", { level: 1, name: "Accounts" })
+}
+const row = (table: "Accounts" | "Workspaces", text: string) => within(screen.getByRole("table", { name: table })).getByText(text).closest("tr") as HTMLElement
+const pool = (name: string) => screen.getByRole("region", { name: `Pool ${name}` })
+const saves = () => posted.filter((p) => p.url === "/api/v2/accounts/save")
+const applies = () => posted.filter((p) => p.url === "/api/v2/accounts/apply")
+
+test("the Accounts screen is in the navigation between Risk checkpoint and Talk and loads the feed", async () => {
+  await open()
+  expect(asked).toContain("/api/v2/accounts")
+  expect(screen.getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
+})
+
+test("every gateway account is listed with provider, id, email, enabled or disabled, and its pool", async () => {
+  await open()
+  const claude = row("Accounts", "a21332")
+  expect(claude).toHaveTextContent("claude")
+  expect(claude).toHaveTextContent("one@example.invalid")
+  expect(claude).toHaveTextContent("Enabled")
+  expect(within(claude).getByRole("combobox", { name: "Pool of one@example.invalid" })).toHaveTextContent("work")
+
+  expect(row("Accounts", "61e9a2")).toHaveTextContent("Disabled")
+  expect(within(row("Accounts", "fa863d")).getByRole("combobox", { name: "Pool of four@example.invalid" })).toHaveTextContent("No pool")
+
+  const codex = row("Accounts", "9e7a10")
+  expect(codex).toHaveTextContent("codex")
+  expect(codex).toHaveTextContent("Not pooled yet")
+  expect(within(codex).queryByRole("combobox")).toBeNull()
+  expect(document.body.textContent).not.toMatch(/secret|api key|token/i)
+})
+
+test("each pool shows its members' usage and says whether it is full or cooling, in cel quota's words", async () => {
+  await open()
+  const work = pool("work")
+  expect(work).toHaveTextContent("Has room")
+  expect(work).toHaveTextContent("2 of 2 usable")
+  expect(work).toHaveTextContent("tightest 7d 87% (a21332)")
+  expect(work).toHaveTextContent("cooling unknown for 51ac05")
+
+  const personal = pool("personal")
+  expect(personal).toHaveTextContent(`Full until ${clock("2026-12-11T15:40:00.000Z")}`)
+  expect(personal).toHaveTextContent("1 of 2 usable")
+  expect(personal).toHaveTextContent(`cooling 0a1b2c until ${clock("2026-12-11T14:40:00.000Z")}`)
+  expect(personal).toHaveTextContent("out: 0a1b2c (7d 100%, cooling)")
+  expect(personal).toHaveTextContent("unusable: 61e9a2 (disabled)")
+})
+
+test("a pool with no usage read says so instead of drawing it as calm", async () => {
+  feed = accountsFeed({ usage: null, unavailable: ["usage"] })
+  await open()
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read the pools' usage from cel quota, so each pool's state is unknown.")
+  expect(pool("personal")).toHaveTextContent("State unknown")
+  expect(pool("personal")).not.toHaveTextContent("Has room")
+})
+
+test("it says plainly whether the saved pools are applied or waiting, and maps each workspace's pool and where it comes from", async () => {
+  await open()
+  expect(screen.getByText("Saved, not applied yet: every agent still uses every account. Apply to start.")).toBeInTheDocument()
+  const alpha = row("Workspaces", "alpha")
+  expect(within(alpha).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("work")
+  expect(alpha).toHaveTextContent("Set in the workspace map")
+  const beta = row("Workspaces", "beta")
+  expect(within(beta).getByRole("combobox", { name: "Pool for beta" })).toHaveTextContent("Box default (personal)")
+  expect(beta).toHaveTextContent("From the box default")
+})
+
+test("once applied, the screen says the gateway serves each pool only to its workspaces' agents", async () => {
+  feed = accountsFeed({ applied: true, warnings: [] })
+  await open()
+  expect(screen.getByText("Applied: the gateway serves each pool only to its workspaces' agents.")).toBeInTheDocument()
+  expect(screen.queryByText(/Saved, not applied yet/)).toBeNull()
+})
+
+test("with no pools set, the screen says what pools are and that agents share every account today", async () => {
+  feed = accountsFeed({ set: false, pools: [], workspaces: [], warnings: [], usage: null, default_pool: null, accounts: feed instanceof Error ? [] : feed.accounts.map((a) => ({ ...a, pool: null })) })
+  await open()
+  const empty = screen.getByRole("region", { name: "No pools are set" })
+  expect(empty).toHaveTextContent("A pool is a group of accounts that only its workspaces' agents may use")
+  expect(empty).toHaveTextContent("Every agent on this box shares every account today")
+  expect(screen.queryByRole("table", { name: "Workspaces" })).toBeNull()
+})
+
+test("a feed cel could not read is said in cel's words, never drawn as no accounts", async () => {
+  feed = accountsFeed({ set: null, ok: null, applied: null, accounts: [], pools: [], workspaces: [], usage: null, error: "gateway.pools is unreadable", unavailable: ["gateway"] })
+  await open()
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read the gateway's accounts: gateway.pools is unreadable.")
+  expect(screen.queryByText(/No pools are set/)).toBeNull()
+})
+
+test("the owner moves an account between pools, out of every pool, and maps a workspace; Save posts the whole draft with the page's token", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "work" }))
+  await user.click(screen.getByRole("combobox", { name: "Pool of five@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "No pool" }))
+  await user.click(screen.getByRole("combobox", { name: "Pool for beta" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(save)
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(saves()[0]).toEqual({
+    url: "/api/v2/accounts/save",
+    csrf: "test-token",
+    body: {
+      pools: { work: ["a21332", "51ac05", "fa863d"], personal: ["61e9a2"] },
+      default_pool: "personal",
+      default_overflow: null,
+      workspace_pools: { alpha: "work", bundle: "personal", beta: "personal" },
+    },
+  })
+  expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
+})
+
+test("a save cel refuses says why in its words and keeps the draft", async () => {
+  saveReply = { status: 403, body: "cel gateway pools set: this is an agent (widget-orch) - nothing written" }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText(`Not saved: ${saveReply.body}`)).toBeInTheDocument()
+  expect(screen.getByRole("combobox", { name: "Pool of four@example.invalid" })).toHaveTextContent("personal")
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Apply waits for a saved draft, asks first, and posts to the owner's apply door when confirmed", async () => {
+  const user = userEvent.setup()
+  await open()
+  const apply = screen.getByRole("button", { name: "Apply" })
+  await user.click(apply)
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Apply makes each pool serve only its workspaces' agents")
+  expect(dialog).toHaveTextContent("Agents running now keep working until they restart onto their pool")
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+  expect(applies()).toHaveLength(0)
+
+  await user.click(apply)
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
+  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+})
+
+test("a dirty draft blocks Apply until it is saved, so Apply never applies something other than the saved pools", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "work" }))
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByText("Save first, then Apply.")).toBeInTheDocument()
+})
+
+test("an apply cel refuses is shown in its words and changes nothing", async () => {
+  applyReply = { status: 403, body: "cel gateway pools --apply: claude account fa863d is in no pool - nothing applied" }
+  const user = userEvent.setup()
+  feed = accountsFeed({ applied: false })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText(`Not applied: ${applyReply.body}`)).toBeInTheDocument()
+  expect(screen.getByText("Saved, not applied yet: every agent still uses every account. Apply to start.")).toBeInTheDocument()
+})
+
+test("an agent finds every control by name, edits the draft, and is refused Save and Apply", async () => {
+  await open()
+  const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
+  for (const label of ["Save", "Apply", "Pool of one@example.invalid", "Pool for alpha"]) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+  let result = await agent.act({ steps: [{ ref: "Pool for beta", action: "setValue", args: ["work"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true"))
+  result = await agent.act({ steps: [{ ref: "Save", action: "press" }] })
+  expect(result.ok).toBe(false)
+  result = await agent.act({ steps: [{ ref: "Apply", action: "press" }] })
+  expect(result.ok).toBe(false)
+  expect(saves()).toEqual([])
+  expect(applies()).toEqual([])
+})
+
+test("the keyboard reaches Save, then Apply, asks from the keyboard, and Escape returns focus to Apply; the account pools come after", async () => {
+  const user = userEvent.setup()
+  await open()
+  const save = screen.getByRole("button", { name: "Save" })
+  const apply = screen.getByRole("button", { name: "Apply" })
+  const reached: HTMLElement[] = []
+  for (let i = 0; i < 80 && document.activeElement !== apply; i++) {
+    await user.tab()
+    reached.push(document.activeElement as HTMLElement)
+  }
+  expect(reached.indexOf(save)).toBeGreaterThan(-1)
+  expect(reached.indexOf(save)).toBeLessThan(reached.indexOf(apply))
+  expect(apply).toHaveFocus()
+  await user.keyboard("{Enter}")
+  await screen.findByRole("alertdialog")
+  await user.keyboard("{Escape}")
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+  expect(apply).toHaveFocus()
+  const pool = screen.getByRole("combobox", { name: "Pool of one@example.invalid" })
+  for (let i = 0; i < 80 && document.activeElement !== pool; i++) await user.tab()
+  expect(pool).toHaveFocus()
+})

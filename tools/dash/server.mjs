@@ -63,7 +63,7 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/talk']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/accounts', '/talk']);
 const APP_ASSET = /^\/assets\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css)$/;
 const pathOf = (url) => String(url || '').split('?')[0];
 const UPDATE_DIR = process.env.CEL_UPDATE_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/update');

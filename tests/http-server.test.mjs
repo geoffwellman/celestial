@@ -98,7 +98,7 @@ for (const kind of ['pages', 'dash']) {
     const s = await boot(t, kind);
     const token = await session(s);
     const paths = kind === 'pages' ? ['/api/promote', '/api/revoke', '/api/feedback'] :
-      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions', '/api/v2/checkpoint', '/api/v2/backlog', '/api/v2/pipeline/check', '/api/v2/pipeline/save', '/api/v2/pipeline/start'];
+      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions', '/api/v2/checkpoint', '/api/v2/backlog', '/api/v2/pipeline/check', '/api/v2/pipeline/save', '/api/v2/pipeline/start', '/api/v2/accounts/save', '/api/v2/accounts/apply'];
     for (const path of paths) {
       assert.equal((await post(s, path, null, {})).status, 403, path);
       const wrongToken = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);

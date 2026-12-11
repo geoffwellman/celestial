@@ -184,6 +184,26 @@ const main = async () => {
     await sleep(300);
     bl.afterEscape = await focused();
     out.backlog = bl;
+    // the accounts screen on the fixture feed: each pool's state, the save and
+    // apply row, the Apply question from the keyboard and Escape back to Apply,
+    // both color schemes
+    await send('Page.navigate', { url: base + '/accounts' });
+    const acc = { loaded: await until(`document.querySelector('.ac-pool')`) };
+    acc.pools = await ev(`[...document.querySelectorAll('section[aria-label^="Pool "]')].map((s) => s.getAttribute('aria-label') + ': ' + s.querySelector('.ac-state').textContent)`);
+    acc.state = await ev(`document.querySelector('section[aria-labelledby=ac-state-h] p').textContent`);
+    acc.applyDisabled = await ev(`[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').disabled`);
+    await schemes('accounts', true);
+    await ev(`[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').focus()`);
+    await key('Enter');
+    await until(`document.querySelector('[role=alertdialog]')`);
+    await sleep(600);
+    acc.dialog = await ev(`document.querySelector('[role=alertdialog]').textContent.includes('Apply the pools?')`);
+    await schemes('accounts-apply');
+    await key('Escape');
+    await until(`!document.querySelector('[role=alertdialog]')`);
+    await sleep(300);
+    acc.afterEscape = await focused();
+    out.accounts = acc;
     // the runs screen at 1280x800: each run one row of aligned cells and no
     // sideways scroll; in the run view, the selected step's handover tables
     // end left of the terminal pane at its default size
