@@ -59,6 +59,9 @@ const dir = process.env.STUB_DIR;
 // leak can outlive one test by more than a minute.
 setTimeout(() => process.exit(0), 60000);
 const s = createServer((req, res) => {
+  // ONLY THE PROVIDERS' PATHS COUNT. Something on the box probes new loopback
+  // ports (`GET /`); a hit it made would read as a provider call that never was.
+  if (!/^\/(api|backend-api)\//.test(req.url)) { res.writeHead(404); res.end(); return; }
   appendFileSync(`${dir}/hits`, `${req.url}\n`);
   appendFileSync(`${dir}/headers`, `${JSON.stringify(req.headers)}\n`);
   const auth = String(req.headers.authorization || '');

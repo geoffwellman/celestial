@@ -449,7 +449,7 @@ test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs(
   assert_eq "$(_steward_reads_queued "$CEL_CACHE")" 0 || return 1
   while [ "$i" -lt 300 ] && [ ! -s "$reading" ]; do i=$((i + 1)); sleep 0.1; done
   # two Claude logins with their own windows, and the Codex one: three accounts, each read once
-  assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct] | sort' "$reading")" '[9,16,30,41,45,62]' || return 1
+  assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct | . + 0] | sort' "$reading")" '[9,16,30,41,45,62]' || return 1
   assert_eq "$(wc -l < "$T/hits" | tr -d ' ')" 3
   _quota_stub_stop
   _quota_teardown
