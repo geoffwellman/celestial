@@ -1155,6 +1155,20 @@ test_a_pooled_omp_agent_is_refused_in_a_sandbox_and_writes_no_overlay() {
   _subagent_clean
 }
 
+# An omp agent with no model names none at the sandbox's proxy, so the model
+# check passes it; the pooled-omp refusal is what must stop it.
+test_a_model_less_pooled_omp_agent_is_refused_in_a_sandbox_and_writes_no_overlay() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  printf 'runtime: { orchestrator: omp }\n' >>"$T/workspace.yaml"
+  ( cd "$T" && cmd_run orchestrator --repo widget --sandbox fake --sandbox-models m1 ) >"$T/launch.out" 2>&1 \
+    && { echo "a pooled omp agent with no model went into a sandbox"; _subagent_clean; return 1; }
+  assert_contains "$(cat "$T/launch.out")" "cannot be carried into a sandbox yet - nothing was made" \
+    || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  ! grep -q 'agent start' "$T/herdr.log" || { echo "a pane was started for the sandboxed launch"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written for the sandboxed launch"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
 
 test_run_gateway_env_reads_api_key_for_pi() {
   T="$(mktemp -d)"
