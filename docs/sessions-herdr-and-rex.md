@@ -15,18 +15,21 @@ Or set `session_backend: rex` in a workspace's `workspace.yaml` for its new
 `cel agent start` sessions. The order is `--session-backend`, then
 `CEL_SESSION_BACKEND`, then the workspace's `session_backend`, then Herdr.
 Existing live agents are never moved: a restart retains their current
-terminal host. After a process
-has exited, normal new-launch defaults apply; keep `--session-backend rex` in
-recovery commands unless the workspace default is Rex. Rex must already be
-installed; Celestial does not adopt unrelated Rex sessions. A product agent,
-lane, root or core gets its own named Rex session. A reviewer - and a team
-member whose lead runs in Rex - opens as a window labelled with its alias in
-its product agent's session instead, so a product's whole team is one session
-group; when that session cannot be proven live it gets a session of its own,
-and says so. The command prints its session (and window) and terminal IDs.
-Use `rex ls`, `rex window ls -s <session>`, `rex capture -s <session> -b
-<block>` and Rex's native controls, not Herdr commands, for those terminals.
-Retiring a reviewer or member closes only its own window, never the session.
+terminal host. After a process has exited, normal new-launch defaults apply;
+keep `--session-backend rex` in recovery commands unless the workspace default
+is Rex. Rex must already be installed; Celestial does not adopt unrelated Rex
+sessions. Each product has one Rex session, named for the product (`celestial`,
+or `<workspace>/<product>` when another workspace's product has that name). Its
+orchestrator, lead, lanes, PR reviewers and team members each open as a window
+named for the agent in that session, so a product's whole team is one session
+group. Core, and root, keep a session of their own. Celestial records each
+product session it opens and joins only the one its record names: a session
+with the same name that nothing recorded is never joined. The command prints
+its session (and window) and terminal IDs. Use `rex ls`, `rex window ls -s
+<session>`, `rex capture -s <session> -b <block>` and Rex's native controls,
+not Herdr commands, for those terminals. Retiring an agent closes only its own
+window: the product's session goes with its last agent window, and stays while
+an owner's window is in it.
 
 Role prompts, model and profile, environment, inbox identity and review gates
 are the same on both hosts. Pi/OMP (inbox extension), Claude
@@ -66,17 +69,18 @@ standing in no lane folder is core by name or role, a product's own by role
 
 ## Restarting a Rex agent
 
-A product agent's Rex session also holds its reviewers' and team members'
-windows, so `cel agent start ... --restart` brings the agent back **in that
-same session**, in its own window: the new runtime opens as a block beside its
+A product's Rex session holds all of its agents' windows, so `cel agent start ...
+--restart` brings the agent back **in that same session**, in its own window: the new runtime opens as a block beside its
 old terminal (`rex split`), and the old terminal closes only once the new one
 has started and before the new runtime runs, so the window is never empty and
 two runtimes never share one native session. The session keeps its id and
 label, the window keeps its id and label, and every other window is left
 alone, so an attached Rex client sees the agent come back where it was. The
 receipt records the same session and window and the new terminal. A relaunch
-of an agent whose runtime has exited comes back into its session the same way
-and gets a new window there if its old terminal is gone. Its old terminal
+of an agent whose runtime has exited comes back into its session the same way;
+if its old terminal is gone, it opens a new window in its product's session. An
+agent still in a session of its own from before product sessions restarts in
+that session. Its old terminal
 closes when Rex shows there only the finished program, or only the idle
 login shell a Rex server restart leaves in every terminal it restores (see
 [below](#rex-server-restarts-and-rex-upgrades)) - and only when the receipt
@@ -84,18 +88,19 @@ it replaces is not live. Anything else there - a program in front of that
 shell, a background job under it, something Rex did not say - is left open,
 and the relaunch says what runs there.
 
-A reviewer or team member opened as a window of its product agent's session comes back
-the same way: in its own window, beside its old terminal, and its receipt keeps the window
-and the host it was opened for. Restarting it does not open a second session.
+Every product agent comes back the same way, reviewers and team members included:
+in its own window, beside its old terminal, and its receipt keeps the window and
+the product session it was opened in. Restarting it does not open a second session.
 
 If the new terminal never starts its runtime, it closes and the agent keeps
 running, and the command says so. If the new runtime dies right after, only
 its own terminal is closed - never the session or the other windows - and the
-command prints how to bring the agent back. Only when the agent's session is
-gone does a relaunch open a new session (`rex new`), and it says so; nothing
-is closed by its label, a second session with the agent's label is never
-opened while the first exists, and when Rex does not answer whether it does,
-the relaunch refuses. `--dry-run` prints which of these it would do.
+command prints how to bring the agent back. A relaunch whose old terminal is
+gone opens in its product's session: a window in the session its record names,
+or, when that session is gone, a new one (`rex new`), and it says so. Nothing is
+closed by its label, a second product session is never opened while the recorded
+one exists, and when Rex does not answer whether it does, the relaunch refuses.
+`--dry-run` prints which of these it would do.
 
 ## Rex server restarts and rex upgrades
 

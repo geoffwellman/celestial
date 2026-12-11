@@ -506,29 +506,28 @@ never a Herdr pane argument. Rex presence protects its checkout; GC does not
 infer retirement eligibility from a Rex idle status or missing screen output.
 Failed discovery is unknown, not an empty fleet or permission to prune mail.
 
-A product's team is one Rex session group. A product agent (and core, root, a
-lane) opens a session of its own (`rex_scope: "session"` in its receipt). A
-Rex reviewer, and a team member whose lead runs in Rex, opens instead as a
-window labelled with its alias, never focused (`rex window new -s <session>
-<alias> --focus=false`), in its product agent's session - the team's `lead`,
-else `<product>-orch` - and its receipt records `rex_scope: "window"`,
-`rex_window` and `rex_host` beside the session and block. The host session is
-used only when proven the way any managed agent is: its receipt (name,
-workspace, a product-agent role, a session of its own), its live PID/start
-generation, and Rex reporting that PID as the child of the receipt's block in
-that session. Otherwise the reviewer or member opens a session of its own, as
-before, and the launch says so in one line. Retirement closes only the
-agent's own container: a window-scoped reviewer's (`tools/reviewers/retire.mjs`)
-or member's (`rex_agent_close`) proof is its window holding exactly its one
-block, queried window-scoped (`rex window inspect`, `rex block call process
--w`), before `rex window close` and a check that the window is gone; the host
-session and its other windows are never closed, and a window anyone added a
-terminal to is protected. Session IDs, window IDs and block IDs survive a Rex
-server restart (a restored terminal runs a fresh shell, not the agent).
-Reviewers and members never resume from a receipt: after a restart the product
-agent resumes through its recorded line, and a reviewer relaunched by `cel agent start
-reviewer` (or a member re-added by `cel team add`) opens as a window in the
-resumed product agent's session.
+A product has one Rex session group, named for the product (`rex_host` and the
+session's label; `<workspace>/<product>` only when another workspace's product
+has that name). Its orchestrator, lead, lanes, PR reviewers and team members each
+open as a window labelled with the agent's name, never focused (`rex window new
+-s <session> <name> --focus=false`), and their receipts record `rex_scope:
+"window"`, `rex_window`, `rex_host` and `product` beside the session and block.
+Core and root keep a session of their own (`rex_scope: "session"`). The product's
+session is found through its record, `product-sessions/<workspace>__<product>.json`,
+under the record's lock: a launch joins the session the record names while Rex
+still lists it, and otherwise opens a new one and records it. A session no record
+names is never joined. Two first launches of one product therefore share one
+session. Retirement closes only the agent's own container: a window-scoped
+reviewer's (`tools/reviewers/retire.mjs`) or member's (`rex_agent_close`) proof is
+its window holding exactly its one block, queried window-scoped (`rex window
+inspect`, `rex block call process -w`), before `rex window close` and a check that
+the window is gone; the product session is settled after the close and goes with
+its last agent window, and stays while an owner's window is in it. Session IDs,
+window IDs and block IDs survive a Rex server restart (a restored terminal runs a
+fresh shell, not the agent). Reviewers and members never resume from a receipt:
+after a restart the product agent resumes through its recorded line, and a reviewer
+relaunched by `cel agent start reviewer` (or a member re-added by `cel team add`)
+opens as a window in the product's session, which the record names or re-creates.
 
 Each Rex agent's runtime runs in a systemd user scope of its own under
 `cel-agents.slice` (`_rex_agent_scope`, `lib/rex.sh`): `systemd-run --user
