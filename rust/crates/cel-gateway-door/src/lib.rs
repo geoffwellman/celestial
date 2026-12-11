@@ -840,4 +840,132 @@ mod tests {
         let door = start_door(state_dir("health"), gw).await;
         assert_eq!(send(door, "GET", "/healthz", None, "").await.0, 200);
     }
+
+    /// A model request of `len` bytes: one message, padded with its text.
+    fn model_request(len: usize) -> String {
+        let head = r#"{"model":"work/claude-opus-5-5","max_tokens":5,"messages":[{"role":"user","content":""#;
+        let tail = r#""}]}"#;
+        format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+    }
+
+    /// The status the door answers a model request of `body` with. A refused
+    /// body is answered before all of it is written, so the writes may fail;
+    /// whatever answer arrived is read regardless.
+    async fn post_model(door: std::net::SocketAddr, token: &str, body: &str) -> u16 {
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = s.write_all(head.as_bytes()).await;
+        let _ = s.write_all(body.as_bytes()).await;
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut out))
+            .await
+            .expect("the door answered");
+        String::from_utf8_lossy(&out)
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A gateway that answers after `delay`: its first header comes that late.
+    async fn slow_gateway(delay: Duration) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let _ = read_request(&mut s).await;
+                    tokio::time::sleep(delay).await;
+                    let body = r#"{"ok":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    // (a) A caller's model request may be as large as Anthropic accepts (32 MiB).
+    // A screenshot-heavy 7 MiB context is forwarded; the 6 MiB cap refused it 413.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seven_mib_model_request_from_a_pooled_caller_is_forwarded() {
+        let (gw, hits) = json_gateway("200 OK", r#"{"ok":true}"#).await;
+        let door = start_door(state_dir("big"), gw).await;
+        let body = model_request(7 << 20);
+        assert_eq!(
+            post_model(door, WORK, &body).await,
+            200,
+            "a 7 MiB request from a pooled caller is answered 200"
+        );
+        let seen = hits.lock().unwrap();
+        assert_eq!(seen.len(), 1, "the gateway was sent the 7 MiB request");
+        assert_eq!(seen[0].body.len(), 7 << 20, "and got all of its body");
+    }
+
+    // (b) An open connection that is idle holds a connection slot, not a body
+    // buffer: 32 idle connections (a pane and its subagents keep these open) must
+    // not keep a 33rd caller from being served.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thirty_third_connection_is_served_while_32_stay_idle() {
+        let (gw, _) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("idle"), gw).await;
+        let mut idle = Vec::new();
+        for _ in 0..32 {
+            idle.push(TcpStream::connect(door).await.unwrap());
+        }
+        assert_eq!(
+            send(door, "GET", "/healthz", None, "").await.0,
+            200,
+            "the 33rd connection is served while 32 idle ones are open"
+        );
+        drop(idle);
+    }
+
+    // (b), the other half: a connection that sends nothing is closed by the
+    // header read timeout (hyper runs it while it waits for a request head, which
+    // includes the wait between keep-alive requests), so a dead one frees its slot.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_idle_connection_that_sends_nothing_is_closed() {
+        let (gw, _) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("idle-close"), gw).await;
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(60), s.read(&mut buf))
+            .await
+            .expect("the door closed the idle connection")
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    // (c) A gateway that takes over a minute to send its first header (a long
+    // non-streaming generation) is waited for: the door does not answer 504 at 60 s.
+    // Paused time makes the minute instant; the wait is the door's own.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_first_header_slower_than_a_minute_is_waited_for() {
+        let gw = slow_gateway(Duration::from_secs(61)).await;
+        let door = start_door(state_dir("slow"), gw).await;
+        let body = r#"{"model":"work/claude-opus-5-5","max_tokens":5}"#;
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\nauthorization: Bearer {WORK}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(600), s.read_to_end(&mut out))
+            .await
+            .expect("the door answered")
+            .unwrap();
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            text.starts_with("HTTP/1.1 200"),
+            "a first header 61 s late was cut: {text}"
+        );
+    }
 }
