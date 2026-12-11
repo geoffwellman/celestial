@@ -14,6 +14,17 @@
 //! account nobody can read (`quota_unread`), updated in place while it stays
 //! true and resolved when it no longer does. Read from the cached list only.
 //!
+//! THE POOLS (b89), once per pool per tick, after the accounts: one item to
+//! root keyed `pool-<name>`, a `blocked` while every usable account in the
+//! pool is spent or cooling (or it has no usable account), naming the reset
+//! the pool comes back at; it comes down the tick the pool has an account
+//! free, and quotes its reset like the account items. A pool nothing can be
+//! said about leaves an open item as it is. `quota_pools --cached` decides
+//! (lib/quota.sh: the cached rows, the gateway's cooling, `gateway.pools`);
+//! with no pools set it answers `null` and nothing is said. An overflow
+//! episode is not reported here: the pool door that records one does not
+//! exist yet.
+//!
 //! WHAT AN OPEN ITEM QUOTES, KEPT (AH-261116). Each raise keeps the reset it
 //! quotes (`cite-<key> <epoch> <window>`); the first tick past it forgets
 //! both the quote and the item's repeat window, so the item comes down, or is
@@ -58,6 +69,17 @@ const RISK_JQ: &str = r#"
 const UNREAD_JQ: &str = r#"
     map("\(.who) (\(.provider)) not read since \(.read_at // "unknown time"): \(.why) (last known \(.last | join(", ")))")
     | join("; ")"#;
+
+/// One line per pool `quota_pools` answers: name, state, usable count, its
+/// reset (ISO and epoch, `-` when none), the accounts that are out and why,
+/// and the ones that cannot serve.
+const POOL_JQ: &str = r#"
+    .[]? | objects
+    | [.name, .state, (.usable | tostring), (.resets_at // "-"),
+       ((.resets_at // null) | if . == null then "-" else (fromdateiso8601 | tostring) end),
+       ([.out[]? | .account + " " + .why] | join(", ") | if . == "" then "-" else . end),
+       ([.unusable[]? | .account + " " + .why] | join(", ") | if . == "" then "-" else . end)]
+    | map(tostring) | @tsv"#;
 
 /// `$(printf '%s' "$input" | jq -r <program> 2>/dev/null || true)`: its
 /// stdout without the trailing newlines, whatever its status.
@@ -232,6 +254,73 @@ fn subs(t: &mut Tick) -> Step<()> {
                 "root",
             );
             cite(t, &key, "", "");
+        }
+    }
+    pools(t, &ws)
+}
+
+/// The pools: `pool-<name>` is a `blocked` while the pool is full, comes
+/// down when it has an account free, and stays as it is while nothing can be
+/// said - unless the reset it quoted has passed.
+fn pools(t: &mut Tick, ws: &str) -> Step<()> {
+    let r = t.ask_quiet(&["quota_pools", "--cached"])?;
+    if !r.ok() || r.out.is_empty() || r.out == "null" {
+        return Ok(());
+    }
+    for line in jq(POOL_JQ, &r.out).lines() {
+        let f = read_fields(line, '\t', 7);
+        let name = f[0].as_str();
+        if name.is_empty() {
+            continue;
+        }
+        let key = format!("pool-{name}");
+        let gone = cite_passed(t, &key);
+        let at = if f[4] == "-" { "" } else { f[4].as_str() };
+        match f[1].as_str() {
+            "full" => {
+                let (say, msg) = if f[2] == "0" {
+                    (
+                        format!("pool {name}: no usable account ({}) - agents on it are refused", f[6]),
+                        format!("steward: pool {name} has no usable account ({}). Agents on it are refused until one is signed in or enabled (cel gateway status).", f[6]),
+                    )
+                } else {
+                    let until = if f[3] == "-" {
+                        "one of its accounts recovers - no reset is known".to_string()
+                    } else {
+                        format!("it resets at {}", human(t, &f[3])?)
+                    };
+                    (
+                        format!("pool {name}: full ({}) - agents on it are refused until {until}", f[5]),
+                        format!("steward: pool {name} is full - every usable account in it is spent or cooling ({}). Agents on it are refused until {until}.", f[5]),
+                    )
+                };
+                err(&say);
+                if t.state.due(&key, window()) {
+                    t.inbox.raise(ws, &key, "blocked", &msg);
+                    cite(t, &key, at, "");
+                }
+            }
+            "free" => {
+                t.inbox.clear(
+                    ws,
+                    &key,
+                    &format!("pool {name} has an account free again - agents on it are served"),
+                    "root",
+                );
+                cite(t, &key, "", "");
+            }
+            _ => {
+                // Nothing read either way: an open item stays, unless the
+                // reset it quoted is over.
+                if gone.is_some() {
+                    t.inbox.clear(
+                        ws,
+                        &key,
+                        &format!("pool {name}: the reset it named has passed, with no fresh reading since"),
+                        "root",
+                    );
+                }
+            }
         }
     }
     Ok(())
