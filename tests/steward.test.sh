@@ -291,6 +291,91 @@ test_steward_clears_a_subscription_blocker_when_the_window_drops() {
   rm -rf "$T"
 }
 
+# A POOL whose every usable account is spent or cooling is a blocker of its
+# own (`pool-<name>`), naming when it comes back, and it comes down the tick an
+# account in it is free. The pool is read as `cel quota` reads it: the vault,
+# gateway.pools, the cached rows and the gateway's cooling (the last two the
+# test's own). Pools are applied (`cel gateway pools --apply` wrote
+# pools-applied.json) unless the fixture is told `unapplied`.
+_pool_steward_fixture() { # [unapplied]
+  source "$CEL_ROOT/lib/quota.sh"
+  T="$(mktemp -d)"
+  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
+  export CEL_GATEWAY_STATE="$T/gw" CEL_CONFIG_FILE="$T/config.yaml"
+  mkdir -p "$T/alpha" "$CEL_INBOX_DIR" "$CEL_GATEWAY_STATE/auth"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
+  CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
+  local n
+  for n in one two three; do
+    jq -nc --arg n "$n" '{type: "claude", account_uuid: ("uuid-" + $n), account: {email_address: ($n + "@example.com")}}' \
+      > "$CEL_GATEWAY_STATE/auth/claude-c0ffee11-$n@example.com.json"
+  done
+  ONE="$(printf uuid-one | sha256sum | cut -c1-6)"; TWO="$(printf uuid-two | sha256sum | cut -c1-6)"
+  THREE="$(printf uuid-three | sha256sum | cut -c1-6)"
+  printf 'gateway:\n  pools:\n    work: { accounts: [%s, %s] }\n    personal: { accounts: [%s] }\n  default_pool: work\n' \
+    "$ONE" "$TWO" "$THREE" > "$CEL_CONFIG_FILE"
+  POOL_R1="$(date -u -d "@$(( $(date +%s) + 3 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  POOL_R2="$(date -u -d "@$(( $(date +%s) + 4 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{}' > "$T/states.json"
+  [ "${1:-}" = unapplied ] || printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  cat > "$T/stubs.sh" <<EOF
+_subscription_accounts() { :; }
+subscription_list() { cat "$T/subs.json"; }
+_cpa_gateway_states() { cat "$T/states.json"; }
+EOF
+}
+_pool_steward_reading() { # <one 5h pct> <two 5h pct>; three has room
+  jq -nc --argjson a "$1" --argjson b "$2" --arg r1 "$POOL_R1" --arg r2 "$POOL_R2" '
+    def row($n; $u; $r): {provider: "claude", account: ("uuid-" + $n), label: ($n + "@example.com"), source: "cliproxy",
+      windows: [{name: "5h", scope: null, used_pct: $u, resets_at: $r}], extra: {state: "enabled", reason: ""}};
+    [row("one"; $a; $r1), row("two"; $b; $r2), row("three"; 20; $r1)]' > "$T/subs.json"
+}
+
+test_steward_blocks_a_pool_whose_every_account_is_spent() {
+  _pool_steward_fixture
+  _pool_steward_reading 100 100
+  local i f="$CEL_INBOX_DIR/alpha.jsonl"
+  for i in 1 2 3; do _step subscriptions >/dev/null 2>&1; done
+  # one item, a blocker, naming both accounts and the first reset
+  assert_eq "$(jq -s '[.[] | select(.fp == "pool-work")] | length' "$f")" 1
+  assert_eq "$(jq -r 'select(.fp == "pool-work") | .kind' "$f")" blocked
+  assert_eq "$(jq -r 'select(.fp == "pool-work") | .message' "$f")" \
+    "steward: pool work is full - every usable account in it is spent or cooling ($ONE 5h 100%, $TWO 5h 100%). Agents on it are refused until it resets at $(sub_reset_human "$POOL_R1")."
+  # the pool with room says nothing
+  assert_eq "$(jq -s '[.[] | select(.fp == "pool-personal")] | length' "$f")" 0
+  # an account comes back: the steward takes its own item down
+  _pool_steward_reading 40 100
+  _step subscriptions >/dev/null 2>&1
+  assert_eq "$(cmd_inbox open --fp pool-work --from steward --for root --workspace alpha | tail -n1)" ""
+  assert_contains "$(cmd_inbox read --for root --workspace alpha --all)" "cleared: pool work has an account free again - agents on it are served"
+  # the gateway cooling that account fills the pool again, back when it is
+  jq -nc --arg r "$(date -u -d "@$(( $(date +%s) + 3600 ))" +%Y-%m-%dT%H:%M:%SZ)" \
+    '{"claude-c0ffee11-one@example.com.json": {status: "error", message: "", unavailable: true, next_retry_after: $r},
+      "claude-c0ffee11-two@example.com.json": {status: "active", message: "", unavailable: false, next_retry_after: null}}' > "$T/states.json"
+  _step subscriptions CEL_STEWARD_WINDOW=0 >/dev/null 2>&1
+  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "pool work is full - every usable account in it is spent or cooling ($ONE cooling, $TWO 5h 100%). Agents on it are refused until it resets at $(sub_reset_human "$(jq -r '.[].next_retry_after | strings' "$T/states.json")")."
+  unset CEL_GATEWAY_STATE CEL_CONFIG_FILE
+  rm -rf "$T"
+}
+
+# Configured is not applied: until `cel gateway pools --apply`, the gateway
+# serves every account to every agent, so no pool refuses anyone and a full
+# pool is no blocker (each spent account is already said on its own).
+test_steward_raises_no_pool_item_while_pools_are_not_applied() {
+  _pool_steward_fixture unapplied
+  _pool_steward_reading 100 100
+  _step subscriptions >/dev/null 2>&1
+  local f="$CEL_INBOX_DIR/alpha.jsonl"
+  assert_eq "$( [ -f "$f" ] && jq -s '[.[] | select((.fp // "") | startswith("pool-"))] | length' "$f" || echo 0)" 0
+  # applied, the same reading is a blocker
+  printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  _step subscriptions >/dev/null 2>&1
+  assert_eq "$(jq -s '[.[] | select(.fp == "pool-work")] | length' "$f")" 1
+  unset CEL_GATEWAY_STATE CEL_CONFIG_FILE
+  rm -rf "$T"
+}
+
 # ── services ─────────────────────────────────────────────────────────────────
 # A declared service with a `health:` path is probed every tick. ONE tick down
 # is a restart, a deploy, a laptop lid; TWO consecutive ticks is a service

@@ -262,7 +262,7 @@ gateway_models_json_existing() {
 #
 # Rows come out in the shape a subscription row has, so the QUOTA view can
 # list gateway accounts beside the direct ones:
-#   { source, provider, id, org, pool, email, plan, type, ok, disabled, windows: [] }
+#   { source, provider, id, org, pool, email, plan, file, type, ok, disabled, windows: [] }
 #
 # THE HASH IN THE NAME IS AN ORGANISATION, NOT AN ACCOUNT: CLIProxyAPI hashes
 # the claude file's organization_uuid into it (internal/auth/claude/filename.go),
@@ -271,6 +271,9 @@ gateway_models_json_existing() {
 # token refresh and a re-login and needs no email. `org` is the name's 6 hex.
 # A file with neither (or one that is not JSON) falls back to `org` as its id.
 # `pool` is the gateway.pools entry naming the id (null when none names it).
+# `file` is the vault file's name: the gateway's own per-credential state
+# (GET /v0/management/auth-files) is keyed by it, and so is `cel quota`'s
+# reading of that state per pool.
 #
 # `windows` is EMPTY, always, and that is not a bug: CLIProxyAPI has no
 # built-in usage accounting, and its per-credential quota snapshot is the last
@@ -308,8 +311,8 @@ gateway_accounts_json() {
     # the proxy can load, so it is listed (it exists) but never counted.
     read -r ok disabled acct <<<"$(_gateway_file_account "$f")"
     rows="$rows$(jq -nc --arg p "$provider" --arg i "${acct:-${hash:0:6}}" --arg o "${hash:0:6}" --arg e "$email" --arg pl "$plan" \
-      --argjson ok "$ok" --argjson dis "$disabled" \
-      '{source:"gateway", provider:$p, id:$i, org:$o, email:$e, plan:$pl, type:"oauth", ok:$ok, disabled:$dis, windows:[]}')
+      --arg f "${f##*/}" --argjson ok "$ok" --argjson dis "$disabled" \
+      '{source:"gateway", provider:$p, id:$i, org:$o, email:$e, plan:$pl, file:$f, type:"oauth", ok:$ok, disabled:$dis, windows:[]}')
 "
   done
   local pools; pools="$(cel_config_get_json gateway pools 2>/dev/null)" || pools=""

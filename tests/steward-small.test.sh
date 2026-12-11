@@ -161,6 +161,25 @@ EOF
   assert_contains "$(sp_got first state)" "cite-sub-claude-a2" || { sp_teardown; return 1; }
   assert_contains "$(sp_got drop out)" "claude a1 is back to 40% of its 5h window" || { sp_teardown; return 1; }
   assert_contains "$(sp_got passed out)" "claude a4: 5h reset, no fresh reading - the window it warned about is over" || { sp_teardown; return 1; }
+  # THE ONE INTENDED DIFFERENCE: with gateway.pools set, a full pool is
+  # an item of its own on the native side only. Every account's item, line
+  # and state is still exactly the bash step's; with no pools set (every case
+  # above, quota_pools answering null) nothing differs at all.
+  sp_restore
+  printf 'quota_pools() { cat "$SP_FX/pools.json"; }\n' >> "$SP_STUBS"
+  jq -nc --arg r "$(date -u -d "@$(( $(date +%s) + 7200 ))" +%Y-%m-%dT%H:%M:%SZ)" \
+    '[{name: "work", state: "full", usable: 2, resets_at: $r,
+       out: [{account: "a1b2c3", why: "5h 100%"}, {account: "d4e5f6", why: "cooling"}], unusable: []},
+      {name: "personal", state: "free", usable: 1, resets_at: null, out: [], unusable: []}]' > "$SP_FX/pools.json"
+  sp_save; sp_case pools subscriptions
+  local s
+  for s in rc out err mail state; do
+    assert_eq "$s: $(grep -v 'pool work\|pool-work' "$T/new.r/pools/$s")" "$s: $(cat "$T/old.r/pools/$s")" || { sp_teardown; return 1; }
+  done
+  assert_contains "$(sp_got pools mail)" '"fp":"pool-work"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got pools mail)" "steward: pool work is full - every usable account in it is spent or cooling (a1b2c3 5h 100%, d4e5f6 cooling). Agents on it are refused until it resets at" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got pools state)" "cite-pool-work" || { sp_teardown; return 1; }
+  case "$(sp_got pools mail)" in *pool-personal*) echo "a pool with room raised an item"; sp_teardown; return 1 ;; esac
   sp_teardown
 }
 

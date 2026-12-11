@@ -1614,3 +1614,228 @@ test_cel108_quota_json_balances_carry_their_account_and_veto() {
   unset CEL_QUOTA_STUB
   _quota_teardown
 }
+
+# --- pools -------------------------------------------------------------------
+# `gateway.pools` groups the vault's claude accounts. A pool is its member
+# accounts' windows plus the gateway's own word on which are cooling down.
+# The vault lives where `cel gateway` keeps it (so `cel gateway status` and
+# `cel quota` read the same files); the gateway's management listing and every
+# usage read are the stub; omp answers nothing, so the vault's rows stand.
+_pool_iso() { date -u -d "@$(( _POOL_NOW + $1 ))" +%Y-%m-%dT%H:%M:%SZ; } # <seconds from the box's making>
+_pool_file() { # <name> <account uuid> <email> <token> [extra json]
+  jq -nc --arg u "$2" --arg e "$3" --arg t "$4" --argjson x "${5:-{\}}" \
+    '{type: "claude", access_token: $t, refresh_token: "fixture-pool-refresh", expire: "2099-01-01T00:00:00Z",
+      account_uuid: $u, account: {email_address: $e, uuid: $u}} + $x' > "$CEL_GATEWAY_STATE/auth/$1"
+  printf '%s\n' "$4" >> "$T/fresh"
+}
+_pool_claude() { # <token> <5h-pct> <5h reset, seconds from now> [7d-pct]
+  printf '%s 200 %s\n' "$1" "$(jq -nc --argjson a "$2" --arg r "$(_pool_iso "$3")" --argjson b "${4:-41}" --arg w "$(_pool_iso 432000)" \
+    '{five_hour: {utilization: $a, resets_at: $r}, seven_day: {utilization: $b, resets_at: $w}}')" >> "$T/codes"
+}
+_pool_box() { # [pools: yes|no]
+  _quota_setup
+  _POOL_NOW="$(date +%s)"
+  # the codex reset is absolute, so two reads a second apart say the same
+  _cpa_stub_server "$(_cpa_claude_body)" \
+    "$(jq -nc --arg a "$(_pool_iso 1800)" --arg b "$(_pool_iso 200000)" \
+       '{rate_limits: {primary: {used_percent: 9, window_minutes: 300, resets_at: $a},
+                       secondary: {used_percent: 62, window_minutes: 10080, resets_at: $b}}}')" \
+    "$(_cpa_opencode_body)" || return 1
+  _quota_manifest_stub
+  printf '#!/usr/bin/env bash\nprintf 42\n' > "$T/qstub"; chmod +x "$T/qstub"; export CEL_QUOTA_STUB="$T/qstub"
+  mkdir -p "$T/bin" "$T/rex"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/omp"
+  # herdr answers the roster in $T/roster.json and logs that it was asked
+  cat > "$T/bin/herdr" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/herdr.log"
+cat "$T/roster.json" 2>/dev/null || { echo '{"error":{"code":"boom"}}'; exit 1; }
+EOF
+  chmod +x "$T/bin/omp" "$T/bin/herdr"
+  export PATH="$T/bin:$PATH" CEL_REX_STATE="$T/rex"
+  export CEL_GATEWAY_STATE="$T/gw" CEL_CONFIG_FILE="$T/config.yaml" CEL_CPA_GATEWAY_URL="http://127.0.0.1:$(cat "$T/port")"
+  unset CEL_CPA_AUTH_DIR
+  mkdir -p "$CEL_GATEWAY_STATE/auth"; chmod 700 "$CEL_GATEWAY_STATE" "$CEL_GATEWAY_STATE/auth"
+  printf 'fixture-mgmt-secret\n' > "$CEL_GATEWAY_STATE/management-key"; chmod 600 "$CEL_GATEWAY_STATE/management-key"
+  : > "$T/fresh"; : > "$T/codes"
+  _pool_file claude-c0ffee11-one@example.com.json uuid-one one@example.com fixture-pool-one
+  _pool_file claude-c0ffee11-two@example.com.json uuid-two two@example.com fixture-pool-two '{"disabled": true}'
+  _pool_file claude-d00d0001-three@example.com.json uuid-three three@example.com fixture-pool-three
+  jq -nc '{type: "codex", access_token: "fixture-pool-four", expire: "2099-01-01T00:00:00Z", account_id: "acct-four",
+    email: "four@example.com", account: {email_address: "four@example.com", uuid: "cx-four"}}' \
+    > "$CEL_GATEWAY_STATE/auth/codex-9f8e7d6c-four@example.com-plus.json"
+  printf 'fixture-pool-four\n' >> "$T/fresh"
+  chmod 600 "$CEL_GATEWAY_STATE/auth"/*.json
+  ONE="$(printf uuid-one | sha256sum | cut -c1-6)"; TWO="$(printf uuid-two | sha256sum | cut -c1-6)"
+  THREE="$(printf uuid-three | sha256sum | cut -c1-6)"
+  # one has room; two is disabled; three's five hours are spent and the
+  # gateway has it cooling for the next hour
+  _pool_claude fixture-pool-one 87 7200
+  _pool_claude fixture-pool-two 10 7200
+  _pool_claude fixture-pool-three 100 7200 50
+  jq -nc --arg r "$(_pool_iso 3600)" '{files: [
+    {name: "claude-c0ffee11-one@example.com.json", status: "active", unavailable: false, access_token: "fixture-gw-leak"},
+    {name: "claude-c0ffee11-two@example.com.json", status: "disabled", unavailable: false},
+    {name: "claude-d00d0001-three@example.com.json", status: "error", status_message: "rate limited",
+     unavailable: true, next_retry_after: $r},
+    {name: "codex-9f8e7d6c-four@example.com-plus.json", status: "active", unavailable: false}]}' > "$T/auth-files.json"
+  if [ "${1:-yes}" = yes ]; then
+    printf 'gateway:\n  pools:\n    work: { accounts: [%s, %s] }\n    personal: { accounts: [%s] }\n  default_pool: work\n  default_overflow: personal\n' \
+      "$ONE" "$TWO" "$THREE" > "$CEL_CONFIG_FILE"
+  else
+    printf 'gateway:\n  port: 8317\n' > "$CEL_CONFIG_FILE"
+  fi
+  . "$CEL_ROOT/lib/quota.sh"
+}
+_pool_teardown() {
+  unset CEL_GATEWAY_STATE CEL_CONFIG_FILE CEL_CPA_GATEWAY_URL CEL_REX_STATE CEL_QUOTA_STUB
+  _quota_stub_stop
+  _quota_teardown
+}
+
+test_quota_groups_vault_accounts_by_pool_with_cooling() {
+  _pool_box || { _pool_teardown; return 1; }
+  local js out work personal
+  js="$(COLUMNS=120 cmd_quota --json 2>/dev/null)"
+  assert_eq "$(jq -c '[.pools[].name]' <<<"$js")" '["work","personal"]' || { _pool_teardown; return 1; }
+  work="$(jq -c '.pools[] | select(.name == "work")' <<<"$js")"
+  personal="$(jq -c '.pools[] | select(.name == "personal")' <<<"$js")"
+  # work: two accounts, the disabled one named; one with room, so it serves
+  assert_eq "$(jq -c '[.total, .usable, .state, .full, .default, .overflow]' <<<"$work")" '[2,1,"free",false,true,"personal"]'
+  assert_eq "$(jq -c '.unusable' <<<"$work")" "[{\"account\":\"$TWO\",\"why\":\"disabled\"}]"
+  assert_eq "$(jq -c '.tightest | [.account, .name, .used_pct]' <<<"$work")" "[\"$ONE\",\"5h\",87]"
+  assert_eq "$(jq -c '[.cooling, .cooling_unknown]' <<<"$work")" '[[],[]]'
+  # personal: its one account is spent and cooling, so the pool is full and
+  # comes back when the later of the two is over - the window's reset
+  assert_eq "$(jq -c '[.state, .full, .resets_at]' <<<"$personal")" "[\"full\",true,\"$(_pool_iso 7200)\"]"
+  assert_eq "$(jq -c '.cooling' <<<"$personal")" "[{\"account\":\"$THREE\",\"until\":\"$(_pool_iso 3600)\"}]"
+  assert_eq "$(jq -r '.out[0].why' <<<"$personal")" '5h 100%, cooling'
+  # each vault row names its pool; the codex account is in none
+  assert_eq "$(jq -r '.subscriptions[] | select(.label == "one@example.com") | .pool' <<<"$js")" work
+  assert_eq "$(jq -r '.subscriptions[] | select(.label == "three@example.com") | .pool' <<<"$js")" personal
+  assert_eq "$(jq -c '.subscriptions[] | select(.provider == "codex") | [has("pool"), .pool]' <<<"$js")" '[true,null]'
+  # no overflow log, so not a word about overflow
+  assert_eq "$(jq '[.pools[] | select(has("overflow_today"))] | length' <<<"$js")" 0
+  case "$(jq -c .pools <<<"$js")" in *@*) echo "the pools named an email"; _pool_teardown; return 1 ;; esac
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$out" "SUBSCRIPTION ACCOUNT                  POOL       WINDOWS"
+  assert_contains "$(grep 'one@example.com' <<<"$out")" " work "
+  local wl pl
+  wl="$(grep '^  work ' <<<"$out")"; pl="$(grep '^  personal ' <<<"$out")"
+  assert_contains "$wl" "1 of 2 usable ($TWO disabled)"
+  assert_contains "$wl" "tightest 5h 87% ($ONE)"
+  assert_contains "$wl" "cooling none"
+  assert_contains "$wl" "overflow -> personal"
+  assert_contains "$pl" "FULL until $(sub_reset_human "$(_pool_iso 7200)")"
+  assert_contains "$pl" "cooling $THREE until $(sub_reset_human "$(_pool_iso 3600)")"
+  case "$out" in *today*) echo "overflow was counted with no overflow log"; _pool_teardown; return 1 ;; esac
+  case "$js$out" in *fixture-pool-*|*fixture-gw-leak*|*fixture-mgmt-secret*)
+    echo "a secret was printed"; _pool_teardown; return 1 ;; esac
+  _pool_teardown
+}
+
+# Overflow is the door's to record. Only today's episodes - a refusal that
+# sent a session to the other pool - are counted; a line that is not JSON,
+# yesterday's and a session going home are not.
+test_quota_counts_overflow_only_from_the_overflow_log() {
+  _pool_box || { _pool_teardown; return 1; }
+  local f="$CEL_GATEWAY_STATE/overflow.jsonl" now y
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; y="$(date -u -d "$(date -d 'today 00:00' -Iseconds) - 1 hour" +%Y-%m-%dT%H:%M:%SZ)"
+  {
+    jq -nc --arg a "$y" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "model_cooldown"}'
+    printf 'not json\n'
+  } > "$f"
+  local out; out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$(grep '^  personal ' <<<"$out")" "served work's overflow 0 times today"
+  assert_contains "$(grep '^  work ' <<<"$out")" "overflowed to personal 0 times today"
+  {
+    jq -nc --arg a "$now" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "model_cooldown", from_reset_seconds: 600}'
+    jq -nc --arg a "$now" '{at: $a, session: "gadget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "unusable"}'
+    jq -nc --arg a "$now" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "personal", to: "work", reason: "recovered"}'
+  } >> "$f"
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$(grep '^  personal ' <<<"$out")" "served work's overflow 2 times today"
+  assert_contains "$(grep '^  work ' <<<"$out")" "overflowed to personal 2 times today"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '[.pools[] | .overflow_today]')" \
+    '[{"served":{},"sent":{"personal":2}},{"served":{"work":2},"sent":{}}]'
+  _pool_teardown
+}
+
+# NOT IN A POOL: Claude Code runs on the box's own Claude login and never
+# through the gateway, so no pool holds it - and only it is marked. An agent
+# in a sandbox is not on this box's login. A roster that cannot be read is
+# unknown, never "none".
+test_quota_marks_claude_code_agents_as_not_in_a_pool() {
+  _pool_box || { _pool_teardown; return 1; }
+  jq -nc '{result: {agents: [
+    {name: "widget-lead", agent: "claude", pane_id: "w:1", agent_status: "idle"},
+    {name: "gadget-orch", agent: "omp", pane_id: "w:2", agent_status: "working"},
+    {name: "gizmo-orch", agent: "claude", sandbox: "sb-1", pane_id: "w:3"},
+    {name: "sprocket-orch", agent: "pi", pane_id: "w:4"}]}}' > "$T/roster.json"
+  local out js
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$out" "not in a pool: widget-lead - Claude Code on this box's own Claude login, outside the gateway"
+  case "$(grep 'not in a pool' <<<"$out")" in *gadget*|*gizmo*|*sprocket*) echo "an agent that is no Claude Code on this box was marked"; _pool_teardown; return 1 ;; esac
+  js="$(cmd_quota --json 2>/dev/null)"
+  assert_eq "$(jq -c '.agents_not_in_a_pool' <<<"$js")" '[{"name":"widget-lead","runtime":"claude"}]'
+  rm -f "$T/roster.json"
+  assert_contains "$(COLUMNS=120 cmd_quota 2>/dev/null)" "not in a pool: unknown - the agent list could not be read"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '.agents_not_in_a_pool')" null
+  # no pools set: nobody is marked, and the roster is not even read
+  printf 'gateway:\n  port: 8317\n' > "$CEL_CONFIG_FILE"; rm -f "$T/herdr.log"
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null; cmd_quota --json 2>/dev/null)"
+  case "$out" in *'not in a pool'*|*agents_not_in_a_pool*) echo "agents were marked with no pools set"; _pool_teardown; return 1 ;; esac
+  [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
+  _pool_teardown
+}
+
+# Set is not applied: until `cel gateway pools --apply` the gateway serves
+# every account to every agent, so the POOL section is a preview and says so
+# - and pools_applied says it in the JSON. Applied, the line goes.
+test_quota_says_pools_are_set_but_not_applied_until_they_are() {
+  _pool_box || { _pool_teardown; return 1; }
+  local note="  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)"
+  local out; out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$out" "$note"
+  assert_contains "$out" "  POOL       ACCOUNTS               STATE"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '[.pools_applied, (.pools | length)]')" '[false,2]'
+  printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  case "$out" in *'not applied'*) echo "applied pools were called not applied"; _pool_teardown; return 1 ;; esac
+  assert_contains "$out" "  POOL       ACCOUNTS               STATE"
+  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '.pools_applied')" true
+  _pool_teardown
+}
+
+# NO POOLS, NOTHING CHANGES: with no `gateway.pools`, `cel quota` and `cel
+# quota --json` are byte for byte what they were before this report existed
+# (the commit this pins - the gateway pools before it, applied or not, did
+# not change `cel quota` - run from its own tree on the same box), and
+# nothing new is asked - not the gateway, not the roster. Re-pin when the
+# output changes on purpose.
+_QUOTA_PRE_POOLS=eeb77ae26f0aa1cbb3dad962e89cf14b350533c7
+test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
+  _pool_box no || { _pool_teardown; return 1; }
+  git -C "$CEL_ROOT" cat-file -e "$_QUOTA_PRE_POOLS^{commit}" 2>/dev/null \
+    || git -C "$CEL_ROOT" fetch -q origin "$_QUOTA_PRE_POOLS" 2>/dev/null || true
+  mkdir -p "$T/old"
+  git -C "$CEL_ROOT" archive "$_QUOTA_PRE_POOLS" lib agents.yaml | tar -x -C "$T/old" || { _pool_teardown; return 1; }
+  jq -nc '{result: {agents: [{name: "widget-lead", agent: "claude", pane_id: "w:1"}]}}' > "$T/roster.json"
+  local side
+  for side in old new; do
+    rm -f "$T/hits"
+    CEL_ROOT="$([ "$side" = old ] && printf '%s' "$T/old" || printf '%s' "$CEL_ROOT")" CEL_CACHE="$T/cache-$side" COLUMNS=120 \
+      /bin/bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/quota.sh"; cmd_quota; printf "== json\n"; cmd_quota --json' \
+      > "$T/$side.out" 2> "$T/$side.err"
+    # what was asked of the providers and the gateway; a stray probe of the
+    # stub's port by anything else on the box is not cel quota's
+    grep -E '^[A-Z]+ /(api|backend-api|zen|v0|oauth)/' "$T/hits" 2>/dev/null | sort > "$T/$side.hits" || :
+  done
+  assert_contains "$(cat "$T/new.out")" "one@example.com" || { _pool_teardown; return 1; }
+  diff -u "$T/old.out" "$T/new.out" || { echo "cel quota with no pools differs from before pools"; _pool_teardown; return 1; }
+  diff -u "$T/old.err" "$T/new.err" || { echo "cel quota with no pools says something new on stderr"; _pool_teardown; return 1; }
+  diff -u "$T/old.hits" "$T/new.hits" || { echo "cel quota with no pools asked something new"; _pool_teardown; return 1; }
+  if grep -q '/v0/management' "$T/new.hits"; then echo "the gateway was asked with no pools set"; _pool_teardown; return 1; fi
+  [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
+  _pool_teardown
+}

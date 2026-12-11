@@ -672,8 +672,13 @@ _cpa_unreadable_row() { # <provider> <account> <label>
 # ONE read-only GET, loopback, with the management secret that already exists
 # - never minted here, never in argv, and only a 0600-style file the caller
 # owns. Any failure is no answer, and the row stays plain `stale`. Prints
-# {"<file name>": {status, message}}; only the fields named, the message cut
-# to printable text.
+# {"<file name>": {status, message, unavailable, next_retry_after}}; only the
+# fields named, the message cut to printable text. `unavailable` is the
+# gateway's own word that the credential is cooling down now, and
+# `next_retry_after` (null when it named none) when it tries it again - the
+# gateway reconciles both before it answers, so a passed retry time is never
+# sent (CLIProxyAPI 8.0.29, internal/api/handlers/management/auth_files.go).
+# The pools read them (quota_pools).
 #
 # THE SECRET GOES TO LOOPBACK ONLY: a URL whose host is not 127.0.0.1, ::1 or
 # localhost is refused before the key is read - the management secret opens
@@ -719,7 +724,9 @@ _cpa_gateway_states() {
     | jq -c '[(.files // [])[]? | select(type == "object" and (.name | type) == "string")
               | {key: .name,
                  value: {status: ((.status // "") | tostring),
-                         message: ((.status_message // "") | tostring | gsub("[^ -~]"; " ") | .[0:120])}}]
+                         message: ((.status_message // "") | tostring | gsub("[^ -~]"; " ") | .[0:120]),
+                         unavailable: (.unavailable == true),
+                         next_retry_after: (.next_retry_after | strings // null)}}]
              | from_entries' 2>/dev/null || true)"
   [ -n "$out" ] || out='{}'
   _sub_cache_put "$cache" "$(jq -nc --arg u "$url" --argjson s "$out" '{url: $u, states: $s}')" || true
@@ -1095,9 +1102,10 @@ _sub_publish_set() { # <dir> <keep>
 # provider|email - the identity both readers share. omp names a Claude
 # account by its uuid and the vault (whose files carry no uuid on this box)
 # by its email, so the email is the only field both have. No spaces, so the
-# key can live in a space-separated set.
+# key can live in a space-separated set. The pools read rows by it too.
+_SUB_KEY_JQ='def sub_key: (.provider + "|" + ((.label // .account) | ascii_downcase)) | gsub("\\s"; "_");'
 _sub_key() { # <row-json>
-  printf '%s' "$1" | jq -r '(.provider + "|" + ((.label // .account) | ascii_downcase)) | gsub("\\s"; "_")'
+  printf '%s' "$1" | jq -r "$_SUB_KEY_JQ"'sub_key'
 }
 
 _sub_fold() {
@@ -1260,6 +1268,225 @@ _sub_line() { # <usage-json> [bar-width]
   printf '%s' "$out"
 }
 
+# --- POOLS ------------------------------------------------------------------
+#
+# `gateway.pools` (lib/gateway.sh gateway_pools_json) groups the vault's
+# claude accounts into named pools. NO PROVIDER WINDOW IS PER POOL: a pool is
+# its member accounts' windows, read here like every other row, plus the
+# gateway's own per-credential cooling (`unavailable`, `next_retry_after`,
+# _cpa_gateway_states). With no `gateway.pools` set, none of this runs and
+# every surface reads exactly as it did before pools existed. SET IS NOT
+# APPLIED: until `cel gateway pools --apply` (gateway_pools_applied) the
+# gateway serves every account to every agent, so no pool refuses anyone -
+# `cel quota` shows the pools as a preview and says they are not applied,
+# and the steward says nothing about a pool (quota_pools answers null).
+#
+# AN ACCOUNT IS OUT when the gateway says it is cooling down, or when one of
+# its account-wide windows (no model scope) is at 100%. A scoped window at
+# 100% (`7d Fable`) refuses that one model and leaves the account serving
+# every other, so it is the account's tightest window, never "out". An
+# account the gateway says is not cooling, or whose account-wide windows all
+# have room, is free. With neither said, it is unknown.
+#
+# A POOL IS FULL when every usable account in it is out - or it has no usable
+# account at all (each disabled or unreadable: nothing can serve). It is free
+# when one usable account is free, and unknown otherwise. A full pool resets
+# when its first out account is back: the later of its cooling time and its
+# spent windows' resets, unknown when either is.
+#
+# OVERFLOW is counted from `overflow.jsonl` in the gateway's state directory,
+# which only the pool door writes (one row per overflow episode, `{at,
+# session, model, from, to, reason, from_reset_seconds}`). A row counts as one
+# overflow when its `reason` is a refusal - `model_cooldown` or `unusable` -
+# and its `at` is today (local time). No file: nothing is said about overflow
+# at all, not even a zero.
+
+# {"<vault file name>": "<row key>"}: the key (_SUB_KEY_JQ) of the row each
+# vault file produces - the omp row that may stand in for it has the same one.
+_quota_vault_keys() {
+  _cpa_accounts | jq -Rsc "$_SUB_KEY_JQ"'[split("\n")[] | select(length > 0) | split("\t")
+    | {key: (.[3] | split("/") | last), value: ({provider: .[0], label: .[2]} | sub_key)}] | from_entries' \
+    2>/dev/null || printf '{}'
+}
+
+# Today's overflow episodes, [{from, to}], or `null` when there is no
+# overflow log. A line that is not JSON is skipped.
+_quota_overflow_today() {
+  local f; f="$(gateway_state_dir)/overflow.jsonl"
+  [ -f "$f" ] || { printf null; return 0; }
+  jq -Rsc --argjson day "$(date -d 'today 00:00' +%s)" "$_SUB_RESET_JQ"'
+    [split("\n")[] | fromjson? | select(type == "object")
+     | select(.reason == "model_cooldown" or .reason == "unusable")
+     | select((.from | type) == "string" and (.to | type) == "string")
+     | select(((.at // null) | sub_epoch) as $t | $t != null and $t >= $day)
+     | {from, to}]' "$f" 2>/dev/null || printf '[]'
+}
+
+# The subscription list (a JSON array on stdin, or the cached list with
+# --cached) grouped by pool: {applied, pools: [...], keys: {"<row key>":
+# <pool|null>}, faults: <n>} - `applied` whether `cel gateway pools --apply`
+# has run, `keys` the pool of each vault row, null for a vault account in no
+# pool. `null` when gateway.pools is not set.
+_quota_pool_view() { # [--cached]
+  local p subs pj applied=false
+  p="$(cel_config_get_json gateway pools 2>/dev/null)" || p=""
+  case "$p" in ''|null) printf null; return 0 ;; esac
+  if [ "${1:-}" = --cached ]; then subs="$(subscription_list --cached)"; else subs="$(cat)"; fi
+  command -v gateway_pools_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
+  pj="$(gateway_pools_json 2>/dev/null)" || { printf null; return 0; }
+  ! gateway_pools_applied || applied=true
+  jq -nc --argjson subs "${subs:-[]}" --argjson pj "$pj" --argjson acc "$(gateway_accounts_json)" \
+    --argjson applied "$applied" \
+    --argjson keys "$(_quota_vault_keys)" --argjson st "$(_cpa_gateway_states)" \
+    --argjson ov "$(_quota_overflow_today)" "$_SUB_RESET_JQ$_SUB_KEY_JQ"'
+    def ep: sub_epoch | if . == null then null else floor end;
+    (reduce ($subs | arrays | .[] | objects | select(.provider != null and (.label // .account) != null) | sub_row_now) as $r ({};
+       ($r | sub_key) as $k | if has($k) then . else .[$k] = $r end)) as $row
+    | (reduce ($acc[] | select(.provider == "claude")) as $a ({}; .[$a.id] = $a)) as $byid
+    | (reduce ($pj.pools[] as $q | $q.accounts[] | {id, pool: $q.name}) as $m ({}; .[$m.id] = $m.pool)) as $poolof
+    | { applied: $applied, faults: ($pj.faults | length),
+        keys: (reduce ($acc[] | select($keys[.file] != null)) as $a ({};
+                 .[$keys[$a.file]] = (if $a.provider == "claude" then ($poolof[$a.id] // null) else null end))),
+        pools: [ $pj.pools[] | .name as $n
+          | [ .accounts[] | . as $m
+              | ($byid[$m.id] // {}) as $a
+              | ($keys[$a.file // ""] // null) as $k
+              | (if $k == null then null else ($row[$k] // null) end) as $r
+              | ($st[$a.file // ""] // null) as $s
+              | [($r.windows // [])[]? | objects | select(.reset != true and .used_pct != null)] as $w
+              | [$w[] | select(.scope == null and .used_pct >= 100)] as $sp
+              | (if $s == null or ($s | has("unavailable") | not) then null else ($s.unavailable == true) end) as $cool
+              | (($sp | length) > 0 or $cool == true) as $out
+              | ([(if $cool == true then (($s.next_retry_after // null) | ep) else empty end),
+                  ($sp[] | (.resets_at // null) | ep)]) as $bs
+              | ($w | sort_by(-.used_pct) | first) as $t
+              | {id: $m.id, usable: ($m.usable == true), disabled: ($a.disabled == true),
+                 cooling: $cool, cooling_until: (if $cool == true then ($s.next_retry_after // null) else null end),
+                 spent: ([$sp[] | .name] | unique),
+                 tightest: (if $t == null then null
+                            else {name: $t.name, scope: ($t.scope // null), used_pct: $t.used_pct,
+                                  resets_at: ($t.resets_at // null), last_known: ($t.stale == true)} end),
+                 out: $out,
+                 free: (($out | not) and ($cool == false or ([$w[] | select(.scope == null)] | length) > 0)),
+                 back: (if ($out | not) or ($bs | any(. == null)) then null else ($bs | max) end)} ] as $acs
+          | [$acs[] | select(.usable)] as $u
+          | (if ($u | length) == 0 then "full"
+             elif any($u[]; .free) then "free"
+             elif all($u[]; .out) then "full"
+             else "unknown" end) as $state
+          | ([$u[] | select(.out) | .back | numbers] | min) as $re
+          | { name: $n, default: ($n == $pj.default_pool),
+              overflow: (if $n == $pj.default_pool then $pj.default_overflow else null end),
+              total: ($acs | length), usable: ($u | length),
+              state: $state, full: ($state == "full"),
+              resets_at: (if $state == "full" and ($u | length) > 0 and $re != null then ($re | todate) else null end),
+              tightest: ([$u[] | select(.tightest != null) | .tightest + {account: .id}] | sort_by(-.used_pct) | first),
+              cooling: [$u[] | select(.cooling == true) | {account: .id, until: .cooling_until}],
+              cooling_unknown: [$u[] | select(.cooling == null) | .id],
+              unusable: [$acs[] | select(.usable | not) | {account: .id, why: (if .disabled then "disabled" else "unreadable" end)}],
+              out: [$u[] | select(.out) | {account: .id,
+                     why: ([(.spent[] | . + " 100%"), (if .cooling == true then "cooling" else empty end)] | join(", "))}],
+              accounts: [$acs[] | del(.out, .free, .back)] }
+            + (if $ov == null then {} else
+                {overflow_today: {
+                   served: (reduce ($ov[] | select(.to == $n) | .from) as $x
+                              ((if $n == $pj.default_overflow and $pj.default_pool != null
+                                then {($pj.default_pool): 0} else {} end); .[$x] += 1)),
+                   sent: (reduce ($ov[] | select(.from == $n) | .to) as $x
+                            ((if $n == $pj.default_pool and $pj.default_overflow != null
+                              then {($pj.default_overflow): 0} else {} end); .[$x] += 1))}} end) ] }' \
+    2>/dev/null || printf null
+}
+
+# The pools alone, a JSON array; `null` when gateway.pools is not set or not
+# applied - a pool the gateway does not enforce refuses nobody. The
+# steward's subscriptions step reads `quota_pools --cached`.
+quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
+  local v; v="$(_quota_pool_view "$@")"
+  if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
+}
+
+# NOT IN A POOL: the agents whose runtime is Claude Code (`claude`) on this
+# box. cel starts Claude Code on the box's own Claude login and never points
+# it at the gateway, so no pool can hold it. An agent in a sandbox is not on
+# this box's login, and is not one of these. [{name, runtime}], or `null`
+# when the agent list cannot be read - unknown, never "none".
+_quota_unpooled_agents() {
+  local roster
+  command -v cel_agent_list >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/rex.sh"
+  roster="$(cel_agent_list 2>/dev/null)" || { printf null; return 0; }
+  jq -c '[.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
+          | {name: (.name // .pane_id // "?"), runtime: "claude"}] | unique_by(.name)' <<<"$roster" 2>/dev/null \
+    || printf null
+}
+
+# The POOL section of `cel quota`, from a pool view.
+_quota_pool_lines() { # <view-json>
+  local n ids total usable unusable tight cooling unknown state re ovf served sent parts t
+  printf '  %-10s %-22s %s\n' POOL ACCOUNTS STATE
+  while IFS=$'\t' read -r n ids total usable unusable tight cooling unknown state re ovf served sent; do
+    [ -n "$n" ] || continue
+    parts=""
+    if [ "$state" = full ]; then
+      if [ "$usable" = 0 ]; then parts="FULL - no usable account"
+      elif [ "$re" != - ]; then parts="FULL until $(sub_reset_human "$re")"
+      else parts="FULL - no reset known"; fi
+    fi
+    t="$usable of $total usable"; [ "$unusable" = - ] || t="$t ($unusable)"
+    parts="${parts:+$parts · }$t"
+    if [ "$tight" = - ]; then parts="$parts · no window read"
+    else parts="$parts · tightest $tight"; fi
+    if [ "$cooling" = - ] && [ "$unknown" = - ]; then parts="$parts · cooling none"
+    elif [ "$cooling" = - ]; then parts="$parts · cooling unknown - the gateway did not say"
+    else
+      local c out="" ca cu
+      for c in $cooling; do
+        ca="${c%%=*}"; cu="${c#*=}"
+        out="${out:+$out, }$ca$([ "$cu" = - ] || printf ' until %s' "$(sub_reset_human "$cu")")"
+      done
+      parts="$parts · cooling $out"
+      [ "$unknown" = - ] || parts="$parts (others unknown)"
+    fi
+    [ "$ovf" = - ] || parts="$parts · overflow -> $ovf"
+    local kv
+    if [ "$served" != - ]; then
+      for kv in $served; do parts="$parts · served ${kv%%=*}'s overflow $(_quota_times "${kv#*=}") today"; done
+    fi
+    if [ "$sent" != - ]; then
+      for kv in $sent; do parts="$parts · overflowed to ${kv%%=*} $(_quota_times "${kv#*=}") today"; done
+    fi
+    printf '  %-10s %-22s %s\n' "$n" "$ids" "$parts"
+  done < <(jq -r 'def dash: if . == null or . == "" then "-" else . end;
+    .pools[] | [.name, ([.accounts[].id] | join(" ") | dash), .total, .usable,
+      ([.unusable[] | .account + " " + .why] | join(", ") | dash),
+      (if .tightest == null then "-"
+       else .tightest.name + (if .tightest.scope then " " + .tightest.scope else "" end)
+            + " " + (.tightest.used_pct | round | tostring) + "% (" + .tightest.account
+            + (if .tightest.last_known then ", last known" else "" end) + ")" end),
+      ([.cooling[] | .account + "=" + (.until // "-")] | join(" ") | dash),
+      (.cooling_unknown | join(" ") | dash),
+      .state, (.resets_at | dash), (.overflow | dash),
+      (if .overflow_today then ([.overflow_today.served | to_entries[] | "\(.key)=\(.value)"] | join(" ") | dash) else "-" end),
+      (if .overflow_today then ([.overflow_today.sent | to_entries[] | "\(.key)=\(.value)"] | join(" ") | dash) else "-" end)]
+    | map(tostring) | @tsv' <<< "$1")
+  local f; f="$(jq -r '.faults' <<< "$1")"
+  [ "$f" = 0 ] || printf '  gateway.pools has %s fault(s) - accounts it could not place are left out: cel gateway pools --check\n' "$f"
+  [ "$(jq -r '.applied' <<< "$1")" = true ] \
+    || printf '  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)\n'
+}
+_quota_times() { if [ "$1" = 1 ]; then printf 'once'; else printf '%s times' "$1"; fi; }
+
+# The agents line under the POOL section, from _quota_unpooled_agents.
+_quota_unpooled_line() { # <agents-json|null>
+  if [ "$1" = null ]; then
+    printf '  not in a pool: unknown - the agent list could not be read\n'
+  elif [ "$(jq -r length <<< "$1")" = 0 ]; then
+    printf '  not in a pool: no agent - none runs Claude Code on this box'"'"'s own login\n'
+  else
+    printf '  not in a pool: %s - Claude Code on this box'"'"'s own Claude login, outside the gateway\n' \
+      "$(jq -r '[.[].name] | join(", ")' <<< "$1")"
+  fi
+}
 
 cmd_quota() { # [provider] [--json]
   local json=0 only=""
@@ -1276,6 +1503,15 @@ cmd_quota() { # [provider] [--json]
   # API balances underneath are the fallback routes, and reading the cheap
   # thing before the expensive one is the wrong order for a decision.
   local subs; subs="$(subscription_list)"
+  # POOLS, only when gateway.pools is set: each vault row names its pool, and
+  # the agents no pool can hold are named. Unset, nothing here changes.
+  local view agents=null
+  view="$(printf '%s' "$subs" | _quota_pool_view)"
+  if [ "$view" != null ]; then
+    subs="$(jq -c --argjson v "$view" "$_SUB_KEY_JQ"'
+      map(if type == "object" and ((sub_key) as $k | $v.keys | has($k)) then . + {pool: $v.keys[sub_key]} else . end)' <<< "$subs")"
+    agents="$(_quota_unpooled_agents)"
+  fi
   if [ "$json" -eq 1 ]; then
     local bal="[]" p r wn wd
     for p in $(_quota_providers "$only"); do
@@ -1301,11 +1537,14 @@ cmd_quota() { # [provider] [--json]
     pool="$(quota_orch_pool)"
     gw="$(_cpa_accounts | awk -F'\t' '{print tolower($1 "|" $3)}' | jq -Rsc 'split("\n") | map(select(length > 0))')"
     jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
-      '{subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}'
+      --argjson v "$view" --argjson a "$agents" \
+      '{subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
+       + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a} end)'
     return 0
   fi
 
-  printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS
+  if [ "$view" = null ]; then printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS
+  else printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS; fi
   # The track is sized to the terminal, and a terminal too narrow for one is
   # given the text it had before.
   local cols="${COLUMNS:-0}"; [ "$cols" -gt 0 ] 2>/dev/null || cols="$(tput cols 2>/dev/null || echo 80)"
@@ -1321,12 +1560,28 @@ cmd_quota() { # [provider] [--json]
     # Codex's is a 36-character uuid, and left whole it pushed every window off
     # the right of the table.
     acct="$(printf '%s' "$row" | jq -r '.label // .account')"
-    printf '  %-12s %-24s %s\n' \
-      "$(printf '%s' "$row" | jq -r '.provider')" \
-      "${acct:0:24}" \
-      "$(_sub_line "$row" "$bw")"
+    if [ "$view" = null ]; then
+      printf '  %-12s %-24s %s\n' \
+        "$(printf '%s' "$row" | jq -r '.provider')" \
+        "${acct:0:24}" \
+        "$(_sub_line "$row" "$bw")"
+    else
+      # A vault row names its pool, `-` for one in none; any other row (a
+      # direct login, omp's or opencode's own) is no gateway account and
+      # names nothing.
+      printf '  %-12s %-24s %-10s %s\n' \
+        "$(printf '%s' "$row" | jq -r '.provider')" \
+        "${acct:0:24}" \
+        "$(printf '%s' "$row" | jq -r 'if has("pool") then (.pool // "-") else "" end')" \
+        "$(_sub_line "$row" "$bw")"
+    fi
   done < <(printf '%s' "$subs" | jq -c '.[]')
   printf '\n'
+  if [ "$view" != null ]; then
+    _quota_pool_lines "$view"
+    _quota_unpooled_line "$agents"
+    printf '\n'
+  fi
 
   _quota_balances "$only" "$wsdir"
 }
