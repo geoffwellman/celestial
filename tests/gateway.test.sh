@@ -490,6 +490,42 @@ test_gateway_pools_refuse_an_account_in_two_pools() {
   _gw_teardown
 }
 
+# Two vault files can carry one id: a re-login under another email keeps the
+# account_uuid, and files with no uuid fall back to their organisation hash.
+# Logout counts FILES: more than one match is refused and nothing is deleted.
+test_gateway_logout_refuses_two_uuidless_files_of_one_organisation() {
+  _gw_setup
+  local d; d="$(gateway_auth_dir)"; mkdir -p "$d"
+  printf '{"type":"claude"}\n' >"$d/claude-aaaaaa11-one@example.com.json"
+  printf '{"type":"claude"}\n' >"$d/claude-aaaaaa11-two@example.com.json"
+  local out rc=0
+  out="$(cmd_gateway logout claude aaaaaa 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "two files sharing an id were dropped"; _gw_teardown; return 1; }
+  assert_contains "$out" "2 vault files"
+  assert_eq "$(ls "$d" | grep -c '^claude-aaaaaa11-')" 2
+  case "$out" in *@example.com*) echo "the refusal printed an email"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
+test_gateway_logout_refuses_two_files_sharing_one_account_uuid() {
+  _gw_setup
+  local d; d="$(gateway_auth_dir)"; mkdir -p "$d"
+  printf '{"type":"claude","account_uuid":"uuid-relogin"}\n' >"$d/claude-bbbbbb11-old@example.com.json"
+  printf '{"type":"claude","account_uuid":"uuid-relogin"}\n' >"$d/claude-bbbbbb11-new@example.com.json"
+  local id; id="$(_gw_acct_id uuid-relogin)"
+  local out rc=0
+  out="$(cmd_gateway logout claude "$id" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "two files sharing one account were dropped"; _gw_teardown; return 1; }
+  assert_contains "$out" "$id"
+  assert_eq "$(ls "$d" | grep -c '^claude-bbbbbb11-')" 2
+  _gw_pools_config "  pools:
+    work: { accounts: [$id] }"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "a pool account with two vault files passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "gateway.pools.work.accounts[0]: two vault files share account id $id"
+  _gw_teardown
+}
+
 test_gateway_pools_refuse_an_organisation_id_with_two_accounts() {
   _gw_setup
   _gw_seats_fixture "$(gateway_auth_dir)"

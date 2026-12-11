@@ -1223,6 +1223,7 @@ gateway_pools_json() {
               if ($org | length) > 0
                 then .faults += [fault($f; "\u0027\($id)\u0027 is an organisation with \(n($org | length; "account")) (\($org | join(", "))) - name each")]
                 else .faults += [fault($f; "\u0027\($id)\u0027 is no claude account in the vault (cel gateway status lists them)")] end
+            elif ($hit | length) > 1 then .faults += [fault($f; "two vault files share account id \($id) (\($hit | length) files, org \($hit | map(.org) | unique | join(", "))) - keep one")]
             elif .seen[$id] then .faults += [fault($f; "\($id) is already in \(.seen[$id]) - an account belongs to one pool")]
             else .seen[$id] = $f | .members[$x.pool] += [$hit[0]] end
           end)) as $acc_check
@@ -1294,28 +1295,30 @@ _gateway_pools_cmd() { # [--check] [--json]
   gateway_pools_check $json
 }
 
-# Logout names an ACCOUNT id. An id that is no account but an organisation is
-# accepted only while it names one account: two seats of one organisation
-# share it, and dropping both on one word is the hazard per-account ids fix.
-# (The 8-hex name hash, today's spelling, still reaches a lone account.)
+# Logout names an ACCOUNT id, and drops ONE vault file. More than one file
+# matching is refused and nothing is deleted: two seats of one organisation
+# share its hash, a re-login under another email keeps the account_uuid, and
+# files with no uuid fall back to their organisation hash as their id - so
+# one word can name several files, and dropping them all is the hazard
+# per-account ids fix. (The 8-hex name hash, today's spelling, still reaches
+# a lone file.) The refusal names each file by account and org, never email.
 _gateway_logout() { # <provider> <id>
   local p="$1" id; id="$(printf '%s' "$2" | tr 'A-Z' 'a-z')"
-  local f base hash acct pick=() orgs=() ids=""
+  local f base hash acct pick=() orgs=() pick_ids=() org_ids=()
   for f in "$(gateway_auth_dir)/$p"-*.json; do
     [ -f "$f" ] || continue
     base="$(basename "$f" .json)"; hash="${base#"$p"-}"; hash="${hash%%-*}"
     acct="$(_gateway_file_account "$f")"; acct="${acct#* * }"; acct="${acct:-${hash:0:6}}"
-    if [ "$acct" = "$id" ]; then pick+=("$f")
-    else case "$hash" in "$id"*) orgs+=("$f"); ids="$ids $acct" ;; esac; fi
+    if [ "$acct" = "$id" ]; then pick+=("$f"); pick_ids+=("$acct (org ${hash:0:6})")
+    else case "$hash" in "$id"*) orgs+=("$f"); org_ids+=("$acct (org ${hash:0:6})") ;; esac; fi
   done
-  if [ "${#pick[@]}" = 0 ] && [ "${#orgs[@]}" -gt 0 ]; then
-    ids="$(printf '%s\n' $ids | sort -u)"
-    [ "$(wc -l <<<"$ids")" = 1 ] \
-      || die "cel gateway logout: '$id' is an organisation with $(wc -l <<<"$ids" | tr -d ' ') $p accounts ($(paste -sd, <<<"$ids" | sed 's/,/, /g')) - name the account id (cel gateway status lists them)"
-    pick=("${orgs[@]}")
-  fi
+  if [ "${#pick[@]}" = 0 ]; then pick=("${orgs[@]}"); pick_ids=("${org_ids[@]}"); fi
   [ "${#pick[@]}" -gt 0 ] || die "cel gateway logout: no $p account with id '$id' (cel gateway status lists them)"
-  for f in "${pick[@]}"; do rm -f "$f"; c_ok "dropped $(basename "$f" .json)"; done
+  if [ "${#pick[@]}" -gt 1 ]; then
+    local named; named="$(printf '%s\n' "${pick_ids[@]}" | sort | paste -sd, | sed 's/,/, /g')"
+    die "cel gateway logout: '$id' matches ${#pick[@]} vault files ($named) - nothing dropped; name an account id that matches one file (cel gateway status lists them)"
+  fi
+  rm -f "${pick[0]}"; c_ok "dropped $(basename "${pick[0]}" .json)"
   # its models go with it on purpose: not a loss for the steward to restore
   gateway_catalog_forget
 }
