@@ -862,7 +862,10 @@ _rex_launch() { # name runtime cwd label envprefix args...
     _rex_product_open "$(ws_name "${wsdir:-$cwd}")" "$product" "$name" "$cwd" "$script" ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} || po=$?
     case "$po" in
       0) ;;
-      2) die "cel agent start: Rex did not say whether $product's session is there; refusing to open a second one for $name" ;;
+      2) # Rex did not answer before anything was opened: no terminal to find, so
+         # the pending marker goes and a retry is safe.
+         rm -f -- "$file.pending" "$file.pid" "$script"
+         die "cel agent start: Rex did not say whether $product's session is there; refusing to open a second one for $name. Nothing was opened - retry once Rex answers (rex ls)" ;;
       3) die "cel agent start: $name opened in $product's Rex session, but its record could not be written; inspect rex ls before retrying ($name)" ;;
       *) die "cel agent start: Rex launch was not acknowledged; inspect rex ls before retrying ($name)" ;;
     esac

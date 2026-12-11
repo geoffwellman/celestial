@@ -509,6 +509,35 @@ test_rex_never_joins_a_same_label_session_it_did_not_record() {
   _sg_down
 }
 
+# Rex that does not say whether the recorded session is there gets no second
+# session: the launch is refused before anything opens, leaves no marker that
+# would refuse a retry, and the retry once Rex answers joins the product session.
+test_rex_product_launch_refused_while_rex_is_silent_opens_nothing_and_can_be_retried() {
+  _sg_setup
+  local host out rc=0
+  _sg_host
+  host="$(_sg_field widget-orch .rex_session)"
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[ -e "$RT/rex-silent" ] && [ "\$1" = ls ] && exit 1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  : > "$RT/rex-silent"
+  out="$( ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) 2>&1)" && rc=0 || rc=$?
+  [ "$rc" != 0 ] || { echo 'launched while Rex was silent'; _sg_down; return 1; }
+  assert_contains "$out" 'Nothing was opened' || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  assert_eq "$(ls "$CEL_REX_STATE" | grep -cE '^widget-lead\.json(\.(pending|pid|replacing))?$')" 0 || { ls "$CEL_REX_STATE"; _sg_down; return 1; }
+  rm -f "$RT/rex-silent"
+  _sg_host widget-lead || { echo 'the retry once Rex answered was refused'; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-lead .rex_session)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host" | sort)" "$(printf 'widget-lead\nwidget-orch')" || { _sg_down; return 1; }
+  _sg_down
+}
+
 # A reviewer does not need its product agent alive: the product session the
 # agent left is still the reviewer's door.
 test_rex_reviewer_joins_the_product_session_with_no_live_orchestrator() {
