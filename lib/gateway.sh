@@ -1356,7 +1356,7 @@ gateway_pools_json() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     path="$(registry_path "$name" 2>/dev/null)"
-    kind=""; [ -z "$path" ] || kind="$(ws_kind "$path" 2>/dev/null)"
+    kind=""; [ -z "$path" ] || kind="$(ws_kind "$path" 2>/dev/null)" || kind=""
     mapped=""
     [ "$set_on" != true ] || mapped="$(jq -r --arg w "$name" '.[$w] // empty' <<<"$wmap")"
     if [ -n "$mapped" ]; then pool="$mapped"; from="map"
@@ -1370,11 +1370,11 @@ gateway_pools_json() {
       while IFS= read -r p; do
         [ -n "$p" ] || continue
         pp="$(profile_get "$path" "$p" pool)"; po="$(profile_get "$path" "$p" overflow)"
-        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.pool" "$mapped" "profile $p names pool" "$pp")"
-        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.overflow" "$mapped" "profile $p names overflow" "$po")"
+        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.pool" "$mapped" "profile $p names pool" "$pp")"$'\n'
+        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.overflow" "$mapped" "profile $p names overflow" "$po")"$'\n'
       done < <(profile_names "$path")
-      contra="$contra$(_gateway_pools_contradiction "$name" "review.pool" "$mapped" "review names pool" "$(ws_review "$path" pool)")"
-      contra="$contra$(_gateway_pools_contradiction "$name" "review.overflow" "$mapped" "review names overflow" "$(ws_review "$path" overflow)")"
+      contra="$contra$(_gateway_pools_contradiction "$name" "review.pool" "$mapped" "review names pool" "$(ws_review "$path" pool)")"$'\n'
+      contra="$contra$(_gateway_pools_contradiction "$name" "review.overflow" "$mapped" "review names overflow" "$(ws_review "$path" overflow)")"$'\n'
     fi
   done < <(jq -r '.[]' <<<"$names")
   # A map entry for a workspace this box does not have maps nothing yet: a

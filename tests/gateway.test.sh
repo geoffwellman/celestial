@@ -619,12 +619,10 @@ test_gateway_pools_apply_prefixes_each_account_with_its_pool_only() {
   assert_eq "$(stat -c %a "$f")" 600
   assert_eq "$(jq -c '.pools | map_values(sort)' "$f")" "$(jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg s "$SOLO" '{personal: [$s], work: ([$a, $b] | sort)}')"
   case "$out$(cat "$f")" in *@example.com*|*"$GW_FIXTURE_SECRET"*) echo "apply printed an email or a token"; _gw_teardown; return 1 ;; esac
-  # an account that already carries its pool's prefix is not patched again
+  # the write-back above left every account with its pool's prefix, as the gateway does: a re-apply patches none
   : >"$T/curl.argv"
-  jq '.prefix = "personal"' "$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json" >"$T/x" \
-    && mv "$T/x" "$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json"
   out="$(cmd_gateway pools --apply 2>&1)" || { echo "second apply failed: $out"; _gw_teardown; return 1; }
-  assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 2
+  assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 0
   _gw_teardown
 }
 
@@ -1593,6 +1591,47 @@ test_gateway_pools_check_faults_a_workspace_profile_that_contradicts_its_mapped_
   assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
   assert_contains "$(jq -r '[.faults[].line] | join(" ")' <<<"$js")" "profile gpers names pool personal"
   assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  _gw_teardown
+}
+
+# A mapped workspace whose directory is not there yet (the owner maps before he
+# creates it) is a warning, never a crash: the dashboard read still answers, exit
+# 0, with kind null and the pool it would get.
+test_gateway_pools_json_reads_a_mapped_workspace_whose_directory_is_missing() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  printf 'workspaces:\n  ghost: {path: "%s/nowhere"}\n' "$T" >"$CEL_REGISTRY"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    ghost: work"
+  local js rc=0
+  js="$("$CEL_ROOT/bin/cel" gateway pools --json)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c '.workspaces' <<<"$js")" '[{"name":"ghost","kind":null,"mapped":"work","pool":"work","from":"map"}]'
+  assert_eq "$(jq -c '[.set,.applied,(.pools|type),(.accounts|type),(.faults|type),(.warnings|type)]' <<<"$js")" '[true,false,"array","array","array","array"]'
+  _gw_teardown
+}
+
+# A workspace's own review pool: that names another pool than its mapped one is a
+# fault, as the launch would refuse it, and it is named with both pools.
+test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle "review:
+  pool: personal" >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  _gw_pools_check
+  [ "$POOLS_RC" != 0 ] || { echo "a review pool that contradicts its workspace passed the check"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha.review.pool: alpha's agents bill pool work (gateway.workspace_pools); review names pool personal"
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.faults[].field]')" '["workspace.alpha.review.pool"]'
   _gw_teardown
 }
 
