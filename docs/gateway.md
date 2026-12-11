@@ -178,6 +178,47 @@ before. The accounts keep their pool prefixes, so put each back to the
 in the management panel (`cel gateway panel`) before deleting the file, then
 restart any agent launched on a pool id.
 
+**Quota per pool.** No provider window is per pool, so once `gateway.pools` is
+set `cel quota` shows each pool as its member accounts' windows plus the
+gateway's own word on which are cooling down (the `unavailable` and
+`next_retry_after` its management API reports per credential, read with the
+existing management key on loopback). Each vault row gains a POOL column (`-`
+for an account in no pool), and a POOL section follows the accounts:
+
+```
+  POOL       ACCOUNTS               STATE
+  work       a1b2c3 d4e5f6          1 of 2 usable (d4e5f6 disabled) · tightest 5h 87% (a1b2c3) · cooling none · overflow -> personal
+  personal   0a1b2c                 FULL until 15:40 · 1 of 1 usable · tightest 5h 100% (0a1b2c) · cooling 0a1b2c until 14:40
+  not in a pool: widget-lead - Claude Code on this box's own Claude login, outside the gateway
+```
+
+An account is *out* when the gateway has it cooling or an account-wide window
+(no model scope) is at 100%; a scoped window at 100% (`7d Fable`) refuses only
+that model, so it shows as the tightest window and never fills a pool. A pool
+is FULL when every usable account in it is out, or it has none usable; it
+comes back when its first out account does (the later of that account's
+cooling and its spent windows' resets). `overflow ->` names the default
+pool's `default_overflow`. Overflow counts (`served work's overflow 2 times
+today`, `overflowed to personal 2 times today`) are read from `overflow.jsonl`
+in the gateway's state directory, which only the pool door writes: a row
+counts when its `reason` is `model_cooldown` or `unusable` and its `at` is
+today. With no such file nothing is said about overflow. The agents marked
+*not in a pool* run Claude Code (`runtime: claude`) on the box's own Claude
+login, which cel never routes through the gateway (an agent in a sandbox is
+not among them); a roster that cannot be read says `unknown`.
+
+`cel quota --json` gains `pools` - per pool `name`, `default`, `overflow`,
+`total`, `usable`, `state` (`free`, `full` or `unknown`), `full`,
+`resets_at`, `tightest`, `cooling`, `cooling_unknown`, `unusable`, `out`,
+`accounts` (account ids, never emails), and `overflow_today` (`served` and
+`sent`, by pool) only when `overflow.jsonl` exists - plus
+`agents_not_in_a_pool` (`null` when the roster cannot be read), and each vault
+row in `subscriptions` carries `pool`. The steward's `subscriptions` step
+raises one `blocked` item per full pool to root (`pool-<name>`), naming the
+accounts that are out and the reset, and clears it when an account in the
+pool is free again. With no `gateway.pools`, `cel quota`, its JSON and the
+steward are exactly what they were before pools.
+
 **Rotating the client key (owner only).** A running agent keeps the key it
 was launched with, so the key is replaced in stages, with no downtime:
 
@@ -252,4 +293,5 @@ restart and one notice for nothing.
 Its accounts land in the same places the signed-in
 [subscriptions](profiles.md#subscriptions) do: the
 QUOTA view's `via gateway` section, the dashboard's Subscriptions card, and
-`cel gateway status --json` - one row per account, carrying `source: gateway`.
+`cel gateway status --json` - one row per account, carrying `source: gateway`
+and its vault file's name (`file`).
