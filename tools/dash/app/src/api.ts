@@ -61,6 +61,8 @@ export interface UsageWindow {
   level: "ok" | "warn" | "bad"
   at_risk: boolean
   resets: string | null
+  last_known?: boolean
+  read_at?: string | null
 }
 
 export interface UsageAccount {
@@ -70,6 +72,14 @@ export interface UsageAccount {
   at_risk: boolean
   tags: string[]
   windows: UsageWindow[]
+  renews?: string | null
+}
+
+export interface UsageReading {
+  at: string | null
+  age_s: number | null
+  refreshing: boolean
+  failed: { at: string; why: string } | null
 }
 
 export interface Usage {
@@ -82,6 +92,7 @@ export interface Usage {
   }
   groups: { provider: string; title: string; accounts: UsageAccount[] }[]
   balances: { provider: string; workspaces: string[]; remaining: number | null; vetoed: boolean }[]
+  reading?: UsageReading | null
 }
 
 export interface Home {
@@ -125,7 +136,7 @@ export function useHome(ws: string): Feed {
         })
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
         const data = (await response.json()) as Home
-        if (data.loading.length) next = LOADING_REFRESH_MS
+        if (data.loading.length || data.usage?.reading?.refreshing) next = LOADING_REFRESH_MS
         if (alive) setState({ data, error: null, ws })
       } catch (error) {
         if (!alive || controller.signal.aborted) return

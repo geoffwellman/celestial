@@ -6,8 +6,8 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
-import type { Agent, Feed, Home as HomeData, Product, PullRequest, UsageAccount } from "../api"
-import { LONG_LIVED, ago, clock, plural } from "../format"
+import type { Agent, Feed, Home as HomeData, Product, PullRequest, UsageAccount, UsageReading } from "../api"
+import { LONG_LIVED, ago, age, clock, plural, resetAt, timeLeft } from "../format"
 import { Link, hrefFor } from "../router"
 
 const SOURCE: Record<string, string> = {
@@ -213,7 +213,24 @@ function Products({ d }: { d: HomeData }) {
 const TAG: Record<string, string> = { orch: "orchestrators", workers: "workers", "not orch": "not for orchestrators" }
 const QUIET = new Set(["", "ok", "enabled"])
 
+// The reading's time and state, as cel quota gives them: nothing is said that
+// the reading does not say.
+function ReadingLine({ r }: { r: UsageReading | null | undefined }) {
+  if (!r || r.at === null) {
+    return <p className="reading">{["No reading yet", r?.refreshing ? "a read is running" : ""].filter(Boolean).join(", ")}</p>
+  }
+  const secs = (Date.now() - new Date(r.at).getTime()) / 1000
+  const said = [
+    secs < 90 ? "Read just now" : `Read ${age(secs)} ago`,
+    r.refreshing ? "a read is running" : "",
+    r.failed ? `the last read failed (${r.failed.why})` : "",
+  ]
+  return <p className="reading">{said.filter(Boolean).join(", ")}</p>
+}
+
 function Account({ a }: { a: UsageAccount }) {
+  const failed = a.state === "unreadable" || a.state === "needs_login"
+  const lastGood = a.windows.flatMap((w) => (w.read_at ? [w.read_at] : [])).sort().pop()
   return (
     <li className="account" data-at-risk={a.at_risk || undefined}>
       <p className="who">
@@ -222,6 +239,13 @@ function Account({ a }: { a: UsageAccount }) {
           {[a.tags.map((t) => TAG[t] ?? t).join(", "), QUIET.has(a.state) ? "" : a.reason || a.state].filter(Boolean).join(". ")}
         </span>
       </p>
+      {failed && (
+        <p className="refresh-failed">
+          {lastGood
+            ? `Refresh failed. The windows are the last good reading, read ${resetAt(lastGood)} (${ago(lastGood)} ago).`
+            : "Refresh failed. There is no good reading to keep."}
+        </p>
+      )}
       {a.windows.map((w) => (
         <Meter key={`${w.name}/${w.scope ?? ""}`} value={w.used_pct} data-level={w.level}>
           <MeterLabel>
@@ -231,9 +255,11 @@ function Account({ a }: { a: UsageAccount }) {
           <MeterTrack>
             <MeterIndicator />
           </MeterTrack>
+          {w.resets && <span className="reset">resets {resetAt(w.resets)}, {timeLeft(w.resets)}</span>}
           {w.at_risk && <span className="pace">on pace for {w.projected_pct}% before it resets</span>}
         </Meter>
       ))}
+      <p className="renewal">{a.renews ? `plan renews ${resetAt(a.renews)}` : "plan renewal not known"}</p>
     </li>
   )
 }
@@ -248,6 +274,7 @@ function UsagePanel({ d }: { d: HomeData }) {
       </header>
       {u ? (
         <>
+          <ReadingLine r={u.reading} />
           {u.groups.map((g) => (
             <div key={g.provider} className="group">
               <h3>{g.title}</h3>

@@ -771,7 +771,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       needsYou: needs ? { total: open_.length, urgent: open_.filter((d) => d.urgent).length, by: [...byWs.values()] } : null,
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
-          windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances } : null,
+          windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances, reading: use.reading } : null,
       box, loading, unavailable, reasons,
     };
   };
@@ -1636,7 +1636,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const m = /^(\d+)([hd])$/.exec(String(name || ''));
     return m ? Number(m[1]) * (m[2] === 'h' ? 3600e3 : DAY) : null;
   };
-  const quota = () => slow('quota', 60000, async () => {
+  // `cel quota --json` answers from the reading it published (lib/quota.sh), so
+  // asking is cheap, and a read that finished shows within 15 s of its end
+  const quota = () => slow('quota', 15000, async () => {
     const out = await run(CEL(), ['quota', '--json'], 45000);
     if (out === null) return null;
     let q; try { q = JSON.parse(out); } catch { return null; }
@@ -1785,6 +1787,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       },
       groups: glist,
       balances,
+      reading: q.reading || null,
       history: ring.length > 1,
     };
   };
