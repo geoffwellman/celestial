@@ -1017,6 +1017,119 @@ test_a_gateway_claude_launch_with_no_pool_is_vetoed_once_pools_apply() {
   _pools_clean
 }
 
+# --- omp subagent roles, once pools apply ------------------------------------
+# An omp launch's subagents take their models from modelRoles in the box's omp
+# config (CEL_OMP_AGENT_DIR here). Once pools apply, each omp launch carries a
+# per-launch --config overlay naming those roles in the launch's pool, so no
+# subagent bills a box-wide celgw/omp or native route. Before apply no overlay
+# is written and the launch line is the one it was before pools existed.
+_subagent_box() { # the box's omp roles, as the box ships them today
+  mkdir -p "$GWT/omp"
+  cat >"$GWT/omp/config.yml" <<'YAML'
+modelRoles:
+  default: celgw/omp/claude-opus-5-5
+  task: celgw/omp/claude-haiku-5-5:auto
+  tiny: celgw/omp/claude-haiku-5-5:auto
+  plan: anthropic/claude-fable-5:auto
+  smol: openai-codex/gpt-5.6-sol
+  advisor: openai-codex/gpt-5.6-sol
+YAML
+  cat >"$GWT/catalog.json" <<'JSON'
+[{"id":"claude-opus-5-5","name":"Opus 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000},
+{"id":"claude-sonnet-5-5","name":"Sonnet 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000},
+{"id":"claude-haiku-5-5","name":"Haiku 5.5","reasoning":false,"input":["text","image"],"contextWindow":200000,"maxTokens":8192},
+{"id":"claude-fable-5","name":"Fable 5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000}]
+JSON
+  export CEL_OMP_AGENT_DIR="$GWT/omp" CEL_REX_STATE="$GWT/rex" CEL_OMP_CATALOG_FILE="$GWT/catalog.json"
+}
+_subagent_clean() { unset CEL_OMP_AGENT_DIR CEL_REX_STATE CEL_OMP_CATALOG_FILE; _pools_clean; }
+# A herdr that answers the probes a launch makes and starts nothing, so a real
+# (not dry) launch runs to its agent start and writes what it writes.
+_subagent_herdr() {
+  herdr() {
+    printf '%s\n' "$*" >>"$T/herdr.log"
+    case "$1 $2" in
+      "agent list") printf '{"result":{"agents":[]}}' ;;
+      "tab list") printf '{"result":{"tabs":[]}}' ;;
+      "tab create"|"workspace create") printf '{"result":{"workspace_id":"w1","root_pane":{"pane_id":"w1:p1"}}}' ;;
+      "pane get"|"pane process-info") _fake_pane "$@" ;;
+    esac
+  }
+}
+_subagent_launch() { # <profile>: a real orchestrator launch; its output in $T/launch.out
+  : >"$T/herdr.log"
+  ( cd "$T" && cmd_run orchestrator --repo widget --profile "$1" ) >"$T/launch.out" 2>&1
+}
+_subagent_overlays() { ls "$CEL_REX_STATE"/*.subagents.yml 2>/dev/null || true; }
+
+test_omp_launch_passes_a_subagent_role_overlay_in_its_pool_once_applied() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov n; ov="$(_subagent_overlays)"; n="$(grep -c . <<<"$ov")"
+  [ "$n" = 1 ] || { echo "$n overlays written, want 1"; _subagent_clean; return 1; }
+  grep -qF -- "--config=$ov" "$T/herdr.log" || { echo "the launch does not pass $ov"; _subagent_clean; return 1; }
+  # every Claude role in the launch's pool, plan moved into it; Codex stays native
+  assert_eq "$(yq -c '.modelRoles' "$ov" | jq -cS .)" \
+    '{"advisor":"openai-codex/gpt-5.6-sol","default":"celgw/work/claude-opus-5-5","plan":"celgw/work/claude-fable-5:auto","smol":"openai-codex/gpt-5.6-sol","task":"celgw/work/claude-haiku-5-5:auto","tiny":"celgw/work/claude-haiku-5-5:auto"}' \
+    || { _subagent_clean; return 1; }
+  assert_eq "$(stat -c %a "$ov")" 600 || { _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_omp_subagent_overlay_names_the_workspace_pool_not_the_box_default() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  printf '  workspace_pools:\n    alpha: personal\n' >>"$CEL_CONFIG_FILE"
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  [ -n "$ov" ] || { echo "no overlay was written"; _subagent_clean; return 1; }
+  assert_eq "$(yq -r '.modelRoles.task' "$ov")" celgw/personal/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
+  ! grep -q 'celgw/work/' "$ov" || { echo "the box default pool leaked into the overlay"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_without_pools_applied_omp_launch_lines_are_byte_identical() {
+  _pools_ws; _pools_config; _subagent_box; _subagent_herdr
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written before apply"; _subagent_clean; return 1; }
+  local before after
+  before="$(_pools_launch gomp)"
+  sed -i '/^  pools:/,$d' "$CEL_CONFIG_FILE"
+  after="$(_pools_launch gomp)"
+  assert_eq "$after" "$before" || { _subagent_clean; return 1; }
+  assert_contains "$before" "--model celgw/omp/claude-opus-5-5" || { printf '%s\n' "$before"; _subagent_clean; return 1; }
+  ! grep -q -- '--config=.*subagents' <<<"$before" || { echo "a subagent overlay is in the line before apply"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_once_applied_the_overlay_is_the_subagent_model_in_real_omp() {
+  if ! command -v omp >/dev/null 2>&1; then echo "SKIP (not proof): omp is not installed"; return 0; fi
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  # a throwaway omp root with the box's own config, and a HOME of its own
+  local root="$T/omp-root"; mkdir -p "$root" "$T/home"; cp "$GWT/omp/config.yml" "$root/config.yml"
+  local got
+  got="$(HOME="$T/home" PI_CODING_AGENT_DIR="$root" omp config get modelRoles --json --config "$ov" 2>&1)" \
+    || { echo "$got"; _subagent_clean; return 1; }
+  assert_eq "$(jq -r '.value.task' <<<"$got")" celgw/work/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
+  assert_eq "$(jq -r '.value.plan' <<<"$got")" celgw/work/claude-fable-5:auto || { _subagent_clean; return 1; }
+  assert_eq "$(jq -r '.value.smol' <<<"$got")" openai-codex/gpt-5.6-sol || { _subagent_clean; return 1; }
+  # the same root without the overlay keeps the box's own roles
+  got="$(HOME="$T/home" PI_CODING_AGENT_DIR="$root" omp config get modelRoles --json 2>&1)"
+  assert_eq "$(jq -r '.value.task' <<<"$got")" celgw/omp/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  _subagent_launch gpi || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  grep -qF -- '--model ompgw-claude/work/claude-opus-5-5' "$T/herdr.log" \
+    || { echo "the pi launch is not on its pool model"; _subagent_clean; return 1; }
+  # cel writes no subagent model for pi: its subagents take the parent's model
+  ! grep -rqs 'subagents' "$GWT/pi" || { echo "a pi subagent setting was written"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
 
 test_run_gateway_env_reads_api_key_for_pi() {
   T="$(mktemp -d)"
