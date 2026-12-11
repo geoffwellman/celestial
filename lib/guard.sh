@@ -1412,6 +1412,21 @@ _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and d
   return 1
 }
 
+# THE ACCOUNTS SCREEN'S SAVE AND APPLY ARE THE OWNER'S, AS THE PIPELINE'S ARE
+# (tools/dash/app Accounts): the dashboard's doors for them are refused to
+# every agent. The dashboard server runs outside any agent's process, so cel's
+# own agent test cannot see an agent that posts to it: this is the tripwire.
+# Reading the screen's feed and reading the code stay open.
+_GUARD_ACCOUNTS_DENY='deny saving or applying the gateway pools is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - tell the owner what to change'
+_guard_accounts_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *api/v2/accounts/* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  if _guard_sends_request "$3" && { [[ "$3" == *api/v2/accounts/save* ]] || [[ "$3" == *api/v2/accounts/apply* ]]; }; then
+    printf '%s' "$_GUARD_ACCOUNTS_DENY"; return 0
+  fi
+  return 1
+}
+
 # A SHARED AGENT IS STOPPED AND STARTED BY THE OWNER (docs/shared-agents.md
 # "Stop and start"). `cel shared stop` ends every product's running job of
 # it and `cel shared start` lets it take jobs again; each refuses an agent
@@ -3577,6 +3592,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_pipeline_owner "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_accounts_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi

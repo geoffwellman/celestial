@@ -53,6 +53,11 @@ const cel = () => {
   }
   if (a === 'fleet') out(A.fleet);
   if (a === 'quota') out(A.quota);
+  if (a === 'gateway' && b === 'pools' && args.length === 3 && args[2] === '--json') out(A.gateway);
+  if (a === 'gateway' && b === 'pools' && (args[2] === 'set' || args.includes('--apply'))) {
+    process.stdout.write(`${JSON.stringify({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: `${PREVIEW}: it changes no gateway pool` })}\n`);
+    process.exit(1);
+  }
   if (a === 'shared' && b === 'list') out(A.shared);
   if (a === 'pr' && b === 'list') {
     const got = A.prs[`${opt('--workspace')}/${args[2]}`];

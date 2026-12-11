@@ -1254,6 +1254,114 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return !!f && f.valid === true && isObj(f.pipeline) && Array.isArray(f.pipeline.start) && f.pipeline.start.includes('owner');
   };
 
+  // ---- gateway accounts and pools (tools/dash/app's Accounts screen) --------
+  // The box's gateway accounts, their pools and the workspace map, as `cel
+  // gateway pools --json` gives them (docs/gateway.md), and each pool's usage as
+  // `cel quota --json` gives it (the usage read above). NOTHING HERE READS THE
+  // VAULT OR THE BOX CONFIG: cel reads them. A FIELD IS PASSED ON ONLY WHEN IT
+  // IS NAMED BELOW, so a token, a key, a vault path or a field cel adds later
+  // never reaches the browser. An email is passed: it is the owner's own surface.
+  const ACCOUNTS_MAX = 64 * 1024;
+  const POOL_KEYS = ['pools', 'default_pool', 'default_overflow', 'workspace_pools'];
+  const strOf = (v) => (typeof v === 'string' && v !== '' ? v : null);
+  const numOf = (v) => (Number.isFinite(v) ? v : null);
+  const whenOf = (v) => { const ms = epochMs(v); return ms === null ? null : isoOf(ms); };
+  const lastLineOf = (s) => String(s || '').trim().split('\n').pop().trim();
+  // `cel` on the box, not in a workspace's folder, with `input` piped in
+  const celBox = (args, input = '', timeout = 20000) => new Promise((done) => {
+    const child = execFile(CEL(), args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+  const FAULT = (f) => ({ field: strOf(f.field) || '', line: strOf(f.line) || '' });
+  // cel's status, each field passed on by name; or cel's words for why there is none
+  const gatewayStatus = async () => {
+    const r = await celBox(['gateway', 'pools', '--json']);
+    const v = jsonOf(r);
+    const shaped = isObj(v) && typeof v.set === 'boolean' && typeof v.ok === 'boolean' && typeof v.applied === 'boolean'
+      && Array.isArray(v.accounts) && Array.isArray(v.workspaces) && Array.isArray(v.pools) && Array.isArray(v.faults) && Array.isArray(v.warnings);
+    if (!shaped) return { error: lastLineOf(r.err) || 'cel gateway pools did not answer in the shape the dashboard reads' };
+    return { status: {
+      set: v.set, ok: v.ok, applied: v.applied,
+      faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
+      default_pool: strOf(v.default_pool), default_overflow: strOf(v.default_overflow),
+      pools: v.pools.filter(isObj).map((p) => ({ name: strOf(p.name), accounts: ckArr(p.accounts).filter(isObj)
+        .map((m) => ({ id: strOf(m.id), org: strOf(m.org), usable: m.usable === true })).filter((m) => m.id) }))
+        .filter((p) => p.name),
+      accounts: v.accounts.filter(isObj).map((a) => ({ provider: strOf(a.provider), id: strOf(a.id), org: strOf(a.org), email: strOf(a.email),
+        plan: strOf(a.plan), disabled: a.disabled === true, usable: a.usable === true, pool: strOf(a.pool) }))
+        .filter((a) => a.provider && a.id),
+      workspaces: v.workspaces.filter(isObj).map((w) => ({ name: strOf(w.name), kind: strOf(w.kind), mapped: strOf(w.mapped), pool: strOf(w.pool),
+        from: ['map', 'box default', 'none'].includes(w.from) ? w.from : null })).filter((w) => w.name),
+    } };
+  };
+  // one pool's usage as `cel quota --json` gives it in .pools (lib/quota.sh _quota_pool_view)
+  const WINDOW = (t) => (isObj(t) ? { account: strOf(t.account), name: strOf(t.name), scope: strOf(t.scope), used_pct: numOf(t.used_pct),
+    resets_at: whenOf(t.resets_at), last_known: t.last_known === true } : null);
+  const WHY = (x) => (isObj(x) ? { account: strOf(x.account), why: strOf(x.why) || '' } : null);
+  const usagePool = (p) => ({ name: strOf(p.name), default: p.default === true, overflow: strOf(p.overflow),
+    total: numOf(p.total), usable: numOf(p.usable), state: ['free', 'full', 'unknown'].includes(p.state) ? p.state : 'unknown',
+    full: p.full === true, resets_at: whenOf(p.resets_at), tightest: WINDOW(p.tightest),
+    cooling: ckArr(p.cooling).filter(isObj).map((c) => ({ account: strOf(c.account), until: whenOf(c.until) })),
+    cooling_unknown: ckArr(p.cooling_unknown).filter(isStr),
+    unusable: ckArr(p.unusable).map(WHY).filter(Boolean),
+    out: ckArr(p.out).map(WHY).filter(Boolean),
+    accounts: ckArr(p.accounts).filter(isObj).map((a) => ({ id: strOf(a.id), usable: a.usable === true, disabled: a.disabled === true,
+      cooling: typeof a.cooling === 'boolean' ? a.cooling : null, cooling_until: whenOf(a.cooling_until), spent: ckArr(a.spent).filter(isStr), tightest: WINDOW(a.tightest) })) });
+  // The accounts feed: the status (kept RUNS_TTL) and the pools' usage (the usage
+  // read, kept 60 s). A source still reading is named in `loading`, one that
+  // failed in `unavailable`, and cel's own words say why the gateway gave none.
+  const accountsFeed = async () => {
+    const [g, q] = await Promise.all([
+      within(slow('gateway-pools', RUNS_TTL(), gatewayStatus), FAST_WAIT()),
+      within(quota(), FAST_WAIT()),
+    ]);
+    const loading = [];
+    const unavailable = [];
+    if (g === null) loading.push('gateway');
+    if (q === null) loading.push('usage');
+    const got = g && g.v ? g.v : null;
+    if (g && !g.v) unavailable.push('gateway');
+    if (got && got.error) unavailable.push('gateway');
+    const st = got && got.status ? got.status : null;
+    const qv = q && q.v ? q.v : null;
+    if (q && !q.v) unavailable.push('usage');
+    const usage = qv && Array.isArray(qv.pools) ? { pools: qv.pools.filter(isObj).map(usagePool).filter((p) => p.name) } : null;
+    if (st && st.set && qv && !usage) unavailable.push('usage');
+    const base = { at: new Date().toISOString(), loading, unavailable, error: got && got.error ? got.error : null, usage };
+    if (!st) return { ...base, set: null, ok: null, applied: null, faults: [], warnings: [], default_pool: null, default_overflow: null,
+      pools: [], accounts: [], workspaces: [] };
+    return { ...base, ...st };
+  };
+  // Save and Apply: the write's own words, passed on by name. cel refuses an
+  // agent itself (by its launch) and writes nothing when the draft is invalid.
+  const WRITE_ANSWER = (v) => ({ ok: v.ok === true, saved: v.saved === true, applied: v.applied === true,
+    faults: ckArr(v.faults).filter(isObj).map(FAULT), warnings: ckArr(v.warnings).filter(isObj).map(FAULT),
+    changed: ckArr(v.changed).filter(isStr), refused: strOf(v.refused) });
+  const accountsSave = async (draft) => {
+    const text = JSON.stringify(draft);
+    if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
+    const r = await celBox(['gateway', 'pools', 'set', '--json'], text);
+    const v = jsonOf(r);
+    if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools set did not answer'];
+    const a = WRITE_ANSWER(v);
+    if (a.refused) return [403, a.refused];
+    delete flights['gateway-pools'];
+    if (!a.saved) return [409, JSON.stringify(a)];
+    return [200, JSON.stringify(a)];
+  };
+  const accountsApply = async () => {
+    const r = await celBox(['gateway', 'pools', '--apply', '--json']);
+    const v = jsonOf(r);
+    if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools --apply did not answer'];
+    const a = WRITE_ANSWER(v);
+    if (a.refused) return [403, a.refused];
+    delete flights['gateway-pools'];
+    if (!a.applied) return [409, JSON.stringify(a)];
+    return [200, JSON.stringify(a)];
+  };
+
   // ---- feature teams --------------------------------------------------------
   // Each workspace's .cel/teams/<feature>/ exactly as `cel team` writes it:
   // team.json (the roster), events.jsonl (what happened) and verdicts.json
@@ -2078,6 +2186,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
+      // the owner's Save and Apply of the gateway pools (the Accounts screen)
+      if (name === 'accounts/save') {
+        let body;
+        try { body = await readBody(req, ACCOUNTS_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        if (!isObj(body)) { res.writeHead(400, { 'content-type': 'text/plain' }).end('a save is the pool settings as an object'); return true; }
+        const [code, text] = await accountsSave(Object.fromEntries(POOL_KEYS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])));
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
+      if (name === 'accounts/apply') {
+        const [code, text] = await accountsApply();
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
       res.writeHead(404).end('not found');
       return true;
     }
@@ -2100,6 +2222,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     // the box's shared agents, for the Runs screen: box-wide, whatever ?ws=
     if (name === 'shared') { json(res, 200, await sharedFeed()); return true; }
+    // the box's gateway accounts and pools (the Accounts screen): box-wide
+    if (name === 'accounts') { json(res, 200, await accountsFeed()); return true; }
     // one run, and a step's agent terminal, for the Runs screen; one
     // product's pipeline file, for the Pipelines screen
     if (name === 'run' || name === 'run-pane' || name === 'pipeline') {

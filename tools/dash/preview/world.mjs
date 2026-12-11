@@ -135,6 +135,11 @@ for (const b of usage.balances) {
   for (const ws of b.workspaces) quota.balances.push({ provider: b.provider, workspace: ws, remaining: b.remaining, floor: b.floor, unit: b.unit, state: b.state, vetoed: b.vetoed });
 }
 
+// the gateway's accounts and pools as `cel gateway pools --json` gives them, and
+// each pool's usage as `cel quota --json` gives its `pools` (the Accounts screen)
+const accounts = fixture('accounts.json');
+Object.assign(quota, { pools: accounts.usage.pools, pools_applied: false, agents_not_in_a_pool: [] });
+
 // ---- decisions, backlog and its reviews ------------------------------------
 const decisions = fixture('decisions.json').items;
 const backlog = Object.fromEntries(WORKSPACES.map((ws) => [ws, []]));
@@ -254,7 +259,7 @@ for (const d of ['lib', 'tools', 'docs', 'VERSION']) symlinkSync(join(ROOT, d), 
 
 putJson(join(world, 'answers.json'), {
   workspaces: Object.fromEntries(WORKSPACES.map((ws) => [ws, wsDir(ws)])),
-  roster, fleet, prs, approvals, quota, decisions, backlog, pipelines, runs, shows, shared, terminal,
+  roster, fleet, prs, approvals, quota, gateway: accounts, decisions, backlog, pipelines, runs, shows, shared, terminal,
   receipt: raw(join('drive', 'receipt.json')),
 });
 

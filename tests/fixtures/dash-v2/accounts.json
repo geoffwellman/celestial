@@ -1,0 +1,67 @@
+{
+  "at": "2026-12-11T09:00:00.000Z",
+  "error": null,
+  "loading": [],
+  "unavailable": [],
+  "set": true,
+  "ok": true,
+  "applied": false,
+  "faults": [],
+  "warnings": [
+    { "field": "gateway.pools.personal", "line": "claude account fa863d (org 26f29f) is in no pool - it would serve any request; place it" }
+  ],
+  "default_pool": "personal",
+  "default_overflow": null,
+  "pools": [
+    { "name": "work", "accounts": [
+      { "id": "a21332", "org": "bfdc73", "usable": true },
+      { "id": "51ac05", "org": "0c9f1e", "usable": true }
+    ] },
+    { "name": "personal", "accounts": [
+      { "id": "61e9a2", "org": "4d2b77", "usable": false },
+      { "id": "0a1b2c", "org": "7e1d90", "usable": true }
+    ] }
+  ],
+  "accounts": [
+    { "provider": "claude", "id": "a21332", "org": "bfdc73", "email": "one@example.invalid", "plan": null, "disabled": false, "usable": true, "pool": "work" },
+    { "provider": "claude", "id": "51ac05", "org": "0c9f1e", "email": "two@example.invalid", "plan": null, "disabled": false, "usable": true, "pool": "work" },
+    { "provider": "claude", "id": "61e9a2", "org": "4d2b77", "email": "three@example.invalid", "plan": null, "disabled": true, "usable": false, "pool": "personal" },
+    { "provider": "claude", "id": "0a1b2c", "org": "7e1d90", "email": "five@example.invalid", "plan": null, "disabled": false, "usable": true, "pool": "personal" },
+    { "provider": "claude", "id": "fa863d", "org": "26f29f", "email": "four@example.invalid", "plan": null, "disabled": false, "usable": true, "pool": null },
+    { "provider": "codex", "id": "9e7a10", "org": "1a2b3c", "email": "codex@example.invalid", "plan": "plus", "disabled": false, "usable": true, "pool": null }
+  ],
+  "workspaces": [
+    { "name": "alpha", "kind": "work", "mapped": "work", "pool": "work", "from": "map" },
+    { "name": "bundle", "kind": "personal", "mapped": "personal", "pool": "personal", "from": "map" },
+    { "name": "beta", "kind": "personal", "mapped": null, "pool": "personal", "from": "box default" }
+  ],
+  "usage": {
+    "pools": [
+      {
+        "name": "work", "default": false, "overflow": null, "total": 2, "usable": 2,
+        "state": "free", "full": false, "resets_at": null,
+        "tightest": { "account": "a21332", "name": "7d", "scope": null, "used_pct": 87, "resets_at": "2026-12-14T09:00:00.000Z", "last_known": false },
+        "cooling": [], "cooling_unknown": ["51ac05"], "unusable": [], "out": [],
+        "accounts": [
+          { "id": "a21332", "usable": true, "disabled": false, "cooling": false, "cooling_until": null, "spent": [],
+            "tightest": { "account": "a21332", "name": "7d", "scope": null, "used_pct": 87, "resets_at": "2026-12-14T09:00:00.000Z", "last_known": false } },
+          { "id": "51ac05", "usable": true, "disabled": false, "cooling": null, "cooling_until": null, "spent": [],
+            "tightest": { "account": "51ac05", "name": "5h", "scope": null, "used_pct": 40, "resets_at": "2026-12-11T13:00:00.000Z", "last_known": false } }
+        ]
+      },
+      {
+        "name": "personal", "default": true, "overflow": null, "total": 2, "usable": 1,
+        "state": "full", "full": true, "resets_at": "2026-12-11T15:40:00.000Z",
+        "tightest": { "account": "0a1b2c", "name": "7d", "scope": null, "used_pct": 100, "resets_at": "2026-12-11T15:40:00.000Z", "last_known": false },
+        "cooling": [{ "account": "0a1b2c", "until": "2026-12-11T14:40:00.000Z" }], "cooling_unknown": [],
+        "unusable": [{ "account": "61e9a2", "why": "disabled" }],
+        "out": [{ "account": "0a1b2c", "why": "7d 100%, cooling" }],
+        "accounts": [
+          { "id": "61e9a2", "usable": false, "disabled": true, "cooling": null, "cooling_until": null, "spent": [], "tightest": null },
+          { "id": "0a1b2c", "usable": true, "disabled": false, "cooling": true, "cooling_until": "2026-12-11T14:40:00.000Z", "spent": ["7d"],
+            "tightest": { "account": "0a1b2c", "name": "7d", "scope": null, "used_pct": 100, "resets_at": "2026-12-11T15:40:00.000Z", "last_known": false } }
+        ]
+      }
+    ]
+  }
+}

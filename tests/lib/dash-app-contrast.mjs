@@ -42,6 +42,10 @@ const VIEWS = [
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'YAML').click()`, opened: `document.querySelector('[role=tabpanel] textarea')` },
   { view: 'pipeline-canvas', path: '/pipelines', ready: `document.querySelector('[role=tab]')`,
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Canvas').click()`, opened: `document.querySelector('[data-slot=pipeline-canvas-item]')` },
+  { view: 'accounts', path: '/accounts', ready: `document.querySelector('.ac-pool')` },
+  { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
+    open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
+    opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
 ];
 

@@ -151,6 +151,7 @@ test("an agent can find every control by name and use them", async () => {
     "Runs",
     "Decisions",
     "Risk checkpoint",
+    "Accounts",
     "Talk",
     "Classic dashboard",
     "See what needs you",
