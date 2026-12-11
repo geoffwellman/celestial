@@ -1,0 +1,2 @@
+### Changed
+- Once gateway pools are applied, an omp agent's subagents (task, tiny, plan, default and the other box `modelRoles`) run on its workspace's pool. Every omp launch writes a per-launch `--config` overlay that names their Claude models in that pool, so no subagent bills a box-wide or native route. Codex roles stay native until Codex is pooled. Before the pools are applied nothing changes: no overlay is written and the launch line is the same.

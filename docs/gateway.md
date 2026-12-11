@@ -201,6 +201,8 @@ watch counts `<pool>/<id>` as `<id>`, so applying is not read as lost models. A
 running agent keeps the id it was launched with: restart it to move it onto a
 pool. Run `cel gateway refresh` after applying to register the pool ids at once.
 
+Subagents follow the same rule. An omp agent's subagents take their models from the box's omp `modelRoles` (task, tiny, plan, default and the rest). Once pools apply, each omp launch also writes a per-launch `--config` overlay, 0600 and named `<name>.subagents.yml` beside the agent's Rex receipt, that names each Claude role in the launch's pool as `celgw/<pool>/<id>`, so `plan` moves through the gateway into the pool. Codex roles (`smol`, `advisor`) keep their native route: Codex is not pooled yet. The overlay goes with the receipt and when a step or job ends; a herdr-backed agent has no receipt, so its overlay is replaced by each launch of that name. Before apply nothing is written and the launch line does not change. A pi agent's subagents inherit its parent's model, which is already the pool's. The overlay does not check that the pool serves each role's id: a role the pool lacks fails at the subagent with the gateway's unknown-model error, not at launch.
+
 `cel gateway pools --apply --json` prints `{ok, applied, changed, refused, faults}`
 instead. Only the owner applies: the verb and the guard both refuse an agent, and
 `--apply --dry-run` is refused to agents as well.

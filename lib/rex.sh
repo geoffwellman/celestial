@@ -38,6 +38,10 @@ _rex_cli() (
 )
 _rex_now_ms() { local t="${EPOCHREALTIME//[!0-9]/}"; printf '%s' "$((10#$t / 1000))"; }
 _rex_file() { printf '%s/%s.json' "$(_rex_state)" "$1"; }
+# An agent's omp subagent overlay sits beside its receipt: <name>.subagents.yml
+# in the same state dir (lib/run.sh _run_subagent_overlay_args writes it on each
+# launch; the receipt's restore line names it). It goes with the receipt.
+_rex_subagent_overlay() { printf '%s' "${1%.json}.subagents.yml"; } # <receipt> -> its overlay
 _rex_pid_start() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1; s="${s##*) }"; set -- $s; printf '%s' "${20}"; }
 _rex_receipt_valid() {
   jq -e 'type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)' "$1" >/dev/null 2>&1
@@ -1170,6 +1174,7 @@ _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
   _rex_container_present "$f" || prc=$?
   [ "$prc" = 1 ] || return 1
   rm -f -- "$f"
+  rm -f -- "$(_rex_subagent_overlay "$f")"
   _rex_product_settle "$s"
 }
 # A LAUNCH THAT CAME BACK IN A SESSION IT SHARES (rex_reap "block") closes

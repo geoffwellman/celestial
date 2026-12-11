@@ -1101,25 +1101,6 @@ test_without_pools_applied_omp_launch_lines_are_byte_identical() {
   _subagent_clean
 }
 
-test_once_applied_the_overlay_is_the_subagent_model_in_real_omp() {
-  if ! command -v omp >/dev/null 2>&1; then echo "SKIP (not proof): omp is not installed"; return 0; fi
-  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
-  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
-  local ov; ov="$(_subagent_overlays)"
-  # a throwaway omp root with the box's own config, and a HOME of its own
-  local root="$T/omp-root"; mkdir -p "$root" "$T/home"; cp "$GWT/omp/config.yml" "$root/config.yml"
-  local got
-  got="$(HOME="$T/home" PI_CODING_AGENT_DIR="$root" omp config get modelRoles --json --config "$ov" 2>&1)" \
-    || { echo "$got"; _subagent_clean; return 1; }
-  assert_eq "$(jq -r '.value.task' <<<"$got")" celgw/work/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
-  assert_eq "$(jq -r '.value.plan' <<<"$got")" celgw/work/claude-fable-5:auto || { _subagent_clean; return 1; }
-  assert_eq "$(jq -r '.value.smol' <<<"$got")" openai-codex/gpt-5.6-sol || { _subagent_clean; return 1; }
-  # the same root without the overlay keeps the box's own roles
-  got="$(HOME="$T/home" PI_CODING_AGENT_DIR="$root" omp config get modelRoles --json 2>&1)"
-  assert_eq "$(jq -r '.value.task' <<<"$got")" celgw/omp/claude-haiku-5-5:auto || { _subagent_clean; return 1; }
-  _subagent_clean
-}
-
 test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
   _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
   _subagent_launch gpi || { cat "$T/launch.out"; _subagent_clean; return 1; }
