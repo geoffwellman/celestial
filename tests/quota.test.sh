@@ -1808,12 +1808,14 @@ test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
     CEL_ROOT="$([ "$side" = old ] && printf '%s' "$T/old" || printf '%s' "$CEL_ROOT")" CEL_CACHE="$T/cache-$side" COLUMNS=120 \
       /bin/bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/quota.sh"; cmd_quota; printf "== json\n"; cmd_quota --json' \
       > "$T/$side.out" 2> "$T/$side.err"
-    cp "$T/hits" "$T/$side.hits" 2>/dev/null || : > "$T/$side.hits"
+    # what was asked of the providers and the gateway; a stray probe of the
+    # stub's port by anything else on the box is not cel quota's
+    grep -E '^[A-Z]+ /(api|backend-api|zen|v0|oauth)/' "$T/hits" 2>/dev/null | sort > "$T/$side.hits" || :
   done
   assert_contains "$(cat "$T/new.out")" "one@example.com" || { _pool_teardown; return 1; }
   diff -u "$T/old.out" "$T/new.out" || { echo "cel quota with no pools differs from before pools"; _pool_teardown; return 1; }
   diff -u "$T/old.err" "$T/new.err" || { echo "cel quota with no pools says something new on stderr"; _pool_teardown; return 1; }
-  diff -u <(sort "$T/old.hits") <(sort "$T/new.hits") || { echo "cel quota with no pools asked something new"; _pool_teardown; return 1; }
+  diff -u "$T/old.hits" "$T/new.hits" || { echo "cel quota with no pools asked something new"; _pool_teardown; return 1; }
   if grep -q '/v0/management' "$T/new.hits"; then echo "the gateway was asked with no pools set"; _pool_teardown; return 1; fi
   [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
   _pool_teardown

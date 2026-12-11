@@ -161,7 +161,7 @@ EOF
   assert_contains "$(sp_got first state)" "cite-sub-claude-a2" || { sp_teardown; return 1; }
   assert_contains "$(sp_got drop out)" "claude a1 is back to 40% of its 5h window" || { sp_teardown; return 1; }
   assert_contains "$(sp_got passed out)" "claude a4: 5h reset, no fresh reading - the window it warned about is over" || { sp_teardown; return 1; }
-  # THE ONE INTENDED DIFFERENCE (b89): with gateway.pools set, a full pool is
+  # THE ONE INTENDED DIFFERENCE: with gateway.pools set, a full pool is
   # an item of its own on the native side only. Every account's item, line
   # and state is still exactly the bash step's; with no pools set (every case
   # above, quota_pools answering null) nothing differs at all.

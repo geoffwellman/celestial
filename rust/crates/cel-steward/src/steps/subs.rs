@@ -14,7 +14,7 @@
 //! account nobody can read (`quota_unread`), updated in place while it stays
 //! true and resolved when it no longer does. Read from the cached list only.
 //!
-//! THE POOLS (b89), once per pool per tick, after the accounts: one item to
+//! THE POOLS, once per pool per tick, after the accounts: one item to
 //! root keyed `pool-<name>`, a `blocked` while every usable account in the
 //! pool is spent or cooling (or it has no usable account), naming the reset
 //! the pool comes back at; it comes down the tick the pool has an account
