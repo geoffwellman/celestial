@@ -331,7 +331,12 @@ _proxy_at() { # <now> - (re)starts the proxy on $pport against $gport
     CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   PROXY_PID=$!
-  local i; for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && return 0; sleep 0.1; done
+  # No fixed count: a proxy still alive and not yet listening is slow on a loaded box,
+  # not stuck; the suite's per-test limit bounds one that never listens.
+  while kill -0 "$PROXY_PID" 2>/dev/null; do
+    grep -q listening "$T/proxy.log" && return 0
+    sleep 0.1
+  done
   echo "proxy did not start"; return 1
 }
 
