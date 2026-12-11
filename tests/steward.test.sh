@@ -41,12 +41,21 @@ _steward_reading_fresh() {
 }
 
 # How many `cel quota --refresh-if-due` reads are running that this cache directory
-# started. Asked of /proc, never waited for.
+# started, counted by their ROOT process: a read forks subshells (command
+# substitutions) that share its command line and environment, so a process whose
+# parent is also such a process belongs to that read. Asked of /proc, never waited for.
 _steward_refreshes_alive() { # <cache dir>
-  local p n=0
+  local p pid ppid ids=" " n=0
+  local -a found=()
   for p in /proc/[0-9]*; do
+    pid="${p#/proc/}"
     case "$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" in *"quota --refresh-if-due"*) ;; *) continue ;; esac
-    grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null && n=$((n + 1))
+    grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null || continue
+    found+=("$pid"); ids+="$pid "
+  done
+  for pid in "${found[@]}"; do
+    ppid="$({ sed 's/.*) //' "/proc/$pid/stat" | awk '{print $2}'; } 2>/dev/null)"
+    case "$ids" in *" $ppid "*) ;; *) n=$((n + 1)) ;; esac
   done
   printf '%s' "$n"
 }
