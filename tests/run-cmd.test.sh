@@ -1156,6 +1156,7 @@ test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
 # launch is refused by name, before any roles file is written or a pane starts.
 test_a_subagent_overlay_is_refused_when_the_gateway_models_cannot_be_read() {
   _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  yq -y -i 'del(.worker_profiles.gomp.via)' "$T/workspace.yaml"
   cat >"$GWT/gwstub" <<'EOS'
 #!/usr/bin/env bash
 case "$1" in
