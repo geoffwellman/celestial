@@ -310,6 +310,29 @@ SH
   _rext_down
 }
 
+# THE ROSTER LISTS EVERY AGENT OF ONE SHARED SESSION. A product's agents are
+# windows of one Rex session; each receipt is read on its own, by its own window
+# and terminal, so every one is a row. (Passes before and after the readers
+# change: kept as a guard.)
+test_rex_agent_list_lists_every_agent_of_one_shared_session() {
+  _rext_setup
+  local name pid start out
+  for name in widget-orch widget-pr-7-review widget-login-qa; do
+    sleep 300 & pid=$!
+    start="$(_rex_pid_start "$pid")"
+    jq -n --arg n "$name" --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" --arg b "block:$name" --arg w "window:$name" \
+      --argjson pid "$pid" --arg start "$start" \
+      '{name:$n,agent:"omp",cwd:$cwd,role:"member",workspace:$ws,backend:"rex",rex_session:"session:widget",rex_block:$b,
+        rex_window:$w,rex_scope:"window",rex_host:"widget-orch",pane_id:("rex/session:widget/" + $b),
+        pid:$pid,pid_start:$start,agent_status:"idle"}' > "$CEL_REX_STATE/$name.json"
+  done
+  out="$(rex_agent_list)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -r '[.result.agents[].name] | sort | join(" ")' <<<"$out")" "widget-login-qa widget-orch widget-pr-7-review" \
+    || { _rext_down; return 1; }
+  assert_eq "$(jq -r '[.result.agents[].pane_id] | unique | length' <<<"$out")" 3 || { _rext_down; return 1; }
+  _rext_down
+}
+
 # Nothing starts the herdr server after a reboot. Its "no server" is no herdr
 # agent, not an unreadable inventory: on 29-30 Nov 2026 reading it as
 # unreadable refused every Rex agent's resume for 15 hours.

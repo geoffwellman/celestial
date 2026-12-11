@@ -244,14 +244,26 @@ _decide_pane_not_agent() { # <proc-root> <entry comm> <pane pid>
   blk="$(_decide_environ_value "$1" "$3" REX_BLOCK)" || blk=""
   ses="$(_decide_environ_value "$1" "$3" REX_SESSION)" || ses=""
   [ -n "$blk$ses" ] || return 0
+  # A block a receipt names is that agent's terminal, whatever session it is in
+  # now: a window Rex moved keeps its block, and the environment keeps the old one.
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
-    jq -e --arg b "$blk" --arg s "$ses" \
-      '($b != "" and .rex_block == $b) or ($s != "" and .rex_session == $s and ((.rex_scope // "session") == "session"))' \
-      "$f" >/dev/null 2>&1 || continue
+    jq -e --arg b "$blk" '$b != "" and .rex_block == $b' "$f" >/dev/null 2>&1 || continue
     _DECIDE_CHAIN_WHY="the Rex pane it runs in is $(jq -r '.name // "an agent"' "$f" 2>/dev/null)'s, an agent's"
     return 1
   done
+  # A session a receipt of either scope names is agent territory: a product's
+  # windows are its agents', and so is the session a product record names.
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -e --arg s "$ses" '$s != "" and .rex_session == $s' "$f" >/dev/null 2>&1 || continue
+    _DECIDE_CHAIN_WHY="the Rex pane it runs in is $(jq -r '.name // "an agent"' "$f" 2>/dev/null)'s, an agent's"
+    return 1
+  done
+  if [ -n "$ses" ] && rex_product_session_ids | grep -qxF -- "$ses"; then
+    _DECIDE_CHAIN_WHY="the Rex pane it runs in is in a product's session, an agent's"
+    return 1
+  fi
   return 0
 }
 

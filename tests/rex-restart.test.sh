@@ -161,6 +161,50 @@ test_rex_restart_with_its_session_alive_comes_back_in_place() {
   _rr_down
 }
 
+# A WINDOW AGENT COMES BACK IN ITS OWN WINDOW. A reviewer opened as a window of
+# its product agent's session is restarted in place - its next job, named by its
+# pane, with no host named - and its new terminal splits beside the old one, in
+# that same window of that same session; the old terminal closes. Nothing opens
+# a session of its own, and its receipt stays a window's, of the same host.
+test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
+  _rr_setup
+  local out S W oldblock oldpid pane block wl calls
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  _rr_idle widget-orch || { _rr_down; return 1; }
+  S="$(_rr_field widget-orch .rex_session)"
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_HOST=widget-orch \
+    _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "in widget-orch's session $S" || { echo "$out"; _rr_down; return 1; }
+  W="$(_rr_field widget-pr-7-review .rex_window)"; oldblock="$(_rr_field widget-pr-7-review .rex_block)"
+  oldpid="$(_rr_field widget-pr-7-review .pid)"; pane="$(_rr_field widget-pr-7-review .pane_id)"
+  wl="$(_rr_topology "$S" | grep "^$W ")"; wl="${wl% "$oldblock"}"
+  # Its dry run plans the same: beside its old terminal in its own window.
+  out="$(rex_launch_plan widget-pr-7-review "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer" "$pane" 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "rex split -s $S -b $oldblock " || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "comes back in its window $W of Rex session $S" || { echo "$out"; _rr_down; return 1; }
+  calls="$(wc -l < "$FAKE_REX_DIR/calls")"
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_REPLACE="$pane" \
+    _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo "$out"; echo 'the reviewer is not live after its restart'; _rr_down; return 1; }
+  ! kill -0 "$oldpid" 2>/dev/null || { echo 'the old runtime survived'; _rr_down; return 1; }
+  block="$(_rr_field widget-pr-7-review .rex_block)"
+  [ "$block" != "$oldblock" ] || { echo 'no new terminal'; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-pr-7-review '[.rex_session, .rex_window, .rex_scope, .rex_host] | @tsv')" \
+    "$(printf '%s\t%s\twindow\twidget-orch' "$S" "$W")" || { _rr_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
+  assert_eq "$(_rr_topology "$S" | grep "^$W ")" "$wl $block" || { _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -q '^new ' && { echo 'a new session was opened'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -q "^split -s $S -b $oldblock " \
+    || { echo 'not split beside its old terminal'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -qx "block close -s $S -w $W $oldblock" \
+    || { echo 'its old terminal was not closed'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  assert_contains "$out" "In place: back in window $W" || { echo "$out"; _rr_down; return 1; }
+  _rr_down
+}
+
 # A relaunch of a dead agent whose session still holds its kept-open terminal
 # and its reviewers comes back there too: never a second session.
 test_rex_relaunch_of_a_dead_agent_comes_back_into_its_session() {

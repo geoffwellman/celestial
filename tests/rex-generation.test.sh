@@ -872,6 +872,22 @@ test_rex_upgrade_refuses_while_the_server_holds_unmanaged_sessions() {
   _rg_down
 }
 
+# A PRODUCT WHOSE AGENTS ARE ALL GONE still has its session on the server, with
+# the finished terminals of its agents. Its record says it is the product's, so
+# the upgrade counts it as managed rather than as a session Celestial does not
+# manage: otherwise a product with no live agent would block every upgrade.
+test_rex_upgrade_counts_a_recorded_product_session_as_managed() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  local dead
+  sleep 300 & dead=$!; kill "$dead"; wait "$dead" 2>/dev/null || true
+  printf 'widget\tblock:widget-orch\t%s\t\n' "$dead" > "$REXT_SRV/sess/session:widget"
+  rex_product_session_write alpha widget session:widget widget adopted
+  assert_contains "$(CEL_ROOT="$RT/celroot" rex_upgrade_round)" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb')" \
+    || { _rg_down; return 1; }
+  _rg_down
+}
+
 # ── reviewers after a restart ────────────────────────────────────────────────
 # A reviewer never resumes. Once the product agents are back, each reviewer
 # that died with the server is reconciled (its row dropped, its receipt and
@@ -1404,6 +1420,49 @@ test_lane_duplicates_name_an_agent_herdr_resumed_beside_its_rex_launch() {
   export CEL_PROC_ROOT="$RT/proc"
   _rg_fake_proc 4400 50 "$cwd" 'HERDR_PANE_ID=w2:p1\0' omp --resume="$RT/sessions/alpha-lane.jsonl"
   assert_eq "$(run_lane_duplicates)" "$(printf 'alpha-lane\t%s\t%s\t4400\tw2:p1\tomp --resume=%s' "$cwd" "$reg" "$RT/sessions/alpha-lane.jsonl")"
+  unset CEL_PROC_ROOT
+  _rg_down
+}
+
+# A WINDOW REX MOVED TO ANOTHER SESSION keeps its block, and its receipt takes
+# the new session and pane. A runtime started before the move still carries the
+# session it was started in: its child resuming the same conversation, in the
+# agent's own terminal, is that agent's copy - not a second writer. A copy in a
+# terminal no receipt names still counts.
+test_session_resumers_follow_a_moved_window_by_its_block() {
+  _rg_setup
+  _rg_agent widget-orch solo idle "$(_rg_line widget)"
+  local f="$CEL_REX_STATE/widget-orch.json" reg sess cwd="$RT/ws/products/widget" rows
+  reg="$(jq -r .pid "$f")"; sess="$(jq -r .agent_session.value "$f")"
+  jq '.rex_session = "session:moved" | .pane_id = ("rex/session:moved/" + .rex_block)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
+  export CEL_PROC_ROOT="$RT/proc"
+  _rg_fake_proc 4500 "$reg" "$cwd" 'REX_SESSION=session:widget-orch\0REX_BLOCK=block:widget-orch\0' omp --resume "$sess"
+  rows="$(run_session_resumers)"
+  assert_eq "$rows" "$(printf '%s\t%s\trex/session:moved/block:widget-orch' "$sess" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  rm -rf "$CEL_PROC_ROOT/4500"
+  _rg_fake_proc 4501 "$reg" "$cwd" 'REX_SESSION=session:widget-orch\0REX_BLOCK=block:elsewhere\0' omp --resume "$sess"
+  rows="$(run_session_resumers)"
+  assert_eq "$rows" "$(printf '%s\t%s\trex/session:moved/block:widget-orch\n%s\t4501\trex/session:widget-orch/block:elsewhere' "$sess" "$reg" "$sess")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  unset CEL_PROC_ROOT
+  _rg_down
+}
+
+# THE SAME BLOCK, THE CURRENT PANE: a lane's copy of an agent whose window Rex
+# moved is named at the pane the receipt now gives its block, not at the session
+# its own environment still carries.
+test_lane_duplicates_name_a_moved_agents_copy_at_its_current_pane() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local f="$CEL_REX_STATE/alpha-lane.json" reg cwd="$RT/ws/products/alpha" rows
+  reg="$(jq -r .pid "$f")"
+  jq '.rex_session = "session:moved" | .pane_id = ("rex/session:moved/" + .rex_block)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
+  export CEL_PROC_ROOT="$RT/proc"
+  _rg_fake_proc 4300 2090 "$cwd" 'REX_SESSION=session:alpha-lane\0REX_BLOCK=block:alpha-lane\0' claude -c
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4300\trex/session:moved/block:alpha-lane\tclaude -c' "$cwd" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
   unset CEL_PROC_ROOT
   _rg_down
 }

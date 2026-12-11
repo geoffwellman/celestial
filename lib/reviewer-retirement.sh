@@ -50,7 +50,13 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
     if [ "$dry" = 0 ] && [ -f "$file" ]; then
       node "$CEL_ROOT/tools/reviewers/private-evidence.mjs" retirement "$file" >&2 || true
     fi
-    exec node "$CEL_ROOT/tools/reviewers/retire.mjs" "$repo" "$pr" "$pane" "$agent" "$dry" "$file" "$wsname" "$slug" "$helpers" "$user" "$repodir" "$ghbin" "$toolpath" "$forge"
+    rsession=""
+    [ ! -f "$file" ] || rsession="$(jq -r '.rex_session // empty' "$file" 2>/dev/null)" || rsession=""
+    rc=0; node "$CEL_ROOT/tools/reviewers/retire.mjs" "$repo" "$pr" "$pane" "$agent" "$dry" "$file" "$wsname" "$slug" "$helpers" "$user" "$repodir" "$ghbin" "$toolpath" "$forge" || rc=$?
+    # The window or session this retirement closed leaves its product session to
+    # the settle (lib/rex.sh _rex_product_settle); a dry run closes nothing.
+    [ "$dry" != 0 ] || [ -z "$rsession" ] || _rex_product_settle "$rsession"
+    exit "$rc"
   )
 )
 

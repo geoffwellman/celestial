@@ -12,6 +12,8 @@
 #   session inspect S --json | ls --json [--short=false] | kill S
 #   block call process '{}' -s S [-w W] -b B   (B not in S/W: exit 3)
 #   block close -s S [-w W] B   (a window whose last block closes goes too)
+#   window move W -s S --to T   (the window keeps its id and blocks, in session T)
+#   session rename S LABEL
 # Knobs: FAKE_REX_CHILD_PID=<pid> reports that pid as every live child (a
 # repurposed terminal); a file $FAKE_REX_DIR/exit.<block-id> holds the exit
 # status a block whose program has ended reports (default 0). Calls are
@@ -117,6 +119,19 @@ case "${1:-} ${2:-}" in
     win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
     for b in $(jq -r '.layers[].blocks[].block_id' <<<"$win"); do kill_block "$b"; done
     jq --arg s "$s" --arg w "$w" '(.sessions[] | select(.session_id == $s) | .windows) |= map(select(.window_id != $w))' "$st" | save ;;
+  "window move")
+    s="$(opt -s "$@")"; t="$(opt --to "$@")"; w="$3"
+    have_session "$s" || { echo "Error: session target \"$s\" not found" >&2; exit 3; }
+    have_session "$t" || { echo "Error: session target \"$t\" not found" >&2; exit 3; }
+    win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
+    jq --arg s "$s" --arg t "$t" --arg w "$w" --argjson win "$win" \
+      '(.sessions[] | select(.session_id == $s) | .windows) |= map(select(.window_id != $w))
+        | (.sessions[] | select(.session_id == $t) | .windows) += [$win]' "$st" | save
+    jq -nc --arg w "$w" --arg t "$t" '{window_id:$w, session_id:$t}' ;;
+  "session rename")
+    have_session "$3" || { echo "Error: session target \"$3\" not found" >&2; exit 3; }
+    jq --arg s "$3" --arg l "$4" '(.sessions[] | select(.session_id == $s) | .label) = $l' "$st" | save
+    jq -nc --arg s "$3" '{session_id:$s}' ;;
   "session inspect")
     have_session "$3" || { echo "Error: session target \"$3\" not found" >&2; exit 3; }
     jq -c --arg s "$3" '.sessions[] | select(.session_id == $s) | . + {revision: 1, clients: []}' "$st" ;;

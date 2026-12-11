@@ -2762,7 +2762,7 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
     [ -O "$d/cmdline" ] || continue
     _run_is_agent_argv "$d/cmdline" || continue
     pane="-"
-    local rex_session="" rex_block=""
+    local rex_session="" rex_block="" rex_pane=""
     while IFS= read -r -d '' item; do
       case "$item" in
         HERDR_PANE_ID=*) pane="${item#*=}" ;;
@@ -2770,7 +2770,10 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
         REX_BLOCK=*) rex_block="${item#*=}" ;;
       esac
     done < "$d/environ" 2>/dev/null
-    [ -z "$rex_session" ] || [ -z "$rex_block" ] || pane="rex/$rex_session/$rex_block"
+    # By the block, never the session the process started in: a moved window's
+    # receipt names its current pane (lib/rex.sh rex_terminal_pane).
+    [ -z "$rex_block" ] || rex_pane="$(rex_terminal_pane "$rex_session" "$rex_block")"
+    [ -z "$rex_pane" ] || pane="$rex_pane"
     cand[$pid]="$sess" cand_pane[$pid]="$pane"
   done
   # ONE HOLDER, ONE ROW. OpenCode's launcher starts its TUI with the same
@@ -2803,7 +2806,7 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
 # rc 1 when a receipt is unreadable. Herdr agents carry no runtime pid in the
 # roster, so only Rex launches are checked.
 run_lane_duplicates() {
-  local f pid cwd d c anc hops top item pane rs rb
+  local f pid cwd d c anc hops top item pane rs rb rp
   local -A owner=() managed=() cand=()
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
@@ -2831,7 +2834,7 @@ run_lane_duplicates() {
       hops=$((hops+1))
     done
     [ "$top" = 1 ] || continue
-    d="$(_run_proc_root)/$pid" pane="-" rs="" rb=""
+    d="$(_run_proc_root)/$pid" pane="-" rs="" rb="" rp=""
     while IFS= read -r -d '' item; do
       case "$item" in
         HERDR_PANE_ID=*) pane="${item#*=}" ;;
@@ -2839,7 +2842,8 @@ run_lane_duplicates() {
         REX_BLOCK=*) rb="${item#*=}" ;;
       esac
     done < "$d/environ" 2>/dev/null
-    [ -z "$rs" ] || [ -z "$rb" ] || pane="rex/$rs/$rb"
+    [ -z "$rb" ] || rp="$(rex_terminal_pane "$rs" "$rb")"
+    [ -z "$rp" ] || pane="$rp"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${owner[${cand[$pid]}]%%$'\t'*}" "${cand[$pid]}" "${owner[${cand[$pid]}]#*$'\t'}" "$pid" \
       "$pane" "$(tr '\0\t\n' '   ' < "$d/cmdline" 2>/dev/null | sed 's/ *$//' | cut -c1-120)"
   done

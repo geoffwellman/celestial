@@ -39,6 +39,13 @@ unreported native conversation unless `--fresh` is given. Rex sessions appear
 alongside Herdr agents in Celestial's inventory (`cel agent list`, `cel fleet`,
 the dashboard), and Herdr's pane cleanup never closes a Rex terminal.
 
+A process is matched to its agent by its terminal's block, never by the session it was
+started in: Rex keeps a window's block when it moves the window to another session, so a
+runtime started before the move still names its old session in its environment, while
+its receipt holds the current pane. A shell in a Rex session that holds an agent's window
+(or a product's recorded session) is an agent's pane too, so `cel decide` does not take
+an answer from it as a person's.
+
 ## Agent classes
 
 Every agent on `cel agent list` has a class - how long it lives - shown
@@ -76,6 +83,10 @@ login shell a Rex server restart leaves in every terminal it restores (see
 it replaces is not live. Anything else there - a program in front of that
 shell, a background job under it, something Rex did not say - is left open,
 and the relaunch says what runs there.
+
+A reviewer or team member opened as a window of its product agent's session comes back
+the same way: in its own window, beside its old terminal, and its receipt keeps the window
+and the host it was opened for. Restarting it does not open a second session.
 
 If the new terminal never starts its runtime, it closes and the agent keeps
 running, and the command says so. If the new runtime dies right after, only

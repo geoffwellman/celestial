@@ -690,9 +690,9 @@ _box_ppid() { # <pid> -> its parent, from <proc>/<pid>/status
 # unreadable or bare: a build started by an agent's shell tool inherits the
 # agent's HERDR_PANE_ID, or its REX_SESSION and REX_BLOCK.
 _box_diag_pane() { # <pid> -> herdr pane id or rex/<session>/<block>
-  local p="$1" hops=0 item pane rs rb
+  local p="$1" hops=0 item pane rs rb rp
   while [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && [ "$hops" -lt 64 ]; do
-    pane="" rs="" rb=""
+    pane="" rs="" rb="" rp=""
     { while IFS= read -r -d '' item; do
         case "$item" in
           HERDR_PANE_ID=*) pane="${item#*=}" ;;
@@ -700,7 +700,8 @@ _box_diag_pane() { # <pid> -> herdr pane id or rex/<session>/<block>
           REX_BLOCK=*) rb="${item#*=}" ;;
         esac
       done < "$(_box_proc)/$p/environ"; } 2>/dev/null || true
-    [ -z "$rs" ] || [ -z "$rb" ] || pane="rex/$rs/$rb"
+    [ -z "$rb" ] || rp="$(rex_terminal_pane "$rs" "$rb")"
+    [ -z "$rp" ] || pane="$rp"
     if [ -n "$pane" ]; then printf '%s' "$pane"; return 0; fi
     p="$(_box_ppid "$p")" || return 1
     hops=$((hops + 1))
