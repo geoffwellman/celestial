@@ -59,7 +59,7 @@ case "$1" in
     done; shift
     (cd "$cwd" && exec setsid "$@") >/dev/null 2>&1 </dev/null &
     printf '%s\n' "$!" >> "$SRUN_STARTED"
-    printf '{"session_id":"session:test","initial_windows":[{"block_ids":["block:test"]}]}' ;;
+    printf '{"session_id":"session:test","initial_windows":[{"window_id":"window:test","block_ids":["block:test"]}]}' ;;
   ls) printf '{"sessions":[]}' ;;
   *) exit 1 ;;
 esac

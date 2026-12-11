@@ -443,10 +443,10 @@ YAML
   wip="refs/cel-step/$agent/feat-$(printf feat | sha256sum | cut -c1-8)-wip"
   assert_eq "$(git -C "$repo" rev-parse "$wip^")" "$tip" || { _ps_down; return 1; }
   assert_eq "$(git -C "$repo" show "$wip:g")" three || { _ps_down; return 1; }
-  # the product's agent, whose step ended before: its runtime, its session
+  # the product's agent, whose step ended before: its runtime, its product's session (named widget)
   # and the session it resumes, as they were
   kill -0 "$orch" 2>/dev/null && [ -f "$CEL_REX_STATE/widget-orch.json" ] || { echo "the product's agent was shut down"; _ps_down; return 1; }
-  assert_eq "$(jq -r '[.sessions[].label] | join(",")' "$FAKE_REX_DIR/state.json")" widget-orch || { _ps_down; return 1; }
+  assert_eq "$(jq -r '[.sessions[].label] | join(",")' "$FAKE_REX_DIR/state.json")" widget || { _ps_down; return 1; }
   assert_eq "$(jq -r '[.[] | .session] | join(",")' "$CEL_ORCH_SESSIONS")" "$RT/sessions/widget-orch.jsonl" || { _ps_down; return 1; }
   # and the shutdown itself takes no name but a step's own lane: asked for
   # the product's agent, its lead or a recurring job's agent, it refuses and
