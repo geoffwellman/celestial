@@ -4713,6 +4713,19 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     dry_envprefix="$(_run_gateway_env_mask "$runtime"; _run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
   fi
 
+  # A PRODUCT AGENT'S WINDOW OPENS IN ITS PRODUCT'S REX SESSION (lib/rex.sh
+  # _rex_product_open): the orchestrator, lead and lanes name their product, a
+  # reviewer the product its repo belongs to, a team member its team's product.
+  # Core names none and keeps a session of its own. The Rex launch, its restart
+  # and its dry run read it; a Herdr launch never does.
+  local _REX_PRODUCT="" _REX_TEAM=""
+  if [ "$session_backend" = rex ]; then
+    case "$role" in
+      orchestrator|lead) _REX_PRODUCT="$product" ;;
+      reviewer) _REX_PRODUCT="$(ws_product_of_repo "$wsdir" "$repo")" ;;
+      member) _REX_TEAM="$team"; _REX_PRODUCT="${product:-$(ws_product_of_repo "$wsdir" "$repo")}" ;;
+    esac
+  fi
   # The terminal host is independent of runtime/profile/model. Existing
   # sessions keep their host; selecting Rex affects new sessions only.
   if [ -n "$restart_pane" ]; then
@@ -4724,37 +4737,17 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     return $?
   fi
   if [ "$session_backend" = rex ]; then
-    # ONE SESSION GROUP PER PRODUCT: a reviewer or team member opens as a
-    # window (labelled with its alias, never focused) in its product agent's
-    # own Rex session - the team's lead (team.json `lead`), else <product>-orch
-    # - when that session is proven live (lib/rex.sh _rex_host_session);
-    # otherwise in a session of its own, as before, and says so.
-    local _REX_HOST="" _REX_TEAM="" host_session=""
-    case "$role" in
-      reviewer) _REX_HOST="$(cel_alias_norm "$(ws_product_of_repo "$wsdir" "$repo")-orch")" ;;
-      member)
-        _REX_TEAM="$team"
-        _REX_HOST="$(jq -r '.lead // "" | strings' "$MEMBER_DIR/team.json" 2>/dev/null)"
-        [ -n "$_REX_HOST" ] || _REX_HOST="$(cel_alias_norm "$product-orch")" ;;
-    esac
     if [ "$dry_run" = 1 ]; then
-      [ -z "$_REX_HOST" ] || host_session="$(_rex_host_session "$_REX_HOST" "$wsdir")" || host_session=""
       if [ -n "$sandbox" ]; then
         printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s ...), %s started in its tmux session\n' \
           "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" \
           "${sandbox_image:+ --image $sandbox_image}" "$runtime"
-        printf 'rex new %s --cwd %s --shell=none -- cel sandbox attach <id>\n' "$agent_name" "$cwd"
+        rex_launch_plan "$agent_name" "$cwd" "$label" "cel sandbox attach <id>"
         return 0
       fi
       # The exact line the private script runs, secret words masked.
       local dry_line; dry_line="$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)"
-      if [ -n "$host_session" ]; then
-        printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s%s>\n' \
-          "$host_session" "$agent_name" "$cwd" "$dry_line" "$(_run_dry_agent_args)"
-      else
-        [ -z "$_REX_HOST" ] || printf '(%s has no provable live Rex session: %s opens in a session of its own)\n' "$_REX_HOST" "$agent_name"
-        rex_launch_plan "$agent_name" "$cwd" "$label" "$dry_line$(_run_dry_agent_args)"
-      fi
+      rex_launch_plan "$agent_name" "$cwd" "$label" "$dry_line$(_run_dry_agent_args)"
       return 0
     fi
     # Set before the preflight: the runtime is the sandbox's, not this host's.

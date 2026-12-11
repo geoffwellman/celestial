@@ -484,7 +484,7 @@ test_rex_two_first_launches_of_a_product_share_one_session() {
   ( _sg_host widget-lead "$WS" widget ) &
   sleep 0.5
   [ ! -e "$FAKE_REX_DIR/calls" ] || { echo 'a launch reached Rex while the product lock was held'; cat "$FAKE_REX_DIR/calls"; wait; _sg_down; return 1; }
-  wait
+  wait || true
   assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
   host="$(_sg_field widget-orch .rex_session)"
   assert_eq "$(_sg_field widget-lead .rex_session)" "$host" || { _sg_down; return 1; }
