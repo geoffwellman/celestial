@@ -97,7 +97,7 @@ works there (`cel setup` repairs only the global node). Each check is bounded
 refused launch or a reinstall, and an agent `cel update` therefore skipped
 makes it exit non-zero.
 
-The current pins are Claude Code 2.1.300, omp 18.14.0, pi 1.4.0, codex
+The current pins are Claude Code 2.1.345, omp 19.5.0, pi 1.9.1, codex
 0.154.0, OpenCode 2.2.5 and agy 1.5.14 ([Runtimes](runtimes.md#runtimes)). `cel
 setup` keeps installed runtime versions; `cel update` moves pi to the latest
 release, beside the one running, and keeps OpenCode and agy at their pins on
