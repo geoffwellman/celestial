@@ -166,8 +166,10 @@ test_backlog_store_is_written_only_through_cel_backlog() {
     done
     _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f backlog.*')" "$r: rm -f backlog.* in the product folder" || { rm -rf "$T"; return 1; }
     _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the product folder" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f backlog.arch*')" "$r: rm -f backlog.arch* in the product folder" || { rm -rf "$T"; return 1; }
     _deny "$(_GUARD_CWD="$T" guard_classify "$r" 'cd .cel/products/widget && truncate -s0 backlog.yaml')" "$r: cd, then truncate" || { rm -rf "$T"; return 1; }
     _deny "$(guard_classify_path "$r" "$B/backlog.yaml")" "$r edits the store" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$B/backlog.archive.yaml")" "$r edits the archive" || { rm -rf "$T"; return 1; }
     _deny "$(_GUARD_CWD="$B" guard_classify_path "$r" backlog.yaml)" "$r edits the store, relative" || { rm -rf "$T"; return 1; }
     assert_eq "$(guard_classify "$r" "cat $B/backlog.yaml")" allow
     assert_eq "$(guard_classify "$r" "yq . $B/backlog.yaml")" allow

@@ -1565,13 +1565,18 @@ _guard_backlog_target() { # <word> <dirs, tab-separated> -> 0 when the word reac
   [[ "$w" =~ \.cel/products/[^/[:space:]]+/backlog\. ]] && return 0
   for d in "${ds[@]}"; do
     if [[ "$w" == *[\*\?\[]* ]]; then
-      # a glob: its folder resolved, its last component matched against the store's name
+      # a glob: its folder resolved, its last component matched against every store
+      # file's name (the working file, its archive, lock, log and cache)
       head="${w%/*}" last="${w##*/}"
       [[ "$w" == */* ]] || head=.
       [[ "$head" != *[\*\?\[\$\`]* ]] || continue
       _guard_norm "$d" "$head" || continue
-      # shellcheck disable=SC2053 # the component is a pattern on purpose
-      [[ "$_GN" =~ /\.cel/products/[^/]+$ ]] && [[ backlog.yaml == $last ]] && return 0
+      [[ "$_GN" =~ /\.cel/products/[^/]+$ ]] || continue
+      local f
+      for f in backlog.yaml backlog.archive.yaml backlog.lock backlog.log.jsonl backlog.cache.json; do
+        # shellcheck disable=SC2053 # the component is a pattern on purpose
+        [[ $f == $last ]] && return 0
+      done
       continue
     fi
     _guard_norm "$d" "$w" || continue
