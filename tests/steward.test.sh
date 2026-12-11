@@ -40,22 +40,14 @@ _steward_reading_fresh() {
     > "$d/quota-reading.json"
 }
 
-# How many `cel quota --refresh-if-due` reads are running that this cache directory
-# started, counted by their ROOT process: a read forks subshells (command
-# substitutions) that share its command line and environment, so a process whose
-# parent is also such a process belongs to that read. Asked of /proc, never waited for.
-_steward_refreshes_alive() { # <cache dir>
-  local p pid ppid ids=" " n=0
-  local -a found=()
+# How many reads are queued behind the refresh lock. A read a tick started while
+# another held the lock waits in `flock -w 120`; the first read's own flock has
+# exited by then, so a queued one is a second read. Asked of /proc, never waited for.
+_steward_reads_queued() { # <cache dir>
+  local p n=0
   for p in /proc/[0-9]*; do
-    pid="${p#/proc/}"
-    case "$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" in *"quota --refresh-if-due"*) ;; *) continue ;; esac
-    grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null || continue
-    found+=("$pid"); ids+="$pid "
-  done
-  for pid in "${found[@]}"; do
-    ppid="$({ sed 's/.*) //' "/proc/$pid/stat" | awk '{print $2}'; } 2>/dev/null)"
-    case "$ids" in *" $ppid "*) ;; *) n=$((n + 1)) ;; esac
+    case "$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" in "flock -w 120 "*) ;; *) continue ;; esac
+    grep -qzxF -- "CEL_CACHE=$1" "$p/environ" 2>/dev/null && n=$((n + 1))
   done
   printf '%s' "$n"
 }
@@ -429,13 +421,14 @@ test_steward_raises_no_pool_item_while_pools_are_not_applied() {
 # step asks quota_refresh_behind, and one `cel quota --refresh-if-due` starts
 # behind the tick's answer. The fixture's HOME holds the credentials and the stub
 # stands for both providers, so that read reaches only the stub, and the reading
-# it publishes carries the stub's windows. A second tick while the read holds the
-# lock starts none; once it has finished, exactly one read's requests went out.
+# it publishes carries the stub's windows. A second tick, made while the first read
+# still holds the lock, starts a read that waits behind it: none is queued. Once the
+# first has finished, one read's requests went out.
 test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs() {
   have flock || return 0
   _quota_setup
   _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)"
-  printf '1500\n' > "$T/delay"
+  printf '3000\n' > "$T/delay"
   export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
   mkdir -p "$T/alpha" "$CEL_INBOX_DIR"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
@@ -447,16 +440,14 @@ test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs(
   printf 'providers: {}\n' > "$T/manifest.yaml"
   export CEL_MANIFEST="$T/manifest.yaml"
   local lock="$CEL_CACHE/quota-refresh.lock" reading="$CEL_CACHE/quota-reading.json" i=0
-  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 0 || return 1
   _step subscriptions >/dev/null 2>&1
   _steward_wait_lock_held "$lock" || { echo "the first tick started no read"; return 1; }
-  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 1 || return 1
   _step subscriptions >/dev/null 2>&1
-  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 1 || return 1
-  while [ "$i" -lt 300 ] && { [ ! -s "$reading" ] || [ "$(_steward_refreshes_alive "$CEL_CACHE")" != 0 ]; }; do
-    i=$((i + 1)); sleep 0.1
-  done
-  assert_eq "$(_steward_refreshes_alive "$CEL_CACHE")" 0 || return 1
+  # the negative's own wait: a second read started by the second tick has this long to queue
+  sleep 2
+  if flock -n "$lock" true 2>/dev/null; then echo "the first read had finished before the second tick"; return 1; fi
+  assert_eq "$(_steward_reads_queued "$CEL_CACHE")" 0 || return 1
+  while [ "$i" -lt 300 ] && [ ! -s "$reading" ]; do i=$((i + 1)); sleep 0.1; done
   assert_eq "$(jq -c '[.doc.subscriptions[].windows[].used_pct] | sort' "$reading")" '[9,16,16,41,41,62]' || return 1
   # one read: a request for each Claude login and for the Codex one
   assert_eq "$(wc -l < "$T/hits" | tr -d ' ')" 3
