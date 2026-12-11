@@ -179,6 +179,11 @@ test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
   W="$(_rr_field widget-pr-7-review .rex_window)"; oldblock="$(_rr_field widget-pr-7-review .rex_block)"
   oldpid="$(_rr_field widget-pr-7-review .pid)"; pane="$(_rr_field widget-pr-7-review .pane_id)"
   wl="$(_rr_topology "$S" | grep "^$W ")"; wl="${wl% "$oldblock"}"
+  # Its dry run plans the same: beside its old terminal in its own window.
+  out="$(rex_launch_plan widget-pr-7-review "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer" "$pane" 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "rex split -s $S -b $oldblock " || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "comes back in its window $W of Rex session $S" || { echo "$out"; _rr_down; return 1; }
   calls="$(wc -l < "$FAKE_REX_DIR/calls")"
   out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_REPLACE="$pane" \
     _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \

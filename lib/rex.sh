@@ -695,9 +695,9 @@ _rex_close_old_block() { # <session> <window> <block> <receipt|"">
 # launch makes (_rex_place), asked of Rex read-only. <replace>: the pane of
 # the live agent a restart replaces.
 rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
-  local name="$1" cwd="$2" label="$3" what="$4" replace="${5:-}" prev ps pb rc=4 before=""
+  local name="$1" cwd="$2" label="$3" what="$4" replace="${5:-}" prev ps pb ph rc=4 before=""
   if prev="$(_rex_prev_session "$(_rex_file "$name")" "$name")"; then
-    IFS=$'\t' read -r ps pb <<<"$prev"
+    IFS=$'\t' read -r ps pb ph <<<"$prev"
     rc=0; _rex_place "$ps" "$pb" --autostart=false || rc=$?
   fi
   case "$rc" in
