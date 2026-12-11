@@ -174,27 +174,34 @@ _run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> 
   [ -z "$sandboxed" ] || die "cel agent start --sandbox: $agent is an omp agent with pools applied, and its subagents' pool roles cannot be carried into a sandbox yet - nothing was made"
   gateway_pool_for "$ws" "$model" "$want" "$over" "$where" \
     || die "cel agent start: the subagents of $agent need a pool: $GATEWAY_POOL_VETO - nothing was launched"
-  local pool="$GATEWAY_POOL" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp models
+  local pool="$GATEWAY_POOL" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp models claude=() pair
   if [ -f "$box" ]; then
     map="$(yq -c '.modelRoles // {}' "$box" 2>/dev/null)" \
       && jq -e 'type == "object" and all(.[]; type == "string")' <<<"$map" >/dev/null \
       || die "cel agent start: $box: modelRoles must map each role to a model - nothing was launched"
   fi
   [ "$(jq length <<<"$map")" -gt 0 ] || return 0
+  # Only the Claude roles are pool-served: omp deep-merges the overlay, so a role
+  # it does not name (the Codex ones) keeps the box's own model, unchanged.
+  while IFS=$'\t' read -r role value; do
+    bare="$(gateway_model_bare_id "${value%%:*}")"
+    case "$bare" in claude-*) claude+=("$role"$'\t'"$value") ;; esac
+  done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$map")
+  # No Claude role: no overlay is written and the launch passes no --config.
+  [ "${#claude[@]}" -gt 0 ] || return 0
   # Every Claude role the overlay names must be one the pool serves: a missing
   # one is refused here by name, not at the subagent's first call.
   models="$(_gateway_models_json_raw)" || die "cel agent start: the subagent roles of $agent: the gateway's models could not be read - nothing was launched"
-  while IFS=$'\t' read -r role value; do
+  for pair in "${claude[@]}"; do
+    IFS=$'\t' read -r role value <<<"$pair"
     base="${value%%:*}"; suffix=""
     [ "$base" = "$value" ] || suffix=":${value#*:}"
     bare="$(gateway_model_bare_id "$base")"
-    case "$bare" in claude-*)
-      jq -e --arg m "$pool/$bare" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
-        || die "cel agent start: the subagent role $role of $agent is $pool/$bare, which the gateway does not serve in pool $pool (cel gateway status) - nothing was launched"
-      value="$GATEWAY_OMP_PROVIDER/$pool/$bare$suffix" ;;
-    esac
+    jq -e --arg m "$pool/$bare" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
+      || die "cel agent start: the subagent role $role of $agent is $pool/$bare, which the gateway does not serve in pool $pool (cel gateway status) - nothing was launched"
+    value="$GATEWAY_OMP_PROVIDER/$pool/$bare$suffix"
     roles+="  $role: $(jq -Rn --arg v "$value" '$v')"$'\n'
-  done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$map")
+  done
   file="$(_rex_subagent_overlay "$(_rex_file "$agent")")"
   if [ "$dry" -eq 0 ]; then
     mkdir -p "$(dirname "$file")" || die "cel agent start: cannot make $(dirname "$file") - nothing was launched"

@@ -1156,7 +1156,6 @@ test_a_pi_launch_subagents_inherit_its_parent_pool_model() {
 # launch is refused by name, before any roles file is written or a pane starts.
 test_a_subagent_overlay_is_refused_when_the_gateway_models_cannot_be_read() {
   _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
-  printf 'runtime: { orchestrator: omp }\n' >>"$T/workspace.yaml"
   cat >"$GWT/gwstub" <<'EOS'
 #!/usr/bin/env bash
 case "$1" in
@@ -1165,8 +1164,7 @@ case "$1" in
 esac
 EOS
   chmod +x "$GWT/gwstub"
-  ( cd "$T" && cmd_run orchestrator --repo widget ) >"$T/launch.out" 2>&1 \
-    && { echo "a launch whose gateway models could not be read was admitted"; _subagent_clean; return 1; }
+  _subagent_launch gomp && { echo "a launch whose gateway models could not be read was admitted"; _subagent_clean; return 1; }
   assert_contains "$(cat "$T/launch.out")" "the gateway's models could not be read - nothing was launched" \
     || { cat "$T/launch.out"; _subagent_clean; return 1; }
   ! grep -q 'agent start' "$T/herdr.log" || { echo "a pane was started"; _subagent_clean; return 1; }

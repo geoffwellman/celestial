@@ -1005,14 +1005,14 @@ _rex_stop_receipt() { # <receipt>
   local f="$1" session block window i
   # A retained terminal may have been repurposed after its runtime exited.
   # Without the original PID identity, clear bookkeeping only.
-  if ! _rex_live "$f"; then rm -f "$f"; return 0; fi
+  if ! _rex_live "$f"; then rm -f "$f" "$(_rex_subagent_overlay "$f")"; return 0; fi
   IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
   # Only this terminal closes, scoped to its recorded window when there is
   # one: never the session, which may hold a product's whole team or tabs
   # the owner added; an empty session shell is left intact too. (A window
   # whose last block closes goes with it.)
   _rex_cli block close -s "$session" ${window:+-w "$window"} "$block" || return 1
-  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; _rex_product_settle "$session"; return 0; }; sleep 0.1; done
+  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f" "$(_rex_subagent_overlay "$f")"; _rex_product_settle "$session"; return 0; }; sleep 0.1; done
   return 1
 }
 # A RELAUNCH IS UP ONCE ITS RUNTIME HAS CLEARED ITS OWN ADMISSION, not when
