@@ -20,6 +20,7 @@ _rex_state() {
 _rex_close_leases() {
   [ -z "${_RUN_ADMISSION_FD:-}" ] || exec {_RUN_ADMISSION_FD}>&-
   [ -z "${_REX_LAUNCH_FD:-}" ] || exec {_REX_LAUNCH_FD}>&-
+  [ -z "${_REX_PRODUCT_FD:-}" ] || exec {_REX_PRODUCT_FD}>&-
   [ -z "${_REX_GEN_FD:-}" ] || exec {_REX_GEN_FD}>&-
 }
 # A call made under a deadline (_REX_DEADLINE_MS, epoch milliseconds) gets
@@ -47,12 +48,12 @@ _rex_live() { # record -> prove this is the same process, not a reused PID
   [ -n "$pid" ] && [ -n "$start" ] && [ "$(_rex_pid_start "$pid")" = "$start" ]
 }
 
-# WHERE A MANAGED AGENT'S TERMINAL LIVES. A product agent (and core, a lane)
-# owns the session it opened: rex_scope "session". A reviewer or team
-# member opens a WINDOW in its product agent's session instead - rex_scope
-# "window", with rex_window and rex_host (that product agent) - so a product's
-# whole team is one Rex session group. Either way the agent's own terminal is
-# rex_block.
+# WHERE A MANAGED AGENT'S TERMINAL LIVES. A product agent - its orchestrator,
+# lead, lanes, PR reviewers and team members - opens a WINDOW named for the
+# agent in its product's Rex session (_rex_product_open): rex_scope "window",
+# with rex_window, rex_host (that session's label) and product. Core keeps a
+# session of its own: rex_scope "session". Either way the agent's own terminal
+# is rex_block.
 # A MISSING rex_scope IS "session", deliberately: every receipt written before
 # scopes existed - each live product agent's and reviewer's - has none, and
 # each of them did open a session of its own. Refusing them would hide every
@@ -150,6 +151,79 @@ _rex_product_settle_locked() { # <record> <session>; the caller holds the record
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 0
   jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) == null' <<<"$j" >/dev/null 2>&1 && rm -f -- "$f"
   return 0
+}
+
+# THE PRODUCT SESSION'S LABEL: the product alone, or <workspace>/<product> when
+# another workspace's product session already has that label.
+_rex_product_label() { # <workspace> <product> -> label
+  local f
+  for f in "$(_rex_product_dir)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -e --arg w "$1" --arg p "$2" '.label == $p and .workspace != $w' "$f" >/dev/null 2>&1 \
+      && { printf '%s/%s' "$1" "$2"; return 0; }
+  done
+  printf '%s' "$2"
+}
+# A PRODUCT AGENT'S WINDOW OPENS IN ITS PRODUCT'S SESSION. Under the product's
+# record lock (product-sessions/<ws>__<product>.lock: the lock _rex_product_settle
+# takes, so nothing here settles while holding it) the session the record names
+# is joined when Rex still lists it; otherwise a new session, named for the
+# product, is opened and recorded. A session that no record names is never
+# joined. Sets _REX_PO_SESSION, _REX_PO_LABEL, _REX_PO_WINDOW and _REX_PO_BLOCK.
+# 0 opened; 1 Rex did not acknowledge the open (inspect before a retry); 2 Rex
+# did not answer whether the recorded session is there, so nothing opened; 3 the
+# window opened but its record could not be written.
+_rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words...]
+  local ws="$1" product="$2" name="$3" cwd="$4" script="$5" key rec psess j resp lk rc=0 listed=0
+  shift 5
+  _REX_PO_SESSION="" _REX_PO_LABEL="" _REX_PO_WINDOW="" _REX_PO_BLOCK=""
+  key="${ws}__${product}"; rec="$(_rex_product_dir)/$key.json"
+  mkdir -p "$(_rex_product_dir)"; chmod 700 "$(_rex_product_dir)"
+  exec {lk}>"$(_rex_product_dir)/$key.lock" || return 2
+  flock -w 60 "$lk" || { exec {lk}>&-; return 2; }
+  _REX_PRODUCT_FD="$lk"
+  psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
+  if [ -n "$psess" ]; then
+    if ! j="$(_rex_cli ls --json 2>/dev/null)"; then rc=2
+    elif jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1; then listed=1
+    fi
+  fi
+  if [ "$rc" = 0 ] && [ "$listed" = 1 ]; then
+    _REX_PO_SESSION="$psess"; _REX_PO_LABEL="$(jq -r '.label // empty' "$rec" 2>/dev/null || true)"
+    resp="$(_rex_cli window new -s "$psess" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${@+"$@"} /bin/bash "$script")" \
+      && _REX_PO_WINDOW="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" \
+      && _REX_PO_BLOCK="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" || rc=1
+  elif [ "$rc" = 0 ]; then
+    _REX_PO_LABEL="$(_rex_product_label "$ws" "$product")"
+    resp="$(_rex_cli new "$_REX_PO_LABEL" --window "$name" --cwd "$cwd" --shell=none --keep-open --json -- ${@+"$@"} /bin/bash "$script")" \
+      && _REX_PO_SESSION="$(jq -er '.session_id' <<<"$resp")" \
+      && _REX_PO_BLOCK="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$resp")" \
+      && _REX_PO_WINDOW="$(jq -er '.initial_windows[0].window_id | select(type == "string" and length > 0)' <<<"$resp")" || rc=1
+    if [ "$rc" = 0 ] && ! rex_product_session_write "$ws" "$product" "$_REX_PO_SESSION" "$_REX_PO_LABEL" created; then rc=3; fi
+  fi
+  exec {lk}>&-; _REX_PRODUCT_FD=""
+  return "$rc"
+}
+# WHAT A PRODUCT AGENT'S WINDOW WOULD DO, for a dry run: the door _rex_product_open
+# takes, read from the record and from Rex without changing either.
+_rex_product_plan() { # <name> <workspace> <product> <cwd> <script-line>
+  local name="$1" ws="$2" product="$3" cwd="$4" what="$5" rec psess j
+  rec="$(_rex_product_dir)/${ws}__${product}.json"
+  psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
+  if [ -n "$psess" ]; then
+    if ! j="$(_rex_cli --autostart=false ls --json 2>/dev/null)"; then
+      printf '(Rex did not answer whether the %s product session %s is there: the launch asks again, and refuses rather than open a second one)\n' "$product" "$psess"
+      return 0
+    fi
+    if jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1; then
+      printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$psess" "$name" "$cwd" "$what"
+      printf '(%s joins the %s product session, which keeps its id and other windows)\n' "$name" "$(jq -r '.label // ""' "$rec")"
+      return 0
+    fi
+  fi
+  printf 'rex new %s --window %s --cwd %s --shell=none --keep-open -- <private launch script: %s>\n' \
+    "$(_rex_product_label "$ws" "$product")" "$name" "$cwd" "$what"
+  printf '(the %s product session opens for %s and is recorded)\n' "$product" "$name"
 }
 
 # THE AGENT RUNTIMES, by argv[0], or argv[1] for a script node or bun runs;
@@ -310,31 +384,6 @@ rex_native_session_valid() { # runtime native id
 # in-process subagents, and a separate process fails the reporter-PID check.
 native_session_is_subagent() { # native session -> 0 for a subagent transcript
   case "$1" in /*/*.jsonl) [ -f "${1%/*}.jsonl" ] ;; *) return 1 ;; esac
-}
-
-# THE HOST SESSION A REVIEWER OR TEAM MEMBER JOINS: the session its product
-# agent opened, and only when that is proven the same way any managed agent
-# is - its own receipt (name, workspace, a product-agent role, a session of its
-# own), its exact runtime generation live (PID + start time), and Rex itself
-# reporting that runtime as the child of the receipt's terminal in that
-# session. Anything less prints nothing, and the caller opens a session of its
-# own as before: a window is never put into a session nobody can vouch for.
-_rex_host_session() { # <host-agent> <wsdir> -> its session id
-  local host="$1" ws="$2" f s b pid info
-  [ -n "$host" ] && [ -n "$ws" ] || return 1
-  f="$(_rex_file "$host")"
-  [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" || return 1
-  jq -e --arg n "$host" --arg w "$ws" ".name == \$n and .backend == \"rex\" and .workspace == \$w
-    and (.role == \"solo\" or .role == \"orchestrator\")
-    and (.rex_session | type == \"string\" and length > 0) and (.rex_block | type == \"string\" and length > 0)
-    and .pane_id == (\"rex/\" + .rex_session + \"/\" + .rex_block)
-    and $_REX_SCOPE_JQ and (.rex_scope // \"session\") == \"session\"" "$f" >/dev/null 2>&1 || return 1
-  IFS=$'\t' read -r s b pid < <(jq -r '[.rex_session, .rex_block, (.pid | tostring)] | @tsv' "$f")
-  info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -b "$b" 2>/dev/null)" || return 1
-  jq -e --argjson p "$pid" '.child.pid == $p' <<<"$info" >/dev/null 2>&1 || return 1
-  # Still that same generation after Rex answered.
-  _rex_live "$f" || return 1
-  printf '%s' "$s"
 }
 
 # THE NATIVE SESSION A LAUNCH NAMES, proven before anything is created: an
@@ -508,20 +557,17 @@ _rex_agent_scope() { # <agent name>
 }
 
 # ── a relaunch comes back where it was ───────────────────────────────────────
-# A RELAUNCH COMES BACK INTO THE SESSION ITS AGENT ALREADY HAS. A product
-# agent's session also holds its reviewers' and team members' windows (and
-# whatever the owner added), so it outlives the agent's own terminal: a
-# relaunch that opened `rex new <name>` left two sessions with one label, the
-# owner's attached client on the old one, and the agent seemingly gone. So
-# when this agent's previous receipt - the live one a restart replaces, or a
-# dead one whose kept-open terminal is still there - names a session of its
-# own that Rex still has, the new runtime opens there: split beside its old
-# terminal, in the agent's own window, which keeps its id and label; the old
-# terminal closes only after the new one has started (the window is never
-# left empty, so Rex never closes it), and before the new runtime starts (the
-# script waits for the receipt), so two runtimes never share one session
-# file. Its old terminal gone, it gets a new window in that session. Only a
-# session that is gone gets a new one - and that is said.
+# A RELAUNCH COMES BACK WHERE ITS TERMINAL IS. When this agent's previous receipt
+# - the live one a restart replaces, or a dead one whose kept-open terminal is
+# still there - names a terminal Rex still has, the new runtime opens beside it:
+# split in the same window (a product agent's) or session, which keep their ids
+# and labels. The old terminal closes only after the new one has started (the
+# window is never left empty, so Rex never closes it), and before the new runtime
+# starts (the script waits for the receipt), so two runtimes never share one
+# session file. An agent still in a session of its own stays in it. With no live
+# terminal, a product agent opens in its product's session, and an agent with no
+# product gets a new window in the session it had, if Rex still has it; a session
+# that is gone gets a new one, and that is said.
 # A window-scoped receipt names its terminal in its window of the host's
 # session: the window stays the host's, so the host comes back with it (the
 # third field, empty for a session of its own).
@@ -692,36 +738,43 @@ _rex_close_old_block() { # <session> <window> <block> <receipt|"">
 }
 
 # WHAT A LAUNCH WOULD DO WITH ITS TERMINAL, for a dry run: the placement the
-# launch makes (_rex_place), asked of Rex read-only. <replace>: the pane of
-# the live agent a restart replaces.
+# launch makes (_rex_place, then a product agent's door, _rex_product_plan), asked
+# of Rex read-only. <replace>: the pane of the live agent a restart replaces.
 rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
   local name="$1" cwd="$2" label="$3" what="$4" replace="${5:-}" prev ps pb ph rc=4 before=""
   if prev="$(_rex_prev_session "$(_rex_file "$name")" "$name")"; then
     IFS=$'\t' read -r ps pb ph <<<"$prev"
     rc=0; _rex_place "$ps" "$pb" --autostart=false || rc=$?
   fi
+  if [ "$rc" = 0 ] && [ -n "$_REX_PT_B" ]; then
+    printf 'rex split -s %s -b %s --cwd %s --shell=none --focus=false -- <private launch script: %s>; rex block close -s %s -w %s %s\n' \
+      "$ps" "$_REX_PT_B" "$cwd" "$what" "$ps" "$_REX_PT_W" "$_REX_PT_B"
+    printf '(in place: %s comes back in its window %s of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$_REX_PT_W" "$ps"
+    return 0
+  fi
   case "$rc" in
-    0)
-      if [ -n "$_REX_PT_B" ]; then
-        printf 'rex split -s %s -b %s --cwd %s --shell=none --focus=false -- <private launch script: %s>; rex block close -s %s -w %s %s\n' \
-          "$ps" "$_REX_PT_B" "$cwd" "$what" "$ps" "$_REX_PT_W" "$_REX_PT_B"
-        printf '(in place: %s comes back in its window %s of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$_REX_PT_W" "$ps"
-      else
-        printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$ps" "$label" "$cwd" "$what"
-        printf '(in place: %s comes back in a new window of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$ps"
-      fi
-      return 0 ;;
     1) printf '(Rex session %s of %s is gone: it opens in a new session)\n' "$ps" "$name" ;;
-    2) printf '(Rex did not answer whether session %s of %s is still there: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" ;;
+    2) [ -n "${_REX_PRODUCT:-}" ] || printf '(Rex did not answer whether session %s of %s is still there: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" ;;
   esac
+  if [ -n "${_REX_PRODUCT:-}" ]; then
+    [ -z "$replace" ] || printf '(the agent it replaces stops first: rex block close <owned terminal>)\n'
+    _rex_product_plan "$name" "$(ws_name "${wsdir:-$cwd}")" "$_REX_PRODUCT" "$cwd" "$what"
+    return 0
+  fi
+  if [ "$rc" = 0 ]; then
+    printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$ps" "$label" "$cwd" "$what"
+    printf '(in place: %s comes back in a new window of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$ps"
+    return 0
+  fi
   [ -z "$replace" ] || before="rex block close <owned terminal>; $before"
-  printf '%srex new %s --cwd %s --shell=none -- <private launch script: %s>\n' "$before" "$name" "$cwd" "$what"
+  printf '%srex new %s --cwd %s --window %s --shell=none --keep-open -- <private launch script: %s>\n' "$before" "$name" "$cwd" "$label" "$what"
 }
 
-# Callers name the product agent whose session a reviewer or member joins in
-# _REX_HOST (and a member's feature in _REX_TEAM); without one the agent opens
-# a session of its own - or comes back into the one it has (above). An agent
-# in a sandbox (cel agent start --sandbox) names its
+# A product agent names its product in _REX_PRODUCT (a member's team in
+# _REX_TEAM): its window opens in that product's Rex session, joined or opened
+# under the product's record lock (_rex_product_open). Without one the agent
+# opens a session of its own - or comes back into the one it has (above). An
+# agent in a sandbox (cel agent start --sandbox) names its
 # sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
 # agent's runtime being inside, so no runtime line and no native session here.
 # The launch takes the value and clears it, in the caller's scope and in the
@@ -740,7 +793,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     _rex_launch_native "$rt" "$cwd" "$@"
     native="$_REX_NATIVE"
   fi
-  local d file script resp session block pid start bin window="" host="${_REX_HOST:-}" host_session=""
+  local d file script resp session block pid start bin window="" host="" product="${_REX_PRODUCT:-}"
   local prev="" ps="" pb="" ph="" place=4 inplace=0 old="" still=""
   local -a _REX_SCOPE=()
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
@@ -751,11 +804,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   local _REX_LAUNCH_FD="$lock"
   _rex_preflight "$name" "$rt" "$replace"
   [ -z "$replace" ] || still=" - $name was NOT stopped and still runs in $replace"
-  if [ -n "$host" ]; then
-    host_session="$(_rex_host_session "$host" "${wsdir:-$cwd}")" \
-      || c_warn "Rex: $host has no live session Celestial can prove is its own - $name opens in a session of its own"
-  fi
-  if [ -z "$host_session" ] && prev="$(_rex_prev_session "$file" "$name")"; then
+  if prev="$(_rex_prev_session "$file" "$name")"; then
     IFS=$'\t' read -r ps pb ph <<<"$prev"
     place=0; _rex_place "$ps" "$pb" || place=$?
     case "$place" in
@@ -787,29 +836,47 @@ _rex_launch() { # name runtime cwd label envprefix args...
   } > "$script"
   printf '%s\n' "$script" > "$file.pending"; chmod 600 "$file.pending"
   _rex_agent_scope "$name"
-  if [ -n "$host_session" ]; then
-    if ! resp="$(_rex_cli window new -s "$host_session" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
-      die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $host_session before retrying ($name)"
-    fi
-    session="$host_session"
-    window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no window identity'
-    block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no terminal identity'
-  elif [ "$place" = 0 ]; then
-    # In place, the window stays with the host it was opened for (empty for a
-    # session of its own): the receipt keeps the scope it had.
+  if [ "$place" = 0 ] && [ -n "$_REX_PT_B" ]; then
+    # In place: the new terminal splits beside the old one, in the window (or
+    # session) it came from, which keeps the host it was opened for (empty for a
+    # session of its own). A timeout can have opened the terminal: the pending
+    # markers stay and a blind retry is refused, as for a new session.
     host="$ph"
-    # A timeout can have opened the terminal: the pending markers stay and a
-    # blind retry is refused, as for a new session.
-    if [ -n "$_REX_PT_B" ]; then
-      resp="$(_rex_cli split -s "$ps" -b "$_REX_PT_B" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
-        || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
-      window="$_REX_PT_W"
-    else
-      resp="$(_rex_cli window new -s "$ps" "$label" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
-        || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
-      window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" \
-        || { _rex_unreplace "$old" "$file"; die "Rex returned no window identity$still"; }
+    resp="$(_rex_cli split -s "$ps" -b "$_REX_PT_B" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
+      || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
+    window="$_REX_PT_W"
+    block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" \
+      || { _rex_unreplace "$old" "$file"; die "Rex returned no terminal identity$still"; }
+    session="$ps"; inplace=1
+  elif [ -n "$product" ]; then
+    # A product agent's window: the product's session, joined or opened under its
+    # record lock. The agent it replaces stops first, as for a session of its own.
+    if [ -n "$old" ]; then
+      if ! _rex_stop_receipt "$old"; then
+        _rex_unreplace "$old" "$file"; rm -f -- "$file.pending" "$script"
+        die "cel agent start: could not stop Rex terminal $replace"
+      fi
+      old=""
     fi
+    local po=0
+    _rex_product_open "$(ws_name "${wsdir:-$cwd}")" "$product" "$name" "$cwd" "$script" ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} || po=$?
+    case "$po" in
+      0) ;;
+      2) # Rex did not answer before anything was opened: no terminal to find, so
+         # the pending marker goes and a retry is safe.
+         rm -f -- "$file.pending" "$file.pid" "$script"
+         die "cel agent start: Rex did not say whether $product's session is there; refusing to open a second one for $name. Nothing was opened - retry once Rex answers (rex ls)" ;;
+      3) die "cel agent start: $name opened in $product's Rex session, but its record could not be written; inspect rex ls before retrying ($name)" ;;
+      *) die "cel agent start: Rex launch was not acknowledged; inspect rex ls before retrying ($name)" ;;
+    esac
+    session="$_REX_PO_SESSION"; window="$_REX_PO_WINDOW"; block="$_REX_PO_BLOCK"; host="$_REX_PO_LABEL"
+  elif [ "$place" = 0 ]; then
+    # No product (core, a direct agent): a window in its own session, as before.
+    host="$ph"
+    resp="$(_rex_cli window new -s "$ps" "$label" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
+      || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
+    window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" \
+      || { _rex_unreplace "$old" "$file"; die "Rex returned no window identity$still"; }
     block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" \
       || { _rex_unreplace "$old" "$file"; die "Rex returned no terminal identity$still"; }
     session="$ps"; inplace=1
@@ -893,9 +960,10 @@ _rex_launch() { # name runtime cwd label envprefix args...
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
-    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
+    --arg window "$window" --arg host "$host" --arg product "$product" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
+      | if $product != "" then .product=$product else . end
       | if $window != "" then .rex_window=$window else . end
       | if $reap != "" then .rex_reap=$reap else . end
       | if $team != "" then .team=$team else . end
@@ -906,8 +974,10 @@ _rex_launch() { # name runtime cwd label envprefix args...
   mv "$tmp" "$file"; rm -f "$file.pid" "$file.pending"
   exec {lock}>&-
   _REX_PANE="rex/$session/$block"
-  if [ -n "$host" ]; then
-    printf 'Rex window: %s in %s'"'"'s session %s\nTerminal: %s\n' "$window" "$host" "$session" "$block"
+  if [ "$inplace" = 0 ] && [ -n "$product" ]; then
+    printf 'Rex window: %s in the %s product session %s\nTerminal: %s\n' "$name" "$product" "$session" "$block"
+  elif [ -n "$host" ]; then
+    printf 'Rex window: %s in Rex session %s\nTerminal: %s\n' "$window" "$session" "$block"
   else
     printf 'Rex session: %s\nTerminal: %s\n' "$session" "$block"
   fi

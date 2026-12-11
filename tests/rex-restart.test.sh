@@ -140,7 +140,7 @@ test_rex_restart_with_its_session_alive_comes_back_in_place() {
   block="$(_rr_field widget-orch .rex_block)"
   [ "$block" != "$oldblock" ] || { echo 'no new terminal'; _rr_down; return 1; }
   assert_eq "$(_rr_field widget-orch '[.rex_session, .rex_window, .rex_scope, .rex_reap, .pane_id] | @tsv')" \
-    "$(printf '%s\t%s\tsession\tblock\trex/%s/%s' "$session" "$window" "$session" "$block")" || { _rr_down; return 1; }
+    "$(printf '%s\t%s\twindow\tblock\trex/%s/%s' "$session" "$window" "$session" "$block")" || { _rr_down; return 1; }
   # one session; its own window kept, now holding only the new terminal
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
   assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $block" || { _rr_down; return 1; }
@@ -172,10 +172,10 @@ test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
   out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
   _rr_idle widget-orch || { _rr_down; return 1; }
   S="$(_rr_field widget-orch .rex_session)"
-  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_HOST=widget-orch \
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_PRODUCT=widget \
     _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
     || { echo "$out"; _rr_down; return 1; }
-  assert_contains "$out" "in widget-orch's session $S" || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "in the widget product session $S" || { echo "$out"; _rr_down; return 1; }
   W="$(_rr_field widget-pr-7-review .rex_window)"; oldblock="$(_rr_field widget-pr-7-review .rex_block)"
   oldpid="$(_rr_field widget-pr-7-review .pid)"; pane="$(_rr_field widget-pr-7-review .pane_id)"
   wl="$(_rr_topology "$S" | grep "^$W ")"; wl="${wl% "$oldblock"}"
@@ -185,7 +185,7 @@ test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
   assert_contains "$out" "rex split -s $S -b $oldblock " || { echo "$out"; _rr_down; return 1; }
   assert_contains "$out" "comes back in its window $W of Rex session $S" || { echo "$out"; _rr_down; return 1; }
   calls="$(wc -l < "$FAKE_REX_DIR/calls")"
-  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_REPLACE="$pane" \
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_PRODUCT=widget _REX_REPLACE="$pane" \
     _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
     || { echo "$out"; _rr_down; return 1; }
   _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo "$out"; echo 'the reviewer is not live after its restart'; _rr_down; return 1; }
@@ -193,7 +193,7 @@ test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
   block="$(_rr_field widget-pr-7-review .rex_block)"
   [ "$block" != "$oldblock" ] || { echo 'no new terminal'; _rr_down; return 1; }
   assert_eq "$(_rr_field widget-pr-7-review '[.rex_session, .rex_window, .rex_scope, .rex_host] | @tsv')" \
-    "$(printf '%s\t%s\twindow\twidget-orch' "$S" "$W")" || { _rr_down; return 1; }
+    "$(printf '%s\t%s\twindow\twidget' "$S" "$W")" || { _rr_down; return 1; }
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
   assert_eq "$(_rr_topology "$S" | grep "^$W ")" "$wl $block" || { _rr_down; return 1; }
   _rr_calls_since "$calls" | grep -q '^new ' && { echo 'a new session was opened'; _rr_calls_since "$calls"; _rr_down; return 1; }
@@ -286,13 +286,13 @@ test_rex_restart_with_its_session_gone_opens_a_new_one_and_says_so() {
   local i; for ((i = 0; i < 50; i++)); do _rex_live "$CEL_REX_STATE/widget-orch.json" || break; sleep 0.1; done
   out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh --session-backend rex --dry-run) 2>&1)" || { echo "$out"; _rr_down; return 1; }
   assert_contains "$out" "(Rex session $session of widget-orch is gone: it opens in a new session)" || { _rr_down; return 1; }
-  assert_contains "$out" 'rex new widget-orch --cwd ' || { _rr_down; return 1; }
+  assert_contains "$out" 'rex new widget --window widget-orch --cwd ' || { _rr_down; return 1; }
   out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh --session-backend rex) 2>&1)" || { echo "$out"; _rr_down; return 1; }
   assert_contains "$out" "session $session of widget-orch is gone - widget-orch opens in a new session" || { _rr_down; return 1; }
   _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo "$out"; _rr_down; return 1; }
   [ "$(_rr_field widget-orch .rex_session)" != "$session" ] || { echo 'not a new session'; _rr_down; return 1; }
   assert_eq "$(_rr_field widget-orch '.rex_reap // "-"')" - || { _rr_down; return 1; }
-  grep -q '^new widget-orch ' "$FAKE_REX_DIR/calls" || { _rr_down; return 1; }
+  grep -q '^new widget --window widget-orch ' "$FAKE_REX_DIR/calls" || { _rr_down; return 1; }
   _rr_down
 }
 

@@ -50,17 +50,18 @@ _sg_down() {
   rm -rf "$RT"
 }
 
-# The product agent, as cel agent start solo publishes it: its own session.
-_sg_host() { # [name] [workspace]
-  ( env_role=solo wsdir="${2:-$WS}"
+# The product agent, as cel agent start solo publishes it: a window of its
+# product's session (widget unless a test names another product).
+_sg_host() { # [name] [workspace] [product]
+  ( env_role=solo wsdir="${2:-$WS}" _REX_PRODUCT="${3:-widget}"
     _rex_launch "${1:-widget-orch}" omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null
 }
-_sg_reviewer() { # [host] -> launch output (stdout+stderr)
-  ( env_role=reviewer wsdir="$WS" repo=widget pr=7 _REX_HOST="${1-widget-orch}"
+_sg_reviewer() { # -> launch output (stdout+stderr): a window of widget's session
+  ( env_role=reviewer wsdir="$WS" repo=widget pr=7 _REX_PRODUCT=widget
     _rex_launch widget-pr-7-review omp "$WS/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer" ) 2>&1
 }
 _sg_member() { # <alias> [team in its env] -> launch output
-  ( env_role=member wsdir="$WS" _REX_HOST=widget-orch _REX_TEAM=login
+  ( env_role=member wsdir="$WS" _REX_PRODUCT=widget _REX_TEAM=login
     _rex_launch "$1" omp "$WS/repos/widget" "$1" \
       "env CEL_ROLE=member CEL_WORKSPACE=$WS CEL_TEAM=${2:-login} CEL_TEAM_MEMBER=$1" ) 2>&1
 }
@@ -79,56 +80,53 @@ test_rex_reviewer_opens_as_a_window_in_its_product_session() {
   _sg_host
   local host out
   host="$(_sg_field widget-orch .rex_session)"
-  assert_eq "$(_sg_field widget-orch .rex_scope)" session
+  assert_eq "$(jq -r --arg s "$host" '.sessions[] | select(.session_id == $s) | .label' "$FAKE_REX_DIR/state.json")" widget
+  assert_eq "$(_sg_field widget-orch '[.rex_scope, .rex_host, .product] | @tsv')" "$(printf 'window\twidget\twidget')"
   out="$(_sg_reviewer)" || { echo "$out"; _sg_down; return 1; }
-  assert_contains "$out" "Rex window: "
-  assert_contains "$out" "in widget-orch's session $host"
-  # one session, two windows: the product agent's and the reviewer's
+  assert_contains "$out" "Rex window: widget-pr-7-review in the widget product session $host"
+  # one session, two windows named for their agents: the product agent's and the reviewer's
   assert_eq "$(_sg_sessions)" 1
-  assert_eq "$(_sg_windows "$host")" "$(printf 'widget\nwidget-pr-7-review')"
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-pr-7-review')"
   assert_eq "$(_sg_field widget-pr-7-review .rex_session)" "$host"
-  assert_eq "$(_sg_field widget-pr-7-review '[.rex_scope, .rex_host] | @tsv')" "$(printf 'window\twidget-orch')"
+  assert_eq "$(_sg_field widget-pr-7-review '[.rex_scope, .rex_host, .product] | @tsv')" "$(printf 'window\twidget\twidget')"
   assert_eq "$(_sg_field widget-pr-7-review .rex_window)" \
     "$(jq -r --arg s "$host" '.sessions[] | select(.session_id == $s) | .windows[1].window_id' "$FAKE_REX_DIR/state.json")"
   # created unfocused, labelled with its alias, in that exact session
   grep -qx "window new -s $host widget-pr-7-review --cwd $WS/repos/widget --shell=none --keep-open --focus=false --json -- /bin/bash .*" "$FAKE_REX_DIR/calls" \
-    || { echo 'reviewer window was not created unfocused in the host session'; cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+    || { echo 'reviewer window was not created unfocused in the product session'; cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
   # the shared roster lists both, the reviewer with its window identity
   local roster; roster="$(cel_agent_list)"
   assert_eq "$(jq -r '.result.agents | length' <<<"$roster")" 2
   assert_eq "$(jq -r '.result.agents[] | select(.name == "widget-pr-7-review") | [.pane_id, .rex_scope, .rex_host] | @tsv' <<<"$roster")" \
-    "$(printf 'rex/%s/%s\twindow\twidget-orch' "$host" "$(_sg_field widget-pr-7-review .rex_block)")"
+    "$(printf 'rex/%s/%s\twindow\twidget' "$host" "$(_sg_field widget-pr-7-review .rex_block)")"
   _sg_down
 }
 
-# No provable product session: today's behaviour, a session of its own, said
-# in one line. Every proof fails closed: no receipt, a dead generation, a
-# terminal Rex shows running another process, another workspace, a host that
-# is itself only a window.
-test_rex_guest_falls_back_to_its_own_session_when_the_host_is_unproven() {
-  _sg_setup
-  local out case
-  for case in absent dead repurposed workspace guest; do
-    rm -rf "$FAKE_REX_DIR" "$CEL_REX_STATE"; mkdir -p "$CEL_REX_STATE"; unset FAKE_REX_CHILD_PID
+# A reviewer needs no live product agent: it joins the product session that
+# agent left, or opens the product's session when there is none. Another
+# workspace's product session already named widget makes this one alpha/widget.
+test_rex_guest_joins_the_product_session_when_no_orchestrator_is_proven() {
+  local case out host want
+  for case in absent dead repurposed workspace; do
+    _sg_setup
     case "$case" in
       absent) ;;
       dead) _sg_host; jq '.pid_start = "0"' "$CEL_REX_STATE/widget-orch.json" > "$RT/r" && mv "$RT/r" "$CEL_REX_STATE/widget-orch.json" ;;
       repurposed) _sg_host; export FAKE_REX_CHILD_PID=$$ ;;
-      workspace) _sg_host widget-orch "$RT/other-ws" ;;
-      guest) _sg_host other-orch
-        ( env_role=solo wsdir="$WS" _REX_HOST=other-orch _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null 2>&1
-        assert_eq "$(_sg_field widget-orch .rex_scope)" window ;;
+      workspace) mkdir -p "$RT/other-ws" && printf 'name: beta\n' > "$RT/other-ws/workspace.yaml"
+        _sg_host widget-orch "$RT/other-ws" ;;
     esac
+    want=widget; [ "$case" != workspace ] || want=alpha/widget
     out="$(_sg_reviewer)" || { echo "$case: $out"; _sg_down; return 1; }
-    assert_contains "$out" 'widget-orch has no live session Celestial can prove is its own - widget-pr-7-review opens in a session of its own' \
-      || { echo "case $case"; _sg_down; return 1; }
-    assert_eq "$(_sg_field widget-pr-7-review '.rex_scope + "/" + (.rex_host // "-")')" session/- || { echo "case $case"; _sg_down; return 1; }
-    grep -q '^window new' "$FAKE_REX_DIR/calls" && [ "$case" != guest ] \
-      && { echo "$case: a window was opened in an unproven session"; _sg_down; return 1; }
-    kill "$(_sg_field widget-pr-7-review .pid)" 2>/dev/null || true
-    for f in "$CEL_REX_STATE"/*.json; do kill "$(jq -r .pid "$f")" 2>/dev/null || true; done
+    host="$(_sg_field widget-pr-7-review .rex_session)"
+    assert_eq "$(_sg_field widget-pr-7-review '[.rex_scope, .rex_host] | @tsv')" "$(printf 'window\t%s' "$want")" || { echo "case $case"; _sg_down; return 1; }
+    assert_eq "$(jq -r --arg s "$host" '.sessions[] | select(.session_id == $s) | .label' "$FAKE_REX_DIR/state.json")" "$want" || { echo "case $case"; _sg_down; return 1; }
+    if [ "$case" = workspace ]; then
+      [ "$host" != "$(_sg_field widget-orch .rex_session)" ] || { echo 'the other workspace session was joined'; _sg_down; return 1; }
+    fi
+    grep -q 'no provable\|no live\|its own session' <<<"$out" && { echo "case $case: $out"; _sg_down; return 1; }
+    _sg_down
   done
-  _sg_down
 }
 
 # A dry run shows which door a reviewer will take.
@@ -166,8 +164,8 @@ EOS
   assert_contains "$out" "CARGO_TARGET_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/cel/target-review-widget"
   kill "$(_sg_field widget-orch .pid)"; sleep 0.2
   out="$(cd "$WS" && cmd_run reviewer --repo widget --pr 7 --dry-run 2>&1)" || { echo "$out"; _sg_down; return 1; }
-  assert_contains "$out" '(widget-orch has no provable live Rex session: widget-pr-7-review opens in a session of its own)'
-  assert_contains "$out" 'rex new widget-pr-7-review'
+  assert_contains "$out" "rex window new -s $host widget-pr-7-review" || { echo "$out"; _sg_down; return 1; }
+  grep -q 'has no provable' <<<"$out" && { echo "$out"; _sg_down; return 1; }
   unset CEL_REVIEWERS_STATE CEL_BUDGET_MAX_LIVE_AGENTS CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_GATEWAY_STUB
   _sg_down
 }
@@ -182,13 +180,13 @@ test_rex_member_retire_closes_only_its_own_window() {
   local host qa_pid qa_win lead_pid out
   host="$(_sg_field widget-orch .rex_session)"; qa_win="$(_sg_field widget-login-qa .rex_window)"
   qa_pid="$(_sg_field widget-login-qa .pid)"; lead_pid="$(_sg_field widget-orch .pid)"
-  assert_eq "$(_sg_field widget-login-qa '[.rex_scope, .rex_host, .team, .role] | @tsv')" "$(printf 'window\twidget-orch\tlogin\tmember')"
-  assert_eq "$(_sg_windows "$host")" "$(printf 'widget\nwidget-login-qa\nwidget-login-design')"
+  assert_eq "$(_sg_field widget-login-qa '[.rex_scope, .rex_host, .team, .role] | @tsv')" "$(printf 'window\twidget\tlogin\tmember')"
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-login-qa\nwidget-login-design')"
   out="$(member_retire "$WS" login widget-login-qa 2>&1)" || { echo "$out"; _sg_down; return 1; }
   assert_contains "$out" 'closed widget-login-qa (its Rex window'
   assert_eq "$(grep '^window close' "$FAKE_REX_DIR/calls")" "window close -s $host $qa_win"
   grep -q '^kill ' "$FAKE_REX_DIR/calls" && { echo 'a session was killed'; _sg_down; return 1; }
-  assert_eq "$(_sg_windows "$host")" "$(printf 'widget\nwidget-login-design')"
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-login-design')"
   [ ! -e "$CEL_REX_STATE/widget-login-qa.json" ] || { echo 'receipt kept after a proven close'; _sg_down; return 1; }
   ! kill -0 "$qa_pid" 2>/dev/null || { echo 'member runtime survived'; _sg_down; return 1; }
   kill -0 "$lead_pid" || { echo 'the lead died'; _sg_down; return 1; }
@@ -237,7 +235,7 @@ test_rex_member_retire_closes_an_exited_members_finished_window() {
   kill "$pid"; for ((i=0;i<50;i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
   out="$(member_retire "$WS" login widget-login-qa 2>&1)" || { echo "$out"; _sg_down; return 1; }
   assert_contains "$out" 'closed its finished Rex window'
-  assert_eq "$(_sg_windows "$host")" widget
+  assert_eq "$(_sg_windows "$host")" widget-orch
   [ ! -e "$CEL_REX_STATE/widget-login-qa.json" ] || { echo 'receipt kept'; _sg_down; return 1; }
   _sg_down
 }
@@ -250,7 +248,7 @@ test_rex_stop_closes_only_the_guest_terminal() {
   local host; host="$(_sg_field widget-orch .rex_session)"
   rex_agent_stop "$(_sg_field widget-pr-7-review .pane_id)" || { _sg_down; return 1; }
   grep -q "^block close -s $host -w window:" "$FAKE_REX_DIR/calls" || { echo 'block close was not window-scoped'; _sg_down; return 1; }
-  assert_eq "$(_sg_windows "$host")" widget
+  assert_eq "$(_sg_windows "$host")" widget-orch
   _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo 'the product agent died'; _sg_down; return 1; }
   _sg_down
 }
@@ -268,7 +266,7 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
     S="$(_sg_field widget-orch .rex_session)"
     "$CEL_REX_BIN" session rename "$S" widget >/dev/null
     rex_product_session_write alpha widget "$S" widget adopted
-    _sg_host gadget-orch
+    _sg_host gadget-orch "$WS" gadget
     G="$(_sg_field gadget-orch .rex_session)"
     rex_product_session_write alpha gadget "$G" gadget adopted
     # the product agent stops: its window goes, the reviewer's window stays
@@ -316,7 +314,7 @@ test_rex_guest_relaunch_after_restart_opens_in_the_resumed_product_session() {
   [ "$new" != "$old" ] || { echo 'fixture did not move the product agent'; _sg_down; return 1; }
   _sg_reviewer >/dev/null || { _sg_down; return 1; }
   assert_eq "$(_sg_field widget-pr-7-review '[.rex_scope, .rex_session] | @tsv')" "$(printf 'window\t%s' "$new")"
-  assert_eq "$(_sg_windows "$new")" "$(printf 'widget\nwidget-pr-7-review')"
+  assert_eq "$(_sg_windows "$new")" "$(printf 'widget-orch\nwidget-pr-7-review')"
   # a member's receipt says how it comes back
   jq -n '{name:"widget-login-qa",role:"member",team:"login",pid:2,pid_start:"x"}' > "$RT/m.json"
   assert_contains "$(_rex_resume_veto "$RT/m.json")" 'team members never resume - its lead retires and adds it again: cel team retire login widget-login-qa'
@@ -340,15 +338,14 @@ test_rex_roster_refuses_an_incomplete_window_receipt() {
 
 # Receipts written before scopes existed - every live product agent and
 # reviewer at upgrade - carry no rex_scope or rex_window. They are session
-# scoped: listed, and a proven host a reviewer can join.
-test_rex_pre_scope_receipt_lists_as_session_scope_and_hosts() {
+# scoped: listed as such, and their product's session still takes a reviewer.
+test_rex_pre_scope_receipt_lists_as_session_scope_and_its_product_takes_a_reviewer() {
   _sg_setup
   _sg_host
   local f="$CEL_REX_STATE/widget-orch.json" host
   jq 'del(.rex_scope, .rex_window)' "$f" > "$RT/r" && cp "$RT/r" "$f"
   host="$(_sg_field widget-orch .rex_session)"
   assert_eq "$(rex_agent_list | jq -r '.result.agents[] | select(.name == "widget-orch") | (.rex_scope // "absent")')" absent
-  assert_eq "$(_rex_host_session widget-orch "$WS")" "$host"
   _sg_reviewer >/dev/null || { _sg_down; return 1; }
   assert_eq "$(_sg_field widget-pr-7-review '[.rex_scope, .rex_session] | @tsv')" "$(printf 'window\t%s' "$host")"
   assert_eq "$(rex_agent_list | jq '.result.agents | length')" 2
@@ -385,5 +382,217 @@ EOF
     want+="OMP_GATEWAY_TOKEN=fixture-gateway;CEL_SESSION_ID=widget-$role;"
     assert_eq "$(cat "$RT/env-$role" 2>/dev/null)" "$want" || { echo "role $role"; _sg_down; return 1; }
   done
+  _sg_down
+}
+
+# THE PRODUCT SESSION. Every product agent - orchestrator, lead, lane, PR
+# reviewer, team member - opens as a window named for the agent, in one Rex
+# session named for the product; core keeps a session of its own.
+test_rex_product_agents_open_as_windows_in_one_session_named_for_the_product() {
+  _sg_setup
+  _sg_host
+  _sg_host widget-lead "$WS" widget
+  _sg_host widget-disk "$WS" widget
+  _sg_team
+  _sg_reviewer >/dev/null || { _sg_down; return 1; }
+  _sg_member widget-login-qa >/dev/null || { _sg_down; return 1; }
+  local host a
+  host="$(_sg_field widget-orch .rex_session)"
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  assert_eq "$(jq -r --arg s "$host" '.sessions[] | select(.session_id == $s) | .label' "$FAKE_REX_DIR/state.json")" widget || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-lead\nwidget-disk\nwidget-pr-7-review\nwidget-login-qa')" || { _sg_down; return 1; }
+  for a in widget-orch widget-lead widget-disk widget-pr-7-review widget-login-qa; do
+    assert_eq "$(_sg_field "$a" '[.rex_session, .rex_scope, .rex_host, .product] | @tsv')" "$(printf '%s\twindow\twidget\twidget' "$host")" \
+      || { echo "$a"; _sg_down; return 1; }
+  done
+  _sg_down
+}
+
+test_rex_core_keeps_a_session_of_its_own() {
+  _sg_setup
+  _sg_host
+  ( env_role=core wsdir="$WS" _rex_launch core omp "$WS/repos/widget" "celestial/core" "env CEL_ROLE=core" ) >/dev/null 2>&1 \
+    || { echo 'core did not launch'; _sg_down; return 1; }
+  local host core_s
+  host="$(_sg_field widget-orch .rex_session)"; core_s="$(_sg_field core .rex_session)"
+  [ "$core_s" != "$host" ] || { echo 'core shares the product session'; _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 2 || { _sg_down; return 1; }
+  assert_eq "$(jq -r --arg s "$core_s" '.sessions[] | select(.session_id == $s) | .label' "$FAKE_REX_DIR/state.json")" core || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$core_s")" "celestial/core" || { _sg_down; return 1; }
+  assert_eq "$(_sg_field core '[.rex_scope, (.rex_host // "-"), (.product // "-")] | @tsv')" "$(printf 'session\t-\t-')" || { _sg_down; return 1; }
+  [ -z "$(rex_product_session_ids | grep -x "$core_s")" ] || { echo 'a product session records core'; _sg_down; return 1; }
+  _sg_down
+}
+
+# a2: restarting one product agent in place, and retiring another, touch only
+# their own windows: the others keep their processes, their windows and the session.
+test_rex_restart_and_retire_of_one_product_agent_leave_the_others_running() {
+  _sg_setup
+  _sg_host
+  _sg_host widget-lead "$WS" widget
+  _sg_reviewer >/dev/null || { _sg_down; return 1; }
+  local host orch_pid lead_pid rev_old rev_pane
+  host="$(_sg_field widget-orch .rex_session)"
+  orch_pid="$(_sg_field widget-orch .pid)"; lead_pid="$(_sg_field widget-lead .pid)"
+  rev_old="$(_sg_field widget-pr-7-review .pid)"; rev_pane="$(_sg_field widget-pr-7-review .pane_id)"
+  ( env_role=reviewer wsdir="$WS" repo=widget pr=7 _REX_PRODUCT=widget _REX_REPLACE="$rev_pane" \
+      _rex_launch widget-pr-7-review omp "$WS/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer" ) >/dev/null 2>&1 \
+    || { echo 'the reviewer did not restart'; _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo 'the reviewer is not live'; _sg_down; return 1; }
+  kill -0 "$rev_old" 2>/dev/null && { echo 'the reviewer kept its old runtime'; _sg_down; return 1; }
+  kill -0 "$orch_pid" && kill -0 "$lead_pid" || { echo 'restarting one agent stopped another'; _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-lead\nwidget-pr-7-review')" || { _sg_down; return 1; }
+  rex_agent_close "$CEL_REX_STATE/widget-lead.json" || { echo 'the lead was not retired'; _sg_down; return 1; }
+  kill -0 "$lead_pid" 2>/dev/null && { echo 'the retired lead still runs'; _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" && _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" \
+    || { echo 'retiring the lead ended another agent'; _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-pr-7-review')" || { _sg_down; return 1; }
+  _sg_down
+}
+
+# a3: retiring a reviewer closes its window and no more; the product session goes
+# with its last agent, and its record with it.
+test_rex_retiring_a_reviewer_closes_its_window_and_the_session_goes_with_the_last_agent() {
+  _sg_setup
+  _sg_host
+  _sg_reviewer >/dev/null || { _sg_down; return 1; }
+  local host
+  host="$(_sg_field widget-orch .rex_session)"
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-pr-7-review')" || { _sg_down; return 1; }
+  rex_agent_close "$CEL_REX_STATE/widget-pr-7-review.json" || { echo 'the reviewer was not retired'; _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  [ "$(rex_product_session_ids | grep -cx "$host")" = 1 ] || { echo 'the product session went with a reviewer'; _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo 'the orchestrator died with the reviewer'; _sg_down; return 1; }
+  rex_agent_close "$CEL_REX_STATE/widget-orch.json" || { echo 'the orchestrator was not retired'; _sg_down; return 1; }
+  jq -e --arg s "$host" 'any(.sessions[]; .session_id == $s)' "$FAKE_REX_DIR/state.json" >/dev/null \
+    && { echo 'the product session outlived its last agent'; _sg_down; return 1; }
+  [ -z "$(rex_product_session_ids)" ] || { echo 'its record outlived it'; _sg_down; return 1; }
+  _sg_down
+}
+
+# Two first launches of one product, while another process holds the product's
+# record lock, open nothing until it is released; then they share one session.
+test_rex_two_first_launches_of_a_product_share_one_session() {
+  _sg_setup
+  local lock="$CEL_REX_STATE/product-sessions/alpha__widget.lock" held="$RT/held" i host
+  mkdir -p "$(dirname "$lock")"
+  ( exec {h}>"$lock"; flock "$h"; : > "$held"; sleep 1.5 ) &
+  for ((i = 0; i < 100; i++)); do [ -e "$held" ] && break; sleep 0.05; done
+  [ -e "$held" ] || { echo 'the lock holder did not start'; wait; _sg_down; return 1; }
+  ( _sg_host widget-orch ) &
+  ( _sg_host widget-lead "$WS" widget ) &
+  sleep 0.5
+  [ ! -e "$FAKE_REX_DIR/calls" ] || { echo 'a launch reached Rex while the product lock was held'; cat "$FAKE_REX_DIR/calls"; wait; _sg_down; return 1; }
+  wait || true
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  host="$(_sg_field widget-orch .rex_session)"
+  assert_eq "$(_sg_field widget-lead .rex_session)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host" | sort)" "$(printf 'widget-lead\nwidget-orch')" || { _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids | wc -l | tr -d ' ')" 1 || { _sg_down; return 1; }
+  _sg_down
+}
+
+# A same-label session that no record names is the owner's: the product opens a
+# session of its own, records it, and leaves the owner's session as it was.
+test_rex_never_joins_a_same_label_session_it_did_not_record() {
+  _sg_setup
+  local owner_json owner_s host
+  owner_json="$("$CEL_REX_BIN" new widget --cwd "$RT" --window owner -- sleep 300)" || { _sg_down; return 1; }
+  owner_s="$(jq -r .session_id <<<"$owner_json")"
+  _sg_host
+  host="$(_sg_field widget-orch .rex_session)"
+  [ "$host" != "$owner_s" ] || { echo 'joined the unrecorded session'; _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$owner_s")" owner || { _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 2 || { _sg_down; return 1; }
+  _sg_down
+}
+
+# Rex that does not say whether the recorded session is there gets no second
+# session: the launch is refused before anything opens, leaves no marker that
+# would refuse a retry, and the retry once Rex answers joins the product session.
+test_rex_product_launch_refused_while_rex_is_silent_opens_nothing_and_can_be_retried() {
+  _sg_setup
+  local host out rc=0
+  _sg_host
+  host="$(_sg_field widget-orch .rex_session)"
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[ -e "$RT/rex-silent" ] && [ "\$1" = ls ] && exit 1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  : > "$RT/rex-silent"
+  out="$( ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) 2>&1)" && rc=0 || rc=$?
+  [ "$rc" != 0 ] || { echo 'launched while Rex was silent'; _sg_down; return 1; }
+  assert_contains "$out" 'Nothing was opened' || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  assert_eq "$(ls "$CEL_REX_STATE" | grep -cE '^widget-lead\.json(\.(pending|pid|replacing))?$')" 0 || { ls "$CEL_REX_STATE"; _sg_down; return 1; }
+  rm -f "$RT/rex-silent"
+  _sg_host widget-lead || { echo 'the retry once Rex answered was refused'; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-lead .rex_session)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host" | sort)" "$(printf 'widget-lead\nwidget-orch')" || { _sg_down; return 1; }
+  _sg_down
+}
+
+# A reviewer does not need its product agent alive: the product session the
+# agent left is still the reviewer's door.
+test_rex_reviewer_joins_the_product_session_with_no_live_orchestrator() {
+  _sg_setup
+  _sg_host
+  local host orch_pid i
+  host="$(_sg_field widget-orch .rex_session)"; orch_pid="$(_sg_field widget-orch .pid)"
+  kill "$orch_pid"
+  for ((i = 0; i < 50; i++)); do kill -0 "$orch_pid" 2>/dev/null || break; sleep 0.05; done
+  _rex_live "$CEL_REX_STATE/widget-orch.json" && { echo 'the orchestrator did not die'; _sg_down; return 1; }
+  _sg_reviewer >/dev/null || { _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-pr-7-review .rex_session)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" "$(printf 'widget-orch\nwidget-pr-7-review')" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  _sg_down
+}
+
+# An agent still in a session of its own (a receipt from before product
+# sessions) keeps it: a restart whose terminal is still there splits beside that
+# terminal in its own session, and no product session is recorded for it.
+test_rex_restart_of_an_agent_still_in_its_own_session_restarts_in_that_session() {
+  _sg_setup
+  ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+    || { _sg_down; return 1; }
+  local own old_pid pane out
+  own="$(_sg_field widget-orch .rex_session)"; old_pid="$(_sg_field widget-orch .pid)"; pane="$(_sg_field widget-orch .pane_id)"
+  assert_eq "$(_sg_field widget-orch '.rex_scope // "session"')" session || { _sg_down; return 1; }
+  out="$( (env_role=solo wsdir="$WS" _REX_PRODUCT=widget _REX_REPLACE="$pane" \
+      _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo") 2>&1 )" \
+    || { echo "$out"; _sg_down; return 1; }
+  assert_contains "$out" "In place: back in window" || { echo "$out"; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-orch '[.rex_session, .rex_scope] | @tsv')" "$(printf '%s\tsession' "$own")" || { _sg_down; return 1; }
+  kill -0 "$old_pid" 2>/dev/null && { echo 'the old runtime survived its restart'; _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo 'widget-orch is not live after its restart'; _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  [ -z "$(rex_product_session_ids)" ] || { echo 'a product session was recorded for an agent in its own session'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A relaunch whose previous terminal is gone opens in the product session, not
+# in the session it had.
+test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
+  _sg_setup
+  ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+    || { _sg_down; return 1; }
+  local own old_block out host
+  own="$(_sg_field widget-orch .rex_session)"; old_block="$(_sg_field widget-orch .rex_block)"
+  "$CEL_REX_BIN" block close -s "$own" "$old_block" >/dev/null || { echo 'its terminal did not close'; _sg_down; return 1; }
+  out="$( (env_role=solo wsdir="$WS" _REX_PRODUCT=widget \
+      _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo") 2>&1 )" \
+    || { echo "$out"; _sg_down; return 1; }
+  host="$(_sg_field widget-orch .rex_session)"
+  [ "$host" != "$own" ] || { echo 'it went back into the session it had'; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-orch '[.rex_scope, .product] | @tsv')" "$(printf 'window\twidget')" || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$host" || { _sg_down; return 1; }
   _sg_down
 }

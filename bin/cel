@@ -172,6 +172,8 @@ cel - the celestial plane
                                 with its class: core, product, long-lived or one-time
                                 cel agent start ... --session-backend herdr|rex
                                 (workspace default: session_backend: herdr)
+                                a Rex product agent opens a window in its product's one session,
+                                named for the product; core keeps a session of its own
                                 cel agent start solo ... --sandbox <provider> --sandbox-models a,b:
                                 the agent runs in a sandbox, watched through Rex
   cel agent rex-upgrade [--check]  upgrade rex once every Rex agent is idle,

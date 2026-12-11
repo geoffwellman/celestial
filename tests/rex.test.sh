@@ -34,7 +34,7 @@ case "$1" in
       if [ "$1" = --cwd ]; then cwd="$2"; shift 2; else shift; fi
     done; shift
     (cd "$cwd" && exec "$@") >/dev/null 2>&1 &
-    printf '{"session_id":"session:test","initial_windows":[{"block_ids":["block:test"]}]}' ;;
+    printf '{"session_id":"session:test","initial_windows":[{"window_id":"window:test","block_ids":["block:test"]}]}' ;;
   block)
     # tests create exactly one runtime under this fixture root
     for f in "$CEL_REX_STATE"/*.json; do [ -f "$f" ] || continue; kill "$(jq -r .pid "$f")"; done ;;
@@ -150,7 +150,7 @@ test_rex_workspace_default_and_explicit_override_are_independent_of_runtime() {
   printf '\nsession_backend: rex\n' >> "$RT/ws/workspace.yaml"
   local out
   out="$(cd "$RT/ws" && cmd_run orchestrator --repo widget --dry-run --fresh 2>&1)"
-  assert_contains "$out" 'rex new widget-orch'
+  assert_contains "$out" 'rex new widget --window widget-orch'
   out="$(cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend herdr --dry-run --fresh 2>&1)"
   assert_contains "$out" 'herdr agent start widget-orch --kind omp'
   if (cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend typo --dry-run >/dev/null 2>&1); then

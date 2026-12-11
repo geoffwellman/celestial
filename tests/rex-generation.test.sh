@@ -1149,7 +1149,7 @@ YAML
 [ "$1" = new ] || exit 1
 while [ "$1" != -- ]; do shift; done; shift
 "$@" >/dev/null 2>&1 &
-printf '{"session_id":"session:t","initial_windows":[{"block_ids":["block:t"]}]}'
+printf '{"session_id":"session:t","initial_windows":[{"window_id":"window:t","block_ids":["block:t"]}]}'
 SH
   printf '#!/bin/bash\nexec sleep 300\n' > "$T/bin/runtime"
   printf '#!/bin/bash\nprintf %s\n' "'{\"result\":{\"agents\":[]}}'" > "$T/bin/herdr"

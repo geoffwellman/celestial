@@ -345,3 +345,42 @@ test_rex_agents_down_rust_matches_the_bash() {
   assert_contains "$(sp_got back mail)" "cleared: every agent whose resume after a Rex restart was owed is back" || { sp_teardown; return 1; }
   sp_teardown
 }
+
+# a4: an orchestrator, a PR reviewer and a team member, each a window of one
+# product session, launched for real through fake Rex. The steward's duplicate
+# and dead-agent checks over that session raise nothing, and the roster finds
+# each agent by its own window.
+test_steward_tick_over_one_product_session_raises_no_duplicate_or_dead_alert() {
+  _rx_box || { sp_teardown; return 1; }
+  local fx="$SP_FX/product-fixture" name f p
+  mkdir -p "$fx/bin" "$SP_FX/alpha/repos/alpha"
+  printf '#!/bin/bash\nexec sleep 300\n' > "$fx/bin/omp"; chmod +x "$fx/bin/omp"
+  printf 'agents:\n  omp:\n    bin: "%s/bin/omp"\n    role_injection: { strategy: append_flag_file, flag: --append-system-prompt }\n    model_flag: --model\n' "$fx" > "$fx/agents.yaml"
+  export CEL_MANIFEST="$fx/agents.yaml" CEL_MANIFEST_CACHE="$fx/cache"
+  export CEL_REX_BIN="$CEL_ROOT/tests/lib/fake-rex" FAKE_REX_DIR="$SP_FX/fake-rex"
+  source "$CEL_ROOT/lib/run.sh"
+  ( env_role=solo wsdir="$SP_FX/alpha" _REX_PRODUCT=alpha \
+      _rex_launch alpha-orch omp "$SP_FX/alpha/repos/alpha" alpha "env CEL_ROLE=solo" ) >"$SP_FX/launch.err" 2>&1 || { cat "$SP_FX/launch.err" >&2; echo 'the orchestrator did not launch' >&2; sp_teardown; return 1; }
+  ( env_role=reviewer wsdir="$SP_FX/alpha" repo=alpha pr=7 _REX_PRODUCT=alpha \
+      _rex_launch alpha-pr-7-review omp "$SP_FX/alpha/repos/alpha" "alpha PR 7" "env CEL_ROLE=reviewer" ) >/dev/null || { echo 'the reviewer did not launch'; sp_teardown; return 1; }
+  ( env_role=member wsdir="$SP_FX/alpha" _REX_PRODUCT=alpha _REX_TEAM=login \
+      _rex_launch alpha-login-qa omp "$SP_FX/alpha/repos/alpha" alpha-login-qa \
+      "env CEL_ROLE=member CEL_WORKSPACE=$SP_FX/alpha CEL_TEAM=login CEL_TEAM_MEMBER=alpha-login-qa" ) >/dev/null || { echo 'the member did not launch'; sp_teardown; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { sp_teardown; return 1; }
+  local host; host="$(jq -r .rex_session "$CEL_REX_STATE/alpha-orch.json")"
+  for name in alpha-pr-7-review alpha-login-qa; do
+    assert_eq "$(jq -r .rex_session "$CEL_REX_STATE/$name.json")" "$host" || { sp_teardown; return 1; }
+  done
+  # the steward's own ticks over that session: duplicates and dead agents
+  _rx lane_duplicates >/dev/null 2>&1 || true
+  _rx dead_agents >/dev/null 2>&1 || true
+  local raised=0
+  [ ! -s "$CEL_INBOX_DIR/alpha.jsonl" ] || raised="$(jq -s '[.[] | select(.from == "steward")] | length' "$CEL_INBOX_DIR/alpha.jsonl")"
+  if [ "$raised" != 0 ]; then echo "the steward raised an alert:"; cat "$CEL_INBOX_DIR/alpha.jsonl"; fi
+  assert_eq "$raised" 0 || { sp_teardown; return 1; }
+  # the roster: each agent by its own window, in the one session
+  assert_eq "$(cel_agent_list | jq -r --arg h "$host" '[.result.agents[] | select(.rex_scope == "window" and .rex_host == "alpha" and (.pane_id | startswith("rex/" + $h + "/")))] | length')" 3 || { sp_teardown; return 1; }
+  for f in "$CEL_REX_STATE"/*.json; do [ -f "$f" ] && kill "$(jq -r .pid "$f")" 2>/dev/null || true; done
+  for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  sp_teardown
+}

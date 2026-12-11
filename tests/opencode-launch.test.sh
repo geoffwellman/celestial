@@ -64,7 +64,7 @@ while [ "$1" != -- ]; do
   if [ "$1" = --cwd ]; then cwd="$2"; shift 2; else shift; fi
 done; shift
 (cd "$cwd" && exec "$@") >/dev/null 2>&1 &
-printf '{"session_id":"session:fixture","initial_windows":[{"block_ids":["block:fixture"]}]}'
+printf '{"session_id":"session:fixture","initial_windows":[{"window_id":"window:fixture","block_ids":["block:fixture"]}]}'
 SH
   cat > "$T/bin/opencode" <<'JS'
 #!/usr/bin/env node
