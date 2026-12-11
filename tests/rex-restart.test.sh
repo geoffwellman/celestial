@@ -71,9 +71,9 @@ _rr_down() {
     [ -f "$f" ] && _rex_live "$f" || continue
     kill "$(jq -r .pid "$f")" 2>/dev/null || true
   done
-  for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done
   export PATH="$RR_OLD_PATH"
-  unset CEL_REX_STATE CEL_MANIFEST CEL_MANIFEST_CACHE FAKE_REX_DIR CEL_REX_BIN CEL_CORE_DIR CEL_PROC_ROOT
+  unset CEL_REX_STATE CEL_MANIFEST CEL_MANIFEST_CACHE FAKE_REX_DIR CEL_REX_BIN CEL_CORE_DIR CEL_PROC_ROOT CEL_REX_LOGIN_SHELL
   rm -rf "$RT"
 }
 _rr_terminals() { # sessions still holding a terminal
@@ -179,6 +179,57 @@ test_rex_relaunch_of_a_dead_agent_comes_back_into_its_session() {
   # its finished old terminal closed, the new one alone in its window
   assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $(_rr_field widget-orch .rex_block)" || { _rr_down; return 1; }
   _rr_down
+}
+
+# A REX RESTART LEAVES A SHELL IN EVERY TERMINAL IT RESTORES (seen on the
+# box: the same block ids, each running a fresh idle zsh). The relaunch of
+# the dead agent comes back beside its old terminal and closes that shell:
+# the window keeps its id and label; a split the owner opened in it and a
+# reviewer's window stay, and nothing else closes. An old terminal with a
+# program in front of its shell, or a background job, is left open, and the
+# relaunch says what runs there.
+test_rex_relaunch_of_a_dead_agent_closes_its_restored_idle_shell() {
+  local keep out session window oldblock owner wl calls block guests i
+  for keep in "" busy bgjob; do
+    _rr_setup
+    export CEL_REX_LOGIN_SHELL=zsh
+    out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+    session="$(_rr_field widget-orch .rex_session)"; window="$(_rr_field widget-orch .rex_window)"; oldblock="$(_rr_field widget-orch .rex_block)"
+    _rr_guests "$session" 1 || { _rr_down; return 1; }
+    wl="$(_rr_topology "$session" | grep "^$window ")"; wl="${wl% "$oldblock"}"
+    owner="$("$CEL_REX_BIN" split -s "$session" -b "$oldblock" --cwd "$RT" --json -- sleep 300 | jq -r '.block_ids[0]')"
+    guests="$(_rr_topology "$session" | grep -v "^$window ")"
+    case "$keep" in
+      busy) printf vim > "$FAKE_REX_DIR/busy.$oldblock" ;;
+      bgjob) : > "$FAKE_REX_DIR/bgjob.$oldblock" ;;
+    esac
+    "$CEL_REX_BIN" restart
+    for ((i = 0; i < 50; i++)); do _rex_live "$CEL_REX_STATE/widget-orch.json" || break; sleep 0.1; done
+    calls="$(wc -l < "$FAKE_REX_DIR/calls")"
+    out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+    _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo "$out"; _rr_down; return 1; }
+    block="$(_rr_field widget-orch .rex_block)"
+    assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
+    assert_eq "$(_rr_field widget-orch '[.rex_session, .rex_window] | @tsv')" "$(printf '%s\t%s' "$session" "$window")" || { _rr_down; return 1; }
+    # the reviewer's window as it was; the owner's split and its shell alive
+    assert_eq "$(_rr_topology "$session" | grep -v "^$window ")" "$guests" || { _rr_down; return 1; }
+    _rr_block_alive "$owner" || { echo "the owner's split was ended ($keep)"; _rr_down; return 1; }
+    _rr_calls_since "$calls" | grep -E -q "^(kill|window close) " && { echo 'more than a terminal was closed'; _rr_calls_since "$calls"; _rr_down; return 1; }
+    if [ -z "$keep" ]; then
+      assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $owner $block" || { echo "$out"; _rr_down; return 1; }
+      assert_eq "$(_rr_calls_since "$calls" | grep '^block close ')" "block close -s $session -w $window $oldblock" || { _rr_down; return 1; }
+      ! grep -q 'left open' <<<"$out" || { echo "$out"; _rr_down; return 1; }
+    else
+      assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $oldblock $owner $block" || { _rr_down; return 1; }
+      _rr_block_alive "$oldblock" || { echo "a $keep shell was ended"; _rr_down; return 1; }
+      ! _rr_calls_since "$calls" | grep -q '^block close ' || { _rr_calls_since "$calls"; _rr_down; return 1; }
+      case "$keep" in
+        busy) assert_contains "$out" "Rex: the old terminal $oldblock of widget-orch in session $session was left open: it runs a program (vim)" || { _rr_down; return 1; } ;;
+        bgjob) assert_contains "$out" "Rex: the old terminal $oldblock of widget-orch in session $session was left open: its shell runs a background job" || { _rr_down; return 1; } ;;
+      esac
+    fi
+    _rr_down
+  done
 }
 
 # Only a session that is gone gets a new one, and that is said.

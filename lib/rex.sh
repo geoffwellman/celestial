@@ -445,8 +445,7 @@ _rex_agent_scope() { # <agent name>
 # left empty, so Rex never closes it), and before the new runtime starts (the
 # script waits for the receipt), so two runtimes never share one session
 # file. Its old terminal gone, it gets a new window in that session. Only a
-# session that is gone, or provably runs nothing (_rex_session_dead, closed
-# first), gets a new one - and that is said.
+# session that is gone gets a new one - and that is said.
 _rex_prev_session() { # <receipt> <name> -> session<TAB>block when it names a session of the agent's own
   local f="$1"
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
@@ -455,8 +454,8 @@ _rex_prev_session() { # <receipt> <name> -> session<TAB>block when it names a se
     | [.rex_session, .rex_block] | @tsv" "$f" 2>/dev/null
 }
 # 0 come back into <session>: _REX_PT_W/_REX_PT_B are the old terminal's
-# window and block while Rex still has it there; 1 the session is gone; 3 it
-# provably runs nothing; 2 Rex did not answer - nothing may be opened. The
+# window and block while Rex still has it there; 1 the session is gone; 2
+# Rex did not answer - nothing may be opened. The
 # roster is asked as the `rex new` that may follow would ask (a server it
 # would start is started), unless <no-autostart> (a dry run starts none).
 _rex_place() { # <session> <old-block> [--autostart=false]
@@ -465,7 +464,6 @@ _rex_place() { # <session> <old-block> [--autostart=false]
   j="$(_rex_cli ${3:+"$3"} ls --json 2>/dev/null)" || return 2
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1 || return 1
-  ! _rex_session_dead "$s" || return 3
   j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
   jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   _REX_PT_W="$(jq -r --arg b "$2" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
@@ -474,13 +472,52 @@ _rex_place() { # <session> <old-block> [--autostart=false]
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
   and (.last_exit | type == "object" and (.exit_code | type == "number"))'
+# THE SHELL A REX RESTART LEAVES IN A TERMINAL. A restarted Rex server brings
+# every saved session back with the same session, window and block ids, each
+# terminal running a fresh login shell (seen on the box: last_exit null,
+# child and foreground the same zsh, in the agent's old directory). Rex says
+# so when: no error, child and foreground both present with the same pid,
+# the child named as the user's login shell, and that process has no
+# process of its own (/proc/<pid>/task/*/children all empty - one that
+# cannot be read is not idle). A program in front, a background job, another
+# program, or anything Rex did not say is not this.
+_rex_login_shell() { # -> the basename of this user's login shell
+  local sh
+  if [ -n "${CEL_TESTING:-}" ] && [ -n "${CEL_REX_LOGIN_SHELL:-}" ]; then sh="$CEL_REX_LOGIN_SHELL"
+  else sh="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"; fi
+  sh="${sh##*/}"
+  [ -n "$sh" ] && printf '%s' "$sh"
+}
+# 0 <info> is a restored idle shell; else 1, with _REX_KEPT_WHY saying what
+# runs there instead.
+_rex_shell_idle() { # <process-report-json>
+  local sh pid fg name kids
+  _REX_KEPT_WHY="Rex did not say what runs in it"
+  # One field per value, empty ones kept: a tab is whitespace to read.
+  IFS=$'\x1f' read -r pid fg name < <(jq -r 'select(type == "object" and (.error // null) == null)
+    | [(.child.pid? // "" | tostring), (.foreground.pid? // "" | tostring), (.foreground.name? // .child.name? // "" | tostring)] | join("\u001f")' <<<"$1" 2>/dev/null)
+  [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$fg" =~ ^[0-9]+$ ]] || return 1
+  _REX_KEPT_WHY="it runs a program (${name:-unnamed})"
+  [ "$fg" = "$pid" ] || return 1
+  sh="$(_rex_login_shell)" || return 1
+  [ "$(jq -r '.child.name // "" | tostring' <<<"$1")" = "$sh" ] || return 1
+  _REX_KEPT_WHY="its shell's processes could not be read"
+  local -a f=(/proc/"$pid"/task/*/children)
+  kids="$(cat -- "${f[@]}" 2>/dev/null)" || return 1
+  _REX_KEPT_WHY="its shell runs a background job"
+  [ -z "${kids//[[:space:]]/}" ] || return 1
+  _REX_KEPT_WHY=""
+}
 # 0 Rex reports <pid> as the block's child; 1 a finished program and nothing
-# running; 2 anything else, or no answer.
-_rex_block_runs() { # <session> <window> <block> <pid|"">
+# running; 4 a restored idle shell (_rex_shell_idle); 2 anything else, or no
+# answer - _REX_KEPT_WHY says which. No <window>: asked of the session.
+_rex_block_runs() { # <session> <window|""> <block> <pid|"">
   local info
-  info="$(_rex_cli --autostart=false block call process '{}' -s "$1" -w "$2" -b "$3" 2>/dev/null)" || return 2
+  _REX_KEPT_WHY="Rex did not say what runs in it"
+  info="$(_rex_cli --autostart=false block call process '{}' -s "$1" ${2:+-w "$2"} -b "$3" 2>/dev/null)" || return 2
   if [ -n "$4" ] && jq -e --argjson p "$4" '(.error // null) == null and .child.pid == $p' <<<"$info" >/dev/null 2>&1; then return 0; fi
   jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1 && return 1
+  _rex_shell_idle "$info" && return 4
   return 2
 }
 # 0 present, 1 absent (or its session is), 2 unknown.
@@ -502,13 +539,13 @@ _rex_block_present() { # <session> <block>
 # _rex_block_present's 1), or the terminal it still shows holds a finished
 # program and nothing running (_REX_FINISHED_JQ: no error, child and
 # foreground null or omitted, as Rex leaves them, and a last exit recorded),
-# which is how a Rex server restart leaves the terminals it restores - and no
-# process of this user still carries the launch (_rex_launch_survivor: a tool,
-# a background job, a watcher that outlived it). Prints what Rex said, `gone`
-# or `finished <exit status>`. Rex not answering (an unknown answer is never
-# gone), anything running in the terminal, an exit Rex did not record, a
-# receipt that does not name its own terminal, or a survivor: rc 1, nothing
-# printed.
+# or only the idle login shell a Rex server restart puts in every terminal it
+# restores (_rex_shell_idle) - and no process of this user still carries the
+# launch (_rex_launch_survivor: a tool, a background job, a watcher that
+# outlived it). Prints what Rex said, `gone`, `finished <exit status>` or
+# `restored-shell`. Rex not answering (an unknown answer is never gone),
+# anything running in the terminal, an exit Rex did not record, a receipt
+# that does not name its own terminal, or a survivor: rc 1, nothing printed.
 rex_launch_left_nothing() { # <receipt>
   local f="$1" pane scope s w b info said rc=0
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
@@ -526,8 +563,9 @@ rex_launch_left_nothing() { # <receipt>
         *) return 1 ;;
       esac
       info="$(_rex_cli --autostart=false block call process '{}' "${at[@]}" -b "$b" 2>/dev/null)" || return 1
-      jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1 || return 1
-      said="finished $(jq -r '.last_exit.exit_code' <<<"$info")" ;;
+      if jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1; then said="finished $(jq -r '.last_exit.exit_code' <<<"$info")"
+      elif _rex_shell_idle "$info"; then said=restored-shell
+      else return 1; fi ;;
     *) return 1 ;;
   esac
   ! _rex_launch_survivor "$f" || return 1
@@ -546,19 +584,27 @@ _rex_launch_survivor() { # <receipt>
   grep -qszxF -- "CEL_REX_RECORD=$1" "${environs[@]}"
 }
 # THE OLD TERMINAL of a relaunch that came back beside it closes only when Rex
-# reports it running the receipt's own live runtime (a restart's) or a
-# finished program and nothing else; with a live runtime, closed means that
-# runtime is seen gone. 0 closed; 3 not proven, nothing closed; 1 not seen through.
+# reports it running the receipt's own live runtime (a restart's), or - that
+# receipt not live - a finished program or the idle shell a Rex restart left
+# there (_rex_block_runs' 1 or 4), proven twice, the second just before the
+# close; with a live runtime, closed means that runtime is seen gone. 0
+# closed; 3 not proven, nothing closed, _REX_KEPT_WHY says what runs there; 1
+# not seen through.
 _rex_close_old_block() { # <session> <window> <block> <receipt|"">
   local s="$1" w="$2" b="$3" f="$4" pid="" rc=0 i
   if [ -n "$f" ] && _rex_live "$f"; then pid="$(jq -r .pid "$f")"; fi
   _rex_block_runs "$s" "$w" "$b" "$pid" || rc=$?
   if [ -n "$pid" ] && [ "$rc" != 0 ]; then
-    # It may have exited since: then only a finished program will do.
-    ! _rex_live "$f" || return 3
+    # It may have exited since: then only a finished program or a restored
+    # shell will do.
+    if _rex_live "$f"; then _REX_KEPT_WHY="the agent it replaces still runs, but Rex does not show it there"; return 3; fi
     pid=""; rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?
   fi
-  [ -n "$pid" ] || [ "$rc" = 1 ] || return 3
+  if [ -z "$pid" ]; then
+    [ "$rc" = 1 ] || [ "$rc" = 4 ] || return 3
+    rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?
+    [ "$rc" = 1 ] || [ "$rc" = 4 ] || return 3
+  fi
   _rex_cli --autostart=false block close -s "$s" -w "$w" "$b" >/dev/null 2>&1 || return 1
   [ -n "$pid" ] || return 0
   for ((i = 0; i < 50; i++)); do _rex_live "$f" || return 0; sleep 0.1; done
@@ -587,7 +633,6 @@ rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
       return 0 ;;
     1) printf '(Rex session %s of %s is gone: it opens in a new session)\n' "$ps" "$name" ;;
     2) printf '(Rex did not answer whether session %s of %s is still there: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" ;;
-    3) printf '(Rex session %s of %s runs nothing: it is closed and %s opens in a new session)\n' "$ps" "$name" "$name"; before="rex kill $ps; " ;;
   esac
   [ -z "$replace" ] || before="rex block close <owned terminal>; $before"
   printf '%srex new %s --cwd %s --shell=none -- <private launch script: %s>\n' "$before" "$name" "$cwd" "$what"
@@ -636,7 +681,6 @@ _rex_launch() { # name runtime cwd label envprefix args...
     case "$place" in
       1) c_warn "Rex: session $ps of $name is gone - $name opens in a new session" ;;
       2) die "cel agent start: Rex did not say whether session $ps of $name is still there; refusing to open a second session for it$still" ;;
-      3) c_warn "Rex: session $ps of $name runs nothing - it is closed and $name opens in a new session" ;;
     esac
   fi
   # The replaced receipt steps aside, so the new script cannot mistake it for
@@ -697,12 +741,6 @@ _rex_launch() { # name runtime cwd label envprefix args...
       fi
       old=""
     fi
-    if [ "$place" = 3 ] && ! _rex_cli --autostart=false kill "$ps" >/dev/null 2>&1; then
-      rm -f -- "$file.pending" "$script"
-      die "cel agent start: Rex session $ps of $name runs nothing but could not be closed - close it (rex kill $ps) before relaunching; a second session labelled $name was not opened"
-    fi
-    # A restored shell under its label that provably runs nothing goes too.
-    [ "$place" != 1 ] || _rex_close_dead_duplicates "$name" >/dev/null
     if ! resp="$(_rex_cli new "$name" --cwd "$cwd" --window "$label" --shell=none --keep-open --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
       # A timeout can have created a session: keep the script and pid receipt,
       # and refuse a blind retry; do not destroy an unobserved session.
@@ -757,7 +795,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     fi
     case "$orc" in
       0) [ -z "$old" ] || rm -f -- "$old"; old="" ;;
-      3) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session runs something Celestial did not start - it was left open" ;;
+      3) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session was left open: $_REX_KEPT_WHY" ;;
       *) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session could not be closed - close it (rex block close -s $session $_REX_PT_B)" ;;
     esac
   elif [ -n "$old" ]; then
@@ -1069,11 +1107,14 @@ rex_session_note() { # pid state [native session file/id]
 #
 # The server that answers after a restart is not the one that went away: a
 # client-autostarted server runs with --exit-empty and without the tailnet,
-# and it restores the old sessions as empty shells under the same labels. So
-# the restore (_rex_restore) closes those dead shells for the agents it is
-# about to resume, makes sure a server answers (starting a persistent one if
-# the last shell's close ended an exit-empty server), turns tailnet serving
-# back on if the old server had it, and only then resumes.
+# and it restores every saved session with its windows and terminals under
+# the same ids, each terminal running a fresh login shell. So the restore
+# (_rex_restore) makes sure a server answers (starting a persistent one when
+# none does), turns tailnet serving back on if the old server had it, and
+# only then resumes - each agent beside its old terminal, whose shell its
+# relaunch closes; the shells left in the old terminals of the agents it did
+# not bring back are closed after (_rex_close_restored_shells). A terminal
+# no receipt names, or one running anything, is never closed.
 #
 # Rows: <outcome>\t<name>\t<workspace>\t<detail>, outcome one of
 #   resumed        running again; detail is the session it resumed
@@ -1518,31 +1559,49 @@ rex_oom_line() { # <name> <pid> <since: epoch seconds>
   printf '%s' "$line" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line
 }
 
-# RESTORED SHELLS: sessions labelled <name> in which no block runs a program.
-# FAIL CLOSED: a session counts as dead only when at least one block was seen
-# and every block's process report NAMES child and foreground as null. An
-# empty or unreadable topology, an omitted key, or any error is alive.
-_rex_session_dead() { # <session> -> 0 only when every block provably runs nothing
-  local s="$1" j blocks b info seen=0
-  j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 1
-  blocks="$(jq -r '[.windows[]?.layers[]?.blocks[]?.block_id | select(type == "string" and length > 0)] | .[]' <<<"$j" 2>/dev/null)" || return 1
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -b "$b" 2>/dev/null)" || return 1
-    jq -e 'type == "object" and has("child") and has("foreground") and .child == null and .foreground == null
-      and ((has("error") | not) or .error == null)' <<<"$info" >/dev/null 2>&1 || return 1
-    seen=$((seen + 1))
-  done <<<"$blocks"
-  [ "$seen" -gt 0 ]
-}
-_rex_close_dead_duplicates() { # <label> -> how many were closed
-  local j s n=0
-  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || { printf 0; return 0; }
-  for s in $(jq -r --arg l "$1" '(.sessions? // .)[]? | select(.label == $l) | .session_id' <<<"$j" 2>/dev/null); do
-    _rex_session_dead "$s" || continue
-    if _rex_cli --autostart=false kill "$s" >/dev/null 2>&1; then n=$((n + 1)); fi
+# THE SHELLS A REX RESTART LEFT IN DEAD AGENTS' OWN TERMINALS. A restarted
+# server restores every saved terminal running a fresh login shell. A resumed
+# agent's relaunch closes its own beside it (_rex_close_old_block); this
+# closes the rest - a held agent's or a team member's, a failed resume's, and
+# any a relaunch left. Only the block a dead receipt itself records (its
+# rex_block, in its window or session: provenance - a terminal no receipt
+# names is the owner's and is never looked at), only while Rex shows there
+# the idle shell or a finished program (_rex_block_runs' 4 or 1), proven
+# twice, the second just before the close. A block the agent's live receipt
+# names is never touched; an agent with no live runtime must have no process
+# still carrying its launch (_rex_launch_survivor). Only the block closes -
+# its window goes with its last block, never a session. stdin: <name>\t<its
+# dead receipt> (as it was before the restore's attempts). Prints a `server`
+# row of what it closed and one of what it kept and why.
+_rex_close_restored_shells() {
+  local name f cur s w b rc closed="" kept=""
+  while IFS=$'\t' read -r name f; do
+    [ -n "$name" ] && [ -f "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || continue
+    # a session-scoped receipt has no window: the empty field is kept
+    IFS=$'\x1f' read -r s w b < <(jq -r '[(.rex_session // "" | strings), (.rex_window // "" | strings), (.rex_block // "" | strings)] | join("\u001f")' "$f")
+    [ -n "$s" ] && [ -n "$b" ] && [ "$(jq -r '.pane_id // ""' "$f")" = "rex/$s/$b" ] || continue
+    cur="$(_rex_file "$name")"
+    if [ -f "$cur" ] && _rex_receipt_valid "$cur" && _rex_live "$cur"; then
+      [ "$(jq -r '.pane_id // ""' "$cur")" != "rex/$s/$b" ] || continue
+    elif _rex_launch_survivor "$cur"; then
+      kept+="${kept:+, }$name (a process its launch started still runs)"; continue
+    fi
+    rc=0; _rex_block_present "$s" "$b" || rc=$?
+    case "$rc" in
+      1) continue ;;
+      2) kept+="${kept:+, }$name (Rex did not say whether it is still there)"; continue ;;
+    esac
+    rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?
+    if [ "$rc" = 1 ] || [ "$rc" = 4 ]; then rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?; fi
+    if [ "$rc" != 1 ] && [ "$rc" != 4 ]; then kept+="${kept:+, }$name ($_REX_KEPT_WHY)"; continue; fi
+    _rex_cli --autostart=false block close -s "$s" ${w:+-w "$w"} "$b" >/dev/null 2>&1 || true
+    rc=0; _rex_block_present "$s" "$b" || rc=$?
+    if [ "$rc" = 1 ]; then closed+="${closed:+, }$name"
+    else kept+="${kept:+, }$name (its close was not seen through - close it: rex block close -s $s $b)"; fi
   done
-  printf '%s' "$n"
+  [ -z "$closed" ] || printf 'server\tshells\t\tclosed the shell a Rex restart left in the old terminal of: %s\n' "$closed"
+  [ -z "$kept" ] || printf 'server\tshells\t\tkept the old terminal of: %s\n' "$kept"
+  return 0
 }
 
 # A REVIEWER'S OWN DEAD TERMINAL, by its receipt - never by its label, which
@@ -1550,10 +1609,10 @@ _rex_close_dead_duplicates() { # <label> -> how many were closed
 # agent's session (rex_scope window, the shape a reviewer has), or the
 # session it opened for itself (session). Closed only while that window or
 # session holds exactly the receipt's block, Rex reports nothing running in
-# it (child and foreground null, no error) and the receipt's PID generation
-# has exited - proven twice, the second just before the close. The receipt
-# stays: it is the reviewer's evidence. 0 closed; 1 not proven, or nothing
-# there to close.
+# it (a finished program, or the idle shell a Rex restart leaves there:
+# _rex_shell_idle) and the receipt's PID generation has exited - proven
+# twice, the second just before the close. The receipt stays: it is the
+# reviewer's evidence. 0 closed; 1 not proven, or nothing there to close.
 _rex_close_dead_reviewer_terminal() { # <receipt>
   local f="$1" scope s w
   _rex_dead_terminal_proven "$f" && _rex_dead_terminal_proven "$f" || return 1
@@ -1579,8 +1638,7 @@ _rex_dead_terminal_proven() { # <receipt>
       and [.windows[0].layers[].blocks[]?.block_id] == [$b]' <<<"$j" >/dev/null 2>&1 || return 1
     info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -b "$b" 2>/dev/null)" || return 1
   fi
-  jq -e 'type == "object" and has("child") and has("foreground") and .child == null and .foreground == null
-    and ((has("error") | not) or .error == null)' <<<"$info" >/dev/null 2>&1
+  jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1 || _rex_shell_idle "$info"
 }
 
 # A SERVER THAT ANSWERS, serving the tailnet if the old one did. A server
@@ -1620,14 +1678,16 @@ _rex_server_ready() { # <tailscale-state-before>
 
 # THE RESTORE after any restart. stdin: the launches live under the old server
 # (<name> <pid> <pid-start>); <old> its generation record. Classifies them,
-# closes the dead restored shells of the ones to resume, makes sure a server
-# answers (again: closing the last shell ends an exit-empty server), commits
-# the new generation, then resumes each one and confirms it stayed alive,
-# retrying once a resume that only ran out of time (_rex_resume_transient). With
-# no server, nothing is committed, so the launches wait for the next one.
-# Whatever it could not bring back stays owed (_rex_owed_note) and later ticks
-# retry it (_rex_resume_owed). The reviewers that died with the server come
-# last, once the product agents are back (_rex_restore_reviewers).
+# makes sure a server answers, commits the new generation, then resumes each
+# one (beside its old terminal, which its relaunch closes) and confirms it
+# stayed alive, retrying once a resume that only ran out of time
+# (_rex_resume_transient). With no server, nothing is committed, so the
+# launches wait for the next one. Then the shells the restart left in the
+# old terminals of the rest - held, members, failed resumes - are closed
+# (_rex_close_restored_shells). Whatever it could not bring back stays owed
+# (_rex_owed_note) and later ticks retry it (_rex_resume_owed). The reviewers
+# that died with the server come last, once the product agents are back
+# (_rex_restore_reviewers).
 _rex_restore() { # <old-generation-json>
   local out snap
   # The receipts as they are before any attempt, for a retry's line.
@@ -1639,8 +1699,8 @@ _rex_restore() { # <old-generation-json>
 }
 
 _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
-  local old="$1" snap="$2" name pid start row todo="" closed n attempt rows="" f ws outcome detail retry="" first
-  local reviewers="" rvheld=""
+  local old="$1" snap="$2" name pid start row todo="" rows="" f ws outcome detail retry="" first
+  local reviewers="" rvheld="" shells=""
   while IFS=$'\t' read -r name pid start; do
     [ -n "$name" ] || continue
     row="$(_rex_resume_check "$name" "$pid" "$start")"
@@ -1649,27 +1709,19 @@ _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
       # Not resumable, as every reviewer: its row stays as it is until the
       # reviewers' own pass runs, and is said unchanged if that never does.
       reviewers+="$name"$'\n'; rvheld+="$row"$'\n'
-    else printf '%s\n' "$row"; fi
-  done
-  for attempt in 1 2; do
-    closed=""
-    while IFS=$'\t' read -r name pid; do
-      [ -n "$name" ] || continue
-      n="$(_rex_close_dead_duplicates "$name")"
-      [ "${n:-0}" = 0 ] || closed+="${closed:+, }$name ($n)"
-    done <<<"$todo"
-    [ -z "$closed" ] || printf 'server\tshells\t\tclosed dead restored sessions: %s\n' "$closed"
-    if ! _rex_server_ready "$(jq -r '.tailscale // "off"' <<<"$old")"; then
-      while IFS=$'\t' read -r name pid; do
-        [ -z "$name" ] || printf 'held\t%s\t%s\tno Rex server answered; it resumes when one does\n' \
-          "$name" "$(jq -r '.workspace // ""' "$(_rex_file "$name")")"
-      done <<<"$todo"
-      printf '%s' "$rvheld"
-      return 0
+    else
+      printf '%s\n' "$row"
+      [[ "$row" != held$'\t'* ]] || shells+="$name"$'\t'"$(_rex_file "$name")"$'\n'
     fi
-    # A server started here has restored the saved sessions once more.
-    [ "$_REX_STARTED" = 1 ] || break
   done
+  if ! _rex_server_ready "$(jq -r '.tailscale // "off"' <<<"$old")"; then
+    while IFS=$'\t' read -r name pid; do
+      [ -z "$name" ] || printf 'held\t%s\t%s\tno Rex server answered; it resumes when one does\n' \
+        "$name" "$(jq -r '.workspace // ""' "$(_rex_file "$name")")"
+    done <<<"$todo"
+    printf '%s' "$rvheld"
+    return 0
+  fi
   printf 'server\tversion\t\trex %s, API revision %s -> rex %s, API revision %s\n' \
     "$(jq -r 'if (.rex_version // "") == "" then "?" else .rex_version end' <<<"$old")" \
     "$(jq -r '.api_revision // "?"' <<<"$old")" \
@@ -1736,6 +1788,14 @@ _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
       printf '%s\n' "$row"
     done <<<"$(_rex_resume_confirm "$rows")"
   fi
+  # The receipts as they were, for the shells left in their old terminals.
+  while IFS=$'\t' read -r name pid; do
+    [ -n "$name" ] || continue
+    f="$(_rex_file "$name")"
+    [ -z "$snap" ] || [ ! -f "$snap/$name.json" ] || f="$snap/$name.json"
+    shells+="$name"$'\t'"$f"$'\n'
+  done <<<"$todo"
+  _rex_close_restored_shells <<<"$shells"
   _rex_restore_reviewers "$reviewers"
 }
 
@@ -1755,11 +1815,12 @@ _rex_cel() (
 #     rust/crates/cel-gc retire.rs): its PID generation has exited and Rex
 #     says its run in its terminal ended (rex_launch_left_nothing) - the dead
 #     terminal its own receipt names (its window, or its session) is closed
-#     first when Rex proves it runs nothing (_rex_close_dead_reviewer_terminal),
-#     never a session found by label; a terminal still shown holding only the
-#     finished program is ended too - so only its registry row goes; its
-#     checkout, native session and verdicts stay, and the reconcile is
-#     recorded. One that cannot be proven ended is held.
+#     first when Rex proves nothing runs there - a finished program, or the
+#     idle shell the restart restored in it (_rex_close_dead_reviewer_terminal),
+#     which the summary lists - never a session found by label; a terminal
+#     still shown holding only the finished program is ended too - so only
+#     its registry row goes; its checkout, native session and verdicts stay,
+#     and the reconcile is recorded. One that cannot be proven ended is held.
 #   - ASKED OF ITS FORGE (`cel pr view`): a merged or closed PR's review is
 #     over and it is left alone, saying so; one that cannot be read is held,
 #     with the line that brings it back by hand.
@@ -1769,7 +1830,7 @@ _rex_cel() (
 # A launch or a brief that fails is a `failed` row, in the summary - never
 # silent - and never owed: a reviewer has no recorded line to resume through.
 _rex_restore_reviewers() { # <names, one per line>
-  local name f ws wsname repo pr pane oldpid slot focus kind veto rr rc status view state head line from brief out again fl
+  local name f ws wsname repo pr pane oldpid slot focus kind veto rr rc status view state head line from brief out again fl closed=""
   local -a args names
   [ -n "${1:-}" ] || return 0
   mapfile -t names <<<"$1"
@@ -1791,7 +1852,7 @@ _rex_restore_reviewers() { # <names, one per line>
     again=0
     [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
     if [ "$again" = 0 ]; then
-      _rex_close_dead_reviewer_terminal "$f" || true
+      if _rex_close_dead_reviewer_terminal "$f"; then closed+="${closed:+, }$name"; fi
       rc=0; rr="$(_rex_cel gc retire-target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
@@ -1856,6 +1917,7 @@ _rex_restore_reviewers() { # <names, one per line>
     printf 'relaunched\t%s\t%s\t%s#%s is open: started fresh, briefed by %s to re-read the PR and continue at %s\n' \
       "$name" "$ws" "$repo" "$pr" "$from" "${head:0:12}"
   done
+  [ -z "$closed" ] || printf 'server\tshells\t\tclosed the old terminal a Rex restart left of the reviewers: %s\n' "$closed"
 }
 
 # ── resumes still owed ───────────────────────────────────────────────────────
@@ -1984,9 +2046,12 @@ _rex_owed_back() { # <name>
 # it would be committed as the generation over its agents: the tries are held
 # instead, still owed. A server started here is recorded as the generation
 # before anything is relaunched under it, so the next tick does not take it
-# for a restart. Prints the server's rows and each try's.
+# for a restart; it restored the saved sessions, so after the tries the
+# shells it left in these agents' old terminals are closed, as the restore
+# closes them (_rex_close_restored_shells). Prints the server's rows and each
+# try's.
 _rex_resume_owed() {
-  local dir f name since last attempts after reason now due="" rows="" tailnet n closed=""
+  local dir f name since last attempts after reason now due="" rows="" tailnet shells=""
   dir="$(_rex_owed_dir)"
   [ -d "$dir" ] || return 0
   now="$(_rex_now)"
@@ -2024,13 +2089,6 @@ _rex_resume_owed() {
     return 0
   fi
   if [ "$_REX_STARTED" = 1 ]; then
-    # the new server restored the saved sessions: close the dead ones of these
-    while IFS=$'\t' read -r name after; do
-      [ -n "$name" ] || continue
-      n="$(_rex_close_dead_duplicates "$name")"
-      [ "${n:-0}" = 0 ] || closed+="${closed:+, }$name ($n)"
-    done <<<"$due"
-    [ -z "$closed" ] || printf 'server\tshells\t\tclosed dead restored sessions: %s\n' "$closed"
     if ! live="$(_rex_live_generation)" || ! _rex_generation_commit "$_REX_STATUS" "$live"; then
       while IFS=$'\t' read -r name after; do
         [ -z "$name" ] || rows+="$(printf 'held\t%s\t%s\tthe new Rex server generation could not be recorded, so nothing was resumed' \
@@ -2046,6 +2104,12 @@ _rex_resume_owed() {
   done <<<"$due"
   rows="$(_rex_resume_confirm "$rows")"
   printf '%s\n' "$rows"
+  if [ "$_REX_STARTED" = 1 ]; then
+    while IFS=$'\t' read -r name after; do
+      [ -z "$name" ] || shells+="$name"$'\t'"$dir/$name.json"$'\n'
+    done <<<"$due"
+    _rex_close_restored_shells <<<"$shells"
+  fi
   _rex_owed_note "$rows"
 }
 

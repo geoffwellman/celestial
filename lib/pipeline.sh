@@ -368,18 +368,16 @@ _pipeline_drop_lock() { # <lock-file>
 # A LAUNCH THAT NEVER WROTE ITS RECEIPT left its pending markers (lib/rex.sh
 # _rex_launch: `rex new` failed or was not answered, and a session it may
 # have made was never seen): <receipt>.pending, naming its launch script, and
-# <receipt>.pid. They go once Rex shows no session under the agent's name,
-# after one that provably runs nothing is closed (_rex_close_dead_duplicates);
-# a session that runs something, or a Rex that does not answer, keeps them,
-# saying so. 0 when nothing of that launch is left.
+# <receipt>.pid. They go once Rex shows no session under the agent's name; a
+# session under that name, or a Rex that does not answer, keeps them, saying
+# so - nothing is closed by its label. 0 when nothing of that launch is left.
 _pipeline_drop_pending() { # <receipt> <agent>
   local f="$1" name="$2" script j
   [ -e "$f.pending" ] || [ -e "$f.pid" ] || return 0
-  _rex_close_dead_duplicates "$name" >/dev/null
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" \
     || { echo "Rex did not say whether a launch of it that never finished left a session"; return 1; }
   if jq -e --arg l "$name" 'any((.sessions? // .)[]?; .label == $l)' <<<"$j" >/dev/null 2>&1; then
-    echo "a Rex session labelled $name, from a launch of it that never finished, still runs something"; return 1
+    echo "a Rex session labelled $name, from a launch of it that never finished, is still there"; return 1
   fi
   script="$(head -n1 -- "$f.pending" 2>/dev/null)" || script=""
   case "$script" in "$(_rex_state)"/.launch.*) rm -f -- "$script" ;; esac
