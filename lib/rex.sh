@@ -3120,6 +3120,10 @@ _regroup_execute() {
 # cel agent regroup [--dry-run] | --undo <record>
 cmd_regroup() {
   local dry=0 undo="" rc=0
+  # a reviewer's product is its repo's (ws_product_of_repo): `cel agent regroup`
+  # loads only this file, so the workspace readers come in here
+  # shellcheck source=lib/workspace.sh
+  declare -F ws_product_of_repo >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/workspace.sh"
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) dry=1; shift ;;
