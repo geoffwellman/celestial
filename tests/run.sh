@@ -122,6 +122,25 @@ _suite_clear_caller_env() {
 # the steward can tell that agent its run is holding the box.
 _suite_caller_me="${CEL_INBOX_ME:-}" _suite_caller_ws="${CEL_INBOX_WS:-}"
 _suite_clear_caller_env
+# THE PROVIDER KEYS AND FORGE LOGINS NEVER REACH A TEST. Every credential a
+# library, the Rust runtime or an agent CLI reads from the environment is dropped
+# here, by name (the list below, in one place) and by shape: any name ending in
+# _API_KEY, _API_TOKEN, _AUTH_TOKEN, _TOKEN, _SECRET or _PASSWORD, which also
+# takes what an agent or a CI runner exports for itself (CLAUDE_CODE_OAUTH_TOKEN,
+# ACTIONS_RUNTIME_TOKEN). A provider URL is not a credential, but ANTHROPIC_* and
+# OPENAI_* and DAYTONA_* are dropped too, and the seams below put them back on
+# loopback. A test that needs one sets it in its own process.
+_SUITE_PROVIDER_NAMES=" OPENROUTER_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_FONTS_API_KEY DEEPSEEK_API_KEY DAYTONA_API_KEY LINEAR_API_KEY ELEVENLABS_API_KEY CLOUDFLARE_API_TOKEN FORGEJO_TOKEN GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST OMP_GATEWAY_TOKEN CEL_GATEWAY_KEY OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD SSH_AUTH_SOCK SSH_AGENT_PID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY NETRC DOCKER_CONFIG "
+_suite_clear_provider_env() {
+  local v
+  for v in $(compgen -e); do
+    case "$v" in
+      *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|*_GATEWAY_KEY|ANTHROPIC_*|OPENAI_*|GEMINI_*|OPENROUTER_*|DAYTONA_*|AWS_*) unset "$v" ;;
+      *) case "$_SUITE_PROVIDER_NAMES" in *" $v "*) unset "$v" ;; esac ;;
+    esac
+  done
+}
+_suite_clear_provider_env
 FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0 CHECK_N=0 USING=""
 _suite_shard_spec() { # <i/n>
   case "$1" in
@@ -514,6 +533,35 @@ _suite_holder_drop() { # removes the record only while it is still this run's
   [ "$first" = "pid=$$" ] && rm -f -- "$SUITE_HOLDER"
   return 0
 }
+# THE NETWORK MARKER, READ AT RUN START. A test that really needs the network opts in by
+# name and names the hosts it may reach, in its own file (CONTRIBUTING.md):
+#   # network: <test> <host>[,<host>...] <reason>
+# A host is a DNS name with a dot in it, or a dotted IPv4 address. A marker that names no
+# host is refused here, before the suite lock is taken and before any test runs, and the
+# refusal names the file and the test.
+_SUITE_HOSTS_RE='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(,[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)*$'
+_suite_optin() { # <file> <test> -> prints the hosts the file names for the test, comma-separated; 1 when it does not opt the test in
+  local line
+  line="$(grep -m1 -E "^# network: $2 " "$1" 2>/dev/null)" || return 1
+  line="${line#"# network: $2 "}"
+  printf '%s\n' "${line%%[[:space:]]*}"
+}
+_suite_check_markers() { # -> 0 when every marker under tests/ names its hosts; else says which, and returns 1
+  local f hit ln text test rest host bad=0
+  for f in "$CEL_ROOT"/tests/*.sh; do
+    while IFS= read -r hit; do
+      ln="${hit%%:*}"; text="${hit#*:}"
+      test="${text#"# network: "}"; test="${test%%[[:space:]]*}"
+      rest="${text#"# network: $test"}"; rest="${rest# }"; host="${rest%%[[:space:]]*}"
+      [[ "$host" =~ $_SUITE_HOSTS_RE ]] && continue
+      printf 'tests/run.sh: tests/%s line %s: the # network: marker for %s names no host (write # network: %s <host>[,<host>...] <reason>). No test ran.\n' "${f##*/}" "$ln" "$test" "$test" >&2
+      bad=1
+    done < <(grep -nE '^# network:' "$f" 2>/dev/null)
+  done
+  return "$bad"
+}
+_suite_check_markers || exit 2
+
 _suite_lock_take
 
 # Put every fixture under one per-run directory and remove it on exit or
@@ -579,7 +627,9 @@ unset DBUS_SESSION_BUS_ADDRESS
 # directories (${XDG_DATA_HOME:-~/.local/share}/cel and its siblings); read
 # from the real ones, a box with AFK on failed release tests that CI passed.
 # So every test gets its own four XDG homes, fresh per test; a test that sets
-# one itself still wins. HOME stays real: git identity and Chrome come from it.
+# one itself still wins. HOME is the test's own scratch directory as well
+# (_suite_home below): the real one holds the owner's logins, so only the git
+# identity, the Rust toolchain's homes and the Chrome lookup come from it.
 #
 # The tools the tests run also find things through XDG, and stay where they
 # were: mise (behind the node and bun shims) keeps its installs and config
@@ -590,6 +640,14 @@ _suite_real_config="${XDG_CONFIG_HOME:-$HOME/.config}"
 # box's real build slot, so both are read before the XDG homes are replaced.
 _suite_real_data="${XDG_DATA_HOME:-$HOME/.local/share}"
 _suite_real_cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+# The real home, and what of it the children get. The git identity is read here,
+# before XDG is replaced below: git reads its global config through XDG too.
+_suite_real_home="${HOME:-}"
+_suite_name="$(git config --global --get user.name 2>/dev/null || true)"
+_suite_mail="$(git config --global --get user.email 2>/dev/null || true)"
+_suite_branch="$(git config --global --get init.defaultBranch 2>/dev/null || true)"
+_suite_cargo_home="${CARGO_HOME:-$_suite_real_home/.cargo}"
+_suite_rustup_home="${RUSTUP_HOME:-$_suite_real_home/.rustup}"
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 export MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-$_suite_real_config/mise}"
 export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
@@ -601,6 +659,85 @@ _suite_xdg() { # <dir> - this process's four XDG homes, under <dir>
 # The run's own set, for the shells that source each file before any test.
 _suite_xdg "$TMPDIR/xdg/run"
 
+# THE PROVIDER URL SEAMS POINT AT A DEAD LOOPBACK PORT. A library reads each of these
+# from the environment and would otherwise call the real provider. Each is set here
+# to port 9 on this machine: a call fails at once, and a test that wants a stub sets
+# its own value. tests/suite-isolation.test.sh checks the list.
+_SUITE_DEAD_URL=http://127.0.0.1:9
+export CEL_SUB_ANTHROPIC_URL="$_SUITE_DEAD_URL/api/oauth/usage" \
+  CEL_SUB_CODEX_URL="$_SUITE_DEAD_URL/backend-api/wham/usage" \
+  CEL_SUB_OPENCODE_URL="$_SUITE_DEAD_URL/zen/go/v1/usage" \
+  CEL_CPA_GATEWAY_URL="$_SUITE_DEAD_URL" CEL_EFFECTS_REGISTRY="$_SUITE_DEAD_URL/r" \
+  CEL_WATCHDOG_REPO_URL="$_SUITE_DEAD_URL/celestial.git" DAYTONA_API_URL="$_SUITE_DEAD_URL/api" \
+  ANTHROPIC_BASE_URL="$_SUITE_DEAD_URL" OPENAI_BASE_URL="$_SUITE_DEAD_URL/v1"
+
+# THE SCRATCH HOME. Every test has a HOME of its own, under this run's directory, so
+# a tool that writes under ~ (a config, a cache, a dotfile) leaves nothing for the
+# next test and touches nothing of the owner's. Three things come from the real
+# home, and no more: the git identity (user.name and user.email, and the default
+# branch name, copied into a git config of the test's own that GIT_CONFIG_GLOBAL
+# names - nothing else of the real global config reaches a test); the Rust
+# toolchain (CARGO_HOME and RUSTUP_HOME stay the real ones: a rustup proxy reads
+# them from HOME); and the headless Chrome that tests/lib/dash-browser.mjs finds
+# under CEL_TEST_TOOLS_HOME, the real home. mise is pinned above.
+export CEL_TEST_TOOLS_HOME="$_suite_real_home"
+_suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of this run's
+  mkdir -p "$1"
+  local g="$1/git-identity.config"
+  : > "$g"
+  [ -z "$_suite_name" ] || git config --file "$g" user.name "$_suite_name"
+  [ -z "$_suite_mail" ] || git config --file "$g" user.email "$_suite_mail"
+  [ -z "$_suite_branch" ] || git config --file "$g" init.defaultBranch "$_suite_branch"
+  export HOME="$1" GIT_CONFIG_GLOBAL="$g" CARGO_HOME="$_suite_cargo_home" RUSTUP_HOME="$_suite_rustup_home"
+}
+
+# THE NETWORK FENCE: THE PROXY. A test reaches no host through a client that honours the
+# proxy variables. Every test, and the file-level shell that sources it, runs with those
+# variables pointing at a dead port (127.0.0.1:9): curl, python's urllib, bun's fetch, node's
+# fetch (NODE_USE_ENV_PROXY is set) and the cel commands that use them send their requests
+# there, and the connection fails at once. tests/suite-isolation.test.sh proves each client
+# goes to the proxy, with a listener the test owns standing in for it.
+#
+# WHAT THIS DOES NOT FENCE (CONTRIBUTING.md): a client that ignores the proxy variables, a
+# raw socket, and any path that never reads them. Loopback stays open: a box service on
+# 127.0.0.1 (the model gateway, the dashboard) is reachable from a test. The real home is not
+# hidden: a test that reads an absolute path into it reads it. A kernel-enforced fence was
+# tried and is not used. A systemd scope with an IP filter (IPAddressDeny) is not enforced by
+# a user manager without the BPF capability, which this box's is not, so it claimed a fence
+# it did not give. A bubblewrap namespace is AppArmor-confined on this box and cannot read
+# the runner's /proc, so the suite's ancestry checks fail closed.
+#
+# A TEST THAT REALLY NEEDS THE NETWORK opts in by name and names its hosts: one line of its
+# own file, `# network: <test> <host>[,<host>...] <reason>`, read at run start (above). Its
+# named hosts go into NO_PROXY, exactly by name, so those clients reach them directly and no
+# other host; it keeps the dead proxy for everything else. Its named hosts must resolve, or
+# the test fails and does not run.
+_suite_proxy_env() { # <named hosts, comma-separated; empty for a test that did not opt in>
+  local v np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  for v in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY NODE_USE_ENV_PROXY; do unset "$v"; done
+  [ -z "$1" ] || np="$np,$1"
+  export http_proxy="$_SUITE_DEAD_URL" https_proxy="$_SUITE_DEAD_URL" all_proxy="$_SUITE_DEAD_URL" \
+    HTTP_PROXY="$_SUITE_DEAD_URL" HTTPS_PROXY="$_SUITE_DEAD_URL" ALL_PROXY="$_SUITE_DEAD_URL" \
+    no_proxy="$np" NO_PROXY="$np" NODE_USE_ENV_PROXY=1
+}
+# WHAT A TEST'S PROCESS GETS: its own scratch HOME, the proxy variables, and, when it opted
+# in, its named hosts in CEL_SUITE_OPTIN_HOSTS (unset otherwise).
+_suite_child_env() { # <home dir> <named hosts, comma-separated; empty for a test that did not opt in>
+  _suite_home "$1"
+  if [ -n "$2" ]; then export CEL_SUITE_OPTIN_HOSTS="$2"; else unset CEL_SUITE_OPTIN_HOSTS; fi
+  _suite_proxy_env "$2"
+}
+# THE NAMED HOSTS MUST RESOLVE: a name that does not cannot be reached, so the test fails
+# with the name in its output and does not run.
+_suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a message when one does not resolve
+  local test="$1" h
+  local -a names=()
+  IFS=, read -r -a names <<< "$2"
+  for h in "${names[@]}"; do
+    getent ahosts "$h" >/dev/null 2>&1 || { printf '%s: the named host %s does not resolve (its # network: marker; CONTRIBUTING.md); the test did not run\n' "$test" "$h"; return 1; }
+  done
+}
+printf 'test fence: PROXY. Clients that honour the proxy variables (curl, python, bun, node with NODE_USE_ENV_PROXY, the cel commands) go to a dead port; a test that names hosts reaches those hosts directly. NOT fenced: a client that ignores the variables, raw sockets, the box loopback, and the real home read by absolute path (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks
 # test servers that keep the descriptors they inherited (a delegation ledger
 # lock, for one) and block the fleet. So each test runs in its own process group
@@ -681,7 +818,7 @@ RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 # $RESULTS/<n>.out and its counts to <n>.count. The report is printed by the
 # main shell, in file order, so a parallel run reads exactly like a serial one.
 _run_file() { # <n> <file>
-  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0
+  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0 optin=0 hosts=""
   local rep="$RESULTS/$n.out" src="$RESULTS/$n.src"
   base="$(basename "$f")"
   CURRENT_GROUP=""
@@ -693,14 +830,15 @@ _run_file() { # <n> <file>
   # level leaves running would hold a pipe open, and the runner with it, long
   # after that child is gone. A top level that never returns meets the same
   # wall limit as a test.
-  if ! _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'" > "$src" 2>&1; then
+  if ! ( _suite_child_env "$TMPDIR/home/$n.src" ""; _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'" ) > "$src" 2>&1; then
     printf '  \033[31mFAIL\033[0m %s (could not be sourced)\n%s\n' \
       "$base" "$(sed 's/^/       /' "$src")" >> "$rep"
     printf '0 1\n' > "$RESULTS/$n.count"; return 0
   fi
   local names
-  _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" \
-    bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'" > "$src" 2>/dev/null
+  ( _suite_child_env "$TMPDIR/home/$n.src" ""
+    _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" \
+      bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'" ) > "$src" 2>/dev/null
   names="$(cat "$src")"; rm -f "$src"
   if [ -z "$names" ]; then
     printf '  \033[31mFAIL\033[0m %s (defines no test_ functions)\n' "$base" >> "$rep"
@@ -711,6 +849,7 @@ _run_file() { # <n> <file>
     tout="$RESULTS/$n.test-output"
     limit_hit="$RESULTS/$n.limit"; rm -f "$limit_hit"
     k=$((k + 1))
+    optin=0; hosts=""; hosts="$(_suite_optin "$f" "$t")" && optin=1
     local t0; t0="$(date +%s%N)"
     # THE LOCK DESCRIPTOR IS NOT THE TEST'S TO HOLD. Every child inherits it,
     # and this runner deliberately tolerates tests that leak a process (the
@@ -730,6 +869,10 @@ _run_file() { # <n> <file>
       # numbered, not named: a test's name in the path pushes a unix socket
       # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
+      # THE NAMED HOSTS RESOLVE BEFORE THE TEST STARTS. One that does not resolve fails the
+      # test here, with its name in the output, and the test does not run.
+      if [ "$optin" = 1 ]; then _suite_resolve_hosts "$t" "$hosts" || exit 1; fi
+      _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
       # append its fixture files to them, and to tests/shard-times.txt after

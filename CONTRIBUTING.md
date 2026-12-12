@@ -65,6 +65,63 @@ client finds a live Rex server or user bus, and it always runs in a real bash
 process: started by `sh` or an in-process interpreter, it starts itself again
 in one; sourced, it refuses.
 
+The runner also keeps the network, the owner's logins and the provider keys away
+from tests. Every test process, and the file-level shell that sources it, runs with
+the proxy variables (`http_proxy`, `https_proxy`, `all_proxy` and their upper-case
+forms, `NODE_USE_ENV_PROXY=1` for node's fetch) pointing at a dead port. curl,
+python's urllib, bun's fetch, node's fetch and the cel commands that use them send
+their requests there, and the connection fails at once. `tests/suite-isolation.test.sh`
+proves that each of those clients goes to the proxy, using a listener the test owns
+as the proxy.
+
+What this does not fence, and the run does not claim to: a client that ignores the
+proxy variables, a raw socket, and any path that never reads them. Loopback stays
+open, so a box service on 127.0.0.1 (the model gateway, the dashboard) is reachable
+from a test. The real home is not hidden: a test that reads an absolute path into it
+reads it. A kernel-enforced fence (a systemd scope with an IP filter) was built and
+removed: a user manager that cannot load BPF filters does not enforce one, and the
+box's does not, so it claimed a fence it did not give. A bubblewrap namespace is
+AppArmor-confined on this box and cannot read the runner's `/proc`, so the suite's
+own checks that the runner is the ancestor (cel_under_suite, under_suite) fail closed.
+A kernel-enforced fence needs either a user manager that can load BPF filters
+(privileged), or a network namespace, which needs the runner-membership token: filed
+as a follow-up.
+
+Each test also has a scratch HOME under the run's own directory. Nothing of the
+real home comes in except the git identity (`user.name`, `user.email`,
+`init.defaultBranch`), the Rust toolchain's homes (CARGO_HOME, RUSTUP_HOME) and the
+Chrome lookup (`CEL_TEST_TOOLS_HOME`, which `tests/lib/dash-browser.mjs` reads).
+
+The provider and forge credentials (`_SUITE_PROVIDER_NAMES`, and any name ending
+in `_API_KEY`, `_API_TOKEN`, `_AUTH_TOKEN`, `_TOKEN`, `_SECRET`, `_PASSWORD`) are
+removed from the environment before any test starts. Each provider URL seam a
+library reads from the environment (`CEL_SUB_*_URL`, `CEL_CPA_GATEWAY_URL`,
+`CEL_EFFECTS_REGISTRY`, `CEL_WATCHDOG_REPO_URL`, `DAYTONA_API_URL`,
+`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) is set to `http://127.0.0.1:9`. A test
+that wants a stub sets its own value.
+
+A test that really needs the network opts in by name and by host, with one line of its
+own file: `# network: <test> <host>[,<host>...] <reason>`, for example
+`# network: test_live_thing api.example.com why it needs the real forge`. A host is a
+DNS name with a dot in it, or a dotted IPv4 address. The runner reads every such line
+when it starts and refuses the whole run, naming the file and the test, when a line
+names no host; `grep -rn '^# network:' tests/` lists them. The named hosts must resolve
+before the test starts: a name that does not fails that test, with the name in its
+output, and the test does not run.
+
+The test keeps the proxy fence, with its named hosts added to NO_PROXY, exactly by name
+(node matches exact hosts only). Clients that honour the proxy variables reach those
+hosts directly and no others: every other host still goes to the dead proxy. The test
+reads its named hosts from `CEL_SUITE_OPTIN_HOSTS`. A client that ignores the variables
+is unfenced for an opted-in test, as for every test. A named host's address can change
+between the resolve and the connect, which is a limit of a name, not of the fence.
+
+One test opts in: vendored-skills.test.sh's
+test_modern_web_guidance_answers_from_the_installed_cli, which names registry.npmjs.org,
+the only host `tools/skills/vendor.py fetch` downloads from (npm tarballs).
+tests/suite-isolation.test.sh proves the opt-in (test_g): the named host is reached
+directly, and an unnamed one goes to the proxy and is not reached.
+
 ## Changes
 
 - Keep mechanisms in `lib/` or the existing tool; keep workspace-specific

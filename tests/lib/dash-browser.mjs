@@ -23,10 +23,12 @@ const [url, keepId, goneId, mutate, waitMs, shotDir] = process.argv.slice(2);
 
 export const findChrome = () => {
   const c = [process.env.CEL_TEST_CHROME];
+  // the tools' real home (tests/run.sh): a test's HOME is its own scratch directory
+  const home = process.env.CEL_TEST_TOOLS_HOME || homedir();
   // puppeteer's own download (omp keeps one), newest first
-  const pp = join(homedir(), '.omp/puppeteer/chrome');
+  const pp = join(home, '.omp/puppeteer/chrome');
   if (existsSync(pp)) for (const d of readdirSync(pp).sort().reverse()) c.push(join(pp, d, 'chrome-linux64/chrome'));
-  const pw = join(homedir(), '.cache/ms-playwright');
+  const pw = join(home, '.cache/ms-playwright');
   if (existsSync(pw)) {
     for (const d of readdirSync(pw).sort().reverse()) {
       c.push(join(pw, d, 'chrome-linux/headless_shell'), join(pw, d, 'chrome-headless-shell-linux64/chrome-headless-shell'),
