@@ -48,8 +48,10 @@ test_a3_a_run_names_a_leaked_rex_session_and_runtime_and_fails() {
   _leak_hosts "$F"
   # the session a leaked test leaves in rex, its label naming the folder it runs in
   rex new "$F/repos/widget" --cwd "$F/repos/widget" --json -- sleep 300 >/dev/null
-  # a runtime's process in that folder: a copy of sleep, named as the runtime is
-  cp "$(type -P sleep)" "$F/repos/widget/pi"
+  # a runtime's process in that folder: a script named as the runtime is. A copy of
+  # coreutils' sleep does not run under another name (it answers to its own), so the
+  # script sleeps; it keeps the name pi while it runs
+  printf '#!/bin/sh\nsleep 300\necho done\n' > "$F/repos/widget/pi"; chmod +x "$F/repos/widget/pi"
   ( cd "$F/repos/widget" && exec ./pi 300 ) </dev/null >/dev/null 2>&1 &
   local pid=$!
   sleep 0.3
