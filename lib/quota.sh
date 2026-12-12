@@ -220,8 +220,8 @@ _SUB_RESET_JQ='
 def sub_epoch:
   if type == "number" then (if . > 100000000000 then . / 1000 else . end)
   elif type == "string" then
-    ((capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})?$")
-      | (.d + "Z" | fromdateiso8601)
+    ((capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})?$")
+      | ((.d | sub(" "; "T")) + "Z" | fromdateiso8601)
         - (if (.z // "Z") == "Z" then 0
            else (.z | capture("^(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")
                  | ((.h | tonumber) * 3600 + (.m | tonumber) * 60) * (if .s == "-" then -1 else 1 end)) end))? // null)
@@ -1138,32 +1138,91 @@ _sub_provider_for() { # <cel-provider>
   esac
 }
 
-# A human time: within a day of now - ahead or behind - a clock time,
-# anything further carries its day. Local time, always - "resets 19:00" is a
-# decision about this evening and nobody converts UTC in their head correctly
-# at the moment they need to.
+# THE TIME WORDS, IN ONE PLACE. Every clock-dependent word the human answer
+# prints - a reset's clock time or day, the time left until it, a reading's age -
+# is a jq definition here, and a timestamp is read by sub_epoch (_SUB_RESET_JQ),
+# the one reader of a timestamp. A reset within a day of now, ahead or behind,
+# is a clock time; one further away carries its day. Local time, always:
+# "resets 19:00" is a decision about this evening. The clock comes in as $now,
+# so one answer, however many words it has, reads one clock.
+# A BAR IS A FILLED PREFIX OF A FIXED-WIDTH TRACK: 100% alone fills it, so "the next
+# delegation refuses" never looks like "there is room for one more", and it is never
+# wider than the track, because a bar that wraps is worse than no bar. A track too
+# narrow to be honest draws nothing and the text stands alone.
+_QUOTA_JQ_DEFS="$_SUB_RESET_JQ"'
+def fmt_age:
+  (if . < 0 then 0 else . end) as $s
+  | if $s < 60 then "\($s) s"
+    elif $s < 3600 then "\($s / 60 | floor) min"
+    elif $s < 86400 then "\($s / 3600 | floor) h"
+    else "\($s / 86400 | floor) d" end;
+def local_clock($at):
+  if (($at - $now) | fabs) < 86400 then $at | strflocaltime("%H:%M")
+  else $at | strflocaltime("%a %H:%M") end;
+def reset_human:
+  if . == null or . == "" then ""
+  else (sub_epoch) as $at | if $at == null then . else local_clock($at) end end;
+def left_human:
+  if . == null or . == "" then ""
+  else (sub_epoch) as $at
+    | if $at == null then ""
+      else ($at - $now) as $d
+        | if $d <= 0 then "now"
+          elif $d < 60 then "in under a minute"
+          elif $d < 3600 then "in \($d / 60 | floor) min"
+          elif $d < 86400 then "in \($d / 3600 | floor)h \(($d % 3600) / 60 | floor)m"
+          else "in \($d / 86400 | floor)d \(($d % 86400) / 3600 | floor)h" end
+      end
+  end;
+def times: if . == 1 then "once" else "\(.) times" end;
+def dash: if . == null or . == "" then "-" else tostring end;
+def rhe:
+  floor as $f | (. - $f) as $r
+  | if $r > 0.5 then $f + 1 elif $r < 0.5 then $f
+    elif ($f % 2) == 0 then $f else $f + 1 end;
+def pct_text: if . < 0 and . >= -0.5 then "-0" else (rhe | tostring) end;
+def bar($p; $w):
+  if $w < 6 then ""
+  else
+    (if $p < 0 then 0 else $p end) as $q
+    | (if $q >= 100 then $w else (($q / 100) * $w | floor) end) as $f0
+    | (if $q < 100 and $f0 > $w - 1 then $w - 1 else $f0 end) as $f
+    | (if $f > 0 then ("\u2588" * $f) else "" end)
+      + (if $w - $f > 0 then ("\u2591" * ($w - $f)) else "" end)
+  end;
+def window_text($bw):
+  ( [ .windows[]? | objects | select((.name // "") != "")
+      | (.name) as $n0
+      | (if (.scope // "") == "" then $n0 else "\($n0) \(.scope)" end) as $n
+      | if .reset == true then "\($n) reset, no fresh reading   "
+        else
+          (.used_pct // 0) as $p
+          | (if .stale == true then (.read_at // "") else "" end) as $k
+          | (.resets_at // "") as $r
+          | (if $k == "" then "" else "last known, read \($k | reset_human)" end) as $k2
+          | (if $r == "" then $k2
+             else (if $k2 == "" then "" else $k2 + "; " end) + "resets \($r | reset_human), \($r | left_human)"
+             end) as $note
+          | "\($n)\(if $bw >= 6 then " " + bar($p; $bw) else "" end) \($p | pct_text)%\(if $note == "" then "" else " (\($note))" end)   "
+        end ]
+    | add // "" )
+  + ( (.extra.state // "") as $st | (.extra.reason // "") as $why
+      | if $st == "disabled" then "extra: \($why | gsub("_"; " "))"
+        elif $st == "unreadable" then "unreadable: \($why)"
+        elif $st == "needs_login" or $st == "stale" then $why
+        else "" end );
+';
+
+# A reset as cel quota draws it: its clock time within a day, else its day and time.
 sub_reset_human() { # <iso8601>
   [ -n "${1:-}" ] || return 0
-  local at d
-  at="$(date -d "$1" +%s 2>/dev/null || true)"
-  [ -n "$at" ] || { printf '%s' "$1"; return 0; }
-  d=$(( at - $(date +%s) )); [ "$d" -ge 0 ] || d=$(( -d ))
-  if [ "$d" -lt 86400 ]; then date -d "@$at" +%H:%M
-  else date -d "@$at" '+%a %H:%M'; fi
+  jq -rjn --argjson now "$(date +%s)" --arg t "$1" "$_QUOTA_JQ_DEFS"'$t | reset_human'
 }
 
 # The time left until a reset, as cel quota words it: `in 2h 14m`.
 sub_left_human() { # <iso8601>
   [ -n "${1:-}" ] || return 0
-  local at d
-  at="$(date -d "$1" +%s 2>/dev/null || true)"
-  [ -n "$at" ] || return 0
-  d=$(( at - $(date +%s) ))
-  if [ "$d" -le 0 ]; then printf now
-  elif [ "$d" -lt 60 ]; then printf 'in under a minute'
-  elif [ "$d" -lt 3600 ]; then printf 'in %d min' $(( d / 60 ))
-  elif [ "$d" -lt 86400 ]; then printf 'in %dh %dm' $(( d / 3600 )) $(( d % 3600 / 60 ))
-  else printf 'in %dd %dh' $(( d / 86400 )) $(( d % 86400 / 3600 )); fi
+  jq -rjn --argjson now "$(date +%s)" --arg t "$1" "$_QUOTA_JQ_DEFS"'$t | left_human'
 }
 
 # Is this provider's subscription spent? Prints the refusal, with the reset
@@ -1224,64 +1283,14 @@ quota_vetoed() { # <provider> <remaining>
   awk -v r="$2" -v f="$floor" 'BEGIN { exit !(r+0 < f+0) }'
 }
 
-# A BAR, IN THE ONE PLACE BASH DRAWS ONE: a filled
-# prefix of a fixed-width track, 100% the only percentage that fills it, so
-# "the next delegation refuses" never looks like "there is room for one more";
-# and never wider than the track, because a bar that wraps is worse than no
-# bar. A track too narrow to be honest draws nothing and the text stands alone.
-sub_bar() { # <pct> <width>
-  local w="${2:-0}"
-  case "$w" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$w" -ge 6 ] || return 0
-  awk -v p="${1:-0}" -v w="$w" 'BEGIN {
-    if (p < 0 || p == "") p = 0
-    f = (p >= 100) ? w : int((p / 100) * w)
-    if (p < 100 && f > w - 1) f = w - 1
-    if (f < 0) f = 0
-    s = ""
-    for (i = 0; i < f; i++) s = s "\342\226\210"
-    for (i = f; i < w; i++) s = s "\342\226\221"
-    printf "%s", s }'
-}
-
 # `5h 16% (resets 19:00)   7d 41% (resets Sat 05:00)   7d Fable 75%`; a
 # window whose reset has passed with no reading since: `5h reset, no fresh
 # reading` - never its old number; and one the last read could not refresh:
 # `7d 100% (last known, read 13:06; resets Fri 05:59)`.
 _sub_line() { # <usage-json> [bar-width]
-  local out="" n p r s k bw="${2:-0}"
-  # `-` for an empty field: a tab is IFS whitespace, so two in a row would
-  # collapse and shift the scope into the reset's place
-  while IFS=$'\t' read -r n p r s k; do
-    [ -n "$n" ] || continue
-    [ "$r" = - ] && r=""
-    [ "$s" = - ] && s=""
-    [ "$k" = - ] && k=""
-    # A SCOPE IS PART OF THE WINDOW'S NAME, not a footnote: two 7d windows on
-    # one account are told apart by the model they are scoped to.
-    [ -n "$s" ] && n="$n $s"
-    if [ "$p" = reset ]; then out="$out$n reset, no fresh reading   "; continue; fi
-    local note=""
-    [ -n "$k" ] && note="last known, read $(sub_reset_human "$k")"
-    [ -n "$r" ] && note="${note:+$note; }resets $(sub_reset_human "$r"), $(sub_left_human "$r")"
-    out="$out$(printf '%s%s %s%%%s   ' "$n" \
-      "$([ "$bw" -ge 6 ] 2>/dev/null && printf ' %s' "$(sub_bar "$p" "$bw")" || true)" \
-      "$(printf '%.0f' "$p")" \
-      "${note:+ ($note)}")"
-  done < <(printf '%s' "$1" | sub_row_now | jq -r '.windows[]?
-    | [.name, (if .reset == true then "reset" else (.used_pct // 0) end),
-       ((.resets_at // "") | if . == "" then "-" else tostring end), ((.scope // "") | if . == "" then "-" else . end),
-       (if .stale == true then (.read_at // "-") else "-" end)] | @tsv')
-  local state reason
-  IFS=$'\t' read -r state reason <<< "$(printf '%s' "$1" | jq -r '[(.extra.state // ""), (.extra.reason // "")] | @tsv')"
-  [ "$state" = disabled ] && out="${out}extra: ${reason//_/ }"
-  [ "$state" = unreadable ] && out="${out}unreadable: ${reason}"
-  # A credential that needs a human carries the command that fixes it, and it
-  # says so where the windows would be - the row with nothing in it is the one
-  # nobody acts on.
-  [ "$state" = needs_login ] && out="${out}${reason}"
-  [ "$state" = stale ] && out="${out}${reason}"
-  printf '%s' "$out"
+  local bw=0
+  case "${2:-0}" in ''|*[!0-9]*) ;; *) bw="${2:-0}" ;; esac
+  printf '%s' "$1" | jq -rj --argjson now "$(date +%s)" --argjson bw "$bw" "$_QUOTA_JQ_DEFS"'sub_row_now | window_text($bw)'
 }
 
 # --- POOLS ------------------------------------------------------------------
@@ -1437,74 +1446,6 @@ _quota_unpooled_agents() {
     || printf null
 }
 
-# The POOL section of `cel quota`, from a pool view.
-_quota_pool_lines() { # <view-json>
-  local n ids total usable unusable tight cooling unknown state re ovf served sent parts t
-  printf '  %-10s %-22s %s\n' POOL ACCOUNTS STATE
-  while IFS=$'\t' read -r n ids total usable unusable tight cooling unknown state re ovf served sent; do
-    [ -n "$n" ] || continue
-    parts=""
-    if [ "$state" = full ]; then
-      if [ "$usable" = 0 ]; then parts="FULL - no usable account"
-      elif [ "$re" != - ]; then parts="FULL until $(sub_reset_human "$re")"
-      else parts="FULL - no reset known"; fi
-    fi
-    t="$usable of $total usable"; [ "$unusable" = - ] || t="$t ($unusable)"
-    parts="${parts:+$parts · }$t"
-    if [ "$tight" = - ]; then parts="$parts · no window read"
-    else parts="$parts · tightest $tight"; fi
-    if [ "$cooling" = - ] && [ "$unknown" = - ]; then parts="$parts · cooling none"
-    elif [ "$cooling" = - ]; then parts="$parts · cooling unknown - the gateway did not say"
-    else
-      local c out="" ca cu
-      for c in $cooling; do
-        ca="${c%%=*}"; cu="${c#*=}"
-        out="${out:+$out, }$ca$([ "$cu" = - ] || printf ' until %s' "$(sub_reset_human "$cu")")"
-      done
-      parts="$parts · cooling $out"
-      [ "$unknown" = - ] || parts="$parts (others unknown)"
-    fi
-    [ "$ovf" = - ] || parts="$parts · overflow -> $ovf"
-    local kv
-    if [ "$served" != - ]; then
-      for kv in $served; do parts="$parts · served ${kv%%=*}'s overflow $(_quota_times "${kv#*=}") today"; done
-    fi
-    if [ "$sent" != - ]; then
-      for kv in $sent; do parts="$parts · overflowed to ${kv%%=*} $(_quota_times "${kv#*=}") today"; done
-    fi
-    printf '  %-10s %-22s %s\n' "$n" "$ids" "$parts"
-  done < <(jq -r 'def dash: if . == null or . == "" then "-" else . end;
-    .pools[] | [.name, ([.accounts[].id] | join(" ") | dash), .total, .usable,
-      ([.unusable[] | .account + " " + .why] | join(", ") | dash),
-      (if .tightest == null then "-"
-       else .tightest.name + (if .tightest.scope then " " + .tightest.scope else "" end)
-            + " " + (.tightest.used_pct | round | tostring) + "% (" + .tightest.account
-            + (if .tightest.last_known then ", last known" else "" end) + ")" end),
-      ([.cooling[] | .account + "=" + (.until // "-")] | join(" ") | dash),
-      (.cooling_unknown | join(" ") | dash),
-      .state, (.resets_at | dash), (.overflow | dash),
-      (if .overflow_today then ([.overflow_today.served | to_entries[] | "\(.key)=\(.value)"] | join(" ") | dash) else "-" end),
-      (if .overflow_today then ([.overflow_today.sent | to_entries[] | "\(.key)=\(.value)"] | join(" ") | dash) else "-" end)]
-    | map(tostring) | @tsv' <<< "$1")
-  local f; f="$(jq -r '.faults' <<< "$1")"
-  [ "$f" = 0 ] || printf '  gateway.pools has %s fault(s) - accounts it could not place are left out: cel gateway pools --check\n' "$f"
-  [ "$(jq -r '.applied' <<< "$1")" = true ] \
-    || printf '  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)\n'
-}
-_quota_times() { if [ "$1" = 1 ]; then printf 'once'; else printf '%s times' "$1"; fi; }
-
-# The agents line under the POOL section, from _quota_unpooled_agents.
-_quota_unpooled_line() { # <agents-json|null>
-  if [ "$1" = null ]; then
-    printf '  not in a pool: unknown - the agent list could not be read\n'
-  elif [ "$(jq -r length <<< "$1")" = 0 ]; then
-    printf '  not in a pool: no agent - none runs Claude Code on this box'"'"'s own login\n'
-  else
-    printf '  not in a pool: %s - Claude Code on this box'"'"'s own Claude login, outside the gateway\n' \
-      "$(jq -r '[.[].name] | join(", ")' <<< "$1")"
-  fi
-}
-
 # --- THE ANSWER -------------------------------------------------------------
 #
 # A READING IS THE ANSWER, TAKEN ONCE. quota_refresh_now reads every provider the
@@ -1574,16 +1515,6 @@ _quota_reading_now() {
     | .doc.subscriptions |= map(select(type == "object") | sub_row_now)' \
     "$(_quota_reading_file)" 2>/dev/null || true)"
   printf '%s' "${out:-null}"
-}
-
-# A span of time for a reading's age: 12 s, 3 min, 2 h, 4 d.
-_quota_age() { # <seconds>
-  local s="$1"
-  [ "$s" -ge 0 ] 2>/dev/null || s=0
-  if [ "$s" -lt 60 ]; then printf '%s s' "$s"
-  elif [ "$s" -lt 3600 ]; then printf '%d min' $(( s / 60 ))
-  elif [ "$s" -lt 86400 ]; then printf '%d h' $(( s / 3600 ))
-  else printf '%d d' $(( s / 86400 )); fi
 }
 
 # THE DOCUMENT A READ TAKES: every subscription, balance, pool and gateway fact
@@ -1678,90 +1609,125 @@ _quota_json() { # <reading> <provider>
     end' <<< "$1"
 }
 
-# A ROW WHOSE LATEST READ FAILED SAYS SO, in cel's words, and says what it still
-# shows: its windows are the last good reading, read at the time they carry.
-_quota_row_refresh_line() { # <row-json>
-  local st since epoch
-  st="$(jq -r '.extra.state // ""' <<< "$1")"
-  case "$st" in unreadable|needs_login) ;; *) return 0 ;; esac
-  since="$(jq -r '[.windows[]? | select(.stale == true) | .read_at // empty] | sort | last // empty' <<< "$1")"
-  if [ -n "$since" ]; then
-    epoch="$(date -d "$since" +%s 2>/dev/null || echo 0)"
-    printf '               refresh failed - the windows above are the last good reading, read %s (%s ago)\n' \
-      "$(sub_reset_human "$since")" "$(_quota_age $(( $(date +%s) - epoch )))"
-  else
-    printf '               refresh failed - there is no good reading to keep\n'
-  fi
-}
-
-# The balances table, from the reading. A provider the reading does not name is
-# simply not in it, as the live table never was for an unknown name either.
-_quota_balance_lines() { # <reading> <provider>
-  local rows p wn r unit floor state vet st
-  rows="$(jq -r --arg only "$2" '
-    def dash: if . == null or . == "" then "-" else tostring end;
-    .doc.balances[] | select($only == "" or .provider == $only)
-    | [.provider, (.workspace | dash), (.remaining | dash), (.unit | dash),
-       (.floor | dash), (.state | dash), (.vetoed | tostring)] | @tsv' <<< "$1")"
-  printf '  %-12s %-12s %-14s %-8s %s\n' PROVIDER WORKSPACE REMAINING FLOOR STATE
-  while IFS=$'\t' read -r p wn r unit floor state vet; do
-    [ -n "$p" ] || continue
-    if [ "$r" = unknown ]; then st="$(quota_state_human "$state")"
-    elif [ "$vet" = true ]; then st="VETOED - below floor; workers will not be sent here"
-    else st=ok; fi
-    [ "$r" = unknown ] || r="$(printf '%.2f' "$r")"
-    printf '  %-12s %-12s %-14s %-8s %s\n' "$p" "$wn" "$r $unit" "$floor" "$st"
-  done <<< "$rows"
-}
-
 # THE HUMAN ANSWER: how old the reading is and whether a read is running, the
-# subscriptions with each window's reset, the renewal, the pools when set, and the
-# balances.
+# subscriptions with each window's reset, the renewal, the pools when set, and
+# the balances. ONE jq program reads the reading and emits every line's words
+# as a record (fields joined by the unit separator, which no word carries);
+# bash prints each record with the layout it always had. Two things stay in
+# bash: column padding, and the fixed-point numbers (a remaining balance to two
+# places, which printf rounds from the exact binary value as C does and jq
+# cannot). So the answer starts two processes however many accounts it draws:
+# this jq, and the clock.
+_QUOTA_HUMAN_JQ="$_QUOTA_JQ_DEFS"'
+def refresh_line:
+  ((.extra.state // "") as $st | $st == "unreadable" or $st == "needs_login") as $bad
+  | if $bad | not then ""
+    else ([.windows[]? | select(.stale == true) | (.read_at // empty)] | sort | last // "") as $since
+      | if $since == "" then "               refresh failed - there is no good reading to keep"
+        else (($since | sub_epoch) // 0) as $e
+          | "               refresh failed - the windows above are the last good reading, read \($since | reset_human) (\(($now - $e) | fmt_age) ago)"
+        end
+    end;
+def pool_parts:
+  . as $q
+  | ([$q.unusable[]? | .account + " " + .why] | join(", ") | dash) as $unusable
+  | (if $q.tightest == null then "-"
+     else ($q.tightest.name + (if $q.tightest.scope then " " + $q.tightest.scope else "" end)
+           + " " + ($q.tightest.used_pct | round | tostring)
+           + "% (" + $q.tightest.account + (if $q.tightest.last_known then ", last known" else "" end) + ")")
+     end) as $tight
+  | ([$q.cooling[]? | .account + "=" + (.until // "-")] | join(" ") | dash) as $cooling
+  | (($q.cooling_unknown // []) | join(" ") | dash) as $unknown
+  | ($q.resets_at | dash) as $re
+  | ($q.overflow | dash) as $ovf
+  | [ (if $q.state == "full" then
+         (if $q.usable == 0 then "FULL - no usable account"
+          elif $re != "-" then "FULL until \($q.resets_at | reset_human)"
+          else "FULL - no reset known" end)
+       else empty end),
+      "\($q.usable) of \($q.total) usable" + (if $unusable == "-" then "" else " (\($unusable))" end),
+      (if $tight == "-" then "no window read" else "tightest \($tight)" end),
+      (if $cooling == "-" and $unknown == "-" then "cooling none"
+       elif $cooling == "-" then "cooling unknown - the gateway did not say"
+       else "cooling " + ([$q.cooling[]? | .account + (if (.until // "-") == "-" then "" else " until \(.until | reset_human)" end)] | join(", "))
+            + (if $unknown == "-" then "" else " (others unknown)" end)
+       end),
+      (if $ovf == "-" then empty else "overflow -> \($ovf)" end),
+      (($q.overflow_today.served // {}) | to_entries[] | "served \(.key)\u0027s overflow \(.value | times) today"),
+      (($q.overflow_today.sent // {}) | to_entries[] | "overflowed to \(.key) \(.value | times) today")
+    ];
+def unpooled_text($a):
+  if $a == null then "  not in a pool: unknown - the agent list could not be read"
+  elif ($a | length) == 0 then "  not in a pool: no agent - none runs Claude Code on this box\u0027s own login"
+  else "  not in a pool: \([$a[].name] | join(", ")) - Claude Code on this box\u0027s own Claude login, outside the gateway" end;
+if (type == "object") and ((.doc | type) == "object") then
+  . as $R
+  | ($R.doc.subscriptions // []) as $subs
+  | $R.pool_view as $v
+  | (["AGE", (($now - (.at // 0)) | fmt_age)] | join("\u001f")),
+    (if ($R.failed.why // "") == "" then empty else (["FAIL", $R.failed.why] | join("\u001f")) end),
+    (["HDR", (if $v == null then "0" else "1" end)] | join("\u001f")),
+    (if ($subs | length) == 0 then (["NONE"] | join("\u001f")) else empty end),
+    ($subs[] | select(type == "object")
+      | (["ROW", (.provider | tostring), ((.label // .account) | tostring),
+          (if has("pool") then ((.pool // "-") | tostring) else "" end),
+          window_text($bw), refresh_line] | join("\u001f"))),
+    (["BLANK"] | join("\u001f")),
+    (if $v == null then empty else
+       (["PHDR"] | join("\u001f")),
+       ($v.pools[]? | (["PROW", (.name | tostring), ([.accounts[]?.id] | join(" ") | dash), (pool_parts | join(" · "))] | join("\u001f"))),
+       (if ($v.faults | tostring) == "0" then empty
+        else (["NOTE", "  gateway.pools has \($v.faults) fault(s) - accounts it could not place are left out: cel gateway pools --check"] | join("\u001f")) end),
+       (if ($v.applied | tostring) == "true" then empty
+        else (["NOTE", "  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)"] | join("\u001f")) end),
+       (["UNPOOL", unpooled_text($R.doc.agents_not_in_a_pool)] | join("\u001f")),
+       (["BLANK"] | join("\u001f"))
+     end),
+    (["BHDR"] | join("\u001f")),
+    ($R.doc.balances[]? | select((.provider // "") != "") | select($only == "" or .provider == $only)
+      | (["BAL", (.provider | tostring), (.workspace | dash), (.remaining | dash), (.unit | dash), (.floor | dash), (.state | dash), (.vetoed | tostring)] | join("\u001f")))
+else empty end
+';
+
 _quota_human() { # <reading> <provider>
-  local reading="$1" only="$2" at failed view subs cols bw acct prov row
+  local reading="$1" only="$2" now bw cols recs kind a b c d e f g view=0 st refreshing=false
   if [ "$reading" = null ]; then
     printf '  no reading yet - the providers have not been read on this box%s\n\n' \
       "$(_quota_refreshing && printf ' - a read is running now' || true)"
     return 0
   fi
-  at="$(jq -r '.at' <<< "$reading")"
-  printf '  read %s ago%s\n' "$(_quota_age $(( $(date +%s) - at )))" \
-    "$(_quota_refreshing && printf ' - a read is running now' || true)"
-  failed="$(jq -r '.failed.why // empty' <<< "$reading")"
-  [ -z "$failed" ] || printf '  the last read failed: %s - the readings below are the last good ones\n' "$failed"
-  view="$(jq -c '.pool_view' <<< "$reading")"
-  subs="$(jq -c '.doc.subscriptions' <<< "$reading")"
+  _quota_refreshing && refreshing=true
   # The track is sized to the terminal, and a terminal too narrow for one is
   # given the text it had before.
   cols="${COLUMNS:-0}"; [ "$cols" -gt 0 ] 2>/dev/null || cols="$(tput cols 2>/dev/null || echo 80)"
   bw=0; [ "$cols" -ge 100 ] 2>/dev/null && bw=10
-  if [ "$view" = null ]; then printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS
-  else printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS; fi
-  if [ "$(jq -r length <<< "$subs")" = 0 ]; then
-    printf '  none - no signed-in Claude or Codex credential on this box\n'
-  fi
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    # The label is what an operator reads; the account underneath it is an
-    # identifier, and left whole it pushed every window off the table.
-    acct="$(jq -r '.label // .account' <<< "$row")"
-    prov="$(jq -r '.provider' <<< "$row")"
-    if [ "$view" = null ]; then
-      printf '  %-12s %-24s %s\n' "$prov" "${acct:0:24}" "$(_sub_line "$row" "$bw")"
-    else
-      printf '  %-12s %-24s %-10s %s\n' "$prov" "${acct:0:24}" \
-        "$(jq -r 'if has("pool") then (.pool // "-") else "" end' <<< "$row")" "$(_sub_line "$row" "$bw")"
-    fi
-    _quota_row_refresh_line "$row"
-    printf '               plan renewal not known\n'
-  done < <(jq -c '.[]' <<< "$subs")
-  printf '\n'
-  if [ "$view" != null ]; then
-    _quota_pool_lines "$view"
-    _quota_unpooled_line "$(jq -c '.doc.agents_not_in_a_pool' <<< "$reading")"
-    printf '\n'
-  fi
-  _quota_balance_lines "$reading" "$only"
+  now="$(date +%s)"
+  recs="$(jq -r --argjson now "$now" --argjson bw "$bw" --arg only "$only" "$_QUOTA_HUMAN_JQ" <<< "$reading")"
+  while IFS=$'\037' read -r kind a b c d e f g; do
+    case "$kind" in
+      AGE) if [ "$refreshing" = true ]; then printf '  read %s ago - a read is running now\n' "$a"
+           else printf '  read %s ago\n' "$a"; fi ;;
+      FAIL) printf '  the last read failed: %s - the readings below are the last good ones\n' "$a" ;;
+      HDR) view="$a"
+           if [ "$view" = 1 ]; then printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS
+           else printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS; fi ;;
+      NONE) printf '  none - no signed-in Claude or Codex credential on this box\n' ;;
+      ROW) if [ "$view" = 1 ]; then printf '  %-12s %-24s %-10s %s\n' "$a" "${b:0:24}" "$c" "$d"
+           else printf '  %-12s %-24s %s\n' "$a" "${b:0:24}" "$d"; fi
+           [ -z "$e" ] || printf '%s\n' "$e"
+           printf '               plan renewal not known\n' ;;
+      BLANK) printf '\n' ;;
+      PHDR) printf '  %-10s %-22s %s\n' POOL ACCOUNTS STATE ;;
+      PROW) printf '  %-10s %-22s %s\n' "$a" "$b" "$c" ;;
+      NOTE|UNPOOL) printf '%s\n' "$a" ;;
+      BHDR) printf '  %-12s %-12s %-14s %-8s %s\n' PROVIDER WORKSPACE REMAINING FLOOR STATE ;;
+      BAL) if [ "$c" = unknown ]; then st="$(quota_state_human "$f")"
+           elif [ "$g" = true ]; then st="VETOED - below floor; workers will not be sent here"
+           else st=ok; fi
+           [ "$c" = unknown ] || printf -v c '%.2f' "$c"
+           printf '  %-12s %-12s %-14s %-8s %s\n' "$a" "$b" "$c $d" "$e" "$st" ;;
+    esac
+  done <<< "$recs"
 }
 
 cmd_quota() { # [provider] [--json] [--cached] [--refresh]
