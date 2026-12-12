@@ -737,6 +737,49 @@ test_backlog_restore_brings_an_archived_item_back_as_open() {
   rm -rf "$T"
 }
 
+# A real backlog passes one argument's 128 KiB (MAX_ARG_STRLEN): the archive,
+# its dry run, search, show and restore read it whole, and a step that fails
+# writes nothing.
+test_backlog_archive_search_show_and_restore_work_past_one_argument() {
+  _bl_fixture
+  local why out doc f="$W/.cel/products/shop/backlog.yaml" arch="$W/.cel/products/shop/backlog.archive.yaml" snap
+  why="$(head -c 6000 /dev/zero | tr '\0' 'w')"
+  # One real open item and one real dropped one, copied into 31 in one write:
+  # 57 verbs each rewriting a 200 KB file take minutes.
+  _b add --title "item" --why "$why" >/dev/null
+  _b add --title "dropped" --why "$why" >/dev/null
+  _b drop b2 --why "not now" >/dev/null
+  doc="$(yq -c . "$f" | jq -c '
+    (.items[] | select(.id == "b1")) as $open | (.items[] | select(.id == "b2")) as $gone
+    | .items = ([range(1; 26) as $i | $gone + {id: "b\($i)", title: "item \($i)"}]
+               + [range(26; 31) as $i | $open + {id: "b\($i)", title: "item \($i)", rank: ($i - 25)}]
+               + [$gone + {id: "b31", title: "the zebra one"}])
+    | .next = 32')"
+  _backlog_doc_put "$f" shop backlog "$doc" || { rm -rf "$T"; return 1; }
+  rm -f "$W/.cel/products/shop/backlog.cache.json"
+  [ "$(stat -c %s "$f")" -gt 140000 ] || { echo "the fixture is not past one argument ($(stat -c %s "$f") bytes)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_b list --done --json | jq length)" 26 || { rm -rf "$T"; return 1; }
+  out="$(_b archive --older-than 0d --dry-run)"
+  assert_contains "$out" "would archive 26 item(s) of shop" || { rm -rf "$T"; return 1; }
+  [ ! -e "$arch" ] || { echo "a dry run wrote the archive"; rm -rf "$T"; return 1; }
+  # A step that fails mid-pass: nothing is written, and it says so.
+  snap="$(sha256sum "$f")"
+  mkdir -p "$T/badjq"
+  printf '#!/bin/bash\ncase "$*" in *"working: .rev"*) exit 1 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$T/badjq/jq"; chmod +x "$T/badjq/jq"
+  if out="$( (cd "$W" && PATH="$T/badjq:$PATH" cmd_backlog archive --older-than 0d) 2>&1)"; then echo "a failed step archived"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "the archive pass could not compare the two files - nothing recorded" || { rm -rf "$T"; return 1; }
+  assert_eq "$(sha256sum "$f")" "$snap" || { rm -rf "$T"; return 1; }
+  [ ! -e "$arch" ] || { echo "a failed step wrote the archive"; rm -rf "$T"; return 1; }
+  assert_contains "$(_b archive --older-than 0d)" "moved 26 item(s) to shop's archive" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_b list --json | jq -c 'map(.id)')" '["b26","b27","b28","b29","b30"]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_b list --archived --json | jq length)" 26 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_item b3 | jq -c '[.archived, .status, (.why | length)]')" '[true,"dropped",6000]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_b search zebra --json | jq -c 'map([.id, .archived])')" '[["b31",true]]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(_b restore b31)" "b31 restored to shop's backlog: proposed, rank 6" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_b list --archived --json | jq length)" 25 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_backlog_backend_without_an_archive_refuses_it_clearly() {
   _bl_fixture 'backlog: { backend: tracker }'
   local BACKLOG_BACKENDS="file tracker"
