@@ -36,9 +36,10 @@ _CEL_UPDATE=1
 # first, from a copy of that commit (lib/rt.sh rt_build), and installed in its
 # own folder, while the checkout and `current` stay where they are: the
 # steward and every other command keep running on them however long the
-# build takes. Then, under the switch lock (rt_switch_hold, which waits for a
-# tick in flight), the checkout moves to <target> and `current` to its
-# folder, together. A build that fails moves nothing and says so; a switch
+# build takes. Then, under the switch lock (rt_switch_hold, which first stops new
+# ticks from running and waits for a tick in flight), the checkout moves to
+# <target> and `current` to its folder, together. A build that fails moves
+# nothing and says so; a switch
 # that fails puts the checkout back. A folder kept from before (a rollback,
 # or an update whose switch was refused) is switched to without building. A
 # <target> with no Rust runtime moves the checkout alone. What follows a
@@ -64,13 +65,13 @@ _update_move() { # <target commit> <ff|reset>
     c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
     return 1
   fi
-  if ! git -C "$CEL_ROOT" "${move[@]}" {_RT_SWITCH_FD}>&-; then
+  if ! ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" "${move[@]}" ); then
     rt_switch_release
     c_err "could not move the plane to $short, so nothing moved - inspect above"
     return 1
   fi
-  if [ "$rc" -ne 2 ] && ! rt_switch "$target" {_RT_SWITCH_FD}>&-; then
-    git -C "$CEL_ROOT" reset --hard -q "$before" {_RT_SWITCH_FD}>&- \
+  if [ "$rc" -ne 2 ] && ! ( exec {_RT_SWITCH_FD}>&-; rt_switch "$target" ); then
+    ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" reset --hard -q "$before" ) \
       || die "the runtime could not be switched to $short, and the plane could not be put back at $here - inspect above"
     rt_switch_release
     c_err "the runtime could not be switched to $short, so the plane is back at $here and the runtime is unchanged"
