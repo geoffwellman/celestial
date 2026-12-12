@@ -672,16 +672,19 @@ _rex_follow_receipts() {
   if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
   printf '%s' "$keep" > "$dir/.unplaced" || return 0
 }
-# THE STEWARD CLOSES A SESSION NO AGENT IS IN. A Rex session with no agent's
-# terminal in it - none at all, or only the idle shells a Rex restart left in
-# dead agents' own terminals, with no resume still owed for them - is closed, and
-# the product record that named it is settled. A session holding an owner's
-# terminal, a live agent's terminal, or a terminal whose receipt a launch holds,
-# is kept. Steady state only: a restart's restore resumes into those shells, so
-# the sweep never runs in a tick that restored.
+# THE STEWARD CLOSES A PRODUCT'S SESSION NO AGENT IS IN. Only a session a product
+# record names - one Celestial made for a product - is ever closed; every other Rex
+# session is left alone, whatever its windows, since the owner's sessions are not
+# Celestial's to close. A product session with no agent's terminal in it - none at
+# all, or only the idle shells a Rex restart left in dead agents' own terminals, with
+# no resume still owed for them - is closed, and its product record is settled. A
+# session holding an owner's terminal, a live agent's terminal, or a terminal whose
+# receipt a launch holds, is kept.
+# Steady state only: a restart's restore resumes into those shells, so the sweep never runs in a tick that restored.
 _rex_sweep_sessions() {
-  local j s insp rows
+  local j s insp rows products
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 0
+  products="$(rex_product_session_ids)"
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 0
   local -a ids=()
   mapfile -t ids < <(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")
@@ -689,6 +692,7 @@ _rex_sweep_sessions() {
     [ -n "$s" ] || continue
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
     jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
+    grep -qxF -- "$s" <<<"$products" || continue
     rows="$(_rex_receipt_rows)"
     _rex_session_idle "$s" "$insp" "$rows" || continue
     _rex_session_close "$s"
