@@ -1,41 +1,26 @@
 # shellcheck shell=bash
-# THE SUITE'S FENCE, READ BACK FROM INSIDE A TEST. tests/run.sh runs every test
-# process, and the file-level shell that sources it, with: no connection to a host
-# but this machine (CEL_SUITE_NET=scope: a systemd scope of the test's own, whose
-# cgroup drops those connections in the kernel; or proxy, the fallback, where each
-# client that honours the proxy environment is sent to a dead port), a scratch HOME
-# with no logins in it, every provider or forge credential removed from the
-# environment, and every provider URL seam pointed at loopback. These tests check
-# each of those from inside a suite, and prove that the fence refuses a real host.
-# Without the fence (main before b102) they fail.
+# THE SUITE'S FENCE, READ BACK FROM INSIDE A TEST. tests/run.sh runs every test process,
+# and the file-level shell that sources it, with: the proxy variables pointing every client
+# that honours them at a dead port (node's fetch too, through NODE_USE_ENV_PROXY), a scratch
+# HOME with no logins in it, every provider or forge credential removed from the environment,
+# and every provider URL seam pointed at loopback. A test that names hosts (`# network:`,
+# CONTRIBUTING.md) has exactly those hosts in NO_PROXY and nothing else. These tests prove
+# that the clients that honour the variables go to the proxy the test owns (curl, node,
+# python, bun, and a cel command), and that the fence refuses a real host and admits a named
+# one. What the proxy does not fence is said in CONTRIBUTING.md and is not claimed here: raw
+# sockets, clients that ignore the variables, loopback, and the real home read by path.
 #
 # Nothing here reads the contents of any credential file.
 
-_ISO_HOST=93.184.216.34   # a literal public address: DNS cannot be what refuses it
+_ISO_HOST=93.184.216.34   # a literal address: a request goes to a proxy this test owns, so it is never contacted
 
 _iso_fence_on() {
-  case "${CEL_SUITE_NET:-}" in
-    scope|proxy) return 0 ;;
-  esac
-  echo "no network fence under this runner: CEL_SUITE_NET is '${CEL_SUITE_NET:-}' (tests/run.sh sets it to scope or proxy)"
+  [ "${http_proxy:-}" = "http://127.0.0.1:9" ] && return 0
+  echo "no proxy fence under this runner: http_proxy is '${http_proxy:-}' (tests/run.sh sets the dead proxy)"
   return 1
 }
 
-# This process is in the scope the runner made for this test: its cgroup is the
-# scope's, by the unit name the runner gave it.
-_iso_in_own_scope() {
-  [ -n "${CEL_SUITE_SCOPE:-}" ] && [[ "$(sed -n 's/^0:://p' /proc/self/cgroup)" == */"$CEL_SUITE_SCOPE" ]]
-}
-
-# (a) A test that tries a real host gets nothing back, and the reason is the fence's.
-# With the scope, this process is in the scope the runner made for it, and the kernel
-# drops the connection. With the proxy fallback, a listener this test owns stands in for
-# the proxy: the request must arrive there, from curl and from node. That proves the
-# client went to the proxy, rather than reading the reason from an error message.
-# NO_PROXY is listed by exact host because node matches exact hosts only (not CIDR): every
-# loopback address the tests use (127.0.0.2 is the fake tailnet address boot-settle uses,
-# 127.0.0.3 the dash-v2 test's second bind) is named, and curl gets the CIDR form as well.
-_iso_proxy_listener() { # <record file> <port file>: accepts two connections, records each request line
+_iso_proxy_listener() { # <record file> <port file>: accepts requests, records each request line
   exec python3 - "$1" "$2" <<'PY'
 import socket, sys
 rec, portf = sys.argv[1], sys.argv[2]
@@ -61,57 +46,80 @@ for _ in range(12):
     c.close()
 PY
 }
-test_a_test_cannot_reach_a_real_host() {
+
+# A listener this test owns, standing in for the proxy: _ISO_PX is its URL, _ISO_LP its pid,
+# _ISO_REC the file of request lines it received. Stop it with _iso_stop_proxy, then count.
+_iso_start_proxy() {
+  local pf i
+  _ISO_REC="$(mktemp "$TMPDIR/iso-proxy.XXXXXX")"; pf="$_ISO_REC.port"
+  _iso_proxy_listener "$_ISO_REC" "$pf" & _ISO_LP=$!
+  for i in $(seq 1 100); do [ -s "$pf" ] && break; sleep 0.1; done
+  [ -s "$pf" ] || { kill "$_ISO_LP" 2>/dev/null || true; echo "the proxy listener did not start"; return 1; }
+  _ISO_PX="http://127.0.0.1:$(cat "$pf")"
+  rm -f "$pf"
+}
+_iso_stop_proxy() {
+  kill "$_ISO_LP" 2>/dev/null || true; wait "$_ISO_LP" 2>/dev/null || true
+}
+# How many request lines the proxy received that contain this text (a fixed string).
+_iso_received() { grep -cF -- "$1" "$_ISO_REC" 2>/dev/null || true; }
+
+# (a) A test that tries a real host gets nothing back, and the reason is the fence's: the
+# proxy this test owns receives the request, from curl and from node. That proves the client
+# went to the proxy rather than reading the reason from an error message. NO_PROXY is listed
+# by exact host because node matches exact hosts only: every loopback address the tests use
+# is named, and curl gets the CIDR form as well.
+test_a_a_test_cannot_reach_a_real_host() {
   _iso_fence_on || return 1
-  local out nout rc=0 nrc=0 t0=$SECONDS px="" lp="" rec="" pf="" seen="" i
-  local np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
-  if [ "$CEL_SUITE_NET" = proxy ]; then
-    rec="$(mktemp "$TMPDIR/iso-proxy.XXXXXX")"; pf="$rec.port"
-    _iso_proxy_listener "$rec" "$pf" & lp=$!
-    for i in $(seq 1 100); do [ -s "$pf" ] && break; sleep 0.1; done
-    [ -s "$pf" ] || { kill "$lp" 2>/dev/null || true; echo "the proxy listener did not start"; return 1; }
-    px="http://127.0.0.1:$(cat "$pf")"
-  fi
-  out="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" no_proxy="$np" NO_PROXY="$np"; curl -sS --max-time 8 "http://$_ISO_HOST/" 2>&1 )" || rc=$?
-  nout="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" NODE_USE_ENV_PROXY=1 no_proxy="$np" NO_PROXY="$np"; node -e "fetch('http://$_ISO_HOST/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1 )" || nrc=$?
-  if [ -n "$px" ]; then
-    kill "$lp" 2>/dev/null || true; wait "$lp" 2>/dev/null || true
-    seen="$(grep -cE "^(GET http://$_ISO_HOST/|CONNECT $_ISO_HOST:)" "$rec" 2>/dev/null)" || seen=0
-    rm -f "$rec" "$pf"
-    [ "$rc" -ne 0 ] && [ "$nrc" -ne 0 ] || { echo "a client reached $_ISO_HOST: curl rc $rc, node rc $nrc"; return 1; }
-    [ "${seen:-0}" -ge 2 ] || { echo "the client requests did not reach the proxy (saw ${seen:-0}, want curl's GET and node's CONNECT): curl: $out; node: $nout"; return 1; }
-    return 0
-  fi
-  [ "$rc" -ne 0 ] || { echo "curl reached $_ISO_HOST: $out"; return 1; }
-  [ "$nrc" -ne 0 ] || { echo "node fetch reached $_ISO_HOST"; return 1; }
-  [ $((SECONDS - t0)) -le 15 ] || { echo "the requests took $((SECONDS - t0))s to give up"; return 1; }
-  _iso_in_own_scope || { echo "this test is not in its own scope (cgroup: $(sed -n 's/^0:://p' /proc/self/cgroup))"; return 1; }
+  local np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8" out="" nout="" rc=0 nrc=0 seen
+  _iso_start_proxy || return 1
+  out="$( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX" no_proxy="$np" NO_PROXY="$np"; curl -sS --max-time 8 "http://$_ISO_HOST/" 2>&1 )" || rc=$?
+  nout="$( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX" NODE_USE_ENV_PROXY=1 no_proxy="$np" NO_PROXY="$np"; node -e "fetch('http://$_ISO_HOST/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1 )" || nrc=$?
+  _iso_stop_proxy
+  seen=$(( $(_iso_received "GET http://$_ISO_HOST/") + $(_iso_received "CONNECT $_ISO_HOST:") ))
+  [ "$rc" -ne 0 ] && [ "$nrc" -ne 0 ] || { echo "a client reached $_ISO_HOST: curl rc $rc, node rc $nrc"; return 1; }
+  [ "$seen" -ge 2 ] || { echo "the client requests did not reach the proxy (saw $seen, want curl's GET and node's CONNECT): curl: $out; node: $nout"; return 1; }
 }
 
-# (a, raw sockets) A raw TCP connection is dropped as well, with the scope. The
-# proxy fallback cannot stop a client that ignores the environment, so the check
-# is made only where the kernel filter is: the fallback's escapes are named in
-# CONTRIBUTING.md.
-test_a2_a_raw_socket_cannot_reach_a_real_host() {
+# (a, python) urllib honours the proxy variables: its request reaches the proxy this test owns.
+test_a3_python_urllib_reaches_the_proxy() {
   _iso_fence_on || return 1
-  [ "$CEL_SUITE_NET" = scope ] || return 0
-  _iso_in_own_scope || { echo "this test is not in its own scope"; return 1; }
-  local out rc=0
-  out="$(python3 -c "import socket; socket.create_connection(('$_ISO_HOST', 80), timeout=8)" 2>&1)" || rc=$?
-  [ "$rc" -ne 0 ] || { echo "a raw TCP connection reached $_ISO_HOST"; return 1; }
+  local out="" rc=0 seen
+  _iso_start_proxy || return 1
+  out="$( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX"; python3 -c "import urllib.request; urllib.request.urlopen('http://$_ISO_HOST/', timeout=8)" 2>&1 )" || rc=$?
+  _iso_stop_proxy
+  seen="$(_iso_received "GET http://$_ISO_HOST/")"
+  [ "$rc" -ne 0 ] || { echo "urllib reached $_ISO_HOST"; return 1; }
+  [ "$seen" -ge 1 ] || { echo "urllib's request did not reach the proxy (saw $seen): $out"; return 1; }
 }
 
-# (f) The fence's positive control, from inside a test: a loopback connection is open. The
-# scope filters hosts that are not this machine, not the box's own loopback (the dash and
-# the suites' own servers depend on it). Passes in both modes.
-test_f_loopback_is_open_inside_the_fence() {
+# (a, bun) Bun's fetch honours the proxy variables too, where bun is installed on the box.
+test_a4_bun_fetch_reaches_the_proxy() {
   _iso_fence_on || return 1
-  local out rc=0
-  out="$(python3 -c "import socket
-s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1)
-socket.create_connection(s.getsockname(), timeout=5).close()
-print('loopback ok')" 2>&1)" || rc=$?
-  [ "$rc" -eq 0 ] && [ "$out" = "loopback ok" ] || { echo "a loopback connection failed inside the fence: $out"; return 1; }
+  command -v bun >/dev/null 2>&1 || { echo "bun is not installed on this box: not run"; return 0; }
+  local out="" rc=0 seen
+  _iso_start_proxy || return 1
+  out="$( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX"; bun -e "fetch('http://$_ISO_HOST/').then(() => process.exit(0), (e) => { console.error(e.code || e.message); process.exit(3); })" 2>&1 )" || rc=$?
+  _iso_stop_proxy
+  seen="$(_iso_received "GET http://$_ISO_HOST/")"
+  [ "$rc" -ne 0 ] || { echo "bun's fetch reached $_ISO_HOST"; return 1; }
+  [ "$seen" -ge 1 ] || { echo "bun's fetch did not reach the proxy (saw $seen): $out"; return 1; }
+}
+
+# (a, cel) A cel command that makes an outbound request, on its default address: `cel quota`
+# reads the Claude login in this test's HOME and asks api.anthropic.com for its usage. The
+# runner's seam is unset for that one process, so the request goes to the provider's own URL,
+# and it must reach the proxy this test owns.
+test_a5_a_cel_command_reaches_the_proxy() {
+  _iso_fence_on || return 1
+  mkdir -p "$HOME/.claude"
+  printf '%s\n' '{"claudeAiOauth":{"accessToken":"fake-test-token"}}' > "$HOME/.claude/.credentials.json"
+  local out="" seen
+  _iso_start_proxy || return 1
+  out="$( unset CEL_SUB_ANTHROPIC_URL; export http_proxy="$_ISO_PX" https_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX" HTTPS_PROXY="$_ISO_PX"; /bin/bash "$CEL_ROOT/bin/cel" quota claude --refresh 2>&1 )" || true
+  _iso_stop_proxy
+  seen="$(_iso_received "CONNECT api.anthropic.com:443")"
+  [ "$seen" -ge 1 ] || { echo "cel quota did not reach the proxy with its request for api.anthropic.com (saw $seen): $out"; return 1; }
 }
 
 # (b) HOME is the run's scratch directory, and holds none of the owner's logins.
@@ -154,10 +162,10 @@ test_d_every_provider_seam_points_at_loopback() {
   [ -z "$bad" ] || { echo "seams not on loopback:$bad"; return 1; }
 }
 
-# (e) The runner reports a test that reaches a real host as a failure, and an
-# opted-in test runs without the scope. A miniature suite, run by the same runner,
-# shows both. The opt-in line is written with printf, so no line of this file starts
-# with the marker the runner reads.
+# (e) The runner reports a test that reaches a real host as a failure, and an opted-in
+# test is admitted to the host its marker names. A miniature suite, run by the same runner,
+# shows both. The opt-in line is written with printf, so no line of this file starts with
+# the marker the runner reads.
 test_e_the_runner_fails_a_real_host_and_honours_the_opt_in() {
   _iso_fence_on || return 1
   local T out rc=0
@@ -169,18 +177,126 @@ test_e_the_runner_fails_a_real_host_and_honours_the_opt_in() {
 test_reaches_a_real_host() {
   curl -sS --max-time 8 "http://$_ISO_HOST/" >/dev/null
 }
-$(printf '# network: %s %s\n' test_opted_in_is_not_fenced 'the mechanism under test')
-test_opted_in_is_not_fenced() {
-  if [ "\$CEL_SUITE_NET" = scope ]; then
-    [ -z "\${CEL_SUITE_SCOPE:-}" ] && [[ "\$(sed -n 's/^0:://p' /proc/self/cgroup)" != *cel-suite-* ]]
-  else
-    [ -z "\${http_proxy:-}" ]
-  fi
+$(printf '# network: %s %s %s\n' test_opted_in_is_admitted_to_its_named_host 127.0.0.2 'the mechanism under test')
+test_opted_in_is_admitted_to_its_named_host() {
+  [ "\${CEL_SUITE_OPTIN_HOSTS:-}" = 127.0.0.2 ] && [[ ",\${NO_PROXY:-}," == *",127.0.0.2,"* ]]
 }
 PROBE
   out="$(/bin/bash "$T/tests/run.sh" --no-lock 2>&1)" || rc=$?
   rm -rf "$T"
   [ "$rc" -ne 0 ] || { printf '%s\n' "$out"; echo "the mini suite passed with a probe that reaches a real host"; return 1; }
   case "$out" in *"FAIL"*"test_reaches_a_real_host"*) ;; *) printf '%s\n' "$out"; echo "the probe's failure was not reported by name"; return 1 ;; esac
-  case "$out" in *"ok"*"test_opted_in_is_not_fenced"*) ;; *) printf '%s\n' "$out"; echo "the opted-in test was fenced"; return 1 ;; esac
+  case "$out" in *"ok"*"test_opted_in_is_admitted_to_its_named_host"*) ;; *) printf '%s\n' "$out"; echo "the opted-in test was not admitted to its named host"; return 1 ;; esac
+}
+
+# (f) The fence's positive control, from inside a test: a loopback connection is open. The
+# proxy fence sends clients to a dead port; it does not close the box's own loopback.
+test_f_loopback_is_open_inside_the_fence() {
+  _iso_fence_on || return 1
+  local out rc=0
+  out="$(python3 -c "import socket
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1)
+socket.create_connection(s.getsockname(), timeout=5).close()
+print('loopback ok')" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = "loopback ok" ] || { echo "a loopback connection failed inside the fence: $out"; return 1; }
+}
+
+# (g) An opted-in test reaches the host its marker names, and no other. The marker names
+# 127.0.0.2, a listener this test starts. 104.16.3.34 is named nowhere, and it answers from a
+# box with egress, so a client that reaches it is seen to. The runner's own proxy variables
+# apply: the named host is in NO_PROXY, so it is reached directly, and the unnamed address goes
+# to the dead proxy, so it is not reached. Then, with a proxy this test owns, the unnamed request
+# arrives there and the named host's request does not. Red on a runner that gives an opted-in
+# test no proxy at all.
+# network: test_g_an_opted_in_test_reaches_its_named_host_and_no_other 127.0.0.2 the named host's listener; the unnamed address must stay out of reach
+test_g_an_opted_in_test_reaches_its_named_host_and_no_other() {
+  _iso_fence_on || return 1
+  local named=127.0.0.2 unnamed=104.16.3.34 nf nl=0 nport="" out="" nrc=0 uout="" urc=0 \
+    nout="" nurc=0 i unnamed_seen named_seen
+  nf="$(mktemp "$TMPDIR/iso-named.XXXXXX")"
+  _iso_named_listener "$nf" & nl=$!
+  for i in $(seq 1 100); do [ -s "$nf" ] && break; sleep 0.1; done
+  nport="$(cat "$nf" 2>/dev/null)"; rm -f "$nf"
+  [ -n "$nport" ] || { kill "$nl" 2>/dev/null || true; echo "the named listener did not start"; return 1; }
+  out="$(curl -sS --max-time 8 "http://$named:$nport/" 2>&1)" || nrc=$?
+  uout="$(curl -sS --max-time 8 "http://$unnamed/" 2>&1)" || urc=$?
+  nout="$(node -e "fetch('http://$unnamed/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1)" || nurc=$?
+  _iso_start_proxy || { kill "$nl" 2>/dev/null || true; return 1; }
+  ( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX"; curl -sS --max-time 8 "http://$unnamed/" >/dev/null 2>&1 ) || true
+  ( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX"; curl -sS --max-time 8 "http://$named:$nport/" >/dev/null 2>&1 ) || true
+  _iso_stop_proxy
+  kill "$nl" 2>/dev/null || true; wait "$nl" 2>/dev/null || true
+  unnamed_seen="$(_iso_received "GET http://$unnamed/")"
+  named_seen="$(_iso_received "GET http://$named:$nport/")"
+  [ "$nrc" -eq 0 ] && [ "$out" = ok ] || { echo "the named host $named was not reached: $out"; return 1; }
+  [ "$urc" -ne 0 ] || { echo "curl reached $unnamed, which the test does not name: $uout"; return 1; }
+  [ "$nurc" -ne 0 ] || { echo "node fetch reached $unnamed, which the test does not name: $nout"; return 1; }
+  [ "$unnamed_seen" -ge 1 ] || { echo "the request for $unnamed did not reach the proxy the test owns (saw $unnamed_seen)"; return 1; }
+  [ "$named_seen" -eq 0 ] || { echo "the request for the named host went to the proxy, not direct (saw $named_seen)"; return 1; }
+  [ "${CEL_SUITE_OPTIN_HOSTS:-}" = "$named" ] || { echo "the runner did not hand the test its named hosts (CEL_SUITE_OPTIN_HOSTS='${CEL_SUITE_OPTIN_HOSTS:-}')"; return 1; }
+}
+
+# (h) A marker that names no host is refused before any test runs, and the refusal names the
+# file and the test. The probe would leave a file behind if it ran.
+test_h_a_marker_that_names_no_host_is_refused_before_any_test_runs() {
+  _iso_fence_on || return 1
+  local T out rc=0 ran=no
+  T="$(mktemp -d "$TMPDIR/iso-nohost.XXXXXX")"
+  mkdir -p "$T/tests/lib"
+  cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
+  cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  cat > "$T/tests/nohost.test.sh" <<PROBE
+test_runs_anyway() {
+  touch "$T/ran"
+}
+$(printf '# network: %s %s\n' test_runs_anyway 'a reason, and no host')
+PROBE
+  out="$(/bin/bash "$T/tests/run.sh" --no-lock 2>&1)" || rc=$?
+  [ -e "$T/ran" ] && ran=yes
+  rm -rf "$T"
+  [ "$rc" -ne 0 ] || { printf '%s\n' "$out"; echo "the run passed with a marker that names no host"; return 1; }
+  [ "$ran" = no ] || { echo "a test ran under a marker that names no host"; return 1; }
+  case "$out" in *"nohost.test.sh"*"test_runs_anyway"*) ;; *) printf '%s\n' "$out"; echo "the refusal does not name the file and the test"; return 1 ;; esac
+}
+
+# (i) A named host that does not resolve fails its test, and the failure names the host.
+# The probe would leave a file behind if it ran.
+test_i_a_named_host_that_does_not_resolve_fails_its_test() {
+  _iso_fence_on || return 1
+  local T out rc=0 ran=no
+  T="$(mktemp -d "$TMPDIR/iso-unresolved.XXXXXX")"
+  mkdir -p "$T/tests/lib"
+  cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
+  cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  cat > "$T/tests/unresolved.test.sh" <<PROBE
+test_names_a_host_that_is_not_there() {
+  touch "$T/ran"
+}
+$(printf '# network: %s %s %s\n' test_names_a_host_that_is_not_there no-such-host.invalid 'a host that does not exist')
+PROBE
+  out="$(/bin/bash "$T/tests/run.sh" --no-lock 2>&1)" || rc=$?
+  [ -e "$T/ran" ] && ran=yes
+  rm -rf "$T"
+  [ "$rc" -ne 0 ] || { printf '%s\n' "$out"; echo "the run passed with a named host that does not resolve"; return 1; }
+  [ "$ran" = no ] || { echo "the test ran although its named host does not resolve"; return 1; }
+  case "$out" in *"FAIL"*"test_names_a_host_that_is_not_there"*"no-such-host.invalid"*"does not resolve"*) ;; *) printf '%s\n' "$out"; echo "the failure does not name the test and the host"; return 1 ;; esac
+}
+
+# The listener that the named host answers, for test g. Serves 200 "ok" until killed.
+_iso_named_listener() { # <port file>: writes its port, then serves 127.0.0.2
+  exec python3 - "$1" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.2", 0), H)
+with open(sys.argv[1], "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
 }
