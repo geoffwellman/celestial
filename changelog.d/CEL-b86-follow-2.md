@@ -1,5 +1,5 @@
 ### Changed
-- The steward closes a Rex session that no agent is in: an empty one, or one holding only a dead agent's restored idle shell, goes, and its product record goes with it. A session with an owner's own window, a live agent, or a launch in progress is kept.
+- The steward closes a product's Rex session that no agent is in: an empty one, or one holding only a dead agent's restored idle shell, goes, and its product record goes with it. A session with an owner's own window, a live agent, or a launch in progress is kept, and a session no product record names is never closed, whatever it holds.
 
 ### Fixed
 - A window Rex moved by hand no longer leaves its agent's record naming the old session. Every steward tick follows each agent's window to its block, so restart, stop and reviewer retirement all find it where it is now.
