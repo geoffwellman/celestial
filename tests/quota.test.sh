@@ -1946,3 +1946,249 @@ test_a_due_reading_starts_one_background_read_and_no_second_one() {
   _quota_teardown
   assert_eq "$n" "$per"
 }
+
+# --- THE HUMAN ANSWER, WORD FOR WORD ----------------------------------------
+#
+# `cel quota` as text draws one reading: its rows, windows, pools, balances and
+# agents line. These tests pin the words it draws, byte for byte, at two
+# terminal widths, so a change to HOW the answer is drawn has to leave every
+# word where it was. The reading is a fixture on a fixed clock.
+#
+# THE CLOCK IS FIXED. The answer asks the clock with `date +%s` and nothing else,
+# so a PATH shim answers that one call with _TEXT_NOW and passes every other
+# date call through. Each reset is placed relative to _TEXT_NOW, so "in 2h 15m"
+# reads the same on every run. A reset that has passed is dated 2020, which the
+# box's own clock (the subscription rows' now) reads as passed as well.
+_TEXT_NOW=1900000000
+_TEXT_PASSED=2020-01-01T00:00:00Z
+
+# The shim: `date +%s` is the fixed clock; every other date call is the real one.
+_text_shim() { # <dir>
+  local real; real="$(command -v date)"
+  mkdir -p "$1"
+  cat > "$1/date" <<EOF
+#!/bin/bash
+if [ "\$#" -eq 1 ] && [ "\$1" = +%s ]; then printf '%s\n' $_TEXT_NOW; exit 0; fi
+exec $real "\$@"
+EOF
+  chmod +x "$1/date"
+}
+
+# A stored reading, as quota_refresh_now publishes it, on the fixed clock.
+# <pools yes|no> <failed yes|no> <agents: a JSON array, or null>
+_text_reading() {
+  jq -nc --argjson now "$_TEXT_NOW" --arg passed "$_TEXT_PASSED" \
+    --arg pools "$1" --arg failed "$2" --argjson agents "$3" '
+    def at($s): ($now + $s) | strftime("%Y-%m-%dT%H:%M:%SZ");
+    def pool($p): if $pools == "yes" then {pool: $p} else {} end;
+    def view: {applied: false, faults: 1,
+      keys: {"claude|alpha@example.com": "work", "claude|beta@example.com": "personal"},
+      pools: [
+        {name: "work", default: true, overflow: "personal", total: 2, usable: 1, state: "free", full: false,
+         resets_at: null, tightest: {name: "5h", scope: null, used_pct: 16, resets_at: at(8100), last_known: false, account: "uuid-alpha"},
+         cooling: [], cooling_unknown: [], unusable: [{account: "uuid-delta", why: "disabled"}], out: [],
+         accounts: [{id: "uuid-alpha"}, {id: "uuid-delta"}], overflow_today: {served: {}, sent: {personal: 1}}},
+        {name: "personal", default: false, overflow: null, total: 2, usable: 1, state: "full", full: true,
+         resets_at: at(7200), tightest: {name: "5h", scope: null, used_pct: 100, resets_at: at(7200), last_known: false, account: "uuid-beta"},
+         cooling: [{account: "uuid-beta", until: at(3600)}], cooling_unknown: ["uuid-zeta"],
+         unusable: [{account: "uuid-zeta", why: "unreadable"}], out: [{account: "uuid-beta", why: "5h 100%, cooling"}],
+         accounts: [{id: "uuid-beta"}, {id: "uuid-zeta"}], overflow_today: {served: {work: 2}, sent: {}}},
+        {name: "spare", default: false, overflow: null, total: 1, usable: 0, state: "full", full: true,
+         resets_at: null, tightest: null, cooling: [], cooling_unknown: [],
+         unusable: [{account: "uuid-omega", why: "disabled"}], out: [], accounts: [{id: "uuid-omega"}]}]};
+    def subs: [
+      {provider: "claude", account: "uuid-alpha", label: "alpha@example.com", source: "omp",
+       extra: {state: "enabled", reason: ""},
+       windows: [{name: "5h", used_pct: 16, resets_at: at(8100), scope: null},
+                 {name: "7d", used_pct: 41, resets_at: at(200000), scope: null},
+                 {name: "7d", used_pct: 75, resets_at: at(200000), scope: "Fable"}]} + pool("work"),
+      {provider: "claude", account: "uuid-beta", label: "beta@example.com", source: "omp",
+       extra: {state: "disabled", reason: "out_of_credits"},
+       windows: [{name: "5h", used_pct: 100, resets_at: $passed, scope: null},
+                 {name: "7d", used_pct: 100, resets_at: at(500000), scope: null, stale: true, read_at: at(-3600)}]} + pool("personal"),
+      {provider: "codex", account: "acct-gamma", label: "gamma", source: "omp",
+       extra: {state: "unreadable", reason: "the usage endpoint could not be read - not signed in here, or it is down"},
+       windows: [{name: "5h", used_pct: 9, resets_at: at(1800), scope: null, stale: true, read_at: at(-300)},
+                 {name: "7d", used_pct: 62, resets_at: at(200000), scope: null, stale: true, read_at: at(-300)}]}
+        + (if $pools == "yes" then {pool: null} else {} end),
+      {provider: "claude", account: "uuid-delta", label: "delta@example.com", source: "cliproxy",
+       extra: {state: "needs_login", reason: "sign in again: cel gateway login anthropic"}, windows: []}];
+    def bal: [
+      {provider: "openrouter", workspace: "alpha", remaining: "12.345", unit: "usd", floor: "2", state: "ok", vetoed: false, account: "sha-a"},
+      {provider: "openrouter", workspace: "beta", remaining: "1.5", unit: "usd", floor: "2", state: "ok", vetoed: true, account: "sha-b"},
+      {provider: "deepseek", workspace: "gamma", remaining: "unknown", unit: "usd", floor: "2", state: "no_key", vetoed: false, account: ""},
+      {provider: "deepseek", workspace: "delta", remaining: "unknown", unit: "", floor: "", state: "unknown", vetoed: false, account: ""}];
+    {at: ($now - 125),
+     failed: (if $failed == "yes" then {at: ($now - 60), why: "the providers could not be read - the last good reading is kept"} else null end),
+     pool_view: (if $pools == "yes" then view else null end),
+     doc: ({subscriptions: subs, balances: bal, orch_pool: {live: [], disabled: []}, gateway: []}
+       + (if $pools == "yes" then {pools: view.pools, pools_applied: false, agents_not_in_a_pool: $agents} else {} end))}'
+}
+
+# The answer as `cel quota --cached` draws it, on the fixed clock.
+# <reading> <columns> [provider]
+_text_answer() {
+  mkdir -p "$CEL_CACHE"
+  printf '%s' "$1" > "$CEL_CACHE/quota-reading.json"
+  _text_shim "$T/clock"
+  ( export PATH="$T/clock:$PATH" TZ=Asia/Kolkata LC_ALL=C; COLUMNS="$2"; cmd_quota ${3:-} --cached 2>/dev/null )
+}
+
+# THE WORDS OF THE WHOLE ANSWER, AT TWO WIDTHS. One reading holds every kind of
+# line the answer draws: a window whose reset has passed, a last-known window, a
+# read that failed, a row that needs a login, a row in no pool, a full pool, a
+# free pool, a pool with no usable account, cooling with and without a time,
+# overflow both ways, balances that are ok, vetoed and unknown, and the agents.
+# At 120 columns the windows carry their bars; at 80 they do not.
+test_the_human_answer_says_its_words_as_today_at_two_widths() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local r agents out want
+  agents='[{"name":"widget-lead","runtime":"claude"},{"name":"gizmo-orch","runtime":"claude"}]'
+  r="$(_text_reading yes yes "$agents")"
+  out="$(_text_answer "$r" 120)"
+  want="$(cat <<'EOF'
+  read 2 min ago
+  the last read failed: the providers could not be read - the last good reading is kept - the readings below are the last good ones
+  SUBSCRIPTION ACCOUNT                  POOL       WINDOWS
+  claude       alpha@example.com        work       5h █░░░░░░░░░ 16% (resets 01:31, in 2h 15m)   7d ████░░░░░░ 41% (resets Wed 06:50, in 2d 7h)   7d Fable ███████░░░ 75% (resets Wed 06:50, in 2d 7h)   
+               plan renewal not known
+  claude       beta@example.com         personal   5h reset, no fresh reading   7d ██████████ 100% (last known, read 22:16; resets Sat 18:10, in 5d 18h)   extra: out of credits
+               plan renewal not known
+  codex        gamma                    -          5h ░░░░░░░░░░ 9% (last known, read 23:11; resets 23:46, in 30 min)   7d ██████░░░░ 62% (last known, read 23:11; resets Wed 06:50, in 2d 7h)   unreadable: the usage endpoint could not be read - not signed in here, or it is down
+               refresh failed - the windows above are the last good reading, read 23:11 (5 min ago)
+               plan renewal not known
+  claude       delta@example.com                   sign in again: cel gateway login anthropic
+               refresh failed - there is no good reading to keep
+               plan renewal not known
+
+  POOL       ACCOUNTS               STATE
+  work       uuid-alpha uuid-delta  1 of 2 usable (uuid-delta disabled) · tightest 5h 16% (uuid-alpha) · cooling none · overflow -> personal · overflowed to personal once today
+  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta unreadable) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
+  spare      uuid-omega             FULL - no usable account · 0 of 1 usable (uuid-omega disabled) · no window read · cooling none
+  gateway.pools has 1 fault(s) - accounts it could not place are left out: cel gateway pools --check
+  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)
+  not in a pool: widget-lead, gizmo-orch - Claude Code on this box's own Claude login, outside the gateway
+
+  PROVIDER     WORKSPACE    REMAINING      FLOOR    STATE
+  openrouter   alpha        12.35 usd      2        ok
+  openrouter   beta         1.50 usd       2        VETOED - below floor; workers will not be sent here
+  deepseek     gamma        unknown usd    2        unknown - no key in this workspace
+  deepseek     delta        unknown -      -        unknown - asked and could not tell
+EOF
+)"
+  assert_eq "$out" "$want" || { _quota_teardown; return 1; }
+  out="$(_text_answer "$r" 80)"
+  want="$(cat <<'EOF'
+  read 2 min ago
+  the last read failed: the providers could not be read - the last good reading is kept - the readings below are the last good ones
+  SUBSCRIPTION ACCOUNT                  POOL       WINDOWS
+  claude       alpha@example.com        work       5h 16% (resets 01:31, in 2h 15m)   7d 41% (resets Wed 06:50, in 2d 7h)   7d Fable 75% (resets Wed 06:50, in 2d 7h)   
+               plan renewal not known
+  claude       beta@example.com         personal   5h reset, no fresh reading   7d 100% (last known, read 22:16; resets Sat 18:10, in 5d 18h)   extra: out of credits
+               plan renewal not known
+  codex        gamma                    -          5h 9% (last known, read 23:11; resets 23:46, in 30 min)   7d 62% (last known, read 23:11; resets Wed 06:50, in 2d 7h)   unreadable: the usage endpoint could not be read - not signed in here, or it is down
+               refresh failed - the windows above are the last good reading, read 23:11 (5 min ago)
+               plan renewal not known
+  claude       delta@example.com                   sign in again: cel gateway login anthropic
+               refresh failed - there is no good reading to keep
+               plan renewal not known
+
+  POOL       ACCOUNTS               STATE
+  work       uuid-alpha uuid-delta  1 of 2 usable (uuid-delta disabled) · tightest 5h 16% (uuid-alpha) · cooling none · overflow -> personal · overflowed to personal once today
+  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta unreadable) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
+  spare      uuid-omega             FULL - no usable account · 0 of 1 usable (uuid-omega disabled) · no window read · cooling none
+  gateway.pools has 1 fault(s) - accounts it could not place are left out: cel gateway pools --check
+  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)
+  not in a pool: widget-lead, gizmo-orch - Claude Code on this box's own Claude login, outside the gateway
+
+  PROVIDER     WORKSPACE    REMAINING      FLOOR    STATE
+  openrouter   alpha        12.35 usd      2        ok
+  openrouter   beta         1.50 usd       2        VETOED - below floor; workers will not be sent here
+  deepseek     gamma        unknown usd    2        unknown - no key in this workspace
+  deepseek     delta        unknown -      -        unknown - asked and could not tell
+EOF
+)"
+  assert_eq "$out" "$want" || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# NO POOLS, NO POOL COLUMN: with `gateway.pools` unset the answer has no POOL
+# column, no pool section and no agents line, and says nothing about a failed
+# read that did not happen.
+test_the_human_answer_without_pools_says_its_words_as_today() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local out want
+  out="$(_text_answer "$(_text_reading no no null)" 120)"
+  want="$(cat <<'EOF'
+  read 2 min ago
+  SUBSCRIPTION ACCOUNT                  WINDOWS
+  claude       alpha@example.com        5h █░░░░░░░░░ 16% (resets 01:31, in 2h 15m)   7d ████░░░░░░ 41% (resets Wed 06:50, in 2d 7h)   7d Fable ███████░░░ 75% (resets Wed 06:50, in 2d 7h)   
+               plan renewal not known
+  claude       beta@example.com         5h reset, no fresh reading   7d ██████████ 100% (last known, read 22:16; resets Sat 18:10, in 5d 18h)   extra: out of credits
+               plan renewal not known
+  codex        gamma                    5h ░░░░░░░░░░ 9% (last known, read 23:11; resets 23:46, in 30 min)   7d ██████░░░░ 62% (last known, read 23:11; resets Wed 06:50, in 2d 7h)   unreadable: the usage endpoint could not be read - not signed in here, or it is down
+               refresh failed - the windows above are the last good reading, read 23:11 (5 min ago)
+               plan renewal not known
+  claude       delta@example.com        sign in again: cel gateway login anthropic
+               refresh failed - there is no good reading to keep
+               plan renewal not known
+
+  PROVIDER     WORKSPACE    REMAINING      FLOOR    STATE
+  openrouter   alpha        12.35 usd      2        ok
+  openrouter   beta         1.50 usd       2        VETOED - below floor; workers will not be sent here
+  deepseek     gamma        unknown usd    2        unknown - no key in this workspace
+  deepseek     delta        unknown -      -        unknown - asked and could not tell
+EOF
+)"
+  assert_eq "$out" "$want" || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# THE AGENTS LINE NAMES THE THREE STATES: unknown when the roster cannot be
+# read, none when no Claude Code runs on this box's login, and the names when
+# some do.
+test_the_agents_line_says_unknown_and_none_as_today() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local out
+  out="$(_text_answer "$(_text_reading yes no null)" 120)"
+  assert_contains "$out" "  not in a pool: unknown - the agent list could not be read" || { _quota_teardown; return 1; }
+  out="$(_text_answer "$(_text_reading yes no '[]')" 120)"
+  assert_contains "$out" "  not in a pool: no agent - none runs Claude Code on this box's own login" || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# A PROVIDER NAMED ON THE COMMAND LINE NAMES ONLY ITS OWN BALANCES.
+test_the_balances_answer_names_only_the_provider_asked_for_as_today() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local out want
+  out="$(_text_answer "$(_text_reading yes no '[]')" 120 openrouter)"
+  want="$(cat <<'EOF'
+  PROVIDER     WORKSPACE    REMAINING      FLOOR    STATE
+  openrouter   alpha        12.35 usd      2        ok
+  openrouter   beta         1.50 usd       2        VETOED - below floor; workers will not be sent here
+EOF
+)"
+  assert_eq "$(sed -n '/^  PROVIDER/,$p' <<< "$out")" "$want" || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# A READ RUNNING NOW IS SAID AT THE TOP OF THE ANSWER, AND ONLY WHILE IT RUNS.
+# The refresh lock is held here, so the answer sees a read in progress.
+test_a_read_running_now_is_said_at_the_top_of_the_answer() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local out fd
+  mkdir -p "$CEL_CACHE"
+  exec {fd}>>"$CEL_CACHE/quota-refresh.lock"
+  flock -n "$fd" || { exec {fd}>&-; _quota_teardown; return 1; }
+  out="$(_text_answer "$(_text_reading no no null)" 120)"
+  exec {fd}>&-
+  assert_contains "$out" "  read 2 min ago - a read is running now" || { _quota_teardown; return 1; }
+  out="$(_text_answer "$(_text_reading no no null)" 120)"
+  case "$out" in *"a read is running now"*) echo "a finished read was said to run"; _quota_teardown; return 1 ;; esac
+  _quota_teardown
+}
