@@ -299,7 +299,9 @@ test_c_rex_through_the_libraries_is_refused() {
 }'
   local out; out="$(sed 's/\x1b\[[0-9;]*m//g' "$T/out")"
   [ ! -e "$T/real-ran" ] || { echo "a real program ran for a test: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "cel test fence: refused to run $T/real-bin/herdr"
+  # the pane probe discards a herdr call's stderr (its errors are noise), so the fence's
+  # message does not reach the test: the refusal is in the run's record, by test and path
+  assert_contains "$out" "test_a_pane_probe_asks_the_real_herdr"$'\t'"$T/real-bin/herdr"
   assert_contains "$out" "cel test fence: refused to run $T/real-bin/rex"
   assert_contains "$out" "FAIL test_a_pane_probe_asks_the_real_herdr"
   assert_contains "$out" "FAIL test_b_a_launch_types_through_the_real_herdr"
