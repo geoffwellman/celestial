@@ -165,7 +165,9 @@ _reset_iso() { # <seconds-from-now> -> the provider's own spelling
 test_a_window_whose_reset_passed_reads_as_reset_with_no_number() {
   _quota_setup
   . "$CEL_ROOT/lib/quota.sh"
-  local f n; f="$(_sub_cache_file claude pi)"; n="$(_reset_iso 7200)"; mkdir -p "$CEL_CACHE"
+  # the reset is half a minute past a whole minute, so the expected "in 2h 0m",
+  # worked out a moment later, cannot cross a minute (it read "1h 59m" once in CI)
+  local f n; f="$(_sub_cache_file claude pi)"; n="$(_reset_iso 7230)"; mkdir -p "$CEL_CACHE"
   jq -nc --arg p "$(_reset_iso -3600)" --arg q "$(_reset_iso -60)" --arg n "$n" \
     '{provider: "claude", account: "pi", label: "pi", source: "direct",
       windows: [{name: "5h", scope: null, used_pct: 97, resets_at: $p},
