@@ -10,6 +10,7 @@
 # Deliberately NOT shaped like the real credentials: the hygiene sweep reads
 # this tree for anything that looks like a provider token, and a fixture that
 # trips it teaches everyone to ignore the sweep.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 PI_TOKEN='fixture-claude-pi-value'
 CC_TOKEN='fixture-claude-code-value'
 CX_TOKEN='fixture-codex-value'
