@@ -1312,6 +1312,8 @@ is stopped after 10 minutes. A later tick reads how it ended:
 A finished run is passed over until every one-time agent it started is
 shut down, or what was left of one has been mailed.
 
+**A halted run ends them too.** A run whose record has problems is halted and moves on nothing; the halt stops its steps, so each one-time agent it launched is shut down the same way, on the ticks after the halt, and what it left is mailed as above.
+
 **A long-lived agent is never shut down by this**: the product's agent
 (`<product>-orch`), its lead and a recurring job's agent (`<product>-job-<id>`)
 outlive every run, and only a step's own lane (`<run's 4 hex>-<step>-r<round>`)

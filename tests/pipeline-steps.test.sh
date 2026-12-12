@@ -1249,9 +1249,52 @@ YAML
     && mv "$R/events.moved" "$R/events.jsonl" || { _ps_down; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "build failed: build did not hand over within its timeout of 1m (steps.build.timeout)" || { echo "$out"; _ps_down; return 1; }
-  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  # the same tick ends the round: its agent is shut down as the step ends
   assert_contains "$out" "build: its round 1 has ended, so its agent $agent is shut down" || { echo "$out"; _ps_down; return 1; }
   _ps_wait "$edir/exit" || { _ps_down; return 1; }
+  assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
+  assert_eq "$(_ps_left "$agent" "$lanedir")" "" || { _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$sbx" '.[] | select(.id == $i) | .state')" destroyed || { _ps_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A HALTED RUN ENDS THE AGENTS ITS STEPS LAUNCHED: a record with a line out of
+# its sequence halts the run, which then moves on nothing - and the sandboxed
+# agent its step started is shut down as a stopped step's is, nothing of it
+# left behind.
+test_pipeline_steps_a_halted_run_shuts_down_the_agent_its_step_launched() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$(cat <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: build
+    kind: agent
+    lifespan: one-time
+    profile: sbx
+    runs_on: { sandbox: fake }
+    takes: { request: text }
+    returns: { pr: pr }
+YAML
+)" "$WS" || { _ps_down; return 1; }
+  local out agent=widget-a1b2-build-r1 sbx ldir="$R/steps/build.1/launch" edir="$R/steps/build.1/end"
+  local lanedir="$WS/.cel/solo/widget/lane-a1b2-build-r1"
+  _ps_secrets
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _ps_down; return 1; }
+  _ps_secrets_clean
+  _ps_wait "$ldir/exit" || { _ps_down; return 1; }
+  assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
+  _until "[ -s '$TMUX_FAKE_DIR/observed' ]" || { _ps_down; return 1; }
+  sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
+  [ -n "$sbx" ] || { echo "no sandbox for $agent"; _ps_down; return 1; }
+  # a line of its record out of sequence: the run is halted and moves on nothing
+  tail -n1 "$R/events.jsonl" | jq -c '.seq = 999' >>"$R/events.jsonl" || { _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "halted: its record has a problem" || { echo "$out"; _ps_down; return 1; }
+  _ps_wait "$edir/exit" || { echo "$out"; _ps_down; return 1; }
   assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
   assert_eq "$(_ps_left "$agent" "$lanedir")" "" || { _ps_down; return 1; }
   assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$sbx" '.[] | select(.id == $i) | .state')" destroyed || { _ps_down; return 1; }
