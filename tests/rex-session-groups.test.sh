@@ -701,3 +701,18 @@ test_steward_tick_never_closes_a_session_a_launch_holds() {
     || { echo 'the session was kept after the launch let go'; _sg_down; return 1; }
   _sg_down
 }
+
+# THE SWEEP CLOSES ONLY A PRODUCT'S SESSION. A zero-window session no product
+# record names - one Celestial did not make for a product - is not Celestial's to
+# close, however empty: the tick keeps it.
+test_steward_tick_keeps_an_empty_session_that_is_not_a_product_session() {
+  _sg_setup
+  local out s b
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" -- sleep 300)" || { _sg_down; return 1; }
+  s="$(jq -r '.session_id' <<<"$out")"; b="$(jq -r '.initial_windows[0].block_ids[0]' <<<"$out")"
+  "$CEL_REX_BIN" block close -s "$s" "$b" >/dev/null || { echo 'fixture: block close failed'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$s" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'an empty session that is not a product session was closed'; _sg_down; return 1; }
+  _sg_down
+}
