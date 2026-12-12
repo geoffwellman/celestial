@@ -862,6 +862,34 @@ function holdsOnlyItsTerminal(topology, r) {
 // Rex answers a window-scoped call only for a block that is in that window.
 const blockTarget = r => ['-s', r.rex_session, ...(receiptScope(r) === 'window' ? ['-w', r.rex_window] : []), '-b', r.rex_block];
 
+// THE RECEIPT FOLLOWS ITS BLOCK. A reviewer's window moved by hand keeps its id
+// and block, and the session it left may be closed, so the receipt's session
+// names nothing while Rex still holds the block (`cel agent regroup` moves windows
+// the same way). A window-scoped receipt whose block is in another window is
+// rewritten to that window and pane. The row keeps the pane it had: the caller
+// removes the row by that pane. Returns the pane the receipt names now. Anything
+// else - a row or receipt that is not this one, a session-scoped receipt, a block
+// Rex holds in no session - is left as it is for the identity proofs to refuse.
+function followReceipt(rex, receipt, pane) {
+  if (!fs.existsSync(receipt)) return pane;
+  const r = jsonFile(receipt, true).value;
+  if (!object(r) || r.backend !== 'rex' || r.pane_id !== pane || typeof r.rex_block !== 'string' || receiptScope(r) !== 'window') return pane;
+  const roster = rex(['ls', '--json', '--short=false']);
+  requireProof(Array.isArray(roster.sessions) && roster.sessions.every(s => object(s) && typeof s.session_id === 'string'), 'unknown_rex_roster');
+  let where = null;
+  for (const s of roster.sessions) {
+    const topology = sessionTopology(rex(['session', 'inspect', s.session_id, '--json']));
+    const holds = topology.windows.find(w => w.layers.some(layer => layer.includes(r.rex_block)));
+    if (holds) { where = { session: topology.id, window: holds.id }; break; }
+  }
+  if (!where || (where.session === r.rex_session && where.window === r.rex_window)) return pane;
+  const moved = `rex/${where.session}/${r.rex_block}`;
+  const tmp = `${receipt}.follow-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ ...r, rex_session: where.session, rex_window: where.window, pane_id: moved }, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, receipt);
+  return moved;
+}
+
 function containerPresent(rex, r) {
   if (!sessionPresent(rex, r.rex_session)) return false;
   if (receiptScope(r) !== 'window') return true;
@@ -1031,6 +1059,8 @@ export async function retire(options) {
   const { repo, pr: number, pane, agent, dry, receipt, wsname, slug, forge = '', declared = [], githubUser = '', repodir = '', ghBin = '', toolPath = '' } = options;
   let proofPath;
   const rex = (args, opts) => command(process.env.CEL_REX_BIN || 'rex', ['--autostart=false', ...args], opts);
+  // the pane the receipt names: the row's, unless the receipt followed its block (followReceipt)
+  let receiptPane = pane;
   const gh = () => {
     const bin = githubBinary(ghBin);
     let token;
@@ -1072,7 +1102,7 @@ export async function retire(options) {
     const saved = jsonFile(receipt, true), r = saved.value;
     const parent = fs.lstatSync(path.dirname(receipt));
     requireProof(parent.isDirectory() && parent.uid === uid && (parent.mode & 0o077) === 0, 'unsafe_receipt_directory');
-    requireProof(object(r) && r.name === agent && r.repo === repo && String(r.pr) === number && r.pane_id === pane && r.pane_id === `rex/${r.rex_session}/${r.rex_block}` && r.backend === 'rex' && r.role === 'reviewer', 'receipt_identity_mismatch');
+    requireProof(object(r) && r.name === agent && r.repo === repo && String(r.pr) === number && r.pane_id === receiptPane && r.pane_id === `rex/${r.rex_session}/${r.rex_block}` && r.backend === 'rex' && r.role === 'reviewer', 'receipt_identity_mismatch');
     receiptScope(r);
     requireProof(r.agent === 'pi', 'unsupported_native_runtime', 'protected');
     requireProof(['idle', 'done'].includes(r.agent_status), 'reviewer_not_idle', 'protected');
@@ -1130,6 +1160,7 @@ export async function retire(options) {
   };
   try {
     requireProof(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) && /^[1-9][0-9]*$/.test(number) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(agent) && /^rex\/[^/]+\/[^/]+$/.test(pane), 'invalid_arguments');
+    receiptPane = followReceipt(rex, receipt, pane);
     const proofDir = path.join(path.dirname(receipt), 'retirements');
     const completed = path.join(proofDir, `${agent}-${sha(JSON.stringify([repo, number, pane, agent]))}.retired.json`);
     let completion;
@@ -1149,7 +1180,7 @@ export async function retire(options) {
         let saved;
         try { saved = jsonFile(candidatePath, true); } catch { continue; }
         const candidate = saved.value, identity = candidate.identity;
-        if (!preparedVersion(candidate.version) || candidate.stage !== 'prepared' || identity?.name !== agent || identity.repo !== repo || String(identity.pr) !== number || identity.pane_id !== pane || candidate.receipt?.path !== receipt || !Array.isArray(candidate.processes) || !candidate.processes.length) continue;
+        if (!preparedVersion(candidate.version) || candidate.stage !== 'prepared' || identity?.name !== agent || identity.repo !== repo || String(identity.pr) !== number || identity.pane_id !== receiptPane || candidate.receipt?.path !== receipt || !Array.isArray(candidate.processes) || !candidate.processes.length) continue;
         // Interrupted post-close verification must not need a second close.
         // A still-live prepared attempt is NOT retirement authority.
         if (retirementProcessesPresent(candidate)) continue;
@@ -1162,7 +1193,7 @@ export async function retire(options) {
     }
     if (completion) {
       const prepared = jsonFile(completion.prepared, true), original = prepared.value;
-      requireProof(prepared.hash === completion.preparedHash && preparedVersion(original.version) && original.stage === 'prepared' && original.identity?.name === agent && original.identity.repo === repo && String(original.identity.pr) === number && original.identity.pane_id === pane && original.receipt.path === receipt && original.processes?.length > 0 && original.processes[0].pid === original.identity.pid && original.processes[0].start === original.identity.pid_start, 'retirement_proof_identity_mismatch');
+      requireProof(prepared.hash === completion.preparedHash && preparedVersion(original.version) && original.stage === 'prepared' && original.identity?.name === agent && original.identity.repo === repo && String(original.identity.pr) === number && original.identity.pane_id === receiptPane && original.receipt.path === receipt && original.processes?.length > 0 && original.processes[0].pid === original.identity.pid && original.processes[0].start === original.identity.pid_start, 'retirement_proof_identity_mismatch');
       requireProof(!repodir || path.resolve(repodir) === path.join(original.identity.workspace, 'repos', repo), 'requested_workspace_repository_mismatch');
       proofPath = completion.prepared;
       const nativeExit = savedExitCommitment(proofPath, original, !dry);
