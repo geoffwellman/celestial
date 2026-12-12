@@ -175,6 +175,42 @@ test_regroup_dry_run_changes_nothing() {
   _rg_down
 }
 
+# The way the owner runs it: `cel agent regroup` loads only lib/rex.sh, so the
+# plan must find each reviewer's product without the libraries this file loads.
+test_regroup_dry_run_through_cel_plans_the_reviewers_by_their_repos_product() {
+  _rg_setup
+  _rg_layout
+  local out rc=0
+  out="$("$CEL_ROOT/bin/cel" agent regroup --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _rg_down; return 1; }
+  case "$out" in *'command not found'*) echo "$out"; _rg_down; return 1 ;; esac
+  assert_contains "$out" "widget-pr-7-review" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# A real regroup and its undo, the way the owner runs them: the reviewer registry
+# follows each moved window there and back (reviewers_rows and reviewers_update,
+# which `cel agent regroup` has to load for itself).
+test_regroup_and_undo_through_cel_move_the_reviewer_registry_with_the_window() {
+  _rg_setup
+  _rg_layout
+  local S_O B_7 out rc=0 rec
+  S_O="$(_rg_field widget-orch .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  out="$("$CEL_ROOT/bin/cel" agent regroup 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup failed: $out"; _rg_down; return 1; }
+  case "$out" in *'command not found'*) echo "$out"; _rg_down; return 1 ;; esac
+  assert_eq "$(jq -r '.[] | select(.pr == 7) | .pane' "$CEL_REVIEWERS_STATE")" "rex/$S_O/$B_7" || { echo "$out"; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json 2>/dev/null | head -1)"
+  [ -n "$rec" ] || { echo 'no record of the regroup'; _rg_down; return 1; }
+  rc=0; out="$("$CEL_ROOT/bin/cel" agent regroup --undo "$rec" 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed: $out"; _rg_down; return 1; }
+  case "$out" in *'command not found'*) echo "$out"; _rg_down; return 1 ;; esac
+  assert_eq "$(jq -r '.[] | select(.pr == 7) | .pane' "$CEL_REVIEWERS_STATE")" \
+    "rex/$(_rg_field widget-pr-7-review .rex_session)/$B_7" || { _rg_down; return 1; }
+  [ "$(_rg_field widget-pr-7-review .rex_session)" != "$S_O" ] || { echo 'undo left pr-7 in the product session'; _rg_down; return 1; }
+  _rg_down
+}
+
 test_regroup_undo_gives_each_moved_agent_a_session_of_its_own_again() {
   _rg_setup
   _rg_layout
