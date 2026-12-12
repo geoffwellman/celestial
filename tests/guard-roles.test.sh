@@ -698,6 +698,20 @@ test_role_core_from_its_dir_and_the_environment() {
   assert_eq "$(CEL_ROLE=core guard_role_of /tmp)" core
   rm -rf "${C%/core}"
 }
+test_regroup_is_cores_and_the_owners_and_a_product_agent_may_only_dry_run_it() {
+  local r c
+  for r in core other; do
+    for c in 'cel agent regroup' 'cel agent regroup --dry-run' 'cel agent regroup --undo /tmp/r.json'; do
+      assert_eq "$(guard_classify $r "$c")" allow || { echo "$r: $c"; return 1; }
+    done
+  done
+  for r in solo orchestrator root; do
+    assert_eq "$(guard_classify $r 'cel agent regroup --dry-run')" allow || { echo "$r may not dry-run"; return 1; }
+    for c in 'cel agent regroup' 'cel agent regroup --undo /tmp/r.json' 'cel agent regroup --dry-run && cel agent regroup'; do
+      case "$(guard_classify $r "$c")" in deny*) ;; *) echo "$r allowed: $c"; return 1;; esac
+    done
+  done
+}
 test_core_may_read_coordinate_and_switch_mode() {
   local c
   for c in 'cel fleet --json' 'cel inbox send games-orch "x" --workspace w' 'cel decide list' \
