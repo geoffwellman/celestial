@@ -17,12 +17,15 @@
 //! * A pooled request the gateway answers 429 gets its text made to name the
 //!   pool (`shape::pool_429_body`). Nothing is retried and nothing overflows.
 //! * Responses stream through frame by frame; only a pooled 429 is read whole.
+//! * A body the gateway takes no bytes of for WRITE_STALL is cut: the request is
+//!   answered 504 naming the door, and its slot is freed. A request that waits
+//!   SLOT_WAIT for a body slot is answered 503, the door busy.
 
 pub mod policy;
 pub mod shape;
 
 use bytes::{Bytes, BytesMut};
-use cel_proxy::{endpoint_ok, forward_query, loopback_only, send_upstream};
+use cel_proxy::{endpoint_ok, forward_query, loopback_only, send_upstream_over};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -32,12 +35,18 @@ use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use policy::{judge, Policy, Verdict};
 use std::convert::Infallible;
+use std::future::Future;
+use std::io::{self, IoSlice};
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Sleep;
 
 /// The gateway the door forwards to when `--gateway` is not given (CLIProxyAPI's default).
 pub const DEFAULT_GATEWAY: &str = "http://127.0.0.1:8317";
@@ -91,6 +100,8 @@ const WRITE_STALL: Duration = Duration::from_secs(60);
 const SLOT_WAIT: Duration = Duration::from_secs(30);
 /// The message when the door cannot serve (details on stderr).
 const UNAVAILABLE: &str = "the model door is unavailable";
+/// The message when every request-body slot is held for SLOT_WAIT.
+const BUSY: &str = "the model door is busy: every request-body slot is in use - try again shortly";
 /// Response headers the door does not pass on from the gateway.
 const HOP_BY_HOP: &[&str] = &[
     "connection",
@@ -271,12 +282,23 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         ));
     }
     // A slot is taken before the body is read and held until the gateway has taken
-    // it (Held), so BUFFER_SLOTS bodies is the most body memory the door holds at once.
-    let Ok(slot) = cfg.buffers.clone().acquire_owned().await else {
-        return closing(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            shape::error_body(&path, "api_error", "unavailable", UNAVAILABLE),
-        ));
+    // it (Held), so BUFFER_SLOTS bodies is the most body memory the door holds at
+    // once. A request that waits SLOT_WAIT for one is refused busy, not queued.
+    let slot = match tokio::time::timeout(cfg.slot_wait, cfg.buffers.clone().acquire_owned()).await
+    {
+        Ok(Ok(slot)) => slot,
+        Ok(Err(_)) => {
+            return closing(refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                shape::error_body(&path, "api_error", "unavailable", UNAVAILABLE),
+            ));
+        }
+        Err(_) => {
+            return closing(refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                shape::error_body(&path, "api_error", "unavailable", BUSY),
+            ));
+        }
     };
     let bytes = match tokio::time::timeout(BODY_TIMEOUT, read_body(body, MAX_BODY)).await {
         Ok(Ok(b)) => b,
@@ -355,9 +377,13 @@ async fn forward(
         ));
     };
     let upstream_path = format!("{path}{}", forward_query(parts.uri.query()));
-    let sent = send_upstream(
+    // The request's body is written under the write stall: a gateway that takes
+    // none of it for that long is cut (WriteWatch), and `cut` records that it was.
+    let cut = Arc::new(AtomicBool::new(false));
+    let sent = send_watched(
+        cfg,
+        cut.clone(),
         method,
-        &cfg.gateway_host,
         &key,
         &upstream_path,
         &parts.headers,
@@ -367,6 +393,20 @@ async fn forward(
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             eprintln!("cel gateway-door: gateway {}: {e}", cfg.gateway_host);
+            if cut.load(Ordering::Relaxed) {
+                return refuse(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    shape::error_body(
+                        &path,
+                        "api_error",
+                        "timeout",
+                        &format!(
+                            "the model door could not send the request to the gateway: it took no bytes of it for {}s",
+                            cfg.write_stall.as_secs()
+                        ),
+                    ),
+                );
+            }
             return refuse(
                 StatusCode::BAD_GATEWAY,
                 shape::error_body(
@@ -412,6 +452,124 @@ async fn forward(
         }
         _ => Response::from_parts(rparts, rbody.boxed()),
     }
+}
+
+/// The upstream connection a request goes out on. Its body is written by the
+/// connection's own task, so only this stream can see that the gateway takes none
+/// of it: a write that takes no byte for `limit` fails with TimedOut. That ends
+/// the connection and drops the body it was writing, which frees the body's slot,
+/// and sets `cut` so the request is answered 504 naming the door.
+struct WriteWatch {
+    inner: TcpStream,
+    limit: Duration,
+    /// Armed by the first write the gateway does not take, disarmed by the next.
+    stalled: Option<Pin<Box<Sleep>>>,
+    cut: Arc<AtomicBool>,
+}
+
+impl WriteWatch {
+    /// Judges one write: a write that takes nothing arms the stall, and any other
+    /// outcome (bytes taken, or an error) disarms it.
+    fn judge(
+        &mut self,
+        cx: &mut Context<'_>,
+        r: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        match r {
+            Poll::Pending => {
+                let limit = self.limit;
+                let stall = self
+                    .stalled
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+                if stall.as_mut().poll(cx).is_pending() {
+                    return Poll::Pending;
+                }
+                self.cut.store(true, Ordering::Relaxed);
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the gateway took no bytes for {}s", limit.as_secs()),
+                )))
+            }
+            done => {
+                self.stalled = None;
+                done
+            }
+        }
+    }
+}
+
+impl AsyncRead for WriteWatch {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for WriteWatch {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let r = Pin::new(&mut this.inner).poll_write(cx, buf);
+        this.judge(cx, r)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let r = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        this.judge(cx, r)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// `send_upstream` on a connection whose writes are watched: a gateway that takes
+/// no body bytes for the write stall is cut (see WriteWatch).
+async fn send_watched(
+    cfg: &Cfg,
+    cut: Arc<AtomicBool>,
+    method: Method,
+    key: &str,
+    upstream_path: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> io::Result<Response<Incoming>> {
+    let inner = TcpStream::connect(cfg.gateway_host.as_str()).await?;
+    let stream = WriteWatch {
+        inner,
+        limit: cfg.write_stall,
+        stalled: None,
+        cut,
+    };
+    send_upstream_over(
+        stream,
+        method,
+        &cfg.gateway_host,
+        key,
+        upstream_path,
+        headers,
+        body,
+    )
+    .await
 }
 
 /// One connection, served until it closes; it holds its slot meanwhile.
@@ -1077,10 +1235,10 @@ mod tests {
         );
     }
 
-    /// A body this large is far more than the kernel takes into a gateway's small
-    /// receive buffer, so the door's write of it to a gateway that does not read
-    /// stays blocked.
-    const LARGE_BODY: usize = 1 << 20;
+    /// A body this large is more than the kernel's largest send buffer (4 MiB,
+    /// net.ipv4.tcp_wmem), so the door's write of it to a gateway that does not
+    /// read cannot finish in the kernel and stays blocked.
+    const LARGE_BODY: usize = 8 << 20;
     /// A body over this is one the pinning gateway never reads.
     const PINNED_OVER: usize = 256 << 10;
     /// The test door's write stall and slot wait: short, so the tests run in
@@ -1239,7 +1397,10 @@ mod tests {
             r#"{"model":"work/claude-opus-5-5"}"#,
         )
         .await;
-        assert_eq!(status, 200, "the freed slots serve the next request: {text}");
+        assert_eq!(
+            status, 200,
+            "the freed slots serve the next request: {text}"
+        );
     }
 
     /// With eight bodies held, a ninth large request is not queued behind them: it
@@ -1249,13 +1410,7 @@ mod tests {
     async fn a_ninth_large_request_while_eight_are_held_is_answered_busy_after_the_slot_wait() {
         let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
         let gw = pinning_gateway(pinned_tx).await;
-        let door = start_door_timed(
-            state_dir("busy"),
-            gw,
-            TEST_WRITE_STALL,
-            TEST_SLOT_WAIT,
-        )
-        .await;
+        let door = start_door_timed(state_dir("busy"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
         let body = Arc::new(model_request(LARGE_BODY));
         let pinned: Vec<_> = (0..BUFFER_SLOTS)
             .map(|_| tokio::spawn(post_body(door, body.clone())))
