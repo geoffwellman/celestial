@@ -661,7 +661,7 @@ _rex_follow_receipts() {
     rc=0; ( _regroup_hold "$f" || exit 3; _rex_reconcile_receipt "$f" ) || rc=$?
     case "$rc" in
       0) ;;
-      1) grep -qxF -- "$line" <<<"$named" || c_warn "Rex: $name's terminal $blk is in no Rex session - its receipt is left as recorded, and nothing was moved or closed"
+      1) grep -qxF -- "$line" <<<"$named" || c_warn "Rex: $name's terminal $blk is in no Rex session - its receipt is left as recorded, and nothing was moved or closed" >&2
          keep+="$line"$'\n' ;;
       3) grep -qxF -- "$line" <<<"$named" && keep+="$line"$'\n' ;;
       *) return 0 ;;

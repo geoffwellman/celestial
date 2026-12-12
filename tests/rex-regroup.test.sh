@@ -486,8 +486,13 @@ test_steward_names_a_block_in_no_session_once_and_leaves_its_receipt() {
   S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
   W_7="$(_rg_window_of_block "$B_7")"; before="$(cat "$CEL_REX_STATE/widget-pr-7-review.json")"
   "$CEL_REX_BIN" block close -s "$S_7" -w "$W_7" "$B_7" >/dev/null || { echo 'fixture: block close failed'; _rg_down; return 1; }
-  log="$( { rex_generation_tick; rex_generation_tick; rex_generation_tick; } 2>&1 )"
-  assert_eq "$(grep -c 'widget-pr-7-review' <<<"$log")" 1 || { echo "$log"; _rg_down; return 1; }
+  # the steward reads the tick's stdout as Rex's answer: the note goes to stderr only
+  local err
+  err="$(rex_generation_tick 2>&1 1>"$RT/out1")"
+  assert_eq "$(cat "$RT/out1")" "" || { echo "the note reached the tick output: $(cat "$RT/out1")"; _rg_down; return 1; }
+  assert_eq "$(grep -c 'widget-pr-7-review' <<<"$err")" 1 || { echo "$err"; _rg_down; return 1; }
+  log="$( { rex_generation_tick; rex_generation_tick; } 2>&1 )"
+  assert_eq "$(grep -c 'widget-pr-7-review' <<<"$log")" 0 || { echo "named again: $log"; _rg_down; return 1; }
   assert_eq "$(cat "$CEL_REX_STATE/widget-pr-7-review.json")" "$before" || { echo 'the receipt changed'; _rg_down; return 1; }
   _rg_down
 }
