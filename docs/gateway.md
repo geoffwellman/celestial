@@ -137,6 +137,14 @@ check says pools are not set. `cel doctor` prints the same as one line, and
 reads the config and the vault: until the pools are applied, agents are served
 exactly as before.
 
+A workspace on the box that would get no pool - not mapped in `gateway.workspace_pools`,
+and no `gateway.default_pool` - is a fault too, and so is core when neither
+`core.pool` nor the default gives it one. Each names the two ways out: map the
+workspace, or set the box default (for core, `core.pool` or the default). Apply
+refuses while any is a fault. A save before apply may leave one, since the owner
+maps it next; `--check` and `pools --json` report it as a fault, and the Accounts
+screen shows it and keeps Apply off.
+
 **The workspace map (strict).** `gateway.workspace_pools` names the pool each
 workspace's agents bill, by workspace name:
 
@@ -181,8 +189,9 @@ account with the prefix it has and the pool it would get, and changes nothing.
 - forgets the steward's kept model catalog: the bare claude ids become pool ids
   on purpose.
 
-It refuses, changing nothing, while `--check` has a fault or a claude account is
-in no pool (it would serve whatever an agent asks for), and a PATCH that fails
+It refuses, changing nothing, while `--check` has a fault (a workspace or core
+with no pool included) or a claude account is in no pool (it would serve whatever
+an agent asks for), and a PATCH that fails
 leaves `pools-applied.json` unwritten. Only that file turns the forced prefix on:
 pools in the box config alone, or a `cel update`, never do.
 
@@ -228,6 +237,11 @@ before. Applying refuses while the door does not answer, and an applied launch
 is refused before a pane spawns while it is down. `cel gateway status` and
 `cel doctor` say whether it is up.
 
+The door bounds its own waits. A request body the gateway takes no bytes of for
+60 seconds is cut: the request is answered 504 naming the door, and its body slot
+is freed. A request that waits 30 seconds for one of the eight body slots is
+answered 503, "the model door is busy", rather than queued behind them.
+
 The fence holds for clients that go through it, which is every agent Celestial
 launches. Everything runs as one OS user, so a process that reads the gateway
 key (`<state>/api-key`) or another workspace's token can still call the gateway
@@ -252,6 +266,10 @@ is kept. Once pools are applied a save re-applies (the `--apply` path), so each
 account's prefix follows its new pool, and the JSON lists the accounts it
 changed. `--check` and `--dry-run` change nothing and are open to agents; a save
 and `--apply` are the owner's, from his own shell.
+
+A save before apply may leave a workspace or core on no pool, since the owner maps
+it next. Once the pools are applied, a save that would leave one is refused: the
+re-apply it runs would refuse it too, and nothing is written.
 
 `cel gateway pools --json` reads the whole picture as data, is open to agents,
 and exits 0 even with faults: `set`, `ok`, `applied`, `faults` and `warnings`
