@@ -270,6 +270,7 @@ test_i_a_named_host_that_does_not_resolve_fails_its_test() {
   mkdir -p "$T/tests/lib"
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
   cat > "$T/tests/unresolved.test.sh" <<PROBE
 test_names_a_host_that_is_not_there() {
   touch "$T/ran"
