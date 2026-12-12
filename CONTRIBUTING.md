@@ -105,7 +105,7 @@ test's name, then the reason, for example `# network: test_live_thing why it nee
 the real forge`. Written that way the line is greppable (`grep -rn '^# network:'
 tests/`). The runner then runs that one test with no scope (in proxy mode, with no
 proxy variables); it still gets the scratch HOME, the stripped keys and the stub
-seams. No current test opts in.
+seams. One test opts in: vendored-skills.test.sh's test_modern_web_guidance_answers_from_the_installed_cli, whose install-time fetch of the pinned CLI is what it tests.
 
 ## Changes
 

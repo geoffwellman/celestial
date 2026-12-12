@@ -305,6 +305,7 @@ test_ui_sdk_never_installs_core_or_loads_a_remote_script() {
 # The upstream skill runs `npx modern-web-guidance@latest` (network, unpinned).
 # The vendored one runs the CLI and index fetched at install from the pinned
 # tarball, against the committed guides, with no network once fetched.
+# network: test_modern_web_guidance_answers_from_the_installed_cli fetch_vendored_skills downloads the pinned CLI tarball, as cel setup does; the rest of the test runs offline
 test_modern_web_guidance_answers_from_the_installed_cli() {
   local skill="$CEL_ROOT/core/skills/modern-web-guidance" out T
   # (a prose warning may still name `npx modern-web-guidance`; a command may not)

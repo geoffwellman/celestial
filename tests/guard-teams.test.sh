@@ -134,6 +134,9 @@ test_members_and_reviewers_run_only_read_only_rex_commands() {
 test_builder_writes_only_its_own_worktree() {
   _team_ws
   local p c
+  # A login's home, outside /tmp: the runner's scratch HOME sits in the run's
+  # temp folder, which on CI is under /tmp, where a builder's shell may write.
+  local HOME=/home/widget-owner
   for p in "$WT/src/a.ts" src/a.ts; do
     assert_eq "$(_builder guard_classify_path member "$p")" allow || { echo "builder refused $p"; rm -rf "$T"; return 1; }
   done
