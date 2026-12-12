@@ -133,6 +133,7 @@ case "${1:-} ${2:-}" in
         | (.sessions[] | select(.session_id == $t) | .windows) += [$win]' "$st" | save
     jq -nc --arg w "$w" --arg t "$t" '{window_id:$w, session_id:$t}' ;;
   "window rename")
+    [ ! -e "$d/fail.window-rename" ] || [ "$(cat "$d/fail.window-rename")" != "$3" ] || { echo 'Error: window rename refused (test knob)' >&2; exit 1; }
     s="$(opt -s "$@")"; w="$3"; label="$4"
     win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
     jq --arg s "$s" --arg w "$w" --arg l "$label" \

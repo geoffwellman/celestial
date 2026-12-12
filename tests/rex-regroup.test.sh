@@ -70,6 +70,18 @@ _rg_ncalls() { wc -l < "$FAKE_REX_DIR/calls" 2>/dev/null || echo 0; }
 # Calls that change Rex: none may run in a dry run or a refusal.
 _rg_mutations() { grep -E '^(window move|window rename|session rename|kill |new |window new|split |block close|window close)' || true; }
 _rg_cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
+# The launch script execs into the agent's own program a moment after it starts:
+# wait (bounded) until the process no longer names the launch script, so a
+# command read before and after is the same program.
+_rg_settled_cmdline() { # <pid> -> its command, once its launch has exec'd
+  local i c
+  for ((i = 0; i < 100; i++)); do
+    c="$(_rg_cmdline "$1")"
+    [[ "$c" != *.launch.* ]] && { printf '%s' "$c"; return 0; }
+    sleep 0.05
+  done
+  printf '%s' "$c"
+}
 
 # Orchestrator in its own session, two reviewers in their own sessions, and
 # an owner's window beside pr-8's agent window.
@@ -98,7 +110,7 @@ test_regroup_moves_running_agents_into_their_product_session_without_restarting_
   local P_O P_7 P_8 S_O S_7 S_8 B_O B_7 B_8 cmd_O cmd_7 cmd_8 start_O start_7 out rc=0 n
   P_O="$(_rg_field widget-orch .pid)"; P_7="$(_rg_field widget-pr-7-review .pid)"; P_8="$(_rg_field widget-pr-8-review .pid)"
   start_O="$(_rg_field widget-orch .pid_start)"; start_7="$(_rg_field widget-pr-7-review .pid_start)"
-  cmd_O="$(_rg_cmdline "$P_O")"; cmd_7="$(_rg_cmdline "$P_7")"; cmd_8="$(_rg_cmdline "$P_8")"
+  cmd_O="$(_rg_settled_cmdline "$P_O")"; cmd_7="$(_rg_settled_cmdline "$P_7")"; cmd_8="$(_rg_settled_cmdline "$P_8")"
   S_O="$(_rg_field widget-orch .rex_session)"; S_7="$(_rg_field widget-pr-7-review .rex_session)"; S_8="$(_rg_field widget-pr-8-review .rex_session)"
   B_O="$(_rg_field widget-orch .rex_block)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"; B_8="$(_rg_field widget-pr-8-review .rex_block)"
   n="$(_rg_ncalls)"
@@ -270,4 +282,111 @@ test_regroup_refuses_when_rex_or_a_receipt_cannot_be_read() {
     [ "$(_rg_snapshot)" = "$snap" ] || { echo "$case: state changed"; _rg_down; return 1; }
     _rg_down
   done
+}
+
+test_regroup_a_failed_step_after_a_window_move_is_undone_from_where_the_window_is() {
+  _rg_setup
+  _rg_layout
+  local S_O B_7 rec out rc=0
+  S_O="$(_rg_field widget-orch .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  printf '%s' "$(_rg_window_of_block "$B_7")" > "$FAKE_REX_DIR/fail.window-rename"
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "a failed rename did not stop the run: $out"; _rg_down; return 1; }
+  assert_contains "$out" "--undo" || { _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json 2>/dev/null | head -1)"
+  [ -n "$rec" ] || { echo 'no record'; _rg_down; return 1; }
+  # the move is recorded as made, even though the agent is not finished
+  assert_eq "$(jq -r '.moves[] | select(.name == "widget-pr-7-review") | [(.moved // false), (.done // false)] | join(" ")' "$rec")" "true false" \
+    || { echo 'the move was not recorded'; _rg_down; return 1; }
+  rm -f "$FAKE_REX_DIR/fail.window-rename"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || { echo "undo failed: $out"; _rg_down; return 1; }
+  # undo finds the window where it really is and gives the agent a session of its own
+  local sess; sess="$(_rg_session_of_block "$B_7")"
+  [ -n "$sess" ] && [ "$sess" != "$S_O" ] || { echo 'pr-7 was not given a session of its own'; _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$sess")" widget-pr-7-review || { _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo 'pr-7 died'; _rg_down; return 1; }
+  _rg_down
+}
+
+test_regroup_plans_a_receipt_whose_session_is_gone_from_the_block_where_it_is() {
+  _rg_setup
+  _rg_layout
+  local S_O S_7 B_7 W_7 P_7 out rc=0
+  S_O="$(_rg_field widget-orch .rex_session)"; S_7="$(_rg_field widget-pr-7-review .rex_session)"
+  B_7="$(_rg_field widget-pr-7-review .rex_block)"; W_7="$(_rg_window_of_block "$B_7")"; P_7="$(_rg_field widget-pr-7-review .pid)"
+  # the live #577 shape: the window moved by hand, its session closed
+  "$CEL_REX_BIN" window move "$W_7" -s "$S_7" --to "$S_O" >/dev/null || { _rg_down; return 1; }
+  "$CEL_REX_BIN" kill "$S_7" >/dev/null || { _rg_down; return 1; }
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup refused the whole run: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_session, .rex_scope, .pane_id, .pid] | join(" ")')" \
+    "$S_O window rex/$S_O/$B_7 $P_7" || { echo 'the record did not follow the block'; _rg_down; return 1; }
+  _rg_down
+}
+
+test_regroup_skips_a_receipt_whose_block_is_in_no_session_and_names_it() {
+  _rg_setup
+  _rg_layout
+  local S_7 B_7 W_7 P_7 n out rc=0
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; P_7="$(_rg_field widget-pr-7-review .pid)"
+  # the window is gone from Rex but its process still runs (the block is nowhere)
+  jq --arg w "$W_7" '(.sessions[].windows) |= map(select(.window_id != $w))' "$FAKE_REX_DIR/state.json" > "$FAKE_REX_DIR/s.tmp" \
+    && mv "$FAKE_REX_DIR/s.tmp" "$FAKE_REX_DIR/state.json"
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup refused the whole run: $out"; _rg_down; return 1; }
+  assert_contains "$out" "skipped widget-pr-7-review" || { _rg_down; return 1; }
+  assert_contains "$out" "block is in no Rex session" || { _rg_down; return 1; }
+  [ -z "$(_rg_calls_from "$n" | grep -- "$W_7" || true)" ] || { echo 'a Rex call named the gone window'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review .pid)" "$P_7" || { _rg_down; return 1; }
+  # the rest were regrouped
+  assert_eq "$(_rg_field widget-pr-8-review .rex_scope)" window || { echo 'pr-8 was not moved'; _rg_down; return 1; }
+  _rg_down
+}
+
+test_regroup_skips_an_agent_whose_window_holds_another_block_and_names_it() {
+  _rg_setup
+  _rg_layout
+  local B_7 W_7 n out rc=0
+  B_7="$(_rg_field widget-pr-7-review .rex_block)"; W_7="$(_rg_window_of_block "$B_7")"
+  # the owner split a pane into pr-7's window: a window move would carry it
+  jq --arg w "$W_7" '(.sessions[].windows[] | select(.window_id == $w) | .layers[0].blocks) += [{block_id:"blk:owner-pane",label:"shell"}]' \
+    "$FAKE_REX_DIR/state.json" > "$FAKE_REX_DIR/s.tmp" && mv "$FAKE_REX_DIR/s.tmp" "$FAKE_REX_DIR/state.json"
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup refused the whole run: $out"; _rg_down; return 1; }
+  assert_contains "$out" "skipped widget-pr-7-review" || { _rg_down; return 1; }
+  assert_contains "$out" "another block" || { _rg_down; return 1; }
+  [ -z "$(_rg_calls_from "$n" | grep -- "window move $W_7" || true)" ] || { echo 'the owner pane was moved with pr-7'; _rg_down; return 1; }
+  _rg_down
+}
+
+test_regroup_undo_refuses_a_record_outside_the_regroup_folder() {
+  _rg_setup
+  _rg_layout
+  local rec out rc=0 snap
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  cp "$rec" "$RT/elsewhere.json"
+  snap="$(_rg_snapshot)"
+  out="$( (cmd_regroup --undo "$RT/elsewhere.json") 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "an outside record was undone: $out"; _rg_down; return 1; }
+  assert_contains "$out" "not in the regroup folder" || { _rg_down; return 1; }
+  [ "$(_rg_snapshot)" = "$snap" ] || { echo 'state changed'; _rg_down; return 1; }
+  _rg_down
+}
+
+test_regroup_undo_keeps_the_product_record_when_an_agent_was_skipped() {
+  _rg_setup
+  _rg_layout
+  local rec out
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  # pr-7's receipt no longer matches the record (relaunched since): undo must skip it
+  jq '.pid = 999999' "$CEL_REX_STATE/widget-pr-7-review.json" > "$RT/r" && mv "$RT/r" "$CEL_REX_STATE/widget-pr-7-review.json"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || true
+  assert_contains "$out" "skipped widget-pr-7-review" || { _rg_down; return 1; }
+  [ -e "$CEL_REX_STATE/product-sessions/alpha__widget.json" ] || { echo 'the product record was deleted with an agent skipped'; _rg_down; return 1; }
+  _rg_down
 }
