@@ -273,3 +273,34 @@ test_d_sudo_through_the_libraries() { source "$CEL_ROOT/lib/common.sh"; sudo -n 
   assert_contains "$out" "FENCE the suite refused 2 call(s)"
   rm -rf "$T"
 }
+
+# THE PANE PROBES AND THE LAUNCH'S TYPING REACH HERDR ONLY THROUGH THE FENCE.
+# agent start checks its herdr with cel_suite_fence, but the pane probes that come
+# before it, and the send-text that marks a launch, call the seam (_RUN_HERDR)
+# bare: a test that pointed the seam at the box's herdr probed and typed into the
+# box's real panes. Each probe below runs inside a suite, under the environment a
+# live Rex and a bus would leave (_mini_suite), with a "real" herdr and rex where
+# the box's are; none of them may run for a test.
+test_a2_a_suite_test_cannot_reach_the_real_herdr_or_rex() {
+  _mini_suite 'test_a_pane_probe_asks_the_real_herdr() {
+  source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/run.sh"
+  _RUN_HERDR="$REAL_T/real-bin/herdr" _run_pane_probe w1:p1 >/dev/null || true
+}
+test_b_a_launch_types_through_the_real_herdr() {
+  source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/run.sh"
+  _run_pane_await_shell() { :; }
+  _RUN_HERDR="$REAL_T/real-bin/herdr" _run_mark_launch w1:p1 "export WIDGET_NAME=alpha " || true
+}
+test_c_rex_through_the_libraries_is_refused() {
+  source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/rex.sh"
+  CEL_REX_BIN="$REAL_T/real-bin/rex" _rex_cli ls >/dev/null || true
+}'
+  local out; out="$(sed 's/\x1b\[[0-9;]*m//g' "$T/out")"
+  [ ! -e "$T/real-ran" ] || { echo "a real program ran for a test: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel test fence: refused to run $T/real-bin/herdr"
+  assert_contains "$out" "cel test fence: refused to run $T/real-bin/rex"
+  assert_contains "$out" "FAIL test_a_pane_probe_asks_the_real_herdr"
+  assert_contains "$out" "FAIL test_b_a_launch_types_through_the_real_herdr"
+  assert_contains "$out" "FAIL test_c_rex_through_the_libraries_is_refused"
+  rm -rf "$T"
+}
