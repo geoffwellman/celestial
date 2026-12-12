@@ -598,6 +598,24 @@ _rex_place() { # <session> <old-block> [--autostart=false]
   _REX_PT_W="$(jq -r --arg b "$2" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
   [ -z "$_REX_PT_W" ] || _REX_PT_B="$2"
 }
+# WHERE A BLOCK IS, by its id, across every session Rex lists. Rex keeps a block's
+# id when its window moves to another session, so a receipt's session can be gone
+# or stale while the block is not. Sets _REX_LOC_S and _REX_LOC_W. 0 found; 1 in no
+# session; 2 Rex did not answer.
+_rex_locate_block() { # <block>
+  local b="$1" j s insp w
+  _REX_LOC_S=""; _REX_LOC_W=""
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
+  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
+    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || return 2
+    w="$(jq -r --arg b "$b" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
+    [ -z "$w" ] || { _REX_LOC_S="$s"; _REX_LOC_W="$w"; return 0; }
+  done <<<"$(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")"
+  return 1
+}
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
   and (.last_exit | type == "object" and (.exit_code | type == "number"))'
@@ -2867,7 +2885,7 @@ _regroup_gather() {
 # _RG_MOVES. rc 1 refuses the whole run: a member whose session or terminal Rex
 # cannot show.
 _regroup_plan_group() { # <workspace name> <product>
-  local wsn="$1" prod="$2" mem m name sess blk insp sl wsd recf rs S="" how="" label="" adopter="" action mv moves_g='[]' g insp2
+  local wsn="$1" prod="$2" mem m name sess rsess blk insp sl wsd recf rs S="" how="" label="" adopter="" action mv moves_g='[]' g rc nb
   mem="$(jq -c --arg w "$wsn" --arg p "$prod" '[.[] | select(.wsname == $w and .product_of == $p)]' <<<"$_RG_AGENTS")"
   wsd="$(jq -r '.[0].wsdir' <<<"$mem")"
   recf="$(_rex_product_dir)/${wsn}__${prod}.json"
@@ -2883,25 +2901,45 @@ _regroup_plan_group() { # <workspace name> <product>
   fi
   while IFS= read -r m; do
     name="$(jq -r .name <<<"$m")"; sess="$(jq -r .rex_session <<<"$m")"; blk="$(jq -r .rex_block <<<"$m")"
-    _regroup_listed "$sess" "$_RG_LS" || { c_err "cel agent regroup: $name's Rex session $sess is not listed by Rex - nothing changed"; return 1; }
-    insp="$(_rex_cli --autostart=false session inspect "$sess" --json 2>/dev/null)" \
-      && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 \
-      || { c_err "cel agent regroup: Rex did not show session $sess of $name - nothing changed"; return 1; }
-    _regroup_window "$insp" "$blk"
-    [ -n "$_RG_W" ] || { c_err "cel agent regroup: $name's terminal is not in its session $sess - nothing changed"; return 1; }
+    rsess="$sess"; insp=""; _RG_W=""
+    if _regroup_listed "$sess" "$_RG_LS"; then
+      insp="$(_rex_cli --autostart=false session inspect "$sess" --json 2>/dev/null)" \
+        && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 \
+        || { c_err "cel agent regroup: Rex did not show session $sess of $name - nothing changed"; return 1; }
+      _regroup_window "$insp" "$blk"
+    fi
+    if [ -z "$_RG_W" ]; then
+      # Rex keeps a block's id when its window moves, so the receipt's session may be gone or stale:
+      # the block's own id says where it is now.
+      rc=0; _rex_locate_block "$blk" || rc=$?
+      case "$rc" in
+        0) ;;
+        1) c_warn "skipped $name: its block is in no Rex session (its window is gone) - repair it by hand, then run regroup again"; continue ;;
+        *) c_err "cel agent regroup: Rex did not answer while finding $name's terminal - nothing changed"; return 1 ;;
+      esac
+      sess="$_REX_LOC_S"
+      insp="$(_rex_cli --autostart=false session inspect "$sess" --json 2>/dev/null)" \
+        && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 \
+        || { c_err "cel agent regroup: Rex did not show session $sess of $name - nothing changed"; return 1; }
+      _regroup_window "$insp" "$blk"
+      [ -n "$_RG_W" ] || { c_err "cel agent regroup: $name's terminal is not in its session $sess - nothing changed"; return 1; }
+    fi
+    nb="$(jq -r --arg w "$_RG_W" '[.windows[] | select(.window_id == $w) | .layers[]?.blocks[]?.block_id] | length' <<<"$insp")"
+    [ "$nb" = 1 ] || { c_warn "skipped $name: its window holds another block as well (an owner's pane), and a window move would carry it - move $name by hand, then run regroup again"; continue; }
     if [ "$sess" = "$S" ]; then
-      [ "$(jq -r '.rex_scope // "session"' <<<"$m")" = session ] || continue
+      # already in the product session: nothing to move, unless its receipt still names a gone session
+      if [ "$(jq -r '.rex_scope // "session"' <<<"$m")" != session ] && [ "$rsess" = "$sess" ]; then continue; fi
       action=in_place
     else action=move; fi
     sl="$(jq -r '.label // ""' <<<"$insp")"
     mv="$(jq -cn --arg name "$name" --arg f "$(_rex_file "$name")" --arg action "$action" --arg prod "$prod" \
       --arg wsn "$wsn" --arg wsd "$wsd" --arg role "$(jq -r '.role // ""' <<<"$m")" --arg blk "$blk" \
       --argjson pid "$(jq '.pid' <<<"$m")" --arg start "$(jq -r .pid_start <<<"$m")" \
-      --arg fs "$sess" --arg fl "$sl" --arg fw "$_RG_W" --arg fwl "$_RG_WL" \
+      --arg fs "$sess" --arg fl "$sl" --arg fw "$_RG_W" --arg fwl "$_RG_WL" --arg rs "$rsess" \
       --arg fh "$(jq -r '.rex_host // ""' <<<"$m")" --argjson fp "$(jq -c '.product // null' <<<"$m")" \
       --arg fpane "$(jq -r .pane_id <<<"$m")" --arg ts "$S" --arg tl "$label" \
       '{name: $name, receipt: $f, action: $action, product: $prod, workspace: $wsn, wsdir: $wsd, role: $role,
-        block: $blk, pid: $pid, pid_start: $start, done: false,
+        block: $blk, pid: $pid, pid_start: $start, done: false, receipt_session: $rs,
         from: {session: $fs, label: $fl, window: $fw, window_label: $fwl, scope: "session",
                host: (if $fh == "" then null else $fh end), product: $fp, pane: $fpane},
         to: {session: $ts, label: $tl, window: null, window_label: $name}}')"
@@ -2954,9 +2992,9 @@ _regroup_hold() { # <receipt> -> 0 held; 2 busy (named by the caller)
 # subshell that holds the receipt locks. Prints the window it ends in on stdout.
 # rc 0 done; 2 skipped, nothing changed for it; 1 a Rex step failed (said).
 _regroup_act_in() { # <index>
-  local i="$1" name f pid start blk action S label prod oldpane oldsess W NW rc=0
-  IFS=$'\x1f' read -r name f pid start blk action S label prod oldpane oldsess < <(jq -r --argjson i "$i" \
-    '.moves[$i] | [.name, .receipt, (.pid | tostring), .pid_start, .block, .action, .to.session, .to.label, .product, .from.pane, .from.session] | join("\u001f")' <<<"$_RG_REC")
+  local i="$1" name f pid start blk action S label prod oldpane oldsess rsess W NW rc=0
+  IFS=$'\x1f' read -r name f pid start blk action S label prod oldpane oldsess rsess < <(jq -r --argjson i "$i" \
+    '.moves[$i] | [.name, .receipt, (.pid | tostring), .pid_start, .block, .action, .to.session, .to.label, .product, .from.pane, .from.session, (.receipt_session // "")] | join("\u001f")' <<<"$_RG_REC")
   _regroup_hold "$f" || rc=$?
   case "$rc" in
     0) ;;
@@ -2964,7 +3002,7 @@ _regroup_act_in() { # <index>
     *) c_err "cel agent regroup: could not lock $name's receipt"; return 1 ;;
   esac
   if ! _rex_live "$f" || [ "$(jq -r .pid "$f")" != "$pid" ] || [ "$(jq -r .rex_block "$f")" != "$blk" ] \
-     || [ "$(jq -r .rex_session "$f")" != "$oldsess" ]; then
+     || [ "$(jq -r .rex_session "$f")" != "$rsess" ]; then
     c_warn "skipped $name: its receipt changed since the plan - run regroup again"; return 2
   fi
   if [ "$action" = move ]; then
@@ -2972,6 +3010,7 @@ _regroup_act_in() { # <index>
     [ -n "$W" ] || { c_err "cel agent regroup: $name's terminal is no longer in $oldsess"; return 1; }
     _rex_cli --autostart=false window move "$W" -s "$oldsess" --to "$S" >/dev/null 2>&1 \
       || { c_err "cel agent regroup: Rex refused to move $name's window $W"; return 1; }
+    _regroup_note "$i" moved
   fi
   _rex_place "$S" "$blk" --autostart=false; NW="$_REX_PT_W"
   [ -n "$NW" ] || { c_err "cel agent regroup: $name's terminal is not in $S after its window moved"; return 1; }
@@ -3012,15 +3051,27 @@ _regroup_product_record() { # <workspace name> <product> <session> <label>
   exec {lk}>&-
   return "$rc"
 }
+# A FACT ABOUT ONE MOVE, WRITTEN AS IT HAPPENS. An agent's step runs in a
+# subshell, so it writes the record file itself; the parent reloads the file
+# before it marks anything, so no write is lost.
+_regroup_note() { # <index> <key: moved|done|undone>
+  local cur
+  cur="$(cat -- "$_RG_RECFILE")" || return 1
+  _regroup_save "$_RG_RECFILE" "$(jq -c --argjson i "$1" --arg k "$2" '.moves[$i][$k] = true' <<<"$cur")"
+}
 _regroup_mark() { # <index> <window id|""> <done|undone>
   local key="$3"
+  _RG_REC="$(cat -- "$_RG_RECFILE")"
   _RG_REC="$(jq -c --argjson i "$1" --arg w "$2" --arg k "$key" \
     '.moves[$i][$k] = true | (if $w != "" then .moves[$i].to.window = $w else . end)' <<<"$_RG_REC")"
   _regroup_save "$_RG_RECFILE" "$_RG_REC"
 }
 _regroup_stop() { # <why> -> 1, with what is done and the way back
-  local n; n="$(jq '[.moves[] | select(.done == true)] | length' <<<"$_RG_REC" 2>/dev/null)" || n=0
-  c_err "cel agent regroup: stopped - $1. $n agent(s) moved; nothing else was changed. Undo: cel agent regroup --undo $_RG_RECFILE"
+  local n m
+  _RG_REC="$(cat -- "$_RG_RECFILE" 2>/dev/null)" || _RG_REC="$_RG_REC"
+  n="$(jq '[.moves[] | select(.done == true)] | length' <<<"$_RG_REC" 2>/dev/null)" || n=0
+  m="$(jq '[.moves[] | select(.moved == true and (.done // false) == false)] | length' <<<"$_RG_REC" 2>/dev/null)" || m=0
+  c_err "cel agent regroup: stopped - $1. $n agent(s) moved; $m moved but not finished (undo puts them back); nothing else was changed. Undo: cel agent regroup --undo $_RG_RECFILE"
   return 1
 }
 _regroup_print_plan() {
@@ -3112,13 +3163,14 @@ _regroup_run() { # <dry 0|1>
 # agent into a session of its own again (a new session: the old id cannot come
 # back), receipts and registry rows to the new ids, the product records it made dropped.
 _regroup_undo_act() { # <index>; prints the new session id, rc 0 done, 2 skipped, 1 stopped
-  local i="$1" name f pid blk action to_s from_l from_wl from_p to_pane new_pane cwd resp newS W0 W NW rc=0
-  IFS=$'\x1f' read -r name f pid blk action to_s from_l from_wl from_p to_pane < <(jq -r --argjson i "$i" \
-    '.moves[$i] | [.name, .receipt, (.pid | tostring), .block, .action, .to.session, .from.label, .from.window_label, (.from.product // ""), .to.session] | join("\u001f")' <<<"$_RG_REC")
+  local i="$1" name f pid blk action to_s from_l from_wl from_p from_pane to_pane cwd resp newS W0 W NW rc=0
+  IFS=$'\x1f' read -r name f pid blk action to_s from_l from_wl from_p from_pane < <(jq -r --argjson i "$i" \
+    '.moves[$i] | [.name, .receipt, (.pid | tostring), .block, .action, .to.session, .from.label, .from.window_label, (.from.product // ""), (.from.pane // "")] | join("\u001f")' <<<"$_RG_REC")
   to_pane="rex/$to_s/$blk"
   _regroup_hold "$f" || rc=$?
   case "$rc" in 0) ;; 2) c_warn "skipped $name: its launch is still running - undo it by hand"; return 2 ;; *) return 1 ;; esac
-  if ! _rex_live "$f" || [ "$(jq -r .pid "$f")" != "$pid" ] || [ "$(jq -r .pane_id "$f")" != "$to_pane" ]; then
+  # a moved agent whose receipt was not rewritten still names its old pane
+  if ! _rex_live "$f" || [ "$(jq -r .pid "$f")" != "$pid" ] || { [ "$(jq -r .pane_id "$f")" != "$to_pane" ] && [ "$(jq -r .pane_id "$f")" != "$from_pane" ]; }; then
     c_warn "skipped $name: it is not where this regroup put it (relaunched since?) - left as it is"; return 2
   fi
   _rex_place "$to_s" "$blk" --autostart=false; W="$_REX_PT_W"
@@ -3148,8 +3200,10 @@ _regroup_undo_act() { # <index>; prints the new session id, rc 0 done, 2 skipped
   printf '%s' "$newS" >&3
 }
 _regroup_undo() { # <record>
-  local rec="$1" n i rc g S sl wsn prod out
-  [ -f "$rec" ] || rec="$(_regroup_dir)/${1##*/}"
+  local rec n i rc g S sl wsn prod out skipped=0
+  case "$1" in */*) rec="$1" ;; *) rec="$(_regroup_dir)/$1" ;; esac
+  rec="$(realpath -m -- "$rec")"
+  case "$rec" in "$(_regroup_dir)"/*) ;; *) c_err "cel agent regroup --undo: $1 is not in the regroup folder $(_regroup_dir) - nothing changed"; return 1 ;; esac
   [ -f "$rec" ] || { c_err "cel agent regroup --undo: no record $1 - nothing changed"; return 1; }
   _RG_RECFILE="$rec"; _RG_REC="$(cat -- "$rec")"
   jq -e . >/dev/null 2>&1 <<<"$_RG_REC" || { c_err "cel agent regroup --undo: $rec does not parse - nothing changed"; return 1; }
@@ -3166,20 +3220,26 @@ _regroup_undo() { # <record>
   done < <(jq -c '.products[] | select(.how == "adopted")' <<<"$_RG_REC")
   n="$(jq '.moves | length' <<<"$_RG_REC")"
   for ((i = 0; i < n; i++)); do
-    jq -e --argjson i "$i" '.moves[$i].done == true and (.moves[$i].undone // false) == false' >/dev/null <<<"$_RG_REC" || continue
+    # a moved agent is undone whether or not its move finished (moved, or done)
+    jq -e --argjson i "$i" '(.moves[$i].done == true or .moves[$i].moved == true) and (.moves[$i].undone // false) == false' >/dev/null <<<"$_RG_REC" || continue
     rc=0; out="$(_regroup_undo_act "$i" 3>&1 >&2)" || rc=$?
     case "$rc" in
       0) _regroup_mark "$i" "" undone
          c_ok "moved $(jq -r ".moves[$i].name" <<<"$_RG_REC") back to a session of its own: $out" ;;
-      2) ;;
+      2) skipped=1 ;;
       *) _regroup_stop "an undo step for $(jq -r ".moves[$i].name" <<<"$_RG_REC") failed (said above)"; return 1 ;;
     esac
   done
-  while IFS= read -r g; do
-    [ -n "$g" ] || continue
-    rm -f -- "$(_rex_product_dir)/$(jq -r .workspace <<<"$g")__$(jq -r .product <<<"$g").json"
-  done < <(jq -c '.products[] | select(.how == "adopted")' <<<"$_RG_REC")
-  _RG_REC="$(jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.undone = $at' <<<"$_RG_REC")"
-  _regroup_save "$_RG_RECFILE" "$_RG_REC" || return 1
+  if [ "$skipped" = 1 ]; then
+    c_warn "undo is not complete: an agent was skipped (said above). The product record is kept and this record stays open - repair the skipped agent by hand, then run the undo again"
+  else
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      rm -f -- "$(_rex_product_dir)/$(jq -r .workspace <<<"$g")__$(jq -r .product <<<"$g").json"
+    done < <(jq -c '.products[] | select(.how == "adopted")' <<<"$_RG_REC")
+    _RG_REC="$(jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.undone = $at' <<<"$_RG_REC")"
+    _regroup_save "$_RG_RECFILE" "$_RG_REC" || return 1
+  fi
   printf 'undone: %s\n' "$rec"
+  [ "$skipped" = 0 ] || return 1
 }
