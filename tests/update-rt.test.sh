@@ -72,9 +72,9 @@ out="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
 mkdir -p "$out"
 # rust/NOSANDBOX: a runtime from before the sandbox units' jobs
 if [ -e NOSANDBOX ]; then sb='echo "cel: usage: cel version [--json]" >&2; exit 2'; else sb='echo "usage: cel $1" >&2; exit 2'; fi
-st='[ -z "$URT_TICK_GATE" ] || { : >"$URT_TICK_GATE.in"; until [ -e "$URT_TICK_GATE" ]; do sleep 0.1; done; }; echo "tick runtime='"$CEL_BUILD_COMMIT"' checkout=$(git -C "$CEL_ROOT" rev-parse HEAD)" >>"$URT_TICKS"; exit 0'
+st='[ -z "$URT_TICK_GATE" ] || { : >"$URT_TICK_GATE.in"; until [ -e "$URT_TICK_GATE" ]; do sleep 0.1; done; }; [ -z "$URT_NESTED_OUT" ] || { "$CEL_ROOT/bin/cel" gc >"$URT_NESTED_OUT" 2>&1; echo "exit=$?" >>"$URT_NESTED_OUT"; }; [ -z "$URT_TICK_SECS" ] || sleep "$URT_TICK_SECS"; echo "tick runtime='"$CEL_BUILD_COMMIT"' checkout=$(git -C "$CEL_ROOT" rev-parse HEAD)" >>"$URT_TICKS"; exit 0'
 for b in cel cel-watchdog cel-agent; do
-  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\n  steward) %s ;;\nesac\necho %s %s\n' "$sb" "$st" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
+  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\n  steward) %s ;;\n  gc) echo gc-ran >>"$URT_RAN"; exit 0 ;;\nesac\necho %s %s\n' "$sb" "$st" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
   chmod +x "$out/$b"
 done
 EOS
@@ -231,6 +231,163 @@ test_update_rt_a_tick_that_starts_during_the_switch_runs_on_the_new_pair() {
   wait "$tick" || { cat "$T/tick.out"; _urt_cleanup; return 1; }
   assert_eq "$ran" "" || { echo "a tick ran while the switch was under way: $ran"; _urt_cleanup; return 1; }
   assert_eq "$(cat "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# CONTINUOUS OVERLAP: ticks that overlap one another keep the
+# switch lock held with no gap, and a shared lock is granted while an exclusive
+# one waits, so an update that only waited would never switch. It must still
+# install within its bound: the ticks in flight finish, and a tick that starts
+# while it waits does not run.
+test_update_rt_an_update_installs_under_continuously_overlapping_ticks() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  export URT_TICKS="$T/ticks" URT_TICK_SECS=1 CEL_RT_SWITCH_WAIT=5 CEL_UPDATE_INPROC=1
+  # one tick every 0.2s, each running for 1s: one is always in flight
+  ( while [ ! -e "$T/stop" ]; do "$ROOT/bin/cel" steward >/dev/null 2>&1 & sleep 0.2; done; wait ) &
+  local loop=$! upd t0=$SECONDS rc
+  sleep 1
+  ( cmd_update >"$T/update.out" 2>&1; echo "$?" >"$T/update.rc" ) &
+  upd=$!
+  wait "$upd"
+  touch "$T/stop"
+  wait "$loop"
+  rc="$(cat "$T/update.rc" 2>/dev/null)"
+  assert_eq "$rc" 0 || { echo "the update did not install: $(cat "$T/update.out")"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  [ $((SECONDS - t0)) -lt 15 ] || { echo "the update took $((SECONDS - t0))s against a 5s wait"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# An update that has built the new runtime and waits for a tick in flight (held
+# at URT_TICK_GATE): $_URT_TICK is that tick, $_URT_UPD the update.
+_urt_update_waits_behind_a_tick() {
+  export URT_TICKS="$T/ticks" URT_TICK_GATE="$T/tick-go" CEL_UPDATE_INPROC=1
+  "$ROOT/bin/cel" steward >"$T/tick.out" 2>&1 &
+  _URT_TICK=$!
+  _urt_wait_for "$URT_TICK_GATE.in" || { echo "the tick never started: $(cat "$T/tick.out")"; return 1; }
+  ( cmd_update >"$T/update.out" 2>&1; echo "$?" >"$T/update.rc" ) &
+  _URT_UPD=$!
+  _urt_wait_for "$XDG_DATA_HOME/cel/bin/$B/cel" || { echo "the new runtime was never built: $(cat "$T/update.out")"; return 1; }
+  sleep 2 # built; by now the update is waiting for the tick
+}
+# Lets the tick in flight end, then waits for it and for the update.
+_urt_finish_update() {
+  touch "$URT_TICK_GATE"
+  wait "$_URT_TICK" 2>/dev/null || true
+  wait "$_URT_UPD" 2>/dev/null || true
+}
+# Kills a process and everything it started. The update runs in a subshell of
+# its own (cmd_update), and that subshell is the one that holds the intent.
+_urt_kill_tree() { # <pid>
+  local p
+  for p in /proc/[0-9]*; do
+    [ "$(awk '{print $4}' "$p/stat" 2>/dev/null)" = "$1" ] && _urt_kill_tree "${p#/proc/}"
+  done
+  kill -9 "$1" 2>/dev/null || true
+}
+
+# A TICK THAT STARTS WHILE AN UPDATE WAITS IS SKIPPED, NOT QUEUED:
+# it runs nothing and waits for nothing. A timer's tick exits 0, as a tick the
+# steward's claim refuses does (a refused tick is no failure); a --step run exits
+# 75, having done nothing. The first run after the switch does the work the
+# skipped one would have.
+test_update_rt_a_tick_that_starts_while_an_update_waits_is_skipped_then_runs_after_it() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  local out rc=0 t0=$SECONDS
+  out="$(URT_TICK_GATE= "$ROOT/bin/cel" steward 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "a tick during the update's wait: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_contains "$out" skipped || { _urt_finish_update; _urt_cleanup; return 1; }
+  rc=0
+  out="$(URT_TICK_GATE= "$ROOT/bin/cel" steward --step gc 2>&1)" || rc=$?
+  assert_eq "$rc" 75 || { echo "a --step run during the update's wait: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  [ $((SECONDS - t0)) -lt 10 ] || { echo "the skipped ticks waited $((SECONDS - t0))s"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS" 2>/dev/null)" "" || { _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_finish_update
+  assert_eq "$(cat "$T/update.rc")" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { echo "a skipped tick ran: $(cat "$URT_TICKS")"; _urt_cleanup; return 1; }
+  URT_TICK_GATE= "$ROOT/bin/cel" steward >/dev/null 2>&1 || { echo "the tick after the update failed"; _urt_cleanup; return 1; }
+  assert_eq "$(tail -1 "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A TICK NESTED IN A RUNNING TICK NEVER WAITS OR SKIPS: the steward
+# runs gc inside itself. That run shares the switch lock the tick already holds,
+# so it runs there and then, while an update waits, as it always has.
+test_update_rt_a_tick_nested_in_a_running_tick_runs_while_an_update_waits() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  export URT_NESTED_OUT="$T/nested.out"
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_finish_update
+  assert_eq "$(grep -c skipped "$URT_NESTED_OUT" 2>/dev/null || true)" 0 || { cat "$URT_NESTED_OUT" 2>/dev/null; _urt_cleanup; return 1; }
+  assert_eq "$(tail -n1 "$URT_NESTED_OUT" 2>/dev/null)" "exit=0" || { cat "$URT_NESTED_OUT" 2>/dev/null; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/update.rc")" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# THE INTENT GOES WITH THE UPDATE: an update whose processes die while it waits
+# for the tick in flight takes the intent with them, so nothing it left behind
+# keeps the ticks out, and the next tick runs at once.
+test_update_rt_the_ticks_run_once_a_waiting_update_is_killed() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_kill_tree "$_URT_UPD"
+  wait "$_URT_UPD" 2>/dev/null || true
+  local out rc=0
+  out="$(URT_TICK_GATE= "$ROOT/bin/cel" steward 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(grep -c skipped <<<"$out" || true)" 0 || { echo "a dead update still kept a tick out: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_finish_update
+  _urt_cleanup
+}
+
+# A STEWARD OR GC COMMAND THAT IS NO TICK IS NOT SKIPPED WHILE AN UPDATE WAITS:
+# it waits for the switch, then runs on the new pair. `cel gc retire-target` (rex
+# and solo retire a reviewer with it) and `cel steward --install` used to exit at
+# once with nothing run.
+test_update_rt_wait_gc_retire_runs_after_the_switch() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  ( rc=0; URT_TICK_GATE= URT_RAN="$T/ran" "$ROOT/bin/cel" gc retire-target w r 1 >"$T/gc.out" 2>&1 || rc=$?; echo "$rc" >"$T/gc.rc" ) &
+  local gc=$!
+  sleep 2
+  [ ! -e "$T/gc.rc" ] || { echo "gc retire-target exited during the wait: $(cat "$T/gc.out")"; _urt_finish_update; wait "$gc" 2>/dev/null || true; _urt_cleanup; return 1; }
+  _urt_finish_update
+  wait "$gc" 2>/dev/null || true
+  assert_eq "$(cat "$T/gc.rc" 2>/dev/null)" 0 || { echo "gc retire-target: $(cat "$T/gc.out")"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/ran" 2>/dev/null)" gc-ran || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+test_update_rt_wait_steward_install_runs_after_the_switch() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  ( rc=0; URT_TICK_GATE= "$ROOT/bin/cel" steward --install >"$T/install.out" 2>&1 || rc=$?; echo "$rc" >"$T/install.rc" ) &
+  local inst=$!
+  sleep 2
+  [ ! -e "$T/install.rc" ] || { echo "steward --install exited during the wait: $(cat "$T/install.out")"; _urt_finish_update; wait "$inst" 2>/dev/null || true; _urt_cleanup; return 1; }
+  _urt_finish_update
+  wait "$inst" 2>/dev/null || true
+  assert_eq "$(cat "$T/install.rc" 2>/dev/null)" 0 || { echo "steward --install: $(cat "$T/install.out")"; _urt_cleanup; return 1; }
+  assert_eq "$(tail -1 "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+# A FAILED TICK IS COUNTED WHILE AN UPDATE WAITS: `cel steward failed` is the
+# unit's counter. It is not a command the switch holds back, and it never waits.
+test_update_rt_wait_failed_tick_is_counted() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  local out rc=0
+  out="$(URT_TICK_GATE= "$ROOT/bin/cel" steward failed "$T/steward-failures" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "steward failed during the wait: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(grep -c skipped <<<"$out" || true)" 0 || { echo "steward failed was skipped: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/steward-failures" 2>/dev/null)" 1 || { echo "the failed tick was not counted"; _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_finish_update
+  assert_eq "$(cat "$T/update.rc" 2>/dev/null)" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
   _urt_cleanup
 }
 

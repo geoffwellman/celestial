@@ -141,17 +141,24 @@ go through the table: they are what repairs the runtime.
   commit's folder first, while the checkout and `current` stay where they
   are: the steward and everything else keep running on the installed pair
   for as long as the build takes, however long it waits for the build slot.
-  Then, holding `~/.local/share/cel/bin/.switch.lock` exclusively, it moves
-  the checkout and switches `current` together. Every tick (`cel steward`,
-  `cel gc`) holds that lock shared for its whole run - through `flock -o`, so
-  nothing a tick starts inherits it - so the switch first waits for a tick
-  in flight (at most `CEL_RT_SWITCH_WAIT` seconds, default 900; then nothing
-  moves, the holder is named, and `cel update` stops), and a tick that starts
-  meanwhile waits and then runs on the new pair. Ticks that overlap one
-  another can keep the lock held past that wait; nothing retries the switch
-  on its own - rerun `cel update`, which switches to the kept folder without
-  building again. Any other command that finds the two apart waits for
-  the lock (30 seconds at most) before it believes it. No tick ever runs one
+  Then it takes `~/.local/share/cel/bin/.switch.intent` exclusively, and waits
+  for `~/.local/share/cel/bin/.switch.lock` exclusively. Every tick
+  (`cel steward`, and `cel steward --step <name>`, which gc's own timer runs) holds that lock shared for its whole run - through
+  `flock -o`, so nothing a tick starts inherits it - so the switch waits for a
+  tick in flight (at most `CEL_RT_SWITCH_WAIT` seconds, default 900; then
+  nothing moves, the holder is named, and `cel update` stops; rerun it, and it
+  switches to the kept folder without building again). While the update waits
+  it holds the intent, and a tick that starts meanwhile does not run: it exits
+  at once - 0 for a timer's tick, which its timer runs again after the switch,
+  and 75 for a `--step` run - having started and claimed nothing. A tick
+  nested in one already running still runs. Any other steward or gc command
+  (`cel steward --install`, `cel gc retire-target`) is not skipped: it waits
+  for the intent to clear, then takes the lock like a tick and runs on the new
+  pair. Once the switch lock is held the intent is given back, so a tick that
+  starts during the move waits for the lock and then runs on the new pair. The
+  intent is the update's own descriptor: it clears when the update ends,
+  however it ends. Any other command that finds the two apart waits for the
+  lock (30 seconds at most) before it believes it. No tick ever runs one
   commit's bash against another commit's runtime.
 * **A failed build** moves nothing: the checkout and `current` stay where
   they were, the steward runs on, and `cel update` stops with the last lines

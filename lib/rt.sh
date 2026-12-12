@@ -147,22 +147,32 @@ _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 # THE SWITCH IS ONE STEP. `cel update` builds and installs the new commit's
 # runtime in its own folder first, from a copy of that commit (rt_build),
 # while the checkout and `current` stay where they are and everything keeps
-# running on them. Then, holding this lock exclusively (rt_switch_hold), it
-# moves the checkout and switches `current` together (lib/update.sh
+# running on them. Then, holding the switch lock exclusively (rt_switch_hold),
+# it moves the checkout and switches `current` together (lib/update.sh
 # _update_move). A reader that finds the two apart waits for the lock,
 # shared, before it believes it (_rt_settle): a switch under way is over by
-# then. The ticks - `cel steward` and `cel gc`, which run the checkout's bash
-# through the bridge for as long as they run - hold it shared for their whole
-# run, so the switch waits for a tick in flight, and a tick never runs one
+# then. The ticks - `cel steward`, and `cel steward --step <name>` (gc's own
+# timer runs that) - run the checkout's bash through the bridge for as long as
+# they run, and hold it shared for their whole run, so the switch waits for a
+# tick in flight, and a tick never runs one
 # commit's bash against another commit's runtime. A tick holds it through
 # flock(1) -o: the flock process keeps the lock, and the tick and everything
 # it starts run without the descriptor, so nothing a tick leaves running can
-# hold a switch back. Shared locks are granted while the update waits (Linux
-# flock has no writer preference), so a tick nested in a tick never waits.
+# hold a switch back. Linux flock grants a shared lock while an exclusive one
+# waits, so overlapping ticks would starve the switch: the update first takes
+# the switch's intent (rt_switch_intent_file) exclusively, and holds it until
+# it holds the switch lock. A tick that finds the intent held does not run
+# (_rt_tick_admit). Any other steward or gc command waits for the intent to
+# clear (_rt_wait_intent), then runs. A command nested in one already running
+# runs there and then: it shares that lock, and the shared lock is granted to it.
 RT_TICKS=" steward gc "
 RT_TICK_LOCK_WAIT=300 # a tick waits at most this long for a switch; flock then exits 75
 RT_SETTLE_WAIT=30
 rt_switch_lock_file() { printf '%s/.switch.lock' "$(rt_bin_base)"; }
+# The intent of the switch: held exclusively by an update from the moment it
+# waits for the switch until it holds the switch lock (rt_switch_hold). It is
+# the update's own descriptor, so it clears when the update ends however it ends.
+rt_switch_intent_file() { printf '%s/.switch.intent' "$(rt_bin_base)"; }
 # How long the switch waits for the ticks in flight: CEL_RT_SWITCH_WAIT
 # seconds, 900 by default - longer than a steward tick may run (its unit's
 # TimeoutStartSec=600).
@@ -172,22 +182,43 @@ _rt_switch_wait() {
   printf '%s' "$w"
 }
 _RT_SWITCH_FD=""
-# Takes the switch lock exclusively, once every tick in flight has ended.
-# Fails, naming who still holds it, after _rt_switch_wait seconds.
+_RT_INTENT_FD=""
+# Takes the switch lock exclusively, once every tick in flight has ended. It
+# takes the intent first and keeps it until the switch lock is held, so no tick
+# starts meanwhile. Fails, naming who still holds the switch, after
+# _rt_switch_wait seconds, and then holds nothing.
 rt_switch_hold() {
-  local f
-  f="$(rt_switch_lock_file)"
-  if ! mkdir -p "${f%/*}" || ! exec {_RT_SWITCH_FD}>>"$f"; then
-    _RT_SWITCH_FD=""; c_err "cannot open the runtime's switch lock $f"; return 1
+  local f i
+  f="$(rt_switch_lock_file)"; i="$(rt_switch_intent_file)"
+  if ! mkdir -p "${f%/*}" || ! exec {_RT_INTENT_FD}>>"$i"; then
+    rt_switch_release
+    c_err "cannot open the runtime's switch intent $i"; return 1
   fi
-  flock -w "$(_rt_switch_wait)" "$_RT_SWITCH_FD" && return 0
-  c_err "a tick still holds the runtime's switch lock after $(_rt_switch_wait)s ($(_rt_lock_holder "$f")) - nothing moved; rerun cel update once it has ended (or raise CEL_RT_SWITCH_WAIT)"
-  rt_switch_release
-  return 1
+  if ! flock -w "$(_rt_switch_wait)" "$_RT_INTENT_FD"; then
+    rt_switch_release
+    c_err "another cel update holds the runtime's switch intent after $(_rt_switch_wait)s - nothing moved; rerun cel update once it has finished"; return 1
+  fi
+  if ! exec {_RT_SWITCH_FD}>>"$f"; then
+    rt_switch_release
+    c_err "cannot open the runtime's switch lock $f"; return 1
+  fi
+  # The waiter must not hold the intent: were the update to die while it waits,
+  # the intent would stay held until the waiter gave up. A subshell closes it
+  # there: a `{fd}>&-` on the command itself would close it in this shell too.
+  if ! ( exec {_RT_INTENT_FD}>&-; exec flock -w "$(_rt_switch_wait)" "$_RT_SWITCH_FD" ); then
+    c_err "a tick still holds the runtime's switch lock after $(_rt_switch_wait)s ($(_rt_lock_holder "$f")) - nothing moved; rerun cel update once it has ended (or raise CEL_RT_SWITCH_WAIT)"
+    rt_switch_release
+    return 1
+  fi
+  exec {_RT_INTENT_FD}>&-
+  _RT_INTENT_FD=""
+  return 0
 }
 rt_switch_release() {
   [ -z "$_RT_SWITCH_FD" ] || exec {_RT_SWITCH_FD}>&-
+  [ -z "$_RT_INTENT_FD" ] || exec {_RT_INTENT_FD}>&-
   _RT_SWITCH_FD=""
+  _RT_INTENT_FD=""
 }
 # Waits, shared and at most RT_SETTLE_WAIT seconds, for a switch under way.
 # 0 when there was a switch lock to wait on (read the pair again), 1 when not.
@@ -396,19 +427,76 @@ rt_require_current() { # <what>
   _rt_refuse "$1: runtime is ${have:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)"
 }
 
-# A tick (RT_TICKS) checks the version and runs under the switch lock, held
-# shared by flock(1) for as long as it runs; the check reads the checkout's
-# lib/rt.sh again once it has the lock, so a tick that waited for a switch
-# runs the new pair whole. Without flock(1), or a lock file it can make, it
-# runs as any other command does.
+# A STEWARD OR GC COMMAND (RT_TICKS) RUNS UNDER THE SWITCH LOCK, held shared by
+# flock(1) -o for as long as it runs; the check reads the checkout's lib/rt.sh
+# again once it has the lock, so a command that waited for a switch runs the new
+# pair whole. Without flock(1), or a lock file it can make, it runs as any other
+# command does. Before the lock it passes the switch's intent: a tick is admitted
+# or skipped (_rt_tick_admit); any other steward or gc command waits for the
+# intent to clear (_rt_wait_intent).
 rt_exec() { # <original argv...>
   local f
   if [[ $RT_TICKS == *" ${1:-} "* ]] && have flock && f="$(rt_switch_lock_file)" \
       && mkdir -p "${f%/*}" 2>/dev/null && { : >>"$f"; } 2>/dev/null; then
+    if _rt_is_real_tick "$@"; then _rt_tick_admit "$f" "$@"; else _rt_wait_intent "$f" "$@"; fi
     exec flock -o -s -w "$RT_TICK_LOCK_WAIT" -E 75 "$f" "$BASH" -euo pipefail -c \
       'CEL_ROOT="$1"; shift; . "$CEL_ROOT/lib/rt.sh"; _rt_exec_now "$@"' _ "$CEL_ROOT" "$@"
   fi
   _rt_exec_now "$@"
+}
+# THE TICKS DO NOT QUEUE BEHIND AN UPDATE. A tick takes the intent shared, once,
+# without waiting: when it can, the tick runs. When it cannot, an update is
+# waiting for the switch, and the tick does not wait for it either. A tick
+# nested in a tick already running runs: it shares that tick's lock, and the
+# shared lock is granted to it. Any other tick is skipped. It has started
+# nothing and claimed nothing, so it has nothing to lose, and its timer runs it
+# again once the switch is done. A timer's tick exits 0 for that, as a tick its
+# claim refuses does (a refused tick is no failure); a --step run exits 75,
+# having done nothing.
+_rt_tick_admit() { # <switch lock file> <argv...>
+  local f="$1" i fd
+  shift
+  i="$(rt_switch_intent_file)"
+  [ -e "$i" ] && { exec {fd}<"$i"; } 2>/dev/null || return 0
+  if flock -s -n "$fd"; then exec {fd}>&-; return 0; fi
+  exec {fd}>&-
+  _rt_lock_open_above "$f" && return 0
+  printf 'cel %s: skipped - cel update is switching the runtime, so nothing ran; the next run comes after the switch\n' "$*" >&2
+  case " $* " in *" --step "*) exit 75 ;; esac
+  exit 0
+}
+# THE TICKS ARE THE TIMERS' OWN ARGV (lib/steward_timer.sh): `cel steward` and
+# `cel steward --no-gc` (cel-steward.service), and `cel steward --step <name>
+# [--wait]` (cel-steward-gc.service runs `--step gc --wait`). Only these are
+# skipped while an update switches. Every other steward or gc command, such as
+# `cel steward --install` or `cel gc retire-target`, is not a tick.
+_rt_is_real_tick() { # <argv...>
+  [ "${1:-}" = steward ] || return 1
+  case "${2:-}" in
+    "") return 0 ;;
+    --no-gc) [ "$#" -eq 2 ] ;;
+    --step)
+      case "${3:-}" in "" | --*) return 1 ;; esac
+      [ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "${4:-}" = --wait ]; } ;;
+    *) return 1 ;;
+  esac
+}
+# A STEWARD OR GC COMMAND THAT IS NO TICK IS NOT SKIPPED: it waits until no update
+# holds the intent, then takes the switch shared like any command, so a run of
+# them cannot keep an update from switching. Nested in a running tick it runs
+# there and then (_rt_lock_open_above), as a nested tick does.
+_rt_wait_intent() { # <switch lock file> <argv...>
+  local f="$1" i fd
+  shift
+  i="$(rt_switch_intent_file)"
+  [ -e "$i" ] && { exec {fd}<"$i"; } 2>/dev/null || return 0
+  if flock -s -n "$fd"; then exec {fd}>&-; return 0; fi
+  _rt_lock_open_above "$f" && { exec {fd}>&-; return 0; }
+  if ! flock -s -w "$(( $(_rt_switch_wait) + RT_TICK_LOCK_WAIT ))" "$fd"; then
+    printf 'cel %s: cel update is still switching the runtime - nothing ran; rerun once it has finished\n' "$*" >&2
+    exit 75
+  fi
+  exec {fd}>&-
 }
 _rt_exec_now() {
   rt_check_version "$@"
