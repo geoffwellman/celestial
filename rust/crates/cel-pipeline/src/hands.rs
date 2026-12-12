@@ -127,6 +127,12 @@ impl Hands for Host {
         if let Some(i) = &l.image {
             args.extend(["--sandbox-image", i.digest.as_str()]);
         }
+        if let Some(r) = &l.repo {
+            args.extend(["--repo", r.as_str()]);
+        }
+        if let Some(b) = &l.base_ref {
+            args.extend(["--base-ref", b.as_str()]);
+        }
         self.lib(READ_SECS, "pipeline_detach", &args).map(|_| ())
     }
 

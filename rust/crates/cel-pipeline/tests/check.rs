@@ -616,6 +616,40 @@ fn a_sandbox_step_budget_under_the_floor_would_never_start() {
     assert!(check(&d, Some("widget")).is_ok());
 }
 
+// A ONE-TIME STEP ON A SANDBOX NAMES THE REPO ITS AGENT WORKS IN: a host
+// step's agent works in its product's folder, and a long-lived step's agent
+// keeps its own checkout, so repo is refused on either - and on a script.
+#[test]
+fn a_repo_is_named_by_a_one_time_sandbox_step_and_refused_elsewhere() {
+    let mut d = base();
+    step(&mut d, "implement")["repo"] = json!("gizmo");
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(matches!(
+        &p.steps[1].kind,
+        Kind::Agent { repo: Some(r), .. } if r == "gizmo"
+    ));
+    let mut d = base();
+    step(&mut d, "implement")["repo"] = json!("gizmo");
+    step(&mut d, "implement")
+        .as_object_mut()
+        .unwrap()
+        .remove("runs_on");
+    refused(
+        &d,
+        "steps.implement.repo",
+        &["names the repo a sandboxed step's agent works in"],
+    );
+    let mut d = base();
+    step(&mut d, "intake")["repo"] = json!("gizmo");
+    refused(
+        &d,
+        "steps.intake.repo",
+        &["a long-lived step's agent keeps its own checkout"],
+    );
+    let mut d = base();
+    step(&mut d, "land")["repo"] = json!("gizmo");
+    refused(&d, "steps.land.repo", &["is for one-time agent steps"]);
+}
 #[test]
 fn a_step_timeout_is_a_duration_with_a_default_within_the_runs_active_time() {
     // set on an agent step and a script step: read, in minutes

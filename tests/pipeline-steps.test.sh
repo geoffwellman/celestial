@@ -161,8 +161,9 @@ YAML
   ! grep -qF "$key" "$CEL_INBOX_DIR/alpha.jsonl" "$R/events.jsonl" || { echo "the step key was mailed or logged"; _ps_down; return 1; }
   assert_contains "$(_ps_mail "select(.to == \"$agent\") | .message" alpha)" "--fp \\\"$fp:\$(cat /cel/state/step-key.build.1)\\\"" || { _ps_down; return 1; }
 
-  # what it leaves in its sandbox: a commit on a branch of its own
-  git clone -q "$WS/repos/widget" "$root/cel/work" && git -C "$root/cel/work" checkout -q -b feature \
+  # what it leaves in its sandbox: a commit on a branch of its own, on the
+  # checkout the sandbox was given (its work folder, the product's repo at base)
+  git -C "$root/cel/work" checkout -q -b feature \
     && printf 'two\n' >"$root/cel/work/f" && git -C "$root/cel/work" add f \
     && git -C "$root/cel/work" -c user.name=t -c user.email=t@example.com commit -qm two || { _ps_down; return 1; }
   tip="$(git -C "$root/cel/work" rev-parse feature)"
@@ -1144,5 +1145,116 @@ test_pipeline_steps_an_agent_whose_sandbox_runs_another_image_is_refused() {
     || { echo "$out"; _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_started") | has("image")')" '[true,false]' || { _ps_down; return 1; }
   _ps_wait "$R/steps/build.2/launch/exit" || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A SANDBOXED STEP NAMES THE REPO ITS AGENT WORKS IN, and starts from the base
+# its run names - the base_ref an earlier step handed over: the sandbox's
+# checkout is that branch of that repo, and the other repo's files are not in
+# it (docs/pipelines.md "Where a step runs").
+test_pipeline_steps_a_sandboxed_step_checks_out_the_repo_it_names_at_the_base_its_run_names() {
+  _ps_setup claude || return 1
+  cat >"$WS/workspace.yaml" <<YAML
+name: alpha
+runtime: { orchestrator: claude, worker: claude }
+profiles:
+  sbx: { runtime: claude, model: m1 }
+repos:
+  - name: widget
+    url: git@github.com:acme/widget.git
+  - name: gizmo
+    url: git@github.com:acme/gizmo.git
+products:
+  - name: widget
+    repos: [widget, gizmo]
+policy: { merge: self, pr: required }
+YAML
+  git init -q -b main "$WS/repos/gizmo" && printf 'gizmo\n' >"$WS/repos/gizmo/GIZMO" \
+    && git -C "$WS/repos/gizmo" add GIZMO && git -C "$WS/repos/gizmo" -c user.name=t -c user.email=t@example.com commit -qm gizmo \
+    && git -C "$WS/repos/gizmo" checkout -q -b feature && printf 'feature\n' >"$WS/repos/gizmo/FEATURE" \
+    && git -C "$WS/repos/gizmo" add FEATURE && git -C "$WS/repos/gizmo" -c user.name=t -c user.email=t@example.com commit -qm feature \
+    && git -C "$WS/repos/gizmo" checkout -q main && _srun_origin gizmo \
+    && git -C "$WS/repos/gizmo" push -q origin feature || { _ps_down; return 1; }
+  _ps_run "$(cat <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: prep
+    kind: script
+    run: 'printf "{\"base_ref\": \"feature\"}" > "$CEL_HANDOVER"'
+    returns: { base_ref: ref }
+  - id: build
+    kind: agent
+    lifespan: one-time
+    profile: sbx
+    runs_on: { sandbox: fake }
+    repo: gizmo
+    takes: { base_ref: ref }
+    returns: { pr: pr }
+YAML
+)" "$WS" || { _ps_down; return 1; }
+  local out agent=widget-a1b2-build-r1 sbx root ldir="$R/steps/build.1/launch"
+  _ps_secrets
+  for _ in $(seq 1 100); do
+    out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _ps_down; return 1; }
+    sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
+    [ -z "$sbx" ] || break
+    sleep 0.2
+  done
+  _ps_secrets_clean
+  [ -n "$sbx" ] || { echo "no sandbox for $agent: $out"; _ps_down; return 1; }
+  _ps_wait "$ldir/exit" || { _ps_down; return 1; }
+  assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
+  root="$RT/fake/fake-$sbx/root/cel"
+  assert_eq "$(git -C "$root/work" branch --show-current)" feature || { echo "its checkout is on $(git -C "$root/work" branch --show-current)"; _ps_down; return 1; }
+  assert_eq "$(cat "$root/work/FEATURE")" feature || { _ps_down; return 1; }
+  [ ! -e "$root/work/README" ] || { echo "widget's files went in"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A SANDBOXED AGENT WHOSE STEP TIMES OUT UNDER ITS OWN RUNNING AGENT: the step
+# fails, and its agent is shut down once it has - its sandbox destroyed, its
+# session closed and its folder gone - so nothing of the lane is left.
+test_pipeline_steps_a_sandboxed_agent_whose_step_times_out_is_shut_down_and_nothing_is_left() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$(cat <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: build
+    kind: agent
+    lifespan: one-time
+    profile: sbx
+    runs_on: { sandbox: fake }
+    timeout: 1m
+    unmatched: ask
+    takes: { request: text }
+    returns: { pr: pr }
+YAML
+)" "$WS" || { _ps_down; return 1; }
+  local out agent=widget-a1b2-build-r1 sbx ldir="$R/steps/build.1/launch" edir="$R/steps/build.1/end"
+  local lanedir="$WS/.cel/solo/widget/lane-a1b2-build-r1"
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
+  _ps_secrets
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _ps_down; return 1; }
+  _ps_secrets_clean
+  _ps_wait "$ldir/exit" || { _ps_down; return 1; }
+  sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
+  [ -n "$sbx" ] || { echo "no sandbox for $agent"; _ps_down; return 1; }
+  # its timeout passes while the agent is up (the record's times moved back)
+  jq -c --arg at "$(date -Is -d '2 minutes ago')" '.at = $at' "$R/events.jsonl" >"$R/events.moved" \
+    && mv "$R/events.moved" "$R/events.jsonl" || { _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "build failed: build did not hand over within its timeout of 1m (steps.build.timeout)" || { echo "$out"; _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "build: its round 1 has ended, so its agent $agent is shut down" || { echo "$out"; _ps_down; return 1; }
+  _ps_wait "$edir/exit" || { _ps_down; return 1; }
+  assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
+  assert_eq "$(_ps_left "$agent" "$lanedir")" "" || { _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$sbx" '.[] | select(.id == $i) | .state')" destroyed || { _ps_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
   _ps_down
 }

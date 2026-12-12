@@ -1045,6 +1045,65 @@ fn a_sandbox_step_gets_no_host_key_and_a_script_only_its_declared_environment() 
     assert!(hands.keys.is_empty());
 }
 
+// A SANDBOXED STEP'S LAUNCH NAMES ITS REPO AND THE BASE THE RUN NAMES - the
+// base_ref its intake handed over - and a step on the host names neither:
+// cel agent start finds the product's own folder there.
+#[test]
+fn a_sandboxed_step_launches_in_its_repo_from_the_base_the_run_names() {
+    let ws = Ws::new("repo-base");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "input": {"request": "text", "base_ref": "ref"},
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "one-time", "profile": "opus",
+             "runs_on": {"sandbox": "daytona"}, "repo": "gizmo",
+             "takes": {"request": "text"}, "returns": {"head": "sha"}}
+        ]
+    });
+    Run::create(
+        &ws.0,
+        &p,
+        "owner",
+        obj(json!({"request": "x", "base_ref": "feature"})),
+        "owner",
+    )
+    .unwrap();
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let l = &hands.launched[0];
+    assert_eq!(
+        (l.repo.as_deref(), l.base_ref.as_deref()),
+        (Some("gizmo"), Some("feature"))
+    );
+}
+
+#[test]
+fn a_step_on_the_host_launches_with_no_repo_or_base_named() {
+    let ws = Ws::new("host-base");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "input": {"request": "text", "base_ref": "ref"},
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "one-time", "profile": "opus",
+             "takes": {"request": "text"}, "returns": {"head": "sha"}}
+        ]
+    });
+    Run::create(
+        &ws.0,
+        &p,
+        "owner",
+        obj(json!({"request": "x", "base_ref": "feature"})),
+        "owner",
+    )
+    .unwrap();
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let l = &hands.launched[0];
+    assert_eq!((l.repo.as_deref(), l.base_ref.as_deref()), (None, None));
+}
+
 /// widget's current code image, as `cel image build` promoted it.
 fn widget_image() -> StepImage {
     StepImage {

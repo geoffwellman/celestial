@@ -379,6 +379,7 @@ Every step has these keys:
 | `owner` | long-lived: required | The long-lived agent: `product-agent`, a recurring job's `id`, or a shared agent of the box, `shared:<name>` ([shared-agents.md](shared-agents.md)). A one-time step has none. |
 | `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
 | `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
+| `repo` | one-time, on a sandbox only | The repo of its product its sandboxed agent works in: its checkout is that repo at the run's base ([Where a step runs](#where-a-step-runs)). Required when the product has several repos, and one of them; a product's only repo is the default. A host step's agent works in its product's folder, so it takes none. |
 | `env` | one-time only | Its environment, `NAME: value`. |
 | `returns` | | The fields it returns, `field: type`. |
 | `budget_usd` | | The most this step may spend; no more than the run's budget, and, for a step in a sandbox, at least USD 0.50 (less would never start: [Running steps](#running-steps)). |
@@ -480,6 +481,8 @@ is a mapping:
 | `sandbox` | required | The provider: `local-docker` or `daytona`. |
 | `image` | default `code` | `code` (light: implement, review) or `platform` (the app's services and a browser, for QA). A one-time agent step on `local-docker` starts from its product's current image of this variant, built by `cel image build`, and its `step_started` records which ([agent-images.md](agent-images.md#steps-start-from-it)); on `daytona` it boots the agent snapshot. |
 | `size` | | `small`, `medium` or `large`. |
+
+**What a sandboxed agent starts from.** Its checkout is the product's repo its step names (`repo`, or the product's only one) at the run's base: the `base_ref` an earlier step handed over, a branch of that repo's `origin`, or else the repo's default branch. Only what `origin` already has is read; nothing is fetched. The sandbox gets that branch as `origin/<branch>` and has it checked out, and no other file of the workspace or of another repo. When the step ends its work is saved into that repo, never the workspace's ([sandboxes.md](sandboxes.md)).
 
 **Keys stay on the host.** A sandbox gets code and its own capped model token,
 never a host key. A sandbox step's environment holds plain values, as written
