@@ -141,10 +141,6 @@ _suite_clear_provider_env() {
   done
 }
 _suite_clear_provider_env
-# THE CALLER'S USER MANAGER, read before the fence moves XDG_RUNTIME_DIR: a test's
-# network scope (below) is made by `systemd-run --user`, which finds the user bus
-# through that directory.
-_suite_real_runtime="${XDG_RUNTIME_DIR:-}"
 FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0 CHECK_N=0 USING=""
 _suite_shard_spec() { # <i/n>
   case "$1" in
@@ -537,6 +533,35 @@ _suite_holder_drop() { # removes the record only while it is still this run's
   [ "$first" = "pid=$$" ] && rm -f -- "$SUITE_HOLDER"
   return 0
 }
+# THE NETWORK MARKER, READ AT RUN START. A test that really needs the network opts in by
+# name and names the hosts it may reach, in its own file (CONTRIBUTING.md):
+#   # network: <test> <host>[,<host>...] <reason>
+# A host is a DNS name with a dot in it, or a dotted IPv4 address. A marker that names no
+# host is refused here, before the suite lock is taken and before any test runs, and the
+# refusal names the file and the test.
+_SUITE_HOSTS_RE='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(,[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)*$'
+_suite_optin() { # <file> <test> -> prints the hosts the file names for the test, comma-separated; 1 when it does not opt the test in
+  local line
+  line="$(grep -m1 -E "^# network: $2 " "$1" 2>/dev/null)" || return 1
+  line="${line#"# network: $2 "}"
+  printf '%s\n' "${line%%[[:space:]]*}"
+}
+_suite_check_markers() { # -> 0 when every marker under tests/ names its hosts; else says which, and returns 1
+  local f hit ln text test rest host bad=0
+  for f in "$CEL_ROOT"/tests/*.sh; do
+    while IFS= read -r hit; do
+      ln="${hit%%:*}"; text="${hit#*:}"
+      test="${text#"# network: "}"; test="${test%%[[:space:]]*}"
+      rest="${text#"# network: $test"}"; rest="${rest# }"; host="${rest%%[[:space:]]*}"
+      [[ "$host" =~ $_SUITE_HOSTS_RE ]] && continue
+      printf 'tests/run.sh: tests/%s line %s: the # network: marker for %s names no host (write # network: %s <host>[,<host>...] <reason>). No test ran.\n' "${f##*/}" "$ln" "$test" "$test" >&2
+      bad=1
+    done < <(grep -nE '^# network:' "$f" 2>/dev/null)
+  done
+  return "$bad"
+}
+_suite_check_markers || exit 2
+
 _suite_lock_take
 
 # Put every fixture under one per-run directory and remove it on exit or
@@ -666,120 +691,53 @@ _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of t
   export HOME="$1" GIT_CONFIG_GLOBAL="$g" CARGO_HOME="$_suite_cargo_home" RUSTUP_HOME="$_suite_rustup_home"
 }
 
-# THE NETWORK FENCE. A test reaches no host but its own loopback. Each test, and the
-# file-level shell that sources it, runs in a systemd scope of its own, made by the
-# caller's user manager (systemd-run --user --scope), whose cgroup has an IP filter:
-# every connection to an address that is not this machine's loopback is dropped, in
-# the kernel. So raw sockets and clients that ignore the proxy variables are covered
-# too. A connection to a real host hangs and is dropped (a timeout), it is not refused.
-# The test process keeps the runner as its ancestor, so the suite's own trust checks
-# (cel_under_suite, under_suite) still see the runner.
+# THE NETWORK FENCE: THE PROXY. A test reaches no host through a client that honours the
+# proxy variables. Every test, and the file-level shell that sources it, runs with those
+# variables pointing at a dead port (127.0.0.1:9): curl, python's urllib, bun's fetch, node's
+# fetch (NODE_USE_ENV_PROXY is set) and the cel commands that use them send their requests
+# there, and the connection fails at once. tests/suite-isolation.test.sh proves each client
+# goes to the proxy, with a listener the test owns standing in for it.
 #
-# WHAT THIS DOES NOT FENCE. Loopback stays open: a box service on 127.0.0.1 (the model
-# gateway, the dashboard) is reachable from a test. The real home is not hidden: a test
-# that reads an absolute path into it reads it. A filesystem fence needs a bubblewrap
-# namespace, and on this box that namespace is AppArmor-confined: its children cannot
-# read the runner's /proc entries, so the suite's own ancestry checks fail closed
-# (tried, and not used).
+# WHAT THIS DOES NOT FENCE (CONTRIBUTING.md): a client that ignores the proxy variables, a
+# raw socket, and any path that never reads them. Loopback stays open: a box service on
+# 127.0.0.1 (the model gateway, the dashboard) is reachable from a test. The real home is not
+# hidden: a test that reads an absolute path into it reads it. A kernel-enforced fence was
+# tried and is not used. A systemd scope with an IP filter (IPAddressDeny) is not enforced by
+# a user manager without the BPF capability, which this box's is not, so it claimed a fence
+# it did not give. A bubblewrap namespace is AppArmor-confined on this box and cannot read
+# the runner's /proc, so the suite's ancestry checks fail closed.
 #
-# WHERE THE USER MANAGER CANNOT DROP CONNECTIONS (no systemd --user, or no IP filter in
-# its cgroups) the run falls back to a proxy: the proxy variables send every client
-# that honours them to a dead port, and NODE_USE_ENV_PROXY makes node's fetch honour
-# them. That is weaker: a client that ignores the proxy variables still connects.
-# CEL_SUITE_NET says which mode the run is in, and tests/suite-isolation.test.sh checks it.
-#
-# CEL_TEST_NET_FENCE=auto|scope|proxy chooses the mode; auto by default. scope refuses the
-# run when the filter cannot be applied, rather than fall back to the proxy.
-# A test that really needs the network opts in by name, in its own file (CONTRIBUTING.md).
-_suite_scope_words() { # <unit> <runtime for systemd-run> <runtime for the command> -> the words, one per line
-  printf '%s\n' env "XDG_RUNTIME_DIR=$2" systemd-run --user --scope --quiet --unit="$1" \
-    -p IPAddressDeny=any -p IPAddressAllow=localhost -- env "XDG_RUNTIME_DIR=$3"
-}
-# THE SCOPE CHECK: three kernel facts. A listener on loopback accepts a connection from
-# inside the scope (loopback is let through); a host that is not this machine times out
-# from inside it (the filter drops it); and the same host answers from outside the scope,
-# so the box has a route there and the timeout inside is the filter's, not a box with no
-# egress or a blackholed route. _SUITE_SCOPE_CHECK says what was seen: verified; not-enforced
-# (the outside host was reached from inside the scope); broken (the loopback listener
-# refused); unverified (the outside host timed out here too, or had no route, so a drop
-# cannot be told from no egress); or none (no systemd --user or python3 to check with).
-_suite_scope_probe() { # -> 0 when the scope is verified
-  _SUITE_SCOPE_CHECK=none
-  [ -n "$_suite_real_runtime" ] && command -v systemd-run >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 1
-  local -a w=()
-  local a inside outside
-  local py='import socket
-def dial(host, port):
-    try:
-        socket.create_connection((host, port), timeout=3).close()
-        return "connected"
-    except socket.timeout:
-        return "timeout"
-    except ConnectionRefusedError:
-        return "refused"
-    except OSError:
-        return "unreachable"
-srv = socket.socket()
-srv.bind(("127.0.0.1", 0))
-srv.listen(1)
-print("loopback=" + dial("127.0.0.1", srv.getsockname()[1]) + " external=" + dial("93.184.216.34", 80))'
-  while IFS= read -r a; do w+=("$a"); done < <(_suite_scope_words "cel-suite-probe-$$" "$_suite_real_runtime" "$_suite_real_runtime")
-  inside="$("${w[@]}" /usr/bin/timeout 20 python3 -c "$py" 2>/dev/null)" || inside=""
-  outside="$(/usr/bin/timeout 20 python3 -c "$py" 2>/dev/null)" || outside=""
-  case "$inside" in
-    "loopback=connected external=timeout") ;;
-    "loopback=connected external=connected"|"loopback=connected external=refused") _SUITE_SCOPE_CHECK=not-enforced; return 1 ;;
-    "loopback=connected external=unreachable") _SUITE_SCOPE_CHECK=unverified; return 1 ;;
-    loopback=*) _SUITE_SCOPE_CHECK=broken; return 1 ;;
-    *) return 1 ;;
-  esac
-  case "$outside" in
-    *"external=connected"*|*"external=refused"*) _SUITE_SCOPE_CHECK=verified; return 0 ;;
-  esac
-  _SUITE_SCOPE_CHECK=unverified; return 1
-}
-# The words that start one fenced process (a test, or the file-level shell that sources
-# it) in its own scope; none in proxy mode. <name> is unique within the run.
-_suite_fence_words() { # <name>
-  [ "$_SUITE_NET" = scope ] || return 0
-  _suite_scope_words "cel-suite-$$-$1" "$_suite_real_runtime" "$XDG_RUNTIME_DIR"
-}
-_SUITE_NET=proxy
-case "${CEL_TEST_NET_FENCE:-auto}" in
-  auto) _suite_scope_probe && _SUITE_NET=scope ;;
-  scope) _suite_scope_probe || { printf 'tests/run.sh: CEL_TEST_NET_FENCE=scope, but the scope cannot be verified (%s; CONTRIBUTING.md). No test ran.\n' "$_SUITE_SCOPE_CHECK" >&2; exit 2; }; _SUITE_NET=scope ;;
-  proxy) ;;
-  *) printf 'tests/run.sh: CEL_TEST_NET_FENCE takes auto, scope or proxy, not %s. No test ran.\n' "$CEL_TEST_NET_FENCE" >&2; exit 2 ;;
-esac
-export CEL_SUITE_NET="$_SUITE_NET"
-
-# WHAT A TEST'S PROCESS GETS: its own scratch HOME, its own scope (none when it opted in),
-# and in proxy mode the proxy variables (none when it opted in).
-_suite_child_env() { # <home dir> <name> <1 for a test that opted in to the network>
-  _suite_home "$1"
-  if [ "$_SUITE_NET" = scope ] && [ "$3" != 1 ]; then export CEL_SUITE_SCOPE="cel-suite-$$-$2.scope"; else unset CEL_SUITE_SCOPE; fi
-  [ "$_SUITE_NET" != proxy ] || _suite_proxy_env "$3"
-}
-_suite_proxy_env() { # <1 for a test that opted in: no proxy at all>
-  local v
+# A TEST THAT REALLY NEEDS THE NETWORK opts in by name and names its hosts: one line of its
+# own file, `# network: <test> <host>[,<host>...] <reason>`, read at run start (above). Its
+# named hosts go into NO_PROXY, exactly by name, so those clients reach them directly and no
+# other host; it keeps the dead proxy for everything else. Its named hosts must resolve, or
+# the test fails and does not run.
+_suite_proxy_env() { # <named hosts, comma-separated; empty for a test that did not opt in>
+  local v np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
   for v in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY NODE_USE_ENV_PROXY; do unset "$v"; done
-  [ "$1" = 1 ] && return 0
+  [ -z "$1" ] || np="$np,$1"
   export http_proxy="$_SUITE_DEAD_URL" https_proxy="$_SUITE_DEAD_URL" all_proxy="$_SUITE_DEAD_URL" \
     HTTP_PROXY="$_SUITE_DEAD_URL" HTTPS_PROXY="$_SUITE_DEAD_URL" ALL_PROXY="$_SUITE_DEAD_URL" \
-    no_proxy="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8" NO_PROXY="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8" NODE_USE_ENV_PROXY=1
+    no_proxy="$np" NO_PROXY="$np" NODE_USE_ENV_PROXY=1
 }
-# A TEST THAT REALLY NEEDS THE NETWORK opts in by name: a line of its own file that
-# reads the marker, then the test's name, then the reason (CONTRIBUTING.md). It runs
-# with no scope (in proxy mode, no proxy variables), and is still given its scratch
-# HOME, the stripped keys and the stub seams.
-_suite_optin() { # <file> <test> -> 0 when the file opts the test in
-  grep -qE "^# network: $2 [^[:space:]]" "$1" 2>/dev/null
+# WHAT A TEST'S PROCESS GETS: its own scratch HOME, the proxy variables, and, when it opted
+# in, its named hosts in CEL_SUITE_OPTIN_HOSTS (unset otherwise).
+_suite_child_env() { # <home dir> <named hosts, comma-separated; empty for a test that did not opt in>
+  _suite_home "$1"
+  if [ -n "$2" ]; then export CEL_SUITE_OPTIN_HOSTS="$2"; else unset CEL_SUITE_OPTIN_HOSTS; fi
+  _suite_proxy_env "$2"
 }
-case "$_SUITE_NET" in
-  scope) printf 'test fence: scope verified (loopback open; a host outside the box is dropped inside the scope and reached outside it). Each test runs in a systemd scope; the real home is not hidden; provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2 ;;
-  proxy) printf 'test fence: PROXY (scope check: %s) - the scope is NOT claimed. Clients that honour the proxy variables go to a dead port; raw sockets, the box loopback and the real home are not fenced (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' "${_SUITE_SCOPE_CHECK:-not-run}" >&2 ;;
-esac
-
+# THE NAMED HOSTS MUST RESOLVE: a name that does not cannot be reached, so the test fails
+# with the name in its output and does not run.
+_suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a message when one does not resolve
+  local test="$1" h
+  local -a names=()
+  IFS=, read -r -a names <<< "$2"
+  for h in "${names[@]}"; do
+    getent ahosts "$h" >/dev/null 2>&1 || { printf '%s: the named host %s does not resolve (its # network: marker; CONTRIBUTING.md); the test did not run\n' "$test" "$h"; return 1; }
+  done
+}
+printf 'test fence: PROXY. Clients that honour the proxy variables (curl, python, bun, node with NODE_USE_ENV_PROXY, the cel commands) go to a dead port; a test that names hosts reaches those hosts directly. NOT fenced: a client that ignores the variables, raw sockets, the box loopback, and the real home read by absolute path (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks
 # test servers that keep the descriptors they inherited (a delegation ledger
 # lock, for one) and block the fleet. So each test runs in its own process group
@@ -860,7 +818,7 @@ RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 # $RESULTS/<n>.out and its counts to <n>.count. The report is printed by the
 # main shell, in file order, so a parallel run reads exactly like a serial one.
 _run_file() { # <n> <file>
-  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0 optin=0
+  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0 optin=0 hosts=""
   local rep="$RESULTS/$n.out" src="$RESULTS/$n.src"
   base="$(basename "$f")"
   CURRENT_GROUP=""
@@ -872,15 +830,14 @@ _run_file() { # <n> <file>
   # level leaves running would hold a pipe open, and the runner with it, long
   # after that child is gone. A top level that never returns meets the same
   # wall limit as a test.
-  if ! ( _suite_child_env "$TMPDIR/home/$n.src" "$n-src" 0; mapfile -t pref < <(_suite_fence_words "$n-src"); _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" "${pref[@]}" bash -c "$PRELUDE; source '$f'" ) > "$src" 2>&1; then
+  if ! ( _suite_child_env "$TMPDIR/home/$n.src" ""; _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'" ) > "$src" 2>&1; then
     printf '  \033[31mFAIL\033[0m %s (could not be sourced)\n%s\n' \
       "$base" "$(sed 's/^/       /' "$src")" >> "$rep"
     printf '0 1\n' > "$RESULTS/$n.count"; return 0
   fi
   local names
-  ( _suite_child_env "$TMPDIR/home/$n.src" "$n-src" 0
-    mapfile -t pref < <(_suite_fence_words "$n-src")
-    _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" "${pref[@]}" \
+  ( _suite_child_env "$TMPDIR/home/$n.src" ""
+    _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" \
       bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'" ) > "$src" 2>/dev/null
   names="$(cat "$src")"; rm -f "$src"
   if [ -z "$names" ]; then
@@ -892,7 +849,7 @@ _run_file() { # <n> <file>
     tout="$RESULTS/$n.test-output"
     limit_hit="$RESULTS/$n.limit"; rm -f "$limit_hit"
     k=$((k + 1))
-    optin=0; _suite_optin "$f" "$t" && optin=1
+    optin=0; hosts=""; hosts="$(_suite_optin "$f" "$t")" && optin=1
     local t0; t0="$(date +%s%N)"
     # THE LOCK DESCRIPTOR IS NOT THE TEST'S TO HOLD. Every child inherits it,
     # and this runner deliberately tolerates tests that leak a process (the
@@ -912,13 +869,15 @@ _run_file() { # <n> <file>
       # numbered, not named: a test's name in the path pushes a unix socket
       # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
-      _suite_child_env "$TMPDIR/home/$n.$k" "$n-$k" "$optin"
+      # THE NAMED HOSTS RESOLVE BEFORE THE TEST STARTS. One that does not resolve fails the
+      # test here, with its name in the output, and the test does not run.
+      if [ "$optin" = 1 ]; then _suite_resolve_hosts "$t" "$hosts" || exit 1; fi
+      _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
       # append its fixture files to them, and to tests/shard-times.txt after
       unset CEL_TEST_TIMES
-      if [ "$optin" = 1 ]; then pref=(); else mapfile -t pref < <(_suite_fence_words "$n-$k"); fi
-      exec setsid timeout -k 1 "$TEST_TIMEOUT" "${pref[@]}" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
+      exec setsid timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
     CURRENT_GROUP=$!
     rc=0; wait "$CURRENT_GROUP" || rc=$?
     # 124: timed out on TERM; 137 from timeout itself: needed the KILL.
