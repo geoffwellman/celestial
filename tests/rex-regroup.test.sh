@@ -426,3 +426,35 @@ test_regroup_undo_keeps_the_product_record_when_an_agent_was_skipped() {
   [ -e "$CEL_REX_STATE/product-sessions/alpha__widget.json" ] || { echo 'the product record was deleted with an agent skipped'; _rg_down; return 1; }
   _rg_down
 }
+
+test_a_moved_window_record_follows_its_window_for_restart_and_stop() {
+  _rg_setup
+  _rg_layout
+  local f7="$CEL_REX_STATE/widget-pr-7-review.json" f8="$CEL_REX_STATE/widget-pr-8-review.json"
+  local S_7 B_7 W_7 T S_8 B_8 P_7 got out
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; P_7="$(_rg_field widget-pr-7-review .pid)"
+  S_8="$(_rg_field widget-pr-8-review .rex_session)"; B_8="$(_rg_field widget-pr-8-review .rex_block)"
+  T="$(_rg_field widget-orch .rex_session)"
+  # Rex moves pr-7's window into the orchestrator's session (its id and block kept), and core
+  # closes the session the window left, so the receipt names a session that is gone.
+  "$CEL_REX_BIN" window move "$W_7" -s "$S_7" --to "$T" >/dev/null || { echo 'fixture: window move failed'; _rg_down; return 1; }
+  "$CEL_REX_BIN" kill "$S_7" >/dev/null || { echo 'fixture: kill failed'; _rg_down; return 1; }
+  _rg_has_session "$S_7" && { echo 'fixture: old session still there'; _rg_down; return 1; }
+
+  # restart reads the receipt through the record: it names the window's new session
+  got="$(_rex_prev_session "$f7" widget-pr-7-review)" || { echo 'restart could not read the moved record'; _rg_down; return 1; }
+  assert_eq "$(cut -f1 <<<"$got")" "$T" || { _rg_down; return 1; }
+  assert_eq "$(cut -f2 <<<"$got")" "$B_7" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_session, .pane_id, .rex_window] | join(" ")')" \
+    "$T rex/$T/$B_7 $W_7" || { echo 'the record did not follow its window'; _rg_down; return 1; }
+
+  # retire (stop) closes that block through the record, and the process ends
+  out="$( (_rex_stop_receipt "$f7") 2>&1 )" || { echo "stop refused: $out"; _rg_down; return 1; }
+  [ ! -e "$f7" ] || { echo 'the stopped receipt is still there'; _rg_down; return 1; }
+  [ -z "$(_rg_session_of_block "$B_7")" ] || { echo 'the block is still in Rex'; _rg_down; return 1; }
+  # the other reviewer is untouched: its window and receipt still hold
+  assert_eq "$(_rg_session_of_block "$B_8")" "$S_8" || { echo 'pr-8 was moved or closed'; _rg_down; return 1; }
+  _rex_live "$f8" || { echo 'pr-8 died'; _rg_down; return 1; }
+  _rg_down
+}

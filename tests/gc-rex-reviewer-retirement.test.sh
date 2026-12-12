@@ -150,20 +150,23 @@ if (cmd === 'gh') {
   // agent's session, beside the product's own window; only window-scoped
   // calls may touch it, and killing the session is never allowed.
   const flag = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+  // movedBlock: the reviewer's window moved by hand into the product's session (its id kept) and the session it left is closed
+  const S = state.movedBlock ? 'widget-moved' : 'widget-review';
   if (state.windowScope && args[0] === 'block' && flag('-w') !== 'reviewer-window') process.exit(97);
   if (state.windowScope && args[0] === 'window' && args[1] === 'inspect') {
-    if (state.inspectFailure || state.windowAbsent || args[2] !== 'reviewer-window' || flag('-s') !== 'widget-review') process.exit(3);
+    if (state.inspectFailure || state.windowAbsent || args[2] !== 'reviewer-window' || flag('-s') !== S) process.exit(3);
     const blocks = [{block_id:'terminal',type:'terminal'}];
     if (state.extraBlock) blocks.push({block_id:'user-terminal',type:'terminal'});
-    emit({session_id:'widget-review',window_id:'reviewer-window',label:'widget-pr-71-review',focused_block_id:'terminal',layers:[{layer_id:'layer',kind:'tiled',blocks}]});
+    emit({session_id:S,window_id:'reviewer-window',label:'widget-pr-71-review',focused_block_id:'terminal',layers:[{layer_id:'layer',kind:'tiled',blocks}]});
     process.exit(0);
   }
   if (state.windowScope && args[0] === 'window' && args[1] === 'ls') {
-    emit({session_id:'widget-review',label:'widget-orch',windows:[{window_id:'product-window'},...(state.windowAbsent?[]:[{window_id:'reviewer-window'}])]});
+    emit({session_id:S,label:'widget-orch',windows:[{window_id:'product-window'},...(state.windowAbsent?[]:[{window_id:'reviewer-window'}])]});
     process.exit(0);
   }
   if (state.windowScope && args[0] === 'window' && args[1] === 'close') {
-    if (flag('-s') !== 'widget-review' || args.at(-1) !== 'reviewer-window') process.exit(96);
+    if (state.sessionGone) process.exit(3);
+    if (flag('-s') !== S || args.at(-1) !== 'reviewer-window') process.exit(96);
     const pid=Number(fs.readFileSync(root+'/ready','utf8'));
     try {
       const stat=fs.readFileSync(`/proc/${pid}/stat`,'utf8');
@@ -175,7 +178,7 @@ if (cmd === 'gh') {
   }
   if (state.windowScope && args.includes('kill')) { state.sessionKilled=true; save(); process.exit(95); }
   if (args[0] === 'session' && args[1] === 'inspect') {
-    if (state.inspectFailure || state.sessionGone) process.exit(1);
+    if (state.inspectFailure || state.sessionGone || (state.movedBlock && args[2] !== 'widget-moved')) process.exit(1);
     state.observations=(state.observations||0)+1;
     save();
     if(state.unrelatedRoundChurn) {
@@ -186,9 +189,9 @@ if (cmd === 'gh') {
     }
     const blocks = [{block_id:'terminal',type:'terminal'}];
     if (state.extraBlock) blocks.push({block_id:'user-terminal',type:'terminal'});
-    const windows=[{window_id:'window',layers:[{blocks}]}];
+    const windows=state.movedBlock||state.windowScope?[{window_id:'reviewer-window',layers:[{blocks}]}]:[{window_id:'window',layers:[{blocks}]}];
     if (state.extraWindow) windows.push({window_id:'user-window',layers:[{blocks:[{block_id:'user-block'}]}]});
-    emit({revision:state.revisionChurn?state.observations:1,session_id:'widget-review',label:'widget-pr-71-review',active_window_id:'window',windows,clients:state.revisionChurn?[{client_id:'fixture-'+state.observations}]:[]});
+    emit({revision:state.revisionChurn?state.observations:1,session_id:S,label:'widget-pr-71-review',active_window_id:'window',windows,clients:state.revisionChurn?[{client_id:'fixture-'+state.observations}]:[]});
   } else if (args[0] === 'block' && args[1] === 'call' && args[2] === 'process') {
     const pid = state.foreignPid || Number(fs.readFileSync(root + '/ready','utf8'));
     let alive=false;
@@ -234,7 +237,7 @@ if (cmd === 'gh') {
     state.absent=true; save();
   } else if (args[0] === 'ls') {
     if (state.listFailure) process.exit(1);
-    emit({sessions:state.absent || state.sessionGone ? [] : [{session_id:'widget-review',label:'widget-pr-71-review'}]});
+    emit({sessions:state.absent || state.sessionGone ? [] : [{session_id:S,label:'widget-pr-71-review'}]});
   } else process.exit(92);
 } else process.exit(93);
 NODE
@@ -1712,4 +1715,48 @@ test_gc_rex_failed_close_retry_protects_changed_or_unknown_terminal() {
     _rr_preserved || return
     _rr_cleanup
   done
+}
+
+# A reviewer's window moved by hand into the product's session (its id and block
+# kept), and the session it left closed: its receipt and row still name that
+# session. Rex has its block, so the reviewer retires that block.
+test_targeted_rex_reviewer_follows_its_window_when_its_session_was_closed() {
+  export RR_WINDOW=1
+  _rr_fixture
+  _rr_set '.windowScope=true | .movedBlock=true'
+  cel_agent_list() { _rr_agents; }
+  local out rc=0
+  out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_eq "$(printf '%s' "$out" | jq -r '[.status, .pane] | join(" ")')" "retired $RR_PANE" || return
+  _rr_exited || return
+  [ ! -e "$RR_RECEIPT" ] || return 1
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  assert_eq "$(jq -r '.windowAbsent // false' "$RR_T/boundary.json")" true || return
+  _rr_preserved || return
+  unset RR_WINDOW
+  _rr_cleanup
+}
+
+# A reviewer whose block Rex holds in no session at all is refused, named, and
+# nothing is closed or rewritten: the follow finds no block to move to, and Rex
+# refuses the close of a session it no longer has.
+test_targeted_rex_reviewer_whose_block_is_in_no_session_is_refused_and_named() {
+  export RR_WINDOW=1
+  _rr_fixture
+  _rr_set '.windowScope=true | .sessionGone=true'
+  cel_agent_list() { _rr_agents; }
+  local out rc=0 before
+  before="$(sha256sum "$RR_RECEIPT")"
+  out="$(_rr_target "$RR_WS" widget 71 0 2>/dev/null)" || rc=$?
+  [ "$rc" != 0 ] || { echo 'a reviewer whose block is in no session was retired'; return 1; }
+  printf '%s' "$out" | jq -e '.status != "retired" and (.reason | type == "string" and length > 0)' >/dev/null \
+    || { echo "refusal is not named: $out"; return 1; }
+  assert_eq "$(sha256sum "$RR_RECEIPT")" "$before" || return
+  assert_eq "$(jq -r '.windowAbsent // false' "$RR_T/boundary.json")" false || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  [ "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("kill")))] | length' "$RR_T/calls.jsonl")" = 0 ] || return 1
+  _rr_preserved || return
+  unset RR_WINDOW
+  _rr_cleanup
 }

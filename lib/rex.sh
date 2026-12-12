@@ -578,6 +578,7 @@ _rex_agent_scope() { # <agent name>
 _rex_prev_session() { # <receipt> <name> -> session<TAB>block<TAB>host, when it names a terminal of the agent's own
   local f="$1"
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
+  _rex_reconcile_receipt "$f" || true
   jq -er --arg n "$2" "select(.name == \$n and .backend == \"rex\" and $_REX_SCOPE_JQ
     and (.rex_session | type == \"string\" and length > 0) and (.rex_block | type == \"string\" and length > 0))
     | [.rex_session, .rex_block, (if (.rex_scope // \"session\") == \"window\" then .rex_host else \"\" end)] | @tsv" "$f" 2>/dev/null
@@ -615,6 +616,26 @@ _rex_locate_block() { # <block>
     [ -z "$w" ] || { _REX_LOC_S="$s"; _REX_LOC_W="$w"; return 0; }
   done <<<"$(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")"
   return 1
+}
+# A RECEIPT FOLLOWS ITS BLOCK. Rex keeps a block's id when its window moves, so a
+# receipt's session and window go stale when a window is moved by hand and the
+# session it left is closed. Finds the block by id and rewrites the receipt to
+# where it is (session, window and pane). 0 the receipt names the block's place
+# (now, or already); 1 the block is in no session (left as recorded); 2 Rex did not
+# answer, or the receipt could not be written.
+_rex_reconcile_receipt() { # <receipt>
+  local f="$1" blk cs cw tmp rc=0
+  blk="$(jq -r '.rex_block // empty' "$f" 2>/dev/null)"
+  [ -n "$blk" ] || return 1
+  cs="$(jq -r '.rex_session // empty' "$f" 2>/dev/null)"; cw="$(jq -r '.rex_window // empty' "$f" 2>/dev/null)"
+  _rex_locate_block "$blk" || rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  if [ "$_REX_LOC_S" = "$cs" ] && { [ "$(jq -r '.rex_scope // "session"' "$f")" != window ] || [ "$_REX_LOC_W" = "$cw" ]; }; then return 0; fi
+  tmp="$(mktemp "$(dirname "$f")/.reconcile.XXXXXX")" || return 2
+  chmod 600 "$tmp"
+  jq --arg s "$_REX_LOC_S" --arg w "$_REX_LOC_W" \
+    '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | .rex_window = $w' "$f" > "$tmp" \
+    && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 2; }
 }
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
@@ -1024,6 +1045,8 @@ _rex_stop_receipt() { # <receipt>
   # A retained terminal may have been repurposed after its runtime exited.
   # Without the original PID identity, clear bookkeeping only.
   if ! _rex_live "$f"; then rm -f "$f" "$(_rex_subagent_overlay "$f")"; return 0; fi
+  # the receipt follows its block (a window moved by hand, its session closed); when Rex has no block it stays as recorded
+  _rex_reconcile_receipt "$f" || true
   IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
   # Only this terminal closes, scoped to its recorded window when there is
   # one: never the session, which may hold a product's whole team or tabs
@@ -3010,7 +3033,7 @@ _regroup_act_in() { # <index>
     [ -n "$W" ] || { c_err "cel agent regroup: $name's terminal is no longer in $oldsess"; return 1; }
     _rex_cli --autostart=false window move "$W" -s "$oldsess" --to "$S" >/dev/null 2>&1 \
       || { c_err "cel agent regroup: Rex refused to move $name's window $W"; return 1; }
-    _regroup_note "$i" moved
+    _regroup_note "$i" moved || { c_err "cel agent regroup: $name's window moved but the record could not be written - stopping here, undo puts it back"; return 1; }
   fi
   _rex_place "$S" "$blk" --autostart=false; NW="$_REX_PT_W"
   [ -n "$NW" ] || { c_err "cel agent regroup: $name's terminal is not in $S after its window moved"; return 1; }
