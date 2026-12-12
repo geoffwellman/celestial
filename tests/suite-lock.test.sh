@@ -371,10 +371,11 @@ test_the_waiting_lines_name_the_live_holder_not_the_pid_in_the_file() {
 # is gone, the lock is held by something that inherited the descriptor - the
 # 2026-09-19 outage exactly. Saying "leaked" rather than naming a process that
 # no longer exists is the difference between an operator waiting and an
-# operator fixing it. (Here the runner has no lib/common.sh to ask with.)
+# operator fixing it. (Here the runner's lookup names nobody; lib/common.sh
+# itself stays, since the test helpers' guard loads it.)
 test_a_long_wait_says_when_the_recorded_holder_is_dead() {
   _suite_fixture
-  rm -f "$T/lib/common.sh"
+  printf 'suite_lock_live_holder() { return 1; }\n' >> "$T/lib/common.sh"
   ( flock 9; printf '4194303 03:04 /tmp/a-checkout\n' > "$CEL_SUITE_LOCK"; exec sleep 4 ) 9>>"$CEL_SUITE_LOCK" &
   local holder=$!
   _await_held "$CEL_SUITE_LOCK" || { kill "$holder" 2>/dev/null; rm -rf "$T"; return 1; }
@@ -395,7 +396,7 @@ _await_file_line() { # <path> - until a holder has written its line into the loc
 # to take the lock once it is freed.
 test_a_hung_holder_lookup_is_bounded_and_the_lock_is_still_taken() {
   _suite_fixture
-  cat > "$T/lib/common.sh" <<EOF
+  cat >> "$T/lib/common.sh" <<EOF
 suite_lock_live_holder() { sleep 60 & printf '%s\n' "\$!" >> '$T/stub.pids'; wait; }
 EOF
   ( flock 9; printf '%s 03:04 /tmp/a-checkout\n' "$BASHPID" > "$CEL_SUITE_LOCK"; exec sleep 6 ) 9>>"$CEL_SUITE_LOCK" &
