@@ -154,7 +154,7 @@ test_bridge_mirrors_a_checkpoint_card_whole_with_its_line_breaks() {
   assert_eq "$(jq -r '.summary | split("\n") | map(select(startswith("- "))) | length' <<<"$c")" 2 || { _fb_done; return 1; }
   assert_eq "$(jq -r '.summary | split("\n\n") | length' <<<"$c")" 7 || { _fb_done; return 1; }
   assert_eq "$(jq -r '"\(.title) | \([.options[].label] | join(", ")) | \(.recommended)"' <<<"$c")" \
-    "Risk check: widget#406 at c0ffee406d00 | Land - it was fine, Ask - a person should look first, Block - it should not have merged, Skip this PR | null" \
+    "Risk check: widget#406 at c0ffee406d00 | widget#406: Land - it was fine, widget#406: Ask - a person should look first, widget#406: Block - it should not have merged, widget#406: Skip this PR | null" \
     || { _fb_done; return 1; }
   _fb_done
 }

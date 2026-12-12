@@ -1298,6 +1298,25 @@ test_label_answer_text_labels_only_what_it_says() {
   assert_eq "$(_lb_answer 'not fine')" " | unclear: " || return 1
 }
 
+# A PRODUCT'S QUESTIONS SHARE A GROUP, NEVER A BUTTON: each option names its PR,
+# so the dashboard (which answers a group with one click only where every member
+# has an option of exactly that label) cannot label one PR from another's card.
+# An option's words label the calls of the PR it names, with or without the
+# prefix; a prefix naming a PR not on the card labels nothing.
+test_label_questions_of_two_prs_share_no_option_and_an_option_labels_only_its_pr() {
+  local a b
+  a="$(_ck_ask_input 12 "First PR" | _lb ask)" || return 1
+  b="$(_ck_ask_input 13 "Second PR" | _lb ask)" || return 1
+  assert_eq "$(jq -r .group_key <<<"$a")" "$(jq -r .group_key <<<"$b")" || return 1
+  assert_eq "$(jq -n --argjson a "$a" --argjson b "$b" '[$a.options[].label] - ([$a.options[].label] - [$b.options[].label]) | length')" 0 || return 1
+  assert_eq "$(_lb_answer 'w#2: Block - it should not have merged')" "w#2=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'W#3: Land - it was fine')" "w#3=land | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#2: Skip this PR')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#9: Block - it should not have merged')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'Block - it should not have merged')" "w#1=block w#2=block w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#2: block it')" "w#2=block | unclear: " || return 1
+}
+
 # A NAMED CALL WITH NO CLEAR LABEL IS SAID AND ASKED AGAIN: the answer's line
 # names it, it stays unlabelled, and it gets its own question - once.
 test_label_unclear_call_is_noted_and_asked_again_next_card() {
@@ -2101,7 +2120,7 @@ test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr()
   assert_contains "$h" 'src/log.ts line 7, matched "email"' || { echo "$h"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '.prs[0] | "\(.ref) \(.url)"' <<<"$d")" "widget#61 https://github.com/someone/widget/pull/61" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '[.options[].label] | join(" | ")' <<<"$d")" \
-    "Land - it was fine | Ask - a person should look first | Block - it should not have merged | Skip this PR" || { rm -rf "$T"; return 1; }
+    "widget#61: Land - it was fine | widget#61: Ask - a person should look first | widget#61: Block - it should not have merged | widget#61: Skip this PR" || { rm -rf "$T"; return 1; }
   jq -e 'all(.options[]; (.effect | length) > 0)' <<<"$d" >/dev/null || { echo "an answer teaches nothing"; rm -rf "$T"; return 1; }
   case "$(jq -r '[.choice, .if_ignored, (.options[] | .effect)] | join(" ")' <<<"$d")" in
     *"type "*|*"e.g."*) echo "the card tells the owner to type"; rm -rf "$T"; return 1 ;; esac

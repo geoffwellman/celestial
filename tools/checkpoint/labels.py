@@ -41,6 +41,10 @@ LABELS = ("land", "ask", "block")
 # about; a signal's case id starts with one of them.
 SENSITIVE = ("money-", "privacy-", "access-secret")
 # The buttons of a PR's question, in order, with what each teaches the check.
+# On the card each is prefixed with the PR ("widget#12: Land - it was fine"):
+# a product's questions share a group, and the dashboard answers a group with
+# one click only where every member has an option of exactly that label - so
+# no two PRs' buttons are alike, and each PR is labelled from its own card.
 OPTIONS = (
     ("Land - it was fine", "land",
      "the check learns it was too cautious on this PR: a PR like it may merge"),
@@ -298,7 +302,7 @@ def ask(inp):
         "context": context,
         "if_ignored": "Until you answer, this PR stays here and nothing is learned from it.",
         "group_key": "checkpoint-labels:%s" % product,
-        "options": [{"label": text, "tradeoff": "", "effect": effect} for text, _, effect in OPTIONS],
+        "options": [{"label": "%s: %s" % (ref, text), "tradeoff": "", "effect": effect} for text, _, effect in OPTIONS],
         # What happened recommends, where it can: a revert says it should not
         # have merged, a later fix that a person should have looked. A sensitive
         # PR that merged unchanged is his judgement alone: no recommendation.
@@ -308,6 +312,8 @@ def ask(inp):
 
 
 _REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")
+# The PR prefix of a question's option ("widget#12: Land - it was fine").
+_OPTION_REF = re.compile(r"^([A-Za-z0-9._/-]+#[0-9]+)\s*:")
 _WORD = re.compile(r"\b(land|ask|block|skip|unlabell?ed)\b", re.IGNORECASE)
 _FINE = re.compile(r"\b(fine)\b", re.IGNORECASE)
 _NEGATION = re.compile(r"(\bnot\b|\bnever\b|\bno\b|n't\b|\bnor\b|\binstead of\b|\brather than\b)[^.;!?]*$",
@@ -359,23 +365,36 @@ def _confirms_rest(text):
 
 
 def answer(inp):
-    """The labels an answer gives. An option of a PR's question (its whole
-    label, "Land - it was fine" and so on) labels that PR. On a card from
-    before, only the first option ("Yes, all fine"; "Confirm all") labels every
-    call with the label its outcome stands for. Typed text labels only the
+    """The labels an answer gives. An option of a PR's question ("widget#12:
+    Land - it was fine" and so on, or the same words without the PR) labels
+    the calls of that PR on the card; a PR prefix naming no call on it labels
+    nothing and is `unknown`. On a card from before, only the first option
+    ("Yes, all fine"; "Confirm all") labels every call with the label its
+    outcome stands for. Typed text labels only the
     calls it names, each with the one label its words clearly give it; text
     that confirms the rest (_confirms_rest) also confirms every call it does not
     name. A named call with no clear label stays unlabelled and is reported
     `unclear`; a reference to no call on the card is `unknown`. "Skip this
     card" ("Skip this PR", "Leave them unlabelled") labels none."""
     text, calls = (inp.get("answer") or "").strip(), inp["calls"]
-    low = text.lower()
+    picked_calls, rest = calls, text
+    for prefix in sorted({_ref(c) for c in calls} | {m.group(1) for m in [_OPTION_REF.match(text)] if m}, key=len,
+                         reverse=True):
+        if text.lower().startswith(prefix.lower() + ":"):
+            picked_calls = [c for c in calls if _ref(c).lower() == prefix.lower()]
+            rest = text[len(prefix) + 1:].strip()
+            break
+    low = rest.lower()
     for option, label in OPTION_LABEL.items():
         if low.startswith(option.lower()):
+            if not picked_calls:
+                return {"labels": [], "skipped": [c["id"] for c in calls], "unclear": [],
+                        "unknown": [text.split(":", 1)[0]]}
             if label == "skip":
                 return {"labels": [], "skipped": [c["id"] for c in calls], "unclear": [], "unknown": []}
-            return {"labels": [{"id": c["id"], "label": label} for c in calls], "skipped": [],
-                    "unclear": [], "unknown": []}
+            ids = {c["id"] for c in picked_calls}
+            return {"labels": [{"id": c["id"], "label": label} for c in calls if c["id"] in ids],
+                    "skipped": [c["id"] for c in calls if c["id"] not in ids], "unclear": [], "unknown": []}
     if low.startswith(("skip this card", "leave them unlabel")):
         return {"labels": [], "skipped": [c["id"] for c in calls], "unclear": [], "unknown": []}
     if _confirms_rest(text):
