@@ -612,6 +612,18 @@ YAML
   _doctor_teardown
 }
 
+# After cel update has moved the provider key (classifier: holds it, console:
+# none), console: is no longer a rename to make: doctor says it is kept only
+# for a rollback and when it can go.
+test_doctor_console_after_the_key_moved_is_named_as_rollback_only() {
+  _doctor_setup
+  printf 'classifier:\n  key_env: OR_KEY\nconsole:\n  router:\n    provider: openrouter\n' >"$CEL_CONFIG_FILE"
+  local out; out="$(doctor_box_config_lines)"
+  assert_contains "$out" "keeps a console: section only for a rollback" || { printf '%s\n' "$out"; _doctor_teardown; return 1; }
+  case "$out" in *'the name is classifier:'*) printf '%s\n' "$out"; _doctor_teardown; return 1;; esac
+  _doctor_teardown
+}
+
 # A box config holding only live keys is quiet.
 test_doctor_box_config_is_quiet_on_live_keys() {
   _doctor_setup
@@ -620,17 +632,18 @@ test_doctor_box_config_is_quiet_on_live_keys() {
   _doctor_teardown
 }
 
-# A workspace.yaml holding a top-level tools: or a review.runtime (ignored:
-# reviewers run on pi) names each with the line to delete; a clean one is quiet.
+# A workspace.yaml holding a review.runtime (ignored: reviewers run on pi) names
+# it with the line to delete; a clean one is quiet, and a top-level tools: -
+# live, cel ws sync checks each tool is on PATH - is never named.
 test_doctor_names_the_dead_workspace_keys_and_is_quiet_on_a_clean_file() {
   local w out; w="$(mktemp -d)"
-  printf 'name: alpha\nrepos: []\nreview:\n  model: m\n' >"$w/workspace.yaml"
+  printf 'name: alpha\nrepos: []\ntools: [gh]\nreview:\n  model: m\n' >"$w/workspace.yaml"
   assert_eq "$(doctor_dead_workspace_lines "$w" alpha)" "" || { rm -rf "$w"; return 1; }
-  printf 'name: alpha\ntools: []\nreview:\n  runtime: claude\n  model: m\n' >"$w/workspace.yaml"
+  printf 'name: alpha\ntools: [gh]\nreview:\n  runtime: claude\n  model: m\n' >"$w/workspace.yaml"
   out="$(doctor_dead_workspace_lines "$w" alpha)"
-  assert_contains "$out" "alpha: workspace.yaml sets tools: - nothing reads it" || { rm -rf "$w"; return 1; }
-  assert_contains "$out" "Remove the tools: line" || { rm -rf "$w"; return 1; }
   assert_contains "$out" "alpha: review.runtime is ignored - reviewers always run on pi" || { rm -rf "$w"; return 1; }
+  assert_contains "$out" "Remove the review.runtime line" || { rm -rf "$w"; return 1; }
+  case "$out" in *tools*) echo "doctor named the live tools: key: $out"; rm -rf "$w"; return 1;; esac
   rm -rf "$w"
 }
 

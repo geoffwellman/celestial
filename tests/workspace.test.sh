@@ -93,13 +93,13 @@ test_ws_policy_block_renders_review_instruction_only_when_declared() {
   assert_contains "$b" 'it sends findings to you (`<product>-orch`)'
   rm -rf "$tmp"
 }
-# A review block holding only a dead key still starts reviewers (the block is
-# what the launch needs), so the policy block still tells the orchestrator to.
-test_ws_policy_block_renders_review_line_for_a_block_of_a_dead_key_only() {
+# A review block with no model starts no reviewer (the launch refuses for the
+# missing model), so the policy block tells no agent to start one.
+test_ws_policy_block_renders_no_review_line_for_a_block_with_no_model() {
   local tmp; tmp="$(mktemp -d)"
   cp "$WSA/workspace.yaml" "$tmp/"
   printf 'review:\n  post: github\n' >> "$tmp/workspace.yaml"
-  assert_contains "$(ws_policy_block "$tmp")" 'cel agent start reviewer --repo <repo> --pr <n>' || { rm -rf "$tmp"; return 1; }
+  case "$(ws_policy_block "$tmp")" in *'cel agent start reviewer'*) echo "policy names a reviewer launch that refuses"; rm -rf "$tmp"; return 1;; esac
   rm -rf "$tmp"
 }
 # Where a reviewer's verdict goes: recorded with `cel pr review` and reported

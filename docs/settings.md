@@ -24,6 +24,7 @@ overrides the file for one process; the file is read when the value is read.
 | `gateway.omp_exclude` | none (omp's pool is refused without it) | `_gateway_omp_exclusions` (`lib/gateway.sh`) | Comma or space separated account addresses that omp must never be served by. Lower-cased, never printed. Required before `cel gateway omp-scope` will plan an omp pool. |
 | `gateway.omp_include_all` | off | `_gateway_omp_include_all` (`lib/gateway.sh`) | The literal `true` lets an empty `gateway.omp_exclude` through, so every claude account joins omp's pool. Configured exclusions always win; any other value keeps the refusal. |
 | `repos[].prefix_aliases` | none | `ws_repo_prefixes` (`lib/workspace.sh`) | Old ticket prefixes a repo still answers to after its tracker re-keyed. Branches cut under an old prefix keep their ticket instead of reading as unticketed. |
+| workspace `tools:` (top level) | `[]` | `_ws_sync_one` (`lib/ws.sh`) | Commands the workspace expects on PATH. `cel ws sync` warns for each one that is missing; nothing is installed. |
 
 ## Names that do nothing
 
@@ -32,7 +33,6 @@ Nothing acts on the value, so setting one changes nothing.
 
 | Where | Key | What to do |
 |---|---|---|
-| workspace | `tools:` (top level) | Remove it. Nothing reads it; a profile takes `tools:` under its own name. `cel ws new` no longer writes it. |
 | workspace | `review.runtime` | Remove it. Reviewers always run on pi, the runtime that delivers mail to an idle reviewer; `review.model` still applies. |
 | workspace | `review.post` | Remove it. Retired: no agent posts a verdict to the forge. It is tolerated, so a leftover does not refuse a land. |
 | workspace | `dash.port` | Remove it. The dashboard has one port: the box config's `dash.port`. |

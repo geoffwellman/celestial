@@ -291,16 +291,13 @@ doctor_review_post_line() { # <wsdir> <workspace name> -> one warning line or no
   printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel pr review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
 }
 
-# THE WORKSPACE'S DEAD KEYS, one warning line each, with the line to delete. A
-# top-level tools: is read by nothing (a profile takes tools: under its own
-# name); review.runtime is ignored, reviewers always run on pi. review.post is
-# named by doctor_review_post_line and dash.port by lib/dash.sh.
+# THE WORKSPACE'S DEAD KEYS, one warning line each, with the line to delete.
+# review.runtime is ignored, reviewers always run on pi. review.post is named
+# by doctor_review_post_line and dash.port by lib/dash.sh. A top-level tools:
+# is live: cel ws sync warns for each listed tool not on PATH.
 doctor_dead_workspace_lines() { # <wsdir> <workspace name> -> warning lines, or nothing
   local f="$1/workspace.yaml" n="$2"
   [ -f "$f" ] || return 0
-  if _doctor_cfg_has "$f" tools; then
-    printf '%s: workspace.yaml sets tools: - nothing reads it (a profile takes tools: under its own name). Remove the tools: line\n' "$n"
-  fi
   if _doctor_cfg_has "$f" review.runtime; then
     printf '%s: review.runtime is ignored - reviewers always run on pi. Remove the review.runtime line\n' "$n"
   fi
@@ -339,8 +336,15 @@ doctor_box_config_lines() { # -> one warning line per dead or legacy name, or no
   if _doctor_cfg_has "$f" gateway.gateway_port; then
     printf 'config: %s sets gateway.gateway_port - the name is gateway.port (rename it; gateway_port is read until %s, and gateway.port wins where both set it)\n' "$f" "$CEL_RENAMES_UNTIL"
   fi
+  # Before cel update has moved the provider key, console: is a rename still
+  # to make; after it (classifier: exists, console: holds no key) it is kept
+  # only for a rollback, and the owner is told when it is safe to remove.
   if _doctor_cfg_has "$f" console; then
-    printf 'config: %s has a console: section - the name is classifier: (cel update copies it to classifier: once and moves its provider key there; console: is read until %s, for a rollback to code that reads it)\n' "$f" "$CEL_RENAMES_UNTIL"
+    if _doctor_cfg_has "$f" classifier && ! _doctor_cfg_has "$f" console.key; then
+      printf 'config: %s keeps a console: section only for a rollback to code from before the rename to classifier:, which holds the key now. Remove console: once you will not roll back that far (it is read until %s)\n' "$f" "$CEL_RENAMES_UNTIL"
+    else
+      printf 'config: %s has a console: section - the name is classifier: (cel update copies it to classifier: once and moves its provider key there; console: is read until %s, for a rollback to code that reads it)\n' "$f" "$CEL_RENAMES_UNTIL"
+    fi
   fi
   return 0
 }

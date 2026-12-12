@@ -51,11 +51,11 @@ test_check_workspaces_passes_and_warns_local_only() {
 # with the line to delete, and the check still passes (the key is a warning).
 test_check_workspaces_names_a_dead_workspace_key() {
   _doctor_ws_setup
-  printf 'tools: []\n' >> "$T/alpha/workspace.yaml"
+  printf 'review:\n  runtime: claude\n' >> "$T/alpha/workspace.yaml"
   local out rc=0
   out="$(check_workspaces)" || rc=$?
   assert_eq "$rc" "0" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "alpha: workspace.yaml sets tools:" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha: review.runtime is ignored" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

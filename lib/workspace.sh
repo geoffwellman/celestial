@@ -841,10 +841,12 @@ ws_policy_block() { # <wsdir> [product]
     printf -- '- pr: %s, opened as a draft\n' "${pr:-required}"
   fi
   # Reviewers always run on pi (lib/run.sh: idle inbox delivery), whatever
-  # review.runtime says, so the policy names pi - not the ignored field.
+  # review.runtime says, so the policy names pi - not the ignored field. A
+  # review block with no model starts no reviewer (the launch refuses), so no
+  # agent is told to start one.
   local rmodel
   rmodel="$(ws_review "$d" model)"
-  if ws_review_declared "$d"; then
+  if [ -n "$rmodel" ]; then
     # A repo a lane owns (repos[].lane, ws_repo_pr_owner) sends its reviewers'
     # findings to that lane, whoever started them - said here, where every
     # agent reads where findings go. Nothing is added when no repo has one.
