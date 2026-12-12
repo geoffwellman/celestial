@@ -69,14 +69,14 @@ test_a_test_cannot_reach_a_real_host() {
     rec="$(mktemp "$TMPDIR/iso-proxy.XXXXXX")"; pf="$rec.port"
     _iso_proxy_listener "$rec" "$pf" & lp=$!
     for i in $(seq 1 100); do [ -s "$pf" ] && break; sleep 0.1; done
-    [ -s "$pf" ] || { kill "$lp" 2>/dev/null; echo "the proxy listener did not start"; return 1; }
+    [ -s "$pf" ] || { kill "$lp" 2>/dev/null || true; echo "the proxy listener did not start"; return 1; }
     px="http://127.0.0.1:$(cat "$pf")"
   fi
   out="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" no_proxy="$np" NO_PROXY="$np"; curl -sS --max-time 8 "http://$_ISO_HOST/" 2>&1 )" || rc=$?
   nout="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" NODE_USE_ENV_PROXY=1 no_proxy="$np" NO_PROXY="$np"; node -e "fetch('http://$_ISO_HOST/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1 )" || nrc=$?
   if [ -n "$px" ]; then
-    kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
-    seen="$(grep -cE "^(GET http://$_ISO_HOST/|CONNECT $_ISO_HOST:)" "$rec" 2>/dev/null)"
+    kill "$lp" 2>/dev/null || true; wait "$lp" 2>/dev/null || true
+    seen="$(grep -cE "^(GET http://$_ISO_HOST/|CONNECT $_ISO_HOST:)" "$rec" 2>/dev/null)" || seen=0
     rm -f "$rec" "$pf"
     [ "$rc" -ne 0 ] && [ "$nrc" -ne 0 ] || { echo "a client reached $_ISO_HOST: curl rc $rc, node rc $nrc"; return 1; }
     [ "${seen:-0}" -ge 2 ] || { echo "the client requests did not reach the proxy (saw ${seen:-0}, want curl's GET and node's CONNECT): curl: $out; node: $nout"; return 1; }
