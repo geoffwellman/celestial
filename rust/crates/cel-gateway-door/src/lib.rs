@@ -77,6 +77,18 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// own request timeout is not in the box's config, so this is not derived from it;
 /// a gateway that never answers still frees its connection after this.
 const UPSTREAM_BACKSTOP: Duration = Duration::from_secs(30 * 60);
+/// The longest an upstream write may take no bytes of the gateway before it is
+/// cut: the body it writes is dropped, its slot freed, and the request answered
+/// 504 naming the door. A gateway that is reading takes a body in milliseconds
+/// on this box, so a full minute with none means it is not reading. It bounds no
+/// progress, not the whole write: a large body the gateway is slowly taking is
+/// never cut while it moves.
+const WRITE_STALL: Duration = Duration::from_secs(60);
+/// The longest a request waits for a body slot before it is answered 503 "the
+/// model door is busy". Slots free as bodies are taken or cut (WRITE_STALL), so a
+/// wait this long means every slot is held: the caller hears it at once rather
+/// than queued behind them. Half of WRITE_STALL.
+const SLOT_WAIT: Duration = Duration::from_secs(30);
 /// The message when the door cannot serve (details on stderr).
 const UNAVAILABLE: &str = "the model door is unavailable";
 /// Response headers the door does not pass on from the gateway.
@@ -99,6 +111,10 @@ pub struct Cfg {
     pub gateway_host: String,
     /// Request-body slots (BUFFER_SLOTS).
     pub buffers: Arc<Semaphore>,
+    /// How long an upstream write may take no bytes of the gateway (WRITE_STALL).
+    pub write_stall: Duration,
+    /// How long a request waits for a body slot (SLOT_WAIT).
+    pub slot_wait: Duration,
 }
 
 impl Cfg {
@@ -107,6 +123,8 @@ impl Cfg {
             state,
             gateway_host,
             buffers: Arc::new(Semaphore::new(BUFFER_SLOTS)),
+            write_stall: WRITE_STALL,
+            slot_wait: SLOT_WAIT,
         }
     }
 }
@@ -1056,6 +1074,217 @@ mod tests {
         assert!(
             text.starts_with("HTTP/1.1 200"),
             "a first header 61 s late was cut: {text}"
+        );
+    }
+
+    /// A body this large is far more than the kernel takes into a gateway's small
+    /// receive buffer, so the door's write of it to a gateway that does not read
+    /// stays blocked.
+    const LARGE_BODY: usize = 1 << 20;
+    /// A body over this is one the pinning gateway never reads.
+    const PINNED_OVER: usize = 256 << 10;
+    /// The test door's write stall and slot wait: short, so the tests run in
+    /// seconds, and wide apart, so a loaded box does not blur them. The slot wait
+    /// is well under the write stall, so a request refused busy is refused while
+    /// the eight bodies are still held.
+    const TEST_WRITE_STALL: Duration = Duration::from_secs(6);
+    const TEST_SLOT_WAIT: Duration = Duration::from_secs(2);
+    /// How long a test client waits for the door before the test fails.
+    const CLIENT_PATIENCE: Duration = Duration::from_secs(45);
+
+    /// A fake gateway that reads each request head. A body over PINNED_OVER it
+    /// never reads: the connection is held open and the head is announced on
+    /// `pinned`. A smaller request is read whole and answered 200.
+    async fn pinning_gateway(
+        pinned: tokio::sync::mpsc::UnboundedSender<()>,
+    ) -> std::net::SocketAddr {
+        // a small receive buffer, inherited by each accepted connection
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(16 << 10).unwrap();
+        sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let l = sock.listen(64).unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let pinned = pinned.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let head_end = loop {
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i;
+                        }
+                        match s.read(&mut tmp).await {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                            _ => return,
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len = head
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if len > PINNED_OVER {
+                        let _ = pinned.send(());
+                        std::future::pending::<()>().await;
+                    }
+                    while buf.len() < head_end + 4 + len {
+                        match s.read(&mut tmp).await {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                            _ => return,
+                        }
+                    }
+                    let body = r#"{"ok":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// The door on a fresh port with its write stall and slot wait set.
+    async fn start_door_timed(
+        state: PathBuf,
+        gw: std::net::SocketAddr,
+        write_stall: Duration,
+        slot_wait: Duration,
+    ) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let cfg = Arc::new(Cfg {
+            write_stall,
+            slot_wait,
+            ..Cfg::new(state, gw.to_string())
+        });
+        tokio::spawn(run(cfg, l));
+        addr
+    }
+
+    /// One model request of `body` from a pooled caller: its status and text. The
+    /// body is written while the answer is read, so a door that is not reading it
+    /// (it is waiting for a slot) cannot hold the caller here.
+    async fn post_body(door: std::net::SocketAddr, body: Arc<String>) -> (u16, String) {
+        let (mut rd, mut wr) = TcpStream::connect(door).await.unwrap().into_split();
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\nauthorization: Bearer {WORK}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        // The write side stays open until the answer is read: a client that
+        // half-closes early is taken by the door as gone, and its request dropped.
+        let write = async {
+            let _ = wr.write_all(head.as_bytes()).await;
+            let _ = wr.write_all(body.as_bytes()).await;
+        };
+        let mut out = Vec::new();
+        // a read the door's close cuts short still keeps what arrived
+        let read = tokio::time::timeout(CLIENT_PATIENCE, rd.read_to_end(&mut out));
+        let (_, r) = tokio::join!(write, read);
+        let _ = r.expect("the door answered");
+        let text = String::from_utf8_lossy(&out).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    /// A gateway that takes none of a body's bytes holds the body's slot only until
+    /// the write stall: each pinned request is answered 504 naming the door, and the
+    /// freed slots serve the next request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_takes_no_body_bytes_is_cut_at_the_write_stall_and_frees_every_slot() {
+        let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
+        let gw = pinning_gateway(pinned_tx).await;
+        let door = start_door_timed(
+            state_dir("write-stall"),
+            gw,
+            TEST_WRITE_STALL,
+            TEST_SLOT_WAIT,
+        )
+        .await;
+        let body = Arc::new(model_request(LARGE_BODY));
+        let pinned: Vec<_> = (0..BUFFER_SLOTS)
+            .map(|_| tokio::spawn(post_body(door, body.clone())))
+            .collect();
+        for _ in 0..BUFFER_SLOTS {
+            pinned_rx.recv().await.expect("the gateway holds each body");
+        }
+        for p in pinned {
+            let (status, text) = p.await.unwrap();
+            assert_eq!(status, 504, "a body the gateway takes no bytes of: {text}");
+            assert!(
+                json(&text)["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the model door"),
+                "the 504 names the door: {text}"
+            );
+        }
+        let (status, text) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(WORK),
+            r#"{"model":"work/claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "the freed slots serve the next request: {text}");
+    }
+
+    /// With eight bodies held, a ninth large request is not queued behind them: it
+    /// is answered 503 "the model door is busy" after the slot wait, while the
+    /// eight are still held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ninth_large_request_while_eight_are_held_is_answered_busy_after_the_slot_wait() {
+        let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
+        let gw = pinning_gateway(pinned_tx).await;
+        let door = start_door_timed(
+            state_dir("busy"),
+            gw,
+            TEST_WRITE_STALL,
+            TEST_SLOT_WAIT,
+        )
+        .await;
+        let body = Arc::new(model_request(LARGE_BODY));
+        let pinned: Vec<_> = (0..BUFFER_SLOTS)
+            .map(|_| tokio::spawn(post_body(door, body.clone())))
+            .collect();
+        for _ in 0..BUFFER_SLOTS {
+            pinned_rx.recv().await.expect("the gateway holds each body");
+        }
+        let started = std::time::Instant::now();
+        let (status, text) = post_body(door, body.clone()).await;
+        let waited = started.elapsed();
+        assert_eq!(status, 503, "the ninth is refused: {text}");
+        assert!(
+            json(&text)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("the model door is busy"),
+            "the 503 says the door is busy: {text}"
+        );
+        assert!(
+            waited >= TEST_SLOT_WAIT,
+            "the slot wait came first, not a refusal at once: {waited:?}"
+        );
+        assert!(
+            waited < TEST_WRITE_STALL,
+            "answered while the eight were still held: {waited:?}"
+        );
+        assert!(
+            pinned.iter().all(|p| !p.is_finished()),
+            "the eight are still held when the ninth is refused"
         );
     }
 
