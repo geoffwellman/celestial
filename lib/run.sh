@@ -2152,10 +2152,52 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
   printf '%s' "$f"
 }
 
-_run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
-  local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
-  shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin host_repo cont="" st why
+# THE PRODUCT'S REPO A SANDBOXED AGENT WORKS IN (docs/sandboxes.md "Agents"):
+# --repo names it, and it must be one of the product's repos; with none
+# named, the product's only repo. A product of several repos names one - a
+# guess is never made, and nothing is started. Prints the repo's folder.
+_run_sandbox_repo() { # <wsdir> <product> <repo|""> -> the repo's folder, or fails saying why
+  local wsdir="$1" product="$2" repo="$3" repos list
+  repos="$(ws_product_repos "$wsdir" "$product")"
+  list="$(paste -sd, - <<<"$repos" | sed 's/,/, /g')"
+  if [ -z "$repo" ]; then
+    [ "$(grep -c . <<<"$repos")" = 1 ] \
+      || { echo "$product has $(grep -c . <<<"$repos") repos ($list): name the one its sandboxed agent works in (--repo)"; return 1; }
+    repo="$repos"
+  elif ! grep -qxF -- "$repo" <<<"$repos"; then
+    echo "$repo is not a repo of $product (its repos: $list)"
+    return 1
+  fi
+  printf '%s' "$wsdir/repos/$repo"
+}
+
+# THE BASE A SANDBOXED AGENT STARTS FROM (docs/sandboxes.md "Agents"): the
+# branch base_ref names on the repo's origin (a step's intake handed over, or
+# a lane's --base-ref; origin/ optional), else the repo's default branch
+# (repo_default_ref). Only what origin already has is read - nothing is
+# fetched. Prints "<branch> <origin ref>", or fails saying why.
+_run_sandbox_base() { # <repo folder> <base_ref|""> -> "<branch> <origin ref>"
+  local dir="$1" want="$2" ref
+  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "$dir is not a git checkout"; return 1; }
+  if [ -z "$want" ]; then
+    ref="$(repo_default_ref "$dir")" \
+      || { echo "$(basename "$dir") has no default branch on its origin (origin/HEAD, origin/main or origin/master): name the base with --base-ref"; return 1; }
+    printf '%s %s' "${ref#origin/}" "$ref"
+    return 0
+  fi
+  want="${want#origin/}"
+  git check-ref-format --branch "$want" >/dev/null 2>&1 \
+    || { echo "base_ref '$want' is not a branch name"; return 1; }
+  git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$want^{commit}" >/dev/null \
+    || { echo "$(basename "$dir") has no origin/$want (base_ref '$want'): fetch it there first"; return 1; }
+  printf '%s origin/%s' "$want" "$want"
+}
+
+_run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-role models tokens requests ttl args... -> the sandbox id
+  local provider="$1" name="$2" ws="$3" me="$4" repo_dir="$5" base_ref="$6" rt="$7" env_role="$8" models="$9" tokens="${10}" requests="${11}" ttl="${12}"
+  shift 12
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp base branch ref sha a want have agent_bin host_repo cont="" st why
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
@@ -2307,10 +2349,13 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     printf '%s' "$id"
     exit 0
   fi
-  branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
-  # The host checkout the agent's branches are saved into before its sandbox
-  # stops or goes (docs/sandboxes.md "Idle, expiry and resume").
-  host_repo="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)"
+  # The base the checkout starts from (_run_sandbox_base), checked before the
+  # sandbox is made so a refusal leaves nothing behind. Its work is saved into
+  # the product's repo - never the workspace's (docs/sandboxes.md "Idle, expiry
+  # and resume").
+  base="$(_run_sandbox_base "$repo_dir" "$base_ref")" || _run_sandbox_fail "cel agent start --sandbox: $base"
+  branch="${base%% *}" ref="${base#* }"
+  host_repo="$(git -C "$repo_dir" rev-parse --show-toplevel)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
     ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"})" \
@@ -2325,19 +2370,17 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     st="$("$cel" sandbox status "$id")" || _gone "cel agent start --sandbox: refused - sandbox $id could not be read to check its image"
     why="$(_run_sandbox_image_mismatch "$st")" && _gone "cel agent start --sandbox: refused - $why"
   fi
-  # The checkout, as a git bundle of its branch.
-  if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel agent start --sandbox: $cwd has no commit to bundle"
-    git -C "$cwd" bundle create -q "$tmp/checkout.bundle" HEAD ${branch:+"$branch"} \
-      || _gone "cel agent start --sandbox: git bundle of $cwd failed"
-    "$cel" sandbox put "$id" "$tmp/checkout.bundle" /cel/in/checkout.bundle >/dev/null \
-      || _gone "cel agent start --sandbox: the checkout could not be put in"
-    "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
-      'git clone -q in/checkout.bundle work && cd work && if [ -n "$1" ]; then git checkout -q -B "$1" "$2"; else git checkout -q --detach "$2"; fi' \
-      sh "$branch" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not clone in the sandbox"
-  else
-    "$cel" sandbox exec "$id" --workdir /cel -- mkdir -p work >/dev/null || _gone "cel agent start --sandbox: no work folder"
-  fi
+  # The checkout: the product's repo at its base, as a git bundle of that one
+  # ref. The sandbox holds it as its origin, and checks out the base branch at
+  # its commit.
+  sha="$(git -C "$repo_dir" rev-parse --verify -q "$ref^{commit}")" || _gone "cel agent start --sandbox: $ref has no commit in $repo_dir"
+  git -C "$repo_dir" bundle create -q "$tmp/checkout.bundle" "refs/remotes/$ref" \
+    || _gone "cel agent start --sandbox: git bundle of $ref in $repo_dir failed"
+  "$cel" sandbox put "$id" "$tmp/checkout.bundle" /cel/in/checkout.bundle >/dev/null \
+    || _gone "cel agent start --sandbox: the checkout could not be put in"
+  "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
+    'git init -q work && git -C work remote add origin "$PWD/in/checkout.bundle" && git -C work fetch -q origin "+refs/remotes/origin/$1:refs/remotes/origin/$1" && git -C work checkout -q -B "$1" "$2"' \
+    sh "$branch" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not start in the sandbox"
   _launch _gone "$@"
   printf '%s' "$id"
 )
@@ -2365,6 +2408,10 @@ _run_rex_relaunch() {
   [ -z "${sandbox:-}" ] || line+=(--sandbox "$sandbox" --sandbox-models "$sandbox_models" \
     --sandbox-max-tokens "$sandbox_tokens" --sandbox-max-requests "$sandbox_requests" --sandbox-ttl "$sandbox_ttl")
   [ -z "${sandbox_image:-}" ] || line+=(--sandbox-image "$sandbox_image")
+  # A sandboxed agent's repo and base, as named: a restore starts it again on
+  # the same checkout (_run_sandbox_repo refuses a product of several without).
+  [ -z "${sandbox:-}" ] || [ -z "${repo:-}" ] || line+=(--repo "$repo")
+  [ -z "${sandbox:-}" ] || [ -z "${base_ref:-}" ] || line+=(--base-ref "$base_ref")
   # Not `jq --args`: jq still parses a `--model` after it as its own option.
   printf '%s\0' "${line[@]}" | jq -Rsc 'split("\u0000") | .[:-1]'
 }
@@ -3703,7 +3750,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image=""
+  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image="" base_ref=""
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -3758,6 +3805,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --sandbox-max-requests) sandbox_requests="$2"; shift 2 ;;
       --sandbox-ttl) sandbox_ttl="$2"; shift 2 ;;
       --sandbox-image) sandbox_image="$2"; shift 2 ;;
+      --base-ref) base_ref="$2"; shift 2 ;;
       --focus)   [ "$review_kind" != qa ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
       --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
@@ -3816,6 +3864,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   elif [ -n "$sandbox_models$sandbox_image" ]; then
     die 'cel agent start: --sandbox-models and --sandbox-image go with --sandbox <provider>'
   fi
+  # --base-ref is the sandbox's checkout's base (_run_sandbox_base): nothing
+  # else starts from one.
+  [ -z "$base_ref" ] || [ -n "$sandbox" ] \
+    || die "cel agent start: --base-ref goes with --sandbox (the sandbox's checkout starts from that branch of the repo's origin)"
 
   # Core resolves NO workspace - see _run_core. It has to return before the
   # resolution below, which would otherwise die for want of one.
@@ -4816,6 +4868,12 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     return $?
   fi
   if [ "$session_backend" = rex ]; then
+    # A sandboxed agent's repo: the one named, or the product's only one -
+    # refused before anything is made, a dry run included (_run_sandbox_repo).
+    local _sbx_repo=""
+    if [ -n "$sandbox" ]; then
+      _sbx_repo="$(_run_sandbox_repo "$wsdir" "$product" "$repo")" || die "cel agent start --sandbox: $_sbx_repo"
+    fi
     if [ "$dry_run" = 1 ]; then
       if [ -n "$sandbox" ]; then
         printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s ...), %s started in its tmux session\n' \
@@ -4833,7 +4891,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     local _REX_SANDBOX="${sandbox:+pending}"
     if [ -n "$sandbox" ]; then
       _rex_preflight "$agent_name" "$runtime"
-      _REX_SANDBOX="$(_run_sandbox_up "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$cwd" \
+      _REX_SANDBOX="$(_run_sandbox_up "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$_sbx_repo" "$base_ref" \
         "$runtime" "$env_role" "$sandbox_models" "$sandbox_tokens" "$sandbox_requests" "$sandbox_ttl" \
         "${AGENT_ARGS[@]}")" \
         || return 1

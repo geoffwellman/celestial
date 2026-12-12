@@ -118,7 +118,7 @@ test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   mkdir -p "$RT/ws/.cel/skills/skills/demo" "$RT/vendored"
   printf 'the demo skill\n' >"$RT/vendored/SKILL.md"
   ln -s "$RT/vendored/SKILL.md" "$RT/ws/.cel/skills/skills/demo/SKILL.md"
-  id="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+  id="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" "" omp solo m1 10 10 10 \
     --mcp-config "$RT/mcp.json" --add-dir "$RT/ws/.cel/skills" "--settings=$RT/mcp.json" 2>"$RT/err")" \
     || { cat "$RT/err"; _srun_down; return 1; }
   root="$RT/fake/fake-$id/root/cel"
@@ -154,7 +154,7 @@ test_sandbox_run_refuses_only_what_would_carry_the_hosts_keys() {
   for a in "--settings=$XDG_DATA_HOME/cel/gateway/api-key" "$RT/ws/env.local" "$RT/leaky" \
     "$h/.claude/.credentials.json" "--auth=$h/.pi/agent/auth.json" "$h/.codex" "$h/.aws/credentials" \
     "$h/.config/gcloud" "$h/.docker" "$h/.config/op/config" "$h/.kube/config" "$h/.npmrc" "--rc=$h/.pypirc"; do
-    rc=0; out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+    rc=0; out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" "" omp solo m1 10 10 10 \
       --add-dir "$a" 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "$a was let in"; rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
     assert_contains "$out" "keys stay on the host" || { rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
@@ -162,7 +162,7 @@ test_sandbox_run_refuses_only_what_would_carry_the_hosts_keys() {
   rm -rf "$XDG_DATA_HOME/cel/gateway"
   assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made anyway"; _srun_down; return 1; }
   # A runtime's settings beside its login are not a key: they go in.
-  out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+  out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" "" omp solo m1 10 10 10 \
     --settings "$h/.claude/settings.json" 2>&1)" || { echo "$out"; _srun_down; return 1; }
   assert_contains "$out" "copied $h/.claude/settings.json" || { _srun_down; return 1; }
   _srun_down
@@ -482,5 +482,97 @@ test_sandbox_run_whose_new_sandbox_runs_another_image_is_refused_and_destroyed()
   assert_contains "$out" "cel agent start --sandbox: refused - its provider says sandbox $id runs image bbbbbbbbbbbb, not aaaaaaaaaaaa (sandbox $id destroyed)" || { _srun_down; return 1; }
   assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r '.[0].state')" destroyed || { _srun_down; return 1; }
   [ ! -e "$RT/fake/fake-$id/root/cel/work" ] || { echo "the checkout went into a refused sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE WORKSPACE IS A GIT REPOSITORY OF ITS OWN, as a plane workspace is (it
+# holds workspace.yaml), and a lane's folder is inside it: a sandboxed lane's
+# checkout must still be the product's repo, never the workspace's.
+_srun_workspace_repo() {
+  git -C "$RT/ws" init -q -b master && git -C "$RT/ws" add workspace.yaml \
+    && git -C "$RT/ws" -c user.name=t -c user.email=t@example.com commit -qm workspace
+}
+
+test_sandbox_run_a_sandboxed_lane_checks_out_the_products_repo_not_the_workspace() {
+  _srun_setup || return 1
+  _srun_workspace_repo || { _srun_down; return 1; }
+  local out id root
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --lane build --sandbox fake --sandbox-models m1 2>&1)" \
+    || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  assert_eq "$(git -C "$root/work" branch --show-current)" main || { echo "its checkout is on $(git -C "$root/work" branch --show-current)"; _srun_down; return 1; }
+  assert_eq "$(cat "$root/work/README")" one || { _srun_down; return 1; }
+  [ ! -e "$root/work/workspace.yaml" ] || { echo "the workspace's files went in"; _srun_down; return 1; }
+  assert_eq "$(git -C "$root/work" rev-parse origin/main)" "$(git -C "$RT/ws/repos/widget" rev-parse origin/main)" \
+    || { _srun_down; return 1; }
+  _srun_down
+}
+
+# A PRODUCT OF SEVERAL REPOS: its sandboxed agent works in the repo it names
+# (--repo, one of the product's). With none named, nothing is made and the
+# refusal names the repos there are.
+test_sandbox_run_a_product_of_several_repos_needs_the_repo_named_and_checks_out_that_one() {
+  _srun_setup || return 1
+  cat > "$RT/ws/workspace.yaml" <<YAML
+name: alpha
+runtime: { orchestrator: omp, worker: omp }
+repos:
+  - name: widget
+    url: git@github.com:acme/widget.git
+  - name: gizmo
+    url: git@github.com:acme/gizmo.git
+products:
+  - name: duo
+    repos: [widget, gizmo]
+policy: { merge: self, pr: required }
+YAML
+  git init -q -b main "$RT/ws/repos/gizmo" && printf 'gizmo\n' > "$RT/ws/repos/gizmo/GIZMO" \
+    && git -C "$RT/ws/repos/gizmo" add GIZMO && git -C "$RT/ws/repos/gizmo" commit -qm gizmo \
+    && _srun_origin gizmo || { _srun_down; return 1; }
+  _srun_workspace_repo || { _srun_down; return 1; }
+  local out rc id root
+  rc=0; out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "duo has 2 repos (widget, gizmo): name the one its sandboxed agent works in (--repo)" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made for a product with no repo named"; _srun_down; return 1; }
+  rc=0; out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --repo nope --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "nope is not a repo of duo" || { _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
+  out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --repo gizmo --sandbox fake --sandbox-models m1 2>&1)" \
+    || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  assert_eq "$(cat "$root/work/GIZMO")" gizmo || { echo "the named repo did not go in"; _srun_down; return 1; }
+  [ ! -e "$root/work/README" ] || { echo "the other repo went in"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A LANE'S BASE: --base-ref names a branch of the repo's origin, which the
+# checkout starts from; one origin does not have is refused before anything is
+# made, and --base-ref goes only with a sandbox.
+test_sandbox_run_a_lane_starts_from_the_base_ref_it_names_on_origin() {
+  _srun_setup || return 1
+  git -C "$RT/ws/repos/widget" checkout -q -b feature && printf 'feature\n' > "$RT/ws/repos/widget/README" \
+    && git -C "$RT/ws/repos/widget" -c user.name=t -c user.email=t@example.com commit -qam feature \
+    && git -C "$RT/ws/repos/widget" push -q origin feature && git -C "$RT/ws/repos/widget" checkout -q main \
+    && printf 'local\n' > "$RT/ws/repos/widget/README" && git -C "$RT/ws/repos/widget" -c user.name=t -c user.email=t@example.com commit -qam local \
+    || { _srun_down; return 1; }
+  _srun_workspace_repo || { _srun_down; return 1; }
+  local out rc id root
+  rc=0; out="$(cd "$RT/ws" && cmd_run solo --product widget --lane build --base-ref nope --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "widget has no origin/nope" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
+  rc=0; out="$(cd "$RT/ws" && cmd_run solo --product widget --lane build --base-ref feature 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "--base-ref goes with --sandbox" || { _srun_down; return 1; }
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --lane build --base-ref feature --sandbox fake --sandbox-models m1 2>&1)" \
+    || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  assert_eq "$(git -C "$root/work" branch --show-current)" feature || { _srun_down; return 1; }
+  assert_eq "$(cat "$root/work/README")" feature || { _srun_down; return 1; }
   _srun_down
 }
