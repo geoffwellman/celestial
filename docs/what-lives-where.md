@@ -176,7 +176,11 @@ Host access. Restart after configuration changes.
 Local automation reads `{csrfToken}` from `GET /api/session`, then supplies
 that value in `X-Cel-CSRF` with `Content-Type: application/json` on mutations.
 The session endpoint has no CORS permission and is not available on the public
-tier. Generated tokens rotate on restart; stale browser tabs need a reload.
+tier. Generated tokens rotate on restart. A refusal for a missing or wrong token
+is `403` with `X-Cel-Refusal: token`; the dashboard's own pages take the current
+token from `/api/session` and send that request once more, and say so in plain
+words if it is refused again. Other private pages (the pages server) still need
+a reload.
 Optional `CEL_PAGES_CSRF_TOKEN` / `CEL_DASH_CSRF_TOKEN` overrides require at least
 32 URL-safe characters; treat them as secrets. This is anti-CSRF and
 DNS-rebinding protection, **not account authentication**: a directly trusted

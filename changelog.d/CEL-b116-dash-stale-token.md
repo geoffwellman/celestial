@@ -1,0 +1,2 @@
+### Fixed
+- A dashboard page left open across a restart (every install restarts it) no longer refuses its actions with "invalid CSRF token" until you reload it. The page takes the new token and sends the action once more, so it goes through. If the dashboard refuses it again, the page says "The dashboard restarted and refused this; reload the page and try again", and what you typed stays in the box (b116).

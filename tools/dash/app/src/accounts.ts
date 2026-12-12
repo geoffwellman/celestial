@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { meta } from "./api"
+import { sendControl } from "./api"
 
 // The Accounts screen's feed: GET /api/v2/accounts (the box's gateway accounts
 // and pools as `cel gateway pools --json` gives them, each pool's usage as
@@ -262,16 +262,11 @@ function parseAnswer(text: string): WriteAnswer | null {
 
 async function post(url: string, body?: SaveBody): Promise<WriteResult> {
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    const text = await response.text()
-    const answer = parseAnswer(text)
-    if (response.ok && answer) return { ok: true, answer }
-    if (response.status === 409 && answer) return { ok: false, text: "", answer }
-    return { ok: false, text: text.trim() || String(response.status) }
+    const sent = await sendControl(url, body === undefined ? undefined : JSON.stringify(body))
+    const answer = parseAnswer(sent.text)
+    if (sent.ok && answer) return { ok: true, answer }
+    if (sent.status === 409 && answer) return { ok: false, text: "", answer }
+    return { ok: false, text: sent.text || String(sent.status) }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }

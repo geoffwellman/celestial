@@ -1,4 +1,4 @@
-import { meta } from "./api"
+import { sendControl } from "./api"
 import { usePoll, type Field, type RunsProduct } from "./runs"
 
 // The Pipelines screen's feeds: GET /api/v2/pipelines (each workspace's
@@ -135,22 +135,17 @@ export type DraftAnswer = { ok: true; checked: Checked } | { ok: false; status: 
 // file).
 export async function sendDraft(what: "check" | "save", ws: string, product: string, text: string): Promise<DraftAnswer> {
   try {
-    const response = await fetch(`/api/v2/pipeline/${what}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
-      body: JSON.stringify({ ws, product, text }),
-    })
-    const body = await response.text()
+    const sent = await sendControl(`/api/v2/pipeline/${what}`, JSON.stringify({ ws, product, text }))
     const json = (() => {
       try {
-        return JSON.parse(body) as Checked
+        return JSON.parse(sent.text) as Checked
       } catch {
         return null
       }
     })()
-    if (response.ok && json) return { ok: true, checked: json }
-    if (response.status === 409 && json) return { ok: false, status: 409, text: "", checked: json }
-    return { ok: false, status: response.status, text: body.trim() || String(response.status) }
+    if (sent.ok && json) return { ok: true, checked: json }
+    if (sent.status === 409 && json) return { ok: false, status: 409, text: "", checked: json }
+    return { ok: false, status: sent.status, text: sent.text || String(sent.status) }
   } catch (error) {
     return { ok: false, status: 0, text: error instanceof Error ? error.message : String(error) }
   }
@@ -171,15 +166,10 @@ export type StartAnswer = { ok: true; run: Started } | { ok: false; text: string
 // does not name owner. The run, or cel's refusal in its words.
 export async function startRun(ws: string, product: string, request: string): Promise<StartAnswer> {
   try {
-    const response = await fetch("/api/v2/pipeline/start", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
-      body: JSON.stringify({ ws, product, request }),
-    })
-    const body = await response.text()
-    if (!response.ok) return { ok: false, text: body.trim() || String(response.status) }
+    const sent = await sendControl("/api/v2/pipeline/start", JSON.stringify({ ws, product, request }))
+    if (!sent.ok) return { ok: false, text: sent.text || String(sent.status) }
     try {
-      const run = JSON.parse(body) as Started
+      const run = JSON.parse(sent.text) as Started
       if (typeof run?.id === "string") return { ok: true, run }
     } catch {
       // answered below

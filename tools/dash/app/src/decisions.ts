@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { meta } from "./api"
+import { sendControl } from "./api"
 
 export interface DecisionOption {
   label: string
@@ -237,13 +237,8 @@ export type Answer =
 // control token, as cel decide answer|drop.
 export async function send(body: Answer): Promise<{ ok: boolean; text: string }> {
   try {
-    const response = await fetch("/api/decide", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
-      body: JSON.stringify(body),
-    })
-    const text = (await response.text()).trim()
-    return { ok: response.ok, text: text || `${response.status}` }
+    const sent = await sendControl("/api/decide", JSON.stringify(body))
+    return { ok: sent.ok, text: sent.text || `${sent.status}` }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }
