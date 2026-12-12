@@ -137,7 +137,7 @@ _m_usage() { # <account> <used-pct|null> <seconds-to-reset> [extra window fields
 }
 test_subscriptions_rust_matches_the_bash() {
   _m_box || { sp_teardown; return 1; }
-  cat > "$SP_STUBS" <<'EOF'
+  cat >> "$SP_STUBS" <<'EOF'
 _subscription_accounts() { cat "$SP_FX/accounts.tsv" 2>/dev/null; }
 subscription_usage() { cat "$SP_FX/usage.$3.json" 2>/dev/null; }
 EOF
@@ -226,7 +226,7 @@ test_usage_pace_rust_matches_the_bash() {
 test_update_check_rust_matches_the_bash() {
   _m_box || { sp_teardown; return 1; }
   export SP_EXTRA="$XDG_DATA_HOME/cel/update/available $SP_FX/git.log"
-  cat > "$SP_STUBS" <<'EOF'
+  cat >> "$SP_STUBS" <<'EOF'
 cel_version() { printf '0.5.0'; }
 cel_latest_remote_version() { cat "$SP_FX/latest" 2>/dev/null; }
 cel_commits_behind_main() { cat "$SP_FX/behind"; }
@@ -291,7 +291,7 @@ test_yaml_warm_rust_matches_the_bash() {
   printf 'agents: {}\n' > "$CEL_MANIFEST"
   printf 'products: []\n' > "$SP_FX/alpha/workspace.local.yaml"
   # every conversion is logged, the real one still made
-  cat > "$SP_STUBS" <<'EOF'
+  cat >> "$SP_STUBS" <<'EOF'
 eval "$(declare -f _yaml_json | sed '1s/_yaml_json/_sp_yaml_json/')"
 _yaml_json() { printf '%s\n' "${1#"$SP_FX"/}" >> "$SP_FX/steward/yaml.log"; _sp_yaml_json "$@"; }
 EOF
