@@ -211,7 +211,7 @@ jobs:
           users="$(bash tests/run.sh --shard "$PART" --list --using tests/lib/sandbox-image.sh)"
           if [ -n "$users" ]; then
             echo "used by: $users" | paste -sd' '
-            CEL_ROOT="$PWD" bash -c '. tests/lib/sandbox-image.sh && sandbox_image_build /dev/stderr && sandbox_image_tag'
+            bash tests/lib/sandbox-image.sh
           else
             echo "no test in shard $PART uses the sandbox image"
           fi

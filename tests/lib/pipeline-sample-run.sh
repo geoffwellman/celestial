@@ -25,6 +25,7 @@
 #            ask, one card
 #   done     review found it out of scope: a rule ended it
 #   halted   a line that is not its next event: halted, one card
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 SAMPLE_PRODUCT=widget
 SAMPLE_LIVE=261208-090000-a1b2
 SAMPLE_WAITING=261208-091000-c3d4

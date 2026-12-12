@@ -11,6 +11,7 @@
 #   _dash_launch <log> <config> <path> [script]
 #     <config> is the server's CEL_DASH_CONFIG with "port":0; sets DASH_PORT
 #     and DASH_PID. [script] is what node runs, tools/dash/server.mjs unless given.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "${BASH_SOURCE[0]%/*}/ports.sh"
 _dash_launch() {
   local log="$1" cfg="$2" path="$3" script="${4:-$CEL_ROOT/tools/dash/server.mjs}"

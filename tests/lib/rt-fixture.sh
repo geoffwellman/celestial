@@ -11,6 +11,7 @@
 # so this runs concurrently on the same folder. `ln -sfn` is unlink-then-
 # symlink and two of them race ("Already exists"); each link is made under a
 # name of this process's own and renamed into place, which is atomic.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 rt_fixture_install() {
   local head dir src b
   if [ ! -x "${CEL_SUITE_RT_BIN:-}" ]; then

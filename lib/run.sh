@@ -512,6 +512,17 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
   printf '%s ' "$out"
 }
 
+# THE PANE PROBES AND THE LAUNCH'S TYPING CALL HERDR THROUGH _RUN_HERDR, which a
+# test points at a program. Under the suite a program there is judged by
+# cel_suite_fence like every agent host (a test's own fake passes; the box's herdr
+# is refused, recorded and failing the test). A shell function is a test's fake, as
+# _run_agent_start below takes one. A refused call returns 97.
+_run_herdr() { # <herdr args...> -> herdr's status
+  local h="${_RUN_HERDR:-herdr}"
+  if ! declare -F "$h" >/dev/null; then cel_suite_fence "$h" || return 97; fi
+  "$h" "$@"
+}
+
 # WHEN IS A PANE SAFE TO TYPE INTO. `herdr agent start` needs an "available
 # shell": the pane's interactive shell owns the foreground. A fresh pane is still
 # reading its rc files, and text typed then is never submitted. So nothing is
@@ -523,7 +534,7 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
 # ready | agent | busy | unavailable. Pane text is never read.
 _run_pane_probe() { # <pane>
   local pane="$1" g p
-  g="$("${_RUN_HERDR:-herdr}" pane get "$pane" 2>/dev/null)" && p="$("${_RUN_HERDR:-herdr}" pane process-info --pane "$pane" 2>/dev/null)" \
+  g="$(_run_herdr pane get "$pane" 2>/dev/null)" && p="$(_run_herdr pane process-info --pane "$pane" 2>/dev/null)" \
     || { printf ':\tunavailable\n'; return 0; }
   printf '%s\n%s\n' "$g" "$p" | jq -rs --arg pane "$pane" '
     (.[0].result.pane // {}) as $g | (.[1].result.process_info // {}) as $p
@@ -587,7 +598,7 @@ _run_mark_launch() { # <pane> <env-prefix> [required]
   [ -n "$pane" ] && [ -n "$prefix" ] || return 0
   _run_pane_await_shell "$pane"
   local ident="$_RUN_PANE_IDENT"
-  if ! "${_RUN_HERDR:-herdr}" pane send-text "$pane" "$prefix" >/dev/null 2>&1; then
+  if ! _run_herdr pane send-text "$pane" "$prefix" >/dev/null 2>&1; then
     [ "$required" != 1 ] || die "cel agent start: could not stage gateway credentials in pane $pane"
     c_warn "could not mark $pane with its role environment - cel gc will not recognise it"
     return 0

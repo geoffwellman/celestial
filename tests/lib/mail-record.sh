@@ -6,6 +6,7 @@
 # `cel inbox`'s answer, so a library that reads a mailbox (decide's open
 # cards, the steward's open conditions) reads the fixture's. The runtime it
 # needs is installed for it (tests/lib/rt-fixture.sh).
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 mail_record_to() { # <file>
   rt_fixture_install || return 1

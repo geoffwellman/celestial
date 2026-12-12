@@ -121,6 +121,19 @@ _suite_clear_caller_env() {
 # holder record beside the suite lock (below) names the caller's mailbox, so
 # the steward can tell that agent its run is holding the box.
 _suite_caller_me="${CEL_INBOX_ME:-}" _suite_caller_ws="${CEL_INBOX_WS:-}"
+# THE CALLER'S ENVIRONMENT AND PATH, kept for the leak check after the run
+# (_suite_leak_check): it asks the box's Rex and herdr what a suite left there with
+# the caller's PATH and environment, not this runner's (its fence is first on its own
+# PATH, and its XDG homes are its own). Taken before anything is dropped.
+_suite_caller_path="$PATH"
+_suite_caller_env=()
+for _v in $(compgen -e); do _suite_caller_env+=("$_v=${!_v}"); done
+unset _v
+# A RUNNER INSIDE A SUITE: its caller is a test, whose PATH holds the fence's sentinels
+# and the test's stand-ins for the box's programs. Taken before the clearing below, which
+# drops CEL_SUITE_FENCE with the other CEL_* names.
+_suite_caller_nested=0
+[ -n "${CEL_SUITE_FENCE:-}" ] && _suite_caller_nested=1
 _suite_clear_caller_env
 # THE PROVIDER KEYS AND FORGE LOGINS NEVER REACH A TEST. Every credential a
 # library, the Rust runtime or an agent CLI reads from the environment is dropped
@@ -131,14 +144,18 @@ _suite_clear_caller_env
 # OPENAI_* and DAYTONA_* are dropped too, and the seams below put them back on
 # loopback. A test that needs one sets it in its own process.
 _SUITE_PROVIDER_NAMES=" OPENROUTER_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_FONTS_API_KEY DEEPSEEK_API_KEY DAYTONA_API_KEY LINEAR_API_KEY ELEVENLABS_API_KEY CLOUDFLARE_API_TOKEN FORGEJO_TOKEN GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST OMP_GATEWAY_TOKEN CEL_GATEWAY_KEY OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD SSH_AUTH_SOCK SSH_AGENT_PID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY NETRC DOCKER_CONFIG "
+# ONE TEST FOR A CREDENTIAL, shared by the clearing below and the leak check's read:
+# a provider key, forge login or other credential, by name or by shape.
+_suite_provider_name() { # <name> -> 0 for one
+  case "$1" in
+    *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|*_GATEWAY_KEY|ANTHROPIC_*|OPENAI_*|GEMINI_*|OPENROUTER_*|DAYTONA_*|AWS_*) return 0 ;;
+  esac
+  case "$_SUITE_PROVIDER_NAMES" in *" $1 "*) return 0 ;; esac
+  return 1
+}
 _suite_clear_provider_env() {
   local v
-  for v in $(compgen -e); do
-    case "$v" in
-      *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|*_GATEWAY_KEY|ANTHROPIC_*|OPENAI_*|GEMINI_*|OPENROUTER_*|DAYTONA_*|AWS_*) unset "$v" ;;
-      *) case "$_SUITE_PROVIDER_NAMES" in *" $v "*) unset "$v" ;; esac ;;
-    esac
-  done
+  for v in $(compgen -e); do _suite_provider_name "$v" && unset "$v"; done
 }
 _suite_clear_provider_env
 FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0 CHECK_N=0 USING=""
@@ -1020,6 +1037,70 @@ _report() { # <n> - print a finished file's report and add up its counts
   pass=$((pass + ${c%% *})); fail=$((fail + ${c##* }))
 }
 
+# THE PROGRAM A LEAK CHECK READS, found on the caller's PATH. Outside a suite that is
+# the box's own program. Inside one the caller is a test, and the programs on its PATH
+# are the fence's sentinels and the test's stand-ins: the check must not run those (a
+# stand-in records that a real program ran), so only a fake - a program under a tests/
+# folder, as the fence judges a fake - is read there. Empty when nothing qualifies.
+_suite_leak_program() { # <name> -> the path to read, or nothing
+  local p
+  p="$(PATH="$_suite_caller_path" type -P "$1")" || return 0
+  if [ "$_suite_caller_nested" = 1 ]; then
+    case "$(readlink -f -- "$p")" in */tests/*) ;; *) return 0 ;; esac
+  fi
+  printf '%s' "$p"
+}
+
+# THE BOX'S OWN AGENT HOSTS, READ BACK AFTER THE RUN. A test the fence did not stop
+# from a real host, or a fake that outlived its test, can leave a session in the
+# box's Rex, an agent in its herdr, or a runtime process (omp, claude, pi, opencode,
+# codex, agy) working in THIS run's folder ($TMPDIR, the root it made). Only its own:
+# another run's root - a sibling test's nested runner, a run beside this one, a
+# crashed run's leftovers - is that run's to report, so a nested runner is never
+# failed for its neighbours. The per-test kill takes a test's process group and its
+# marked environment; what is named here escaped both. Read only and bounded: rex
+# with --autostart=false (it starts no server), herdr agent list, /proc. It prints one
+# LEAK line per leftover, nothing when there is none; the exit trap then sweeps the
+# root's processes.
+_suite_leak_check() {
+  local -a envw=()
+  local kv n rex herdr j name pane cwd p comm argv0 root
+  # /proc gives a process's folder resolved, so the root is matched resolved too
+  root="$(cd "$TMPDIR" 2>/dev/null && pwd -P)" || root="$TMPDIR"
+  for kv in "${_suite_caller_env[@]}"; do
+    n="${kv%%=*}"
+    _suite_provider_name "$n" || envw+=("$kv")
+  done
+  rex="$(_suite_leak_program rex)"; herdr="$(_suite_leak_program herdr)"
+  if [ -n "$rex" ]; then
+    j="$(env -i "${envw[@]}" timeout -k 1 10 "$rex" --autostart=false ls --json 2>/dev/null)" || j=""
+    while IFS= read -r name; do
+      printf '\033[31mLEAK\033[0m rex session "%s" is registered in the box'\''s Rex, named for this run'\''s folder\n' "$name"
+    done < <(jq -r --arg r "$root" '(.sessions? // .)[]? | (.label // "") | select(. == $r or startswith($r + "/"))' <<<"$j" 2>/dev/null)
+  fi
+  if [ -n "$herdr" ]; then
+    j="$(env -i "${envw[@]}" timeout -k 1 10 "$herdr" agent list 2>/dev/null)" || j=""
+    while IFS=$'\t' read -r name pane cwd; do
+      printf '\033[31mLEAK\033[0m herdr agent "%s" (pane %s) works in this run'\''s folder: %s\n' "$name" "$pane" "$cwd"
+    done < <(jq -r --arg r "$root" '.result.agents[]? | select((.cwd // "") as $c | $c == $r or ($c | startswith($r + "/"))) | [(.name // "-"), (.pane_id // "-"), .cwd] | @tsv' <<<"$j" 2>/dev/null)
+  fi
+  for p in /proc/[0-9]*; do
+    read -r comm 2>/dev/null < "$p/comm" || continue
+    case "$comm" in
+      omp|claude|pi|opencode|codex|agy) name="$comm" ;;
+      *)
+        IFS= read -r -d '' argv0 2>/dev/null < "$p/cmdline" || continue
+        argv0="${argv0##*/}"
+        case "$argv0" in omp|claude|pi|opencode|codex|agy) name="$argv0" ;; *) continue ;; esac ;;
+    esac
+    cwd="$(readlink "$p/cwd" 2>/dev/null)" || continue
+    case "$cwd" in
+      "$root"|"$root"/*) printf '\033[31mLEAK\033[0m process %s (%s) runs in this run'\''s folder: %s\n' "${p#/proc/}" "$name" "$cwd" ;;
+    esac
+  done
+  return 0
+}
+
 if [ "$CEL_TEST_JOBS" -le 1 ]; then
   for i in "${ORDER[@]}"; do _run_file "$i" "${FILES[$i]}"; _report "$i"; done
 else
@@ -1082,6 +1163,14 @@ else
     done
     [ "$progressed" -eq 1 ] || sleep 0.2
   done
+fi
+
+# THE BOX'S OWN AGENT HOSTS, ONCE MORE: a leftover _suite_leak_check names fails the
+# run, whichever test left it.
+_suite_leaks="$(_suite_leak_check)"
+if [ -n "$_suite_leaks" ]; then
+  printf '\n  \033[31mLEAK\033[0m the run left work in the box'\''s own agent hosts or runtimes, each in this run'\''s folder (%s) and still there after its test ended:\n%s\n' "$TMPDIR" "$(sed 's/^/       /' <<<"$_suite_leaks")"
+  fail=$((fail + 1))
 fi
 
 # The fence's refusals once more, whole: one made outside any test (a file's

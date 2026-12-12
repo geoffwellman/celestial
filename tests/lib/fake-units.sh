@@ -11,6 +11,7 @@
 #   <unit>/transient  yes|no (default: no)
 #   <unit>/cwd        its WorkingDirectory (default: this test's)
 # A unit with no folder is not running: MainPID=0, no cgroup.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 fake_units_install() { # <bin-dir> <state-dir>
   mkdir -p "$1" "$2"
   cat > "$1/systemctl" <<EOF

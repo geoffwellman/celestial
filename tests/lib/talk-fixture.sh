@@ -3,6 +3,7 @@
 # dashboard server with Talk on: a workspace that builds products with leads,
 # the real `cel backlog` and `cel inbox`, and a stand-in for the voice
 # provider that records what it was asked (tests/lib/talk-voice-standin.mjs).
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"

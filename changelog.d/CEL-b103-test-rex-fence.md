@@ -1,0 +1,2 @@
+### Fixed
+- The test suite cannot reach the box's real agent hosts by the routes that were still open. A test helper that is sourced outside the suite now refuses and defines nothing (a helper a builder sourced by hand had launched three real sessions in the box's Rex). The pane probes and the typing that start an agent go through the same fence as every other herdr call. After each run the suite reads the box's Rex, herdr and running agent processes back, read only, and fails the run, naming each session, agent or process it finds that a test left in a suite folder.

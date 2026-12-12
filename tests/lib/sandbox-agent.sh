@@ -5,6 +5,7 @@
 # runtime inside records what it sees. Docker is kept out of reach. Source
 # lib/common.sh and tests/lib/rt-fixture.sh first.
 
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 _srun_setup() { # [runtime: omp (default), pi or claude - each the recorder below]
   local rt="${1:-omp}"
   rt_fixture_install || return 1

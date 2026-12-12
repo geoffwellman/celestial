@@ -10,6 +10,8 @@ _rs_suite() { # <dir> <file>... - each file "name" becomes tests/name.test.sh
   mkdir -p "$T/tests/lib"
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
   for f in "$@"; do
     printf 'test_%s_runs() { :; }\n' "${f//-/_}" > "$T/tests/$f.test.sh"
   done
