@@ -779,9 +779,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // gives it through the server's one reader, for the workspaces asked - the
   // routine notices too, which the screen keeps apart. A read still going or
   // failed is said, never an empty list.
+  // The reader answers its `empty` [] when no read has ever succeeded: that is
+  // no answer, never "nothing waiting", so it is unavailable here.
   const decisionsFeed = async (wss, all) => {
     const r = await within(decisions(), FAST_WAIT());
-    const list = r && Array.isArray(r.v) ? r.v : null;
+    const read = !!cache && !!cache.decisions && cache.decisions.v !== undefined;
+    const list = r && read && Array.isArray(r.v) ? r.v : null;
     return {
       at: new Date().toISOString(),
       items: list && list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))),

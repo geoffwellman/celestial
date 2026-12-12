@@ -461,11 +461,24 @@ const isLoopback = (addr) => /^(127\.|::1$|::ffff:127\.)/.test(String(addr || ''
 // writer path, so the asker is told through its inbox exactly as from a shell.
 // How often the page polls; a test sets it short so "two refreshes" is seconds.
 const REFRESH_MS = Math.min(8000, Math.max(500, Number(cfg.refreshMs) || 8000));
-const decisions = () => cached('decisions', REFRESH_MS, async () => {
-  const out = await run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 10000);
+// A busy box has taken over ten seconds for this read: the limit is generous,
+// since a read cut short leaves the screen saying it is still reading.
+const readDecisions = async () => {
+  const out = await run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000);
   if (out === null) return undefined;
   return out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
-}, []);
+};
+const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
+// A list read for an answer is the freshest there is: it becomes the served
+// list at once, without the decisions just answered, so the page redraws from
+// it rather than waiting for another whole read.
+const keepDecisions = (list, answered) => {
+  const e = cache.decisions;
+  if (!e || !Array.isArray(list)) return;
+  e.v = list.filter((x) => !answered.has(x.id));
+  e.t = e.good = Date.now();
+  e.hold = REFRESH_MS;
+};
 
 // Grouped by workspace, and inside a group: urgent first, then what blocks
 // something, then oldest - the order an owner should answer in.
@@ -506,7 +519,9 @@ const meOf = (w) => cached(`me:${w.name}`, 15000, async () => {
 // `outcome` task (`value` its name, optional), not_for_me (`value` his
 // reason, required) or done - as `cel decide answer <id> <outcome>`.
 const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
-const decideOne = async ({ id, action, value, option, label, outcome }) => {
+// `fresh` is a list read for this answer (the bulk route reads one for all its
+// answers); without one, this reads its own.
+const decideOne = async ({ id, action, value, option, label, outcome }, fresh) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
   if (!['answer', 'drop', 'todo'].includes(action)) return { code: 400, error: 'action must be answer, drop or todo' };
@@ -519,8 +534,9 @@ const decideOne = async ({ id, action, value, option, label, outcome }) => {
   if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
   // decided on what is true now, never a warm list: routing and answerable
   // are judged on a fresh read
-  delete cache.decisions;
-  const d = (await decisions()).find((x) => x.id === String(id));
+  const list = fresh || await readDecisions();
+  if (list === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
+  const d = list.find((x) => x.id === String(id));
   if (!d) return { code: 409, error: 'not recorded: already answered, or no such decision' };
   if (todo !== (d.todo === true) && action !== 'drop') {
     return { code: 409, error: d.todo ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
@@ -548,9 +564,12 @@ const decideOne = async ({ id, action, value, option, label, outcome }) => {
       ...(outcome === 'task' && v ? ['--name', v] : []), ...(outcome === 'not_for_me' ? ['--reason', v] : []), '--by', by]
       : byIndex ? ['decide', 'answer', String(id), '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
         : ['decide', 'answer', String(id), '--text', v, '--by', by];
-  const out = await run(join(CEL_ROOT, 'bin/cel'), args, 15000);
-  delete cache.decisions;
-  if (out === null) return { code: 409, error: 'not recorded: already answered, the question changed, or no such option' };
+  const out = await run(join(CEL_ROOT, 'bin/cel'), args, 30000);
+  if (out === null) {
+    keepDecisions(list, new Set());
+    return { code: 409, error: 'not recorded: already answered, the question changed, or no such option' };
+  }
+  keepDecisions(list, new Set([String(id)]));
   return { code: 200 };
 };
 
@@ -934,9 +953,14 @@ const server = createServer(async (req, res) => {
       const items = parsed && Array.isArray(parsed.items) ? parsed.items : null;
       if (!items || !items.length || items.length > 100) { res.writeHead(400).end('items: 1..100 required'); return; }
       const results = [];
+      let list = await readDecisions();
       for (const it of items) {
-        const r = await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label });
-        results.push({ id: String((it && it.id) || ''), ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
+        const one = String((it && it.id) || '');
+        const r = list === undefined
+          ? { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' }
+          : await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label }, list);
+        if (r.code === 200) list = list.filter((x) => x.id !== one);
+        results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));
     } else {
