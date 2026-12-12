@@ -4,6 +4,7 @@
 # (CEL_PROC_ROOT). `herdr agent start` writes the new process into that /proc
 # from the launch line it was given, so a test can read back exactly what
 # would have run.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 orch_stub_setup() { # <orchestrator-runtime> -> T, PROC, HLOG
   T="$(mktemp -d)"; PROC="$T/proc"; HLOG="$T/herdr.log"
   mkdir -p "$T/ws/repos/widget" "$T/bin" "$PROC"

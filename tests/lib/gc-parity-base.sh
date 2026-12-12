@@ -12,6 +12,7 @@
 #   gc_parity_base_cel            the path of its `cel`
 #   gc_parity_base_build [log]    builds it unless it is built; 0 when it is
 #   bash tests/lib/gc-parity-base.sh   the same, for the checkout it is in (CI)
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 GC_PASSES_PARITY_BASE=0fc590d19a66a0dfdcd20b4a495895bdc0801fc6
 
 gc_parity_base_cel() {

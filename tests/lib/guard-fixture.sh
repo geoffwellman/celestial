@@ -2,6 +2,7 @@
 # What the guard's case files (tests/guard-*.test.sh, split by subject so no one
 # file sets a CI shard's floor) share: the libraries, the claude hook, and the
 # workspace, team and forge-verdict fixtures. A helper one file uses stays there.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/guard.sh"
 HOOK="$CEL_ROOT/tools/hooks/orchestrator-guard.sh"

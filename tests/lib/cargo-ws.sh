@@ -14,6 +14,7 @@
 # move HOME), and the pinned compiler through the toolchain file of the
 # checkout this file is in (a fixture may move CEL_ROOT, and a reviewer's
 # CEL_ROOT names the plane).
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 _CARGO_WS_RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" _CARGO_WS_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 _CARGO_WS_TOOLCHAIN="$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)/rust/rust-toolchain.toml"
 cargo_ws_env() { # -> the real cargo on PATH, its homes exported; 1 when there is none

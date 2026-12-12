@@ -8,6 +8,7 @@
 #   run_outside_suite <out-file> <cmd...>
 # Waits for it; its stdout and stderr land in <out-file>, its status in
 # <out-file>.rc. Fails when it does not finish in 20 seconds.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 run_outside_suite() {
   local out="$1" i; shift
   rm -f "$out" "$out.rc"

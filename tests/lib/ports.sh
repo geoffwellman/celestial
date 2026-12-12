@@ -29,6 +29,7 @@
 # naming the range, rather than pick a low port. PORT_RANGE_FILE (default the
 # kernel's ip_local_port_range) is where it reads the range.
 
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 port_listen() {
   local log="$1" line; shift
   LISTEN_PORT=""

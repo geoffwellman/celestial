@@ -19,6 +19,7 @@
 # SP_BASE is the commit the R1b steps were last bash at; a test file whose
 # steps were ported later sets it, after sourcing this, to the commit before
 # its own port (each test runs in a shell of its own).
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 SP_BASE=fe250f4ff62a278dbf789e74dd5e4d8da96029f5
 
 # The fixture box: everything a step reads or writes, under $SP_FX. Sets T.

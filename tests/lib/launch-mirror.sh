@@ -16,6 +16,7 @@
 # check builds its own proc tree and points CEL_PROC_DIR at it; while
 # CEL_PROC_DIR names anything but <dir>, nothing is written. Written temp +
 # rename: concurrent calls never let the check read half a file.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 launch_mirror_wrap() { # <fn...>
   local fn
   for fn in "$@"; do

@@ -2,6 +2,7 @@
 # A box without flock(1). flock lives in /usr/bin beside everything else, so
 # the PATH this prints swaps /usr/bin and /bin for a directory of links to
 # every one of their programs except flock; the rest of PATH is kept in order.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 no_flock_path() { # <scratch dir> -> PATH with no flock on it
   local d="$1/no-flock-bin" b dir out=""
   mkdir -p "$d"

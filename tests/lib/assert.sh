@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 assert_eq() {
   [ "$1" = "$2" ] && return 0
   printf 'assert_eq failed\n  actual:   [%s]\n  expected: [%s]\n' "$1" "$2" >&2

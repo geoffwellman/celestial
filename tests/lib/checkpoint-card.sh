@@ -4,6 +4,7 @@
 # the check would have blocked, 10 it would have asked about, 9 it would have
 # let through - each with its PR's title, the rules that fired and a head
 # that looks like a real one. Shared by the labels tests and the dashboard's.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 _ck_card25() { # [day] -> labels.py card input
   jq -nc --arg day "${1:-2026-12-08}" '
     ["Steward moves its unit root to a slice of its own", "Dashboard shows the box load on the home screen",
