@@ -204,17 +204,17 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   _da_down
 }
 
-# A RISK-CHECKPOINT CARD AT PHONE WIDTH: the day's card as
-# tools/checkpoint/labels.py writes it (25 PRs) on the Decisions screen, in a
-# real browser 390 px wide. Every line break of what happened is shown - a
-# group a paragraph, a PR a line, never one run-on paragraph - and nothing
-# runs off the side. CEL_TEST_DASH_CARD=<file of card fields> looks at that
-# card instead of the fixture's, and CEL_DASH_SHOTS keeps the picture.
+# A RISK-CHECKPOINT QUESTION AT PHONE WIDTH: a PR's question as
+# tools/checkpoint/labels.py ask writes it (two signals, each with its line) on
+# the Decisions screen, in a real browser 390 px wide. Every line break of what
+# happened is shown - the lead, each paragraph, each signal a line of its own -
+# and nothing runs off the side. CEL_TEST_DASH_CARD=<file of card fields> looks
+# at that card instead of the fixture's, and CEL_DASH_SHOTS keeps the picture.
 test_dash_app_checkpoint_card_keeps_its_lines_at_phone_width() {
   _da_boot
   local card out
   if [ -n "${CEL_TEST_DASH_CARD:-}" ]; then card="$(cat "$CEL_TEST_DASH_CARD")"; else
-    card="$(_ck_card25 | python3 "$CEL_ROOT/tools/checkpoint/labels.py" card)"; fi
+    card="$(_ck_ask_input | python3 "$CEL_ROOT/tools/checkpoint/labels.py" ask)"; fi
   jq -n --argjson c "$card" '{at: "2026-12-08T10:00:00.000Z", loading: [], unavailable: [], items: [$c + {id: "1796000000000000001",
     ts: "2026-12-08T09:00:00+00:00", to: "owner", from: "checkpoint", kind: "decision", workspace: "alpha", asker: "checkpoint",
     age_secs: 3600, urgent: false, blocks: "", prs: [], topic: "owner", answerable: true, mine: true, me: null}]}' > "$T/feed.json"

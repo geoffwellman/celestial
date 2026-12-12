@@ -222,7 +222,7 @@ test_forge_repo_refuses_a_repo_with_no_url_and_no_origin() {
 test_forge_pr_view_normalises_recorded_gh_output() {
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
   local out; out="$(forge_pr_view "$T" widget 12)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
-  _json_eq "$out" "{\"number\":12,\"title\":null,\"state\":\"open\",\"head_sha\":\"$H\",\"head_ref\":\"fix-widget-sizing\",\"base_ref\":\"main\",\"author\":\"octo-bot\",\"draft\":false,\"mergeable\":\"behind\",\"created_at\":null,\"updated_at\":null,\"merged_at\":null,\"closed_at\":null,\"url\":\"https://github.com/acme/widget/pull/12\",\"labels\":[]}" \
+  _json_eq "$out" "{\"number\":12,\"title\":null,\"state\":\"open\",\"head_sha\":\"$H\",\"head_ref\":\"fix-widget-sizing\",\"base_ref\":\"main\",\"author\":\"octo-bot\",\"draft\":false,\"mergeable\":\"behind\",\"created_at\":null,\"updated_at\":null,\"merged_at\":null,\"closed_at\":null,\"url\":\"https://github.com/acme/widget/pull/12\",\"body\":null,\"labels\":[]}" \
     || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$GH_LOG")" "pr view 12 --repo acme/widget --json" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -239,6 +239,9 @@ test_forge_pr_list_passes_filters_and_normalises_each_pr() {
   # its title and dates, as the dashboard lists it
   assert_eq "$(printf '[{"number":3,"title":"Fix it","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}]' \
     | jq -c "$_FORGE_JQ_GH"' map(gh_pr) | .[0] | [.title, .created_at, .updated_at]')" '["Fix it","2026-01-01T00:00:00Z","2026-01-02T00:00:00Z"]' || { rm -rf "$T"; return 1; }
+  # its body, whose first line a card reads; a PR with none has null
+  assert_eq "$(jq -nc '[{number: 3, body: "Fix it\n\nThe rest."}]' | jq -c "$_FORGE_JQ_GH"' map(gh_pr) | .[0].body')" \
+    '"Fix it\n\nThe rest."' || { rm -rf "$T"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r 'map("\(.number):\(.mergeable):\(.draft):\(.author)") | join(" ")')" \
     "12:clean:false:octo-bot 14:conflicting:true:app/dependabot" || { rm -rf "$T"; return 1; }
   assert_fails forge_pr_list "$T" widget opened || { rm -rf "$T"; return 1; }

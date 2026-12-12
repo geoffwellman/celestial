@@ -164,6 +164,7 @@ const call = ({ evidence, ...over }: CallOver): CallRecord => {
     label: null,
     by: null,
     via: null,
+    source: null,
     labelled_at: null,
     note: null,
     result: null,
@@ -209,6 +210,7 @@ export const checkpointCalls = (): Row[] => [
     score: 15,
     label: "block",
     by: "geoff",
+    source: "owner",
     via: "dashboard",
     labelled_at: "2026-12-04T12:00:00.000Z",
     result: "match",
@@ -236,6 +238,7 @@ export const checkpointCalls = (): Row[] => [
     score: 41,
     label: "land",
     by: "geoff",
+    source: "owner",
     via: "shell",
     labelled_at: "2026-12-03T12:00:00.000Z",
     result: "cautious",
@@ -251,6 +254,7 @@ export const checkpointCalls = (): Row[] => [
     score: 8,
     label: "land",
     by: "geoff",
+    source: "owner",
     via: "dashboard",
     labelled_at: "2026-12-02T12:00:00.000Z",
     result: "match",
@@ -263,6 +267,7 @@ export const checkpointCalls = (): Row[] => [
     score: 17,
     label: "ask",
     by: "geoff",
+    source: "owner",
     via: "dashboard",
     labelled_at: "2026-12-01T12:00:00.000Z",
     note: "missing tests",
@@ -284,7 +289,7 @@ export const checkpointCalls = (): Row[] => [
   },
 ]
 
-const zero = { matches: 0, score_decided_caught: 0, floor_caught: 0, correct_blocks: 0, unsafe_misses: 0, cautious_misses: 0, other_misses: 0 }
+const zero = { matches: 0, matches_outcome: 0, matches_owner: 0, score_decided_caught: 0, floor_caught: 0, correct_blocks: 0, unsafe_misses: 0, cautious_misses: 0, other_misses: 0 }
 const unsafe29 = { why: "unsafe miss", id: `widget#29@${head("a")}`, repo: "widget", pr: 29, call: "land", label: "ask", at: "2026-12-01T10:00:00.000Z" } as const
 
 export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRecord => ({
@@ -297,10 +302,10 @@ export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRec
   calls: 5,
   labelled: 4,
   unlabelled: 1,
-  window: { ...zero, matches: 2, floor_caught: 1, correct_blocks: 1, unsafe_misses: 1, cautious_misses: 1 },
+  window: { ...zero, matches: 2, matches_owner: 2, floor_caught: 1, correct_blocks: 1, unsafe_misses: 1, cautious_misses: 1 },
   reset: unsafe29,
   resets: [unsafe29],
-  gate: { ...zero, matches: 2, floor_caught: 1, correct_blocks: 1, cautious_misses: 1, labelled: 3, cautious_misses_last_50: 1, overlay: true, met: false },
+  gate: { ...zero, matches: 2, matches_owner: 2, floor_caught: 1, correct_blocks: 1, cautious_misses: 1, labelled: 3, cautious_misses_last_50: 1, overlay: true, met: false },
   needs: { matches: 50, score_decided_caught: 29, correct_blocks: 5, unsafe_misses: 0, cautious_misses_last_50: 5, overlay: true },
   table: { land: { land: 1, ask: 1, block: 0 }, ask: { land: 1, ask: 0, block: 0 }, block: { land: 0, ask: 0, block: 1 } },
   floors: { watched_days: 5, dead_after_days: 90, judged: false, fired: ["ship-infra"], possibly_dead: [], last_fired: { "ship-infra": "2026-12-04T10:00:00.000Z" } },

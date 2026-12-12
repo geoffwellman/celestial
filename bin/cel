@@ -281,8 +281,8 @@ cel - the celestial plane
                                 the calls recorded: their floors, signals
                                 and points (docs/checkpoint.md)
   cel checkpoint labels [--product p]
-                                the owner's labels on the calls (a daily card
-                                per product): matches and misses, unlabelled
+                                the labels on the calls, from outcomes and from
+                                your answers (one question per PR): matches and misses, unlabelled
   cel checkpoint gate [--product p]
                                 the gate's numbers since the last reset:
                                 matches, risky PRs caught, correct blocks,

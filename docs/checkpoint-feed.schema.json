@@ -44,9 +44,11 @@
     },
     "tally": {
       "type": "object",
-      "required": ["matches", "score_decided_caught", "floor_caught", "correct_blocks", "unsafe_misses", "cautious_misses", "other_misses"],
+      "required": ["matches", "matches_outcome", "matches_owner", "score_decided_caught", "floor_caught", "correct_blocks", "unsafe_misses", "cautious_misses", "other_misses"],
       "properties": {
-        "matches": { "$ref": "#/$defs/count" },
+        "matches": { "$ref": "#/$defs/count", "description": "the matches counted: your answers and outcome labels" },
+        "matches_outcome": { "$ref": "#/$defs/count", "description": "of the matches, those from outcomes (the call's own record)" },
+        "matches_owner": { "$ref": "#/$defs/count", "description": "of the matches, those from your answers" },
         "score_decided_caught": { "$ref": "#/$defs/count" },
         "floor_caught": { "$ref": "#/$defs/count" },
         "correct_blocks": { "$ref": "#/$defs/count" },
@@ -219,7 +221,7 @@
       "type": "object",
       "description": "one call: gate.py's row for it (`cel checkpoint gate --json` .rows[]), and who made it and its evidence",
       "required": ["ws", "product", "kind", "id", "repo", "pr", "head", "at", "rules", "call", "score", "floors", "decided", "outcome", "happened",
-        "label", "by", "via", "labelled_at", "note", "result", "class", "window", "counted", "made", "evidence"],
+        "label", "source", "by", "via", "labelled_at", "note", "result", "class", "window", "counted", "made", "evidence"],
       "additionalProperties": false,
       "properties": {
         "ws": { "type": "string" },
@@ -238,6 +240,7 @@
         "outcome": { "oneOf": [{ "$ref": "#/$defs/call3" }, { "type": "null" }], "description": "what happened, as a call" },
         "happened": { "$ref": "#/$defs/text" },
         "label": { "oneOf": [{ "$ref": "#/$defs/call3" }, { "type": "null" }], "description": "your label; unlabelled calls count for nothing" },
+        "source": { "enum": ["outcome", "owner", null], "description": "where the label came from: the call's outcome, or your answer" },
         "by": { "$ref": "#/$defs/text", "description": "who labelled it" },
         "via": { "$ref": "#/$defs/text", "description": "how the label was given" },
         "labelled_at": { "$ref": "#/$defs/text" },

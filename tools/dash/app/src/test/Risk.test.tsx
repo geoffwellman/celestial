@@ -334,3 +334,29 @@ test("an agent finds every control by name, filters and opens a call; nothing it
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 })
+
+test("outcome labels and your answers are counted and shown apart", async () => {
+  const base = checkpointProduct()
+  feed = checkpointFeed({
+    products: [checkpointProduct({
+      window: { ...base.window, matches: 51, matches_outcome: 50, matches_owner: 1 },
+      gate: { ...base.gate, matches: 51, matches_outcome: 50, matches_owner: 1 },
+    })],
+    calls: checkpointCalls().map((r) => (r.kind === "call" && r.pr === 30 ? { ...r, source: "outcome", by: null, via: "outcome", note: null } : r)),
+  })
+  await open()
+  const gate = screen.getByRole("region", { name: "Gate progress" })
+  expect(gate).toHaveTextContent("51 of 50")
+  expect(gate).toHaveTextContent("From your answers1")
+  expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only)")
+  expect(gate).toHaveTextContent("Risky catches and correct blocks come from your answers only")
+  await userEvent.click(screen.getByRole("button", { name: "widget#30" }))
+  const drawer = await screen.findByRole("dialog", { name: "widget#30 · called land (8)" })
+  expect(drawer).toHaveTextContent("What happenedlanded")
+  expect(drawer).toHaveTextContent("Label fromits outcome, not your answer: it counts toward matches only")
+  await userEvent.keyboard("{Escape}")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await userEvent.click(screen.getByRole("button", { name: "widget#32" }))
+  const owned = await screen.findByRole("dialog", { name: "widget#32 · called block (15)" })
+  expect(owned).toHaveTextContent("Label fromyour answer")
+})

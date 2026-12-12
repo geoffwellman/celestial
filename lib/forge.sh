@@ -321,7 +321,7 @@ _forge_gh() { # <wsdir> <gh args...>
   CEL_WS_GH_BIN="${CEL_FORGE_GH:-}" ws_gh "$@"
 }
 
-_FORGE_GH_PR_FIELDS=number,title,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,createdAt,updatedAt,mergedAt,closedAt,url,labels
+_FORGE_GH_PR_FIELDS=number,title,body,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,createdAt,updatedAt,mergedAt,closedAt,url,labels
 
 # GitHub's PR fields in Celestial's words. An empty string is absence (null),
 # and anything gh did not state plainly is `unknown`, never `clean`: GitHub
@@ -340,7 +340,7 @@ def gh_pr:
                   elif .mergeable == "MERGEABLE" then "clean"
                   else "unknown" end),
       created_at: (.createdAt | _s), updated_at: (.updatedAt | _s),
-      merged_at: (.mergedAt | _s), closed_at: (.closedAt | _s), url: (.url | _s),
+      merged_at: (.mergedAt | _s), closed_at: (.closedAt | _s), url: (.url | _s), body: (.body | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
 def gh_check:
   if .__typename == "StatusContext" or (.context != null and .name == null) then
