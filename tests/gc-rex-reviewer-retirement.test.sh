@@ -165,6 +165,7 @@ if (cmd === 'gh') {
     process.exit(0);
   }
   if (state.windowScope && args[0] === 'window' && args[1] === 'close') {
+    if (state.sessionGone) process.exit(3);
     if (flag('-s') !== S || args.at(-1) !== 'reviewer-window') process.exit(96);
     const pid=Number(fs.readFileSync(root+'/ready','utf8'));
     try {
@@ -188,7 +189,7 @@ if (cmd === 'gh') {
     }
     const blocks = [{block_id:'terminal',type:'terminal'}];
     if (state.extraBlock) blocks.push({block_id:'user-terminal',type:'terminal'});
-    const windows=state.movedBlock?[{window_id:'reviewer-window',layers:[{blocks}]}]:[{window_id:'window',layers:[{blocks}]}];
+    const windows=state.movedBlock||state.windowScope?[{window_id:'reviewer-window',layers:[{blocks}]}]:[{window_id:'window',layers:[{blocks}]}];
     if (state.extraWindow) windows.push({window_id:'user-window',layers:[{blocks:[{block_id:'user-block'}]}]});
     emit({revision:state.revisionChurn?state.observations:1,session_id:S,label:'widget-pr-71-review',active_window_id:'window',windows,clients:state.revisionChurn?[{client_id:'fixture-'+state.observations}]:[]});
   } else if (args[0] === 'block' && args[1] === 'call' && args[2] === 'process') {
@@ -1738,7 +1739,8 @@ test_targeted_rex_reviewer_follows_its_window_when_its_session_was_closed() {
 }
 
 # A reviewer whose block Rex holds in no session at all is refused, named, and
-# nothing is closed or rewritten.
+# nothing is closed or rewritten: the follow finds no block to move to, and Rex
+# refuses the close of a session it no longer has.
 test_targeted_rex_reviewer_whose_block_is_in_no_session_is_refused_and_named() {
   export RR_WINDOW=1
   _rr_fixture
@@ -1752,7 +1754,9 @@ test_targeted_rex_reviewer_whose_block_is_in_no_session_is_refused_and_named() {
     || { echo "refusal is not named: $out"; return 1; }
   assert_eq "$(sha256sum "$RR_RECEIPT")" "$before" || return
   assert_eq "$(jq -r '.windowAbsent // false' "$RR_T/boundary.json")" false || return
-  _rr_kept || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  [ "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("kill")))] | length' "$RR_T/calls.jsonl")" = 0 ] || return 1
+  _rr_preserved || return
   unset RR_WINDOW
   _rr_cleanup
 }
