@@ -38,6 +38,10 @@ _rex_cli() (
 )
 _rex_now_ms() { local t="${EPOCHREALTIME//[!0-9]/}"; printf '%s' "$((10#$t / 1000))"; }
 _rex_file() { printf '%s/%s.json' "$(_rex_state)" "$1"; }
+# An agent's omp subagent overlay sits beside its receipt: <name>.subagents.yml
+# in the same state dir (lib/run.sh _run_subagent_overlay_args writes it on each
+# launch; the receipt's restore line names it). It goes with the receipt.
+_rex_subagent_overlay() { printf '%s' "${1%.json}.subagents.yml"; } # <receipt> -> its overlay
 _rex_pid_start() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1; s="${s##*) }"; set -- $s; printf '%s' "${20}"; }
 _rex_receipt_valid() {
   jq -e 'type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)' "$1" >/dev/null 2>&1
@@ -1001,14 +1005,14 @@ _rex_stop_receipt() { # <receipt>
   local f="$1" session block window i
   # A retained terminal may have been repurposed after its runtime exited.
   # Without the original PID identity, clear bookkeeping only.
-  if ! _rex_live "$f"; then rm -f "$f"; return 0; fi
+  if ! _rex_live "$f"; then rm -f "$f" "$(_rex_subagent_overlay "$f")"; return 0; fi
   IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
   # Only this terminal closes, scoped to its recorded window when there is
   # one: never the session, which may hold a product's whole team or tabs
   # the owner added; an empty session shell is left intact too. (A window
   # whose last block closes goes with it.)
   _rex_cli block close -s "$session" ${window:+-w "$window"} "$block" || return 1
-  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; _rex_product_settle "$session"; return 0; }; sleep 0.1; done
+  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f" "$(_rex_subagent_overlay "$f")"; _rex_product_settle "$session"; return 0; }; sleep 0.1; done
   return 1
 }
 # A RELAUNCH IS UP ONCE ITS RUNTIME HAS CLEARED ITS OWN ADMISSION, not when
@@ -1170,6 +1174,7 @@ _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
   _rex_container_present "$f" || prc=$?
   [ "$prc" = 1 ] || return 1
   rm -f -- "$f"
+  rm -f -- "$(_rex_subagent_overlay "$f")"
   _rex_product_settle "$s"
 }
 # A LAUNCH THAT CAME BACK IN A SESSION IT SHARES (rex_reap "block") closes

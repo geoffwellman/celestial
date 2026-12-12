@@ -83,6 +83,8 @@ that names a `pool:` or `overflow:` of another pool is refused by name, and
 `cel gateway pools --check` faults it ([gateway](gateway.md)). In a mapped
 workspace leave those two fields unset, or name the mapped pool.
 
+An omp profile needs no setting for its subagents: once pools apply, every omp launch in the workspace names its subagents' Claude roles in the launch's pool ([gateway](gateway.md)).
+
 ## Team workspaces
 
 A team workspace has three layers:

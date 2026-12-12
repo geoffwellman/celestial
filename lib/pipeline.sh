@@ -442,6 +442,7 @@ pipeline_end_agent() { # <ws> <product> <lane>
     for lk in "$f.lock" "$f.note.lock"; do
       _pipeline_drop_lock "$lk" || left+=("its Rex record's lock $lk is held, so it stays")
     done
+    rm -f -- "$(_rex_subagent_overlay "$f")"
   else
     left+=("its session could not be closed (close it by hand, then remove $f)")
   fi
@@ -503,6 +504,7 @@ pipeline_end_job() { # <ws> <product> <name> <seq>
     for lk in "$f.lock" "$f.note.lock"; do
       _pipeline_drop_lock "$lk" || left+=("its Rex record's lock $lk is held, so it stays")
     done
+    rm -f -- "$(_rex_subagent_overlay "$f")"
   else
     left+=("its session could not be closed (close it by hand, then remove $f)")
   fi

@@ -253,6 +253,22 @@ test_rex_stop_closes_only_the_guest_terminal() {
   _sg_down
 }
 
+# STOPPING AN AGENT THROUGH ITS RECEIPT (cel agent stop, ws down, retirement:
+# rex_agent_stop) removes the record and the agent's omp subagent overlay with it,
+# and leaves another agent's overlay alone.
+test_rex_stop_removes_the_stopped_agents_subagent_overlay() {
+  _sg_setup
+  _sg_host
+  _sg_reviewer >/dev/null
+  printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-pr-7-review.subagents.yml" \
+    && printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-orch.subagents.yml" || { _sg_down; return 1; }
+  rex_agent_stop "$(_sg_field widget-pr-7-review .pane_id)" || { _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-pr-7-review.json" ] || { echo 'receipt kept'; _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-pr-7-review.subagents.yml" ] || { echo "the stopped agent's overlay is left"; _sg_down; return 1; }
+  [ -e "$CEL_REX_STATE/widget-orch.subagents.yml" ] || { echo "another agent's overlay went"; _sg_down; return 1; }
+  _sg_down
+}
+
 # CLOSING THE LAST AGENT WINDOW OF A PRODUCT SESSION closes that session and its
 # record, and nothing else. A session still holding a window that is no agent's
 # (the owner moved one in) stays, record and all; another product's session is
@@ -263,6 +279,7 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
   for case in empty owner; do
     _sg_setup
     _sg_host; _sg_reviewer >/dev/null || { _sg_down; return 1; }
+    printf 'modelRoles:\n' >"$CEL_REX_STATE/widget-pr-7-review.subagents.yml" || { _sg_down; return 1; }
     S="$(_sg_field widget-orch .rex_session)"
     "$CEL_REX_BIN" session rename "$S" widget >/dev/null
     rex_product_session_write alpha widget "$S" widget adopted
@@ -278,6 +295,7 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
       "$CEL_REX_BIN" window move "$oww" -s "$ows" --to "$S" >/dev/null || { _sg_down; return 1; }
     fi
     rex_agent_close "$CEL_REX_STATE/widget-pr-7-review.json" || { echo "$case: the reviewer's window was not closed"; _sg_down; return 1; }
+    [ ! -e "$CEL_REX_STATE/widget-pr-7-review.subagents.yml" ] || { echo "$case: the reviewer's overlay is left after its window closed"; _sg_down; return 1; }
     if [ "$case" = owner ]; then
       assert_eq "$(_sg_windows "$S")" owner || { _sg_down; return 1; }
       [ "$(rex_product_session_ids | grep -cx "$S")" = 1 ] || { echo 'the record of a session holding the owner window went'; _sg_down; return 1; }
