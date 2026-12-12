@@ -1349,7 +1349,7 @@ _gateway_pools_contradiction() { # <workspace> <field tail> <mapped pool> <what>
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts ws_rows="" contra="" warns=""
+  local base names wmap dp dov set_on applied accounts ws_rows="" contra="" warns="" unp=""
   local name path kind mapped pool from p pp po
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
@@ -1368,6 +1368,10 @@ gateway_pools_json() {
     if [ -n "$mapped" ]; then pool="$mapped"; from="map"
     elif [ "$set_on" = true ] && [ -n "$dp" ]; then pool="$dp"; from="box default"
     else pool=""; from="none"; fi
+    # With pools set, a workspace that would get no pool is a fault of apply: its map, else the box default, must name one
+    if [ -z "$pool" ] && [ "$set_on" = true ]; then
+      unp="$unp$(printf 'gateway.workspace_pools.%s\t%s' "$name" "gateway.workspace_pools.$name: $name would get no pool - map it to a pool in gateway.workspace_pools, or set gateway.default_pool")"$'\n'
+    fi
     ws_rows="$ws_rows$(jq -nc --arg n "$name" --arg k "$kind" --arg m "$mapped" --arg p "$pool" --arg f "$from" \
       '{name: $n, kind: (if $k == "" then null else $k end), mapped: (if $m == "" then null else $m end),
         pool: (if $p == "" then null else $p end), from: $f}')
@@ -1383,6 +1387,10 @@ gateway_pools_json() {
       contra="$contra$(_gateway_pools_contradiction "$name" "review.overflow" "$mapped" "review names overflow" "$(ws_review "$path" overflow)")"$'\n'
     fi
   done < <(jq -r '.[]' <<<"$names")
+  # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
+  if [ "$set_on" = true ] && [ -z "$(cel_config_get core pool)" ] && [ -z "$dp" ]; then
+    unp="$unp"$'core.pool\tcore.pool: core would get no pool - set core.pool, or set gateway.default_pool\n'
+  fi
   # A map entry for a workspace this box does not have maps nothing yet: a
   # warning, since the owner may map before creating one.
   warns="$(jq -r --argjson n "$names" 'keys[] | select(. as $k | ($n | index($k)) == null)
@@ -1397,10 +1405,12 @@ gateway_pools_json() {
   jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" \
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
-      --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
+      --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
+      --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
     | .applied = $applied | .accounts = $accounts | .workspaces = ($ws | sort_by(.name))
     | .faults += $wf | .warnings += $wv
+    | .unpooled = $up | .faults += $up
     | .ok = (.faults | length == 0)'
 }
 
@@ -1721,10 +1731,15 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
     _gwp_err "no gateway.pools in $(cel_config_file) - nothing to apply (cel gateway pools --check)"; return 1
   fi
   if [ "$(jq -r .ok <<<"$js")" != true ]; then
-    if [ "$_GWP_JSON" != 1 ]; then
-      while IFS= read -r line; do c_err "$line"; done < <(jq -r '.faults[].line' <<<"$js")
+    if [ "$(jq -c '.faults - .unpooled | length' <<<"$js")" -gt 0 ]; then
+      if [ "$_GWP_JSON" != 1 ]; then
+        while IFS= read -r line; do c_err "$line"; done < <(jq -r '.faults[].line' <<<"$js")
+      fi
+      _gwp_err "gateway.pools has a fault - nothing applied (cel gateway pools --check)"
+    else
+      _gwp_err "nothing applied: $(jq -r '[.unpooled[].line] | join("; ")' <<<"$js")"
     fi
-    _gwp_err "gateway.pools has a fault - nothing applied (cel gateway pools --check)"; return 1
+    return 1
   fi
   plan="$(_gateway_pools_plan "$js")" || return 1
   [ "$(jq length <<<"$plan")" -gt 0 ] || { _gwp_err "no claude account in the vault - nothing to apply"; return 1; }
@@ -1887,12 +1902,17 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
   # the candidate is checked exactly as --check checks the real file
   js="$(CEL_CONFIG_FILE="$cand" gateway_pools_json)" \
     || { rm -f "$cand"; _gwp_err "the candidate settings could not be read - nothing saved"; _gwp_set_done 1 false; return 1; }
-  _GWP_WARNINGS="$(jq -c .warnings <<<"$js")"
-  if [ "$(jq -r .ok <<<"$js")" != true ]; then
+  _GWP_WARNINGS="$(jq -c '.unpooled + .warnings' <<<"$js")"
+  # Before apply a save may leave a workspace or core on no pool: the owner maps it
+  # next, and apply stays refused. Once applied, a save re-applies, and that refuses it.
+  local blockers
+  if gateway_pools_applied; then blockers="$(jq -c '.faults' <<<"$js")"
+  else blockers="$(jq -c '.faults - .unpooled' <<<"$js")"; fi
+  if [ "$(jq length <<<"$blockers")" -gt 0 ]; then
     rm -f "$cand"
-    _GWP_FAULTS="$(jq -c .faults <<<"$js")"
-    if [ "$json" != 1 ]; then while IFS= read -r line; do c_err "$line"; done < <(jq -r '.faults[].line' <<<"$js"); fi
-    _gwp_err "gateway.pools has a fault - nothing saved: $(jq -r '.faults[0].line' <<<"$js")"
+    _GWP_FAULTS="$blockers"
+    if [ "$json" != 1 ]; then while IFS= read -r line; do c_err "$line"; done < <(jq -r '.[].line' <<<"$blockers"); fi
+    _gwp_err "gateway.pools has a fault - nothing saved: $(jq -r '.[0].line' <<<"$blockers")"
     _gwp_set_done 1 false; return 1
   fi
   if [ "$json" != 1 ]; then while IFS= read -r line; do c_warn "$line"; done < <(jq -r '.[].line' <<<"$_GWP_WARNINGS"); fi

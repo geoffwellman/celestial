@@ -547,7 +547,8 @@ test_gateway_vault_lock_file_is_no_account_and_goes_with_its_logout() {
   local id; id="$(_gw_acct_id uuid-locked)"
   assert_eq "$(cmd_gateway status --json | jq '.accounts | length')" 1
   _gw_pools_config "  pools:
-    work: { accounts: [$id] }"
+    work: { accounts: [$id] }
+  default_pool: work"
   _gw_pools_check
   assert_eq "$POOLS_RC" 0
   cmd_gateway logout claude "$id" >/dev/null 2>&1 || { echo "logout of a locked account was refused"; _gw_teardown; return 1; }
@@ -1759,7 +1760,8 @@ test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool()
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
   workspace_pools:
-    alpha: work"
+    alpha: work
+  default_pool: personal"
   _gw_pools_check
   [ "$POOLS_RC" != 0 ] || { echo "a review pool that contradicts its workspace passed the check"; _gw_teardown; return 1; }
   assert_contains "$POOLS_OUT" "workspace.alpha.review.pool: alpha's agents bill pool work (gateway.workspace_pools); review names pool personal"
