@@ -376,33 +376,46 @@ _backlog_file_link() { # <wsdir> <product> <request>
 _backlog_file_archive() { # <wsdir> <product> <request> -> {dry_run, items}
   _backlog_locked "$1" "$2" _backlog_file_archive_now "$1" "$2" "$3"
 }
+# A whole document never goes to jq as an argument: one argument is capped at
+# 128 KiB (MAX_ARG_STRLEN), which a real backlog passes. It goes by a file
+# (`--slurpfile`, read as `$x[0]`), and a step that fails or answers nothing
+# stops the pass before anything is written.
 _backlog_file_archive_now() { # <wsdir> <product> <request>
-  local wsdir="$1" p="$2" req="$3" f af doc arc dupes moving ids new_arc new_doc why cut by
+  local wsdir="$1" p="$2" req="$3" f af doc arc dupes moving ids new_arc new_doc why cut by next
   f="$(_backlog_file_path "$wsdir" "$p")"; af="$(_backlog_archive_path "$wsdir" "$p")"
   doc="$(_backlog_file_load "$wsdir" "$p")" || exit
   arc="$(_backlog_archive_load "$wsdir" "$p")" || exit
   cut="$(jq -r .cutoff <<<"$req")"; by="$(jq -r '.by // ""' <<<"$req")"
-  dupes="$(jq -c --argjson d "$doc" '[.items[] as $a | $d.items[] | select(.id == $a.id) | {id: $a.id, working: .rev, archive: $a.rev}]' <<<"$arc")"
+  _bl_arc_step() { [ -n "$2" ] || { printf 'file backend: the archive pass could not %s - nothing recorded\n' "$1" >&2; exit 4; }; }
+  dupes="$(jq -c --slurpfile d <(printf '%s' "$doc") '[.items[] as $a | $d[0].items[] | select(.id == $a.id) | {id: $a.id, working: .rev, archive: $a.rev}]' <<<"$arc")" || dupes=""
+  _bl_arc_step "compare the two files" "$dupes"
   if jq -e 'any(.[]; .archive > .working)' <<<"$dupes" >/dev/null; then
     printf 'file backend: %s is in both files and its archive copy is newer - fix it by hand; nothing recorded\n' \
       "$(jq -r '[.[] | select(.archive > .working)][0].id' <<<"$dupes")" >&2
     exit 4
   fi
-  arc="$(jq -c --argjson d "$dupes" '.items |= map(select(.id as $i | ($d | map(.id) | index($i)) == null))' <<<"$arc")"
-  moving="$(jq -c --arg cut "$cut" '[.items[] | select((.status == "accepted" or .status == "dropped") and .updated_at <= $cut)] | sort_by(.id[1:] | tonumber)' <<<"$doc")"
+  arc="$(jq -c --slurpfile d <(printf '%s' "$dupes") '.items |= map(select(.id as $i | ($d[0] | map(.id) | index($i)) == null))' <<<"$arc")" || arc=""
+  _bl_arc_step "read the archive" "$arc"
+  moving="$(jq -c --arg cut "$cut" '[.items[] | select((.status == "accepted" or .status == "dropped") and .updated_at <= $cut)] | sort_by(.id[1:] | tonumber)' <<<"$doc")" || moving=""
+  _bl_arc_step "choose the done items" "$moving"
   if [ "$(jq -r .dry_run <<<"$req")" = true ]; then
-    jq -nc --argjson m "$moving" '{dry_run: true, items: ($m | map(. + {url: null}))}'; exit 0
+    jq -c '{dry_run: true, items: map(. + {url: null})}' <<<"$moving"; exit 0
   fi
   if [ "$(jq length <<<"$moving")" = 0 ] && [ "$(jq length <<<"$dupes")" = 0 ]; then
     jq -nc '{dry_run: false, items: []}'; exit 0
   fi
   new_arc="$arc"; new_doc="$doc"
   if [ "$(jq length <<<"$moving")" != 0 ]; then
-    ids="$(jq -c '[.[].id]' <<<"$moving")"
-    new_arc="$(jq -c --argjson m "$moving" --argjson n "$(jq .next <<<"$doc")" \
-      '.items += ($m | map(.rank = null)) | .items |= sort_by(.id[1:] | tonumber) | .next = ([.next, $n] | max)' <<<"$arc")"
+    ids="$(jq -c '[.[].id]' <<<"$moving")" || ids=""
+    _bl_arc_step "name the done items" "$ids"
+    next="$(jq .next <<<"$doc")" || next=""
+    _bl_arc_step "read the next id" "$next"
+    new_arc="$(jq -c --slurpfile m <(printf '%s' "$moving") --argjson n "$next" \
+      '.items += ($m[0] | map(.rank = null)) | .items |= sort_by(.id[1:] | tonumber) | .next = ([.next, $n] | max)' <<<"$arc")" || new_arc=""
+    _bl_arc_step "build the archive" "$new_arc"
     new_doc="$(jq -c --argjson ids "$ids" "$_BACKLOG_JQ_RANK"' reduce $ids[] as $id (.; unrank($id))
-      | .items |= map(select(.id as $i | ($ids | index($i)) == null))' <<<"$doc")"
+      | .items |= map(select(.id as $i | ($ids | index($i)) == null))' <<<"$doc")" || new_doc=""
+    _bl_arc_step "build the working file" "$new_doc"
   fi
   why="$(_backlog_doc_problem "$p" "$new_arc")"
   [ -z "$why" ] || { printf 'file backend: the archive would leave something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
@@ -413,7 +426,7 @@ _backlog_file_archive_now() { # <wsdir> <product> <request>
   jq -c --arg at "$(_backlog_now)" --arg by "$by" --arg cut "$cut" \
     '.[] | {at: $at, op: "archive", id: .id, rev: .rev, by: $by, note: ("archived: done, last changed at or before " + $cut), set: null}' \
     <<<"$moving" >> "$(_backlog_dir "$wsdir" "$p")/backlog.log.jsonl" 2>/dev/null || true
-  jq -nc --argjson m "$moving" '{dry_run: false, items: ($m | map(. + {url: null}))}'
+  jq -c '{dry_run: false, items: map(. + {url: null})}' <<<"$moving"
 }
 
 # RESTORE: an archived item comes back to the working file, open - ready if its
@@ -453,8 +466,8 @@ _backlog_file_archived() { # <wsdir> <product> <request> -> [item]
   local doc arc
   doc="$(_backlog_file_load "$1" "$2")" || return
   arc="$(_backlog_archive_load "$1" "$2")" || return
-  jq -c --argjson r "$3" --argjson d "$doc" "$_BACKLOG_JQ_CANON"'
-    [.items[] | select(.id as $i | ([$d.items[].id] | index($i)) == null)
+  jq -c --argjson r "$3" --slurpfile d <(printf '%s' "$doc") "$_BACKLOG_JQ_CANON"'
+    [.items[] | select(.id as $i | ([$d[0].items[].id] | index($i)) == null)
       | select(($r.id // null) == null or .id == $r.id) | canon]
     | sort_by(.id[1:] | tonumber)' <<<"$arc"
 }
@@ -994,12 +1007,12 @@ _backlog_do_search() {
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     items="$(_backlog_items "$BL_WS" "$p" search)" || { [ "$BL_ALL" = 1 ] && continue; exit 1; }
-    arch="$(_backlog_archive_items "$BL_WS" "$p")"
-    hits="$(jq -c --argjson ws "$ws" --argjson arch "$arch" '
+    arch="$(_backlog_archive_items "$BL_WS" "$p")" || { [ "$BL_ALL" = 1 ] && continue; exit 1; }
+    hits="$(jq -c --argjson ws "$ws" --slurpfile arch <(printf '%s' "$arch") '
       def text: [.id, .title, (.why // ""), (.acceptance[]? | .text, (.evidence // "")), (.verdict.note // "")] | join("\n") | ascii_downcase;
       def hit: if ($ws | length) == 1 and ($ws[0] | test("^b[1-9][0-9]*$")) then .id == $ws[0]
                else text as $t | all($ws[]; . as $w | $t | contains($w)) end;
-      (. + ($arch | map(. + {archived: true}))) | map(select(hit))' <<<"$items")"
+      (. + ($arch[0] | map(. + {archived: true}))) | map(select(hit))' <<<"$items")"
     if [ "$BL_ALL" = 1 ]; then hits="$(jq -c --arg p "$p" 'map(. + {product: $p})' <<<"$hits")"; fi
     if [ "$BL_JSON" = 1 ]; then
       all="$(printf '%s\n%s\n' "$all" "$hits" | jq -sc 'add')"
