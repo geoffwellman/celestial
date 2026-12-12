@@ -7,6 +7,52 @@ export const meta = (name: string) => {
   return value.startsWith("__CEL_") ? "" : value
 }
 
+// THE CONTROL TOKEN ACROSS A RESTART. The server makes its control token once per
+// start, so a page opened before a restart holds a token the server no longer
+// knows. It refuses that POST before doing any work, and marks the refusal with
+// `x-cel-refusal: token`. The page then takes the current token from GET
+// /api/session into its meta tag and sends the same request once more. A second
+// refusal is said here in plain words, never in the server's own.
+const TOKEN_REFUSED = "The dashboard restarted and refused this; reload the page and try again."
+
+async function renewToken(): Promise<boolean> {
+  try {
+    const response = await fetch("/api/session", { headers: { accept: "application/json" } })
+    if (!response.ok) return false
+    const { csrfToken } = (await response.json()) as { csrfToken?: unknown }
+    const slot = document.querySelector<HTMLMetaElement>('meta[name="cel-csrf-token"]')
+    if (typeof csrfToken !== "string" || !csrfToken || !slot) return false
+    slot.content = csrfToken
+    return true
+  } catch {
+    return false
+  }
+}
+
+export interface Sent {
+  ok: boolean
+  status: number
+  text: string
+}
+
+// One POST to a control with the page's token. A refusal for the token is sent
+// once more with the current one; a refusal that survives is the plain line.
+export async function sendControl(url: string, body?: string, keepalive = false): Promise<Sent> {
+  for (let sent = 0; ; sent++) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
+      body,
+      keepalive,
+    })
+    const refused = response.headers.get("x-cel-refusal") === "token"
+    if (!refused || sent === 1 || !(await renewToken())) {
+      if (refused) return { ok: false, status: response.status, text: TOKEN_REFUSED }
+      return { ok: response.ok, status: response.status, text: (await response.text()).trim() }
+    }
+  }
+}
+
 export interface Agent {
   name: string
   ws: string

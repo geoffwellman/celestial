@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { meta } from "./api"
+import { sendControl } from "./api"
 
 // The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
 // run list --latest --json` and which products have a pipeline file), GET
@@ -301,13 +301,8 @@ export function askOf(input: Record<string, unknown>) {
 // the step - the page sends which step, never an address.
 export async function mail(r: RunRef, step: string, text: string): Promise<{ ok: boolean; text: string }> {
   try {
-    const response = await fetch("/api/v2/act", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
-      body: JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }),
-    })
-    const body = (await response.text()).trim()
-    return { ok: response.ok, text: body || `${response.status}` }
+    const sent = await sendControl("/api/v2/act", JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }))
+    return { ok: sent.ok, text: sent.text || `${sent.status}` }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }

@@ -141,6 +141,31 @@ for (const kind of ['pages', 'dash']) {
   });
 }
 
+// A refusal for a missing or wrong control token is marked `x-cel-refusal: token`,
+// so a page can take the current token and send the same action once more. The
+// status and the text are unchanged. Refusals for another reason (an alien Origin
+// or Host) are not marked. A forged token is refused and is not taken as the token.
+for (const kind of ['pages', 'dash']) {
+  test(`${kind}: a token refusal is marked, other refusals are not, a forged token is taken by nothing`, { timeout: 20000 }, async (t) => {
+    const s = await boot(t, kind);
+    const token = await session(s);
+    const path = kind === 'pages' ? '/api/promote' : '/api/v2/pipeline/save';
+    const missing = await post(s, path, null, {});
+    assert.equal(missing.status, 403);
+    assert.equal(missing.headers['x-cel-refusal'], 'token');
+    const forged = await post(s, path, 'f'.repeat(token.length), {});
+    assert.equal(forged.status, 403);
+    assert.equal(forged.headers['x-cel-refusal'], 'token');
+    assert.equal(await session(s), token);
+    const alien = await post(s, path, token, {}, { origin: 'http://attacker.example' });
+    assert.equal(alien.status, 403);
+    assert.equal(alien.headers['x-cel-refusal'], undefined);
+    const host = await post(s, path, token, {}, { host: 'attacker.example', origin: 'http://attacker.example' });
+    assert.equal(host.status, 403);
+    assert.equal(host.headers['x-cel-refusal'], undefined);
+  });
+}
+
 test('dashboard: absent inbox returns complete empty state on repeated HTTP reads', { timeout: 20000 }, async (t) => {
   const s = await boot(t, 'dash');
   for (let i = 0; i < 2; i++) {

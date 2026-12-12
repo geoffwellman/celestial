@@ -60,8 +60,9 @@ export const controlSecurity = ({ host, port, trustedOrigins = '', csrfToken }) 
     }
     return true;
   };
-  const refuse = (res, text) => {
-    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end(text);
+  // A refusal a page can recover from says so in `x-cel-refusal`; the status and text are unchanged.
+  const refuse = (res, text, refusal) => {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', ...(refusal ? { 'x-cel-refusal': refusal } : {}) }).end(text);
     return false;
   };
   return {
@@ -84,7 +85,7 @@ export const controlSecurity = ({ host, port, trustedOrigins = '', csrfToken }) 
       }
       const supplied = req.headers['x-cel-csrf'];
       if (typeof supplied !== 'string' || supplied.length !== token.length || !/^[A-Za-z0-9_-]+$/.test(supplied) ||
-          !timingSafeEqual(Buffer.from(supplied), tokenBytes)) return refuse(res, 'invalid CSRF token; reload the page or fetch /api/session');
+          !timingSafeEqual(Buffer.from(supplied), tokenBytes)) return refuse(res, 'invalid CSRF token; reload the page or fetch /api/session', 'token');
       return true;
     },
     session(req, res) {

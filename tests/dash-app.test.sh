@@ -874,3 +874,64 @@ test_dash_app_pipeline_canvas_draws_the_example_and_cel_checks_an_edit() {
   [ ! -e "$SAMPLE_WS/.cel/pipelines/gadget.yaml" ] || { echo "the canvas wrote gadget's file"; _da_down; return 1; }
   _da_down
 }
+
+# A PAGE LEFT OPEN ACROSS A RESTART. Every install restarts the dashboard, and
+# the server makes a new control token at each start. A page opened before the
+# restart holds the old one, and its actions were refused ("invalid CSRF token")
+# until someone reloaded it. Here the page is opened on the real server, the
+# server is restarted on the same port (the page's origin), and the page acts
+# through its own code: the app's Validate on the Pipelines screen, and the
+# classic page's own post(). Both must go through, with no reload.
+# _dtr_case <app|classic>: its report is the last line of $T/out.<mode>.
+# Returns 3 when no headless Chrome is on the box.
+_dtr_case() {
+  local mode="$1" go="$T/go.$1" before after i bp
+  rm -f "$go"
+  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
+  _dash_launch "$T/dash.$mode.log" "$DTR_CFG" "$T/bin:$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  before="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-token-browser.mjs" "$mode" "http://127.0.0.1:$DASH_PORT" "$go" \
+    >"$T/out.$mode" 2>"$T/err.$mode" &
+  bp=$!
+  for i in $(seq 1 300); do grep -qE '^(OPENED|\{)' "$T/out.$mode" 2>/dev/null && break; kill -0 "$bp" 2>/dev/null || break; sleep 0.2; done
+  if grep -q '"skip"' "$T/out.$mode" 2>/dev/null; then wait "$bp" 2>/dev/null; return 3; fi
+  grep -q '^OPENED$' "$T/out.$mode" || { wait "$bp" 2>/dev/null; echo "the $mode page never opened: $(cat "$T/out.$mode") $(cat "$T/err.$mode")"; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  _dash_launch "$T/dash.$mode.restarted.log" "$DTR_CFG" "$T/bin:$PATH" || { wait "$bp" 2>/dev/null; return 1; }
+  [ "$DASH_PORT" = "$PORT" ] || { echo "the restarted dashboard is on $DASH_PORT, not $PORT"; wait "$bp" 2>/dev/null; return 1; }
+  after="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  [ "$before" != "$after" ] || { echo "the restart kept the same control token: the page would not be stale"; wait "$bp" 2>/dev/null; return 1; }
+  : >"$go"
+  wait "$bp" || { echo "the $mode browser run failed: $(cat "$T/err.$mode")"; return 1; }
+}
+test_dash_app_a_page_open_across_a_restart_still_acts() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  mkdir -p "$T/bin"
+  printf '#!/usr/bin/env bash\nprintf "{\\"result\\":{\\"agents\\":[]}}"\n' >"$T/bin/herdr"
+  printf '#!/usr/bin/env bash\nprintf "[]"\n' >"$T/bin/gh"
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  # a fixed port, reserved: the restarted server must answer the origin the page holds
+  port_reserve PORT || { rm -rf "$T"; return 1; }
+  DTR_CFG="{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":$PORT,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}"
+  DA_CHROME="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  trap '_da_down' EXIT
+  local rc shown
+  _dtr_case app; rc=$?
+  if [ "$rc" = 3 ]; then echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2; _da_down; [ -z "${CI:-}" ] && return 2; return 1; fi
+  [ "$rc" = 0 ] || { _da_down; return 1; }
+  shown="$(tail -n 1 "$T/out.app" | jq -r .shown)"
+  echo "app: $shown" >&2
+  assert_contains "$shown" "Valid: " || { _da_down; return 1; }
+  _dtr_case classic || { _da_down; return 1; }
+  assert_eq "$(tail -n 1 "$T/out.classic" | jq -c '[.ok, .shown]')" '[false,"unknown action"]' || { _da_down; return 1; }
+  _da_down
+}

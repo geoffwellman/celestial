@@ -445,3 +445,30 @@ test("a shared step whose agent the box no longer declares, or whose list could 
   await openRun()
   expect(tabs()[2]).toHaveTextContent("shared:gone, a shared agent")
 })
+
+test("a message the restarted dashboard refuses twice stays in the box, with the plain line and no server words", async () => {
+  const user = userEvent.setup()
+  document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "token-before-restart" }))
+  await openRun()
+  const panel = screen.getByRole("tabpanel")
+  const before = globalThis.fetch
+  const refused: string[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/session") return Response.json({ csrfToken: "token-after-restart" })
+      if (init?.method === "POST") {
+        refused.push(url)
+        return new Response("invalid CSRF token; reload the page or fetch /api/session", { status: 403, headers: { "x-cel-refusal": "token" } })
+      }
+      return before(url, init)
+    })
+  )
+  await user.type(within(panel).getByRole("textbox", { name: "Message to widget-orch" }), "Check the streaming path too")
+  await user.click(within(panel).getByRole("button", { name: "Send" }))
+  expect(await within(panel).findByText("Not sent: The dashboard restarted and refused this; reload the page and try again.")).toBeInTheDocument()
+  expect(refused).toEqual(["/api/v2/act", "/api/v2/act"])
+  expect(within(panel).getByRole("textbox", { name: "Message to widget-orch" })).toHaveValue("Check the streaming path too")
+  expect(document.body.textContent).not.toMatch(/CSRF|api\/session/)
+  document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
+})

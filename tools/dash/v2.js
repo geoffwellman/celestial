@@ -8,14 +8,34 @@
 // render touches; and the decisions panel (decisions.js) snapshots and
 // restores its own cards.
 'use strict';
-var csrf=document.querySelector('meta[name="cel-csrf-token"]').content;
+// A restart makes a new control token. A refusal marked x-cel-refusal: token is
+// sent before anything ran, so the same request goes once more with the token
+// from /api/session (kept in the meta tag, which the next post reads); a second
+// refusal is said here in plain words, never in the server's own.
+var TOKEN_REFUSED='The dashboard restarted and refused this; reload the page and try again.';
+async function renewToken(){
+  try{
+    var s=await fetch(location.origin+'/api/session',{headers:{accept:'application/json'}});
+    if(!s.ok)return false;
+    var t=(await s.json()).csrfToken;
+    var slot=document.querySelector('meta[name="cel-csrf-token"]');
+    if(typeof t!=='string'||!t||!slot)return false;
+    slot.content=t;
+    return true;
+  }catch(e){return false}
+}
 window.V2ERRORS=[];
 window.addEventListener('error',function(e){window.V2ERRORS.push(String(e.message||e))});
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 async function post(path,body){
-  var r=await fetch(location.origin+path,{method:'POST',
-    headers:{'content-type':'application/json','x-cel-csrf':csrf},body:JSON.stringify(body)});
+  var send=function(){return fetch(location.origin+path,{method:'POST',
+    headers:{'content-type':'application/json','x-cel-csrf':document.querySelector('meta[name="cel-csrf-token"]').content},body:JSON.stringify(body)})};
+  var r=await send();
+  if(r.headers.get('x-cel-refusal')==='token'){
+    if(await renewToken())r=await send();
+    if(r.headers.get('x-cel-refusal')==='token')return {ok:false,text:TOKEN_REFUSED};
+  }
   return {ok:r.ok,text:await r.text()};
 }
 function toast(t,ok){var el=$('toast');el.textContent=t;el.style.borderColor=ok===false?'var(--bad)':'var(--gold)';
