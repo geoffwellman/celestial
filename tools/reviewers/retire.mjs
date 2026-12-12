@@ -874,6 +874,11 @@ function followReceipt(rex, receipt, pane) {
   if (!fs.existsSync(receipt)) return pane;
   const r = jsonFile(receipt, true).value;
   if (!object(r) || r.backend !== 'rex' || r.pane_id !== pane || typeof r.rex_block !== 'string' || receiptScope(r) !== 'window') return pane;
+  // A window still holding the block is the common case: asked of the reviewer's own window only (never a session)
+  let held = false;
+  try { held = windowTopology(rex(['window', 'inspect', r.rex_window, '-s', r.rex_session, '--json'])).layers.some(layer => layer.includes(r.rex_block)); }
+  catch { held = false; } // the session or window it names is gone: the roster below finds the block, if Rex has it
+  if (held) return pane;
   const roster = rex(['ls', '--json', '--short=false']);
   requireProof(Array.isArray(roster.sessions) && roster.sessions.every(s => object(s) && typeof s.session_id === 'string'), 'unknown_rex_roster');
   let where = null;
