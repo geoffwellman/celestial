@@ -86,14 +86,27 @@ def _side(path):
     return path[2:] if path[:2] in ("a/", "b/") else path
 
 
+HUNK_HEAD = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _new_hunk(cur, line):
+    """Opens a hunk and starts counting its lines from the header's own numbers."""
+    m = HUNK_HEAD.match(line)
+    cur["_old"], cur["_new"] = (int(m.group(1)) - 1, int(m.group(2)) - 1) if m else (0, 0)
+    cur["hunks"].append([])
+    return cur["hunks"][-1]
+
+
 def parse_diff(text):
     """One dict per file: path, old_path, status, binary, hunks (each a list
-    of (op, line) with op in ' +-'), added and removed lines."""
+    of (op, line) with op in ' +-'), added and removed lines, and where each
+    of them is: added_no the line number in the new file, removed_no in the
+    old one (the lines of a hunk are counted from its header)."""
     files, cur, hunk = [], None, None
     for line in text.split("\n"):
         if line.startswith("diff --git "):
             cur = {"path": None, "old_path": None, "status": "modified", "binary": False,
-                   "hunks": [], "added": [], "removed": []}
+                   "hunks": [], "added": [], "removed": [], "added_no": [], "removed_no": []}
             files.append(cur)
             hunk = None
             m = re.match(r'^diff --git (?:"?a/(.*?)"?) (?:"?b/(.*?)"?)$', line)
@@ -123,22 +136,29 @@ def parse_diff(text):
                 if new is not None:
                     cur["path"] = new
             elif line.startswith("@@"):
-                hunk = []
-                cur["hunks"].append(hunk)
+                hunk = _new_hunk(cur, line)
             continue
         if line.startswith("@@"):
-            hunk = []
-            cur["hunks"].append(hunk)
+            hunk = _new_hunk(cur, line)
             continue
         op, body = line[:1], line[1:]
         if op == "\\":
             continue
         hunk.append((op, body))
-        if op == "+":
+        if op == " ":
+            cur["_old"] += 1
+            cur["_new"] += 1
+        elif op == "+":
+            cur["_new"] += 1
             cur["added"].append(body)
+            cur["added_no"].append(cur["_new"])
         elif op == "-":
+            cur["_old"] += 1
             cur["removed"].append(body)
+            cur["removed_no"].append(cur["_old"])
     for f in files:
+        f.pop("_old", None)
+        f.pop("_new", None)
         if f["path"] is None:
             f["path"] = f["old_path"]
         if f["status"] == "deleted":
@@ -813,10 +833,17 @@ def evaluate(inp):
 
     hits = {}  # case id -> [evidence]
 
-    def hit(cid, path, what):
+    def hit(cid, path, what, line=None, match=None, side=None):
+        """One piece of evidence: the file and what was seen. Where a line
+        tripped the case, its line in the new file (in the old one, with side
+        old) and the matched text; a path case keeps the word that matched. A
+        secret keeps its line and never its value (no match)."""
         ev = hits.setdefault(cid, [])
         if len(ev) < EVIDENCE_CAP:
-            ev.append({"file": path, "what": _clip(what)})
+            e = {"file": path, "what": _clip(what), "line": line, "match": _clip(match, 80) if match else None}
+            if side:
+                e["side"] = side
+            ev.append(e)
 
     suppressions = []
     # a machine-written file's lines are not read when the change also changes a source file of its build
@@ -827,19 +854,20 @@ def evaluate(inp):
     for f in files:
         p = f["path"]
         is_test, is_doc, unread = paths.test(p), paths.doc(p), p in skipped
-        for line in f["added"]:
+        for ln, line in zip(f["added_no"], f["added"]):
             if SUPPRESSION.search(line) and len(suppressions) < 20:
                 suppressions.append({"file": p, "line": _clip(line)})
             cat = _secret(line)
             if cat:  # never the value: the category and where
-                hit("access-secret-literal", p, f"a {cat} in an added line")
+                hit("access-secret-literal", p, f"a {cat} in an added line", line=ln)
         for c in CASES:
             if is_test and not c.get("tests"):
                 continue
             if is_doc and not c.get("docs"):
                 continue
-            if c.get("path") is not None and c["path"].search(p):
-                hit(c["id"], p, SEEN_PATH)
+            m = c["path"].search(p) if c.get("path") is not None else None
+            if m:
+                hit(c["id"], p, SEEN_PATH, match=m.group(0).strip("/._-"))
             if c["id"] in case_globs and _any(case_globs[c["id"]], p):
                 hit(c["id"], p, SEEN_OVERLAY)
             if c.get("new_path") is not None and f["status"] == "added" and c["new_path"].search(p):
@@ -847,37 +875,41 @@ def evaluate(inp):
             if unread:
                 continue
             if c.get("added") is not None:
-                for line in f["added"]:
+                for ln, line in zip(f["added_no"], f["added"]):
                     m = c["added"].search(line)
                     if m:
-                        hit(c["id"], p, f"adds {m.group(0)}: {line}")
+                        hit(c["id"], p, f"adds {m.group(0)}: {line}", line=ln, match=m.group(0))
                         break
             if c.get("removed") is not None:
-                for line in f["removed"]:
+                for ln, line in zip(f["removed_no"], f["removed"]):
                     m = c["removed"].search(line)
                     if m:
-                        hit(c["id"], p, f"removes {line}")
+                        hit(c["id"], p, f"removes {line}", line=ln, match=m.group(0), side="old")
                         break
         if is_test or is_doc or unread:
             continue
-        for line in f["added"]:
+        for ln, line in zip(f["added_no"], f["added"]):
             if partners:
                 for rx in partners:
-                    if rx.search(line):
-                        hit("msg-webhooks", p, f"names a partner: {line}")
+                    m = rx.search(line)
+                    if m:
+                        hit("msg-webhooks", p, f"names a partner: {line}", line=ln, match=m.group(0))
             schema = bool(SCHEMA_PATH.search(p))
             m = personal.search(line) if schema else None
             if m:
-                hit("privacy-new-data", p, f"a personal-data field ({m.group(0)}): {line}")
+                hit("privacy-new-data", p, f"a personal-data field ({m.group(0)}): {line}", line=ln, match=m.group(0))
             for rx in personal_extra:
-                if not rx.search(line):
+                m = rx.search(line)
+                if not m:
                     continue
                 if schema:
-                    hit("privacy-new-data", p, f"a sensitive field the overlay names: {line}")
+                    hit("privacy-new-data", p, f"a sensitive field the overlay names: {line}", line=ln, match=m.group(0))
                 elif LOG_CALL.search(line):
-                    hit("privacy-logs", p, f"logs or sends a sensitive field the overlay names: {line}")
-            if LOG_CALL.search(line) and personal.search(line):
-                hit("privacy-logs", p, f"logs or sends a personal field: {line}")
+                    hit("privacy-logs", p, f"logs or sends a sensitive field the overlay names: {line}", line=ln,
+                        match=m.group(0))
+            m = personal.search(line)
+            if LOG_CALL.search(line) and m:
+                hit("privacy-logs", p, f"logs or sends a personal field: {line}", line=ln, match=m.group(0))
 
     # the base's test helpers, and its integration test files that declare a
     # test: given (tests), or read from the repo at the base

@@ -50,6 +50,7 @@ export interface CallRecord {
   by: string | null
   via: string | null
   labelled_at: string | null
+  source: "outcome" | "owner" | null
   note: string | null
   result: Result | null
   class: "floor-caught" | "score-decided" | null
@@ -76,6 +77,8 @@ export type Row = CallRecord | TimeoutRecord
 
 export interface Tally {
   matches: number
+  matches_outcome: number
+  matches_owner: number
   score_decided_caught: number
   floor_caught: number
   correct_blocks: number

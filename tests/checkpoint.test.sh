@@ -1162,323 +1162,70 @@ _lb_call() { # <product> <repo> <pr> <head> <days ago> <call> <outcome|outcome~ 
      outcome: $o, happened: ({land: "landed unchanged", ask: "landed after changes", block: "closed"}[$o]),
      final: $final, evidence: [], merged_at: (if $final then null else $at end), merged_head: (if $final then null else $h end)}' >> "$f"
 }
-_lb_decisions() { jq -sc '[.[] | select(.kind == "decision")]' "$T/inbox/bundled.jsonl" 2>/dev/null || echo '[]'; }
+_lb_decisions() { [ -f "$T/inbox/bundled.jsonl" ] || { echo '[]'; return 0; }; jq -sc '[.[] | select(.kind == "decision")]' "$T/inbox/bundled.jsonl"; }
 
-# THE CARD: one per product per day, grouped under the product's key, every
-# call made before today that has an outcome and was on no card - the whole
-# backlog on the first one - each prefilled. A landed call does not wait out
-# its 14 days; a call still open, or made today, waits. Recorded as a card
-# line; a second tick the same day files nothing.
-test_label_card_is_one_per_product_per_day_grouped_and_prefilled() {
-  _lb_ws
-  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 2 block block
-  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 1 ask land
-  _lb_call bundle gadget 446 "$(printf 'c%.0s' {1..40})" 1 land ask
-  _lb_call bundle widget 447 "$(printf 'd%.0s' {1..40})" 1 land -        # still open: waits
-  _lb_call bundle widget 448 "$(printf 'e%.0s' {1..40})" 0 land land     # today: tomorrow's card
-  _lb_call bundle widget 449 "$(printf '1%.0s' {1..40})" 1 land 'land~'  # landed, a revert could still come: on it
-  _lb_call lone lone 9 "$(printf 'f%.0s' {1..40})" 1 ask block
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  local d card
-  d="$(_lb_decisions)"
-  assert_eq "$(jq length <<<"$d")" 2 || { jq . <<<"$d"; rm -rf "$T"; return 1; }
-  card="$(jq -c 'map(select(.group_key == "checkpoint-labels:bundle")) | .[0]' <<<"$d")"
-  assert_eq "$(jq -r '"\(.asker) \(.to) \(.recommended) \(.options[0].label)"' <<<"$card")" "checkpoint owner 1 Yes, as shown" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r .title <<<"$card")" "Risk check review, $(LC_ALL=C date +'%-d %b'): 4 bundle PRs" || { rm -rf "$T"; return 1; }
-  jq -e '(.choice | length) > 0 and (.if_ignored | length) > 0 and all(.options[]; (.effect | length) > 0)' <<<"$card" >/dev/null \
-    || { echo "the card lacks its fields"; jq . <<<"$card"; rm -rf "$T"; return 1; }
-  local h; h="$(jq -r .happened <<<"$card")"
-  assert_contains "$h" "$(printf 'Closed without merging - 1:\n- widget#444 - would have blocked it')" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "$(printf 'Merged after changes - 1:\n- gadget#446 - would have let it through')" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "$(printf 'Would have ASKED you first - 1, merged without changes:\n- widget#445')" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "Would have let through - 1, merged without changes: widget#449" || { echo "$h"; rm -rf "$T"; return 1; }
-  # the context keeps each call in full: its head, score and outcome
-  assert_contains "$(jq -r .context <<<"$card")" "widget#444 at aaaaaaaaaaaa: called block (score 30; no floor); closed - prefilled block" || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .context <<<"$card")" "gadget#446 at cccccccccccc: called land" || { rm -rf "$T"; return 1; }
-  case "$h" in *"#447"*|*"#448"*) echo "an open or today's call is on the card: $h"; rm -rf "$T"; return 1 ;; esac
-  assert_eq "$(jq -r '"\(.day) \(.id) \([.calls[] | "\(.pr)=\(.outcome)"] | join(","))"' <(_lb_cards bundle))" \
-    "$(date +%F) $(jq -r .id <<<"$card") 444=block,445=land,446=ask,449=land" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r '.calls[0].pr' <(_lb_cards lone))" 9 || { rm -rf "$T"; return 1; }
-  # once a day: the second tick files nothing, the card stays one
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_decisions | jq length)" 2 || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 1 || { rm -rf "$T"; return 1; }
-  # the list shows the product's cards as one group
-  local l; l="$(_decide_list --json --workspace bundled)"
-  assert_eq "$(jq -r 'select(.group_key == "checkpoint-labels:bundle") | .group.count' <<<"$l")" 1 || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
 _lb_cards() { jq -c 'select(.kind == "card")' "$T/.cel/checkpoint/$1.jsonl"; }
 
-# THE CARD READS IN PLAIN WORDS: one sentence with the counts first, then the
-# PRs grouped by what the check would have done and what happened; the group
-# it would have let through and that merged unchanged is one line of refs.
-# Nothing the owner reads - title, what happened, the choice, the options, if
-# ignored - holds an internal word, a rule id or a commit hash; the context
-# keeps the full detail. The body, with the choice and if-ignored, fits what
-# Focus Flow shows of a card, so no PR is cut off a phone.
-test_label_card_reads_in_plain_words_grouped_with_the_counts_first() {
-  local inp card h reads w c
-  inp="$(_ck_card25)"; card="$(_lb card <<<"$inp")" || return 1
-  h="$(jq -r .happened <<<"$card")"
-  assert_eq "$(jq -r .title <<<"$card")" "Risk check review, 8 Dec: 25 bundle PRs" || return 1
-  assert_eq "$(sed -n 1p <<<"$h")" "The risk check only watches for now; it stopped nothing. On 25 bundle PRs from 7 Dec it would have blocked 6, asked you first on 10 and let 9 through. All 25 merged without changes." || return 1
-  assert_eq "$(grep -E '^(Would|Asked|Reverted|Closed|Merged)' <<<"$h" | sed 's/:.*//' | paste -sd'|')" \
-    "Would have BLOCKED - 6, all merged without changes|Would have ASKED you first - 10, all merged without changes|Would have let through - 9, all merged without changes" || return 1
-  # a row a PR in the two groups it would have stopped: the ref, the title, why in plain words
-  assert_eq "$(grep -c '^- widget#' <<<"$h")" 16 || return 1
-  assert_contains "$h" "- widget#406 Settings page gets a dark scheme - agent and risk rules, UI changed without QA" || return 1
-  assert_contains "$h" "- widget#404 Deploy script waits for the health probe - no test covers it, a large change" || return 1
-  # where the check and what happened agree: one line of refs
-  assert_eq "$(grep '^Would have let through' <<<"$h")" \
-    "Would have let through - 9, all merged without changes: widget#425, #424, #423, #422, #421, #420, #419, #418, #417" || return 1
-  assert_eq "$(jq -r .choice <<<"$card")" \
-    "$(printf '%s\n%s' 'Were these 25 merges fine as they went?' 'To answer one by one, type e.g. "widget#406 block, the rest fine" (block, ask or fine for each).')" || return 1
-  assert_eq "$(jq -r '[.options[] | "\(.label): \(.effect)"] | join(" | ")' <<<"$card")" \
-    "Yes, all fine: the check learns it was too cautious on 16 and right on 9 | Skip this card: nothing is learned from these PRs, and they are not asked again" || return 1
-  assert_eq "$(jq -r .if_ignored <<<"$card")" "Nothing is learned from these PRs, and they are not asked again." || return 1
-  reads="$(_ck_card_reads "$card")"
-  for w in record-only prefilled floor floors gate gates label labels labelled unlabelled call calls called; do
-    ! grep -qiw -- "$w" <<<"$reads" || { echo "the card says '$w': $(grep -iw -- "$w" <<<"$reads" | head -n 2)"; return 1; }
-  done
-  while IFS= read -r c; do
-    ! grep -qF -- "$c" <<<"$reads" || { echo "the card shows the rule id or head $c"; return 1; }
-  done < <(jq -r '.calls[] | (.floors[].case, .signals[], .head[0:7])' <<<"$inp" | sort -u)
-  ! grep -qE '[0-9a-f]{12}' <<<"$reads" || { echo "the card shows a commit hash"; return 1; }
-  assert_contains "$(jq -r .context <<<"$card")" \
-    "widget#401 at c0ffee401d00: called block (score 65; ship-rules); landed unchanged - prefilled land" || return 1
-  assert_eq "$(grep -o '#4[0-9][0-9]' <<<"$h" | sort -u | wc -l)" 25 || return 1
-  [ "$(jq -r '(.happened | length) + (.choice | length) + (.if_ignored | length) + 28' <<<"$card")" -le 2000 ] \
-    || { echo "the card is longer than Focus Flow shows"; return 1; }
-}
-
-# A LONG CARD STILL FITS: titles are cut shorter, then the reasons dropped,
-# and past that each group is one line of refs - with every PR on it still.
-test_label_card_fits_a_phone_card_however_many_prs() {
-  local inp card h
-  inp="$(_ck_card25 | jq -c '.calls += ([.calls[] | .pr += 100] + [.calls[] | .pr += 200] | map(.id = "widget#\(.pr)@\(.head)"))')"
-  card="$(_lb card <<<"$inp")" || return 1
-  h="$(jq -r .happened <<<"$card")"
-  assert_eq "$(grep -o '#[456][0-9][0-9]' <<<"$h" | sort -u | wc -l)" 75 || { echo "$h"; return 1; }
-  assert_contains "$h" "Would have BLOCKED - 18, all merged without changes: widget#606, #605," || { echo "$h"; return 1; }
-  [ "$(jq -r '(.happened | length) + (.choice | length) + (.if_ignored | length) + 28' <<<"$card")" -le 2000 ] \
-    || { echo "the card is longer than Focus Flow shows"; return 1; }
-}
-
-# NO CARD ASKS ABOUT WHAT IT DOES NOT SHOW. Three hundred calls are more than
-# a phone card holds even as bare refs: the card takes the oldest that fit,
-# names them (`shown`), says how many wait for the next card, and counts only
-# those in its title, its first sentence and its context. Every PR it names
-# as shown is inside the 2,000 characters Focus Flow shows, and no other is.
-test_label_card_too_long_for_a_phone_shows_what_fits_and_says_how_many_wait() {
-  local inp card n body
-  inp="$(_ck_card25 | jq -c '.calls = [range(0; 12) as $k | .calls[] | .pr += $k * 100 | .id = "widget#\(.pr)@\(.head)"]')"
-  assert_eq "$(jq '.calls | length' <<<"$inp")" 300 || return 1
-  card="$(_lb card <<<"$inp")" || return 1
-  n="$(jq '.shown | length' <<<"$card")"
-  [ "$n" -ge 100 ] && [ "$n" -lt 300 ] || { echo "the card shows $n of 300 calls"; return 1; }
-  assert_eq "$(jq -c .shown <<<"$card")" "$(jq -c --argjson n "$n" '[.calls[0:$n][].id]' <<<"$inp")" || return 1
-  body="$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored' <<<"$card")"
-  [ "${#body}" -le 2000 ] || { echo "the card is ${#body} characters, more than Focus Flow shows"; return 1; }
-  assert_eq "$(grep -oE '#[0-9]+' <<<"${body:0:2000}" | sort -u)" \
-    "$(jq -r '.shown[] | "#" + (split("#")[1] | split("@")[0])' <<<"$card" | sort -u)" || return 1
-  assert_eq "$(jq -r '.happened | split("\n\n") | last' <<<"$card")" "$((300 - n)) more PRs wait for the next card." || return 1
-  assert_eq "$(jq -r .title <<<"$card")" "Risk check review, 8 Dec: $n bundle PRs" || return 1
-  assert_contains "$(jq -r .happened <<<"$card" | sed -n 1p)" "On $n bundle PRs from 7 Dec" || return 1
-  assert_eq "$(jq -r .context <<<"$card" | grep -c ': called ')" "$n" || return 1
-  # a card that fits shows every call, and says nothing of a next one
-  card="$(_ck_card25 | _lb card)" || return 1
-  assert_eq "$(jq '.shown | length' <<<"$card")" 25 || return 1
-  case "$(jq -r .happened <<<"$card")" in *"for the next card"*) echo "a card that fits speaks of a next one"; return 1 ;; esac
-}
-
-# A PR'S TITLE IS SHOWN AS PLAIN WORDS, WHATEVER IT HOLDS. Whoever opens a PR
-# writes its title, and the card is drawn as markdown in Focus Flow and with
-# live links on the dashboard: a title carrying a link, a mention, an escape
-# sequence, code ticks, a right-to-left override, an image tag, emphasis, a
-# character entity or a zero-width space is shown with none of them. A title
-# of nothing but markup is no title.
-test_label_card_shows_a_hostile_pr_title_as_plain_words() {
-  local inp card
-  inp="$(_ck_card25 | jq -c --arg t "$(_ck_hostile_title)" '.calls[5].title = $t')"
-  card="$(_lb card <<<"$inp")" || return 1
-  _ck_no_markup "$(_ck_card_reads "$card")" "the card" || return 1
-  assert_contains "$(jq -r .happened <<<"$card" | grep '^- widget#406 ')" "- widget#406 click me evil.example/x everyone" || return 1
-  card="$(jq -c '.calls |= [.[5]]' <<<"$inp" | _lb card)" || return 1
-  assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#406 "click me evil.example/x everyone 31mred code txt.exe img src=x onerror=alert 1…" it would have blocked it (agent and risk rules, UI changed without QA), and the PR merged without changes.' || return 1
-  card="$(jq -c '.calls |= [.[5]] | .calls[0].title = "**[]()** `` <>"' <<<"$inp" | _lb card)" || return 1
-  assert_contains "$(jq -r .happened <<<"$card")" "On widget#406 it would have blocked it" || return 1
-}
-
-# ONE PR IS A SENTENCE, NOT A TABLE. Its title is shown when the call knows
-# it and left out when it does not.
-test_label_card_of_one_pr_is_a_sentence_with_its_title_when_known() {
-  local inp card
-  inp="$(_ck_card25 | jq -c '.calls |= [.[6]]')"
-  card="$(_lb card <<<"$inp")" || return 1
-  assert_eq "$(jq -r .title <<<"$card")" "Risk check review, 8 Dec: 1 bundle PR" || return 1
-  assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#407 "Suite runner frees its lock when the results cannot be written" it would have asked you first (UI changed without QA), and the PR merged without changes.' || return 1
-  assert_eq "$(jq -r .choice <<<"$card")" "$(printf '%s\n%s' 'Was that merge fine as it went?' 'To say otherwise, type e.g. "widget#407 block" (block, ask or fine).')" || return 1
-  assert_eq "$(jq -r '[.options[].label] | join("|")' <<<"$card")" "Yes, fine|Skip this card" || return 1
-  card="$(jq -c '.calls[0].title = null' <<<"$inp" | _lb card)" || return 1
-  assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#407 it would have asked you first (UI changed without QA), and the PR merged without changes.' || return 1
-}
-
-# ANYTHING UNUSUAL IS NAMED AND FIRST: a call asked again (after a revert, or
-# because the last answer was unclear), a PR reverted, closed without merging
-# or merged after changes each has its own group above the ones that merged
-# unchanged, and its row says what the check would have done.
-test_label_card_names_the_unusual_groups_first() {
-  local inp card h
-  inp="$(_ck_card25 | jq -c '
-    .calls[0] += {outcome: "block", happened: "reverted",
-                  relabel: {card_day: "2026-12-06", outcome: "land", happened: "landed unchanged", label: "land"}}
-    | .calls[7] += {again: true}
-    | .calls[20] += {outcome: "block", happened: "reverted"}
-    | .calls[1] += {outcome: "block", happened: "closed"}
-    | .calls[21] += {outcome: "ask", happened: "landed after changes"}
-    | .calls[8] += {outcome: "ask", happened: "landed after changes"}')"
-  card="$(_lb card <<<"$inp")" || return 1
-  h="$(jq -r .happened <<<"$card")"
-  assert_eq "$(grep -E '^(Would|Asked|Reverted|Closed|Merged)' <<<"$h" | sed 's/:.*//' | paste -sd'|')" \
-    "Asked again after a revert - 1|Asked again, your last answer was unclear - 1|Reverted after merging - 1|Closed without merging - 1|Merged after changes - 2|Would have BLOCKED - 4, all merged without changes|Would have ASKED you first - 8, all merged without changes|Would have let through - 7, all merged without changes" \
-    || { echo "$h"; return 1; }
-  assert_contains "$(sed -n 1p <<<"$h")" "20 merged without changes, 2 merged after changes, 1 was closed without merging and 2 were reverted after merging." || return 1
-  assert_contains "$(grep '^- widget#401 ' <<<"$h")" 'would have blocked it (agent and risk rules); on the 6 Dec card it had merged without changes and you answered "fine"' || { echo "$h"; return 1; }
-  assert_contains "$(grep '^- widget#408 ' <<<"$h")" "would have asked you first (no test covers it, a large change); it merged without changes" || { echo "$h"; return 1; }
-  assert_contains "$(grep '^- widget#421 ' <<<"$h")" "would have let it through" || { echo "$h"; return 1; }
-  assert_contains "$(grep '^- widget#402 ' <<<"$h")" "would have blocked it (UI changed without QA, invoices and receipts)" || { echo "$h"; return 1; }
-  assert_eq "$(grep -c -E '^- widget#(409|422) .* - would have ' <<<"$h")" 2 || { echo "$h"; return 1; }
-  assert_contains "$(jq -r .choice <<<"$card")" "Did these 25 PRs end as they should have?" || return 1
-  assert_eq "$(jq -r '.options[0] | "\(.label): \(.effect)"' <<<"$card")" \
-    "Yes, as shown: the check learns it was too cautious on 13, right on 10 and too easy on 2; merged after changes counts as should have asked, closed or reverted as should have blocked" || return 1
-  assert_contains "$(jq -r .if_ignored <<<"$card")" "A PR asked again after a revert keeps the answer you gave before, if any." || return 1
-}
-
-# A PR'S TITLE IS ON ITS ROW WHEN KNOWN: a call recorded with one shows it; a
-# call from before titles were recorded gets its from the forge - one list a
-# repo, not a read a PR - and the title is kept beside the calls (a line of
-# kind "title"). A PR the forge does not name has a row without a title and
-# the card is filed all the same; when its title can be read later, the open
-# card is rewritten with it, in place.
-test_label_card_shows_a_pr_title_when_known_and_files_without_it() {
-  _nd_ws
-  local f="$T/.cel/checkpoint/bundle.jsonl" h pr='"author":{"login":"fleetbot"},"isDraft":false,"mergeable":"MERGEABLE","state":"MERGED","mergedAt":"2026-12-07T12:00:00Z","headRefOid":"x","headRefName":"feature","baseRefName":"main"'
-  printf '#!/usr/bin/env bash\necho "$@" >> %q\n[ "$1 $2" = "pr list" ] || exit 1\ncat %q\n' "$T/gh.log" "$T/prs.json" > "$T/gh"
-  printf '[{"number":52,"title":"Export keeps every currency",%s}]\n' "$pr" > "$T/prs.json"
-  _nd_call 51 2026-12-07T10:00:00Z ask; _nd_outcome 51 land "landed unchanged" false 2026-12-07T11:00:00Z
-  _nd_call 52 2026-12-07T11:00:00Z ask; _nd_outcome 52 land "landed unchanged" false 2026-12-07T12:00:00Z
-  _nd_call 53 2026-12-07T12:00:00Z block; _nd_outcome 53 land "landed unchanged" false 2026-12-07T13:00:00Z
-  jq -c 'if .kind == "call" and .pr == 51 then .title = "Sign-in remembers the workspace" else . end' "$f" > "$f.new" && mv "$f.new" "$f"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  h="$(_lb_decisions | jq -r 'last | .happened')"
-  assert_contains "$h" "- widget#51 Sign-in remembers the workspace" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "- widget#52 Export keeps every currency" || { echo "$h"; rm -rf "$T"; return 1; }
-  grep -qx -- '- widget#53' <<<"$h" || { echo "no row for the PR the forge did not name: $h"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "title") | [.repo, .pr, .title]' "$f")" '["widget",52,"Export keeps every currency"]' || { rm -rf "$T"; return 1; }
-  # one list for the repo, of what changed since the day before the calls
-  assert_eq "$(grep -c '^pr list ' "$T/gh.log")" 1 || { cat "$T/gh.log"; rm -rf "$T"; return 1; }
-  assert_contains "$(grep '^pr list ' "$T/gh.log")" "--state all --search updated:>=2026-12-06 --limit 300" || { cat "$T/gh.log"; rm -rf "$T"; return 1; }
-  # the next pass: the card reads the same, so it is left alone
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -s 'map(select(.kind == "update")) | length' "$T/inbox/bundled.jsonl")" 0 || { rm -rf "$T"; return 1; }
-  # the forge names the third PR now: the same card gets its title
-  printf '[{"number":53,"title":"Rework the billing page",%s}]\n' "$pr" > "$T/prs.json"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_decisions | jq length)" 1 || { rm -rf "$T"; return 1; }
-  assert_contains "$(decide_open_json bundled | jq -r 'select(.asker == "checkpoint") | .happened')" "- widget#53 Rework the billing page" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -s 'map(select(.kind == "update")) | length' "$T/inbox/bundled.jsonl")" 1 || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-# AN OPEN CARD FROM BEFORE IS REWRITTEN, NOT FILED AGAIN: a card an older
-# release filed (machine lines, "Confirm all") and still unanswered becomes
-# the plain one under the same decision - one card for the product and day,
-# its id kept, so its answer still labels its calls. A pass that finds it
-# reading the same writes nothing.
-test_label_open_card_from_before_is_rewritten_in_place_not_filed_again() {
-  _nd_ws
-  local f="$T/.cel/checkpoint/bundle.jsonl" id open old="Label the risk checkpoint's calls: bundle, 2026-12-08 (2 calls)"
-  _nd_call 61 2026-12-07T10:00:00Z block; _nd_outcome 61 land "landed unchanged" false 2026-12-07T11:00:00Z
-  _nd_call 62 2026-12-07T11:00:00Z land; _nd_outcome 62 land "landed unchanged" false 2026-12-07T12:00:00Z
-  id="$(_decide_locked bundled _decide_ask_write bundled checkpoint "$old" "$(jq -nc --arg t "$old" '
+# A CARD FILED BEFORE THIS RELEASE, with the calls <pr>... on it, as the daily
+# card filed them: its decision (open, with its old options) and its card line.
+# Prints the card's id. Each call's outcome is the one it has so far.
+_lb_legacy() { # <product> <pr>...
+  local product="$1"; shift
+  local f="$T/.cel/checkpoint/$product.jsonl" title id calls
+  title="Risk check review, 8 Dec: $# $product PRs"
+  calls="$(jq -sc --argjson prs "$(printf '%s\n' "$@" | jq -sc .)" '
+    (map(select(.kind == "outcome")) | INDEX(.id)) as $o
+    | [.[] | select(.kind == "call" and ((.pr as $p | $prs | index($p)) != null))
+       | {id, repo, pr, head, outcome: ($o[.id].outcome // null), happened: ($o[.id].happened // null)}]' "$f")"
+  id="$(_decide_locked bundled _decide_ask_write bundled checkpoint "$title" "$(jq -nc --arg t "$title" '
     {title: $t, recommended: 1, context: "the old context", blocks: "", asker: "checkpoint", message: $t, prs: [], topic: "owner",
-     options: [{label: "Confirm all", tradeoff: "", effect: "each call is labelled with its prefilled outcome and counts toward the gate"},
-               {label: "Leave them unlabelled", tradeoff: "", effect: "none of these calls get a label from this card, and they are not asked again"}],
-     happened: "The risk checkpoint (record-only) made 2 calls on bundle\u0027s PRs (2026-12-07).\nwidget#61 at 000000000000: called block (score 20; no floor); landed unchanged - prefilled land",
-     choice: "Are these the right outcomes for the checkpoint to learn from?",
-     if_ignored: "These calls stay unlabelled and never count toward the gate; they are not asked again.",
-     group_key: "checkpoint-labels:bundle"}')" 2>/dev/null)"
-  [ -n "$id" ] || { echo "the old card was not filed"; rm -rf "$T"; return 1; }
-  jq -nc --arg id "$id" --arg a "$(_nd_id 61)" --arg b "$(_nd_id 62)" --arg t "$old" '
-    {kind: "card", id: $id, day: "2026-12-08", at: "2026-12-08T08:00:00Z", workspace: "bundled", product: "bundle", title: $t,
-     calls: [$a, $b | {id: ., repo: "widget", pr: (split("#")[1] | split("@")[0] | tonumber), head: split("@")[1],
-                       outcome: "land", happened: "landed unchanged"}]}' >> "$f"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_decisions | jq length)" 1 || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 1 || { rm -rf "$T"; return 1; }
-  open="$(decide_open_json bundled | jq -c 'select(.asker == "checkpoint")')"
-  assert_eq "$(jq -r '"\(.id) | \(.title) | \([.options[].label] | join(", "))"' <<<"$open")" \
-    "$id | Risk check review, 8 Dec: 2 bundle PRs | Yes, all fine, Skip this card" || { echo "$open"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$open")" "$(printf 'Would have BLOCKED - 1, merged without changes:\n- widget#61')" || { rm -rf "$T"; return 1; }
-  case "$(jq -r '[.happened, .choice, .if_ignored] | join(" ")' <<<"$open")" in
-    *prefilled*|*record-only*) echo "the open card still reads as the old one"; rm -rf "$T"; return 1 ;; esac
-  assert_eq "$(jq -s 'map(select(.kind == "update")) | length' "$T/inbox/bundled.jsonl")" 1 || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -s 'map(select(.kind == "update")) | length' "$T/inbox/bundled.jsonl")" 1 || { echo "a card reading the same was written again"; rm -rf "$T"; return 1; }
-  _nd_answer "widget#61 block, the rest fine" || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_nd_labels)" "61 block,62 land" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "label") | .card' "$f" | sort -u)" "$id" || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
+     options: [{label: "Yes, all fine", tradeoff: "", effect: "each call takes its outcome"},
+               {label: "Skip this card", tradeoff: "", effect: "nothing is learned"}],
+     happened: "old happened", choice: "old choice", if_ignored: "old", group_key: "checkpoint-labels:bundle"}')" 2>/dev/null)"
+  jq -nc --arg id "$id" --arg t "$title" --argjson calls "$calls" \
+    '{kind: "card", id: $id, day: "2026-12-08", at: "2026-12-08T08:00:00Z", workspace: "bundled", product: "bundle", title: $t, calls: $calls}' >> "$f"
+  printf '%s' "$id"
 }
 
-# THE ANSWER WRITES LABELS: the owner confirms with one correction and one
-# skip; each call gets a label line with who answered and how (via), read
-# once. Unlabelled calls - the skipped one, the one still open - count for
-# nothing; the gate's counts come from the labels alone.
-test_label_answer_writes_labels_with_via_and_counts_only_labelled() {
+# THE ANSWER WRITES LABELS, ON A CARD FROM BEFORE: "confirm, except" gives each
+# call its outcome label, with the named corrections and the skip; each label
+# says who answered and how (via), and the answer is read once. The skipped
+# call is left unlabelled.
+test_label_answer_writes_labels_with_via() {
   _lb_ws
-  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 1 block block
-  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 1 ask land
-  _lb_call bundle widget 446 "$(printf 'c%.0s' {1..40})" 1 land land data-bulk
-  _lb_call bundle widget 449 "$(printf 'd%.0s' {1..40})" 1 land land
-  _lb_call bundle widget 450 "$(printf 'e%.0s' {1..40})" 1 land -
+  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 1 block "block~"
+  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 1 ask "ask~"
+  _lb_call bundle widget 446 "$(printf 'c%.0s' {1..40})" 1 land "land~" data-bulk
+  _lb_call bundle widget 449 "$(printf 'd%.0s' {1..40})" 1 land "land~"
+  local id f="$T/.cel/checkpoint/bundle.jsonl"; id="$(_lb_legacy bundle 444 445 446 449)"
+  _decide_answer_record "$(_decide_find "$id")" geoff 1 "confirm, except widget#446 block, #449 skip" "" '{"via":"dashboard"}' \
+    >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  local id rec; id="$(_lb_cards bundle | jq -r .id)"
-  rec="$(_decide_find "$id")"
-  [ -n "$rec" ] || { echo "no open card $id"; rm -rf "$T"; return 1; }
-  _decide_answer_record "$rec" geoff 1 "confirm, except widget#446 block, #449 skip" "" '{"via":"dashboard"}' >/dev/null 2>&1 \
-    || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.by) \(.via) \(.card)"' "$f" | paste -sd,)" \
+    "444 block geoff dashboard $id,445 ask geoff dashboard $id,446 block geoff dashboard $id" || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.by) \(.via) \(.card)"' "$T/.cel/checkpoint/bundle.jsonl" | paste -sd,)" \
-    "444 block geoff dashboard $id,445 land geoff dashboard $id,446 block geoff dashboard $id" || { rm -rf "$T"; return 1; }
-  # read once
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -s 'map(select(.kind == "label")) | length' "$T/.cel/checkpoint/bundle.jsonl")" 3 || { rm -rf "$T"; return 1; }
-  local c; c="$( cd "$T" && cmd_checkpoint_labels --product bundle --json )" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r '.[0] | .window as $w | "\(.calls) \(.labelled) \(.unlabelled) \($w.matches) \($w.cautious_misses) \($w.unsafe_misses) \($w.score_decided_caught) \($w.floor_caught) \($w.correct_blocks)"' <<<"$c")" \
-    "5 3 2 1 1 1 1 0 1" || { jq -c '.[0] | del(.rows)' <<<"$c"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r '.[0].rows[] | select(.pr == 446) | "\(.result) \(.class)"' <<<"$c")" "unsafe floor-caught" || { rm -rf "$T"; return 1; }
-  local txt; txt="$( cd "$T" && cmd_checkpoint_labels --product bundle )" || { rm -rf "$T"; return 1; }
-  assert_contains "$txt" "3 labelled, 2 unlabelled" || { rm -rf "$T"; return 1; }
-  assert_contains "$txt" "widget#449 at dddddddddddd  called land  landed unchanged (land)  unlabelled" || { echo "$txt"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -s 'map(select(.kind == "label")) | length' "$f")" 3 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# "SKIP THIS CARD", OR A DROPPED CARD, LABELS NOTHING - and those
-# calls are not asked again.
+# "SKIP THIS CARD" ON A CARD FROM BEFORE LABELS NOTHING, AND ITS CALL IS NOT
+# ASKED AGAIN. The call landed unchanged under a money signal, so the check
+# would ask about it: the skip is what keeps it from coming back. The owner
+# answers before the first labelling step, which withdraws the old daily card.
 test_label_unlabelled_answer_and_drop_label_nothing() {
   _lb_ws
-  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 1 block block
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  _decide_answer_record "$(_decide_find "$(_lb_cards bundle | jq -r .id)")" geoff 0 2 "" '{"via":"shell"}' >/dev/null 2>&1 \
+  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 1 block "land~" money-charge
+  local id; id="$(_lb_legacy bundle 444)"
+  _decide_answer_record "$(_decide_find "$id")" geoff 0 2 "" '{"via":"shell"}' >/dev/null 2>&1 \
     || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -s 'map(select(.kind == "label")) | length' "$T/.cel/checkpoint/bundle.jsonl")" 0 || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r 'select(.kind == "answer") | "\(.answer) \(.labelled) \(.via)"' "$T/.cel/checkpoint/bundle.jsonl")" \
     "Skip this card 0 shell" || { rm -rf "$T"; return 1; }
   assert_eq "$(_lb_cards bundle | wc -l)" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq '[.[] | select(.title | startswith("Risk check: "))] | length')" 0 \
+    || { echo "the skipped call was asked again"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1551,28 +1298,46 @@ test_label_answer_text_labels_only_what_it_says() {
   assert_eq "$(_lb_answer 'not fine')" " | unclear: " || return 1
 }
 
+# A PRODUCT'S QUESTIONS SHARE A GROUP, NEVER A BUTTON: each option names its PR,
+# so the dashboard (which answers a group with one click only where every member
+# has an option of exactly that label) cannot label one PR from another's card.
+# An option's words label the calls of the PR it names, with or without the
+# prefix; a prefix naming a PR not on the card labels nothing.
+test_label_questions_of_two_prs_share_no_option_and_an_option_labels_only_its_pr() {
+  local a b
+  a="$(_ck_ask_input 12 "First PR" | _lb ask)" || return 1
+  b="$(_ck_ask_input 13 "Second PR" | _lb ask)" || return 1
+  assert_eq "$(jq -r .group_key <<<"$a")" "$(jq -r .group_key <<<"$b")" || return 1
+  assert_eq "$(jq -n --argjson a "$a" --argjson b "$b" '[$a.options[].label] - ([$a.options[].label] - [$b.options[].label]) | length')" 0 || return 1
+  assert_eq "$(_lb_answer 'w#2: Block - it should not have merged')" "w#2=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'W#3: Land - it was fine')" "w#3=land | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#2: Skip this PR')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#9: Block - it should not have merged')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'Block - it should not have merged')" "w#1=block w#2=block w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'w#2: block it')" "w#2=block | unclear: " || return 1
+}
+
 # A NAMED CALL WITH NO CLEAR LABEL IS SAID AND ASKED AGAIN: the answer's line
-# names it, it stays unlabelled, and the next day's card asks it again - once.
+# names it, it stays unlabelled, and it gets its own question - once.
 test_label_unclear_call_is_noted_and_asked_again_next_card() {
   _lb_ws
-  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 2 block block
-  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 2 ask land
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  _decide_answer_record "$(_decide_find "$(_lb_cards bundle | jq -r .id)")" geoff 1 \
+  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 2 block "block~"
+  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 2 ask "land~"
+  local id f="$T/.cel/checkpoint/bundle.jsonl"; id="$(_lb_legacy bundle 444 445)"
+  _decide_answer_record "$(_decide_find "$id")" geoff 1 \
     "#444 block, #445 should not be land" "" '{"via":"core"}' >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  local f="$T/.cel/checkpoint/bundle.jsonl"
   assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.via)"' "$f")" "444 block core" || { rm -rf "$T"; return 1; }
   assert_contains "$(jq -r 'select(.kind == "answer") | .note' "$f")" "no clear label for widget#445" || { rm -rf "$T"; return 1; }
-  # the next day: today's card is moved to yesterday, as a day passing would
-  jq -c --arg y "$(date -d yesterday +%F)" 'if .kind == "card" then .day = $y else . end' "$f" > "$f.new" && mv "$f.new" "$f"
+  assert_eq "$(_lb_decisions | jq '[.[] | select(.title | startswith("Risk check: "))] | length')" 1 \
+    || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '[.[] | select(.title | startswith("Risk check: "))] | last | .title')" "Risk check: widget#445 at " \
+    || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '[.[] | select(.title | startswith("Risk check: "))] | last | .happened')" \
+    "It is asked about again: your last answer gave it no clear label." || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -r '[.calls[].pr] | join(",")' | paste -sd' ')" "444,445 445" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_decisions | jq -r 'last | .happened')" "The risk check only watches for now; it stopped nothing. On widget#445 it would have asked you first, and the PR merged without changes. Asked again: your last answer about it was unclear." || { rm -rf "$T"; return 1; }
-  # and not a third time until that card is answered unclear again
-  jq -c --arg y "$(date -d '-2 days' +%F)" 'if .kind == "card" then .day = $y else . end' "$f" > "$f.new" && mv "$f.new" "$f"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 2 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq '[.[] | select(.title | startswith("Risk check: "))] | length')" 1 \
+    || { echo "the unclear call was asked a second time"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1622,147 +1387,31 @@ _nd_answer() { # <option number | text> - the owner answers the newest card, fro
 }
 _nd_labels() { jq -r 'select(.kind == "label") | "\(.pr) \(.label)"' "$T/.cel/checkpoint/bundle.jsonl" | paste -sd,; }
 
-# A DAY TOO LONG FOR ONE CARD IS SPLIT, AND AN ANSWER LABELS ONLY WHAT WAS
-# SHOWN. Of 300 calls the card holds the oldest that fit a phone card and
-# says how many wait; its line lists exactly those, each inside the 2,000
-# characters Focus Flow shows. "Yes, all fine" labels them and no other. The
-# rest were on no card, so the next day's card shows them.
-test_label_long_day_is_split_and_the_answer_labels_only_what_was_shown() {
-  _nd_ws
-  local f="$T/.cel/checkpoint/bundle.jsonl" d n
-  jq -nc 'range(1001; 1301) as $n | ("widget#\($n)@" + ("\($n)" * 10)) as $id
-    | {kind: "call", id: $id, at: "2026-12-07T10:00:00Z", repo: "widget", pr: $n, head: ($id | split("@")[1]), base: "main",
-       call: (if $n % 3 == 0 then "ask" else "land" end), score: 20, floors: [], mode: "record", rules: "r5"},
-      {kind: "outcome", id: $id, repo: "widget", pr: $n, head: ($id | split("@")[1]), at: "2026-12-08T00:00:00Z",
-       outcome: "land", happened: "landed unchanged", final: true, evidence: [], merged_at: null, merged_head: null}' >> "$f"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  d="$(_lb_decisions | jq -c last)"
-  n="$(_lb_cards bundle | jq '.calls | length')"
-  [ "$n" -ge 100 ] && [ "$n" -lt 300 ] || { echo "the card's line holds $n of 300 calls"; rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -c '[.calls[].pr] | [.[0], .[-1]]')" "[1001,$((1000 + n))]" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored | .[0:2000]' <<<"$d" \
-    | grep -oE '#[0-9]+' | sort -u | wc -l)" "$n" || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$d")" "$((300 - n)) more PRs wait for the next card." || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r .title <<<"$d")" "Risk check review, 8 Dec: $n bundle PRs" || { rm -rf "$T"; return 1; }
-  _nd_answer 1 || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -sc 'map(select(.kind == "label") | .pr) | [length, min, max]' "$f")" "[$n,1001,$((1000 + n))]" || { rm -rf "$T"; return 1; }
-  _nd_clock 2026-12-09T09:00:00Z
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | tail -n 1 | jq -c '[.day, .calls[0].pr, (.calls | length)]')" \
-    "[\"2026-12-09\",$((1001 + n)),$((300 - n))]" || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-# A PR LANDED YESTERDAY IS ON TODAY'S CARD, prefilled with what happened: a
-# land does not wait out the 14 days a revert could still come in. A call
-# still open, or made today, waits - today's is on tomorrow's card, and
-# yesterday's is not asked again.
-test_label_card_holds_yesterdays_landed_calls_prefilled() {
-  _nd_ws
-  local z; z="$(printf '0%.0s' {1..12})"
-  _nd_call 11 2026-12-07T10:00:00Z land; _nd_outcome 11 land "landed unchanged" false 2026-12-07T11:00:00Z
-  _nd_call 12 2026-12-07T12:00:00Z ask; _nd_outcome 12 ask "landed after changes" false 2026-12-07T15:00:00Z
-  _nd_call 13 2026-12-07T13:00:00Z land                       # still open
-  _nd_call 14 2026-12-08T08:00:00Z land; _nd_outcome 14 land "landed unchanged" false 2026-12-08T08:30:00Z
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -r '"\(.day) \([.calls[] | "\(.pr)=\(.outcome)"] | join(","))"')" \
-    "2026-12-08 11=land,12=ask" || { rm -rf "$T"; return 1; }
-  local d; d="$(_lb_decisions | jq -c last)"
-  assert_eq "$(jq -r .title <<<"$d")" "Risk check review, 8 Dec: 2 bundle PRs" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r .happened <<<"$d")" "$(printf '%s\n\n%s\n%s\n\n%s' \
-    "The risk check only watches for now; it stopped nothing. On 2 bundle PRs from 7 Dec it would have asked you first on 1 and let 1 through. 1 merged without changes and 1 merged after changes." \
-    "Merged after changes - 1:" "- widget#12 - would have asked you first" \
-    "Would have let through - 1, merged without changes: widget#11")" || { jq -r .happened <<<"$d"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .context <<<"$d")" \
-    "widget#11 at $z: called land (score 20; no floor); landed unchanged - prefilled land" || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .context <<<"$d")" \
-    "widget#12 at $z: called ask (score 20; no floor); landed after changes - prefilled ask" || { rm -rf "$T"; return 1; }
-  _nd_clock 2026-12-09T09:00:00Z
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -r '"\(.day) \([.calls[] | "\(.pr)=\(.outcome)"] | join(","))"' | tail -n 1)" \
-    "2026-12-09 14=land" || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-# A REVERT ASKS THAT ONE CALL AGAIN: the outcome step's corrective line
-# (block, reverted) puts the reverted call - and nothing else from its card -
-# on the next day's card, prefilled block and saying what the old card
-# prefilled. An answer to the old card given after the revert labels the
-# rest but not the reverted call; the relabel card's answer labels it, once.
-test_label_revert_reasks_only_that_call() {
-  _nd_ws
-  local z; z="$(printf '0%.0s' {1..12})"
-  _nd_call 21 2026-12-07T10:00:00Z land; _nd_outcome 21 land "landed unchanged" false 2026-12-07T11:00:00Z
-  _nd_call 22 2026-12-07T11:00:00Z ask; _nd_outcome 22 ask "landed after changes" false 2026-12-07T12:00:00Z
-  _nd_call 23 2026-12-07T12:00:00Z block; _nd_outcome 23 block closed true
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -r '[.calls[].pr] | join(",")')" "21,22,23" || { rm -rf "$T"; return 1; }
-  _nd_outcome 21 block reverted true 2026-12-07T11:00:00Z   # reverted before the card is answered
-  _nd_answer 1 || { rm -rf "$T"; return 1; }                  # Confirm all, on the old card
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_nd_labels)" "22 ask,23 block" || { rm -rf "$T"; return 1; }
-  local a; a="$(jq -c 'select(.kind == "answer")' "$T/.cel/checkpoint/bundle.jsonl")"
-  assert_eq "$(jq -r '"\(.labelled) \(.changed | join(","))"' <<<"$a")" "2 $(_nd_id 21)" || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .note <<<"$a")" "reverted since this card: widget#21" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 1 || { rm -rf "$T"; return 1; }
-  _nd_clock 2026-12-09T09:00:00Z
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | tail -n 1 | jq -r '"\(.day) \([.calls[] | "\(.pr)=\(.outcome):\(.relabel)"] | join(","))"')" \
-    "2026-12-09 21=block:true" || { rm -rf "$T"; return 1; }
-  local d; d="$(_lb_decisions | jq -c last)"
-  assert_eq "$(jq -r .title <<<"$d")" "Risk check review, 9 Dec: 1 bundle PR" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r .happened <<<"$d")" "The risk check only watches for now; it stopped nothing. On widget#21 it would have let it through, and the PR was reverted after merging. Asked again: on the 8 Dec card it had merged without changes. Your new answer replaces that one." || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .context <<<"$d")" "widget#21 at $z: called land (score 20; no floor); reverted - prefilled block (asked again: on the 2026-12-08 card it was landed unchanged, prefilled land, and it has since been reverted; this label replaces any earlier one)" || { rm -rf "$T"; return 1; }
-  _nd_answer 1 || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_nd_labels)" "22 ask,23 block,21 block" || { rm -rf "$T"; return 1; }
-  _nd_clock 2026-12-10T09:00:00Z
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 2 || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-# THE WHOLE ROUND, FROM THE FORGE AND GIT: a PR merged today is on
-# tomorrow's card, prefilled land, and confirmed it is labelled land. A
-# revert of its merge is a corrective outcome line the same hour; the next
-# day's card asks that call again, prefilled block, saying it was labelled
-# land; confirmed, the gate counts block, the latest label.
-test_label_landed_pr_is_on_the_next_card_and_a_revert_relabels_it() {
+# THE WHOLE ROUND, FROM THE FORGE AND GIT: a PR that merged unchanged gets no
+# question and no label while its outcome can still change; a revert of its
+# merge is a corrective outcome, final at once, and labels the call block from
+# its outcome - no card, and no answer from the owner.
+test_label_landed_pr_is_labelled_from_its_outcome_and_a_revert_relabels_it() {
   _ck_git_ws "src/app.ts=export const app = 2;"
   export CEL_INBOX_DIR="$T/inbox" TZ=UTC; mkdir -p "$CEL_INBOX_DIR"
-  local W="$T/work" squash t0="$EPOCHSECONDS" id
+  local W="$T/work" squash t0="$EPOCHSECONDS"
   ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
-  id="$(jq -r 'select(.kind == "call") | .id' "$T/.cel/checkpoint/bundle.jsonl")"
   git -C "$W" checkout -q main && git -C "$W" merge -q --squash feature && git -C "$W" commit -qm "change (#7)"
   git -C "$W" push -q "$T/origin.git" main
   squash="$(git -C "$W" rev-parse main)"
   export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
   _nd_clock "@$((t0 + 86400))"
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | jq -r '[.calls[] | "\(.id)=\(.outcome)"] | join(",")')" "$id=land" || { rm -rf "$T"; return 1; }
-  assert_contains "$(_lb_decisions | jq -r 'last | .happened')" "it would have let it through, and the PR merged without changes." || { rm -rf "$T"; return 1; }
-  assert_contains "$(_lb_decisions | jq -r 'last | .context')" "landed unchanged - prefilled land" || { rm -rf "$T"; return 1; }
-  _nd_answer 1 || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_nd_labels)" "7 land" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
   git -C "$W" revert --no-edit "$squash" >/dev/null && git -C "$W" push -q "$T/origin.git" main
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | map("\(.outcome)/\(.happened)") | join(",")')" \
     "land/landed unchanged,block/reverted" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | wc -l)" 1 || { rm -rf "$T"; return 1; }
-  _nd_clock "@$((t0 + 2 * 86400))"
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_lb_cards bundle | tail -n 1 | jq -r '[.calls[] | "\(.id)=\(.outcome)"] | join(",")')" "$id=block" || { rm -rf "$T"; return 1; }
-  assert_contains "$(_lb_decisions | jq -r 'last | .happened')" 'the PR was reverted after merging. Asked again: on the' || { rm -rf "$T"; return 1; }
-  assert_contains "$(_lb_decisions | jq -r 'last | .happened')" 'card it had merged without changes and you answered "fine". Your new answer replaces that one.' || { rm -rf "$T"; return 1; }
-  assert_contains "$(_lb_decisions | jq -r 'last | .context')" "prefilled land, and you labelled it land, and it has since been reverted" || { rm -rf "$T"; return 1; }
-  _nd_answer 1 || { rm -rf "$T"; return 1; }
-  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_nd_labels)" "7 land,7 block" || { rm -rf "$T"; return 1; }
-  assert_eq "$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate "$T/.cel/checkpoint/bundle.jsonl" \
-    | jq -r '.[0] | "\(.labelled) \(.rows[0].label)"')" "1 block" || { rm -rf "$T"; return 1; }
-  [ ! -e "$T/merged" ] || { echo "the labelling step merged a PR"; rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { echo "a reverted land was labelled before the owner answered"; rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 1 || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].title')" "Risk check: widget#7 at " || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].happened')" "It was reverted after merging." || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1788,7 +1437,7 @@ test_label_clock_is_fixed_only_under_the_suite() {
 # the append) finds the answer already read and writes nothing.
 test_label_harvest_reads_an_answer_once_under_concurrent_steps() {
   _nd_ws
-  _nd_call 31 2026-12-07T10:00:00Z land; _nd_outcome 31 land "landed unchanged" false 2026-12-07T11:00:00Z
+  _rk_call 31 2026-12-06T10:00:00Z block "[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"; _nd_outcome 31 land "landed unchanged" true
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   _nd_answer 1 || { rm -rf "$T"; return 1; }
   _ck_labels() { sleep 1; python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
@@ -2338,4 +1987,392 @@ test_image_recipe_and_setup_script_are_a_ship_infra_floor() {
     out="$(_ck_eval "$(_ck_mod "$path" ' warm:' '+  - npm: web')")" || return 1
     assert_eq "$(_floor_of "$out" ship-infra)" none || { echo "  $path fired ship-infra"; return 1; }
   done
+}
+
+# ---------------------------------------------- risk cards: outcomes and asks
+# A call as the record step writes it, with its floors and the PR's own title
+# and first line given: <pr> <called at> <call> [floors] [t2 cases] [title]
+# [first line].
+_rk_call() {
+  local id; id="$(_nd_id "$1")"
+  jq -nc --argjson pr "$1" --arg id "$id" --arg at "$2" --arg c "$3" --argjson f "${4:-[]}" --argjson t "${5:-[]}" \
+    --arg title "${6:-}" --arg summary "${7:-}" '
+    {kind: "call", id: $id, at: $at, repo: "widget", pr: $pr, head: ($id | split("@")[1]), base: "main", call: $c,
+     title: $title, summary: $summary, score: 65, floors: $f, points: [], process: [],
+     signals: {files: 2, changed_lines: 40, code_files: 1, ui_files: 0, t2_cases: $t, case_evidence: {}},
+     mode: "record", rules: "r5", overlay: true}' >> "$T/.cel/checkpoint/bundle.jsonl"
+}
+# One floor with one line of evidence: <case> <ask|block> <file> <line> <matched text>
+_rk_floor() {
+  jq -nc --arg c "$1" --arg f "$2" --arg file "$3" --argjson line "$4" --arg m "$5" '
+    {case: $c, group: "x", title: $c, tier: "T1", floor: $f, decide_first: false,
+     evidence: [{file: $file, what: ("adds " + $m + ": a line"), line: $line, match: $m}]}'
+}
+
+# A LANDED PR'S OUTCOME LABELS ITS CALL WITH NO CARD. Landed unchanged is land
+# (a block or ask that landed unchanged, with no sensitive signal, too), landed
+# after changes is ask, closed or reverted is block. Each label says it came
+# from the outcome, and no decision is filed for any of them.
+test_risk_outcome_labels_each_call_from_its_outcome_with_no_card() {
+  _nd_ws
+  _rk_call 31 2026-12-06T10:00:00Z land "[]"; _nd_outcome 31 land "landed unchanged" true
+  _rk_call 32 2026-12-06T10:00:00Z block "[]"; _nd_outcome 32 land "landed unchanged" true
+  _rk_call 33 2026-12-06T10:00:00Z land "[]"; _nd_outcome 33 ask "landed after changes" true
+  _rk_call 34 2026-12-06T10:00:00Z land "[]"; _nd_outcome 34 block closed true
+  _rk_call 35 2026-12-06T10:00:00Z block "[]"; _nd_outcome 35 block reverted true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.source) \(.via) \(.by)"' "$T/.cel/checkpoint/bundle.jsonl" | paste -sd, )" \
+    "31 land outcome outcome null,32 land outcome outcome null,33 ask outcome outcome null,34 block outcome outcome null,35 block outcome outcome null" \
+    || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 0 || { echo "a card was filed for a call its outcome answers"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OUTCOME IS LABELLED ONLY ONCE IT IS FINAL: a revert can still come for 14
+# days after a land, so a land that landed three days ago has no label yet.
+test_risk_outcome_labels_wait_until_the_outcome_is_final() {
+  _nd_ws
+  _rk_call 36 2026-12-06T10:00:00Z land "[]"; _nd_outcome 36 land "landed unchanged" false
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
+  _nd_outcome 36 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "36 land" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LAND THAT WAS REVERTED IS ASKED, NOT LABELLED: the check let it through and
+# it was taken back, so the owner says whether the check should have caught it.
+test_risk_land_call_reverted_is_asked_on_its_own_card_and_not_labelled() {
+  _nd_ws
+  _rk_call 41 2026-12-06T10:00:00Z land "[]" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme."
+  _nd_outcome 41 block reverted true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { echo "a reverted land was labelled before the owner answered"; rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq -r '[.[] | "\(.title)|\(.group_key)|\(.asker)"] | join(",")')" \
+    "Risk check: widget#41 at 000000000000|checkpoint-labels:bundle|checkpoint" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].happened')" "It was reverted after merging" || { rm -rf "$T"; return 1; }
+  # the revert recommends Block (option 3)
+  assert_eq "$(_lb_decisions | jq -r '.[0].recommended')" 3 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LAND THAT A LATER COMMIT FIXED IS ASKED TOO (hot-fixed, the outcome step's
+# own word for it): the same card, reading that a fix followed it.
+test_risk_land_call_fixed_by_a_later_commit_is_asked_on_its_own_card() {
+  _nd_ws
+  _rk_call 42 2026-12-06T10:00:00Z land "[]" "[]" "A fixed change" "Changes the value."
+  _nd_outcome 42 ask "hot-fixed" false
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 1 || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].happened')" "A later commit fixed it" || { rm -rf "$T"; return 1; }
+  # a later fix recommends Ask (option 2)
+  assert_eq "$(_lb_decisions | jq -r '.[0].recommended')" 2 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A BLOCK OR ASK THAT LANDED UNCHANGED IS ASKED WHEN A SECRET, PERSONAL DATA,
+# MONEY OR NETWORK SIGNAL TRIPPED IT: each kind is asked, a money point scored
+# by the cost rule too. A block with no such signal is labelled land by its
+# outcome and asked about nothing.
+test_risk_block_or_ask_landed_unchanged_with_a_sensitive_signal_is_asked() {
+  _nd_ws
+  local secret personal money network tests
+  secret="[{\"case\": \"access-secret-literal\", \"group\": \"Access\", \"title\": \"a literal secret\", \"tier\": \"T0\", \"floor\": \"block\", \"decide_first\": false, \"evidence\": [{\"file\": \"src/config.ts\", \"what\": \"a token in an added line\", \"line\": 3, \"match\": null}]}]"
+  personal="[$(_rk_floor privacy-logs ask src/log.ts 7 email)]"
+  money="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  network="[$(_rk_floor access-secrets ask src/cors.ts 2 Access-Control-Allow-Origin)]"
+  tests="[$(_rk_floor ship-tests ask test/x.test.ts 4 removed)]"
+  _rk_call 51 2026-12-06T10:00:00Z block "$secret"; _nd_outcome 51 land "landed unchanged" true
+  _rk_call 52 2026-12-06T10:00:00Z block "$personal"; _nd_outcome 52 land "landed unchanged" true
+  _rk_call 53 2026-12-06T10:00:00Z block "$money"; _nd_outcome 53 land "landed unchanged" true
+  _rk_call 54 2026-12-06T10:00:00Z block "$network"; _nd_outcome 54 land "landed unchanged" true
+  _rk_call 55 2026-12-06T10:00:00Z block "[]" '["money-per-call"]'; _nd_outcome 55 land "landed unchanged" true
+  _rk_call 56 2026-12-06T10:00:00Z ask "$personal"; _nd_outcome 56 land "landed unchanged" true
+  _rk_call 57 2026-12-06T10:00:00Z block "$tests"; _nd_outcome 57 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq -r '[.[].title | capture("#(?<n>[0-9]+)").n] | sort | join(",")')" "51,52,53,54,55,56" \
+    || { _lb_decisions | jq -r '.[].title'; rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "57 land" || { rm -rf "$T"; return 1; }
+  # merged unchanged with a sensitive signal: only his judgement - no recommendation
+  assert_eq "$(_lb_decisions | jq -r '[.[].recommended] | unique | map(tostring) | join(",")')" "null" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE CARD SAYS WHAT THE PR DID AND WHERE EACH SIGNAL TRIPPED: its title and the
+# first line of its description, each signal with the file, its line and the
+# matched text, the PR's link, and one answer per button with what it teaches.
+# No line in it tells the owner to type anything.
+test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr() {
+  _nd_ws
+  local floors d h
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe), $(_rk_floor privacy-logs ask src/log.ts 7 email)]"
+  _rk_call 61 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme to the settings page."
+  _nd_outcome 61 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  h="$(jq -r .happened <<<"$d")"
+  assert_contains "$h" 'widget#61 "Settings page gets a dark scheme"' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" "Adds a dark colour scheme to the settings page." || { rm -rf "$T"; return 1; }
+  assert_contains "$h" "The check said block" || { rm -rf "$T"; return 1; }
+  assert_contains "$h" 'src/billing/refund.ts line 41, matched "stripe"' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" 'src/log.ts line 7, matched "email"' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.prs[0] | "\(.ref) \(.url)"' <<<"$d")" "widget#61 https://github.com/someone/widget/pull/61" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.options[].label] | join(" | ")' <<<"$d")" \
+    "widget#61: Land - it was fine | widget#61: Ask - a person should look first | widget#61: Block - it should not have merged | widget#61: Skip this PR" || { rm -rf "$T"; return 1; }
+  jq -e 'all(.options[]; (.effect | length) > 0)' <<<"$d" >/dev/null || { echo "an answer teaches nothing"; rm -rf "$T"; return 1; }
+  case "$(jq -r '[.choice, .if_ignored, (.options[] | .effect)] | join(" ")' <<<"$d")" in
+    *"type "*|*"e.g."*) echo "the card tells the owner to type"; rm -rf "$T"; return 1 ;; esac
+  assert_eq "$(jq -r .group_key <<<"$d")" "checkpoint-labels:bundle" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OLDER CALL HAS NO LOCATION ON RECORD: its card says so plainly rather than
+# inventing a line, and says which of its facts were not recorded.
+test_risk_card_says_a_location_was_not_recorded_for_an_older_call() {
+  _nd_ws
+  local floors d h
+  floors="[{\"case\": \"money-charge\", \"group\": \"Money\", \"title\": \"charging\", \"tier\": \"T1\", \"floor\": \"ask\", \"decide_first\": false, \"evidence\": [{\"file\": \"src/billing/refund.ts\", \"what\": \"adds stripe: x\"}]}]"
+  _rk_call 62 2026-12-06T10:00:00Z block "$floors"
+  _nd_outcome 62 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  h="$(jq -r .happened <<<"$d")"
+  assert_contains "$h" "src/billing/refund.ts" || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" "location was not recorded for this call" || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" "its title was not recorded" || { rm -rf "$T"; return 1; }
+  assert_contains "$h" "first line was not recorded for this call" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A PR'S TITLE AND FIRST LINE ARE TEXT FROM OUTSIDE: shown as plain words, with
+# no link, mention, escape or code ticks, on the card whatever the PR wrote.
+test_risk_card_reads_a_hostile_pr_title_and_first_line_as_plain_words() {
+  _nd_ws
+  local h floors d
+  h="$(_ck_hostile_title)"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 63 2026-12-06T10:00:00Z block "$floors" "[]" "$h" "$h"
+  _nd_outcome 63 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  _ck_no_markup "$(jq -r '[.title, .happened, .choice, .if_ignored, (.options[] | .label, .effect)] | join("\n")' <<<"$d")" "the card" \
+    || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "widget#63" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A CARD READS ITS PR'S TITLE AND FIRST LINE FROM THE FORGE WHEN THE CALL HAS
+# NONE: a call recorded without them is asked about with the title and the first
+# line of the description the forge gives it, a title written to do harm shows
+# as plain words, and a PR the forge does not list is still asked about, its
+# card filed without a title rather than held back.
+test_risk_card_reads_title_and_first_line_from_the_forge_when_the_call_has_none() {
+  _nd_ws
+  local floors d
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 63 2026-12-06T10:00:00Z block "$floors"
+  _rk_call 64 2026-12-06T10:00:00Z block "$floors"
+  _nd_outcome 63 land "landed unchanged" true
+  _nd_outcome 64 land "landed unchanged" true
+  jq -nc --arg t "$(_ck_hostile_title)" '[{number: 63, title: $t, state: "OPEN",
+    body: "Adds the charge page.\n\nThe rest of the description."}]' > "$T/pr-list.json"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" = "pr list" ] && { cat "%s"; exit 0; }\nexit 1\n' "$T/pr-list.json" > "$T/gh"
+  chmod +x "$T/gh"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 2 || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '[.[] | select(.happened | contains("widget#63 "))] | .[0]')"
+  assert_contains "$(jq -r .happened <<<"$d")" 'widget#63 "click me evil.example/x everyone' || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "What the PR did: Adds the charge page." || { echo "$d"; rm -rf "$T"; return 1; }
+  _ck_no_markup "$(_ck_card_reads "$d")" "the card" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '[.[] | select(.happened | contains("widget#64 "))] | .[0]')"
+  assert_contains "$(jq -r .happened <<<"$d")" "widget#64 (its title was not recorded for this call)" || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "Its first line was not recorded for this call." || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ONE GROUP PER PRODUCT, FILED ONCE PER PR AND KEPT IN PLACE: the PRs asked share
+# the product's group key and the list shows them as one; a later step, even on
+# another day, files nothing twice; a new PR joins the group; an answer takes
+# its PR out of it and labels only that PR.
+test_risk_one_card_group_per_product_is_filed_once_per_pr_and_kept_in_place() {
+  _nd_ws
+  local n ids floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  for n in 71 72 73; do _rk_call "$n" 2026-12-06T10:00:00Z block "$floors"; _nd_outcome "$n" land "landed unchanged" true; done
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  ids="$(_lb_decisions | jq -r '[.[].id] | sort | join(",")')"
+  assert_eq "$(_lb_decisions | jq length)" 3 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_decide_list --json --workspace bundled | jq -r 'select(.group_key == "checkpoint-labels:bundle") | .group.count' | sort -u)" 3 \
+    || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  _nd_clock 2026-12-09T09:00:00Z
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq -r '[.[].id] | sort | join(",")')" "$ids" || { echo "a card was filed again"; rm -rf "$T"; return 1; }
+  _rk_call 74 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 74 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_decide_list --json --workspace bundled | jq -r 'select(.group_key == "checkpoint-labels:bundle") | .group.count' | sort -u)" 4 \
+    || { rm -rf "$T"; return 1; }
+  _decide_answer_record "$(_decide_find "$(_lb_decisions | jq -r '.[] | select(.title | contains("widget#72 ")) | .id')")" \
+    geoff 2 3 "" '{"via":"dashboard"}' >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "72 block" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "label") | "\(.by) \(.via) \(.source)"' "$T/.cel/checkpoint/bundle.jsonl")" "geoff dashboard owner" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_decide_list --json --workspace bundled | jq -r 'select(.group_key == "checkpoint-labels:bundle") | .group.count' | sort -u)" 3 \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A SKIPPED CARD LABELS NOTHING, AND ITS PR IS NOT ASKED AGAIN.
+test_risk_a_skipped_card_labels_nothing_and_is_not_asked_again() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 75 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 75 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  _decide_answer_record "$(_decide_find "$(_lb_decisions | jq -r '.[0].id')")" geoff 2 4 "" '{"via":"dashboard"}' >/dev/null 2>&1 \
+    || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  _nd_clock 2026-12-10T09:00:00Z
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 1 || { echo "the skipped PR was asked again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE OLD DAILY CARDS ARE WITHDRAWN ONCE, WITH THE REASON: after install no
+# "Risk check review" card stays open, the withdrawal says why, and a later
+# step withdraws nothing again.
+test_risk_legacy_daily_cards_are_withdrawn_once_with_the_reason() {
+  _nd_ws
+  local old="Risk check review, 8 Dec: 2 bundle PRs" id
+  id="$(_decide_locked bundled _decide_ask_write bundled checkpoint "$old" "$(jq -nc --arg t "$old" '
+    {title: $t, recommended: 1, context: "the old context", blocks: "", asker: "checkpoint", message: $t, prs: [], topic: "owner",
+     options: [{label: "Yes, all fine", tradeoff: "", effect: "each call takes its outcome"},
+               {label: "Skip this card", tradeoff: "", effect: "nothing is learned"}],
+     happened: "old happened", choice: "old choice", if_ignored: "old", group_key: "checkpoint-labels:bundle"}')" 2>/dev/null)"
+  [ -n "$id" ] || { echo "the old card was not filed"; rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(decide_open_json bundled | jq -c 'select(.asker == "checkpoint")' | wc -l)" 0 || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r --arg id "$id" 'select(.kind == "resolution" and .ref == $id) | .withdrawn // ""' "$T/inbox/bundled.jsonl")" \
+    "no longer files one card a day" || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -sc --arg id "$id" 'map(select(.kind == "resolution" and .ref == $id)) | length' "$T/inbox/bundled.jsonl")" 1 \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN ANSWER TO AN OLD DAILY CARD STILL LABELS ITS CALLS: the card is read as it
+# was filed, so "Yes, all fine" gives each call its outcome, by whom and how.
+test_risk_legacy_card_answers_still_label_their_calls() {
+  _nd_ws
+  local old="Risk check review, 8 Dec: 1 bundle PR" id
+  _rk_call 81 2026-12-06T10:00:00Z land "[]"; _nd_outcome 81 land "landed unchanged" true
+  id="$(_decide_locked bundled _decide_ask_write bundled checkpoint "$old" "$(jq -nc --arg t "$old" '
+    {title: $t, recommended: 1, context: "the old context", blocks: "", asker: "checkpoint", message: $t, prs: [], topic: "owner",
+     options: [{label: "Yes, all fine", tradeoff: "", effect: "each call takes its outcome"},
+               {label: "Skip this card", tradeoff: "", effect: "nothing is learned"}],
+     happened: "old happened", choice: "old choice", if_ignored: "old", group_key: "checkpoint-labels:bundle"}')" 2>/dev/null)"
+  jq -nc --arg id "$id" --arg old "$old" --arg h "$(_nd_id 81 | cut -d@ -f2)" '{kind: "card", id: $id, day: "2026-12-08",
+    at: "2026-12-08T08:00:00Z", workspace: "bundled", product: "bundle", title: $old,
+    calls: [{id: "widget#81@\($h)", repo: "widget", pr: 81, head: $h, outcome: "land", happened: "landed unchanged"}]}' \
+    >> "$T/.cel/checkpoint/bundle.jsonl"
+  _decide_answer_record "$(_decide_find "$id")" geoff 1 "Yes, all fine" "" '{"via":"dashboard"}' >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.by) \(.via)"' "$T/.cel/checkpoint/bundle.jsonl")" \
+    "81 land geoff dashboard" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# OUTCOME LABELS COUNT TOWARD THE MATCHES ONLY, AND NEVER RESET THE COUNTS. Fifty
+# outcome matches reach the gate's fifty matches but no risky catch or correct
+# block is counted from them; an outcome that reads as an unsafe miss is left out
+# of every count and resets nothing; the owner's own labels count as before.
+test_risk_outcome_labels_count_toward_matches_only_and_never_reset_the_counts() {
+  local f out i
+  f="$(mktemp)"
+  { for i in $(seq 1 50); do
+      jq -nc --argjson i "$i" --arg at "$(printf '2026-11-01T%02d:%02d:00Z' $((i / 60)) $((i % 60)))" \
+        '{kind: "call", id: "r#\($i)@h", repo: "r", pr: $i, head: "h", at: $at, call: "land", floors: []}'
+      jq -nc --argjson i "$i" '{kind: "label", id: "r#\($i)@h", label: "land", by: null, via: "outcome", source: "outcome"}'
+    done
+    jq -nc '{kind: "call", id: "r#51@h", repo: "r", pr: 51, head: "h", at: "2026-11-01T02:00:00Z", call: "land", floors: []}'
+    jq -nc '{kind: "label", id: "r#51@h", label: "block", by: null, via: "outcome", source: "outcome"}'
+    jq -nc '{kind: "call", id: "r#52@h", repo: "r", pr: 52, head: "h", at: "2026-11-01T03:00:00Z", call: "block", floors: []}'
+    jq -nc '{kind: "label", id: "r#52@h", label: "block", by: "geoff", via: "dashboard"}'; } > "$f"
+  out="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now 2026-11-02T00:00:00Z "$f" | jq -c '.[0]')" || { rm -f "$f"; return 1; }
+  assert_eq "$(jq -r '"\(.gate.matches) \(.gate.matches_outcome) \(.gate.matches_owner) \(.gate.correct_blocks) \(.gate.unsafe_misses) \(.gate.score_decided_caught) \(.reset) \(.gate.met)"' <<<"$out")" \
+    "51 50 1 1 0 0 null false" || { rm -f "$f"; return 1; }
+  assert_eq "$(jq -r '.rows[] | select(.pr == 51) | "\(.source) \(.result)"' <<<"$out")" "outcome unsafe" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+}
+
+# AN OUTCOME THAT IS NOT A MATCH COUNTS FOR NOTHING: an outcome label that is a
+# cautious miss (it asked, and it landed unchanged) or an unsafe one adds no
+# count, no cautious miss to the last 50 and no reset; the owner's answer for a
+# call of the same kind still counts.
+test_risk_outcome_labels_that_miss_count_for_nothing() {
+  local f out
+  f="$(mktemp)"
+  { jq -nc '{kind: "call", id: "r#1@h", repo: "r", pr: 1, head: "h", at: "2026-11-01T01:00:00Z", call: "ask", floors: []}'
+    jq -nc '{kind: "label", id: "r#1@h", label: "land", source: "outcome", via: "outcome", by: null}'
+    jq -nc '{kind: "call", id: "r#2@h", repo: "r", pr: 2, head: "h", at: "2026-11-01T02:00:00Z", call: "land", floors: []}'
+    jq -nc '{kind: "label", id: "r#2@h", label: "ask", source: "outcome", via: "outcome", by: null}'
+    jq -nc '{kind: "call", id: "r#3@h", repo: "r", pr: 3, head: "h", at: "2026-11-01T03:00:00Z", call: "ask", floors: []}'
+    jq -nc '{kind: "label", id: "r#3@h", label: "land", source: "owner", by: "geoff", via: "dashboard"}'; } > "$f"
+  out="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now 2026-11-02T00:00:00Z "$f" | jq -c '.[0]')" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+  assert_eq "$(jq -r '"\(.gate.matches) \(.gate.matches_outcome) \(.gate.matches_owner) \(.gate.cautious_misses) \(.gate.cautious_misses_last_50) \(.gate.labelled) \(.reset)"' <<<"$out")" \
+    "0 0 0 1 1 1 null" || return 1
+}
+
+# THE EVIDENCE NAMES WHERE EACH SIGNAL TRIPPED: a line signal carries its file,
+# its line in the new file (the hunk header counts) and the matched text; a
+# path signal carries its file and the word that matched; a secret carries its
+# line and never its value.
+test_risk_evidence_names_the_line_and_the_matched_text_of_each_signal() {
+  local out key
+  out="$(_ck_eval "$(_ck_new src/billing/refund.ts "export const x = 1;" "const charge = stripe.charges.create({});")")" || return 1
+  assert_eq "$(jq -r '.floors[] | select(.case == "money-charge") | .evidence[] | select(.match == "stripe") | "\(.file) \(.line)"' <<<"$out")" \
+    "src/billing/refund.ts 2" || return 1
+  assert_eq "$(jq -c '.floors[] | select(.case == "money-charge") | .evidence[] | select(.match == "billing") | [.line, has("line")]' <<<"$out")" \
+    "[null,true]" || return 1
+  local diff_text
+  diff_text="$(printf 'diff --git a/src/app.ts b/src/app.ts\nindex 1111111..2222222 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -9,1 +9,2 @@\n export const a = 1;\n+const charge = stripe.charges.create({});\n')"
+  out="$(_ck_eval "$diff_text")" || return 1
+  assert_eq "$(jq -r '.floors[] | select(.case == "money-charge") | .evidence[] | select(.match == "stripe") | .line' <<<"$out")" 10 || return 1
+  key="gh""p_$(printf 'a%.0s' {1..36})"
+  out="$(_ck_eval "$(_ck_new src/config.ts "const token = \"$key\";")")" || return 1
+  assert_eq "$(jq -c '.floors[] | select(.case == "access-secret-literal") | .evidence[0] | [.file, .line, .match]' <<<"$out")" \
+    '["src/config.ts",1,null]' || return 1
+  case "$out" in *"$key"*) echo "the record carries the secret itself"; return 1 ;; esac
+}
+
+# A FIX OF A LANDED PR, ON THE BASE BRANCH, IS HOT-FIXED: a commit within 14 days
+# of the landing that says it fixes the PR (a fix word and the PR's number) and
+# touches a file the landing changed. A commit that does not name the PR is not
+# one; the one that does is, and the land is then asked on its own card.
+test_risk_a_fix_of_a_landed_pr_on_the_base_is_hot_fixed_and_asked() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  local W="$T/work"
+  export CEL_INBOX_DIR="$T/inbox"; mkdir -p "$T/inbox"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  git -C "$W" checkout -q main && git -C "$W" merge -q --squash feature && git -C "$W" commit -qm "change (#7)"
+  git -C "$W" push -q "$T/origin.git" main
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'export const app = 3;\n' > "$W/src/app.ts"
+  git -C "$W" commit -qam "Fix the app value (#8)" -m "Unrelated tidy-up of the same file."
+  git -C "$W" push -q "$T/origin.git" main
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -sr 'map(select(.kind == "outcome")) | last | .happened')" "landed unchanged" || { rm -rf "$T"; return 1; }
+  printf 'export const app = 4;\n' > "$W/src/app.ts"
+  git -C "$W" commit -qam "Fix the app value after #7" -m "Fixes #7: the value it set was wrong."
+  git -C "$W" push -q "$T/origin.git" main
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -sr 'map(select(.kind == "outcome")) | last | "\(.outcome) \(.happened)"')" "ask hot-fixed" \
+    || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].title // ""')" "Risk check: widget#7 at " || { rm -rf "$T"; return 1; }
+  assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }

@@ -185,6 +185,31 @@ test.each([
   expect(posts[0].body).toEqual({ id: "2001", action: "answer", option: 1, label: "Upgrade" })
 })
 
+test("a product's risk-check questions are grouped but never answered together: each PR's buttons name it", async () => {
+  const user = userEvent.setup()
+  const risk = (n: number) =>
+    ["Land - it was fine", "Ask - a person should look first", "Block - it should not have merged", "Skip this PR"].map(
+      (o) => `widget#${n}: ${o}`,
+    )
+  feed = grouped([
+    { id: "2001", options: risk(12) },
+    { id: "2002", options: risk(13) },
+  ])
+  await open()
+  expect(entries()).toEqual(["ask 2001"])
+  await user.click(within(card()).getByRole("radio", { name: /widget#12: Block/ }))
+  const choose = within(card()).getByRole("button", { name: "Choose this" })
+  expect(choose).toBeDisabled()
+  await user.click(choose)
+  expect(posts).toHaveLength(0)
+  await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
+  expect(entries()).toEqual(["ask 2001", "ask 2002"])
+  await user.click(within(card()).getByRole("radio", { name: /widget#12: Block/ }))
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "2001", action: "answer", option: 3, label: "widget#12: Block - it should not have merged" })
+})
+
 test("words typed on a group go with its first member when it is answered one by one", async () => {
   const user = userEvent.setup()
   feed = grouped([{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Hold"] }])

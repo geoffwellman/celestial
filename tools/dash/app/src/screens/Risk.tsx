@@ -68,7 +68,9 @@ function Outcome({ r }: { r: Row }) {
   return <span className="ck-result" data-result="unlabelled">unlabelled</span>
 }
 
+// An outcome label stands for what happened to the PR, not for an answer of yours.
 function didText(r: CallRecord) {
+  if (r.label && r.source === "outcome") return r.happened ?? DID[r.label]
   if (r.label) return DID[r.label] + (r.note ? `: ${r.note}` : "")
   if (r.happened) return `${r.happened} (not labelled)`
   return "pending"
@@ -240,10 +242,14 @@ function Details({ row }: { row: Row | undefined }) {
           </table>
         </section>
         <dl className="ck-did">
-          <dt>You did</dt>
+          <dt>{r.source === "outcome" ? "What happened" : "You did"}</dt>
           <dd>{didText(r)}</dd>
           <dt>Result</dt>
           <dd>{resultText(r)}</dd>
+          <dt>Label from</dt>
+          <dd>
+            {r.label === null ? "no label yet" : r.source === "outcome" ? "its outcome, not your answer: it counts toward matches only" : "your answer"}
+          </dd>
         </dl>
       </div>
       <div className="ck-label">
@@ -281,6 +287,18 @@ function Gate({ p }: { p: ProductRecord }) {
             ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
             : `No unsafe miss in the last ${p.window_days} days, so no reset.`}
         </p>
+        <dl className="ck-facts" aria-label="Matches by where their label came from">
+          <div>
+            <dt>From your answers</dt>
+            <dd>{g.matches_owner}</dd>
+          </div>
+          <div>
+            <dt>From outcomes</dt>
+            <dd>
+              {g.matches_outcome} <span className="meta">(they count toward matches only)</span>
+            </dd>
+          </div>
+        </dl>
       </div>
       <div className="panel ck-card">
         <Meter value={g.score_decided_caught} max={need.score_decided_caught} getValueLabel={(v) => `${v} of ${need.score_decided_caught}`}>
@@ -303,6 +321,9 @@ function Gate({ p }: { p: ProductRecord }) {
         </Meter>
         <p className="meta">
           Floor-caught risky PRs: {g.floor_caught} (reported, not counted: a floor catches them by construction).
+        </p>
+        <p className="meta">
+          Risky catches and correct blocks come from your answers only: an outcome cannot show a block was right.
         </p>
       </div>
       <div className="panel ck-card">

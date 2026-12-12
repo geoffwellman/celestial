@@ -187,10 +187,11 @@ def _gate(records, now, rules):
                "score": score if type(score) in (int, float) else None, "floors": floors,
                "decided": "floor" if floors else "score", "outcome": o.get("outcome"), "happened": _str(o.get("happened")),
                "label": None, "by": None, "via": None, "labelled_at": None, "note": None, "result": None, "class": None,
-               "window": at >= since, "counted": False, "_key": (at, i)}
+               "source": None, "window": at >= since, "counted": False, "_key": (at, i)}
         if lab:
             row.update(label=lab["label"], by=_str(lab.get("by")), via=_str(lab.get("via")), labelled_at=_str(lab.get("at")),
-                       note=_str(lab.get("note")), result=result(c["call"], lab["label"]))
+                       note=_str(lab.get("note")), result=result(c["call"], lab["label"]),
+                       source="outcome" if lab.get("source") == "outcome" else "owner")
             if lab["label"] != "land":
                 row["class"] = "floor-caught" if floors else "score-decided"
         rows.append(row)
@@ -200,7 +201,7 @@ def _gate(records, now, rules):
     # order they happened, and the latest wins
     resets = [(r["_key"], {"at": r["at"], "why": "unsafe miss", "id": r["id"], "repo": r["repo"], "pr": r["pr"],
                            "call": r["call"], "label": r["label"]})
-              for r in recent if r["result"] == "unsafe"]
+              for r in recent if r["result"] == "unsafe" and r["source"] == "owner"]
     for rp in replays:
         at = _t(rp["at"])
         if rp.get("reset") is True and at >= since:
@@ -211,15 +212,22 @@ def _gate(records, now, rules):
     for r in recent:
         r["counted"] = bool(r["label"]) and (last is None or r["_key"] > last[0])
 
-    done = [r for r in recent if r["label"]]
+    # an outcome label counts toward the matches only: an outcome that is not a match (a cautious
+    # or other miss, or an unsafe one) is left out of every count and resets nothing; the owner's
+    # answer decides those (the record page still shows the row)
+    done = [r for r in recent if r["label"] and (r["source"] == "owner" or r["result"] == "match")]
     counted = [r for r in done if r["counted"]]
 
     def tally(rs):
+        mine = [r for r in rs if r["source"] == "owner"]
         return {
             "matches": sum(r["result"] == "match" for r in rs),
-            "score_decided_caught": sum(r["class"] == "score-decided" and r["call"] != "land" for r in rs),
-            "floor_caught": sum(r["class"] == "floor-caught" and r["call"] != "land" for r in rs),
-            "correct_blocks": sum(r["call"] == "block" and r["label"] == "block" for r in rs),
+            "matches_outcome": sum(r["result"] == "match" and r["source"] == "outcome" for r in rs),
+            "matches_owner": sum(r["result"] == "match" and r["source"] == "owner" for r in rs),
+            "score_decided_caught": sum(r["class"] == "score-decided" and r["call"] != "land" and r["score"] is not None
+                                        for r in mine),
+            "floor_caught": sum(r["class"] == "floor-caught" and r["call"] != "land" for r in mine),
+            "correct_blocks": sum(r["call"] == "block" and r["label"] == "block" for r in mine),
             "unsafe_misses": sum(r["result"] == "unsafe" for r in rs),
             "cautious_misses": sum(r["result"] == "cautious" for r in rs),
             "other_misses": sum(r["result"] == "other" for r in rs),
