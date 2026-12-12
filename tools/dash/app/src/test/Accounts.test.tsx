@@ -420,3 +420,15 @@ test("with no pools set the Workspaces section still lists the box's workspaces,
   expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
   expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
 })
+
+test("a fault cel gives, such as a workspace that would get no pool, is listed on the screen and Apply is not offered", async () => {
+  feed = accountsFeed({
+    ok: false,
+    default_pool: null,
+    faults: [{ field: "gateway.workspace_pools.beta", line: "gateway.workspace_pools.beta: beta would get no pool - map it to a pool in gateway.workspace_pools, or set gateway.default_pool" }],
+  })
+  await open()
+  const faults = screen.getByRole("list", { name: "Faults in the saved pools" })
+  expect(within(faults).getByText(/beta would get no pool/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+})
