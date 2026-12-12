@@ -672,6 +672,86 @@ _rex_follow_receipts() {
   if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
   printf '%s' "$keep" > "$dir/.unplaced" || return 0
 }
+# THE STEWARD CLOSES A SESSION NO AGENT IS IN. A Rex session with no agent's
+# terminal in it - none at all, or only the idle shells a Rex restart left in
+# dead agents' own terminals, with no resume still owed for them - is closed, and
+# the product record that named it is settled. A session holding an owner's
+# terminal, a live agent's terminal, or a terminal whose receipt a launch holds,
+# is kept. Steady state only: a restart's restore resumes into those shells, so
+# the sweep never runs in a tick that restored.
+_rex_sweep_sessions() {
+  local j s insp rows
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 0
+  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 0
+  local -a ids=()
+  mapfile -t ids < <(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")
+  for s in ${ids[@]+"${ids[@]}"}; do
+    [ -n "$s" ] || continue
+    insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
+    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
+    rows="$(_rex_receipt_rows)"
+    _rex_session_idle "$s" "$insp" "$rows" || continue
+    _rex_session_close "$s"
+  done
+  return 0
+}
+# One line per receipt that names a Rex block: <receipt name>, its block, its
+# session, its pid, and 1 when that process is live (_rex_live).
+_rex_receipt_rows() {
+  local f live
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || continue
+    live=0; _rex_live "$f" && live=1
+    jq -r --arg n "$(basename "$f" .json)" --arg l "$live" \
+      'select((.rex_block // "") | type == "string" and length > 0)
+       | [$n, .rex_block, (.rex_session // ""), (.pid | tostring), $l] | @tsv' "$f" 2>/dev/null
+  done
+}
+# 0 every terminal in <session> is an idle shell a Rex restart left in a dead
+# agent's own terminal (_rex_block_runs rc 4), with no resume still owed for that
+# agent; 1 anything else - an owner's terminal, a live agent's, a program, an
+# unknown answer. <receipt rows>: _rex_receipt_rows.
+_rex_session_idle() { # <session> <session inspect json> <receipt rows>
+  local s="$1" insp="$2" rows="$3" p w b row name pid live rc
+  local -a pairs=()
+  mapfile -t pairs < <(jq -r '.windows[] | .window_id as $w | .layers[].blocks[] | [$w, .block_id] | @tsv' <<<"$insp")
+  for p in ${pairs[@]+"${pairs[@]}"}; do
+    IFS=$'\t' read -r w b <<<"$p"
+    row="$(awk -F'\t' -v b="$b" '$2 == b { print; exit }' <<<"$rows")"
+    [ -n "$row" ] || return 1
+    IFS=$'\t' read -r name _ _ pid live <<<"$row"
+    [ "$live" = 0 ] || return 1
+    if [ -e "$(_rex_owed_dir)/$name.json" ] || [ -e "$(_rex_owed_dir)/$name.tsv" ]; then return 1; fi
+    rc=0; _rex_block_runs "$s" "$w" "$b" "$pid" || rc=$?
+    [ "$rc" = 4 ] || return 1
+  done
+  return 0
+}
+# Closes a session the sweep found idle. Every receipt that names it - by session
+# or by one of its terminals - is locked (never waited for: a launch holds it) for
+# the whole close, and the session is judged again under those locks, so a launch
+# that starts meanwhile is refused and the session stays.
+_rex_session_close() { # <session>
+  local s="$1" insp rows blocks name blk sess
+  local -a files=()
+  insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 0
+  blocks="$(jq -r '.windows[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
+  rows="$(_rex_receipt_rows)"
+  while IFS=$'\t' read -r name blk sess _; do
+    [ -n "$name" ] || continue
+    if [ "$sess" = "$s" ] || grep -qxF -- "$blk" <<<"$blocks"; then files+=("$(_rex_file "$name")"); fi
+  done <<<"$rows"
+  (
+    local f fd
+    for f in ${files[@]+"${files[@]}"}; do exec {fd}>"$f.lock" && flock -n "$fd" || exit 1; done
+    insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || exit 1
+    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || exit 1
+    _rex_session_idle "$s" "$insp" "$(_rex_receipt_rows)" || exit 1
+    _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || exit 1
+    _rex_product_settle "$s"
+  ) && c_ok "closed Rex session $s: no agent is in it" >&2
+  return 0
+}
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
   and (.last_exit | type == "object" and (.exit_code | type == "number"))'
@@ -2420,6 +2500,7 @@ rex_generation_tick() {
     _rex_generation_commit "$status" "$now" || { _rex_generation_unlock; return 1; }
     out="$(_rex_resume_owed)"
     [ -z "$out" ] || printf 'owed\t%s\t-\n%s\n' "$cur" "$out"
+    _rex_sweep_sessions
     _rex_generation_unlock; return 0
   fi
   cause="$(_rex_restart_cause "$prev")"
