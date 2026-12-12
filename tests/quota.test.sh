@@ -1809,11 +1809,11 @@ test_the_cached_answer_asks_no_provider_and_runs_no_omp() {
   . "$CEL_ROOT/lib/quota.sh"
   local fresh hits omp out
   fresh="$(cmd_quota --refresh --json 2>/dev/null | jq -c '.subscriptions')"
-  hits="$(wc -l < "$T/hits")"
+  hits="$(cat "$T/hits" 2>/dev/null | wc -l)"
   omp="$(cat "$T/omp-calls" 2>/dev/null | wc -l)"
   out="$(cmd_quota --json --cached 2>/dev/null)"
   _quota_stub_stop
-  assert_eq "$(wc -l < "$T/hits")" "$hits"
+  assert_eq "$(cat "$T/hits" 2>/dev/null | wc -l)" "$hits"
   assert_eq "$(cat "$T/omp-calls" 2>/dev/null | wc -l)" "$omp"
   assert_eq "$(printf '%s' "$out" | jq -c '.subscriptions')" "$fresh"
   _quota_teardown
