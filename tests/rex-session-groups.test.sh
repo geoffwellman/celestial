@@ -800,3 +800,42 @@ test_steward_tick_closes_an_empty_product_session_once_its_record_lock_is_let_go
   assert_eq "$(rex_product_session_ids)" "" || { echo 'its record was kept'; _sg_down; return 1; }
   _sg_down
 }
+
+# A SESSION CELESTIAL DOES NOT MANAGE COSTS THE TICK NO REX CALL. With a product
+# session in place, a zero-window session no product record names is never asked
+# about: the sweep takes only the sessions it manages.
+test_steward_tick_makes_no_rex_call_for_a_session_no_product_names() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local out s
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" -- sleep 300)" || { _sg_down; return 1; }
+  s="$(jq -r '.session_id' <<<"$out")"
+  : > "$FAKE_REX_DIR/calls"
+  rex_generation_tick >/dev/null 2>&1
+  ! grep -qxF "session inspect $s --json" "$FAKE_REX_DIR/calls" \
+    || { echo 'the tick asked Rex about a session no product record names'; _sg_down; return 1; }
+  [ -n "$(jq -r --arg s "$s" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session no product names was closed'; _sg_down; return 1; }
+  _sg_down
+}
+
+# AN UNPLACED RECEIPT WHOSE SESSION IS GONE IS NOT SCANNED AGAIN. Its block is in
+# no session, so the first tick names it once. While Rex no longer lists its
+# recorded session, a later tick asks Rex about no session for it.
+test_steward_tick_does_not_scan_sessions_for_an_unplaced_receipt_whose_session_is_gone() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"
+  "$CEL_REX_BIN" kill "$S" >/dev/null || { echo 'fixture: kill failed'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'widget-orch\t%s' "$B")" \
+    || { echo 'the block was not named once'; _sg_down; return 1; }
+  : > "$FAKE_REX_DIR/calls"
+  rex_generation_tick >/dev/null 2>&1
+  ! grep -q '^session inspect ' "$FAKE_REX_DIR/calls" \
+    || { echo 'the tick asked Rex about sessions for an unplaced receipt'; grep '^session inspect ' "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'widget-orch\t%s' "$B")" \
+    || { echo 'the block left the named list'; _sg_down; return 1; }
+  _sg_down
+}
