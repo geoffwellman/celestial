@@ -2128,21 +2128,19 @@ test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr()
   rm -rf "$T"
 }
 
-# AN OLDER CALL HAS NO LOCATION ON RECORD: its card says so plainly rather than
-# inventing a line, and says which of its facts were not recorded.
-test_risk_card_says_a_location_was_not_recorded_for_an_older_call() {
+# AN OLDER CALL WHOSE DIFF CANNOT BE READ SAYS SO, IN ONE LINE: it names no line
+# it does not know, says its locations are read again on a later run, and is not
+# left looking complete.
+test_risk_card_says_a_location_could_not_be_read_for_an_older_call() {
   _nd_ws
-  local floors d h
+  local floors h
   floors="[{\"case\": \"money-charge\", \"group\": \"Money\", \"title\": \"charging\", \"tier\": \"T1\", \"floor\": \"ask\", \"decide_first\": false, \"evidence\": [{\"file\": \"src/billing/refund.ts\", \"what\": \"adds stripe: x\"}]}]"
   _rk_call 62 2026-12-06T10:00:00Z block "$floors"
   _nd_outcome 62 land "landed unchanged" true
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  d="$(_lb_decisions | jq -c '.[0]')"
-  h="$(jq -r .happened <<<"$d")"
-  assert_contains "$h" "src/billing/refund.ts" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "location was not recorded for this call" || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "its title was not recorded" || { rm -rf "$T"; return 1; }
-  assert_contains "$h" "first line was not recorded for this call" || { rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#62 ' | jq -r .happened)"
+  assert_contains "$h" "Where each signal tripped could not be read from the PR's diff: there is no checkout of widget to read it from. It is read again on a later run." || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -2187,8 +2185,178 @@ test_risk_card_reads_title_and_first_line_from_the_forge_when_the_call_has_none(
   assert_contains "$(jq -r .happened <<<"$d")" "What the PR did: Adds the charge page." || { echo "$d"; rm -rf "$T"; return 1; }
   _ck_no_markup "$(_ck_card_reads "$d")" "the card" || { rm -rf "$T"; return 1; }
   d="$(_lb_decisions | jq -c '[.[] | select(.happened | contains("widget#64 "))] | .[0]')"
-  assert_contains "$(jq -r .happened <<<"$d")" "widget#64 (its title was not recorded for this call)" || { echo "$d"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$d")" "Its first line was not recorded for this call." || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "widget#64 (its title could not be read from the forge)" || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "Its first line could not be read from the forge." || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ------------------------------------- risk cards filled in on a later run
+# A git checkout of the PR's change (as _ck_git_ws), with the inbox and the clock
+# the labelling step reads.
+_bk_git_ws() { # [path=line...]
+  _ck_git_ws "$@"
+  export CEL_INBOX_DIR="$T/inbox" TZ=UTC; mkdir -p "$CEL_INBOX_DIR"; _nd_clock 2026-12-08T09:00:00Z
+}
+# A gh stub whose `pr list` answers <JSON> and which fails every other read; every
+# call is logged in gh.log. The forge as a card's titles see it.
+_bk_gh_list() { # <pr list JSON>
+  printf '%s' "$1" > "$T/pr-list.json"
+  printf '#!/usr/bin/env bash\necho "$@" >> "%s"\n[ "$1 $2" = "pr list" ] && { cat "%s"; exit 0; }\nexit 1\n' \
+    "$T/gh.log" "$T/pr-list.json" > "$T/gh"
+  chmod +x "$T/gh"
+}
+# The open questions of the checkpoint as they read now (decide's latest version).
+_bk_open() { decide_all_json | jq -sc '[.[] | select(.asker == "checkpoint")]'; }
+# The open question about one PR, from its text: <"widget#N "> -> the question or null.
+_bk_card() { _bk_open | jq -c --arg p "$1" '[.[] | select(.happened | contains($p))] | .[0] // null'; }
+# How many open questions say <text>.
+_bk_count() { _bk_open | jq -r --arg s "$1" '[.[] | select(.happened | contains($s))] | length'; }
+# A call recorded before lines were kept, from one made now: its floors' evidence
+# loses its line and matched text, and - when <head> is given - the call is moved to
+# that head (the one it was made on, now gone from the forge). Its PR is then landed
+# unchanged and final, as the outcome step would have written it.
+_bk_old_record() { # <record file> [head]
+  local f="$1" h="${2:-}" c
+  jq -c --arg h "$h" 'if .kind != "call" then . else
+      (if $h == "" then . else .head = $h | .id = "\(.repo)#\(.pr)@\($h)" end)
+      | .floors |= map(.evidence |= map(del(.line, .match))) end' "$f" > "$f.tmp" && mv -f "$f.tmp" "$f" || return 1
+  c="$(jq -c 'select(.kind == "call")' "$f" | head -n 1)"
+  jq -nc --argjson c "$c" '{kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head,
+    at: "2026-12-08T00:00:00Z", outcome: "land", happened: "landed unchanged", final: true, evidence: [],
+    merged_at: "2026-12-07T12:00:00Z", merged_head: $c.head}' >> "$f"
+}
+
+# A CARD FILED WITHOUT ITS PR'S TITLE GETS IT ON A LATER RUN, IN PLACE. A card filed
+# while the forge cannot be read says so, and never "not recorded". A later run that
+# can read the PR updates that same question (same id, no second card); the title is
+# read once and kept; a PR with an empty description says so.
+test_risk_card_filed_without_a_title_gets_it_on_a_later_run_in_place() {
+  _nd_ws
+  local floors id n
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 81 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 81 land "landed unchanged" true
+  _rk_call 82 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 82 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_open | jq length)" 2 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#81 (its title could not be read from the forge)')" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
+  id="$(_bk_card 'widget#81 ' | jq -r .id)"
+  _bk_gh_list '[{"number":81,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme.\n\nThe rest."},{"number":82,"title":"No description yet","state":"OPEN","body":""}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_open | jq length)" 2 || { echo "a card was filed again"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_card 'widget#81 ' | jq -r .id)" "$id" || { echo "the card is not the same question"; rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#81 ' | jq -r .happened)" 'widget#81 "Settings page gets a dark scheme"' || { rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#81 ' | jq -r .happened)" "What the PR did: Adds a dark colour scheme." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_card 'widget#81 ' | jq -r '.prs[0].title')" "Settings page gets a dark scheme" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#82 ' | jq -r .happened)" "The PR has no description." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
+  n="$(grep -c '^pr list' "$T/gh.log")"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^pr list' "$T/gh.log")" "$n" || { echo "the forge was asked for titles it already gave"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "title")' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 2 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OLDER CALL'S SIGNAL LOCATIONS COME FROM ITS DIFF AT THE HEAD IT WAS CALLED ON,
+# read the way a new call is read: each signal with its file, line and matched text.
+# A floor whose evidence keeps no line, and a T2 signal the record kept no location
+# for, are read; the location is kept in the record, so it is read once.
+test_risk_card_for_an_older_call_reads_its_signal_locations_from_the_diff_at_its_head() {
+  _bk_git_ws "src/app/pay.ts=$(printf 'import { stripe } from "lib";\nconst model = "openrouter/x";')"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  _bk_old_record "$T/.cel/checkpoint/bundle.jsonl" || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  local h
+  h="$(_bk_card 'widget#7 ' | jq -r .happened)"
+  assert_contains "$h" 'src/app/pay.ts line 1, matched "stripe"' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" 'src/app/pay.ts line 2, matched "openrouter"' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "location")' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "location")' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 || { echo "the diff was read again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A SIGNAL LOCATION THAT CANNOT BE READ IS SAID IN ONE LINE, AND THE CARD IS NOT LEFT
+# LOOKING COMPLETE: the head the call was made on is no longer on the forge, so its
+# diff cannot be read there. The card says so once, and that it is read again later.
+test_risk_card_says_in_one_line_when_its_signal_locations_cannot_be_read() {
+  _bk_git_ws "src/app/pay.ts=$(printf 'import { stripe } from "lib";\nconst model = "openrouter/x";')"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  _bk_old_record "$T/.cel/checkpoint/bundle.jsonl" "$(printf '1%.0s' {1..40})" || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  local h
+  h="$(_bk_card 'widget#7 ' | jq -r .happened)"
+  assert_contains "$h" "Where each signal tripped could not be read from the PR's diff: this head is no longer on the forge. It is read again on a later run." || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -o "could not be read from the PR's diff" <<<"$h" | wc -l)" 1 || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A FORGE THAT CANNOT BE READ: the card says its title and its first line could not be
+# read, and not "not recorded".
+test_risk_card_says_its_title_and_first_line_could_not_be_read_from_the_forge() {
+  _nd_ws
+  local floors h
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 83 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 83 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#83 ' | jq -r .happened)"
+  assert_contains "$h" 'widget#83 (its title could not be read from the forge)' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" "Its first line could not be read from the forge." || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE OPEN CARDS ARE FILLED IN FIVE A RUN, AFTER THE STEP'S OWN LABELLING. A step that
+# runs out of time files its cards without their titles; each later run reads for at
+# most five open cards, the least recently tried first, so none waits behind the rest
+# for ever.
+test_risk_open_cards_are_read_five_a_run_and_none_waits_for_ever() {
+  _nd_ws
+  local floors n
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  for n in 91 92 93 94 95 96 97; do _rk_call "$n" 2026-12-06T10:00:00Z block "$floors"; _nd_outcome "$n" land "landed unchanged" true; done
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'is read from the forge on a later run')" 7 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read from the forge')" 5 || { echo "a run read $(_bk_count 'could not be read from the forge') cards, not five"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'is read from the forge on a later run')" 2 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read from the forge')" 7 || { echo "a card waited for ever"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
+# leaves it, and his answer, as they were.
+test_risk_answered_card_is_not_rewritten_by_a_later_run() {
+  _nd_ws
+  local floors id
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 84 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 84 land "landed unchanged" true
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  id="$(_bk_card 'widget#84 ' | jq -r .id)"
+  _decide_answer_record "$(_decide_find "$id")" geoff 2 2 "" '{"via":"dashboard"}' >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  _bk_gh_list '[{"number":84,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_open | jq length)" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "update")' "$T/inbox/bundled.jsonl" | wc -l)" 0 || { echo "an answered question was rewritten"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A SIGNAL NOT FOUND IN A DIFF THE STEP CUT SHORT IS NOT SAID TO BE ABSENT: the labelling
+# step reads a diff up to its size cap, so a line past the cap is unread. The card says
+# that no line of the part it read matches the signal, not that no line of the PR does.
+test_risk_card_says_a_signal_is_not_in_the_part_of_a_large_diff_that_was_read() {
+  _bk_git_ws "src/app/pay.ts=$(printf 'import { stripe } from "lib";\nconst model = "openrouter/x";')"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  _bk_old_record "$T/.cel/checkpoint/bundle.jsonl" || { rm -rf "$T"; return 1; }
+  CEL_CHECKPOINT_LAND_MAX_DIFF=40 checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  local h
+  h="$(_bk_card 'widget#7 ' | jq -r .happened)"
+  assert_contains "$h" "(no line of the part of this PR's diff that could be read matches it)" || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c "no line of this PR's diff at this head matches it" <<<"$h")" 0 || { echo "$h"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
