@@ -2177,8 +2177,11 @@ _run_sandbox_repo() { # <wsdir> <product> <repo|""> -> the repo's folder, or fai
 # (repo_default_ref). Only what origin already has is read - nothing is
 # fetched. Prints "<branch> <origin ref>", or fails saying why.
 _run_sandbox_base() { # <repo folder> <base_ref|""> -> "<branch> <origin ref>"
-  local dir="$1" want="$2" ref
-  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 \
+  local dir="$1" want="$2" ref top
+  # Its own checkout, not one git finds above it: a repos/<name> folder that
+  # lost its .git would otherwise resolve to the workspace's repository.
+  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" \
+    && [ "$top" = "$(cd "$dir" && pwd -P)" ] \
     || { echo "$dir is not a git checkout"; return 1; }
   if [ -z "$want" ]; then
     ref="$(repo_default_ref "$dir")" \

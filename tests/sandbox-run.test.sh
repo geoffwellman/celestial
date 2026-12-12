@@ -549,6 +549,35 @@ YAML
   _srun_down
 }
 
+# A REPO FOLDER THAT IS NOT ITS OWN CHECKOUT (empty, its .git lost) inside a
+# workspace repository that has an origin: refused, nothing made - never the
+# workspace's repository found above it.
+test_sandbox_run_a_repo_folder_that_is_not_a_checkout_is_refused_not_the_workspace_repo() {
+  _srun_setup || return 1
+  cat > "$RT/ws/workspace.yaml" <<YAML
+name: alpha
+runtime: { orchestrator: omp, worker: omp }
+repos:
+  - name: widget
+    url: git@github.com:acme/widget.git
+  - name: gizmo
+    url: git@github.com:acme/gizmo.git
+products:
+  - name: duo
+    repos: [widget, gizmo]
+policy: { merge: self, pr: required }
+YAML
+  mkdir -p "$RT/ws/repos/gizmo"
+  _srun_workspace_repo && git -C "$RT/ws" update-ref refs/remotes/origin/main HEAD \
+    && git -C "$RT/ws" update-ref refs/remotes/origin/master HEAD || { _srun_down; return 1; }
+  local out rc
+  rc=0; out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --repo gizmo --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "repos/gizmo is not a git checkout" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made from the workspace's repository"; _srun_down; return 1; }
+  _srun_down
+}
+
 # A LANE'S BASE: --base-ref names a branch of the repo's origin, which the
 # checkout starts from; one origin does not have is refused before anything is
 # made, and --base-ref goes only with a sandbox.
