@@ -65,27 +65,31 @@ client finds a live Rex server or user bus, and it always runs in a real bash
 process: started by `sh` or an in-process interpreter, it starts itself again
 in one; sourced, it refuses.
 
-The runner also fences the network, the owner's logins and the provider keys. A
-test reaches no host but its own loopback: each test process, and the file-level
-shell that sources it, runs in a network namespace of its own (`bwrap
---unshare-net`, CEL_SUITE_NET=bwrap). Where bubblewrap cannot give a namespace
-(an AppArmor limit on unprivileged user namespaces, or bwrap not installed) the
-run falls back to a proxy (CEL_SUITE_NET=proxy): the proxy variables send every
-client that honours them to a dead port, and node's fetch honours them too. The
-fallback's escapes: a client that ignores the proxy variables still connects (a
-raw socket, node's `net`/`https` modules), and loopback is the box's own, so a
-box service on 127.0.0.1 (the model gateway, the dashboard) is reachable from a
-test. `CEL_TEST_NET_FENCE=auto|bwrap|proxy` chooses the mode; `bwrap` refuses the
-run rather than fall back. `tests/suite-isolation.test.sh` checks the mode it is in.
+The runner also keeps the network, the owner's logins and the provider keys away
+from tests. Each test process, and the file-level shell that sources it, runs in a
+systemd scope of its own (made by the caller's `systemd-run --user`, CEL_SUITE_NET=scope)
+whose cgroup drops every connection to an address other than this machine's
+loopback, in the kernel: raw sockets and clients that ignore proxy settings are
+covered, and a connection to a real host times out. Where the user manager cannot
+drop connections (no `systemd --user`, no IP filter), the run falls back to a
+proxy (CEL_SUITE_NET=proxy): the proxy variables send every client that honours
+them to a dead port, and node's fetch honours them too. Its escapes: a client that
+ignores the proxy variables still connects. `CEL_TEST_NET_FENCE=auto|scope|proxy`
+chooses the mode; `scope` refuses the run rather than fall back.
+
+What the scope does not cover, in either mode: loopback stays open, so a box
+service on 127.0.0.1 (the model gateway, the dashboard) is reachable from a test;
+and the real home is not hidden, so a test that reads an absolute path into it
+reads it. A filesystem fence was tried (a bubblewrap namespace per test, with the
+login paths hidden) and is not used: on this box its children are AppArmor-confined
+and cannot read the runner's `/proc` entries, so the suite's own checks that the
+runner is the ancestor (cel_under_suite, under_suite) fail closed.
+`tests/suite-isolation.test.sh` checks the mode it is in.
 
 Each test also has a scratch HOME under the run's own directory. Nothing of the
-real home comes in except the git identity (`user.name` and `user.email`), the
-Rust toolchain's homes (CARGO_HOME, RUSTUP_HOME) and the Chrome lookup
-(`CEL_TEST_TOOLS_HOME`, which `tests/lib/dash-browser.mjs` reads). Under bwrap the
-login paths of the real home are also hidden (`_SUITE_HIDDEN_NAMES` in
-`tests/run.sh`: agent logins, ssh, gh, the cel data and gateway state, cloud and
-registry credentials), so an absolute path does not reach them either. That list
-is a denylist: a login path a tool adds later is readable until it is listed.
+real home comes in except the git identity (`user.name`, `user.email`,
+`init.defaultBranch`), the Rust toolchain's homes (CARGO_HOME, RUSTUP_HOME) and the
+Chrome lookup (`CEL_TEST_TOOLS_HOME`, which `tests/lib/dash-browser.mjs` reads).
 
 The provider and forge credentials (`_SUITE_PROVIDER_NAMES`, and any name ending
 in `_API_KEY`, `_API_TOKEN`, `_AUTH_TOKEN`, `_TOKEN`, `_SECRET`, `_PASSWORD`) are
@@ -96,12 +100,12 @@ library reads from the environment (`CEL_SUB_*_URL`, `CEL_CPA_GATEWAY_URL`,
 that wants a stub sets its own value.
 
 A test that really needs the network opts in, explicitly and by name, with a
-line of its own file: a comment that starts `# network:`, then the test's
-name, then the reason, for example `# network: test_live_thing why it needs the
-real forge`. Written that way the line is greppable (`grep -rn '^# network:'
-tests/`). The runner then gives that one test the runner's network (and no proxy
-variables in proxy mode); it still gets the scratch HOME, the stripped keys and
-the stub seams. No current test opts in.
+line of its own file: a comment that starts with the marker `# network:`, then the
+test's name, then the reason, for example `# network: test_live_thing why it needs
+the real forge`. Written that way the line is greppable (`grep -rn '^# network:'
+tests/`). The runner then runs that one test with no scope (in proxy mode, with no
+proxy variables); it still gets the scratch HOME, the stripped keys and the stub
+seams. No current test opts in.
 
 ## Changes
 
