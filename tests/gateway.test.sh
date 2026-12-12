@@ -547,7 +547,8 @@ test_gateway_vault_lock_file_is_no_account_and_goes_with_its_logout() {
   local id; id="$(_gw_acct_id uuid-locked)"
   assert_eq "$(cmd_gateway status --json | jq '.accounts | length')" 1
   _gw_pools_config "  pools:
-    work: { accounts: [$id] }"
+    work: { accounts: [$id] }
+  default_pool: work"
   _gw_pools_check
   assert_eq "$POOLS_RC" 0
   cmd_gateway logout claude "$id" >/dev/null 2>&1 || { echo "logout of a locked account was refused"; _gw_teardown; return 1; }
@@ -1359,6 +1360,7 @@ test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
+  default_pool: personal
   workspace_pools:
     alpha: nope
     ghost: work"
@@ -1372,6 +1374,7 @@ test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
+  default_pool: personal
   workspace_pools:
     alpha: work
     ghost: personal"
@@ -1417,13 +1420,137 @@ test_gateway_pools_json_gives_accounts_workspaces_and_applied_for_a_dashboard() 
     alpha: work"
   js="$(cmd_gateway pools --json)"
   assert_eq "$(jq -c '[.workspaces | sort_by(.name)[] | [.mapped, .pool, .from]]' <<<"$js")" '[["work","work","map"],[null,null,"none"]]'
-  # applied is read from the applied file, and the JSON says so
+  # every workspace and core must have a pool before apply: give beta one and core its own
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work
+    beta: personal
+core:
+  pool: work"
   cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply failed"; _gw_teardown; return 1; }
   assert_eq "$(cmd_gateway pools --json | jq -r .applied)" true
   # not set: every claude account is still listed, with no pool
   _gw_pools_config ""
   js="$(cmd_gateway pools --json)"
   assert_eq "$(jq -c '[.set, .pools, (.accounts | length), ([.workspaces[].from] | unique)]' <<<"$js")" '[false,[],4,["none"]]'
+  _gw_teardown
+}
+
+# --- pools: a workspace or core that would get no pool refuses the apply -----
+#
+# With gateway.pools set, each workspace on the box gets a pool (its map, else
+# gateway.default_pool), and so does core (core.pool, else the default). One that
+# would get none is a fault: apply, its dry run and --apply --json refuse and
+# change nothing, and --check and --json name each with the two ways out. A save
+# may leave one until the pools are applied, so the owner can map it; once they
+# are applied a save re-applies, and refuses the same.
+_gw_no_pool_fixture() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_ws beta personal >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+}
+
+test_gateway_pools_apply_refuses_while_a_workspace_or_core_would_get_no_pool() {
+  _gw_no_pool_fixture
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  local out rc=0 js
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply with a workspace on no pool was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "beta would get no pool"
+  assert_contains "$out" "core would get no pool"
+  rc=0; out="$(cmd_gateway pools --apply --dry-run 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a dry run with a workspace on no pool passed"; _gw_teardown; return 1; }
+  assert_contains "$out" "beta would get no pool"
+  rc=0; js="$(cmd_gateway pools --apply --json)" || rc=$?
+  [ "$rc" != 0 ] || { echo "--apply --json with a workspace on no pool passed"; _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.ok, .applied, .changed]' <<<"$js")" '[false,false,[]]'
+  assert_contains "$(jq -r .refused <<<"$js")" "beta would get no pool"
+  assert_contains "$(jq -r .refused <<<"$js")" "core would get no pool"
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a refused apply wrote the applied file"; _gw_teardown; return 1; }
+  if [ -e "$T/curl.argv" ] && grep -q 'auth-files/fields' "$T/curl.argv"; then
+    echo "a refused apply sent a PATCH"; _gw_teardown; return 1
+  fi
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  _gw_teardown
+}
+
+# The check and the JSON name each one, with the two ways out, and the JSON
+# carries it as a fault (ok false) and in unpooled.
+test_gateway_pools_check_and_json_name_each_workspace_and_core_that_would_get_no_pool() {
+  _gw_no_pool_fixture
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 1
+  assert_contains "$POOLS_OUT" "gateway.workspace_pools.beta: beta would get no pool - map it to a pool in gateway.workspace_pools, or set gateway.default_pool"
+  assert_contains "$POOLS_OUT" "core.pool: core would get no pool - set core.pool, or set gateway.default_pool"
+  local js; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, .applied]' <<<"$js")" '[false,false]'
+  assert_eq "$(jq -c '[.faults[].field] | sort' <<<"$js")" '["core.pool","gateway.workspace_pools.beta"]'
+  assert_eq "$(jq -c '[.unpooled[].field] | sort' <<<"$js")" '["core.pool","gateway.workspace_pools.beta"]'
+  assert_eq "$(jq -c '[.workspaces | sort_by(.name)[] | [.name, .pool, .from]]' <<<"$js")" '[["alpha","work","map"],["beta",null,"none"]]'
+  _gw_teardown
+}
+
+# Once every workspace and core has a pool, the apply goes ahead; a box default
+# alone gives every one of them a pool, so nothing is a fault.
+test_gateway_pools_apply_goes_ahead_once_every_workspace_and_core_has_a_pool() {
+  _gw_no_pool_fixture
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work
+    beta: personal
+core:
+  pool: work"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply refused with every workspace and core on a pool"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -r .applied)" true
+  _gw_teardown
+}
+
+test_gateway_pools_a_box_default_gives_every_workspace_and_core_a_pool() {
+  _gw_no_pool_fixture
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: personal"
+  local js; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length), (.unpooled | length)]' <<<"$js")" '[true,0,0]'
+  _gw_teardown
+}
+
+# A save may leave a workspace or core on no pool while the pools are not
+# applied (the owner maps it next, and Apply stays refused). Once applied, a save
+# re-applies, so a draft that would leave one on no pool is refused, and the
+# config stays as it was.
+test_gateway_pools_save_may_leave_a_workspace_unpooled_until_apply_but_refuses_once_applied() {
+  _gw_no_pool_fixture
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"workspace_pools\":{\"alpha\":\"work\",\"beta\":\"personal\"}}" >"$T/map.json"
+  local out rc=0
+  out="$(cmd_gateway pools set --file "$T/map.json" 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "a save that maps beta was refused before apply: $out"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.gateway.workspace_pools.beta' "$CEL_CONFIG_FILE")" personal
+  assert_contains "$out" "core would get no pool"
+  printf 'core:\n  pool: work\n' >>"$CEL_CONFIG_FILE"
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply refused once beta and core had pools"; _gw_teardown; return 1; }
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"workspace_pools\":{\"alpha\":\"work\"}}" >"$T/unmap.json"
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  local js; rc=0; js="$(cmd_gateway pools set --file "$T/unmap.json" --json)" || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
+  assert_contains "$(jq -r .refused <<<"$js")" "beta would get no pool"
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
   _gw_teardown
 }
 
@@ -1633,7 +1760,8 @@ test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool()
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
   workspace_pools:
-    alpha: work"
+    alpha: work
+  default_pool: personal"
   _gw_pools_check
   [ "$POOLS_RC" != 0 ] || { echo "a review pool that contradicts its workspace passed the check"; _gw_teardown; return 1; }
   assert_contains "$POOLS_OUT" "workspace.alpha.review.pool: alpha's agents bill pool work (gateway.workspace_pools); review names pool personal"

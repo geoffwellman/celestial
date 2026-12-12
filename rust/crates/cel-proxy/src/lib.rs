@@ -519,8 +519,26 @@ pub async fn send_upstream(
     headers: &hyper::HeaderMap,
     body: Bytes,
 ) -> std::io::Result<Response<Incoming>> {
-    let listed = connection_listed(headers);
     let stream = TcpStream::connect(host).await?;
+    send_upstream_over(stream, method, host, key, path, headers, body).await
+}
+
+/// `send_upstream` over a connection the caller made, and may wrap to bound its
+/// writes: the body is written by the connection's own task, so only the stream
+/// can see that the gateway is taking none of it.
+pub async fn send_upstream_over<S>(
+    stream: S,
+    method: Method,
+    host: &str,
+    key: &str,
+    path: &str,
+    headers: &hyper::HeaderMap,
+    body: Bytes,
+) -> std::io::Result<Response<Incoming>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let listed = connection_listed(headers);
     let (mut tx, conn) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(FRAME_MAX)
         .handshake(TokioIo::new(stream))
