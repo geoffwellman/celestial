@@ -639,7 +639,7 @@ _rex_reconcile_receipt() { # <receipt>
   tmp="$(mktemp "$(dirname "$f")/.reconcile.XXXXXX")" || return 2
   chmod 600 "$tmp"
   jq --arg s "$_REX_LOC_S" --arg w "$_REX_LOC_W" \
-    '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | .rex_window = $w' "$f" > "$tmp" \
+    '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | (if (.rex_scope // "session") == "window" then .rex_window = $w else . end)' "$f" > "$tmp" \
     && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 2; }
 }
 # THE STEWARD'S TICK MAKES EVERY RECEIPT FOLLOW ITS BLOCK. A window Rex moved by

@@ -496,3 +496,22 @@ test_steward_names_a_block_in_no_session_once_and_leaves_its_receipt() {
   assert_eq "$(cat "$CEL_REX_STATE/widget-pr-7-review.json")" "$before" || { echo 'the receipt changed'; _rg_down; return 1; }
   _rg_down
 }
+
+# A SESSION-SCOPED RECEIPT NAMES NO WINDOW. Its block moved by hand into another
+# session: the receipt follows the session and pane, and gains no window it never
+# had (a window is named only by a window-scoped receipt).
+test_reconcile_follows_a_session_scoped_receipt_without_adding_a_window() {
+  _rg_setup
+  _rg_orch widget-orch
+  _rg_reviewer widget-pr-7-review 7
+  local f="$CEL_REX_STATE/widget-orch.json" S_O B_O W_O T before
+  S_O="$(_rg_field widget-orch .rex_session)"; B_O="$(_rg_field widget-orch .rex_block)"
+  W_O="$(_rg_window_of_block "$B_O")"; T="$(_rg_field widget-pr-7-review .rex_session)"
+  jq 'del(.rex_window)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
+  before="$(_rg_field widget-orch '.rex_window // "-"')"
+  "$CEL_REX_BIN" window move "$W_O" -s "$S_O" --to "$T" >/dev/null || { echo 'fixture: window move failed'; _rg_down; return 1; }
+  _rex_reconcile_receipt "$f" || { echo 'the receipt did not reconcile'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch .rex_session)" "$T" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch '.rex_window // "-"')" "$before" || { echo 'a window was added to a session-scoped receipt'; _rg_down; return 1; }
+  _rg_down
+}
