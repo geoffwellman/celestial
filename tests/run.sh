@@ -1054,14 +1054,19 @@ _suite_leak_program() { # <name> -> the path to read, or nothing
 # THE BOX'S OWN AGENT HOSTS, READ BACK AFTER THE RUN. A test the fence did not stop
 # from a real host, or a fake that outlived its test, can leave a session in the
 # box's Rex, an agent in its herdr, or a runtime process (omp, claude, pi, opencode,
-# codex, agy) working in a suite folder: a path under a cel-tests.* root, the
-# temporary root each run makes. The sweep at the end of each test kills what is still
-# in this run's own root, so what is named here outlived its test. Read only and
-# bounded: rex with --autostart=false (it starts no server), herdr agent list, /proc.
-# It prints one LEAK line per leftover, nothing when there is none.
+# codex, agy) working in THIS run's folder ($TMPDIR, the root it made). Only its own:
+# another run's root - a sibling test's nested runner, a run beside this one, a
+# crashed run's leftovers - is that run's to report, so a nested runner is never
+# failed for its neighbours. The per-test kill takes a test's process group and its
+# marked environment; what is named here escaped both. Read only and bounded: rex
+# with --autostart=false (it starts no server), herdr agent list, /proc. It prints one
+# LEAK line per leftover, nothing when there is none; the exit trap then sweeps the
+# root's processes.
 _suite_leak_check() {
   local -a envw=()
-  local kv n rex herdr j name pane cwd p comm argv0
+  local kv n rex herdr j name pane cwd p comm argv0 root
+  # /proc gives a process's folder resolved, so the root is matched resolved too
+  root="$(cd "$TMPDIR" 2>/dev/null && pwd -P)" || root="$TMPDIR"
   for kv in "${_suite_caller_env[@]}"; do
     n="${kv%%=*}"
     _suite_provider_name "$n" || envw+=("$kv")
@@ -1070,14 +1075,14 @@ _suite_leak_check() {
   if [ -n "$rex" ]; then
     j="$(env -i "${envw[@]}" timeout -k 1 10 "$rex" --autostart=false ls --json 2>/dev/null)" || j=""
     while IFS= read -r name; do
-      printf '\033[31mLEAK\033[0m rex session "%s" is registered in the box'\''s Rex, named for a suite folder\n' "$name"
-    done < <(jq -r '(.sessions? // .)[]? | (.label // "") | select(contains("/cel-tests."))' <<<"$j" 2>/dev/null)
+      printf '\033[31mLEAK\033[0m rex session "%s" is registered in the box'\''s Rex, named for this run'\''s folder\n' "$name"
+    done < <(jq -r --arg r "$root" '(.sessions? // .)[]? | (.label // "") | select(. == $r or startswith($r + "/"))' <<<"$j" 2>/dev/null)
   fi
   if [ -n "$herdr" ]; then
     j="$(env -i "${envw[@]}" timeout -k 1 10 "$herdr" agent list 2>/dev/null)" || j=""
     while IFS=$'\t' read -r name pane cwd; do
-      printf '\033[31mLEAK\033[0m herdr agent "%s" (pane %s) works in a suite folder: %s\n' "$name" "$pane" "$cwd"
-    done < <(jq -r '.result.agents[]? | select((.cwd // "") | contains("/cel-tests.")) | [(.name // "-"), (.pane_id // "-"), .cwd] | @tsv' <<<"$j" 2>/dev/null)
+      printf '\033[31mLEAK\033[0m herdr agent "%s" (pane %s) works in this run'\''s folder: %s\n' "$name" "$pane" "$cwd"
+    done < <(jq -r --arg r "$root" '.result.agents[]? | select((.cwd // "") as $c | $c == $r or ($c | startswith($r + "/"))) | [(.name // "-"), (.pane_id // "-"), .cwd] | @tsv' <<<"$j" 2>/dev/null)
   fi
   for p in /proc/[0-9]*; do
     read -r comm 2>/dev/null < "$p/comm" || continue
@@ -1090,7 +1095,7 @@ _suite_leak_check() {
     esac
     cwd="$(readlink "$p/cwd" 2>/dev/null)" || continue
     case "$cwd" in
-      */cel-tests.*) printf '\033[31mLEAK\033[0m process %s (%s) runs in a suite folder: %s\n' "${p#/proc/}" "$name" "$cwd" ;;
+      "$root"|"$root"/*) printf '\033[31mLEAK\033[0m process %s (%s) runs in this run'\''s folder: %s\n' "${p#/proc/}" "$name" "$cwd" ;;
     esac
   done
   return 0
@@ -1164,7 +1169,7 @@ fi
 # run, whichever test left it.
 _suite_leaks="$(_suite_leak_check)"
 if [ -n "$_suite_leaks" ]; then
-  printf '\n  \033[31mLEAK\033[0m the run left work in the box'\''s own agent hosts or runtimes, each in a suite folder (cel-tests.*) and still there after its test ended:\n%s\n' "$(sed 's/^/       /' <<<"$_suite_leaks")"
+  printf '\n  \033[31mLEAK\033[0m the run left work in the box'\''s own agent hosts or runtimes, each in this run'\''s folder (%s) and still there after its test ended:\n%s\n' "$TMPDIR" "$(sed 's/^/       /' <<<"$_suite_leaks")"
   fail=$((fail + 1))
 fi
 

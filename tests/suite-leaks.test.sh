@@ -43,26 +43,48 @@ test_a3b_a_clean_run_passes_the_check() {
 }
 
 # A run that left a rex session named for its folder, and a runtime's process in
-# that folder, is named by both and fails, and its own test still passed.
+# that folder, is named by both and fails, and its own test still passed. The probe
+# leaves them in its own run's folder ($TMPDIR inside the mini suite), the runtime
+# started as a real leak would escape the per-test kill: its own session (setsid)
+# and none of the run's environment (env -i).
 test_a3_a_run_names_a_leaked_rex_session_and_runtime_and_fails() {
-  local F
-  F="$(mkdir -p "$TMPDIR/leak-fixture/repos/widget" && cd "$TMPDIR/leak-fixture" && pwd -P)"
-  _leak_hosts "$F"
-  # the session a leaked test leaves in rex, its label naming the folder it runs in
-  rex new "$F/repos/widget" --cwd "$F/repos/widget" --json -- sleep 300 >/dev/null
-  # a runtime's process in that folder: a script named as the runtime is. A copy of
-  # coreutils' sleep does not run under another name (it answers to its own), so the
-  # script sleeps; it keeps the name pi while it runs
-  printf '#!/bin/sh\nsleep 300\necho done\n' > "$F/repos/widget/pi"; chmod +x "$F/repos/widget/pi"
-  ( cd "$F/repos/widget" && exec ./pi 300 ) </dev/null >/dev/null 2>&1 &
-  local pid=$!
-  sleep 0.3
-  _leak_mini 'test_probe() { :; }'
-  kill "$pid" 2>/dev/null || true
+  local H
+  H="$(mkdir -p "$TMPDIR/leak-hosts" && cd "$TMPDIR/leak-hosts" && pwd -P)"
+  _leak_hosts "$H"
+  # a runtime's process: a script named as the runtime is (a copy of coreutils'
+  # sleep answers to its own name), which keeps the name pi while it sleeps. The
+  # probe names the fake rex by its path: inside the mini suite a bare rex is the
+  # fence's, and this checkout's fake is not the mini suite's own.
+  _leak_mini "test_probe() {
+    local F; F=\"\$(mkdir -p \"\$TMPDIR/widget\" && cd \"\$TMPDIR/widget\" && pwd -P)\"
+    '$CEL_ROOT/tests/lib/fake-rex' new \"\$F\" --cwd \"\$F\" --json -- sleep 300 >/dev/null
+    printf '#!/bin/sh\nsleep 300\n' > \"\$F/pi\"; chmod +x \"\$F/pi\"
+    ( cd \"\$F\" && exec env -i PATH=/usr/bin:/bin setsid ./pi ) </dev/null >/dev/null 2>&1 &
+    sleep 0.3
+  }"
   local out; out="$(sed 's/\x1b\[[0-9;]*m//g' "$M/out")"
   [ "$(cat "$M/rc")" != 0 ] || { printf '%s\n' "$out"; echo "a run that left a session and a runtime passed"; return 1; }
-  assert_contains "$out" "LEAK"
-  assert_contains "$out" "rex session \"$F/repos/widget\""
-  assert_contains "$out" "(pi) runs in a suite folder: $F/repos/widget"
+  assert_contains "$out" "LEAK" || return 1
+  assert_contains "$out" "/widget\" is registered in the box's Rex, named for this run's folder" || return 1
+  assert_contains "$out" "(pi) runs in this run's folder: " || return 1
   assert_contains "$out" "ok   test_probe"
+}
+
+# Another run's leftovers are that run's to report: a session and a runtime in a
+# sibling suite folder (a neighbour's nested runner, a crashed run) do not fail a
+# clean run beside them.
+test_a3c_a_clean_run_is_not_failed_for_another_runs_leftovers() {
+  local H D
+  H="$(mkdir -p "$TMPDIR/leak-decoy-hosts" && cd "$TMPDIR/leak-decoy-hosts" && pwd -P)"
+  D="$(mkdir -p "$TMPDIR/cel-tests.decoy/widget" && cd "$TMPDIR/cel-tests.decoy/widget" && pwd -P)"
+  _leak_hosts "$H"
+  rex new "$D" --cwd "$D" --json -- sleep 300 >/dev/null
+  printf '#!/bin/sh\necho $$ > "%s/pid"\nsleep 300\n' "$D" > "$D/pi"; chmod +x "$D/pi"
+  ( cd "$D" && exec ./pi ) </dev/null >/dev/null 2>&1 &
+  local i=0; while [ ! -s "$D/pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  _leak_mini 'test_probe() { :; }'
+  kill "$(cat "$D/pid")" 2>/dev/null || true
+  local out; out="$(sed 's/\x1b\[[0-9;]*m//g' "$M/out")"
+  assert_eq "$(cat "$M/rc")" 0 || { printf '%s\n' "$out"; return 1; }
+  case "$out" in *LEAK*) printf '%s\n' "$out"; echo "a clean run was failed for another run's leftovers"; return 1 ;; esac
 }
