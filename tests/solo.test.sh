@@ -813,6 +813,19 @@ test_solo_land_refuses_a_stale_extra_approval_and_merges_when_all_are_current() 
   assert_contains "$(cat "$GH_LOG")" "Reviewed-by: widget-pr-7-review (approved)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A workspace's verdict file past one argument's 128 KiB (plane's held 382 PRs,
+# 104 KB, on 2026-12-12) still lands a PR whose reviews are all current.
+test_solo_land_reads_a_verdict_file_past_one_argument() {
+  _solo_setup; _solo_policy
+  _review_as "$SEC" security approved "$H" >/dev/null || { echo "the security reviewer could not record"; rm -rf "$T"; return 1; }
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  local f; f="$(_solo_reviews "$T")"
+  jq --arg h "$H" '. + ([range(1000; 2000) | {key: "other#\(.)", value: {verdict: "approved", by: "other-pr-\(.)-review", head: $h, at: "2026-12-01T00:00:00Z", note: "a note long enough to look like a real one, saying what was checked and why"}}] | from_entries)' "$f" > "$f.big" && mv "$f.big" "$f"
+  [ "$(jq -c . "$f" | wc -c)" -gt 140000 ] || { echo "the verdict file is not past one argument"; rm -rf "$T"; return 1; }
+  local out; out="$(_land widget#7 2>&1)" || { echo "refused with every review current: $out"; rm -rf "$T"; return 1; }
+  _merged || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # NOT SATISFIABLE BY A REVIEWER THAT WAS NEVER STARTED: a focus verdict is
 # recorded only by the process launched as that focus reviewer, under its
 # alias; a verdict in its slot from anyone else is no verdict; and the

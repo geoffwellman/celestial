@@ -376,17 +376,20 @@ _backlog_file_link() { # <wsdir> <product> <request>
 _backlog_file_archive() { # <wsdir> <product> <request> -> {dry_run, items}
   _backlog_locked "$1" "$2" _backlog_file_archive_now "$1" "$2" "$3"
 }
+# A step of an archive or restore move that failed or answered nothing stops
+# it, before either file is written.
+_bl_arc_step() { # <what it could not do> <its answer>
+  [ -n "$2" ] || { printf 'file backend: the archive move could not %s - nothing recorded\n' "$1" >&2; exit 4; }
+}
 # A whole document never goes to jq as an argument: one argument is capped at
 # 128 KiB (MAX_ARG_STRLEN), which a real backlog passes. It goes by a file
-# (`--slurpfile`, read as `$x[0]`), and a step that fails or answers nothing
-# stops the pass before anything is written.
+# (`--slurpfile`, read as `$x[0]`).
 _backlog_file_archive_now() { # <wsdir> <product> <request>
   local wsdir="$1" p="$2" req="$3" f af doc arc dupes moving ids new_arc new_doc why cut by next
   f="$(_backlog_file_path "$wsdir" "$p")"; af="$(_backlog_archive_path "$wsdir" "$p")"
   doc="$(_backlog_file_load "$wsdir" "$p")" || exit
   arc="$(_backlog_archive_load "$wsdir" "$p")" || exit
   cut="$(jq -r .cutoff <<<"$req")"; by="$(jq -r '.by // ""' <<<"$req")"
-  _bl_arc_step() { [ -n "$2" ] || { printf 'file backend: the archive pass could not %s - nothing recorded\n' "$1" >&2; exit 4; }; }
   dupes="$(jq -c --slurpfile d <(printf '%s' "$doc") '[.items[] as $a | $d[0].items[] | select(.id == $a.id) | {id: $a.id, working: .rev, archive: $a.rev}]' <<<"$arc")" || dupes=""
   _bl_arc_step "compare the two files" "$dupes"
   if jq -e 'any(.[]; .archive > .working)' <<<"$dupes" >/dev/null; then
@@ -445,9 +448,12 @@ _backlog_file_restore_now() { # <wsdir> <product> <request>
   item="$(jq -c --arg id "$id" 'first(.items[] | select(.id == $id)) // empty' <<<"$arc")"
   [ -n "$item" ] || exit 2
   restored="$(jq -c --arg now "$(_backlog_now)" '.rev += 1 | .updated_at = $now | .rank = null | .builder = null
-    | .status = (if .ready != null then "ready" else "proposed" end)' <<<"$item")"
-  new_doc="$(jq -c --argjson it "$restored" "$_BACKLOG_JQ_RANK"' .items += [$it] | place($it.id; null)' <<<"$doc")"
-  new_arc="$(jq -c --arg id "$id" '.items |= map(select(.id != $id))' <<<"$arc")"
+    | .status = (if .ready != null then "ready" else "proposed" end)' <<<"$item")" || restored=""
+  _bl_arc_step "reopen the item" "$restored"
+  new_doc="$(jq -c --argjson it "$restored" "$_BACKLOG_JQ_RANK"' .items += [$it] | place($it.id; null)' <<<"$doc")" || new_doc=""
+  _bl_arc_step "build the working file" "$new_doc"
+  new_arc="$(jq -c --arg id "$id" '.items |= map(select(.id != $id))' <<<"$arc")" || new_arc=""
+  _bl_arc_step "build the archive" "$new_arc"
   why="$(_backlog_doc_problem "$p" "$new_doc")"
   [ -z "$why" ] || { printf 'file backend: the restore would leave something that is not a backlog (%s) - nothing recorded\n' "$why" >&2; exit 4; }
   why="$(_backlog_doc_problem "$p" "$new_arc")"
