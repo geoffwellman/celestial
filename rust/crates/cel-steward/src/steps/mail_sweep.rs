@@ -52,31 +52,40 @@ pub(crate) fn run(t: &mut Tick) -> End {
 
 fn sweep(t: &mut Tick) -> Step<()> {
     let agents = Agents::parse(&t.agents);
+    // A workspace whose mailbox does not parse is left alone by the decision
+    // steps too: its open questions are unknown, and the stale ask would
+    // write to a mailbox this sweep could not read.
+    let mut corrupt: Vec<String> = Vec::new();
     for ws in t.registry_names()? {
         let Some(wsdir) = t.registry_path(&ws)? else {
             continue;
         };
-        mailbox_sweep(t, &agents, &ws, &wsdir)?;
+        if mailbox_sweep(t, &agents, &ws, &wsdir)? {
+            corrupt.push(ws);
+        }
     }
     for ws in t.registry_names()? {
-        decide_summary(t, &ws)?;
+        if !corrupt.contains(&ws) {
+            decide_summary(t, &ws)?;
+        }
     }
-    decide_stale_sweep(t)
+    decide_stale_sweep(t, &corrupt)
 }
 
-/// One workspace's mailbox: each recipient behind on actionable mail.
-fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<()> {
+/// One workspace's mailbox: each recipient behind on actionable mail. True
+/// when the mailbox does not parse.
+fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<bool> {
     let f = t.inbox.file(ws);
     // [ -s "$f" ]
     if !t.inbox.has_mail(ws) {
-        return Ok(());
+        return Ok(false);
     }
     let Some(msgs) = read_mailbox(&*t.inbox.mail, ws) else {
         warn(&format!(
             "{ws}: mailbox {} is corrupt - its unread mail is unknown",
             f.display()
         ));
-        return Ok(());
+        return Ok(true);
     };
     let whos = recipients(&msgs);
     let rows = unread_actionable(&*t.inbox.mail, ws, &whos, &msgs);
@@ -138,7 +147,7 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<(
             warn(&format!("{ws}/{who}: {n} unread, oldest {mins}m{none}"));
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Every record of the mailbox, as jq streams it; None when it does not
@@ -454,7 +463,7 @@ fn waiting_on(decisions: &[Value]) -> Result<String, ()> {
 
 /// (was `_steward_decide_stale_sweep`) Each asker of a question idle three
 /// days or more, once a day.
-fn decide_stale_sweep(t: &mut Tick) -> Step<()> {
+fn decide_stale_sweep(t: &mut Tick, corrupt: &[String]) -> Step<()> {
     // --argjson cw "${CEL_DECIDE_CONFIRM_SECS:-604800}": jq refuses a value
     // that is not JSON, and the sweep finds nothing
     let cw = std::env::var("CEL_DECIDE_CONFIRM_SECS")
@@ -463,6 +472,9 @@ fn decide_stale_sweep(t: &mut Tick) -> Step<()> {
         .unwrap_or_else(|| "604800".to_string());
     let cw = json::parse(&cw).ok();
     for ws in t.registry_names()? {
+        if corrupt.contains(&ws) {
+            continue;
+        }
         // `|| true`: whatever came out before a failure
         let text = t.ask(&["decide_open_json", &ws])?.out;
         let Some(cw) = &cw else { continue };

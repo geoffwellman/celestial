@@ -371,11 +371,14 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 # decision lines under 1 MB), and parsing all of it made every list, answer
 # and dashboard read take seconds. The grep only narrows; jq still checks
 # each record's kind, so a line that merely mentions one is dropped there.
+# Each line is parsed on its own: one torn line (a write cut short) is
+# skipped, never the whole workspace's questions with it.
 decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
   local f="${2:-}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
   [ -s "$f" ] || return 0
   grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null \
-  | jq -cs --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
+  | jq -cnR --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
+    [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
       - ((try (.[19:] | capture("^(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})")

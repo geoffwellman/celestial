@@ -125,8 +125,9 @@ test_mail_reports_a_corrupt_mailbox_as_unknown_not_empty() {
 # read of the mailbox for every recipient: each one's cursor and its holes,
 # mail to "all" counted for every recipient, and only
 # escalations, decisions and blockers from someone other than the steward.
-# No jq reads the mailbox for it (the open decisions are lib/decide.sh's own
-# read, once per pass, whatever the number of recipients).
+# No jq reads the mailbox file for it: the open decisions are lib/decide.sh's
+# own read, a grep of the decision lines that jq takes on stdin, once per pass
+# whatever the number of recipients.
 test_mail_counts_unread_by_each_recipients_cursors_in_one_read() {
   _mail_box || { sp_teardown; return 1; }
   local realjq; realjq="$(type -P jq)"
@@ -167,8 +168,8 @@ SH
   done
   # c-orch read everything; d-orch's only mail has no age to be stale by
   assert_eq "$(_steward_mail_to c-orch)$(_steward_mail_to d-orch)" "" || { sp_teardown; return 1; }
-  assert_eq "$(grep -F "$F" "$T/jq.sweep" | grep -vc -- '-cs' || true)" "0" || { cat "$T/jq.sweep"; sp_teardown; return 1; }
-  assert_eq "$(grep -F "$F" "$T/jq.sweep" | grep -c -- '-cs' || true)" "2" || { cat "$T/jq.sweep"; sp_teardown; return 1; }
+  assert_eq "$(grep -cF "$F" "$T/jq.sweep" || true)" "0" || { cat "$T/jq.sweep"; sp_teardown; return 1; }
+  assert_eq "$(grep -c -- '-cnR' "$T/jq.sweep" || true)" "2" || { cat "$T/jq.sweep"; sp_teardown; return 1; }
   # a torn line: unknown, never "nothing"
   printf '{"id":"12","ts":\n' >> "$F"
   out="$(CEL_STEWARD_WINDOW=0 _mail 2>&1)"
