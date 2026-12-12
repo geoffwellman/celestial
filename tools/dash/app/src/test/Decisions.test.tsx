@@ -481,6 +481,39 @@ test("a server that does not answer the post is a failure too", async () => {
   expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: connection refused")
 })
 
+test("answering moves on at once, before the server has answered", async () => {
+  const user = userEvent.setup()
+  await open()
+  const title = within(card()).getByRole("heading", { level: 2 }).textContent!
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) })
+    await held
+    return new Response("ok", { status: 200 })
+  })
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(entries()).not.toContain(title)
+  expect(within(card()).getByRole("heading", { level: 2 })).not.toHaveTextContent(title)
+  expect(screen.getByText(`Answered: ${title}`)).toBeInTheDocument()
+  release()
+  await waitFor(() => expect(entries()).not.toContain(title))
+})
+
+test("a read that fails after a good one keeps the list it had, with its time", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  await open()
+  const before = entries()
+  feed = decisionsFeed({ items: null, unavailable: ["decisions"] })
+  await act(() => vi.advanceTimersByTimeAsync(9000))
+  expect(await screen.findByText(/^Decisions could not be read just now; this is the list from /)).toBeInTheDocument()
+  expect(entries()).toEqual(before)
+  expect(screen.queryByText("Decisions could not be read, so what waits on you is unknown.")).toBeNull()
+})
+
 test("text typed in my own words survives the feed refreshing, focus and all", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

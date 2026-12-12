@@ -201,7 +201,12 @@ export function useDecisions(ws: string): DecisionsState {
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
         const data = (await response.json()) as DecisionsFeed
         if (data.loading.length) next = LOADING_REFRESH_MS
-        if (alive) setState({ data, error: null, ws })
+        // a read still going or failed keeps the last list it had, with that
+        // list's time: never an empty screen while decisions wait
+        if (alive)
+          setState((s) =>
+            data.items === null && s.ws === ws && s.data?.items ? { data: { ...data, items: s.data.items, at: s.data.at }, error: null, ws } : { data, error: null, ws },
+          )
       } catch (error) {
         if (!alive || controller.signal.aborted) return
         setState((s) => ({ ...s, ws, error: error instanceof Error ? error.message : String(error) }))

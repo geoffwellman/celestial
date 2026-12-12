@@ -457,8 +457,17 @@ export function Decisions({ ws }: { ws: string }) {
     setDrafts((all) => ({ ...all, [key]: next }))
   }
 
+  // The card moves on at once and the answer is sent behind it: cel takes
+  // seconds on a busy box. One the server refuses comes back, selected, with
+  // the reason and the words typed on it; what was sent stays closed.
   const answer = async (entry: Entry, bodies: Answer[], verb: string) => {
     const after = visible[index + 1] ?? visible[index - 1]
+    const draft = drafts[entry.key]
+    const ids = bodies.map((b) => b.id)
+    setClosed((c) => ({ ...c, ...Object.fromEntries(ids.map((id) => [id, true as const])) }))
+    setDrafts(({ [entry.key]: _, ...rest }) => rest)
+    setSelected(after && after.key !== entry.key ? after.key : null)
+    setSaid(`${verb}: ${entry.lead.title}`)
     const sent: string[] = []
     let failed = ""
     for (const body of bodies) {
@@ -466,21 +475,20 @@ export function Decisions({ ws }: { ws: string }) {
       if (r.ok) sent.push(body.id)
       else if (!failed) failed = r.text
     }
-    if (sent.length) setClosed((c) => ({ ...c, ...Object.fromEntries(sent.map((id) => [id, true as const])) }))
     if (failed) {
       const note = sent.length ? `${sent.length} of ${bodies.length} sent; the rest: ${failed}` : failed
-      setDrafts((all) => ({ ...all, [entry.key]: { ...all[entry.key], error: note } }))
-    } else {
-      setDrafts(({ [entry.key]: _, ...rest }) => rest)
-      setSelected(after && after.key !== entry.key ? after.key : null)
-      setSaid(`${verb}: ${entry.lead.title}`)
+      setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => sent.includes(id) || !ids.includes(id))) as Record<string, true>)
+      setDrafts((all) => ({ ...all, [entry.key]: { ...draft, error: note } }))
+      setSelected(entry.key)
+      setSaid(`Not sent: ${entry.lead.title}`)
     }
     feed.refresh()
   }
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
-  if (feed.data?.loading.length) lines.push("Still reading decisions.")
+  if (feed.data?.loading.length) lines.push(items ? `Reading decisions again; this is the list from ${clock(feed.data.at)}.` : "Still reading decisions.")
+  if (feed.data?.unavailable.length && items) lines.push(`Decisions could not be read just now; this is the list from ${clock(feed.data.at)}.`)
   if (asked && items && !linked) lines.push(`Card ${asked} is not waiting on you any more: it was answered or closed.`)
 
   const notices = routine.flatMap((e) => e.members)

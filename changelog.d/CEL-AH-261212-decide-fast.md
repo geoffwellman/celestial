@@ -1,0 +1,3 @@
+### Fixed
+- The Decisions screen no longer stalls after an answer. `cel decide list` reads only the decision lines of each mailbox, once per question rather than once per question per record, and asks for the mailbox folder once: on the box it went from 9-14 s to 3-5 s under heavy load, with the same list. The dashboard answers from one fresh read and keeps it as the served list without the card just answered, so the page redraws at once instead of waiting for another whole read; a read gets 30 s rather than 10 before the screen says it is still reading.
+- A mailbox line that is not JSON (a torn write) no longer hides every open decision in that workspace.
