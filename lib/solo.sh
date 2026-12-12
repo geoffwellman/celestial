@@ -133,8 +133,10 @@ solo_extra_approvals() { # <wsdir> <repo> <pr> <head> -> JSON
     verdicts="$(jq -ce 'if type == "object" then . else error("not an object") end' "$f" 2>/dev/null)" \
       || { printf '%s does not parse - no verdict on record can be read\n' "$f" >&2; return 1; }
   fi
-  slots="$(jq -nr --argjson req "$req" --argjson v "$verdicts" --arg k "$(_solo_review_key "$repo" "$pr")/" '
-    ([$req[].slot] + [$v | keys[] | select(startswith($k)) | ltrimstr($k)]) | unique[]')"
+  # The verdict file reaches jq by a file: it holds every PR's verdicts and
+  # passes one argument's 128 KiB (MAX_ARG_STRLEN) on a busy workspace.
+  slots="$(jq -nr --argjson req "$req" --slurpfile vs <(printf '%s' "$verdicts") --arg k "$(_solo_review_key "$repo" "$pr")/" '
+    $vs[0] as $v | ([$req[].slot] + [$v | keys[] | select(startswith($k)) | ltrimstr($k)]) | unique[]')" || return 1
   while IFS= read -r s; do
     [ -n "$s" ] || continue
     kind="$(review_slot_kind "$s")" focus="$(review_slot_focus "$s")"
@@ -144,14 +146,14 @@ solo_extra_approvals() { # <wsdir> <repo> <pr> <head> -> JSON
     info="$(jq -c --arg s "$s" --arg k "$kind" --arg f "$focus" --arg a "$(review_alias "$repo" "$pr" "$focus" "$kind")" \
       --arg c "$clash" '.[$s] = {kind: $k, focus: $f, alias: $a} + (if $c != "" then {unstartable: $c} else {} end)' <<<"$info")"
   done <<<"$slots"
-  jq -nc --argjson req "$req" --argjson v "$verdicts" --argjson in "$info" \
+  jq -nc --argjson req "$req" --slurpfile vs <(printf '%s' "$verdicts") --argjson in "$info" \
     --arg k "$(_solo_review_key "$repo" "$pr")/" --arg h "$head" '
     def st($r; $a): if ($r | type) != "object" or ($r.by // "") != $a then "missing"
       elif $r.head != $h then "stale"
       elif $r.verdict == "approved" then "approved"
       elif $r.verdict == "changes" then "changes"
       elif $r.verdict == "blocked" then "blocked" else "missing" end;
-    ([$req[].slot]) as $rs
+    $vs[0] as $v | ([$req[].slot]) as $rs
     | { required: [$req[] | ($v[$k + .slot]) as $r | $in[.slot] as $i
                    | . + {alias: $i.alias, verdict: $r, state: st($r; $i.alias)}
                    + (if $i.unstartable then {unstartable: $i.unstartable} else {} end)],

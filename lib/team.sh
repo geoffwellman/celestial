@@ -846,9 +846,11 @@ _team_status_json() { # <dir> <agents-json>
   local events='[]' verdicts='[]'
   [ -s "$dir/events.jsonl" ] && events="$(jq -cs . "$dir/events.jsonl" 2>/dev/null || printf '[]')"
   [ -s "$dir/verdicts.json" ] && verdicts="$(jq -c 'if type == "array" then . else [] end' "$dir/verdicts.json" 2>/dev/null || printf '[]')"
-  jq -c --argjson ev "$events" --argjson vs "$verdicts" --arg agents "$agents" '
+  # By a file, not an argument: a long feature's events pass 128 KiB.
+  jq -c --slurpfile evs <(printf '%s' "$events") --slurpfile vss <(printf '%s' "$verdicts") --arg agents "$agents" '
     def short: .[0:12];
-    (if $agents == "" then null else ($agents | fromjson | [.result.agents[]? | .name]) end) as $live
+    $evs[0] as $ev | $vss[0] as $vs
+    | (if $agents == "" then null else ($agents | fromjson | [.result.agents[]? | .name]) end) as $live
     | . as $t
     # Order by position in events.jsonl, not by ts: two events in one second
     # still have an order.

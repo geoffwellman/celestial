@@ -309,11 +309,12 @@ _steward_team_read() { # <dir> <feature> <now>
   events="$(jq -cR 'fromjson? | select(type == "object")' "$dir/events.jsonl" 2>/dev/null | jq -cs . 2>/dev/null)"
   [ -n "$events" ] || events='[]'
   printf '%s' "$team" | jq -r --arg feature "$2" --argjson now "$3" --argjson max "$_STEWARD_TEAM_RESERVED_SECS" \
-    --argjson ev "$events" --argjson vs "$verdicts" '
+    --slurpfile evs <(printf '%s' "$events") --slurpfile vss <(printf '%s' "$verdicts") '
     def ep: if type == "number" then . elif type == "string"
       then (sub("\\.[0-9]+"; "") | sub("[+]00:?00$"; "Z") | (try fromdateiso8601 catch null)) else null end;
     def bad($w): "bad\t" + $w;
-    if type != "object" then bad("team.json is not an object")
+    $evs[0] as $ev | $vss[0] as $vs
+    | if type != "object" then bad("team.json is not an object")
     elif .feature != $feature then bad("team.json names feature \(.feature | tojson), not its directory")
     elif (.product | type) != "string" or .product == "" then bad("team.json has no product")
     elif (.members | type) != "array" then bad("team.json has no members list")

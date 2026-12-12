@@ -767,7 +767,7 @@ test_backlog_archive_search_show_and_restore_work_past_one_argument() {
   mkdir -p "$T/badjq"
   printf '#!/bin/bash\ncase "$*" in *"working: .rev"*) exit 1 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$T/badjq/jq"; chmod +x "$T/badjq/jq"
   if out="$( (cd "$W" && PATH="$T/badjq:$PATH" cmd_backlog archive --older-than 0d) 2>&1)"; then echo "a failed step archived"; rm -rf "$T"; return 1; fi
-  assert_contains "$out" "the archive pass could not compare the two files - nothing recorded" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "the archive move could not compare the two files - nothing recorded" || { rm -rf "$T"; return 1; }
   assert_eq "$(sha256sum "$f")" "$snap" || { rm -rf "$T"; return 1; }
   [ ! -e "$arch" ] || { echo "a failed step wrote the archive"; rm -rf "$T"; return 1; }
   assert_contains "$(_b archive --older-than 0d)" "moved 26 item(s) to shop's archive" || { rm -rf "$T"; return 1; }
