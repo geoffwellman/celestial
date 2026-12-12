@@ -133,16 +133,21 @@ rex_product_session_ids() {
 # close it follows has happened, and a settle never fails it.
 _rex_product_settle() { # <session>
   local f lk
-  for f in "$(_rex_product_dir)"/*.json; do
-    [ -f "$f" ] && [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] || continue
-    exec {lk}>"${f%.json}.lock" || return 0
-    flock "$lk" || { exec {lk}>&-; return 0; }
-    # the record may have been settled by another while this one waited
-    [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] && _rex_product_settle_locked "$f" "$1"
-    exec {lk}>&-
-    return 0
-  done
+  f="$(_rex_product_record_of "$1")" || return 0
+  exec {lk}>"${f%.json}.lock" || return 0
+  flock "$lk" || { exec {lk}>&-; return 0; }
+  # the record may have been settled by another while this one waited
+  [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] && _rex_product_settle_locked "$f" "$1"
+  exec {lk}>&-
   return 0
+}
+# THE PRODUCT RECORD THAT NAMES A SESSION: its file; rc 1 when no record names it.
+_rex_product_record_of() { # <session> -> record path
+  local f
+  for f in "$(_rex_product_dir)"/*.json; do
+    [ -f "$f" ] && [ "$(jq -r '.session_id // empty' "$f" 2>/dev/null)" = "$1" ] && { printf '%s' "$f"; return 0; }
+  done
+  return 1
 }
 _rex_product_settle_locked() { # <record> <session>; the caller holds the record's lock
   local f="$1" s="$2" j
@@ -648,9 +653,11 @@ _rex_reconcile_receipt() { # <receipt>
 # holds is skipped and reconciled on a later tick. A block in no session is left
 # as recorded and named once - the names given are kept in $(_rex_state)/.unplaced
 # (one <receipt><TAB><block> line each), and a block found again leaves that list.
-# Rex not answering ends the pass with the list unchanged.
+# A named block whose recorded session Rex no longer lists is kept without a scan:
+# no session Rex lists can hold it, so such a receipt costs the pass one rex ls,
+# not a session inspect per session. Rex not answering ends the pass with the list unchanged.
 _rex_follow_receipts() {
-  local dir f name blk rc line named keep="" old
+  local dir f name blk rc line named keep="" old sess listed="" listed_read=0
   dir="$(_rex_state)"
   named="$(cat -- "$dir/.unplaced" 2>/dev/null)" || named=""
   for f in "$dir"/*.json; do
@@ -658,6 +665,13 @@ _rex_follow_receipts() {
     blk="$(jq -r '.rex_block // empty' "$f" 2>/dev/null)"
     [ -n "$blk" ] || continue
     name="$(basename "$f" .json)"; line="$name"$'\t'"$blk"
+    if [ -n "$named" ] && grep -qxF -- "$line" <<<"$named"; then
+      sess="$(jq -r '.rex_session // empty' "$f" 2>/dev/null)"
+      if [ -n "$sess" ]; then
+        [ "$listed_read" = 1 ] || { listed="$(_rex_listed_sessions)" || return 0; listed_read=1; }
+        grep -qxF -- "$sess" <<<"$listed" || { keep+="$line"$'\n'; continue; }
+      fi
+    fi
     rc=0; ( _regroup_hold "$f" || exit 3; _rex_reconcile_receipt "$f" ) || rc=$?
     case "$rc" in
       0) ;;
@@ -672,28 +686,53 @@ _rex_follow_receipts() {
   if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
   printf '%s' "$keep" > "$dir/.unplaced" || return 0
 }
+# A RESTART OR A LAUNCH IS IN PROGRESS, and the sweep takes no session while one
+# is: a receipt a restart has set aside (.replacing), a launch whose receipt is not
+# yet published (.pending), or the launch admission (launch.lock, which cel agent
+# start holds for the whole of a launch). 0 one is - an admission that cannot be
+# opened counts too; 1 none is.
+_rex_sweep_held() {
+  local d f fd
+  d="$(_rex_state)"
+  for f in "$d"/*.replacing "$d"/*.pending; do [ -e "$f" ] && return 0; done
+  ( exec {fd}>>"$d/launch.lock" && flock -n "$fd" ) || return 0
+  return 1
+}
+# THE SESSIONS REX LISTS, one id a line, from one rex ls. rc 2 when Rex does not
+# answer or its answer is no session list.
+_rex_listed_sessions() {
+  local j
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
+  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  jq -r '(.sessions? // .)[]? | .session_id' <<<"$j"
+}
 # THE STEWARD CLOSES A PRODUCT'S SESSION NO AGENT IS IN. Only a session a product
 # record names - one Celestial made for a product - is ever closed; every other Rex
 # session is left alone, whatever its windows, since the owner's sessions are not
-# Celestial's to close. A product session with no agent's terminal in it - none at
-# all, or only the idle shells a Rex restart left in dead agents' own terminals, with
-# no resume still owed for them - is closed, and its product record is settled. A
-# session holding an owner's terminal, a live agent's terminal, or a terminal whose
-# receipt a launch holds, is kept.
+# Celestial's to close, and costs no Rex call. A product session with no agent's
+# terminal in it - none at all, or only the idle shells a Rex restart left in dead
+# agents' own terminals, with no resume still owed for them - is closed, and its
+# product record is settled. A session holding an owner's terminal, a live agent's
+# terminal, or a terminal whose receipt a launch holds, is kept. The sweep takes no
+# session while a restart or a launch is in progress (_rex_sweep_held), and each
+# session it judges idle is judged again under its locks (_rex_session_close).
 # Steady state only: a restart's restore resumes into those shells, so the sweep never runs in a tick that restored.
 _rex_sweep_sessions() {
-  local j s insp rows products
-  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 0
+  local s insp rows products listed
+  local -a ids=() mine=()
   products="$(rex_product_session_ids)"
-  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 0
-  local -a ids=()
-  mapfile -t ids < <(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")
+  [ -n "$products" ] || return 0
+  _rex_sweep_held && return 0
+  listed="$(_rex_listed_sessions)" || return 0
+  mapfile -t ids <<<"$listed"
   for s in ${ids[@]+"${ids[@]}"}; do
-    [ -n "$s" ] || continue
+    [ -n "$s" ] && grep -qxF -- "$s" <<<"$products" && mine+=("$s")
+  done
+  [ ${#mine[@]} -gt 0 ] || return 0
+  rows="$(_rex_receipt_rows)"
+  for s in ${mine[@]+"${mine[@]}"}; do
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
     jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
-    grep -qxF -- "$s" <<<"$products" || continue
-    rows="$(_rex_receipt_rows)"
     _rex_session_idle "$s" "$insp" "$rows" || continue
     _rex_session_close "$s"
   done
@@ -731,12 +770,15 @@ _rex_session_idle() { # <session> <session inspect json> <receipt rows>
   done
   return 0
 }
-# Closes a session the sweep found idle. Every receipt that names it - by session
-# or by one of its terminals - is locked (never waited for: a launch holds it) for
-# the whole close, and the session is judged again under those locks, so a launch
-# that starts meanwhile is refused and the session stays.
+# Closes a session the sweep found idle. The judgement is made again under locks:
+# every receipt that names it - by session or by one of its terminals - and the
+# product record that names it are locked (never waited for: a launch holds one),
+# so a launch that starts meanwhile is refused and the session stays. A product
+# agent's window opens under its record's lock (_rex_product_open); a restart holds
+# its receipt aside instead, which the sweep waits out (_rex_sweep_held). The record
+# is settled under the lock this already holds: _rex_product_settle would block on it.
 _rex_session_close() { # <session>
-  local s="$1" insp rows blocks name blk sess
+  local s="$1" insp rows blocks name blk sess rec
   local -a files=()
   insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 0
   blocks="$(jq -r '.windows[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
@@ -745,14 +787,17 @@ _rex_session_close() { # <session>
     [ -n "$name" ] || continue
     if [ "$sess" = "$s" ] || grep -qxF -- "$blk" <<<"$blocks"; then files+=("$(_rex_file "$name")"); fi
   done <<<"$rows"
+  rec="$(_rex_product_record_of "$s")" || return 0
   (
-    local f fd
+    local f fd pfd
     for f in ${files[@]+"${files[@]}"}; do exec {fd}>"$f.lock" && flock -n "$fd" || exit 1; done
+    exec {pfd}>"${rec%.json}.lock" && flock -n "$pfd" || exit 1
+    [ "$(jq -r '.session_id // empty' "$rec" 2>/dev/null)" = "$s" ] || exit 1
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || exit 1
     jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || exit 1
     _rex_session_idle "$s" "$insp" "$(_rex_receipt_rows)" || exit 1
     _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || exit 1
-    _rex_product_settle "$s"
+    _rex_product_settle_locked "$rec" "$s"
   ) && c_ok "closed Rex session $s: no agent is in it" >&2
   return 0
 }
