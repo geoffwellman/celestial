@@ -352,12 +352,13 @@ _decide_in_bridge_unit() {
 # re-ask that leaves it out does not clear it - the safe way round, since a
 # decide-first card is never answered by voice.
 _DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice" or .key == "todo" or .key == "action" or .key == "link"'
-_DECIDE_LATEST_JQ='def _latest($all): .id as $i
-  | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
-  | (if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice, .todo, .action, .link) + ($u | {title, options, recommended, context, blocks})
+_DECIDE_LATEST_JQ='def _latest_from($u):
+  if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice, .todo, .action, .link) + ($u | {title, options, recommended, context, blocks})
       + ($u | with_entries(select('"$_DECIDE_CARD_KEYS"')))
       + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end)
-      + (if $u.decide_first == true then {decide_first: true} else {} end) + {updated: $u.ts} else . end);'
+      + (if $u.decide_first == true then {decide_first: true} else {} end) + {updated: $u.ts} else . end;
+def _latest($all): .id as $i
+  | _latest_from([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last);'
 
 # What an option says under its label, everywhere it is shown (list, the
 # Focus Flow card): what picking it does, then its tradeoff - the tradeoff
@@ -365,25 +366,36 @@ _DECIDE_LATEST_JQ='def _latest($all): .id as $i
 _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(select(. != "")) | join(" - ");'
 
 # The open owner decisions in one workspace, one JSON object per line, oldest
-# first, each as its latest version.
-decide_open_json() { # <ws>
-  local f; f="$(cmd_inbox path --workspace "$1")" || return 1
-  [ -f "$f" ] || return 0
-  jq -cs --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
+# first, each as its latest version. Only the four kinds a decision is made
+# of reach jq: a busy mailbox is mostly status mail (plane's was 6.7 MB, its
+# decision lines under 1 MB), and parsing all of it made every list, answer
+# and dashboard read take seconds. The grep only narrows; jq still checks
+# each record's kind, so a line that merely mentions one is dropped there.
+decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
+  local f="${2:-}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
+  [ -s "$f" ] || return 0
+  grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null \
+  | jq -cs --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
       - ((try (.[19:] | capture("^(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})")
               | (if .s == "+" then 1 else -1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60))
           catch 0) // 0);
-    . as $all
-    | ([.[] | select(.kind == "resolution") | .ref]) as $done
+    # one pass over the records: the last re-ask and the last confirm of each
+    # question, and which are resolved - not a scan of them all per question
+    (reduce .[] as $r ({u: {}, c: {}, done: {}};
+      ($r.ref | tostring) as $k
+      | if $r.kind == "update" and ($r | has("title")) then .u[$k] = $r
+        elif $r.kind == "confirm" then .c[$k] = $r
+        elif $r.kind == "resolution" then .done[$k] = true
+        else . end)) as $ix
     | [ .[] | select(.kind == "decision" and .to == "owner" and has("title"))
-        | select([.id] | inside($done) | not)
-        | .id as $i
-        | _latest($all)
+        | (.id | tostring) as $i
+        | select($ix.done[$i] | not)
+        | _latest_from($ix.u[$i])
         # the latest confirm (still needs the owner), counted only
         # when it is newer than the last change to the question
-        | ([$all[] | select(.kind == "confirm" and .ref == $i)] | last) as $c
+        | $ix.c[$i] as $c
         | (if $c and (($c.ts | _epoch) >= ((.updated // .ts) | _epoch))
            then {confirmed: $c.ts, confirmed_secs: (($now | tonumber) - ($c.ts | _epoch))} else {} end) as $cf
         | . + $cf
@@ -391,7 +403,7 @@ decide_open_json() { # <ws>
                age_secs: (($now | tonumber) - (.ts | _epoch)),
                # since the asker last touched it: a re-ask is not stale
                idle_secs: (($now | tonumber) - ((.updated // .ts) | _epoch))} ]
-    | sort_by(.ts) | .[]' "$f" 2>/dev/null || true
+    | sort_by(.ts) | .[]' 2>/dev/null || true
 }
 
 # Every registered workspace, plus any that holds a mailbox file but has not
@@ -406,9 +418,14 @@ _decide_all_ws() {
     done; } | awk 'NF && !seen[$0]++'
 }
 
+# The mailbox folder is asked for once, not once per workspace: each ask
+# starts the cel runtime, a third of a second apiece on a busy box.
 decide_all_json() {
-  local ws; for ws in $(_decide_all_ws); do decide_open_json "$ws"; done \
-    | jq -cs 'sort_by(.ts) | .[]' 2>/dev/null || true
+  local ws dir f; dir="$(cmd_inbox path --dir 2>/dev/null || true)"
+  for ws in $(_decide_all_ws); do
+    f=""; [ -z "$dir" ] || [ ! -f "$dir/$ws.jsonl" ] || f="$dir/$ws.jsonl"
+    decide_open_json "$ws" "$f"
+  done | jq -cs 'sort_by(.ts) | .[]' 2>/dev/null || true
 }
 
 # CHECK-THEN-APPEND UNDER ONE LOCK. Deduping a re-ask and refusing to answer

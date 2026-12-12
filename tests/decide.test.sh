@@ -62,6 +62,22 @@ test_list_narrows_to_a_workspace_and_an_asker() {
   rm -rf "$T"
 }
 
+# A mailbox is mostly other mail, and one line of it that is not JSON (a torn
+# write) once hid every question in that workspace: the list read the whole
+# file as one document. Only the decision lines are read now, and a status
+# line that only mentions a decision's kind in its text is not a decision.
+test_list_reads_past_other_mail_and_a_torn_line() {
+  _decide_fixture
+  local id f; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
+  f="$CEL_INBOX_DIR/alpha.jsonl"
+  printf '{"id":"1","kind":"status","to":"owner","message":"torn\n' >> "$f"
+  printf '%s\n' '{"id":"2","ts":"2026-01-01T00:00:00Z","kind":"status","to":"owner","title":"not a question","message":"says \"kind\":\"decision\" in passing"}' >> "$f"
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  _ask_as alpha-orch alpha --title "second" --option "b::y" >/dev/null
+  assert_eq "$(cmd_decide list --json --workspace alpha 2>/dev/null | jq -r .title | tr '\n' ,)" "pick a style,second," || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_reasking_the_same_title_updates_rather_than_duplicates() {
   _decide_fixture
   local a b
