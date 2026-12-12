@@ -28,6 +28,14 @@
 // POST <prefix>/control/drop - cut every open voice connection with no close
 //   frame, as a lost network does (the browser sees 1006).
 // GET  <prefix>/control/state - {talks: [{id, lines, audio, connections}], open}.
+// <mode-file> "reads": instead of talking, the voice makes one turn of three
+//   reads, each a tool call in a message of its own 300 ms after the last and
+//   none waiting for a reply, then ends the turn. Each reply the page sends
+//   back is kept in control/state with its time and call ids, and the voice
+//   says one line for it.
+// <mode-file> "reads-wait": the same turn of reads, but the voice then waits
+//   for the page's reply before it ends its turn, as a model that pauses for its
+//   calls does; it ends the turn once the reply has come.
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -61,6 +69,8 @@ const serve = (socket, talk) => {
     socket.end(frame(8, body));
   };
   let timer;
+  let readsMode = false;
+  let readsWaits = false;
   const handle = () => {
     const h = `handle-${talk.id}-${talk.lines}`;
     handles.set(h, talk);
@@ -72,13 +82,35 @@ const serve = (socket, talk) => {
       talk.connections++;
       say({ setupComplete: {} });
       handle();
-      timer = setInterval(() => {
+      const kind = mode();
+      readsMode = kind === 'reads' || kind === 'reads-wait';
+      readsWaits = kind === 'reads-wait';
+      if (!readsMode) timer = setInterval(() => {
         const n = ++talk.lines;
         say({ serverContent: n % 2 ? { inputTranscription: { text: `Owner line ${n}.` } } : { outputTranscription: { text: `Voice line ${n}.` } } });
         if (n % 5 === 0) handle();
       }, 200);
     }
-    if (m.realtimeInput && talk) talk.audio++;
+    // the owner's first words (the fake microphone's audio) start the turn
+    if (m.realtimeInput && talk) {
+      talk.audio++;
+      if (readsMode && !talk.reads && talk.audio >= 5) readsTurn();
+    }
+    if (m.toolResponse && talk && talk.reads) {
+      const rs = Array.isArray(m.toolResponse.functionResponses) ? m.toolResponse.functionResponses : [];
+      talk.reads.replies.push({ at: Date.now(), ids: rs.map((r) => r.id), answered: rs.filter((r) => r.response && !r.response.error).length, audio: talk.audio });
+      say({ serverContent: { outputTranscription: { text: 'Here is what the reads found.' } } });
+      say({ serverContent: { turnComplete: true } });
+    }
+  };
+  // the turn of three reads, one call every 300 ms, then the end of the turn
+  const readsTurn = () => {
+    talk.reads = { calls: [], replies: [] };
+    [['r1', 'list_backlog'], ['r2', 'list_open_prs'], ['r3', 'in_flight']].forEach(([id, name], i) => setTimeout(() => {
+      talk.reads.calls.push({ id, name, at: Date.now() });
+      say({ toolCall: { functionCalls: [{ id, name, args: {} }] } });
+    }, 300 * i));
+    if (!readsWaits) setTimeout(() => say({ serverContent: { turnComplete: true } }), 900);
   };
   let buf = Buffer.alloc(0);
   let parts = [];

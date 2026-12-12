@@ -240,8 +240,17 @@ on the Talk screen and as a routine notice in Decisions, as before.
 
 **How the voice talks.** It says it is sending your request to the agent
 now. It does not say that it can only read, or that the agent will see to
-it once the talk is over. It says a thing once. For a simple ask it does
-not ask how you will know it is done.
+it once the talk is over. It says a thing once, and never contradicts a
+sentence it already said in the talk. For a simple ask it does not ask how
+you will know it is done. It offers no work you did not ask for.
+
+**One answer for several reads.** When the voice looks several things up for
+one question, it makes the reads one after another in its turn and does not
+wait for any of them. The page holds their answers until the voice's turn has
+ended and the last read has come back, then gives all of them to the voice
+at once, so it speaks once for them. The default model, `gemini-4-live`, runs
+its reads without pausing; a model that pauses for every read answers each
+one as it comes back, as before.
 
 **What does not change.** The voice still has no tool that changes the
 system: what it sends is mail to the one agent the talk is with, and that

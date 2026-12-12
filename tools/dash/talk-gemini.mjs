@@ -25,6 +25,12 @@ export const GEMINI_RATE_SOURCE = 'https://ai.google.dev/gemini-api/docs/pricing
 // a minted token can open its session for this long after it is minted
 const START_MS = 60000;
 
+// Google runs a function call without pausing the model on these models (the
+// Live API's default there, ai.google.dev/gemini-api/docs/live-tools): the
+// model keeps its turn open while a read runs. "blocking" is every other
+// model: it waits for each reply before it goes on, so its replies cannot wait
+// for the turn to end (voice.ts turnReplies).
+const ASYNC_CALLS = /^gemini-(4|3\.8)-live(?!-translate)/;
 const CREDIT = /credit|prepay|billing|quota|exhausted|insufficient/i;
 const KEY = /api[_ ]?key|permission|unauthori[sz]ed|forbidden|invalid.*(key|token)/i;
 
@@ -91,7 +97,7 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     if (!token) throw Object.assign(new Error('Google answered the talk request without a token. Try again.'), { code: 502 });
     return token;
   };
-  const connectOf = (token, model) => ({ url: `${wsBase()}${WS_PATH}`, token, model });
+  const connectOf = (token, model) => ({ url: `${wsBase()}${WS_PATH}`, token, model, calls: ASYNC_CALLS.test(model) ? 'async' : 'blocking' });
   const inMinutes = (n) => new Date(Date.now() + n * 60000).toISOString();
   return {
     name: 'gemini',

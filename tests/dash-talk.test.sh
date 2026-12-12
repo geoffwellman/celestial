@@ -52,6 +52,16 @@ test_talk_a_scripted_or_test_session_reaches_no_lead() {
   _tk_down
 }
 
+# A model that pauses for each tool call is told so: the page then answers each
+# read as it comes back, since its turn cannot end before it has the reply.
+test_talk_grant_says_a_model_that_pauses_for_each_call_is_blocking() {
+  TK_CONFIG=$'  model: gemini-3.1-flash-live-preview\n' _tk_boot
+  assert_eq "$(_tk_post grant '{"ws":"alpha","product":"widget"}')" "200"
+  assert_eq "$(jq -r .connect.calls "$T/out")" "blocking"
+  assert_eq "$(jq -r .connect.model "$T/out")" "gemini-3.1-flash-live-preview"
+  _tk_down
+}
+
 test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   _tk_boot
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"widget"}')" "200"
@@ -60,6 +70,8 @@ test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   assert_eq "$(jq -r .provider <<<"$out")" "gemini"
   assert_contains "$(jq -r .connect.url <<<"$out")" "ws://127.0.0.1:"
   assert_contains "$(jq -r .connect.url <<<"$out")" "BidiGenerateContentConstrained"
+  # how the model runs its tool calls: without pausing, on the default model
+  assert_eq "$(jq -r .connect.calls <<<"$out")" "async"
   # the browser gets where to connect and with what, nothing it could change
   _tk_absent "$out" "$TK_KEY"
   _tk_absent "$out" "systemInstruction"
