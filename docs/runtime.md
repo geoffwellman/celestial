@@ -143,7 +143,7 @@ go through the table: they are what repairs the runtime.
   for as long as the build takes, however long it waits for the build slot.
   Then it takes `~/.local/share/cel/bin/.switch.intent` exclusively, and waits
   for `~/.local/share/cel/bin/.switch.lock` exclusively. Every tick
-  (`cel steward`, `cel gc`) holds that lock shared for its whole run - through
+  (`cel steward`, and `cel steward --step <name>`, which gc's own timer runs) holds that lock shared for its whole run - through
   `flock -o`, so nothing a tick starts inherits it - so the switch waits for a
   tick in flight (at most `CEL_RT_SWITCH_WAIT` seconds, default 900; then
   nothing moves, the holder is named, and `cel update` stops; rerun it, and it
@@ -151,13 +151,15 @@ go through the table: they are what repairs the runtime.
   it holds the intent, and a tick that starts meanwhile does not run: it exits
   at once - 0 for a timer's tick, which its timer runs again after the switch,
   and 75 for a `--step` run - having started and claimed nothing. A tick
-  nested in one already running still runs. Once the switch lock is held the
-  intent is given back, so a tick that starts during the move waits for the
-  lock and then runs on the new pair. The intent is the update's own
-  descriptor: it clears when the update ends, however it ends. Any other
-  command that finds the two apart waits for the lock (30 seconds at most)
-  before it believes it. No tick ever runs one commit's bash against another
-  commit's runtime.
+  nested in one already running still runs. Any other steward or gc command
+  (`cel steward --install`, `cel gc retire-target`) is not skipped: it waits
+  for the intent to clear, then takes the lock like a tick and runs on the new
+  pair. Once the switch lock is held the intent is given back, so a tick that
+  starts during the move waits for the lock and then runs on the new pair. The
+  intent is the update's own descriptor: it clears when the update ends,
+  however it ends. Any other command that finds the two apart waits for the
+  lock (30 seconds at most) before it believes it. No tick ever runs one
+  commit's bash against another commit's runtime.
 * **A failed build** moves nothing: the checkout and `current` stay where
   they were, the steward runs on, and `cel update` stops with the last lines
   of cargo's output. The box never runs a checkout without its own runtime.

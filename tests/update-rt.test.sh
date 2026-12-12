@@ -74,7 +74,7 @@ mkdir -p "$out"
 if [ -e NOSANDBOX ]; then sb='echo "cel: usage: cel version [--json]" >&2; exit 2'; else sb='echo "usage: cel $1" >&2; exit 2'; fi
 st='[ -z "$URT_TICK_GATE" ] || { : >"$URT_TICK_GATE.in"; until [ -e "$URT_TICK_GATE" ]; do sleep 0.1; done; }; [ -z "$URT_NESTED_OUT" ] || { "$CEL_ROOT/bin/cel" gc >"$URT_NESTED_OUT" 2>&1; echo "exit=$?" >>"$URT_NESTED_OUT"; }; [ -z "$URT_TICK_SECS" ] || sleep "$URT_TICK_SECS"; echo "tick runtime='"$CEL_BUILD_COMMIT"' checkout=$(git -C "$CEL_ROOT" rev-parse HEAD)" >>"$URT_TICKS"; exit 0'
 for b in cel cel-watchdog cel-agent; do
-  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\n  steward) %s ;;\nesac\necho %s %s\n' "$sb" "$st" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
+  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\n  steward) %s ;;\n  gc) echo gc-ran >>"$URT_RAN"; exit 0 ;;\nesac\necho %s %s\n' "$sb" "$st" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
   chmod +x "$out/$b"
 done
 EOS
@@ -342,6 +342,52 @@ test_update_rt_the_ticks_run_once_a_waiting_update_is_killed() {
   assert_eq "$(grep -c skipped <<<"$out" || true)" 0 || { echo "a dead update still kept a tick out: $out"; _urt_finish_update; _urt_cleanup; return 1; }
   assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { _urt_finish_update; _urt_cleanup; return 1; }
   _urt_finish_update
+  _urt_cleanup
+}
+
+# A STEWARD OR GC COMMAND THAT IS NO TICK IS NOT SKIPPED WHILE AN UPDATE WAITS:
+# it waits for the switch, then runs on the new pair. `cel gc retire-target` (rex
+# and solo retire a reviewer with it) and `cel steward --install` used to exit at
+# once with nothing run.
+test_update_rt_wait_gc_retire_runs_after_the_switch() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  ( rc=0; URT_TICK_GATE= URT_RAN="$T/ran" "$ROOT/bin/cel" gc retire-target w r 1 >"$T/gc.out" 2>&1 || rc=$?; echo "$rc" >"$T/gc.rc" ) &
+  local gc=$!
+  sleep 2
+  [ ! -e "$T/gc.rc" ] || { echo "gc retire-target exited during the wait: $(cat "$T/gc.out")"; _urt_finish_update; wait "$gc" 2>/dev/null || true; _urt_cleanup; return 1; }
+  _urt_finish_update
+  wait "$gc" 2>/dev/null || true
+  assert_eq "$(cat "$T/gc.rc" 2>/dev/null)" 0 || { echo "gc retire-target: $(cat "$T/gc.out")"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/ran" 2>/dev/null)" gc-ran || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+test_update_rt_wait_steward_install_runs_after_the_switch() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  ( rc=0; URT_TICK_GATE= "$ROOT/bin/cel" steward --install >"$T/install.out" 2>&1 || rc=$?; echo "$rc" >"$T/install.rc" ) &
+  local inst=$!
+  sleep 2
+  [ ! -e "$T/install.rc" ] || { echo "steward --install exited during the wait: $(cat "$T/install.out")"; _urt_finish_update; wait "$inst" 2>/dev/null || true; _urt_cleanup; return 1; }
+  _urt_finish_update
+  wait "$inst" 2>/dev/null || true
+  assert_eq "$(cat "$T/install.rc" 2>/dev/null)" 0 || { echo "steward --install: $(cat "$T/install.out")"; _urt_cleanup; return 1; }
+  assert_eq "$(tail -1 "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+# A FAILED TICK IS COUNTED WHILE AN UPDATE WAITS: `cel steward failed` is the
+# unit's counter. It is not a command the switch holds back, and it never waits.
+test_update_rt_wait_failed_tick_is_counted() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_update_waits_behind_a_tick || { _urt_finish_update; _urt_cleanup; return 1; }
+  local out rc=0
+  out="$(URT_TICK_GATE= "$ROOT/bin/cel" steward failed "$T/steward-failures" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "steward failed during the wait: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(grep -c skipped <<<"$out" || true)" 0 || { echo "steward failed was skipped: $out"; _urt_finish_update; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/steward-failures" 2>/dev/null)" 1 || { echo "the failed tick was not counted"; _urt_finish_update; _urt_cleanup; return 1; }
+  _urt_finish_update
+  assert_eq "$(cat "$T/update.rc" 2>/dev/null)" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
   _urt_cleanup
 }
 
