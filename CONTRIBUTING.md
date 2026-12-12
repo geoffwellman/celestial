@@ -81,8 +81,10 @@ session in the box's Rex whose label is under a `cel-tests.*` root (the run's ow
 temporary root, and any suite's), an herdr agent whose folder is, or a runtime
 working in one, is named with a LEAK line and fails the run. The sweep at the end of
 each test already kills what is still in the run's own folder, so a LEAK is something
-that outlived its test. A test
-that needs an agent host gives it a fake, so nothing real is started or left.
+that outlived its test. A runner started inside a test (a suite nested in a suite)
+reads only a fake there: its PATH holds the fence's sentinels and the test's
+stand-ins, which it never runs. A test that needs an agent host gives it a fake, so
+nothing real is started or left.
 
 The runner also keeps the network, the owner's logins and the provider keys away
 from tests. Every test process, and the file-level shell that sources it, runs with
