@@ -209,6 +209,13 @@ pub struct Launch {
     pub dir: PathBuf,
     /// A name for its launch alone (its user unit's).
     pub unit: String,
+    /// The repo of its product a sandboxed agent works in (the step's
+    /// `repo`); none when the product has one, which `cel agent start` finds.
+    pub repo: Option<String>,
+    /// The branch of that repo its checkout starts from: the run's base_ref
+    /// as its intake handed it over, else the repo's default branch. Only
+    /// a sandboxed step's; none on this host.
+    pub base_ref: Option<String>,
 }
 
 /// The provider whose sandboxes are containers of this host's Docker, where
@@ -434,8 +441,12 @@ pub fn work(
             sweep(run, &st, now, hands, &mut said);
             Ok(said)
         }
-        // a halted run is the halt's to handle (engine::advance)
-        Err(RunError::Halted(_)) => Ok(said),
+        // a halted run is the halt's to handle (engine::advance), and what
+        // its steps launched is ended here: the halt stops the run
+        Err(RunError::Halted(_)) => {
+            said.extend(sweep_halted(run, now, hands));
+            Ok(said)
+        }
         Err(e) => Err(e),
     }
 }
@@ -516,6 +527,45 @@ pub fn sweep_done(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
     if mark.exists() {
         return said;
     }
+    if sweep_folder(
+        run,
+        &format!("its run {} is done", run.id()),
+        now,
+        hands,
+        &mut said,
+    ) {
+        let _ = fs::write(mark, "");
+    }
+    said
+}
+
+/// [`sweep`] over a halted run, from its folder alone: its record refuses
+/// every write, so its state is not read. A halt is a stop - its record has
+/// problems and nothing moves on - so each round that was launched is ended
+/// as a finished run's is ([`sweep_folder`]): its agent shut down, once its
+/// launch has ended, and a shutdown already read left alone. Without this a
+/// halted run's one-time agent keeps running, and nothing ever shuts it down.
+pub fn sweep_halted(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
+    let mut said = Vec::new();
+    sweep_folder(
+        run,
+        &format!("its run {} is halted", run.id()),
+        now,
+        hands,
+        &mut said,
+    );
+    said
+}
+
+/// Every round folder of `run`, each ended with the outcome `why` - shut
+/// down by [`sweep_round`]. True once nothing of them is left to do.
+fn sweep_folder(
+    run: &Run,
+    why: &str,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> bool {
     let mut rounds: Vec<(String, u32)> = fs::read_dir(run.dir().join("steps"))
         .map(|d| {
             d.flatten()
@@ -530,13 +580,9 @@ pub fn sweep_done(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
     rounds.sort();
     let mut settled = true;
     for (step, round) in rounds {
-        let outcome = Err(format!("its run {} is done", run.id()));
-        settled &= sweep_round(run, &step, round, outcome, now, hands, &mut said);
+        settled &= sweep_round(run, &step, round, Err(why.to_string()), now, hands, said);
     }
-    if settled {
-        let _ = fs::write(mark, "");
-    }
-    said
+    settled
 }
 
 /// When what was started detached into `dir` (a launch, a shutdown) was
@@ -1150,6 +1196,7 @@ fn start(
         Kind::Agent {
             lifespan: Lifespan::OneTime,
             profile,
+            repo,
             ..
         } => {
             let Some(k) = step_key(st, i, round) else {
@@ -1201,6 +1248,11 @@ fn start(
                     ),
                 );
             }
+            let base_ref = k
+                .sandbox
+                .as_ref()
+                .and_then(|_| st.given(i, "base_ref"))
+                .and_then(|(v, _)| v.as_str().map(String::from));
             let l = Launch {
                 product,
                 lane: lane(&st.id, &id, round),
@@ -1210,6 +1262,8 @@ fn start(
                 image: image.clone(),
                 dir: ldir.clone(),
                 unit: format!("{}-launch", unit(&st.product, &st.id, &id, round)),
+                repo: repo.clone(),
+                base_ref,
             };
             if let Err(e) = hands.launch(&l) {
                 // nothing of it was started: there is no agent to shut down

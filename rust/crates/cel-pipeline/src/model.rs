@@ -291,6 +291,10 @@ pub enum Kind {
         owner: Option<String>,
         /// A one-time step's profile (workspace.yaml's profiles).
         profile: Option<String>,
+        /// A one-time step on a sandbox: the repo of its product its agent
+        /// works in (`cel agent start` checks it, and needs one when the
+        /// product has several).
+        repo: Option<String>,
     },
     /// A command's certainty: `run`, with `{field}` filled from what it takes.
     Script { run: String },

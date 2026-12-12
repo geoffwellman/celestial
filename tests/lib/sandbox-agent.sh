@@ -44,6 +44,9 @@ policy: { merge: self, pr: required }
 YAML
   git init -q -b main "$RT/ws/repos/widget" && printf 'one\n' > "$RT/ws/repos/widget/README" \
     && git -C "$RT/ws/repos/widget" add README && git -C "$RT/ws/repos/widget" commit -qm one || return 1
+  # Its origin, as every product repo has one: a sandboxed agent starts from
+  # the repo's default branch, origin/main.
+  _srun_origin widget || return 1
   # Rex: the window runs its private launch script in the background, in a
   # session of its own as a terminal is, recorded before `new` returns. It
   # keeps no sessions, so a relaunch's session check (`ls`) finds the earlier
@@ -107,6 +110,14 @@ exec sleep 300
 SH
   chmod +x "$RT/bin/"*
   SRUN_OLD_PATH="$PATH"; export PATH="$RT/bin:$PATH"
+}
+
+# A PRODUCT REPO OF THE FIXTURE'S WORKSPACE, WITH AN ORIGIN OF ITS OWN HOLDING
+# its main: $RT/ws/repos/<name> (already committed) gets a bare origin at
+# $RT/origin/<name>.git and origin/main, as a clone of it has.
+_srun_origin() { # <repo name>
+  git init -q --bare "$RT/origin/$1.git" && git -C "$RT/ws/repos/$1" remote add origin "$RT/origin/$1.git" \
+    && git -C "$RT/ws/repos/$1" push -q origin main
 }
 
 # THE TEARDOWN ENDS WHAT THE STAND-INS STARTED, AND WAITS FOR IT, BEFORE $RT

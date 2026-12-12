@@ -50,6 +50,7 @@ const AGENT: &[&str] = &[
     "lifespan",
     "owner",
     "profile",
+    "repo",
     "runs_on",
     "env",
     "returns",
@@ -812,6 +813,7 @@ fn elsewhere(kind: &str) -> Vec<(&'static str, &'static str)> {
             ("lifespan", agent),
             ("owner", agent),
             ("profile", agent),
+            ("repo", "is for one-time agent steps: the repo a sandboxed agent works in"),
             ("decision", decision),
             ("rules", decision),
             ("mode", decision),
@@ -820,6 +822,7 @@ fn elsewhere(kind: &str) -> Vec<(&'static str, &'static str)> {
             ("lifespan", agent),
             ("owner", agent),
             ("profile", agent),
+            ("repo", "is for one-time agent steps: the repo a sandboxed agent works in"),
             ("run", script),
             ("runs_on", "a decision step runs on the host, in the steward: it takes no runs_on"),
             ("env", "a decision step runs on the host, in the steward: it takes no env"),
@@ -1018,6 +1021,29 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
             );
         }
     }
+    // A one-time step on a sandbox names the repo its agent works in (none
+    // when its product has one; cel agent start says which it is).
+    let repo = match o.get("repo") {
+        Some(_) if long => {
+            ck.bad(
+                &join(at, "repo"),
+                "a long-lived step's agent keeps its own checkout: repo is for a one-time step on a sandbox",
+            );
+            None
+        }
+        Some(v) if k == "agent" => match runs.as_ref() {
+            Some(RunsOn::Sandbox { .. }) => text(ck, &join(at, "repo"), v),
+            Some(RunsOn::Host) => {
+                ck.bad(
+                    &join(at, "repo"),
+                    "a step on the host works in its product's folder: repo names the repo a sandboxed step's agent works in (runs_on: sandbox)",
+                );
+                None
+            }
+            None => None,
+        },
+        _ => None,
+    };
     if let (Some(b), Some(RunsOn::Sandbox { .. })) = (budget_usd, runs.as_ref()) {
         if b < SPEND_FLOOR_USD {
             ck.bad(
@@ -1097,6 +1123,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                 lifespan,
                 owner,
                 profile,
+                repo,
             })
         }
         "script" => {
