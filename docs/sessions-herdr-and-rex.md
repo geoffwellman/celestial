@@ -67,6 +67,24 @@ have the shapes above, and any other lane is one the owner started. An agent
 standing in no lane folder is core by name or role, a product's own by role
 (or a name ending `-orch` or `-lead`), and otherwise one-time.
 
+## Moving running agents into their product's session
+
+`cel agent regroup [--dry-run] | --undo <record>` gathers each product's live Rex
+agents into that product's one session. A window moves with its blocks (`rex window
+move --to`), so nothing restarts: the process keeps its PID and start time, its
+saved session and its model. The product's own session is the one its record names
+while Rex lists it; otherwise the orchestrator's session is adopted and renamed to the
+product's label (else the lead's, else the oldest lane's). Each moved agent's window is
+renamed to the agent's name, its receipt is rewritten to window scope under the
+receipt's locks, and a reviewer's registry row follows its pane. A session an agent
+left is closed only when no window is left in it; an owner's window keeps it.
+
+The plan is recorded first (`regroup/<time>.json` in the Rex state folder). A dry run
+prints the plan and writes nothing. An agent whose launch is still running is skipped
+and named. The first surprise stops the run and prints the undo line. `--undo <record>`
+puts each moved agent into a session of its own again under its old label, with new ids.
+Core and the owner run it; a product agent may only dry-run it.
+
 ## Restarting a Rex agent
 
 A product's Rex session holds all of its agents' windows, so `cel agent start ...

@@ -2660,6 +2660,17 @@ _guard_git_writes() { # <command> -> 0 when it writes to a git repository
   return 1
 }
 
+# A REGROUP RUN FOR REAL: a piece of the line runs cel agent regroup and is not
+# a --dry-run (any of its other forms, --undo included, is real).
+_guard_regroup_real() { # <command> -> 0 when a piece runs cel agent regroup for real
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ agent\ regroup([[:space:]]|$) ]] || continue
+    [[ " $seg " == *" --dry-run "* ]] || return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+
 # A SOLO AGENT IS THE BUILDER: it edits, commits, pushes, opens PRs, makes its
 # own git worktrees and runs its own subagents. What it does NOT do is start
 # other Celestial agents or panes (a reviewer for its own PR excepted), review
@@ -3601,6 +3612,12 @@ guard_classify() { # <role> <command>
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
+  # A REGROUP MOVES EVERY PRODUCT'S AGENTS BETWEEN REX SESSIONS (cel agent regroup,
+  # lib/rex.sh): core and the owner run it; a product agent or the root may only plan it.
+  if [ "$role" != core ] && [ "$role" != other ] && _guard_regroup_real "$cmd"; then
+    printf 'deny moving every product'"'"'s agents between Rex sessions is core'"'"'s, or the owner'"'"'s from his own terminal - a product agent may only plan it: cel agent regroup --dry-run'
+    return 0
+  fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever
   # directory it stands in) shares its product agent's Rex session.
   if { [ "$role" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; } && _guard_rex_writes "$cmd"; then

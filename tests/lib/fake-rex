@@ -14,6 +14,9 @@
 #   block close -s S [-w W] B   (a window whose last block closes goes too)
 #   window move W -s S --to T   (the window keeps its id and blocks, in session T)
 #   session rename S LABEL
+#   window rename W LABEL -s S   (the window keeps its id and blocks)
+# Knob: a file $FAKE_REX_DIR/down makes every call fail as a Rex server that
+# is not running does (exit 1).
 # Knobs: FAKE_REX_CHILD_PID=<pid> reports that pid as every live child (a
 # repurposed terminal); a file $FAKE_REX_DIR/exit.<block-id> holds the exit
 # status a block whose program has ended reports (default 0). Calls are
@@ -35,6 +38,7 @@ args=()
 for a in "$@"; do [ "$a" = --autostart=false ] || args+=("$a"); done
 set -- "${args[@]}"
 printf '%s\n' "$*" >> "$d/calls"
+[ ! -e "$d/down" ] || { echo 'Error: no Rex server is running' >&2; exit 1; }
 exec {lock}>"$d/state.lock"; flock "$lock"
 
 j() { jq "$@" "$st"; }
@@ -128,6 +132,13 @@ case "${1:-} ${2:-}" in
       '(.sessions[] | select(.session_id == $s) | .windows) |= map(select(.window_id != $w))
         | (.sessions[] | select(.session_id == $t) | .windows) += [$win]' "$st" | save
     jq -nc --arg w "$w" --arg t "$t" '{window_id:$w, session_id:$t}' ;;
+  "window rename")
+    [ ! -e "$d/fail.window-rename" ] || [ "$(cat "$d/fail.window-rename")" != "$3" ] || { echo 'Error: window rename refused (test knob)' >&2; exit 1; }
+    s="$(opt -s "$@")"; w="$3"; label="$4"
+    win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
+    jq --arg s "$s" --arg w "$w" --arg l "$label" \
+      '(.sessions[] | select(.session_id == $s) | .windows[] | select(.window_id == $w) | .label) = $l' "$st" | save
+    jq -nc --arg w "$w" '{window_id:$w}' ;;
   "session rename")
     have_session "$3" || { echo "Error: session target \"$3\" not found" >&2; exit 3; }
     jq --arg s "$3" --arg l "$4" '(.sessions[] | select(.session_id == $s) | .label) = $l' "$st" | save

@@ -109,6 +109,7 @@
 2	reviewer-retained-rounds.test.sh
 3	reviewer-retirement-hook.test.sh
 42	rex-generation.test.sh
+20	rex-regroup.test.sh
 38	rex-restart.test.sh
 13	rex-session-groups.test.sh
 25	rex.test.sh

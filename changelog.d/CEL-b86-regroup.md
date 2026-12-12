@@ -1,0 +1,2 @@
+### Added
+- `cel agent regroup [--dry-run] | --undo <record>`: moves each product's running Rex agents into the product's one session, as windows, without restarting any of them. The product's own session is adopted (renamed) when none is recorded, or the agent joins the recorded one. Each process keeps its PID, start time, saved session and model. A dry run changes nothing. Every run writes a record first, and `--undo` gives each moved agent a session of its own again. Agents mid-launch are skipped and named. Core and the owner run it; a product agent may only dry-run it.
