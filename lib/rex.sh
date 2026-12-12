@@ -603,9 +603,14 @@ _rex_place() { # <session> <old-block> [--autostart=false]
 # id when its window moves to another session, so a receipt's session can be gone
 # or stale while the block is not. Sets _REX_LOC_S and _REX_LOC_W. 0 found; 1 in no
 # session; 2 Rex did not answer.
-_rex_locate_block() { # <block>
-  local b="$1" j s insp w
+_rex_locate_block() { # <block> [session to ask first]
+  local b="$1" hint="${2:-}" j s insp w
   _REX_LOC_S=""; _REX_LOC_W=""
+  if [ -n "$hint" ] && insp="$(_rex_cli --autostart=false session inspect "$hint" --json 2>/dev/null)" \
+     && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1; then
+    w="$(jq -r --arg b "$b" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
+    [ -z "$w" ] || { _REX_LOC_S="$hint"; _REX_LOC_W="$w"; return 0; }
+  fi
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   while IFS= read -r s; do
@@ -628,7 +633,7 @@ _rex_reconcile_receipt() { # <receipt>
   blk="$(jq -r '.rex_block // empty' "$f" 2>/dev/null)"
   [ -n "$blk" ] || return 1
   cs="$(jq -r '.rex_session // empty' "$f" 2>/dev/null)"; cw="$(jq -r '.rex_window // empty' "$f" 2>/dev/null)"
-  _rex_locate_block "$blk" || rc=$?
+  _rex_locate_block "$blk" "$cs" || rc=$?
   [ "$rc" = 0 ] || return "$rc"
   if [ "$_REX_LOC_S" = "$cs" ] && { [ "$(jq -r '.rex_scope // "session"' "$f")" != window ] || [ "$_REX_LOC_W" = "$cw" ]; }; then return 0; fi
   tmp="$(mktemp "$(dirname "$f")/.reconcile.XXXXXX")" || return 2
@@ -636,6 +641,36 @@ _rex_reconcile_receipt() { # <receipt>
   jq --arg s "$_REX_LOC_S" --arg w "$_REX_LOC_W" \
     '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | .rex_window = $w' "$f" > "$tmp" \
     && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 2; }
+}
+# THE STEWARD'S TICK MAKES EVERY RECEIPT FOLLOW ITS BLOCK. A window Rex moved by
+# hand keeps its block, so each tick reconciles every receipt that names one
+# (_rex_reconcile_receipt), under the receipt's own locks: a receipt a launch
+# holds is skipped and reconciled on a later tick. A block in no session is left
+# as recorded and named once - the names given are kept in $(_rex_state)/.unplaced
+# (one <receipt><TAB><block> line each), and a block found again leaves that list.
+# Rex not answering ends the pass with the list unchanged.
+_rex_follow_receipts() {
+  local dir f name blk rc line named keep="" old
+  dir="$(_rex_state)"
+  named="$(cat -- "$dir/.unplaced" 2>/dev/null)" || named=""
+  for f in "$dir"/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || continue
+    blk="$(jq -r '.rex_block // empty' "$f" 2>/dev/null)"
+    [ -n "$blk" ] || continue
+    name="$(basename "$f" .json)"; line="$name"$'\t'"$blk"
+    rc=0; ( _regroup_hold "$f" || exit 3; _rex_reconcile_receipt "$f" ) || rc=$?
+    case "$rc" in
+      0) ;;
+      1) grep -qxF -- "$line" <<<"$named" || c_warn "Rex: $name's terminal $blk is in no Rex session - its receipt is left as recorded, and nothing was moved or closed"
+         keep+="$line"$'\n' ;;
+      3) grep -qxF -- "$line" <<<"$named" && keep+="$line"$'\n' ;;
+      *) return 0 ;;
+    esac
+  done
+  old="$(printf '%s' "$named")"
+  [ "$(printf '%s' "$keep")" = "$old" ] && return 0
+  if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
+  printf '%s' "$keep" > "$dir/.unplaced" || return 0
 }
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
@@ -2360,6 +2395,7 @@ rex_generation_tick() {
   local status cur now prev old out rc=0 cause
   [ -d "$(_rex_state)" ] && command -v "${CEL_REX_BIN:-rex}" >/dev/null 2>&1 || return 0
   _rex_generation_lock || return 0
+  _rex_follow_receipts
   prev="$(jq -c 'select(type == "object" and (.instance | type) == "string" and (.live | type) == "array")' \
     "$(_rex_generation_file)" 2>/dev/null || true)"
   old="$(jq -r '.instance // ""' <<<"${prev:-null}")"

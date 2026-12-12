@@ -192,5 +192,8 @@ case "${1:-} ${2:-}" in
       fi
       jq --arg b "$b" '.shells[$b] = true' "$st" | save
     done ;;
+  "server status")
+    # a server that answers: one instance for the life of the fake
+    jq -nc '{instance_id:"fake-instance", rex_version:"fake", api_revision:10, exit_empty:false, tailscale:{state:"off"}}' ;;
   *) echo "fake-rex: unsupported call: $*" >&2; exit 91 ;;
 esac
