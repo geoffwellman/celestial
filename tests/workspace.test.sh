@@ -93,6 +93,15 @@ test_ws_policy_block_renders_review_instruction_only_when_declared() {
   assert_contains "$b" 'it sends findings to you (`<product>-orch`)'
   rm -rf "$tmp"
 }
+# A review block with no model starts no reviewer (the launch refuses for the
+# missing model), so the policy block tells no agent to start one.
+test_ws_policy_block_renders_no_review_line_for_a_block_with_no_model() {
+  local tmp; tmp="$(mktemp -d)"
+  cp "$WSA/workspace.yaml" "$tmp/"
+  printf 'review:\n  post: github\n' >> "$tmp/workspace.yaml"
+  case "$(ws_policy_block "$tmp")" in *'cel agent start reviewer'*) echo "policy names a reviewer launch that refuses"; rm -rf "$tmp"; return 1;; esac
+  rm -rf "$tmp"
+}
 # Where a reviewer's verdict goes: recorded with `cel pr review` and reported
 # by inbox, never posted to the forge by an agent - whatever the retired
 # `review.post` says (cel doctor names it).

@@ -3,7 +3,7 @@
 Declare a reviewer in `workspace.yaml` with a gateway-backed Claude or Codex model:
 
 ```yaml
-review: { runtime: pi, model: sonnet }
+review: { model: sonnet }
 ```
 
 `sonnet` resolves to the highest versioned Claude Sonnet ID in the live gateway
@@ -15,8 +15,8 @@ ambient provider and Anthropic login are never used. Configure a reachable
 Claude account with `cel gateway` before starting reviewers.
 
 A Codex-family id (`gpt-6.1-sol`, or spelled `ompgw-codex/gpt-6-astra`) runs
-the reviewer on the gateway's codex provider instead - `review: { runtime: pi,
-model: gpt-6.1-sol }` or `cel agent start reviewer ... --model gpt-6.1-sol`. The launch
+the reviewer on the gateway's codex provider instead - `review: { model: gpt-6.1-sol }`
+or `cel agent start reviewer ... --model gpt-6.1-sol`. The launch
 refuses when the gateway does not publish that id or holds no usable codex
 account; an id is never substituted.
 
@@ -29,9 +29,8 @@ each PR in a fresh session of that one reviewer instead of a pane per PR:
 A product agent starts one reviewer pane per PR (`cel agent start reviewer --repo r
 --pr n`, or `/cel-review`). Its inbox extension wakes the idle reviewer when
 new mail arrives, so request-changes and re-review round trips do not wait for
-someone to type. `review.runtime` stays in the workspace schema for
-compatibility but no longer selects the reviewer runtime: a value other than
-`pi` is ignored, and `cel agent start reviewer` warns naming the field. `review.model`
+`review.runtime` is ignored: reviewers always run on pi, the runtime that delivers
+mail to an idle reviewer, and `cel doctor` names the field to remove. `review.model`
 selects the requested model, and `review.thinking` (optional) the reviewer's
 reasoning level over the workspace's `thinking:` - clamped to what pi accepts,
 as for any role; a profile bound to the reviewer, or `--thinking`, still wins. A reviewer delivers one verdict per round with

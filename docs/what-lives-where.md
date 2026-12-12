@@ -14,6 +14,9 @@ The repo is **mechanism only**. Your setup never lands in it:
 | A product's backlog under the file backend ([backlog](backlog.md)) | `<ws>/.cel/products/<p>/backlog.yaml` (open and recently done items) and `backlog.archive.yaml` (archived done items), beside its lock, log and cache | never (`.cel/` is gitignored; `cel backlog list --all --json` exports the open items, `cel backlog list --archived --json` the archive) |
 | Secrets | `<ws>/env.local` (gitignored) | never |
 
+Every setting a file can hold, its default and its reader, and the names that do
+nothing or are still read: [settings](settings.md).
+
 Workspace files always win over plane defaults: `externals.yaml` additively,
 `env:`/`env.local` over your profile, workspace `skills/` scoped to that
 workspace's repos only.

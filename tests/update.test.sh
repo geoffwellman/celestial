@@ -878,36 +878,43 @@ test_update_channel_flag_writes_the_config_file_0600() {
 }
 
 # The classifiers' section was `console:` before it was `classifier:`. The
-# reconcile pass copies it, once: `console:` stays as it was (code rolled back
-# by `cel update --rollback` reads only that), `classifier:` gets the same keys
-# (the provider key among them) and comments, every other section and the
-# 0600 mode are untouched, and a second pass changes nothing. A file already
-# holding both names is left exactly as it was - quietly when they agree,
-# with a warning when they differ.
-test_reconcile_copies_the_console_config_section_once() {
+# reconcile pass copies it, once, and then leaves ONE copy of the provider key:
+# the key moves from console: to classifier:, the section the classifier reads,
+# so the secret lives in one place. The rest of console: stays (code rolled back
+# by `cel update --rollback` reads it), every other section and the 0600 mode are
+# untouched, and a second pass changes nothing. Two different keys are left as
+# they are, with a warning; so is a box with neither section.
+test_reconcile_moves_the_console_provider_key_to_classifier_once() {
   _upd_channel_fixture
-  local legacy="console" before
+  local legacy="console" before out
   printf '# box config\n%s:  # the router\n  key: sk-test\n  router:\n    model: a/b\nupdate:\n  channel: main\n' \
     "$legacy" >"$CEL_CONFIG_FILE"
   chmod 600 "$CEL_CONFIG_FILE"
   _update_config_sections >/dev/null 2>&1 || { _upd_cleanup; return 1; }
-  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$(printf '# box config\n%s:  # the router\n  key: sk-test\n  router:\n    model: a/b\nupdate:\n  channel: main\nclassifier:  # the router\n  key: sk-test\n  router:\n    model: a/b' "$legacy")" \
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$(printf '# box config\n%s:  # the router\n  router:\n    model: a/b\nupdate:\n  channel: main\nclassifier:  # the router\n  key: sk-test\n  router:\n    model: a/b' "$legacy")" \
     || { _upd_cleanup; return 1; }
   assert_eq "$(stat -c '%a' "$CEL_CONFIG_FILE")" "600" || { _upd_cleanup; return 1; }
-  # the old reader (a rolled-back version) and the new one both see the key
-  assert_eq "$(cel_config_get "$legacy" key)" "sk-test" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get "$legacy" key)" "" || { _upd_cleanup; return 1; }
   assert_eq "$(cel_config_get classifier key)" "sk-test" || { _upd_cleanup; return 1; }
   assert_eq "$(cel_config_get classifier.router model)" "a/b" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get "$legacy.router" model)" "a/b" || { _upd_cleanup; return 1; }
   before="$(cat "$CEL_CONFIG_FILE")"
-  local out; out="$(_update_config_sections 2>&1)" || { _upd_cleanup; return 1; }
+  out="$(_update_config_sections 2>&1)" || { _upd_cleanup; return 1; }
   assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _upd_cleanup; return 1; }
   assert_eq "$out" "" || { _upd_cleanup; return 1; }
+
+  # classifier: exists without a key: the key moves into it, out of console:
+  printf '%s:\n  key: sk-test\n  router:\n    model: a/b\nclassifier:\n  router:\n    model: a/b\n' "$legacy" >"$CEL_CONFIG_FILE"
+  out="$(_update_config_sections 2>&1)" || { _upd_cleanup; return 1; }
+  assert_eq "$out" "" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get classifier key)" "sk-test" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get "$legacy" key)" "" || { _upd_cleanup; return 1; }
 
   printf '%s:\n  key: old\nclassifier:\n  key: new\n' "$legacy" >"$CEL_CONFIG_FILE"
   before="$(cat "$CEL_CONFIG_FILE")"
   out="$(_update_config_sections 2>&1)" || { _upd_cleanup; return 1; }
   assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _upd_cleanup; return 1; }
-  assert_contains "$out" "different values" || { _upd_cleanup; return 1; }
+  assert_contains "$out" "different provider keys" || { _upd_cleanup; return 1; }
 
   rm -f "$CEL_CONFIG_FILE"
   _update_config_sections >/dev/null 2>&1 || { _upd_cleanup; return 1; }
@@ -930,7 +937,7 @@ test_config_set_and_section_copy_racing_keep_both_edits() {
     assert_eq "$(cel_config_get update channel)" "release$i" || { _upd_cleanup; return 1; }
     assert_eq "$(cel_config_get update nudge)" "n$i" || { _upd_cleanup; return 1; }
     assert_eq "$(cel_config_get classifier key)" "sk-test" || { _upd_cleanup; return 1; }
-    assert_eq "$(cel_config_get "$legacy" key)" "sk-test" || { _upd_cleanup; return 1; }
+    assert_eq "$(cel_config_get "$legacy" key)" "" || { _upd_cleanup; return 1; }
   done
   _upd_cleanup
 }

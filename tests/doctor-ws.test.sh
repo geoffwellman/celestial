@@ -47,6 +47,18 @@ test_check_workspaces_passes_and_warns_local_only() {
   rm -rf "$T"
 }
 
+# A dead key in a live workspace.yaml is named by the workspace check itself,
+# with the line to delete, and the check still passes (the key is a warning).
+test_check_workspaces_names_a_dead_workspace_key() {
+  _doctor_ws_setup
+  printf 'review:\n  runtime: claude\n' >> "$T/alpha/workspace.yaml"
+  local out rc=0
+  out="$(check_workspaces)" || rc=$?
+  assert_eq "$rc" "0" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha: review.runtime is ignored" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_check_workspaces_fails_when_gitignore_missing_a_line() {
   _doctor_ws_setup
   printf 'repos/\n.cel/\n' > "$T/alpha/.gitignore"

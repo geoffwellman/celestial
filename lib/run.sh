@@ -4061,7 +4061,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         || die "cel agent start reviewer --job: the repo reviewer is a PR's plain reviewer - an extra reviewer or QA agent (--focus, --qa) starts as one of its own"
       [[ "$review_job" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "cel agent start reviewer --job: '$review_job' is not a recurring job's id"
       runtime=pi
-      [ -n "$(ws_review "$wsdir" runtime)$(ws_review "$wsdir" model)" ] \
+      ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
       local rproduct job_key review_author=""
       rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
@@ -4130,7 +4130,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       [[ "$review_shared" =~ ^[a-z0-9][a-z0-9_-]{0,19}$ ]] \
         || die "cel agent start reviewer --shared: '$review_shared' is not a shared agent's name"
       runtime=pi
-      [ -n "$(ws_review "$wsdir" runtime)$(ws_review "$wsdir" model)" ] \
+      ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
       sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
@@ -4216,11 +4216,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # Reviewers ALWAYS run on pi: its inbox extension wakes an idle session
       # on incoming mail, which is how a re-review request reaches a reviewer
       # nobody is typing to. The workspace review block owns the model only;
-      # a `review.runtime` naming anything else is ignored, and said so.
+      # a `review.runtime` is ignored (cel doctor names it).
       runtime=pi
-      local review_runtime
-      review_runtime="$(ws_review "$wsdir" runtime)"
-      [ -n "$review_runtime$(ws_review "$wsdir" model)" ] \
+      ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
       # A PLAIN `cel agent start reviewer` IS THE PR'S WHOLE SET: the plain reviewer,
       # then each extra one the review policy requires (_run_reviewer_set),
@@ -4238,8 +4236,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         _run_repo_review_ask "$wsdir" "$repo" "$pr" "$dry_run" || ask_rc=$?
         [ "$ask_rc" = 3 ] || return "$ask_rc"
       fi
-      [ -z "$review_runtime" ] || [ "$review_runtime" = pi ] \
-        || c_warn "cel agent start reviewer: workspace '$(ws_name "$wsdir")' sets review.runtime: $review_runtime, which is ignored - reviewers run on pi, the runtime that delivers mail to an idle reviewer; review.model still applies (set review.runtime: pi, or remove it)"
       alias_name="$repo/pr-$pr-review"
       local rv_who="reviewer for $repo#$pr"
       rolefile="$CEL_ROOT/core/roles/pr-reviewer.md"
