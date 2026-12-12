@@ -130,12 +130,12 @@ _suite_clear_caller_env
 # ACTIONS_RUNTIME_TOKEN). A provider URL is not a credential, but ANTHROPIC_* and
 # OPENAI_* and DAYTONA_* are dropped too, and the seams below put them back on
 # loopback. A test that needs one sets it in its own process.
-_SUITE_PROVIDER_NAMES=" OPENROUTER_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_FONTS_API_KEY DEEPSEEK_API_KEY DAYTONA_API_KEY LINEAR_API_KEY ELEVENLABS_API_KEY CLOUDFLARE_API_TOKEN FORGEJO_TOKEN GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST OMP_GATEWAY_TOKEN OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD SSH_AUTH_SOCK SSH_AGENT_PID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY NETRC DOCKER_CONFIG "
+_SUITE_PROVIDER_NAMES=" OPENROUTER_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_FONTS_API_KEY DEEPSEEK_API_KEY DAYTONA_API_KEY LINEAR_API_KEY ELEVENLABS_API_KEY CLOUDFLARE_API_TOKEN FORGEJO_TOKEN GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST OMP_GATEWAY_TOKEN CEL_GATEWAY_KEY OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD SSH_AUTH_SOCK SSH_AGENT_PID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY NETRC DOCKER_CONFIG "
 _suite_clear_provider_env() {
   local v
   for v in $(compgen -e); do
     case "$v" in
-      *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|ANTHROPIC_*|OPENAI_*|GEMINI_*|OPENROUTER_*|DAYTONA_*|AWS_*) unset "$v" ;;
+      *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|*_GATEWAY_KEY|ANTHROPIC_*|OPENAI_*|GEMINI_*|OPENROUTER_*|DAYTONA_*|AWS_*) unset "$v" ;;
       *) case "$_SUITE_PROVIDER_NAMES" in *" $v "*) unset "$v" ;; esac ;;
     esac
   done
@@ -695,13 +695,48 @@ _suite_scope_words() { # <unit> <runtime for systemd-run> <runtime for the comma
   printf '%s\n' env "XDG_RUNTIME_DIR=$2" systemd-run --user --scope --quiet --unit="$1" \
     -p IPAddressDeny=any -p IPAddressAllow=localhost -- env "XDG_RUNTIME_DIR=$3"
 }
-_suite_scope_probe() { # -> 0 when a scope drops a connection to a host that is not this machine
-  [ -n "$_suite_real_runtime" ] && command -v systemd-run >/dev/null 2>&1 || return 1
+# THE SCOPE CHECK: three kernel facts. A listener on loopback accepts a connection from
+# inside the scope (loopback is let through); a host that is not this machine times out
+# from inside it (the filter drops it); and the same host answers from outside the scope,
+# so the box has a route there and the timeout inside is the filter's, not a box with no
+# egress or a blackholed route. _SUITE_SCOPE_CHECK says what was seen: verified; not-enforced
+# (the outside host was reached from inside the scope); broken (the loopback listener
+# refused); unverified (the outside host timed out here too, or had no route, so a drop
+# cannot be told from no egress); or none (no systemd --user or python3 to check with).
+_suite_scope_probe() { # -> 0 when the scope is verified
+  _SUITE_SCOPE_CHECK=none
+  [ -n "$_suite_real_runtime" ] && command -v systemd-run >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 1
   local -a w=()
-  local a rc=0
+  local a inside outside
+  local py='import socket
+def dial(host, port):
+    try:
+        socket.create_connection((host, port), timeout=3).close()
+        return "connected"
+    except socket.timeout:
+        return "timeout"
+    except ConnectionRefusedError:
+        return "refused"
+    except OSError:
+        return "unreachable"
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+print("loopback=" + dial("127.0.0.1", srv.getsockname()[1]) + " external=" + dial("93.184.216.34", 80))'
   while IFS= read -r a; do w+=("$a"); done < <(_suite_scope_words "cel-suite-probe-$$" "$_suite_real_runtime" "$_suite_real_runtime")
-  "${w[@]}" /usr/bin/timeout 5 /bin/bash -c 'exec 3<>/dev/tcp/93.184.216.34/80' >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 124 ]
+  inside="$("${w[@]}" /usr/bin/timeout 20 python3 -c "$py" 2>/dev/null)" || inside=""
+  outside="$(/usr/bin/timeout 20 python3 -c "$py" 2>/dev/null)" || outside=""
+  case "$inside" in
+    "loopback=connected external=timeout") ;;
+    "loopback=connected external=connected"|"loopback=connected external=refused") _SUITE_SCOPE_CHECK=not-enforced; return 1 ;;
+    "loopback=connected external=unreachable") _SUITE_SCOPE_CHECK=unverified; return 1 ;;
+    loopback=*) _SUITE_SCOPE_CHECK=broken; return 1 ;;
+    *) return 1 ;;
+  esac
+  case "$outside" in
+    *"external=connected"*|*"external=refused"*) _SUITE_SCOPE_CHECK=verified; return 0 ;;
+  esac
+  _SUITE_SCOPE_CHECK=unverified; return 1
 }
 # The words that start one fenced process (a test, or the file-level shell that sources
 # it) in its own scope; none in proxy mode. <name> is unique within the run.
@@ -712,7 +747,7 @@ _suite_fence_words() { # <name>
 _SUITE_NET=proxy
 case "${CEL_TEST_NET_FENCE:-auto}" in
   auto) _suite_scope_probe && _SUITE_NET=scope ;;
-  scope) _suite_scope_probe || { printf 'tests/run.sh: CEL_TEST_NET_FENCE=scope, but systemd-run --user cannot drop connections to other hosts for this run (no user manager, or no IP filter; CONTRIBUTING.md). No test ran.\n' >&2; exit 2; }; _SUITE_NET=scope ;;
+  scope) _suite_scope_probe || { printf 'tests/run.sh: CEL_TEST_NET_FENCE=scope, but the scope cannot be verified (%s; CONTRIBUTING.md). No test ran.\n' "$_SUITE_SCOPE_CHECK" >&2; exit 2; }; _SUITE_NET=scope ;;
   proxy) ;;
   *) printf 'tests/run.sh: CEL_TEST_NET_FENCE takes auto, scope or proxy, not %s. No test ran.\n' "$CEL_TEST_NET_FENCE" >&2; exit 2 ;;
 esac
@@ -731,7 +766,7 @@ _suite_proxy_env() { # <1 for a test that opted in: no proxy at all>
   [ "$1" = 1 ] && return 0
   export http_proxy="$_SUITE_DEAD_URL" https_proxy="$_SUITE_DEAD_URL" all_proxy="$_SUITE_DEAD_URL" \
     HTTP_PROXY="$_SUITE_DEAD_URL" HTTPS_PROXY="$_SUITE_DEAD_URL" ALL_PROXY="$_SUITE_DEAD_URL" \
-    no_proxy="localhost,127.0.0.1,::1" NO_PROXY="localhost,127.0.0.1,::1" NODE_USE_ENV_PROXY=1
+    no_proxy="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8" NO_PROXY="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8" NODE_USE_ENV_PROXY=1
 }
 # A TEST THAT REALLY NEEDS THE NETWORK opts in by name: a line of its own file that
 # reads the marker, then the test's name, then the reason (CONTRIBUTING.md). It runs
@@ -741,8 +776,8 @@ _suite_optin() { # <file> <test> -> 0 when the file opts the test in
   grep -qE "^# network: $2 [^[:space:]]" "$1" 2>/dev/null
 }
 case "$_SUITE_NET" in
-  scope) printf 'test fence: each test runs in a systemd scope that drops connections to any host but this machine (loopback stays open; the real home is not hidden); provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2 ;;
-  proxy) printf 'test fence: PROXY FALLBACK - the user manager cannot drop connections for this run: clients that honour the proxy variables go to a dead port; raw sockets, the box loopback and the real home are not fenced (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2 ;;
+  scope) printf 'test fence: scope verified (loopback open; a host outside the box is dropped inside the scope and reached outside it). Each test runs in a systemd scope; the real home is not hidden; provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2 ;;
+  proxy) printf 'test fence: PROXY (scope check: %s) - the scope is NOT claimed. Clients that honour the proxy variables go to a dead port; raw sockets, the box loopback and the real home are not fenced (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' "${_SUITE_SCOPE_CHECK:-not-run}" >&2 ;;
 esac
 
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks

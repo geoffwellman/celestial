@@ -27,24 +27,65 @@ _iso_in_own_scope() {
   [ -n "${CEL_SUITE_SCOPE:-}" ] && [[ "$(sed -n 's/^0:://p' /proc/self/cgroup)" == */"$CEL_SUITE_SCOPE" ]]
 }
 
-# (a) A test that tries a real host gets nothing back, and the reason is the fence's:
-# with the scope, this process is in the scope the runner made for it (the kernel
-# drops the connection, so curl times out); with the proxy fallback curl and node
-# are sent to the dead proxy.
+# (a) A test that tries a real host gets nothing back, and the reason is the fence's.
+# With the scope, this process is in the scope the runner made for it, and the kernel
+# drops the connection. With the proxy fallback, a listener this test owns stands in for
+# the proxy: the request must arrive there, from curl and from node. That proves the
+# client went to the proxy, rather than reading the reason from an error message.
+# NO_PROXY is listed by exact host because node matches exact hosts only (not CIDR): every
+# loopback address the tests use (127.0.0.2 is the fake tailnet address boot-settle uses,
+# 127.0.0.3 the dash-v2 test's second bind) is named, and curl gets the CIDR form as well.
+_iso_proxy_listener() { # <record file> <port file>: accepts two connections, records each request line
+  exec python3 - "$1" "$2" <<'PY'
+import socket, sys
+rec, portf = sys.argv[1], sys.argv[2]
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0))
+s.listen(4)
+s.settimeout(20)
+with open(portf, "w") as f:
+    f.write(str(s.getsockname()[1]))
+for _ in range(12):
+    try:
+        c, _ = s.accept()
+    except socket.timeout:
+        break
+    c.settimeout(5)
+    try:
+        head = c.recv(4096).split(b"\r\n")[0]
+    except socket.timeout:
+        head = b""
+    with open(rec, "ab") as f:
+        f.write(head + b"\n")
+    c.close()
+PY
+}
 test_a_test_cannot_reach_a_real_host() {
   _iso_fence_on || return 1
-  local out rc=0 t0=$SECONDS
-  out="$(curl -sS --max-time 8 "http://$_ISO_HOST/" 2>&1)" || rc=$?
-  [ "$rc" -ne 0 ] || { echo "curl reached $_ISO_HOST: $out"; return 1; }
-  [ $((SECONDS - t0)) -le 15 ] || { echo "curl took $((SECONDS - t0))s to give up"; return 1; }
-  rc=0
-  out="$(node -e "fetch('http://$_ISO_HOST/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1)" || rc=$?
-  [ "$rc" -ne 0 ] || { echo "node fetch reached $_ISO_HOST"; return 1; }
-  if [ "$CEL_SUITE_NET" = scope ]; then
-    _iso_in_own_scope || { echo "this test is not in its own scope (cgroup: $(sed -n 's/^0:://p' /proc/self/cgroup))"; return 1; }
-  else
-    case "$out" in *"port 9"*) ;; *) echo "proxy mode: the request did not go to the dead proxy: $out"; return 1 ;; esac
+  local out nout rc=0 nrc=0 t0=$SECONDS px="" lp="" rec="" pf="" seen="" i
+  local np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  if [ "$CEL_SUITE_NET" = proxy ]; then
+    rec="$(mktemp "$TMPDIR/iso-proxy.XXXXXX")"; pf="$rec.port"
+    _iso_proxy_listener "$rec" "$pf" & lp=$!
+    for i in $(seq 1 100); do [ -s "$pf" ] && break; sleep 0.1; done
+    [ -s "$pf" ] || { kill "$lp" 2>/dev/null; echo "the proxy listener did not start"; return 1; }
+    px="http://127.0.0.1:$(cat "$pf")"
   fi
+  out="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" no_proxy="$np" NO_PROXY="$np"; curl -sS --max-time 8 "http://$_ISO_HOST/" 2>&1 )" || rc=$?
+  nout="$( [ -z "$px" ] || export http_proxy="$px" HTTP_PROXY="$px" NODE_USE_ENV_PROXY=1 no_proxy="$np" NO_PROXY="$np"; node -e "fetch('http://$_ISO_HOST/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1 )" || nrc=$?
+  if [ -n "$px" ]; then
+    kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+    seen="$(grep -cE "^(GET http://$_ISO_HOST/|CONNECT $_ISO_HOST:)" "$rec" 2>/dev/null)"
+    rm -f "$rec" "$pf"
+    [ "$rc" -ne 0 ] && [ "$nrc" -ne 0 ] || { echo "a client reached $_ISO_HOST: curl rc $rc, node rc $nrc"; return 1; }
+    [ "${seen:-0}" -ge 2 ] || { echo "the client requests did not reach the proxy (saw ${seen:-0}, want curl's GET and node's CONNECT): curl: $out; node: $nout"; return 1; }
+    return 0
+  fi
+  [ "$rc" -ne 0 ] || { echo "curl reached $_ISO_HOST: $out"; return 1; }
+  [ "$nrc" -ne 0 ] || { echo "node fetch reached $_ISO_HOST"; return 1; }
+  [ $((SECONDS - t0)) -le 15 ] || { echo "the requests took $((SECONDS - t0))s to give up"; return 1; }
+  _iso_in_own_scope || { echo "this test is not in its own scope (cgroup: $(sed -n 's/^0:://p' /proc/self/cgroup))"; return 1; }
 }
 
 # (a, raw sockets) A raw TCP connection is dropped as well, with the scope. The
@@ -58,6 +99,19 @@ test_a2_a_raw_socket_cannot_reach_a_real_host() {
   local out rc=0
   out="$(python3 -c "import socket; socket.create_connection(('$_ISO_HOST', 80), timeout=8)" 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a raw TCP connection reached $_ISO_HOST"; return 1; }
+}
+
+# (f) The fence's positive control, from inside a test: a loopback connection is open. The
+# scope filters hosts that are not this machine, not the box's own loopback (the dash and
+# the suites' own servers depend on it). Passes in both modes.
+test_f_loopback_is_open_inside_the_fence() {
+  _iso_fence_on || return 1
+  local out rc=0
+  out="$(python3 -c "import socket
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1)
+socket.create_connection(s.getsockname(), timeout=5).close()
+print('loopback ok')" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = "loopback ok" ] || { echo "a loopback connection failed inside the fence: $out"; return 1; }
 }
 
 # (b) HOME is the run's scratch directory, and holds none of the owner's logins.
@@ -78,12 +132,12 @@ test_c_no_provider_key_reaches_a_test() {
   local v leaked=""
   for v in OPENROUTER_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY \
            GOOGLE_API_KEY DAYTONA_API_KEY DEEPSEEK_API_KEY LINEAR_API_KEY CLOUDFLARE_API_TOKEN \
-           GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN FORGEJO_TOKEN OMP_GATEWAY_TOKEN \
+           GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN FORGEJO_TOKEN OMP_GATEWAY_TOKEN CEL_GATEWAY_KEY \
            SSH_AUTH_SOCK AWS_SECRET_ACCESS_KEY; do
     [ -z "${!v+x}" ] || leaked+=" $v"
   done
   while IFS= read -r v; do
-    case "$v" in *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD) leaked+=" $v" ;; esac
+    case "$v" in *_API_KEY|*_API_TOKEN|*_AUTH_TOKEN|*_TOKEN|*_SECRET|*_PASSWORD|*_GATEWAY_KEY) leaked+=" $v" ;; esac
   done < <(compgen -e)
   [ -z "$leaked" ] || { echo "credential names reached a test:$leaked"; return 1; }
 }
