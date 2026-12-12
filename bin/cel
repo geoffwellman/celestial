@@ -181,6 +181,10 @@ cel - the celestial plane
   cel agent owed [--drop <name>]  the Rex agents the steward could not resume
                                 after a Rex restart and keeps retrying; --drop
                                 cancels one that is meant to stay down
+  cel agent regroup [--dry-run] | --undo <record>
+                                move each product's running agents into its one Rex
+                                session, window by window, with no restart; a dry run
+                                changes nothing; --undo puts them back (core and the owner)
   cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
                                 retire a PR's reviewer (or its --focus/--qa
                                 extra) and drop its registry row; a QA agent's

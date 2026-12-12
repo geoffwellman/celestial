@@ -35,6 +35,7 @@ usage: cel agent start <role> [...]          start an agent pane (no role: Direc
        cel agent send <orch> <message> [--workspace w] [--json]
        cel agent runtimes                    agent CLIs, install status, injection strategy
        cel agent rex-upgrade [--check | --force] | owed [--drop <name>] | note <pid> <state> <session>
+       cel agent regroup [--dry-run] | --undo <record>  move running agents into their product's Rex session (no restart)
 EOS
 }
 
@@ -57,6 +58,7 @@ cmd_agent() {
     tail|send) . "$CEL_ROOT/lib/drive.sh"; cmd_drive "$verb" "$@" ;;
     runtimes) cmd_agents "$@" ;;
     rex-upgrade|owed|note) . "$CEL_ROOT/lib/rex.sh"; cmd_sessions "$verb" "$@" ;;
+    regroup)  . "$CEL_ROOT/lib/rex.sh"; cmd_regroup "$@" ;;
     help|-h|--help|"") _agent_usage ;;
     *) _agent_usage >&2; die "cel agent: unknown verb '$verb'" ;;
   esac
