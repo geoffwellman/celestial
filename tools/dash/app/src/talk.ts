@@ -124,7 +124,7 @@ export interface Grant {
   label: string
   minutes: number
   expires_at: string
-  connect: { url: string; token: string; model?: string }
+  connect: { url: string; token: string; model?: string; calls?: "async" | "blocking" }
   budget: Budget
 }
 

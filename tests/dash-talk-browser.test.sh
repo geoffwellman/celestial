@@ -83,3 +83,68 @@ test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_b
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/talk-control-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   _tk_down
 }
+
+# A turn in which the voice makes three reads, one after another in messages
+# of their own, none waiting for an answer (the Live API's async calls): the
+# page holds the replies until the turn has ended and the last read has
+# answered, then gives the voice all three at once, so the voice speaks once
+# for them, after the last read was asked. The stand-in records each reply the
+# page sends, with its time, and the page's own transcript shows the answer.
+test_talk_voice_answers_one_turns_reads_together_in_a_real_browser() {
+  local chrome out
+  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  if [ -z "$chrome" ]; then
+    echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2
+    [ -z "${CI:-}" ] && return 0
+    return 1
+  fi
+  _tk_boot
+  printf reads > "$T/google.mode"
+  out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-talk-reads.mjs" "http://127.0.0.1:$DASH_PORT" "$TK_GOOGLE")" || { echo "$out"; return 1; }
+  echo "reads: $out" >&2
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  assert_eq "$(j -c .errors)" "[]"
+  # the three reads were asked, in order
+  assert_eq "$(j -c '.calls | map(.id)')" '["r1","r2","r3"]'
+  # one reply went back, carrying all three, sent after the last read was asked
+  assert_eq "$(j -c '.replies | map(.ids | sort)')" '[["r1","r2","r3"]]'
+  assert_eq "$(j -c '.answered')" "3"
+  assert_eq "$(j -c '.replies[0].at >= .calls[2].at')" "true"
+  # the voice said its one answer, once
+  assert_eq "$(j .said)" "1"
+  _tk_down
+}
+
+# A model that waits for its replies before it ends its turn (the same three
+# reads, then the voice waits for the answer): the page does not hold them for
+# ever. Once every read has answered and the turn has not ended within the
+# bound (voice.ts TURN_END_MS, 1500 ms), the page sends them as one reply anyway,
+# so the voice answers once and the talk goes on listening.
+test_talk_voice_waiting_model_gets_its_one_batched_reply_within_the_bound_in_a_real_browser() {
+  local chrome out
+  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  if [ -z "$chrome" ]; then
+    echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2
+    [ -z "${CI:-}" ] && return 0
+    return 1
+  fi
+  _tk_boot
+  printf reads-wait > "$T/google.mode"
+  out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-talk-reads.mjs" "http://127.0.0.1:$DASH_PORT" "$TK_GOOGLE")" || { echo "$out"; return 1; }
+  echo "waiting model: $out" >&2
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  assert_eq "$(j -c .errors)" "[]"
+  assert_eq "$(j -c '.calls | map(.id)')" '["r1","r2","r3"]'
+  # one batched reply, carrying all three, while the model still waited: the
+  # stand-in ends its turn only after the reply, so the page's bound released
+  # it. The bound counts from the last answer, which the stand-in cannot see,
+  # so this only caps the wait at 10 s after the last read was asked (the
+  # server's own answers under load come in between); red waited 30 s, no reply
+  assert_eq "$(j -c '.replies | map(.ids | sort)')" '[["r1","r2","r3"]]'
+  assert_eq "$(j -c '.answered')" "3"
+  assert_eq "$(j -c '.replies[0].at - .calls[2].at | . >= 0 and . <= 10000')" "true"
+  assert_eq "$(j .said)" "1"
+  # the talk goes on: the owner's audio is still being heard after the reply
+  assert_eq "$(j -c '.audioAfter > .replies[0].audio')" "true"
+  _tk_down
+}

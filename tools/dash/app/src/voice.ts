@@ -49,6 +49,7 @@ interface GeminiMessage {
   setupComplete?: unknown
   serverContent?: {
     interrupted?: boolean
+    turnComplete?: boolean
     inputTranscription?: { text?: string }
     outputTranscription?: { text?: string }
     modelTurn?: { parts?: GeminiPart[] }
@@ -58,6 +59,73 @@ interface GeminiMessage {
   goAway?: unknown
 }
 
+// THE REPLIES TO A TURN'S CALLS GO BACK TOGETHER. On the models that run a
+// call without pausing the model (talk-gemini.mjs, calls "async") the model
+// asks its reads one after another inside one turn and waits for none of them.
+// A reply sent on its own makes the model speak again, so each read was spoken
+// as it came back: Google's guide says a result sent alone "causes the model to
+// generate multiple separate spoken turns", and to batch them. So the replies
+// wait until the turn has ended (turnComplete) and every call asked has been
+// answered, then go back as one toolResponse, which the model answers once.
+// Its scheduling is left to Google's default, WHEN_IDLE, so that answer waits
+// for the owner to finish speaking.
+//
+// A TURN THAT DOES NOT END IS NOT WAITED FOR FOR EVER. A model that pauses for
+// its calls cannot end its turn before it has the replies, so once every call
+// has answered, the replies go back anyway if turnComplete has not come within
+// TURN_END_MS. That bound is chosen, not measured: 1500 ms is longer than the
+// 300 ms the reads of a turn come apart, so a turn's reads still batch, and it
+// is about a breath of silence for the owner, not dead air. A model that does
+// not pause ends its turn as soon as it has finished speaking, well inside it.
+// A model that pauses for each call ("blocking") is answered as each reply
+// is ready, as before.
+const TURN_END_MS = 1500
+
+export const turnReplies = (batched: boolean, send: (responses: ToolResponse[]) => void) => {
+  let open = 0
+  let ended = false
+  let held: ToolResponse[] = []
+  let bound: number | undefined
+  const release = () => {
+    window.clearTimeout(bound)
+    bound = undefined
+    const out = held
+    held = []
+    ended = false
+    send(out)
+  }
+  // the held replies go when the turn has ended, or at the bound once every call has answered
+  const flush = () => {
+    if (open > 0 || held.length === 0) return
+    if (ended) return release()
+    if (bound === undefined) bound = window.setTimeout(() => { bound = undefined; if (open === 0) release() }, TURN_END_MS)
+  }
+  return {
+    asked(n: number) {
+      open += n
+      ended = false
+      window.clearTimeout(bound)
+      bound = undefined
+    },
+    // counted by the calls asked, not the replies given: a short answer (the
+    // server answers at most 20 calls at once) must not hold every later reply
+    answered(n: number, responses: ToolResponse[]) {
+      open = Math.max(0, open - n)
+      if (!batched) return send(responses)
+      held.push(...responses)
+      flush()
+    },
+    ended() {
+      ended = true
+      flush()
+    },
+    closed() {
+      window.clearTimeout(bound)
+      bound = undefined
+    },
+  }
+}
+
 // Gemini Live over its constrained endpoint: the token carries the whole
 // setup, so the setup sent here names the model and nothing else. Google
 // resets a connection from time to time and says so first (goAway): the
@@ -65,6 +133,9 @@ interface GeminiMessage {
 const gemini: LiveProvider = (grant, ev) => {
   const ws = new WebSocket(`${grant.connect.url}?access_token=${encodeURIComponent(grant.connect.token)}`)
   let going = false
+  const turn = turnReplies(grant.connect.calls === "async", (responses) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+  })
   ws.binaryType = "arraybuffer"
   ws.onopen = () => ws.send(JSON.stringify({ setup: { model: `models/${grant.connect.model ?? ""}` } }))
   ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
@@ -90,14 +161,18 @@ const gemini: LiveProvider = (grant, ev) => {
         const rate = Number(/rate=(\d+)/.exec(part.inlineData?.mimeType ?? "")?.[1]) || 24000
         ev.audio(fromBase64(data), rate)
       }
+      if (sc.turnComplete) turn.ended()
     }
     const calls = m.toolCall?.functionCalls
     if (calls?.length) {
-      const responses = await ev.tools(calls)
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+      turn.asked(calls.length)
+      turn.answered(calls.length, await ev.tools(calls))
     }
   }
-  ws.onclose = (event) => ev.closed(event.code, event.reason, going || (event.code !== 1000 && event.code !== 1005))
+  ws.onclose = (event) => {
+    turn.closed()
+    ev.closed(event.code, event.reason, going || (event.code !== 1000 && event.code !== 1005))
+  }
   return {
     sendAudio(pcm16) {
       if (ws.readyState !== WebSocket.OPEN) return
