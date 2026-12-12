@@ -775,3 +775,28 @@ test_steward_tick_closes_nothing_while_a_launch_holds_its_admission() {
     || { echo 'the session was kept after the admission let go'; _sg_down; return 1; }
   _sg_down
 }
+
+# A PRODUCT RECORD'S LOCK, LET GO, LETS THE SESSION GO. A launch holding the
+# record's lock keeps an empty product session; once it lets go, the next tick
+# closes the session and settles its record.
+test_steward_tick_closes_an_empty_product_session_once_its_record_lock_is_let_go() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W lk holder i=0
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  lk="$(_rex_product_dir)/alpha__widget.lock"
+  ( exec 9>"$lk"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$lk" -c true >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); [ "$i" -lt 100 ] || break; done
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was closed under its record lock'; kill "$holder" 2>/dev/null; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { kill "$holder" 2>/dev/null; _sg_down; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was kept after its record lock was let go'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "" || { echo 'its record was kept'; _sg_down; return 1; }
+  _sg_down
+}
