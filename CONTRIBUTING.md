@@ -65,6 +65,25 @@ client finds a live Rex server or user bus, and it always runs in a real bash
 process: started by `sh` or an in-process interpreter, it starts itself again
 in one; sourced, it refuses.
 
+A helper in `tests/lib/` runs only under the suite. Each one a test sources begins
+with a line that loads `tests/lib/suite-only.sh`: under the runner that proof
+(`cel_under_suite`, the process's ancestry) passes and the helper loads as before;
+sourced by hand, or by a process a test detached with `setsid`, it returns 2 and
+defines nothing, and its refusal names `/bin/bash tests/run.sh`. A helper run as a
+program (CI's sandbox-image and gc-parity builds) is its own tool and is not
+guarded. Pane probes and the launch's typing reach herdr through the same fence as
+every other agent host.
+
+After the run, the runner reads the box's own agent hosts back, read only: `rex ls`
+(with `--autostart=false`, which starts no server), `herdr agent list`, and the
+`/proc` working folders of `omp`, `claude`, `pi`, `opencode`, `codex` and `agy`. A
+session in the box's Rex whose label is under a `cel-tests.*` root (the run's own
+temporary root, and any suite's), an herdr agent whose folder is, or a runtime
+working in one, is named with a LEAK line and fails the run. The sweep at the end of
+each test already kills what is still in the run's own folder, so a LEAK is something
+that outlived its test. A test
+that needs an agent host gives it a fake, so nothing real is started or left.
+
 The runner also keeps the network, the owner's logins and the provider keys away
 from tests. Every test process, and the file-level shell that sources it, runs with
 the proxy variables (`http_proxy`, `https_proxy`, `all_proxy` and their upper-case
