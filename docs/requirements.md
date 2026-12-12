@@ -14,8 +14,9 @@ with the `x86_64-unknown-linux-musl` target), installed by `cel setup` through
 the pinned rustup, plus room for its build cache in `~/.cache/cel/target` and
 its binaries in `~/.local/share/cel/bin/`.
 
-`cel setup` installs missing prerequisites (git, jq, curl, tar, gzip and a C
-compiler) through apt when available, and Python yq through pipx;
+`cel setup` installs missing prerequisites (git, jq, curl, tar, gzip, a C
+compiler, and musl-tools - the musl C compiler the release build uses for C
+code in its crates) through apt when available, and Python yq through pipx;
 otherwise it tells you what to install manually. Fresh application versions
 and native checksums live in [`agents.yaml`](../agents.yaml), external plugin
 commits in [`externals.yaml`](../externals.yaml), and Pi extension versions in

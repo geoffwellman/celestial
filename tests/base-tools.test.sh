@@ -13,7 +13,7 @@ _bt_setup() {
   export CEL_MANIFEST="$CEL_ROOT/agents.yaml" CEL_MANIFEST_CACHE="$T/cache"
   local b
   # every base tool but node is present; nothing real installs or downloads
-  for b in gh bun lazygit herdr cli-proxy-api cargo; do
+  for b in gh bun lazygit herdr cli-proxy-api cargo x86_64-linux-musl-gcc; do
     printf '#!/bin/sh\n[ "$1" != --version ] || echo "%s version 2.100.0 (fixture)"\n' "$b" > "$T/bin/$b"
   done
   cat > "$T/bin/mise" <<'SH'
@@ -51,6 +51,29 @@ test_setup_retains_an_installed_node_and_its_mise_config() {
   install_base >/dev/null 2>&1 || { echo "install_base failed"; return 1; }
   assert_eq "$(cat "$LOG")" '' || return 1
   assert_eq "$(cksum < "$HOME/.config/mise/config.toml")" "$sum" || return 1
+  rm -rf "$T"
+}
+
+# The musl release build compiles C in its crates (the SQLite store's) with
+# x86_64-linux-musl-gcc: setup installs musl-tools when it is missing, and
+# nothing when it is there.
+test_setup_installs_musl_tools_when_the_musl_compiler_is_missing() {
+  _bt_setup
+  printf '#!/bin/sh\necho v24.22.3\n' > "$T/bin/node"; chmod +x "$T/bin/node"
+  rm -f "$T/bin/x86_64-linux-musl-gcc"
+  # the system's programs, minus any musl compiler this host has (cp skips a
+  # directory or a dangling link in /usr/bin and says so: not this test's concern)
+  mkdir -p "$T/sys"; cp -s /usr/bin/* "$T/sys/" 2>/dev/null || true
+  rm -f "$T/sys/x86_64-linux-musl-gcc" "$T/sys/musl-gcc"
+  export PATH="$T/bin:$T/sys"
+  sudo() { printf '%s\n' "$*" >> "$BT_T/sudo.log"; }
+  install_base >/dev/null 2>&1 || { echo "install_base failed"; return 1; }
+  assert_eq "$(cat "$T/sudo.log")" 'apt-get install -y musl-tools' || return 1
+  : > "$T/sudo.log"
+  printf '#!/bin/sh\n' > "$T/bin/x86_64-linux-musl-gcc"; chmod +x "$T/bin/x86_64-linux-musl-gcc"
+  install_base >/dev/null 2>&1 || { echo "install_base failed"; return 1; }
+  assert_eq "$(cat "$T/sudo.log")" '' || return 1
+  unset -f sudo
   rm -rf "$T"
 }
 
