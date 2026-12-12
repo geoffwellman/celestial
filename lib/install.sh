@@ -95,10 +95,16 @@ install_base() {
   # Distribution prerequisites deliberately follow the operator's apt sources;
   # this is a pinned application bootstrap, not a reproducible OS image.
   local b package
-  for b in git jq curl tar gzip cc; do
+  # x86_64-linux-musl-gcc: the C compiler the musl release build needs for
+  # the C in its crates (the SQLite store's); musl-tools brings it.
+  for b in git jq curl tar gzip cc x86_64-linux-musl-gcc; do
     if ! have "$b"; then
       have apt-get || { c_err "install $b with your distribution's package manager, then retry"; return 1; }
-      package="$b"; [ "$b" != cc ] || package=build-essential
+      case "$b" in
+        cc) package=build-essential ;;
+        x86_64-linux-musl-gcc) package=musl-tools ;;
+        *) package="$b" ;;
+      esac
       sudo apt-get install -y "$package" || return
     fi
   done
