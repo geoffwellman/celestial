@@ -22,3 +22,25 @@ export function clock(at: string | null | undefined) {
 }
 
 export const LONG_LIVED = new Set(["product agent", "workspace agent", "lane"])
+
+// The time left until an instant, as cel quota words it: `in 2h 14m`.
+export function timeLeft(at: string | null | undefined, now = Date.now()) {
+  if (!at) return ""
+  const secs = Math.floor((new Date(at).getTime() - now) / 1000)
+  if (secs <= 0) return "now"
+  if (secs < 60) return "in under a minute"
+  if (secs < 3600) return `in ${Math.floor(secs / 60)} min`
+  if (secs < 86400) return `in ${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`
+  return `in ${Math.floor(secs / 86400)}d ${Math.floor((secs % 86400) / 3600)}h`
+}
+
+// A reset as cel quota draws it: the clock time when it is within a day of now,
+// else the day with it.
+export function resetAt(at: string | null | undefined, now = Date.now()) {
+  if (!at) return ""
+  const t = new Date(at)
+  const near = Math.abs(t.getTime() - now) < 86400_000
+  return t.toLocaleString([], near
+    ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+    : { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+}

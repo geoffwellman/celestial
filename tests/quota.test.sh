@@ -7,124 +7,8 @@
 # files under a temporary HOME: a test that read the live credentials would
 # both leak them into an assertion message and spend the owner's windows.
 source "$CEL_ROOT/lib/common.sh"
-
-# A miniature signed-in box. Fixture tokens are obviously fake and obviously
-# distinct, because the strongest assertion in this file is that NO output
-# ever contains one of them.
-# Deliberately NOT shaped like the real credentials: the hygiene sweep reads
-# this tree for anything that looks like a provider token, and a fixture that
-# trips it teaches everyone to ignore the sweep.
-PI_TOKEN='fixture-claude-pi-value'
-CC_TOKEN='fixture-claude-code-value'
-CX_TOKEN='fixture-codex-value'
-CX_ACCOUNT='acct-alpha-1'
-
-_quota_setup() { # [--same-claude-token]
-  T="$(mktemp -d)"
-  export HOME="$T/home"
-  mkdir -p "$HOME/.pi/agent" "$HOME/.claude" "$HOME/.codex"
-  export CEL_CACHE="$T/cache"
-  local cc="$CC_TOKEN"
-  [ "${1:-}" = --same-claude-token ] && cc="$PI_TOKEN"
-
-  jq -nc --arg t "$PI_TOKEN" '{anthropic: {access: $t, refresh: "r"}}' \
-    > "$HOME/.pi/agent/auth.json"
-  jq -nc --arg t "$cc" '{claudeAiOauth: {accessToken: $t, scopes: ["user:inference"]}}' \
-    > "$HOME/.claude/.credentials.json"
-  jq -nc --arg t "$CX_TOKEN" --arg a "$CX_ACCOUNT" \
-    '{auth_mode: "chatgpt", tokens: {access_token: $t, account_id: $a}}' \
-    > "$HOME/.codex/auth.json"
-}
-
-_quota_teardown() { rm -rf "$T"; }
-
-# One stub for both providers. It answers by PATH, counts the hits per path so
-# the cache can be proved, and records the headers so the Claude beta header
-# and the Codex account header are asserted rather than assumed.
-#
-# A THIRD BODY, PICKED BY BEARER. Account identity turns on whether two Claude logins
-# read the same windows or different ones, and the only thing that tells the
-# two reads apart is the token they present - so the stub answers the
-# claude-code token from its own file when one is given.
-_quota_stub_server() { # <claude-json> <codex-json> [claude-code-json]
-  printf '%s' "$1" > "$T/claude.json"
-  printf '%s' "$2" > "$T/codex.json"
-  printf '%s' "${3:-$1}" > "$T/claude-cc.json"
-  export STUB_CC_TOKEN="$CC_TOKEN"
-  cat >"$T/stub.mjs" <<'EOF'
-import { createServer } from 'node:http';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-const dir = process.env.STUB_DIR;
-// A DEAD MAN'S SWITCH, BECAUSE A TRAP IS NOT ENOUGH. On 2026-09-23 a stub
-// outlived the test that started it and the suite sat on the box-wide lock for
-// 54 minutes with another worker retrying flock behind it. A test that fails
-// its assertion never reaches its cleanup line, and a runner killed with -9
-// never runs its EXIT trap either - so the server also ends itself, and no
-// leak can outlive one test by more than a minute.
-setTimeout(() => process.exit(0), 60000);
-const s = createServer((req, res) => {
-  appendFileSync(`${dir}/hits`, `${req.url}\n`);
-  appendFileSync(`${dir}/headers`, `${JSON.stringify(req.headers)}\n`);
-  const auth = String(req.headers.authorization || '');
-  const file = req.url.includes('codex') ? 'codex.json'
-    : auth.includes(process.env.STUB_CC_TOKEN || '\u0000') ? 'claude-cc.json'
-    : 'claude.json';
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(readFileSync(`${dir}/${file}`, 'utf8'));
-});
-s.listen(0, '127.0.0.1', () => { writeFileSync(`${dir}/port`, String(s.address().port)); });
-EOF
-  export STUB_DIR="$T"
-  rm -f "$T/port" "$T/hits" "$T/headers"
-  node "$T/stub.mjs" >"$T/stub.log" 2>&1 </dev/null & STUB_PID=$!
-  # shellcheck disable=SC2064
-  trap "kill $STUB_PID 2>/dev/null || true" EXIT INT TERM
-  # TWENTY SECONDS, NOT ONE. This box runs the whole fleet: a verifier run at
-  # load 26 took longer than five seconds just to get node to the point of
-  # calling listen(), and the test failed with 'stub server never listened'
-  # about a stub that was starting perfectly well. A fixed short wait measures
-  # the box's load, not the code under test. The poll exits the moment the
-  # port file appears, so a quiet box pays nothing for the longer ceiling.
-  local i=0
-  while [ ! -s "$T/port" ] && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
-  [ -s "$T/port" ] || {
-    # Say WHY it never listened: a bare 'never listened' sent the last reader
-    # looking at the wrong thing entirely.
-    printf 'stub server never listened after 20s; its log:\n%s\n' "$(cat "$T/stub.log" 2>/dev/null)"
-    return 1
-  }
-  local base="http://127.0.0.1:$(cat "$T/port")"
-  export CEL_SUB_ANTHROPIC_URL="$base/api/oauth/usage"
-  export CEL_SUB_CODEX_URL="$base/backend-api/codex-wham/usage"
-}
-
-_quota_stub_stop() {
-  [ -n "${STUB_PID:-}" ] || return 0
-  kill "$STUB_PID" 2>/dev/null || true
-  wait "$STUB_PID" 2>/dev/null || true
-  STUB_PID=""
-  trap - EXIT INT TERM
-}
-
-# The Anthropic OAuth usage shape, as the endpoint answers it. Its resets -
-# and every fixture reading's here - are far ahead: a reading whose reset has
-# passed is a window that is over, and reads as reset with no number.
-_claude_body() { # [five-hour-pct] [seven-day-pct]
-  jq -nc --argjson a "${1:-16.0}" --argjson b "${2:-41.0}" \
-    '{five_hour: {utilization: $a, resets_at: "2099-09-18T09:00:00Z"},
-      seven_day: {utilization: $b, resets_at: "2099-09-19T19:00:00Z"},
-      extra_usage: {disabled_reason: "out_of_credits"},
-      limits: []}'
-}
-
-# The Codex shape: `rate_limits.primary/secondary`, each a RateLimitWindow of
-# used_percent / window_minutes / resets_in_seconds.
-_codex_body() { # [primary-pct] [secondary-pct]
-  jq -nc --argjson a "${1:-9.0}" --argjson b "${2:-62.0}" \
-    '{rate_limits: {primary: {used_percent: $a, window_minutes: 300, resets_in_seconds: 1800},
-                    secondary: {used_percent: $b, window_minutes: 10080, resets_in_seconds: 200000},
-                    plan_type: "pro"}}'
-}
+# The fixture box and the provider stub live in tests/lib/quota-stub.sh (shared with steward.test.sh).
+source "$CEL_ROOT/tests/lib/quota-stub.sh"
 
 test_subscription_list_finds_both_providers_and_prints_no_token() {
   _quota_setup
@@ -216,7 +100,7 @@ test_codex_unreadable_is_still_a_row_with_its_reason() {
     printf 'an unreadable row with no reason is a row nobody can act on\n' >&2; return 1; }
   [ -f "$(_sub_cache_file codex "$CX_ACCOUNT")" ] || {
     printf 'the unreadable row was not cached, so the fleet path cannot see it\n' >&2; return 1; }
-  assert_contains "$(cmd_quota 2>/dev/null)" 'unreadable'
+  assert_contains "$(cmd_quota --refresh 2>/dev/null)" 'unreadable'
   _quota_stub_stop
   _quota_teardown
 }
@@ -281,7 +165,9 @@ _reset_iso() { # <seconds-from-now> -> the provider's own spelling
 test_a_window_whose_reset_passed_reads_as_reset_with_no_number() {
   _quota_setup
   . "$CEL_ROOT/lib/quota.sh"
-  local f n; f="$(_sub_cache_file claude pi)"; n="$(_reset_iso 7200)"; mkdir -p "$CEL_CACHE"
+  # the reset is half a minute past a whole minute, so the expected "in 2h 0m",
+  # worked out a moment later, cannot cross a minute (it read "1h 59m" once in CI)
+  local f n; f="$(_sub_cache_file claude pi)"; n="$(_reset_iso 7230)"; mkdir -p "$CEL_CACHE"
   jq -nc --arg p "$(_reset_iso -3600)" --arg q "$(_reset_iso -60)" --arg n "$n" \
     '{provider: "claude", account: "pi", label: "pi", source: "direct",
       windows: [{name: "5h", scope: null, used_pct: 97, resets_at: $p},
@@ -295,7 +181,7 @@ test_a_window_whose_reset_passed_reads_as_reset_with_no_number() {
   # the cached list - the steward's and `cel fleet`'s path - reads it the same
   assert_eq "$(subscription_list --cached | jq -c '[.[0].windows[] | [.name, (.reset // false), .used_pct]]')" \
     '[["5h",true,null],["7d",true,null],["7d",false,40]]'
-  assert_eq "$(_sub_line "$row")" "5h reset, no fresh reading   7d reset, no fresh reading   7d Fable 40% (resets $(sub_reset_human "$n"))   "
+  assert_eq "$(_sub_line "$row")" "5h reset, no fresh reading   7d reset, no fresh reading   7d Fable 40% (resets $(sub_reset_human "$n"), $(sub_left_human "$n"))   "
   _quota_teardown
 }
 
@@ -330,7 +216,7 @@ test_a_failed_read_after_the_reset_says_reset_no_fresh_reading() {
   row="$(subscription_usage claude "$PI_TOKEN" pi)"
   assert_eq "$(printf '%s' "$row" | jq -c '[.windows[] | [.name, (.reset // false), .used_pct, .read_at]]')" \
     "[[\"5h\",true,null,null],[\"7d\",false,48,\"$read\"]]"
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" '5h reset, no fresh reading'
   assert_contains "$out" "7d 48% (last known, read $(sub_reset_human "$read"); resets "
   case "$out" in *97%*) printf 'cel quota showed a reset window with its old number:\n%s\n' "$out" >&2; return 1;; esac
@@ -440,7 +326,7 @@ test_cmd_quota_prints_subscriptions_above_the_balances_without_a_token() {
   _quota_setup
   _quota_stub_server "$(_claude_body)" "$(_codex_body)"
   . "$CEL_ROOT/lib/quota.sh"
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" SUBSCRIPTION
   assert_contains "$out" 'claude'
   assert_contains "$out" '5h 16%'
@@ -455,7 +341,7 @@ test_cmd_quota_json_carries_subscriptions() {
   _quota_setup
   _quota_stub_server "$(_claude_body)" "$(_codex_body)"
   . "$CEL_ROOT/lib/quota.sh"
-  local out; out="$(cmd_quota --json 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(printf '%s' "$out" | jq -r '.subscriptions | length >= 2')" true
   assert_eq "$(printf '%s' "$out" | jq -r '[.subscriptions[].provider] | sort | unique | join(",")')" 'claude,codex'
   _quota_stub_stop
@@ -543,7 +429,7 @@ test_a_scoped_window_keeps_its_scope_and_is_not_dropped() {
   assert_eq "$(printf '%s' "$row" | jq -r '.windows[] | select(.scope == "Fable") | .used_pct')" 31
   # and it is told apart from the account-wide window of the same length
   assert_eq "$(printf '%s' "$row" | jq -r '[.windows[] | select(.name == "7d")] | length')" 2
-  assert_contains "$(cmd_quota 2>/dev/null)" 'Fable'
+  assert_contains "$(cmd_quota --refresh 2>/dev/null)" 'Fable'
 }
 
 test_a_null_window_is_skipped_rather_than_drawn_empty() {
@@ -564,7 +450,7 @@ test_without_omp_the_endpoint_reads_answer_exactly_as_before() {
   mkdir -p "$T/empty"
   export PATH="$T/empty:/usr/bin:/bin"
   . "$CEL_ROOT/lib/quota.sh"
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" '5h 16%'
   assert_contains "$out" '7d 41%'
   assert_contains "$out" 'codex'
@@ -582,7 +468,7 @@ test_opencode_renders_usage_and_no_credit_row() {
   assert_eq "$(subscription_list | jq -r '[.[] | select(.provider == "opencode")] | length')" 1
   # a plan with three windows and no credit number at all
   assert_eq "$(subscription_list | jq -r '.[] | select(.provider == "opencode") | .windows | length')" 3
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" 'opencode'
   # the balances table names providers that declare a balance; opencode has none
   assert_eq "$(printf '%s' "$out" | sed -n '/PROVIDER/,$p' | grep -c opencode)" 0
@@ -599,7 +485,7 @@ test_top_up_being_off_never_reads_as_out_of_credits() {
   _quota_stub_server "$(_claude_body)" "$(_codex_body)"
   mkdir -p "$T/empty"; export PATH="$T/empty:/usr/bin:/bin"
   . "$CEL_ROOT/lib/quota.sh"
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   case "$out" in *'out of credits'*|*'out_of_credits'*)
     printf 'a healthy account was reported as out of credits:\n%s\n' "$out" >&2; return 1;; esac
   assert_contains "$out" 'top-up is off'
@@ -630,10 +516,10 @@ test_no_key_in_this_workspace_reads_differently_from_asked_and_failed() {
   _quota_setup
   _quota_manifest_stub
   . "$CEL_ROOT/lib/quota.sh"
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" 'no key in this workspace'
   assert_contains "$out" 'could not tell'
-  local js; js="$(cmd_quota --json 2>/dev/null)"
+  local js; js="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[] | select(.provider == "nokeyhere") | .state')" no_key
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[] | select(.provider == "deadend") | .state')" unknown
   _quota_teardown
@@ -938,7 +824,7 @@ test_a_stale_vault_token_reads_as_stale_not_unreadable() {
   assert_eq "$(printf '%s' "$out" | jq -r '[.[] | select(.extra.state == "unreadable")] | length')" 0
   assert_eq "$(printf '%s' "$out" | jq -r '[.[] | select(.extra.state == "needs_login")] | length')" 0
   assert_contains "$(printf '%s' "$out" | jq -r '.[0].extra.reason')" 'serves traffic'
-  assert_contains "$(cmd_quota 2>/dev/null)" 'token stale'
+  assert_contains "$(cmd_quota --refresh 2>/dev/null)" 'token stale'
   _quota_stub_stop
   _quota_teardown
 }
@@ -985,7 +871,7 @@ test_a_vault_token_the_gateway_cannot_refresh_reads_as_needs_login() {
   [ ! -s "$T/refreshes" ] || { printf 'the reader refreshed a token\n' >&2; return 1; }
   case "$out" in *fixture-gw-leak*|*fixture-mgmt-secret*|*fixture-cpa-*)
     printf 'the reader printed a secret\n' >&2; return 1;; esac
-  assert_contains "$(cmd_quota 2>/dev/null)" 'needs login: cel gateway login claude - the gateway cannot refresh it'
+  assert_contains "$(cmd_quota --refresh 2>/dev/null)" 'needs login: cel gateway login claude - the gateway cannot refresh it'
   unset CEL_CPA_GATEWAY_URL CEL_GATEWAY_STATE
   _quota_stub_stop
   _quota_teardown
@@ -1360,7 +1246,7 @@ test_opencode_still_reports_beside_the_vault_accounts() {
   local out; out="$(subscription_list)"
   assert_eq "$(printf '%s' "$out" | jq -r '[.[] | select(.provider == "opencode")] | length')" 1
   assert_eq "$(printf '%s' "$out" | jq -r '.[] | select(.provider == "opencode") | .windows | length')" 3
-  assert_contains "$(cmd_quota 2>/dev/null)" 'opencode'
+  assert_contains "$(cmd_quota --refresh 2>/dev/null)" 'opencode'
   case "$out" in *fixture-opencode-token*)
     printf 'the opencode read printed a token\n' >&2; return 1;; esac
   _quota_stub_stop
@@ -1540,10 +1426,10 @@ EOF2
   chmod +x "$T/qstub"; export CEL_QUOTA_STUB="$T/qstub"
   . "$CEL_ROOT/lib/quota.sh"
   cd "$T/ws-alpha"
-  local js; js="$(cmd_quota --json 2>/dev/null)"
+  local js; js="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[] | select(.provider == "nokeyhere") | .workspace')" beta
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[] | select(.provider == "nokeyhere") | .state')" ok
-  local out; out="$(cmd_quota 2>/dev/null)"
+  local out; out="$(cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" beta
   case "$out" in *'nokeyhere'*'no key in this workspace'*)
     printf 'read the balance with the wrong workspace key:\n%s\n' "$out" >&2; return 1;; esac
@@ -1592,7 +1478,7 @@ test_cel108_quota_json_names_the_orchestrator_pool_and_disabled_credentials() {
     "$T/omp-usage.json" > "$T/omp2.json" && mv "$T/omp2.json" "$T/omp-usage.json"
   _quota_manifest_stub
   . "$CEL_ROOT/lib/quota.sh"
-  local js; js="$(cmd_quota --json 2>/dev/null)"
+  local js; js="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(printf '%s' "$js" | jq -r '.orch_pool.live | sort | join(",")')" \
     'one@example.invalid,three@example.invalid,two@example.invalid'
   assert_eq "$(printf '%s' "$js" | jq -r '.orch_pool.disabled | join(",")')" 'ben@alpha.test'
@@ -1606,7 +1492,7 @@ test_cel108_quota_json_balances_carry_their_account_and_veto() {
   printf '#!/usr/bin/env bash\nprintf -- "-0.24"\n' > "$T/qstub"; chmod +x "$T/qstub"
   export CEL_QUOTA_STUB="$T/qstub"
   . "$CEL_ROOT/lib/quota.sh"
-  local js; js="$(cmd_quota deadend --json 2>/dev/null)"
+  local js; js="$(cmd_quota --refresh deadend --json 2>/dev/null)"
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[0].vetoed')" true
   # the key's fingerprint, never the key
   assert_eq "$(printf '%s' "$js" | jq -r '.balances[0].account | length')" 12
@@ -1696,7 +1582,7 @@ _pool_teardown() {
 test_quota_groups_vault_accounts_by_pool_with_cooling() {
   _pool_box || { _pool_teardown; return 1; }
   local js out work personal
-  js="$(COLUMNS=120 cmd_quota --json 2>/dev/null)"
+  js="$(COLUMNS=120 cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(jq -c '[.pools[].name]' <<<"$js")" '["work","personal"]' || { _pool_teardown; return 1; }
   work="$(jq -c '.pools[] | select(.name == "work")' <<<"$js")"
   personal="$(jq -c '.pools[] | select(.name == "personal")' <<<"$js")"
@@ -1717,7 +1603,7 @@ test_quota_groups_vault_accounts_by_pool_with_cooling() {
   # no overflow log, so not a word about overflow
   assert_eq "$(jq '[.pools[] | select(has("overflow_today"))] | length' <<<"$js")" 0
   case "$(jq -c .pools <<<"$js")" in *@*) echo "the pools named an email"; _pool_teardown; return 1 ;; esac
-  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" "SUBSCRIPTION ACCOUNT                  POOL       WINDOWS"
   assert_contains "$(grep 'one@example.com' <<<"$out")" " work "
   local wl pl
@@ -1745,7 +1631,7 @@ test_quota_counts_overflow_only_from_the_overflow_log() {
     jq -nc --arg a "$y" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "model_cooldown"}'
     printf 'not json\n'
   } > "$f"
-  local out; out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  local out; out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   assert_contains "$(grep '^  personal ' <<<"$out")" "served work's overflow 0 times today"
   assert_contains "$(grep '^  work ' <<<"$out")" "overflowed to personal 0 times today"
   {
@@ -1753,10 +1639,10 @@ test_quota_counts_overflow_only_from_the_overflow_log() {
     jq -nc --arg a "$now" '{at: $a, session: "gadget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "unusable"}'
     jq -nc --arg a "$now" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "personal", to: "work", reason: "recovered"}'
   } >> "$f"
-  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   assert_contains "$(grep '^  personal ' <<<"$out")" "served work's overflow 2 times today"
   assert_contains "$(grep '^  work ' <<<"$out")" "overflowed to personal 2 times today"
-  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '[.pools[] | .overflow_today]')" \
+  assert_eq "$(cmd_quota --refresh --json 2>/dev/null | jq -c '[.pools[] | .overflow_today]')" \
     '[{"served":{},"sent":{"personal":2}},{"served":{"work":2},"sent":{}}]'
   _pool_teardown
 }
@@ -1773,17 +1659,17 @@ test_quota_marks_claude_code_agents_as_not_in_a_pool() {
     {name: "gizmo-orch", agent: "claude", sandbox: "sb-1", pane_id: "w:3"},
     {name: "sprocket-orch", agent: "pi", pane_id: "w:4"}]}}' > "$T/roster.json"
   local out js
-  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" "not in a pool: widget-lead - Claude Code on this box's own Claude login, outside the gateway"
   case "$(grep 'not in a pool' <<<"$out")" in *gadget*|*gizmo*|*sprocket*) echo "an agent that is no Claude Code on this box was marked"; _pool_teardown; return 1 ;; esac
-  js="$(cmd_quota --json 2>/dev/null)"
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(jq -c '.agents_not_in_a_pool' <<<"$js")" '[{"name":"widget-lead","runtime":"claude"}]'
   rm -f "$T/roster.json"
-  assert_contains "$(COLUMNS=120 cmd_quota 2>/dev/null)" "not in a pool: unknown - the agent list could not be read"
-  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '.agents_not_in_a_pool')" null
+  assert_contains "$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)" "not in a pool: unknown - the agent list could not be read"
+  assert_eq "$(cmd_quota --refresh --json 2>/dev/null | jq -c '.agents_not_in_a_pool')" null
   # no pools set: nobody is marked, and the roster is not even read
   printf 'gateway:\n  port: 8317\n' > "$CEL_CONFIG_FILE"; rm -f "$T/herdr.log"
-  out="$(COLUMNS=120 cmd_quota 2>/dev/null; cmd_quota --json 2>/dev/null)"
+  out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null; cmd_quota --refresh --json 2>/dev/null)"
   case "$out" in *'not in a pool'*|*agents_not_in_a_pool*) echo "agents were marked with no pools set"; _pool_teardown; return 1 ;; esac
   [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
   _pool_teardown
@@ -1795,15 +1681,15 @@ test_quota_marks_claude_code_agents_as_not_in_a_pool() {
 test_quota_says_pools_are_set_but_not_applied_until_they_are() {
   _pool_box || { _pool_teardown; return 1; }
   local note="  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)"
-  local out; out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  local out; out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   assert_contains "$out" "$note"
   assert_contains "$out" "  POOL       ACCOUNTS               STATE"
-  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '[.pools_applied, (.pools | length)]')" '[false,2]'
+  assert_eq "$(cmd_quota --refresh --json 2>/dev/null | jq -c '[.pools_applied, (.pools | length)]')" '[false,2]'
   printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
-  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null)"
   case "$out" in *'not applied'*) echo "applied pools were called not applied"; _pool_teardown; return 1 ;; esac
   assert_contains "$out" "  POOL       ACCOUNTS               STATE"
-  assert_eq "$(cmd_quota --json 2>/dev/null | jq -c '.pools_applied')" true
+  assert_eq "$(cmd_quota --refresh --json 2>/dev/null | jq -c '.pools_applied')" true
   _pool_teardown
 }
 
@@ -1824,9 +1710,17 @@ test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
   local side
   for side in old new; do
     rm -f "$T/hits"
-    CEL_ROOT="$([ "$side" = old ] && printf '%s' "$T/old" || printf '%s' "$CEL_ROOT")" CEL_CACHE="$T/cache-$side" COLUMNS=120 \
-      /bin/bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/quota.sh"; cmd_quota; printf "== json\n"; cmd_quota --json' \
+    # THE NEW SIDE READS FIRST: its answer is the reading, and `--refresh` takes it.
+    # The pre-pools archive has no reading, so it is asked as it always was.
+    local qa=""; [ "$side" = new ] && qa="--refresh"
+    CEL_ROOT="$([ "$side" = old ] && printf '%s' "$T/old" || printf '%s' "$CEL_ROOT")" CEL_CACHE="$T/cache-$side" COLUMNS=120 QA="$qa" \
+      /bin/bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/quota.sh"; cmd_quota $QA; printf "== json\n"; cmd_quota $QA --json | jq -S "del(.reading)"' \
       > "$T/$side.out" 2> "$T/$side.err"
+    # what this change adds to the human answer is dropped from the comparison: the
+    # reading's age, the renewal line and the time left in a window's reset
+    sed -E -e '/^  read .* ago/d' -e '/plan renewal not known/d' -e 's/, (in (under a minute|[0-9]+ min|[0-9]+h [0-9]+m|[0-9]+d [0-9]+h)|now)\)/)/g' \
+      "$T/$side.out" > "$T/$side.norm"
+    mv "$T/$side.norm" "$T/$side.out"
     # what was asked of the providers and the gateway; a stray probe of the
     # stub's port by anything else on the box is not cel quota's
     grep -E '^[A-Z]+ /(api|backend-api|zen|v0|oauth)/' "$T/hits" 2>/dev/null | sort > "$T/$side.hits" || :
@@ -1838,4 +1732,217 @@ test_quota_without_pools_reads_byte_for_byte_as_before_pools() {
   if grep -q '/v0/management' "$T/new.hits"; then echo "the gateway was asked with no pools set"; _pool_teardown; return 1; fi
   [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
   _pool_teardown
+}
+
+# --- the cached answer -------------------------------------------------------
+#
+# `cel quota` answers from the reading the last refresh published. It asks no
+# provider and runs no omp. A reading older than a minute starts one background
+# read, the only thing that spends provider calls; `--refresh` waits for a read,
+# and `--cached` never starts one.
+
+# Waits until no read holds the refresh lock. The caller clears any delay first.
+_quota_wait_refresh() {
+  local i=0 lock
+  lock="$(_sub_cache_dir)/quota-refresh.lock"
+  while [ "$i" -lt 800 ] && [ -e "$lock" ] && _quota_refreshing; do sleep 0.05; i=$((i + 1)); done
+}
+
+# Waits until a reading newer than <epoch> is published, then until no read
+# holds the lock: a background read can start a moment after the ask that
+# began it, so the lock alone is not the end of it.
+_quota_wait_reading_after() {
+  local i=0 at
+  while [ "$i" -lt 800 ]; do
+    at="$(jq -r '.at // 0' "$CEL_CACHE/quota-reading.json" 2>/dev/null || echo 0)"
+    [ "$at" -gt "$1" ] 2>/dev/null && break
+    sleep 0.05; i=$((i + 1))
+  done
+  _quota_wait_refresh
+}
+
+# A SLOW PROVIDER DOES NOT DELAY THE ANSWER. The reading is due, so one read
+# starts behind the answer, and every provider now takes six seconds to answer.
+test_the_cached_answer_does_not_wait_for_a_slow_provider() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  printf '%s' 6000 > "$T/delay"
+  jq '.at = 1000' "$CEL_CACHE/quota-reading.json" > "$T/reading.json"
+  mv "$T/reading.json" "$CEL_CACHE/quota-reading.json"
+  local t0 t1 out ms
+  t0="$(date +%s%N)"
+  out="$(cmd_quota --json 2>/dev/null)"
+  t1="$(date +%s%N)"
+  ms=$(( (t1 - t0) / 1000000 ))
+  printf '%s' 0 > "$T/delay"
+  _quota_wait_reading_after 1000
+  _quota_stub_stop
+  _quota_teardown
+  [ "$ms" -lt 4000 ] || { printf 'the cached answer took %s ms, waiting on a provider\n' "$ms" >&2; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r '[.subscriptions[].windows[].used_pct | floor] | sort | join(",")')" '9,16,41,62'
+}
+
+# `quota_pools --cached` IS A PURE READ. With no reading stored and the stub up, a
+# read started by this answer would reach the stub; none starts. The steward's
+# refresh is its own act (steward.test.sh): the pool answer never seeds the reading.
+# The wait is the negative's own: a detached read would have started and reached
+# the stub well within it on any box this suite runs on.
+test_quota_pools_cached_is_a_pure_read_and_starts_no_reading() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  quota_pools --cached </dev/null >/dev/null 2>&1
+  sleep 2
+  _quota_stub_stop
+  assert_eq "$([ -e "$CEL_CACHE/quota-reading.json" ] && echo yes || echo no)" no
+  assert_eq "$([ -e "$T/hits" ] && echo yes || echo no)" no
+  _quota_teardown
+}
+
+# THE CACHED ANSWER ASKS NOBODY. Once a read has answered, `--cached` is served
+# from it: no provider is called and omp is not run.
+test_the_cached_answer_asks_no_provider_and_runs_no_omp() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  _omp_stub
+  printf '#!/usr/bin/env bash\nprintf call >> %s\ncat %s\n' "$T/omp-calls" "$T/omp-usage.json" > "$T/bin/omp"
+  . "$CEL_ROOT/lib/quota.sh"
+  local fresh hits omp out
+  fresh="$(cmd_quota --refresh --json 2>/dev/null | jq -c '.subscriptions')"
+  hits="$(cat "$T/hits" 2>/dev/null | wc -l)"
+  omp="$(cat "$T/omp-calls" 2>/dev/null | wc -l)"
+  out="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  assert_eq "$(cat "$T/hits" 2>/dev/null | wc -l)" "$hits"
+  assert_eq "$(cat "$T/omp-calls" 2>/dev/null | wc -l)" "$omp"
+  assert_eq "$(printf '%s' "$out" | jq -c '.subscriptions')" "$fresh"
+  _quota_teardown
+}
+
+# THE ANSWER SAYS HOW OLD ITS READING IS, in words and in seconds.
+test_the_cached_answer_says_how_old_its_reading_is() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  local out js
+  out="$(cmd_quota --cached 2>/dev/null)"
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" 'read '
+  assert_contains "$out" ' ago'
+  assert_eq "$(printf '%s' "$js" | jq -r '.reading.age_s < 60')" true
+}
+
+# NO READING YET IS SAID, NOT SHOWN AS AN EMPTY LIST. Nothing has read the
+# providers on this box, so the cached answer says so and asks nobody.
+test_the_cached_answer_before_any_reading_says_so_and_asks_nobody() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  local out js hits
+  out="$(cmd_quota --cached 2>/dev/null)"
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  hits="$(cat "$T/hits" 2>/dev/null | wc -l)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" 'no reading yet'
+  assert_eq "$(printf '%s' "$js" | jq -c '[.reading.at, .subscriptions]')" '[null,[]]'
+  assert_eq "$hits" 0
+}
+
+# A REFRESH THAT FAILS KEEPS THE LAST GOOD READING, WITH ITS AGE, AND SAYS SO IN
+# CEL'S WORDS. The provider goes down after a good read: the windows stay on the
+# row as last known, the row says the refresh failed and why, and the next good
+# read clears it.
+test_a_failing_refresh_keeps_the_last_good_reading_and_says_so() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  printf '%s' 503 > "$T/fail"
+  local js out claude
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
+  out="$(cmd_quota --cached 2>/dev/null)"
+  claude="$(printf '%s' "$js" | jq -c '[.subscriptions[] | select(.provider == "claude")] | first')"
+  assert_eq "$(printf '%s' "$claude" | jq -r '.extra.state')" unreadable
+  assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .used_pct | floor] | first')" 16
+  assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .stale] | first')" true
+  assert_contains "$out" 'unreadable: the usage endpoint could not be read'
+  assert_contains "$out" 'refresh failed - the windows above are the last good reading'
+  assert_contains "$out" 'last good reading'
+  rm -f "$T/fail"
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s' "$js" | jq -r '[.subscriptions[] | select(.provider == "claude") | .extra.state] | first')" disabled
+}
+
+# EACH WINDOW SHOWS ITS RESET AS A LOCAL TIME AND AS TIME LEFT.
+test_each_window_shows_its_reset_as_local_time_and_time_left() {
+  _quota_setup
+  local at body out
+  at="$(date -u -d "@$(( $(date +%s) + 8100 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  body="$(jq -nc --arg r "$at" '{five_hour: {utilization: 16.0, resets_at: $r}, seven_day: {utilization: 41.0, resets_at: $r}, extra_usage: {disabled_reason: "out_of_credits"}, limits: []}')"
+  _quota_stub_server "$body" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  out="$(cmd_quota --refresh 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_contains "$out" "5h 16% (resets $(date -d "$at" +%H:%M), in 2h 14m)"
+}
+
+# THE PLAN'S RENEWAL IS SAID TO BE UNKNOWN: no provider this box reads gives a
+# renewal date, so every account says so.
+test_the_plan_renewal_is_not_known_where_no_provider_gives_one() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  local out
+  out="$(cmd_quota --refresh 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s\n' "$out" | grep -c 'plan renewal not known')" 2
+}
+
+# `--cached` IS A FLAG, NEVER A PROVIDER NAME. Read as a provider it put a
+# balance row for a provider called "--cached" into the answer.
+test_cached_is_a_flag_and_never_a_provider_name() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  local js
+  js="$(cmd_quota --json --cached 2>/dev/null)"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$(printf '%s' "$js" | jq -c '[.balances[].provider | select(. == "--cached")] | length')" 0
+}
+
+# A DUE READING STARTS ONE BACKGROUND READ, AND A SECOND ASK WHILE IT RUNS
+# STARTS NO OTHER: the provider is hit once per window, as one whole read.
+test_a_due_reading_starts_one_background_read_and_no_second_one() {
+  _quota_setup
+  _quota_stub_server "$(_claude_body)" "$(_codex_body)"
+  . "$CEL_ROOT/lib/quota.sh"
+  cmd_quota --refresh >/dev/null 2>&1
+  : > "$T/hits"
+  cmd_quota --refresh >/dev/null 2>&1
+  local per n
+  per="$(wc -l < "$T/hits")"
+  jq '.at = 1000' "$CEL_CACHE/quota-reading.json" > "$T/reading.json"
+  mv "$T/reading.json" "$CEL_CACHE/quota-reading.json"
+  : > "$T/hits"
+  printf '%s' 1500 > "$T/delay"
+  cmd_quota --json >/dev/null 2>&1
+  cmd_quota --json >/dev/null 2>&1
+  printf '%s' 0 > "$T/delay"
+  _quota_wait_reading_after 1000
+  n="$(wc -l < "$T/hits")"
+  _quota_stub_stop
+  _quota_teardown
+  assert_eq "$n" "$per"
 }

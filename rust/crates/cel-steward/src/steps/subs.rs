@@ -263,8 +263,12 @@ fn subs(t: &mut Tick) -> Step<()> {
 
 /// The pools: `pool-<name>` is a `blocked` while the pool is full, comes
 /// down when it has an account free, and stays as it is while nothing can be
-/// said - unless the reset it quoted has passed.
+/// said - unless the reset it quoted has passed. The tick's one ask of the
+/// stored reading's refresh comes first (`quota_refresh_behind`: it starts a
+/// read only when the reading is missing or due, and returns at once); the
+/// pool answer itself is `quota_pools --cached`, a pure read.
 fn pools(t: &mut Tick, ws: &str) -> Step<()> {
+    t.ask_quiet(&["quota_refresh_behind"])?;
     let r = t.ask_quiet(&["quota_pools", "--cached"])?;
     if !r.ok() || r.out.is_empty() || r.out == "null" {
         return Ok(());

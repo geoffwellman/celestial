@@ -228,16 +228,21 @@ Agents do not run on API keys alone. They run on **signed-in subscriptions**
 agent on that account just as hard as an empty balance does, without an error
 message anywhere anyone looks.
 
-`cel quota` reads every signed-in account and prints them above the API
+`cel quota` answers from the last reading of every signed-in account, at once,
+and says how old that reading is. The reading lists the accounts above the API
 balances, one row per account (provider plus email): first the CLIProxyAPI
 vault (each account's usage read with the vault's own access token, never
 refreshed), then `omp usage --json`, then the credential files of pi, Claude
 Code and the Codex CLI for any provider neither answered for, and OpenCode
-Go. Each window shows its percentage, the local time it resets, and whether
-extra usage is still a path. A token is never printed anywhere — an account
-is named by its provider and a short stable id. The readings are cached for 60 seconds, so `cel fleet --json` and
-the dashboard's Subscriptions card read the cache rather than calling a
-provider on every draw. A window whose reset time has passed shows as
+Go. A read of the providers happens behind the answer when the reading is a
+minute old, and never two at once; `cel quota --refresh` waits for one, and
+`cel quota --cached` never starts one. The steward's tick asks for the same read once, when there is no reading or it is due; its pool answer (`quota_pools --cached`) starts none. Each window shows its percentage, its
+reset as a local time with the time left (`resets 15:30, in 2h 14m`), and
+whether extra usage is still a path. The plan's renewal reads `plan renewal not
+known`, because no usage read this box makes carries a renewal date. A token is
+never printed anywhere — an account is named by its provider and a short stable
+id. `cel fleet --json` and the dashboard's Subscriptions card read the same cached
+rows rather than calling a provider on every draw. A window whose reset time has passed shows as
 `reset, no fresh reading` until a fresh read — never its old percentage —
 everywhere these numbers appear, including after a read that failed. When a
 read fails, a window that has not reset keeps its last percentage, marked
