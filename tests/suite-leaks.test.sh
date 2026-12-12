@@ -15,6 +15,8 @@ _leak_mini() { # <probe body> -> $M/out (its report), $M/rc (its status)
   mkdir -p "$M/suite/tests/lib"
   cp "$CEL_ROOT/tests/run.sh" "$M/suite/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$M/suite/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$M/suite/tests/lib/suite-only.sh"
+  cp -r "$CEL_ROOT/lib" "$M/suite/lib"
   printf '%s\n' "$1" > "$M/suite/tests/probe.test.sh"
   local rc=0
   /bin/bash "$M/suite/tests/run.sh" --no-lock > "$M/out" 2>&1 || rc=$?

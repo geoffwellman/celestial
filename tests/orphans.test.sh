@@ -282,6 +282,8 @@ test_the_suite_kills_a_process_left_in_its_tmpdir() {
   mkdir -p "$T2/tests/lib"
   cp "$CEL_ROOT/tests/run.sh" "$T2/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T2/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T2/tests/lib/suite-only.sh"
+  mkdir -p "$T2/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T2/lib/"
   printf 'test_leaks_a_process_in_the_tmpdir() { mkdir -p "$TMPDIR/fixture"; cd "$TMPDIR/fixture"; setsid sleep 60 >/dev/null 2>&1 & printf "%%s" "$!" > "%s/leaked.pid"; }\n' \
     "$T2" > "$T2/tests/leak.test.sh"
   CEL_SUITE_LOCK=none CEL_SUITE_LOCK_HELD="" bash "$T2/tests/run.sh" >/dev/null 2>&1

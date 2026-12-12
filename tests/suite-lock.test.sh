@@ -17,6 +17,7 @@ _suite_fixture() {
   mkdir -p "$T/tests/lib" "$T/lib"
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
   # the runner asks the kernel who holds the lock through lib/common.sh
   cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
   printf 'test_slow_thing() { sleep 2; }\n' > "$T/tests/slow.test.sh"

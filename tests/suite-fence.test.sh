@@ -100,6 +100,7 @@ _mini_suite() { # <probe file body> [interpreter, default bash] -> $T/out, $T/rc
   mkdir -p "$T/suite/tests/lib" "$T/real-bin"
   cp "$CEL_ROOT/tests/run.sh" "$T/suite/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/suite/tests/lib/assert.sh"
+  cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/suite/tests/lib/suite-only.sh"
   cp -r "$CEL_ROOT/lib" "$T/suite/lib"
   cp -r "$CEL_ROOT/bin" "$T/suite/bin"
   local b
@@ -166,6 +167,7 @@ test_runner_kills_only_its_own_strays_beside_a_concurrent_suite() {
     mkdir -p "$T/$s/tests/lib"
     cp "$CEL_ROOT/tests/run.sh" "$T/$s/tests/run.sh"
     cp "$CEL_ROOT/tests/lib/assert.sh" "$T/$s/tests/lib/assert.sh"
+    cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/$s/tests/lib/suite-only.sh"
     cp -r "$CEL_ROOT/lib" "$T/$s/lib"
   done
   cat > "$T/a/tests/probe.test.sh" <<'EOF'
