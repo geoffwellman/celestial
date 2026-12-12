@@ -2192,3 +2192,61 @@ test_a_read_running_now_is_said_at_the_top_of_the_answer() {
   case "$out" in *"a read is running now"*) echo "a finished read was said to run"; _quota_teardown; return 1 ;; esac
   _quota_teardown
 }
+
+# THE ANSWER STARTS A CONSTANT NUMBER OF PROCESSES, NOT ONE PER ACCOUNT OR
+# WINDOW. Counted, not timed: a PATH shim logs each jq and date the answer
+# starts, then runs the real one. The answer reads its reading with one jq and
+# draws it with one more, and asks the clock once. A one-account reading and a
+# twelve-account one start the same number, and that number is at most three.
+_count_shim() { # <dir> <log>
+  local jqr dr; jqr="$(command -v jq)"; dr="$(command -v date)"
+  mkdir -p "$1"
+  cat > "$1/jq" <<EOF
+#!/bin/bash
+printf 'jq\n' >> "$2"
+exec $jqr "\$@"
+EOF
+  cat > "$1/date" <<EOF
+#!/bin/bash
+printf 'date\n' >> "$2"
+exec $dr "\$@"
+EOF
+  chmod +x "$1/jq" "$1/date"
+}
+
+# A reading with <n> accounts, three windows each, and <n> balances.
+_text_many() { # <accounts>
+  jq -nc --argjson now "$_TEXT_NOW" --argjson n "$1" '
+    def at($s): ($now + $s) | strftime("%Y-%m-%dT%H:%M:%SZ");
+    {at: ($now - 125), failed: null, pool_view: null,
+     doc: {subscriptions: [range($n) as $i | {provider: (if $i % 2 == 0 then "claude" else "codex" end),
+             account: "acct-\($i)", label: "acct\($i)@example.com", source: "omp", extra: {state: "enabled", reason: ""},
+             windows: [{name: "5h", used_pct: ($i * 3 % 100), resets_at: at(3600 + $i), scope: null},
+                       {name: "7d", used_pct: 41, resets_at: at(200000), scope: null},
+                       {name: "7d", used_pct: 75, resets_at: at(200000), scope: "Fable"}]}],
+           balances: [range($n) as $i | {provider: "openrouter", workspace: "ws\($i)", remaining: "4.5",
+             unit: "usd", floor: "2", state: "ok", vetoed: false, account: "s\($i)"}],
+           orch_pool: {live: [], disabled: []}, gateway: []}}'
+}
+
+# How many jq and date processes the cached text answer starts for one reading.
+_text_procs() { # <reading>
+  local dir="$T/count" log="$T/procs"
+  mkdir -p "$CEL_CACHE"
+  printf '%s' "$1" > "$CEL_CACHE/quota-reading.json"
+  _count_shim "$dir" "$log"
+  : > "$log"
+  ( export PATH="$dir:$PATH" TZ=Asia/Kolkata LC_ALL=C; COLUMNS=120; cmd_quota --cached >/dev/null 2>&1 )
+  wc -l < "$log" | tr -d ' '
+}
+
+test_the_human_answer_starts_a_constant_number_of_jq_and_date_processes() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local small big
+  small="$(_text_procs "$(_text_many 1)")"
+  big="$(_text_procs "$(_text_many 12)")"
+  _quota_teardown
+  [ "$small" -le 3 ] || { echo "one account started $small jq and date processes"; return 1; }
+  [ "$big" -le 3 ] || { echo "twelve accounts started $big jq and date processes"; return 1; }
+}
