@@ -77,12 +77,15 @@ while Rex lists it; otherwise the orchestrator's session is adopted and renamed 
 product's label (else the lead's, else the oldest lane's). Each moved agent's window is
 renamed to the agent's name, its receipt is rewritten to window scope under the
 receipt's locks, and a reviewer's registry row follows its pane. A product session an
-agent left is closed by the steward's next tick once no agent's terminal is in it. The
-steward closes nothing else: a session no product record names is left alone whatever
-its windows, and so is any session holding an owner's window or a launch in progress.
+agent left is closed by the steward's next tick once no agent's terminal is in it. The steward
+closes nothing else: a session no product record names is left alone whatever its windows. It
+takes no session at all while a restart or a launch is in progress, and closes one only while
+holding its product record's lock, which a launch takes to open its window. A session holding
+an owner's window, or a launch in progress, is kept.
 Each steward tick also makes every agent's receipt follow its block: a window Rex moved
 by hand keeps its block, and the receipt names the session and pane that hold it now.
-A block in no session is left as recorded and named once in the steward's log.
+A block in no session is left as recorded and named once in the steward's log, and it is not
+searched for again while the session its receipt names is gone from Rex.
 
 The plan is recorded first (`regroup/<time>.json` in the Rex state folder). A dry run
 prints the plan and writes nothing. An agent whose launch is still running is skipped
