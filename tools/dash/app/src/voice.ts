@@ -81,7 +81,7 @@ interface GeminiMessage {
 // is ready, as before.
 const TURN_END_MS = 1500
 
-const turnReplies = (batched: boolean, send: (responses: ToolResponse[]) => void) => {
+export const turnReplies = (batched: boolean, send: (responses: ToolResponse[]) => void) => {
   let open = 0
   let ended = false
   let held: ToolResponse[] = []
@@ -107,8 +107,10 @@ const turnReplies = (batched: boolean, send: (responses: ToolResponse[]) => void
       window.clearTimeout(bound)
       bound = undefined
     },
-    answered(responses: ToolResponse[]) {
-      open -= responses.length
+    // counted by the calls asked, not the replies given: a short answer (the
+    // server answers at most 20 calls at once) must not hold every later reply
+    answered(n: number, responses: ToolResponse[]) {
+      open = Math.max(0, open - n)
       if (!batched) return send(responses)
       held.push(...responses)
       flush()
@@ -116,6 +118,10 @@ const turnReplies = (batched: boolean, send: (responses: ToolResponse[]) => void
     ended() {
       ended = true
       flush()
+    },
+    closed() {
+      window.clearTimeout(bound)
+      bound = undefined
     },
   }
 }
@@ -160,10 +166,13 @@ const gemini: LiveProvider = (grant, ev) => {
     const calls = m.toolCall?.functionCalls
     if (calls?.length) {
       turn.asked(calls.length)
-      turn.answered(await ev.tools(calls))
+      turn.answered(calls.length, await ev.tools(calls))
     }
   }
-  ws.onclose = (event) => ev.closed(event.code, event.reason, going || (event.code !== 1000 && event.code !== 1005))
+  ws.onclose = (event) => {
+    turn.closed()
+    ev.closed(event.code, event.reason, going || (event.code !== 1000 && event.code !== 1005))
+  }
   return {
     sendAudio(pcm16) {
       if (ws.readyState !== WebSocket.OPEN) return
