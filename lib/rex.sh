@@ -2983,9 +2983,9 @@ _regroup_registry() { # <old pane> <new pane>
 # Holds an agent's receipt lock (never waits: a launch holds it) and its note lock.
 # Runs inside the caller's subshell, so its descriptors close with it.
 _regroup_hold() { # <receipt> -> 0 held; 2 busy (named by the caller)
-  exec {_RG_RL}>"$1.lock" 2>/dev/null || return 1
+  { exec {_RG_RL}>"$1.lock"; } 2>/dev/null || return 1
   flock -n "$_RG_RL" || return 2
-  exec {_RG_NL}>"$1.note.lock" 2>/dev/null || return 1
+  { exec {_RG_NL}>"$1.note.lock"; } 2>/dev/null || return 1
   flock -w 10 "$_RG_NL" || return 2
 }
 # One agent's move (or its window, when it is already the session's own), in a
