@@ -129,6 +129,11 @@ _suite_caller_path="$PATH"
 _suite_caller_env=()
 for _v in $(compgen -e); do _suite_caller_env+=("$_v=${!_v}"); done
 unset _v
+# A RUNNER INSIDE A SUITE: its caller is a test, whose PATH holds the fence's sentinels
+# and the test's stand-ins for the box's programs. Taken before the clearing below, which
+# drops CEL_SUITE_FENCE with the other CEL_* names.
+_suite_caller_nested=0
+[ -n "${CEL_SUITE_FENCE:-}" ] && _suite_caller_nested=1
 _suite_clear_caller_env
 # THE PROVIDER KEYS AND FORGE LOGINS NEVER REACH A TEST. Every credential a
 # library, the Rust runtime or an agent CLI reads from the environment is dropped
@@ -1032,6 +1037,20 @@ _report() { # <n> - print a finished file's report and add up its counts
   pass=$((pass + ${c%% *})); fail=$((fail + ${c##* }))
 }
 
+# THE PROGRAM A LEAK CHECK READS, found on the caller's PATH. Outside a suite that is
+# the box's own program. Inside one the caller is a test, and the programs on its PATH
+# are the fence's sentinels and the test's stand-ins: the check must not run those (a
+# stand-in records that a real program ran), so only a fake - a program under a tests/
+# folder, as the fence judges a fake - is read there. Empty when nothing qualifies.
+_suite_leak_program() { # <name> -> the path to read, or nothing
+  local p
+  p="$(PATH="$_suite_caller_path" type -P "$1")" || return 0
+  if [ "$_suite_caller_nested" = 1 ]; then
+    case "$(readlink -f -- "$p")" in */tests/*) ;; *) return 0 ;; esac
+  fi
+  printf '%s' "$p"
+}
+
 # THE BOX'S OWN AGENT HOSTS, READ BACK AFTER THE RUN. A test the fence did not stop
 # from a real host, or a fake that outlived its test, can leave a session in the
 # box's Rex, an agent in its herdr, or a runtime process (omp, claude, pi, opencode,
@@ -1047,8 +1066,7 @@ _suite_leak_check() {
     n="${kv%%=*}"
     _suite_provider_name "$n" || envw+=("$kv")
   done
-  rex="$(PATH="$_suite_caller_path" type -P rex)" || rex=""
-  herdr="$(PATH="$_suite_caller_path" type -P herdr)" || herdr=""
+  rex="$(_suite_leak_program rex)"; herdr="$(_suite_leak_program herdr)"
   if [ -n "$rex" ]; then
     j="$(env -i "${envw[@]}" timeout -k 1 10 "$rex" --autostart=false ls --json 2>/dev/null)" || j=""
     while IFS= read -r name; do
