@@ -190,9 +190,9 @@ each running `RT_UNITS` unit whose recorded runtime is not `current` or whose
 unit or key file changed (units the pass itself started are already on
 `current`), the watchdog note, the disk timers' drop-ins, the box config's
 renamed sections (a `console:` section from before the rename is copied to
-`classifier:`, the section the triage classifier reads, and kept, so a
-rollback to code that reads `console:` still finds its keys; a box already
-holding `classifier:` is left alone, warned only when the two differ), and
+`classifier:`, the section the triage classifier reads, and its provider key is
+moved there, so the key lives in one place; a box already holding `classifier:`
+is left alone, warned only when the two differ), and
 the retired fan-out ledger: in every registered workspace,
 `.cel/delegations.json`, its `.bak*` backups, `delegations.json.lock` and
 `delegations.lock` move under their own names into `.cel/archive/` - never

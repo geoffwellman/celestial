@@ -130,19 +130,26 @@ _update_reconcile() {
 
 # CONFIG SECTIONS THAT WERE RENAMED. The triage classifier reads
 # `classifier:`; a box configured before the rename holds the same keys under
-# `console:`. That section is COPIED to `classifier:` - its keys (the provider
-# key among them) and comments as they are, the file still 0600 - and
-# `console:` stays, because `cel update --rollback` to a version before the
-# rename brings back code that reads `console:` only. Once: a box that already
-# holds `classifier:` is left alone, and told only when the two differ
-# (merging would mean guessing which key wins). Never a failure of the pass -
-# an uncopied section only leaves the classifier on its defaults.
+# `console:`. That section is COPIED to `classifier:` - its keys and comments as
+# they are, the file still 0600 - and then its provider key is MOVED: one copy
+# of the secret, in the section the classifier reads. `console:` keeps its other
+# keys, so a rollback to code that reads `console:` still finds them (its key
+# has moved; set it again there for that rollback). Once: a box that already
+# holds `classifier:` is left alone, and told only when the two differ - which
+# also means the copy is skipped, so a second pass changes nothing. Never a
+# failure of the pass: an uncopied section only leaves the classifier on its
+# defaults.
 _update_config_sections() {
-  local rc=0
+  local rc=0 mrc=0
   cel_config_copy_section console classifier || rc=$?
   case "$rc" in
+    0) cel_config_move_key console classifier key || mrc=$? ;;
     1) c_warn "$(cel_config_file) has console: and classifier: with different values - the classifier reads classifier: only; reconcile them by hand" ;;
     2) c_warn "could not copy console: to classifier: in $(cel_config_file) - the classifier stays on its defaults until the next cel update" ;;
+  esac
+  case "$mrc" in
+    1) c_warn "$(cel_config_file) has console: and classifier: with different provider keys - the classifier reads classifier.key only; both are left as they are: reconcile them by hand" ;;
+    2) c_warn "could not move the provider key from console: to classifier: in $(cel_config_file) - both copies stay until the next cel update" ;;
   esac
   return 0
 }

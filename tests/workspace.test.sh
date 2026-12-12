@@ -93,6 +93,15 @@ test_ws_policy_block_renders_review_instruction_only_when_declared() {
   assert_contains "$b" 'it sends findings to you (`<product>-orch`)'
   rm -rf "$tmp"
 }
+# A review block holding only a dead key still starts reviewers (the block is
+# what the launch needs), so the policy block still tells the orchestrator to.
+test_ws_policy_block_renders_review_line_for_a_block_of_a_dead_key_only() {
+  local tmp; tmp="$(mktemp -d)"
+  cp "$WSA/workspace.yaml" "$tmp/"
+  printf 'review:\n  post: github\n' >> "$tmp/workspace.yaml"
+  assert_contains "$(ws_policy_block "$tmp")" 'cel agent start reviewer --repo <repo> --pr <n>' || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
 # Where a reviewer's verdict goes: recorded with `cel pr review` and reported
 # by inbox, never posted to the forge by an agent - whatever the retired
 # `review.post` says (cel doctor names it).

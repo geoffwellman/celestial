@@ -17,6 +17,15 @@ test_ws_new_scaffolds_and_registers() {
   assert_eq "$(registry_remote t1)" ""
   rm -rf "$T"
 }
+# cel ws new writes no top-level tools: key. Nothing reads it, and a fresh
+# workspace must not start life holding a dead key the doctor then names.
+test_ws_new_writes_no_tools_key() {
+  _sandbox
+  printf '' | cmd_ws new t1 --kind hustle --org someone --merge humans-only \
+    --path "$T/t1" --no-remote >/dev/null
+  assert_eq "$(yq -r 'has("tools")' "$T/t1/workspace.yaml")" "false" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_ws_new_interviews_for_missing_answers() {
   _sandbox
   printf 't2\nhustle\nsomeone\nhumans-only\nn\n' | \

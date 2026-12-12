@@ -76,7 +76,8 @@ cel_config_set() { # <section> <key> <value>
 # comments as they are - and leaves <from> and every other section in place,
 # so code that still reads <from> (a rollback to before a section rename)
 # keeps working. Nothing when the file or <from> is absent, or when <to>
-# already exists holding the same values. Returns 1, writing nothing, when
+# already exists holding the same values but for `key` (a provider key is
+# settled by cel_config_move_key, not here). Returns 1, writing nothing, when
 # both exist and differ (two sections are not merged by guessing which key
 # wins); 2 when the write fails. Under the same lock as cel_config_set.
 cel_config_copy_section() { # <from> <to>
@@ -89,7 +90,7 @@ cel_config_copy_section() { # <from> <to>
     [ -f "$f" ] || exit 0
     grep -q "^$1:" "$f" || exit 0
     if grep -q "^$2:" "$f"; then
-      [ "$(yq -c ".$1" "$f" 2>/dev/null)" = "$(yq -c ".$2" "$f" 2>/dev/null)" ] && exit 0
+      [ "$(yq -c ".$1 | del(.key)" "$f" 2>/dev/null)" = "$(yq -c ".$2 | del(.key)" "$f" 2>/dev/null)" ] && exit 0
       exit 1
     fi
     tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 2
@@ -99,6 +100,41 @@ cel_config_copy_section() { # <from> <to>
         /^[A-Za-z0-9_.-]+:/ { insec = (index($0, from) == 1); if (insec) $0 = to substr($0, length(from) + 1) }
         insec { print }' "$f"
     } >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 2; }
+    chmod 600 "$f"
+  ) 9>"$f.lock"
+}
+
+# THE ONE COPY OF A PROVIDER KEY. After cel_config_copy_section has copied
+# <from> to <to>, <key> may sit in both sections. It is written into <to> when
+# <to> has none, then removed from <from>, all under the lock cel_config_set
+# takes, so the secret lives in one place. A <to> that already holds the same
+# value is simply cleared from <from>; a different value is left alone in both
+# (rc 1, and no value is printed). rc 0 when moved or nothing to move, 2 when a
+# write fails. A crash between the two writes leaves two copies, never none.
+cel_config_move_key() { # <from> <to> <key>
+  local f dir fv tv tmp
+  f="$(cel_config_file)"
+  [ -f "$f" ] || return 0
+  dir="$(dirname "$f")"
+  (
+    flock -x 9 || exit 2
+    [ -f "$f" ] || exit 0
+    fv="$(yq -r ".$1.$3 // \"\"" "$f" 2>/dev/null)" || exit 2
+    [ -n "$fv" ] && [ "$fv" != null ] || exit 0
+    tv="$(yq -r ".$2.$3 // \"\"" "$f" 2>/dev/null)" || exit 2
+    [ "$tv" = null ] && tv=""
+    [ -z "$tv" ] || [ "$tv" = "$fv" ] || exit 1
+    if [ -z "$tv" ]; then
+      tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 2
+      chmod 600 "$tmp"
+      cel_config_section_rewrite "$2" "$(printf 'S\t%s\t%s' "$3" "$(yq -c ".$1.$3" "$f")")" >"$tmp" \
+        && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 2; }
+      chmod 600 "$f"
+    fi
+    tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 2
+    chmod 600 "$tmp"
+    cel_config_section_rewrite "$1" "$(printf 'U\t%s' "$3")" >"$tmp" \
+      && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 2; }
     chmod 600 "$f"
   ) 9>"$f.lock"
 }

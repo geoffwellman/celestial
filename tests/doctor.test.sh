@@ -568,14 +568,70 @@ test_doctor_says_review_post_no_longer_posts_verdicts() {
 # While a `host:` section is there, doctor says to rename it (it is still read).
 test_doctor_warns_while_config_has_host() {
   _doctor_setup
-  assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
+  assert_eq "$(doctor_box_config_lines)" "" || { _doctor_teardown; return 1; }
   printf 'box:\n  min_available_mb: 3072\n' >"$CEL_CONFIG_FILE"
-  assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
+  assert_eq "$(doctor_box_config_lines)" "" || { _doctor_teardown; return 1; }
   printf 'host:\n  min_available_mb: 3072\n' >>"$CEL_CONFIG_FILE"
-  local out; out="$(doctor_box_config_line)"
+  local out; out="$(doctor_box_config_lines)"
   assert_contains "$out" "has a host: section - the name is box:" || { _doctor_teardown; return 1; }
   assert_contains "$out" "until v0.7" || { _doctor_teardown; return 1; }
   _doctor_teardown
+}
+
+# Every box key nothing reads is named with the line to delete, and every legacy
+# name still read is named with the release it stops being read in. The file
+# holds one planted provider key in two sections: no output may print it, and
+# the live keys beside the dead ones are not named.
+test_doctor_names_each_dead_and_legacy_box_key_and_never_prints_a_secret() {
+  _doctor_setup
+  cat >"$CEL_CONFIG_FILE" <<'YAML'
+classifier:
+  key: sk-planted-doctor-7f3a # gitleaks:allow (a planted test value)
+  provider: openrouter
+  model: some/model
+  router:
+    provider: openrouter
+    min_confidence: 0.5
+console:
+  key: sk-planted-doctor-7f3a # gitleaks:allow (a planted test value)
+  router:
+    min_confidence: 0.9
+gateway:
+  broker_port: 9123
+  gateway_port: 8317
+YAML
+  local out k; out="$(doctor_box_config_lines)"
+  for k in classifier.provider classifier.model classifier.router.min_confidence console.router.min_confidence gateway.broker_port; do
+    assert_contains "$out" "$k" || { printf '%s\n' "$out"; _doctor_teardown; return 1; }
+  done
+  assert_contains "$out" "gateway.gateway_port" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "has a console: section - the name is classifier:" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "until v0.7" || { _doctor_teardown; return 1; }
+  case "$out" in *'sets classifier.router.provider'*|*'sets gateway.port'*) printf '%s\n' "$out"; _doctor_teardown; return 1;; esac
+  case "$out" in *sk-planted-doctor-7f3a*) echo "doctor printed a provider key"; _doctor_teardown; return 1;; esac
+  _doctor_teardown
+}
+
+# A box config holding only live keys is quiet.
+test_doctor_box_config_is_quiet_on_live_keys() {
+  _doctor_setup
+  printf 'box:\n  min_available_mb: 3072\nclassifier:\n  key_env: OR_KEY\n  router:\n    provider: openrouter\n    model: a/b\nupdate:\n  channel: main\ngateway:\n  port: 8317\n' >"$CEL_CONFIG_FILE"
+  assert_eq "$(doctor_box_config_lines)" "" || { _doctor_teardown; return 1; }
+  _doctor_teardown
+}
+
+# A workspace.yaml holding a top-level tools: or a review.runtime (ignored:
+# reviewers run on pi) names each with the line to delete; a clean one is quiet.
+test_doctor_names_the_dead_workspace_keys_and_is_quiet_on_a_clean_file() {
+  local w out; w="$(mktemp -d)"
+  printf 'name: alpha\nrepos: []\nreview:\n  model: m\n' >"$w/workspace.yaml"
+  assert_eq "$(doctor_dead_workspace_lines "$w" alpha)" "" || { rm -rf "$w"; return 1; }
+  printf 'name: alpha\ntools: []\nreview:\n  runtime: claude\n  model: m\n' >"$w/workspace.yaml"
+  out="$(doctor_dead_workspace_lines "$w" alpha)"
+  assert_contains "$out" "alpha: workspace.yaml sets tools: - nothing reads it" || { rm -rf "$w"; return 1; }
+  assert_contains "$out" "Remove the tools: line" || { rm -rf "$w"; return 1; }
+  assert_contains "$out" "alpha: review.runtime is ignored - reviewers always run on pi" || { rm -rf "$w"; return 1; }
+  rm -rf "$w"
 }
 
 # A box with the sandbox units but no sandbox spend yet: no spend.jsonl,

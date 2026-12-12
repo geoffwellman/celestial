@@ -109,15 +109,27 @@ test_run_reviewer_targets_review_tab_with_model() {
   local out; out="$(cd "$T" && cmd_run reviewer --repo widget --pr 12 --dry-run 2>&1)"
   assert_contains "$out" 'tab "PR reviewer"'
   assert_contains "$out" "agent start widget-pr-12-review --kind pi"
-  # review.runtime names claude, and the reviewer runs on pi: the launch says
-  # the field is ignored rather than quietly contradicting it.
-  assert_contains "$out" "review.runtime: claude, which is ignored"
+  # review.runtime names claude, and the reviewer runs on pi. Nothing reads the
+  # field, so the launch does not comment on it (cel doctor names it).
+  case "$out" in *'review.runtime'*) echo "the launch comments on review.runtime"; _ws_gateway_clean; return 1;; esac
   # The guard extension rides too: a reviewer is guarded as `other` (no
   # token, no `cel agent start member`).
   assert_contains "$out" " -- --extension $CEL_ROOT/tools/hooks/inbox.omp.ts --extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts --model ompgw-claude/claude-opus-5-5 --thinking high --append-system-prompt"
   assert_contains "$out" "OMP_GATEWAY_TOKEN="
   ! printf '%s' "$out" | grep -q "workspace create" || { echo "reviewer created a workspace"; return 1; }
   _ws_gateway_clean
+}
+# A review block holding only a dead key is a declared block, so the launch
+# names what is actually missing (a model), not that there is no review block.
+test_run_reviewer_on_a_block_of_a_dead_key_only_names_the_missing_model() {
+  _reviewer_gateway_fixture
+  printf 'review:\n  post: github\n' >> "$T/workspace.yaml"
+  local out rc=0
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
+  _ws_gateway_clean
+  [ "$rc" -ne 0 ] || { echo "a reviewer with no model launched"; return 1; }
+  case "$out" in *"declares no review"*) echo "the declared block is named as missing: $out"; return 1;; esac
+  assert_contains "$out" "is unsupported"
 }
 # A review block that names pi, or only a model, launches without the warning.
 test_run_reviewer_on_pi_or_model_only_is_not_warned_about_runtime() {

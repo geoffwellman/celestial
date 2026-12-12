@@ -105,6 +105,12 @@ ws_env_exports() { # <wsdir>
 
 # The `review:` block configures local PR reviewer panes (cel agent start reviewer).
 ws_review() { _yqr -r --arg k "$2" '.review[$k] // "" | tostring' "$1/workspace.yaml"; }
+# THE REVIEW BLOCK IS DECLARED when workspace.yaml has a non-empty `review:` map.
+# review.runtime is ignored (reviewers always run on pi), so no single key decides
+# it: a block holding only a dead key still starts reviewers.
+ws_review_declared() { # <wsdir> -> 0 when the review: block is a non-empty map
+  [ "$(_yqr -r '(.review | type == "object") and ((.review | length) > 0)' "$1/workspace.yaml" 2>/dev/null)" = true ]
+}
 
 # THE SANDBOX SWITCH (docs/sandboxes.md "Workspaces"). Sandboxes, paid
 # providers included, are ON for every workspace (owner, 2026-12-03); a
@@ -836,9 +842,9 @@ ws_policy_block() { # <wsdir> [product]
   fi
   # Reviewers always run on pi (lib/run.sh: idle inbox delivery), whatever
   # review.runtime says, so the policy names pi - not the ignored field.
-  local rrt rmodel
-  rrt="$(ws_review "$d" runtime)"; rmodel="$(ws_review "$d" model)"
-  if [ -n "$rrt$rmodel" ]; then
+  local rmodel
+  rmodel="$(ws_review "$d" model)"
+  if ws_review_declared "$d"; then
     # A repo a lane owns (repos[].lane, ws_repo_pr_owner) sends its reviewers'
     # findings to that lane, whoever started them - said here, where every
     # agent reads where findings go. Nothing is added when no repo has one.

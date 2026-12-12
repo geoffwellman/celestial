@@ -291,6 +291,22 @@ doctor_review_post_line() { # <wsdir> <workspace name> -> one warning line or no
   printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel pr review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
 }
 
+# THE WORKSPACE'S DEAD KEYS, one warning line each, with the line to delete. A
+# top-level tools: is read by nothing (a profile takes tools: under its own
+# name); review.runtime is ignored, reviewers always run on pi. review.post is
+# named by doctor_review_post_line and dash.port by lib/dash.sh.
+doctor_dead_workspace_lines() { # <wsdir> <workspace name> -> warning lines, or nothing
+  local f="$1/workspace.yaml" n="$2"
+  [ -f "$f" ] || return 0
+  if _doctor_cfg_has "$f" tools; then
+    printf '%s: workspace.yaml sets tools: - nothing reads it (a profile takes tools: under its own name). Remove the tools: line\n' "$n"
+  fi
+  if _doctor_cfg_has "$f" review.runtime; then
+    printf '%s: review.runtime is ignored - reviewers always run on pi. Remove the review.runtime line\n' "$n"
+  fi
+  return 0
+}
+
 # `worker_profiles:` is now `profiles:` (lib/renames.sh). Both are read for
 # one release - profiles: wins a name both declare - so a file still holding
 # the old key is told to rename it.
@@ -303,14 +319,35 @@ doctor_worker_profiles_line() { # <wsdir> <workspace name> -> one warning line o
   done
 }
 
-# The box's own settings are `box:` in config.yaml. For one day they were
-# `host:` (lib/renames.sh), so `host:` is still read for one release - box
-# wins wherever both set a key - and a file holding it is told to rename it.
-doctor_box_config_line() { # -> one warning line or nothing
-  local f; f="$(cel_config_file)"
+# THE BOX CONFIG'S DEAD AND LEGACY NAMES, one warning line each. A dead key
+# (nothing reads it) is named with the line to delete; a legacy name still read
+# is named with the release it stops being read in. Only key names are printed:
+# a provider key sits beside some of these, and no value ever leaves here.
+# `host:` was `box:` for one day; `gateway.gateway_port` is `gateway.port`; the
+# `console:` section is copied to `classifier:` by cel update (lib/update.sh).
+doctor_box_config_lines() { # -> one warning line per dead or legacy name, or nothing
+  local f k; f="$(cel_config_file)"
   [ -f "$f" ] || return 0
-  [ "$(yq -r 'has("host")' "$f" 2>/dev/null)" = true ] || return 0
-  printf 'config: %s has a host: section - the name is box: (rename it; host: is read until %s, and box: wins where both set a key)\n' "$f" "$CEL_RENAMES_UNTIL"
+  for k in classifier.provider classifier.model classifier.router.min_confidence console.router.min_confidence gateway.broker_port; do
+    if _doctor_cfg_has "$f" "$k"; then
+      printf 'config: %s sets %s - nothing reads it, so it does nothing. Remove %s\n' "$f" "$k" "$k"
+    fi
+  done
+  if _doctor_cfg_has "$f" host; then
+    printf 'config: %s has a host: section - the name is box: (rename it; host: is read until %s, and box: wins where both set a key)\n' "$f" "$CEL_RENAMES_UNTIL"
+  fi
+  if _doctor_cfg_has "$f" gateway.gateway_port; then
+    printf 'config: %s sets gateway.gateway_port - the name is gateway.port (rename it; gateway_port is read until %s, and gateway.port wins where both set it)\n' "$f" "$CEL_RENAMES_UNTIL"
+  fi
+  if _doctor_cfg_has "$f" console; then
+    printf 'config: %s has a console: section - the name is classifier: (cel update copies it to classifier: once and moves its provider key there; console: is read until %s, for a rollback to code that reads it)\n' "$f" "$CEL_RENAMES_UNTIL"
+  fi
+  return 0
+}
+
+# Is <dotted.key> in <file> present with a value? Absent and null are both "no".
+_doctor_cfg_has() { # <file> <dotted.key> -> 0 when present with a value
+  [ "$(_yqr -r --arg k "$2" 'getpath($k | split(".")) != null' "$1" 2>/dev/null)" = true ]
 }
 
 # A REPO A LANE OWNS (repos[].lane, lib/workspace.sh ws_repo_pr_owner) has to
@@ -663,6 +700,9 @@ check_workspaces() {
     done < <(doctor_setup_lines "$path" "$n")
     setupline="$(doctor_review_post_line "$path" "$n")"
     [ -z "$setupline" ] || c_warn "$setupline"
+    while IFS= read -r setupline; do
+      [ -z "$setupline" ] || c_warn "$setupline"
+    done < <(doctor_dead_workspace_lines "$path" "$n")
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || c_warn "$setupline"
     done < <(doctor_worker_profiles_line "$path" "$n")
@@ -1441,8 +1481,10 @@ cmd_doctor() {
   # reclaimable class and the command that clears it.
   local boxline; boxline="$(box_doctor_line)"
   [ -z "$boxline" ] || c_warn "$boxline"
-  local boxcfg; boxcfg="$(doctor_box_config_line)"
-  [ -z "$boxcfg" ] || c_warn "$boxcfg"
+  local boxcfg
+  while IFS= read -r boxcfg; do
+    [ -z "$boxcfg" ] || c_warn "$boxcfg"
+  done < <(doctor_box_config_lines)
 
   # MEMORY AND WHO HOLDS IT, and whether anything will restart the
   # user manager if the OOM-killer takes it. Warnings: neither is a defect.
