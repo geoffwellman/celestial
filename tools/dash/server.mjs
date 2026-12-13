@@ -1000,10 +1000,6 @@ server.on('upgrade', async (req, socket, head) => {
   socket.on('error', () => up.destroy());
 });
 
-// The skills feed's warm copy is read before the first ask can come (v2.mjs warmSkills),
-// so the first open after a restart gets it at once. A read past 20 s does not hold the dashboard back.
-await Promise.race([v2.warmSkills(), new Promise((r) => setTimeout(r, 20000).unref())]);
-
 server.listen(PORT, cfg.host || '127.0.0.1', () => {
   const a = server.address();
   if (ANY_PORT) { cfg.port = a.port; security = secure(a.port); }

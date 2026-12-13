@@ -8,7 +8,7 @@
 // start` with the owner's words - the page never sends a command line, and
 // nothing here types into a pane: a dashboard that could would be a remote
 // shell behind a cookie.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, renameSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
@@ -2216,18 +2216,55 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const setRows = parsedOf(sets.out);
     const listed = list.code === 0 && Array.isArray(rows);
     const setted = sets.code === 0 && Array.isArray(setRows);
-    return {
+    const out = {
       skills: listed ? rows.filter(isObj).map(skillRow) : [],
       sets: setted ? setRows.filter(isObj) : [],
       error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
     };
+    if (listed && setted) {
+      const places = await workspaces();
+      saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
+    }
+    return out;
   };
-  // The warm copy: read before the server listens (server.mjs), again in the background
-  // after each write the server makes, when the skills index moves (cel's list rewrites
-  // it when a skill changed), and every CEL_DASH_SKILLS_WARM_MS. An ask answers from the
-  // copy it has and never waits on cel for one it has; the read refreshes it for the next.
+  // The warm copy: the list is read in the background after each write the server makes,
+  // when the skills index moves (cel's list rewrites it when a skill changed), and every
+  // CEL_DASH_SKILLS_WARM_MS. An ask answers from the copy it has and never waits on cel for
+  // one it has. The last good read is saved, so a start serves it at once.
   const skillsWarm = () => { slow('skills', 0, skillsRead); };
-  const warmSkills = () => Promise.all([slow('skills', 0, skillsRead), workspaces()]);
+  // THE SAVED COPY: the last good read, written atomically and private (0600) under the
+  // dashboard's state dir with the cel version it came from and when it was read. A copy
+  // from another cel version, or whose body does not read, is ignored and never served.
+  const SKILLS_COPY = join(STATE_DIR, 'dash-skills-feed.json');
+  let skillsReadAt = null;
+  // the workspaces and their products as the last read saw them: served at start, so the first ask does not wait on the registry
+  let copyPlaces = null;
+  const placeOf = (w) => ({ name: w.name, products: w.products.map((p) => p.name) });
+  const celVersion = () => { try { return readFileSync(join(CEL_ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; } };
+  const saveSkillsFeed = (feed, places) => {
+    const at = new Date().toISOString();
+    skillsReadAt = at;
+    if (places) copyPlaces = places;
+    const tmp = `${SKILLS_COPY}.${process.pid}.tmp`;
+    try {
+      mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, JSON.stringify({ cel_version: celVersion(), read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
+      renameSync(tmp, SKILLS_COPY);
+    } catch {
+      try { rmSync(tmp, { force: true }); } catch { /* nothing to remove */ }
+    }
+  };
+  const loadSkillsCopy = () => {
+    const version = celVersion();
+    let v;
+    try { v = JSON.parse(readFileSync(SKILLS_COPY, 'utf8')); } catch { return null; }
+    const feed = isObj(v) ? v.feed : null;
+    if (!version || !isObj(v) || v.cel_version !== version || typeof v.read_at !== 'string'
+      || !Number.isFinite(Date.parse(v.read_at)) || !isObj(feed) || !Array.isArray(feed.skills) || !Array.isArray(feed.sets)) return null;
+    const places = Array.isArray(feed.workspaces) && feed.workspaces.every((w) => isObj(w) && typeof w.name === 'string'
+      && Array.isArray(w.products) && w.products.every((p) => typeof p === 'string')) ? feed.workspaces : null;
+    return { at: v.read_at, places, feed: { skills: feed.skills.filter(isObj), sets: feed.sets.filter(isObj), error: null } };
+  };
   const SKILLS_INDEX = join(process.env.HOME || homedir(), '.local/share/cel/skills/index.json');
   let skillsIndexSeen = null;
   const watchSkillsIndex = () => {
@@ -2238,19 +2275,37 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   setInterval(watchSkillsIndex, Number(process.env.CEL_DASH_SKILLS_INDEX_MS) || 2000).unref();
   setInterval(skillsWarm, Number(process.env.CEL_DASH_SKILLS_WARM_MS) || 60000).unref();
-  // the feed: skills and sets from cel, and each workspace with its products from
-  // the registry; a read still running is named in `loading`, never drawn as none
+  // A saved copy is served at once and the read refreshes it; with none, the read starts now
+  // and the first ask waits for it (up to FAST_WAIT). The listen never waits on it.
+  const seeded = loadSkillsCopy();
+  if (seeded) {
+    flights.skills = { v: seeded.feed, t: Date.parse(seeded.at), p: null };
+    skillsReadAt = seeded.at;
+    copyPlaces = seeded.places;
+  }
+  skillsWarm();
+  workspaces();
+  // the feed: skills and sets from cel, and each workspace with its products from the registry;
+  // a read still running is named in `loading`, never drawn as none. The registry's last answer
+  // serves at once; with none yet, the saved list does, and the ask waits for the registry only
+  // when there is neither.
   const skillsFeed = async () => {
-    const [got, places] = await Promise.all([within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()), within(workspaces(), FAST_WAIT())]);
+    const wsCall = workspaces();
+    const warmWs = flights.v2ws.v !== undefined;
+    const [got, places] = await Promise.all([
+      within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()),
+      warmWs || !copyPlaces ? within(wsCall, FAST_WAIT()) : null,
+    ]);
     const read = got && got.v;
     const ws = places && places.v;
     return {
       at: new Date().toISOString(),
+      skills_read_at: skillsReadAt,
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       error: got ? (read ? read.error : 'the skills could not be read') : null,
-      workspaces: ws ? ws.map((w) => ({ name: w.name, products: w.products.map((p) => p.name) })) : [],
-      loading: [...(got ? [] : ['skills']), ...(places ? [] : ['workspaces'])],
+      workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
+      loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],
     };
   };
   // a skill's folder path, which a page names it by when several places hold its name
@@ -2500,5 +2555,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  return { handle, openFor, pipelineStart, ownerStarts, warmSkills };
+  return { handle, openFor, pipelineStart, ownerStarts };
 };
