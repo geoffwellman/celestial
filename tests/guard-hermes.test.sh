@@ -148,3 +148,18 @@ test_the_token_name_spelled_with_quotes_or_escapes_is_refused_for_every_role() {
   done
   rm -rf "$T"; return "$rc"
 }
+
+# A PREFIX OF THE TOKEN'S NAME BEFORE A GLOB: hermes-a2a.t*, .to?en, .tok*n and .toke[n] all
+# name the token file as a glob does, so each is refused for every role.
+test_a_prefix_of_the_token_name_before_a_glob_is_refused_for_every_role() {
+  _gh
+  local rc=0 role
+  _gh_refused 'cat ~/.config/alpha-orch/hermes-a2a.t*' \
+    'cat ~/.config/alpha-orch/hermes-a2a.to?en' \
+    'cat ~/.config/alpha-orch/hermes-a2a.tok*n' \
+    'cat ~/.config/alpha-orch/hermes-a2a.toke[n]' || rc=1
+  for role in core orchestrator other; do
+    _gh_refused "$role" 'cat ~/.config/alpha-orch/hermes-a2a.t*' || rc=1
+  done
+  rm -rf "$T"; return "$rc"
+}

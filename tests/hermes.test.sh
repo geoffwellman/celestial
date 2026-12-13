@@ -62,6 +62,7 @@ if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
   fi
   exit 28
 fi
+if [ -e "$s/hup" ]; then kill -TERM "$PPID"; exit 143; fi
 cat "$s/reply"
 SH
   chmod +x "$STUB/box-bin/curl"
@@ -464,5 +465,44 @@ test_the_output_names_no_hermes_home_path_a_caller_could_quote() {
   _reply_get task-1 ctx-1 TASK_STATE_FAILED "$TIMEOUT_TEXT"
   _cel get task-1 || { echo "$ERR"; _hf_done; return 1; }
   case "$OUT" in *.hermes*) echo "get names the Hermes home: $OUT"; _hf_done; return 1 ;; esac
+  _hf_done
+}
+
+test_a_refused_send_is_got_as_failed_with_its_reason_and_never_as_working() {
+  _hf || { _hf_done; return 1; }
+  printf '{"jsonrpc":"2.0","id":1,"error":{"message":"no such agent"}}' > "$STUB/reply"
+  _cel_refused send --brief-file "$BRIEF" --title "refused"
+  assert_eq "$RC" 1 || { echo "$OUT $ERR"; _hf_done; return 1; }
+  local key
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  _cel_refused get "$key"
+  assert_eq "$RC" 1 || { echo "get of a refused send: $OUT"; _hf_done; return 1; }
+  case "$OUT" in *working*) echo "a refused send reads as working: $OUT"; _hf_done; return 1 ;; esac
+  assert_contains "$OUT" "failed" || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "no such agent" || { echo "$OUT"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_an_unknown_send_is_got_as_unknown_when_no_audit_line_names_it() {
+  _hf || { _hf_done; return 1; }
+  printf 'not json\n' > "$STUB/reply"
+  _cel_refused send --brief-file "$BRIEF" --title "garbled"
+  assert_eq "$RC" 1 || { echo "$OUT $ERR"; _hf_done; return 1; }
+  local key
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  _cel_refused get "$key"
+  case "$OUT" in *working*) echo "an unknown send reads as working: $OUT"; _hf_done; return 1 ;; esac
+  assert_contains "$OUT" "unknown" || { echo "$OUT"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_the_box_config_is_removed_when_the_call_is_cut_short() {
+  _hf || { _hf_done; return 1; }
+  : > "$STUB/hup"
+  _cel_refused send --brief-file "$BRIEF" --title "cut short"
+  local cfg
+  cfg="$(sed -n 's/.* -K \([^ ]*\) .*/\1/p' "$STUB/curl-argv.1")"
+  [ -n "$cfg" ] || { echo "no config path in: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1; }
+  [ ! -e "$cfg" ] || { echo "the 0600 config is left on the box: $cfg"; rm -f "$cfg"; _hf_done; return 1; }
   _hf_done
 }

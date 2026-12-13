@@ -926,10 +926,10 @@ _GUARD_TOKEN_DENY='deny the forge API token (~/.config/cel/forge) is read by `ce
 # this box. A tripwire, as the forge token's rule is: the name as written, with the quotes,
 # backslashes and $ the shell folds out of it ("hermes-a2a".token, hermes-a2a\.token). The
 # name is the token's file name (hermes-a2a.token) or a glob of it: the stem, an optional dot,
-# then one of * ? [ { - or the start of the file name (hermes-a2a.tok...). The branch and the
+# then one of * ? [ { - or any start of the file name (hermes-a2a.t, .to, .tok...). The branch and the
 # changelog fragment share the stem but not that spelling, and hermes-a2a-get.sh is another tool's.
 _guard_names_hermes_token() { # <command-or-path>
-  local re='hermes-a2a(\.tok|\.?[*?[{])' s="$1"
+  local re='hermes-a2a(\.tok|\.(t(o(k(e)?)?)?)?[*?[{]|[*?[{])' s="$1"
   s="${s//[\"\'\\\$]/}"
   [[ "$s" =~ $re ]]
 }

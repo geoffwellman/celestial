@@ -109,12 +109,13 @@ _hermes_remote() { # <remote command> -> its output; nonzero when ssh or the com
 }
 
 _hermes_rpc() { # <max seconds, or empty> <JSON body> -> Hermes's reply. The token goes first on stdin.
-  # The box's curl reads its header from a config file made for this one call and removed after:
-  # the token is on no command line, only in that 0600 file for the length of the call.
+  # The box's curl reads its header from a config file made for this one call. An EXIT trap
+  # removes that file however the call ends, a cut connection included: the token is on no
+  # command line, and only in that 0600 file, for the length of the call.
   local max="$1" body="$2" cmd
-  cmd='read -r tok; c=$(mktemp) || exit 1; printf "header = \"Authorization: Bearer %s\"\n" "$tok" > "$c"; curl -s'
+  cmd='read -r tok; c=$(mktemp) || exit 1; trap "rm -f \"\$c\"" EXIT; trap "exit 1" HUP TERM; printf "header = \"Authorization: Bearer %s\"\n" "$tok" > "$c"; curl -s'
   if [ -n "$max" ]; then cmd+=" -m $max"; fi
-  cmd+=" -K \"\$c\" -X POST '${HERMES_URL}' -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' --data-binary @-; s=\$?; rm -f \"\$c\"; exit \$s"
+  cmd+=" -K \"\$c\" -X POST '${HERMES_URL}' -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' --data-binary @-"
   { printf '%s\n' "$_HERMES_TOK"; printf '%s' "$body"; } | "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$cmd"
 }
 
@@ -386,12 +387,21 @@ _hermes_get() {
   esac
   if [ -z "$task" ]; then
     mid="$(jq -r '.message_id // empty' "$f")"
+    st0="$(jq -r '.state // empty' "$f")"
+    if [ "$st0" = failed ]; then
+      printf 'failed: %s was refused before Hermes gave it a task id: %s\n' "$key" "$(_hermes_scrub "$(jq -r '.error // "no reason given"' "$f")")"
+      return 1
+    fi
     if [ -z "$mid" ]; then
       printf 'unknown: %s was interrupted before Hermes gave it a task id, and Hermes has not written %s/result.md\n' "$key" "$rdir"
       return 0
     fi
     if ! pair="$(_hermes_audit_lookup "$mid")"; then
-      printf 'working: no task id yet for %s - Hermes has not logged its message; check back with: cel hermes get %s\n' "$key" "$key"
+      if [ "$st0" = working ]; then
+        printf 'working: no task id yet for %s - Hermes has not logged its message; check back with: cel hermes get %s\n' "$key" "$key"
+      else
+        printf 'unknown: %s has no task id, and no line of the Hermes audit log names its message, so it may not have arrived; check back with: cel hermes get %s\n' "$key" "$key"
+      fi
       return 0
     fi
     task="${pair%%$'\t'*}"; ctx="${pair#*$'\t'}"
