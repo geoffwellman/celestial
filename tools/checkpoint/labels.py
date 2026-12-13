@@ -23,11 +23,11 @@ landed unchanged while a secret, personal-data, money or network signal
 tripped it (SENSITIVE). An outcome is final 14 days after the landing; a
 question is asked as soon as the outcome shows it.
 
-THE QUESTION (ask): one PR, one decision: what the PR did (its title and the
-first line of its description), what the check said, each signal with the file,
-its line and the matched text, the PR's link, and one button per answer with
-what it teaches the check. The text is plain words only (_plain_words): a PR's
-title and description are text from outside.
+THE QUESTION (ask): one PR, one decision: what the PR changed (its explanation, or a
+line saying it is explained on a later run in its place), what the check said, each
+signal with the file, its line and the matched text, the PR's link, and one button per
+answer with what it teaches the check. The title is plain words only (_plain_words): a
+PR's title and description are text from outside.
 """
 
 import json
@@ -345,13 +345,8 @@ def _what(ref, title, state):
                                   state, "its title is read from the forge on a later run"))
 
 
-def _first_line(summary, state):
-    """What the PR did, or what is not known of its description."""
-    if summary:
-        return "What the PR did: %s" % summary
-    return {"read": "The PR has no description.",
-            "unread": "Its first line could not be read from the forge."}.get(
-                state, "Its first line is read from the forge on a later run.")
+# What a question says in place of its explanation, while the explanation is not made yet.
+_UNEXPLAINED = "What it changed is explained from its diff on a later run."
 
 
 _WHY_SAID = {
@@ -399,7 +394,6 @@ def ask(inp):
     c, product = inp["call"], inp["product"]
     url = inp.get("url") or ""
     title = _clip(inp.get("title"), 100)
-    summary = _clip(inp.get("summary"), 200)
     ref = _ref(c)
     state = inp.get("title_state")
     happened = []
@@ -408,12 +402,13 @@ def ask(inp):
     happened += [
         "%s. The check said %s." % (_what(ref, title, state), c["call"]),
         _FACT.get(c.get("happened"), "It ended as: %s." % _plain_words(c.get("happened") or "unknown")),
-        _first_line(summary, state),
     ]
     explanation = inp.get("explanation")
     if explanation:
         happened.append("What changed: %s" % explanation["explanation"])
         happened.append(_touches_text(explanation.get("touches") or []))
+    else:
+        happened.append(_UNEXPLAINED)
     media = _media_text(inp.get("ui"), inp.get("media"))
     if media:
         happened.append(media)

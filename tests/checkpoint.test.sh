@@ -2143,8 +2143,8 @@ test_risk_block_or_ask_landed_unchanged_with_a_sensitive_signal_is_asked() {
   rm -rf "$T"
 }
 
-# THE CARD SAYS WHAT THE PR DID AND WHERE EACH SIGNAL TRIPPED: its title and the
-# first line of its description, each signal with the file, its line and the
+# THE CARD SAYS WHAT THE PR DID AND WHERE EACH SIGNAL TRIPPED: its title and what
+# it changed (its explanation), each signal with the file, its line and the
 # matched text, the PR's link, and one answer per button with what it teaches.
 # No line in it tells the owner to type anything.
 test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr() {
@@ -2157,7 +2157,7 @@ test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr()
   d="$(_lb_decisions | jq -c '.[0]')"
   h="$(jq -r .happened <<<"$d")"
   assert_contains "$h" 'widget#61 "Settings page gets a dark scheme"' || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "Adds a dark colour scheme to the settings page." || { rm -rf "$T"; return 1; }
+  assert_contains "$h" "What changed: The change adds a dark colour scheme to the settings page." || { rm -rf "$T"; return 1; }
   assert_contains "$h" "The check said block" || { rm -rf "$T"; return 1; }
   assert_contains "$h" 'src/billing/refund.ts line 41, matched "stripe"' || { echo "$h"; rm -rf "$T"; return 1; }
   assert_contains "$h" 'src/log.ts line 7, matched "email"' || { echo "$h"; rm -rf "$T"; return 1; }
@@ -2168,6 +2168,24 @@ test_risk_card_says_what_the_pr_did_where_each_signal_tripped_and_links_the_pr()
   case "$(jq -r '[.choice, .if_ignored, (.options[] | .effect)] | join(" ")' <<<"$d")" in
     *"type "*|*"e.g."*) echo "the card tells the owner to type"; rm -rf "$T"; return 1 ;; esac
   assert_eq "$(jq -r .group_key <<<"$d")" "checkpoint-labels:bundle" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A CARD WITH ITS EXPLANATION HAS NO FIRST LINE OF THE DESCRIPTION: the explanation says
+# what changed in its place, so a PR whose description opens with a heading is not shown
+# clipped, and the card does not say "What the PR did".
+test_risk_card_with_an_explanation_has_no_first_line_of_the_description() {
+  _nd_ws
+  local floors h
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 66 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 66 land "landed unchanged" true
+  _bk_gh_list '[{"number":66,"title":"Settings page gets a dark scheme","state":"OPEN","body":"## What this changes\n\nAdds a dark colour scheme.\n\nMore."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#66 ' | jq -r .happened)"
+  assert_contains "$h" "What changed: The change adds a dark colour scheme to the settings page." || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'What the PR did')" 0 || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'What this changes')" 0 || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 66)" "## What this changes" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -2189,9 +2207,9 @@ test_risk_card_says_a_location_could_not_be_read_for_an_older_call() {
   rm -rf "$T"
 }
 
-# A PR'S TITLE AND FIRST LINE ARE TEXT FROM OUTSIDE: shown as plain words, with
-# no link, mention, escape or code ticks, on the card whatever the PR wrote.
-test_risk_card_reads_a_hostile_pr_title_and_first_line_as_plain_words() {
+# A PR'S TITLE IS TEXT FROM OUTSIDE: shown as plain words, with no link, mention, escape or
+# code ticks, on the card whatever the PR wrote.
+test_risk_card_reads_a_hostile_pr_title_as_plain_words() {
   _nd_ws
   local h floors d
   h="$(_ck_hostile_title)"
@@ -2228,11 +2246,11 @@ test_risk_card_reads_title_and_first_line_from_the_forge_when_the_call_has_none(
   assert_eq "$(_lb_decisions | jq length)" 2 || { rm -rf "$T"; return 1; }
   d="$(_lb_decisions | jq -c '[.[] | select(.happened | contains("widget#63 "))] | .[0]')"
   assert_contains "$(jq -r .happened <<<"$d")" 'widget#63 "click me evil.example/x everyone' || { echo "$d"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$d")" "What the PR did: Adds the charge page." || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 63)" "Adds the charge page." || { echo "$d"; rm -rf "$T"; return 1; }
   _ck_no_markup "$(_ck_card_reads "$(jq -c '.happened |= (split("\n") | .[1:] | join("\n"))' <<<"$d")")" "the card" || { rm -rf "$T"; return 1; }
   d="$(_lb_decisions | jq -c '[.[] | select(.happened | contains("widget#64 "))] | .[0]')"
   assert_contains "$(jq -r .happened <<<"$d")" "widget#64 (its title could not be read from the forge)" || { echo "$d"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$d")" "Its first line could not be read from the forge." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 64)" null || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -2266,6 +2284,9 @@ _bk_open() { decide_all_json | jq -sc '[.[] | select(.asker == "checkpoint")]'; 
 _bk_card() { _bk_open | jq -c --arg p "$1" '[.[] | select(.happened | contains($p))] | .[0] // null'; }
 # How many open questions say <text>.
 _bk_count() { _bk_open | jq -r --arg s "$1" '[.[] | select(.happened | contains($s))] | length'; }
+# The first line a PR's latest title record keeps, from the bundle: <pr> -> its text, "" for an empty
+# description, or null when no read has kept the PR.
+_bk_title_summary() { jq -rs --argjson pr "$1" '[.[] | select(.kind == "title" and .pr == $pr)] | last | .summary // null' "$T/.cel/checkpoint/bundle.jsonl"; }
 # A call recorded before lines were kept, from one made now: its floors' evidence
 # loses its line and matched text, and - when <head> is given - the call is moved to
 # that head (the one it was made on, now gone from the forge). Its PR is then landed
@@ -2302,14 +2323,39 @@ test_risk_card_filed_without_a_title_gets_it_on_a_later_run_in_place() {
   assert_eq "$(_bk_open | jq length)" 2 || { echo "a card was filed again"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_card 'widget#81 ' | jq -r .id)" "$id" || { echo "the card is not the same question"; rm -rf "$T"; return 1; }
   assert_contains "$(_bk_card 'widget#81 ' | jq -r .happened)" 'widget#81 "Settings page gets a dark scheme"' || { rm -rf "$T"; return 1; }
-  assert_contains "$(_bk_card 'widget#81 ' | jq -r .happened)" "What the PR did: Adds a dark colour scheme." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 81)" "Adds a dark colour scheme." || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_card 'widget#81 ' | jq -r '.prs[0].title')" "Settings page gets a dark scheme" || { rm -rf "$T"; return 1; }
-  assert_contains "$(_bk_card 'widget#82 ' | jq -r .happened)" "The PR has no description." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 82)" "" || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
   n="$(grep -c '^pr list' "$T/gh.log")"
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^pr list' "$T/gh.log")" "$n" || { echo "the forge was asked for titles it already gave"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -c 'select(.kind == "title")' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 2 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OPEN CARD THAT LOST ITS EXPLANATION SAYS SO ON A LATER RUN, IN PLACE: a card filed with its
+# explanation, whose call's explanation is then gone from the record, is worked out again by a run
+# that cannot make one (CEL_CHECKPOINT_EXPLAIN_BUDGET=0). The same question says what it changed is
+# explained on a later run, and no longer shows the description's first line.
+test_risk_open_card_that_lost_its_explanation_says_it_is_explained_later() {
+  _nd_ws
+  local floors id
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 67 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 67 land "landed unchanged" true
+  _bk_gh_list '[{"number":67,"title":"Refund path","state":"OPEN","body":"Refunds stop double charging.\n\nMore."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  id="$(_bk_card 'widget#67 ' | jq -r .id)"
+  assert_contains "$(_bk_card 'widget#67 ' | jq -r .happened)" "What changed: The change adds a dark colour scheme to the settings page." || { rm -rf "$T"; return 1; }
+  jq -c 'select(.kind != "explanation")' "$T/.cel/checkpoint/bundle.jsonl" > "$T/bundle.tmp" \
+    && mv -f "$T/bundle.tmp" "$T/.cel/checkpoint/bundle.jsonl" || { rm -rf "$T"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_open | jq length)" 1 || { echo "a card was filed again"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_card 'widget#67 ' | jq -r .id)" "$id" || { echo "the card is not the same question"; rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#67 ' | jq -r .happened)" "What it changed is explained from its diff on a later run." || { echo "$(_bk_card 'widget#67 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'What changed')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'Refunds stop double charging.')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'What the PR did')" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -2349,9 +2395,9 @@ test_risk_card_says_in_one_line_when_its_signal_locations_cannot_be_read() {
   rm -rf "$T"
 }
 
-# A FORGE THAT CANNOT BE READ: the card says its title and its first line could not be
-# read, and not "not recorded".
-test_risk_card_says_its_title_and_first_line_could_not_be_read_from_the_forge() {
+# A FORGE THAT CANNOT BE READ: the card says its title could not be read, and not "not
+# recorded"; no first line of the description is kept for the PR.
+test_risk_card_says_its_title_could_not_be_read_from_the_forge() {
   _nd_ws
   local floors h
   floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
@@ -2359,7 +2405,7 @@ test_risk_card_says_its_title_and_first_line_could_not_be_read_from_the_forge() 
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   h="$(_bk_card 'widget#83 ' | jq -r .happened)"
   assert_contains "$h" 'widget#83 (its title could not be read from the forge)' || { echo "$h"; rm -rf "$T"; return 1; }
-  assert_contains "$h" "Its first line could not be read from the forge." || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 83)" null || { echo "$h"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'not recorded')" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -2525,7 +2571,7 @@ test_risk_card_for_a_pr_outside_the_list_read_gets_its_title_from_its_own_view()
     '{"number":89,"title":"Older path","state":"OPEN","body":"Older body.\n\nThe rest."}'
   checkpoint_label_tick "$T" >/dev/null 2>&1
   assert_eq "$(_bk_count 'widget#89 "Older path"')" 1 || { echo "the card has no title from its own view"; rm -rf "$T"; return 1; }
-  assert_contains "$(_bk_card 'widget#89 ' | jq -r .happened)" "What the PR did: Older body." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 89)" "Older body." || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
   local views
   views="$(grep -c '^pr view' "$T/gh.log")"
@@ -2554,9 +2600,9 @@ test_risk_ui_card_for_a_pr_outside_the_list_shows_the_media_of_its_own_view() {
   rm -rf "$T"
 }
 
-# A PR WITH AN EMPTY DESCRIPTION SAYS SO: read on its own, its card says "The PR has no
-# description." (not "could not be read"), and it is kept as read, never read again.
-test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
+# A PR WITH AN EMPTY DESCRIPTION IS KEPT AS READ: read on its own, its title record keeps an
+# empty first line (not "could not be read"), and it is never read again.
+test_risk_a_pr_with_an_empty_description_is_kept_as_read_and_not_read_again() {
   _nd_ws
   local floors
   floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
@@ -2564,8 +2610,8 @@ test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
   _bk_gh_view '[{"number":93,"title":"Newer","state":"OPEN","body":"Newer body."}]' \
     '{"number":92,"title":"Bare path","state":"OPEN","url":"https://github.com/someone/widget/pull/92","body":""}'
   checkpoint_label_tick "$T" >/dev/null 2>&1
-  assert_contains "$(_bk_card 'widget#92 ' | jq -r .happened)" "The PR has no description." || { echo "$(_bk_card 'widget#92 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
-  assert_eq "$(_bk_count 'Its first line could not be read')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 92)" "" || { echo "$(_bk_card 'widget#92 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
   local views
   views="$(grep -c '^pr view' "$T/gh.log")"
   checkpoint_label_tick "$T" >/dev/null 2>&1
@@ -2575,7 +2621,7 @@ test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
 
 # A TITLE RECORD AN OLDER RELEASE KEPT WITH NO FIRST LINE (a Forgejo PR's body was not read
 # then, so it was kept as read with no description) IS READ AGAIN ONCE: the next run reads the
-# PR, and the card shows its first line.
+# PR, and its title record keeps the first line.
 test_risk_an_older_title_record_with_no_first_line_is_read_again_once() {
   _nd_ws
   local floors
@@ -2587,8 +2633,8 @@ test_risk_an_older_title_record_with_no_first_line_is_read_again_once() {
     >> "$T/.cel/checkpoint/bundle.jsonl"
   _bk_gh_list '[{"number":94,"title":"Gadget path","state":"OPEN","body":"Real first line.\n\nMore."}]'
   checkpoint_label_tick "$T" >/dev/null 2>&1
-  assert_contains "$(_bk_card 'widget#94 ' | jq -r .happened)" "What the PR did: Real first line." || { echo "$(_bk_card 'widget#94 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
-  assert_eq "$(_bk_count 'The PR has no description.')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 94)" "Real first line." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -2604,15 +2650,15 @@ test_risk_a_legacy_title_record_with_a_first_line_is_kept_and_not_degraded() {
     >> "$T/.cel/checkpoint/bundle.jsonl"
   _bk_gh_list '[]'
   checkpoint_label_tick "$T" >/dev/null 2>&1
-  assert_contains "$(_bk_card 'widget#97 ' | jq -r .happened)" "What the PR did: Real first line." || { echo "$(_bk_card 'widget#97 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 97)" "Real first line." || { echo "$(_bk_card 'widget#97 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
   assert_contains "$(_bk_card 'widget#97 ' | jq -r .happened)" 'widget#97 "Gadget path"' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 # A LEGACY TITLE RECORD WITH NO FIRST LINE (kept by a release that did not read a forge's body)
-# does not lose its title when the forge cannot be read: the card still shows the title, and its
-# first line is not claimed as read.
+# does not lose its title when the forge cannot be read: the card still shows the title, and the
+# forge's failure keeps no new read of the PR - the legacy record is the only one.
 test_risk_a_legacy_title_record_with_no_first_line_keeps_its_title_when_the_forge_fails() {
   _nd_ws
   local floors
@@ -2623,7 +2669,8 @@ test_risk_a_legacy_title_record_with_no_first_line_keeps_its_title_when_the_forg
   _bk_gh_list '[]'
   checkpoint_label_tick "$T" >/dev/null 2>&1
   assert_contains "$(_bk_card 'widget#98 ' | jq -r .happened)" 'widget#98 "Gadget path"' || { echo "$(_bk_card 'widget#98 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
-  assert_eq "$(_bk_count 'The PR has no description.')" 0 || { echo "the card says there is no description"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "title" and .pr == 98)' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 || { echo "the failed forge read kept a title record"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_title_summary 98)" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

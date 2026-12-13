@@ -2,7 +2,7 @@
 # A PR's risk-checkpoint question as tools/checkpoint/labels.py ask reads it:
 # the check made a call on one PR of bundle's widget repo that merged unchanged
 # under two money signals (a sensitive one, so the question is asked), with the
-# PR's title and first line and where each signal tripped. Shared by the labels
+# PR's title and where each signal tripped. Shared by the labels
 # tests and the dashboard's and Focus Flow's.
 [ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 _ck_ask_input() { # [pr] [title] -> labels.py ask input
@@ -14,7 +14,7 @@ _ck_ask_input() { # [pr] [title] -> labels.py ask input
                 {file: "src/billing/refund.ts", what: "adds stripe: x", line: 41, match: "stripe"},
                 {file: "src/log.ts", what: "adds email: x", line: 7, match: "email"}]}]},
        product: "bundle", url: "https://github.com/someone/widget/pull/\($n)", title: $title,
-       summary: "Adds a dark colour scheme to the settings page.", why: "sensitive"}'
+       why: "sensitive"}'
 }
 # The owner-facing fields of a card, one text: what must hold no internal word.
 _ck_card_reads() { # <card fields JSON>
