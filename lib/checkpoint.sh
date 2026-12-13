@@ -696,9 +696,10 @@ _checkpoint_dfields() { # <ws> <fields JSON>
 _checkpoint_located() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
   local wsdir="$1" file="$2" rows="$3" noread="${4:-}" row id loc state why rc left out="" known
   known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
+  rows="$(_checkpoint_facts "$rows")" || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    if [ "$(_ck_labels call <<<"$row" | jq -r .location)" != true ]; then
+    if [ "$(jq -r '.facts.location' <<<"$row")" != true ]; then
       out+="${out:+$'\n'}$row"
       continue
     fi
@@ -759,23 +760,56 @@ _checkpoint_tried_write() { # <wsdir> <rotation JSON>
   { printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$f"; } || { rm -f -- "$tmp"; return 1; }
 }
 
-# THE OPEN CARDS' BLANKS, FILLED IN PLACE. A card filed while its PR's title, first
-# line or signal locations could not be read says so, and nothing went back to it.
-# This runs after every product's labelling, so the labelling keeps its share of the
-# step. It reads for at most five open cards a run (_CK_BACKFILL_CARDS, the bound on
-# what one run spends on the forge and on git; a read is made only while the step's
-# deadline lasts). The cards are taken least recently tried first, so the first run
-# goes oldest first, and a card that cannot be read never holds back the rest. Every
-# open card of the product is then worked out again the way a new question is - what
-# is kept fills its blanks, the rest stays pending or unread - and where the text
-# differs, the question is updated under its own id (decide's update: the title it
-# was asked under and the owner's urgency are kept). A question the owner has
-# answered is not open, so it is never touched.
+# THE FACTS OF EACH ROW'S CALL, ONE RUN FOR THE LOT (labels.py call): whether its
+# signals' locations need reading, and why it is asked. A row that has them passes.
+_checkpoint_facts() { # <rows JSON> -> rows JSON, each with facts {location, why}
+  local facts
+  jq -e 'all(.[]; has("facts"))' <<<"$1" >/dev/null && { printf '%s' "$1"; return 0; }
+  facts="$(jq -c . <<<"$1" | _ck_labels call)" || return 1
+  jq -c --argjson f "$facts" 'to_entries | map(.value + {facts: $f[.key]})' <<<"$1"
+}
+
+# ONE LINE PER ROW, IN ORDER: the fingerprint of what its card is rendered from (the row
+# less its rotation, with the salt: product, workspace and routing), then its card id.
+_checkpoint_fps() { # <salt> <rows JSON> -> "fingerprint<TAB>card id" per row
+  local cid canon h
+  jq -rc --arg s "$1" '.[] | .card_id + "\t" + (del(.tried) + {salt: $s} | tojson)' <<<"$2" \
+    | while IFS=$'\t' read -r cid canon; do
+        read -r h _ < <(printf '%s' "$canon" | sha256sum)
+        printf '%s\t%s\n' "$h" "$cid"
+      done
+}
+
+# ONE OPEN CARD WORKED OUT AGAIN: where its text differs, the question is updated under
+# its own id (decide's update: the title it was asked under and the owner's urgency are
+# kept); where it does not, nothing is written.
+_checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
+  local cid dfields cur
+  cid="$(jq -r .card_id <<<"$5")"
+  dfields="$(_checkpoint_card "$1" "$2" "$5")" || return 1
+  cur="$(jq -c --arg id "$cid" '.[$id] // null' <<<"$4")"
+  jq -e --argjson c "$cur" '$c != null and $c.happened == .happened and $c.prs == .prs' <<<"$dfields" >/dev/null && return 0
+  _decide_locked "$3" _decide_update_write "$3" checkpoint "$cid" "$dfields"
+}
+
+# THE OPEN CARDS' BLANKS, FILLED IN PLACE, AND THE OPEN CARDS WORKED OUT AGAIN. A card
+# filed while its PR's title, first line or signal locations could not be read says so,
+# and nothing went back to it. This runs after every product's labelling, so the
+# labelling keeps its share of the step. It reads for at most five open cards a run
+# (_CK_BACKFILL_CARDS, the bound on what one run spends on the forge and on git; a read
+# is made only while the step's deadline lasts). The cards are taken least recently
+# tried first, so the first run goes oldest first, and a card that cannot be read never
+# holds back the rest. Every other open card is worked out again only where what its
+# text is made from has changed since it was last worked out (the fingerprint kept in
+# .cards-checked.json as "rendered"), and only while the step's deadline lasts: an
+# unchanged card costs no process, so a long list of them cannot hold up the step.
+# A question the owner has answered is not open, so it is never touched.
 _CK_BACKFILL_CARDS=5
 _checkpoint_backfill() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws open chk rows row facts blank cid dfields cur seq titles locs
-  local rc=0 n=0 readj plainj
-  local -a reads=() plain=()
+  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt titles locs row blank seq newchk newrend
+  local rc=0 n=0 readj plainj i cid fp
+  local -a reads=() plain=() readids=() rrows rfps prows pfps
+  local -A rendered=() fresh=()
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -788,15 +822,18 @@ _checkpoint_backfill() { # <wsdir> <product> <file>
         | $c + {card_id: $card.id, card_at: $card.at, why: ($card.why // null), outcome: $card.calls[0].outcome,
                 happened: $card.calls[0].happened, tried: ($k.cards[$card.id] // 0)}]
     | sort_by([.tried, .card_at])')"
+  rows="$(_checkpoint_facts "$rows")" || return 1
+  # A card line kept before the card kept its reason (every card of an older release)
+  # gets the reason its call gives; a card that kept one keeps it.
+  rows="$(jq -c 'map(.why = (.why // .facts.why))' <<<"$rows")"
   titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    facts="$(_ck_labels call <<<"$row")" || facts='{"location": false}'
-    blank="$(jq -r --argjson t "$titles" --argjson l "$locs" --argjson f "$facts" '
+    blank="$(jq -r --argjson t "$titles" --argjson l "$locs" '
       (.repo + "#" + (.pr | tostring)) as $pk
       | (($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
-        or (($f.location == true) and ($l[.id] == null))' <<<"$row")"
+        or ((.facts.location == true) and ($l[.id] == null))' <<<"$row")"
     # A blank card this run does not read is left alone: it keeps the text its last
     # attempt wrote (worked out again now, an attempted read would read "not read yet").
     if [ "$blank" = true ] && [ "$n" -lt "$_CK_BACKFILL_CARDS" ] && [ -z "${_CK_LATE:-}" ] \
@@ -813,20 +850,38 @@ _checkpoint_backfill() { # <wsdir> <product> <file>
   readj="$(_checkpoint_located "$wsdir" "$file" "$readj")"
   plainj="$(_checkpoint_titled "$wsdir" "$file" "$plainj" noread)"
   plainj="$(_checkpoint_located "$wsdir" "$file" "$plainj" noread)"
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    cid="$(jq -r .card_id <<<"$row")"
-    dfields="$(_checkpoint_card "$wsdir" "$product" "$row")" || { rc=1; continue; }
-    cur="$(jq -c --arg id "$cid" '.[$id] // null' <<<"$open")"
-    jq -e --argjson c "$cur" '$c != null and $c.happened == .happened and $c.prs == .prs' <<<"$dfields" >/dev/null && continue
-    _decide_locked "$ws" _decide_update_write "$ws" checkpoint "$cid" "$dfields" || rc=1
-  done < <(jq -c '.[]' <<<"$(jq -nc --argjson a "$readj" --argjson b "$plainj" '$a + $b')")
-  if [ "${#reads[@]}" -gt 0 ]; then
-    seq="$(( $(jq -r '.seq // 0' <<<"$chk") + 1 ))"
-    chk="$(jq -c --argjson s "$seq" --argjson ids "$(printf '%s\n' "${reads[@]}" | jq -sc 'map(.card_id)')" \
-      '.seq = $s | reduce $ids[] as $i (.; .cards[$i] = $s)' <<<"$chk")"
-    _checkpoint_tried_write "$wsdir" "$chk" || rc=1
-  fi
+  route="$(_decide_route "$ws" checkpoint owner)"
+  salt="$product|$ws|$route"
+  while IFS=$'\t' read -r cid fp; do rendered[$cid]=$fp; done \
+    < <(jq -r '(.rendered // {}) | to_entries[] | "\(.key)\t\(.value)"' <<<"$chk")
+  # Every card read this run is worked out (the reads are bounded above). A plain card is
+  # worked out only where its fingerprint has moved, and not once the deadline has passed.
+  mapfile -t rrows < <(jq -c '.[]' <<<"$readj")
+  mapfile -t rfps < <(_checkpoint_fps "$salt" "$readj")
+  for i in "${!rrows[@]}"; do
+    fp="${rfps[i]%%$'\t'*}" cid="${rfps[i]#*$'\t'}"
+    readids+=("$cid")
+    if _checkpoint_render_card "$wsdir" "$product" "$ws" "$open" "${rrows[i]}"; then fresh[$cid]=$fp; else rc=1; fi
+  done
+  mapfile -t prows < <(jq -c '.[]' <<<"$plainj")
+  mapfile -t pfps < <(_checkpoint_fps "$salt" "$plainj")
+  for i in "${!prows[@]}"; do
+    fp="${pfps[i]%%$'\t'*}" cid="${pfps[i]#*$'\t'}"
+    if [ "${rendered[$cid]:-}" = "$fp" ]; then fresh[$cid]=$fp; continue; fi
+    [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ] || break
+    if _checkpoint_render_card "$wsdir" "$product" "$ws" "$open" "${prows[i]}"; then fresh[$cid]=$fp; else rc=1; fi
+  done
+  # The fingerprints kept: those of open cards (a card answered or withdrawn drops out), with this run's.
+  newrend="$(for cid in "${!fresh[@]}"; do printf '%s\t%s\n' "$cid" "${fresh[$cid]}"; done \
+    | jq -Rsc --argjson o "$open" --argjson old "$(jq -c '.rendered // {}' <<<"$chk")" '
+        (split("\n") | map(select(. != "") | split("\t") | {(.[0]): .[1]}) | add // {}) as $new
+        | ($old | with_entries(select(.key as $k | $o | has($k)))) + $new')"
+  if [ "${#readids[@]}" -gt 0 ]; then seq="$(( $(jq -r '.seq // 0' <<<"$chk") + 1 ))"; else seq="$(jq -r '.seq // 0' <<<"$chk")"; fi
+  newchk="$(jq -c --argjson s "$seq" --argjson rend "$newrend" \
+    --argjson ids "$(printf '%s\n' "${readids[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" '
+      (if ($ids | length) > 0 then .seq = $s | reduce $ids[] as $i (.; .cards[$i] = $s) else . end)
+      | .rendered = $rend' <<<"$chk")"
+  [ "$newchk" = "$chk" ] || _checkpoint_tried_write "$wsdir" "$newchk" || rc=1
   return "$rc"
 }
 

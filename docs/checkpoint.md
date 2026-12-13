@@ -153,8 +153,10 @@ tried longest ago. It only reads the forge and git and writes the record and
 the questions: it never merges, closes or holds a PR. After the labelling, it
 fills in up to five open questions a run (the least recently tried first): a
 title, first line or location that could not be read when a question was filed
-is read now, and the question is updated in place. An answered question is
-never touched.
+is read now, and the question is updated in place. Every other open question is
+worked out again only when what its text is made from has changed since it was
+last worked out, and only within the step's time. An answered question is never
+touched.
 
 ### What the question says
 

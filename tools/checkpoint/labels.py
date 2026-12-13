@@ -401,7 +401,10 @@ def call_facts(inp):
     """What a card needs about its call that the card line does not keep: whether
     its signals' locations are read from the diff (needs_location), and why it is
     asked (for a card filed before the card line kept its reason). The input is
-    the call as the record holds it, with its outcome and what happened."""
+     the call as the record holds it, with its outcome and what happened. A list of
+     calls gives a list of facts, one run for the lot."""
+    if isinstance(inp, list):
+        return [call_facts(c) for c in inp]
     step = _decide(inp)
     return {"location": needs_location(inp), "why": step[1] if step and step[0] == "ask" else None}
 

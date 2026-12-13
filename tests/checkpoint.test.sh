@@ -2328,6 +2328,25 @@ test_risk_open_cards_are_read_five_a_run_and_none_waits_for_ever() {
   rm -rf "$T"
 }
 
+# A CARD LINE FILED BEFORE THE CARD KEPT ITS REASON (every card on the box until this
+# release has none) keeps its reason on a later run: a backfill that works the card out
+# again from its call gives the same sentence the owner already reads.
+test_risk_old_card_line_without_why_keeps_its_reason_on_a_later_run() {
+  _nd_ws
+  local floors sentence="It is asked about because a sensitive signal tripped the check and it merged unchanged."
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 85 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 85 land "landed unchanged" true
+  _bk_gh_list '[{"number":85,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count "$sentence")" 1 || { echo "the card was not filed with its reason"; rm -rf "$T"; return 1; }
+  jq -c 'if .kind == "card" then del(.why) else . end' "$T/.cel/checkpoint/bundle.jsonl" > "$T/bundle.tmp" \
+    && mv -f "$T/bundle.tmp" "$T/.cel/checkpoint/bundle.jsonl" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "card" and has("why"))' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 0 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count "$sentence")" 1 || { echo "a later run dropped the reason the owner reads"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
 # leaves it, and his answer, as they were.
 test_risk_answered_card_is_not_rewritten_by_a_later_run() {
