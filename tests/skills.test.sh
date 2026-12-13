@@ -480,3 +480,24 @@ test_a_runtime_link_to_another_runtimes_folder_is_one_skill() {
   assert_eq "$(jq -r '.kind' <<< "$out")" "other" || return 1
   assert_contains "$(jq -r '.text' <<< "$out")" "One folder that two runtimes reach." || return 1
 }
+
+# A learned skill's SKILL.md records its provenance in x-omp-provenance (as omp's
+# manage_skill writes it, projects as a block list); the row and show carry those
+# projects and dates, not an empty list.
+test_a_learned_skill_carries_the_projects_and_dates_its_provenance_records() {
+  _sk_fixture
+  local out prov
+  mkdir -p "$HOME/.omp/agent/managed-skills/prov-one"
+  printf '%s\n' '---' 'name: prov-one' 'description: "A learned skill with provenance."' \
+    'x-omp-provenance:' '  generator: manage_skill' '  created: 2026-12-11T04:12:31.011Z' \
+    '  updated: 2026-12-12T09:00:00.000Z' '  sessions:' '    - 01a24d78-7fd5-723e-bb6c-650c54a80442' \
+    '  projects:' '    - /home/geoff/ws/plane/.cel/products/celestial/lead' '---' '' 'body' \
+    > "$HOME/.omp/agent/managed-skills/prov-one/SKILL.md"
+  out="$(_sk list --json)" || { echo "list failed"; return 1; }
+  prov="$(jq -c '.[] | select(.name == "prov-one") | .learned' <<< "$out")"
+  assert_eq "$(jq -r '.projects | join(",")' <<< "$prov")" "/home/geoff/ws/plane/.cel/products/celestial/lead" || return 1
+  assert_eq "$(jq -r '.created' <<< "$prov")" "2026-12-11T04:12:31Z" || return 1
+  assert_eq "$(jq -r '.updated' <<< "$prov")" "2026-12-12T09:00:00Z" || return 1
+  out="$(_sk show prov-one --json 2>&1)" || { echo "show prov-one refused: $out"; return 1; }
+  assert_eq "$(jq -r '.learned.projects | join(",")' <<< "$out")" "/home/geoff/ws/plane/.cel/products/celestial/lead" || return 1
+}

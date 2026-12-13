@@ -371,19 +371,33 @@ USED = {}
 CHANGED = []
 
 
-def description_of(md, st):
+def stamp_of(v):
+    """A provenance timestamp as cel writes them (UTC, to the second), or None."""
+    if isinstance(v, datetime.datetime):
+        if v.tzinfo is not None:
+            v = v.astimezone(datetime.timezone.utc)
+        return v.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return v if isinstance(v, str) else None
+
+
+def meta_of(md, st):
+    """The SKILL.md's description and its x-omp-provenance dates and projects, read once per version of the file."""
     stamp = [st.st_ino, st.st_size, st.st_mtime_ns]
     e = INDEX.get(md)
-    if isinstance(e, dict) and e.get("stamp") == stamp and isinstance(e.get("description"), str):
+    if isinstance(e, dict) and e.get("stamp") == stamp and isinstance(e.get("description"), str) and isinstance(e.get("prov"), dict):
         USED[md] = e
-        return e["description"]
+        return e
     fm = frontmatter(md)
     desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
-    e = {"stamp": stamp, "description": desc}
+    prov = fm.get("x-omp-provenance") if isinstance(fm.get("x-omp-provenance"), dict) else {}
+    projects = prov.get("projects") if isinstance(prov.get("projects"), list) else []
+    e = {"stamp": stamp, "description": desc,
+         "prov": {"created": stamp_of(prov.get("created")), "updated": stamp_of(prov.get("updated")),
+                  "projects": [p for p in projects if isinstance(p, str)]}}
     INDEX[md] = e
     USED[md] = e
     CHANGED.append(md)
-    return desc
+    return e
 
 
 def save_index(prune):
@@ -411,7 +425,8 @@ def row(rec, sets, created):
         st = os.stat(md)
     except OSError:
         return None
-    desc = description_of(md, st)
+    meta = meta_of(md, st)
+    desc, prov = meta["description"], meta["prov"]
     kind, scope, ws, product = rec["kind"], rec["scope"], rec["ws"], rec["product"]
     if kind in ("plane", "vendored"):
         loaded, wsl = ["every agent"], []
@@ -432,7 +447,8 @@ def row(rec, sets, created):
     changed = iso(st.st_mtime)
     learned = None
     if movable:
-        learned = {"created": created.get(rec["name"]) or changed, "updated": changed, "projects": []}
+        learned = {"created": prov["created"] or created.get(rec["name"]) or changed,
+                   "updated": prov["updated"] or changed, "projects": prov["projects"]}
     return {"name": rec["name"], "description": desc, "kind": kind, "scope": scope,
             "path": rec["folder"], "editable": movable, "deletable": movable, "scopable": movable,
             "loaded_by": loaded, "workspaces": wsl, "changed_at": changed, "bytes": st.st_size,
