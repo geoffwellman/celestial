@@ -919,6 +919,27 @@ _guard_names_forge_token() { # <command-or-path>
 }
 _GUARD_TOKEN_DENY='deny the forge API token (~/.config/cel/forge) is read by `cel pr`, `cel ci` and the land doors only - no agent reads, copies or writes it'
 
+# THE HERMES PEER TOKENS AND THE OWNER'S ~/.hermes ARE NOBODY'S TO READ. Each caller
+# holds its own A2A peer token at ~/.config/<alias>/hermes-a2a.token, and lib/hermes.sh
+# sends it to the Hermes box for `cel hermes` alone: an agent that read one could speak
+# to Hermes as that peer, whatever its alias. ~/.hermes is the owner's Hermes state on
+# this box. A tripwire, as the forge token's rule is: the name as written, with the quotes,
+# backslashes and $ the shell folds out of it ("hermes-a2a".token, hermes-a2a\.token). The
+# name is the token's file name (hermes-a2a.token) or a glob of it: the stem, an optional dot,
+# then one of * ? [ { - or any start of the file name (hermes-a2a.t, .to, .tok...). The branch and the
+# changelog fragment share the stem but not that spelling, and hermes-a2a-get.sh is another tool's.
+_guard_names_hermes_token() { # <command-or-path>
+  local re='hermes-a2a(\.tok|\.(t(o(k(e)?)?)?)?[*?[{]|[*?[{])' s="$1"
+  s="${s//[\"\'\\\$]/}"
+  [[ "$s" =~ $re ]]
+}
+_guard_names_hermes_home() { # <command-or-path>: ~/.hermes, or a folder in it, as the line spells it
+  local re='(^|[^A-Za-z0-9_.-])\.hermes(/|[[:space:]"'"'"';&|)]|$)'
+  [[ "$1" =~ $re ]]
+}
+_GUARD_HERMES_TOKEN_DENY='deny the Hermes A2A peer token (~/.config/<alias>/hermes-a2a.token) is read by `cel hermes` alone - no agent reads, copies or writes it; cel hermes send|get|list speak to Hermes for you'
+_GUARD_HERMES_HOME_DENY='deny ~/.hermes is the owner'"'"'s Hermes state, host-only - no agent reads, lists or copies it; cel hermes send|get|list speak to Hermes for you'
+
 # NOR DOES IT CALL THE CODE BEHIND `cel pr`, `cel ci`. lib/forge.sh's functions
 # (_forge_fj, _forge_fj_get, forge_pr_*, ...) carry the token to the forge
 # themselves, so an agent that sources the file and calls them reaches the
@@ -3579,6 +3600,8 @@ guard_classify() { # <role> <command>
   if [[ "$code" =~ [@?*+!]\( ]]; then _guard_extglob_protect "$code"; xg="$_GXP"; pcmd="$(_guard_lines "$xg")"; fi
   # Every role, `other` included (a reviewer stands outside any workspace).
   if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
+  if _guard_names_hermes_token "$raw"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_names_hermes_home "$raw"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
@@ -3808,6 +3831,8 @@ guard_classify_path() { # <role> <file_path>
 _guard_classify_write() { # <role> <file_path>, one spelling
   local role="$1" path="$2"
   if _guard_names_forge_token "$path"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
+  if _guard_names_hermes_token "$path"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_names_hermes_home "$path"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
@@ -3853,6 +3878,8 @@ guard_classify_read() { # <role> <file_path>
 _guard_read_refusal() { # <file_path>, one spelling -> 0 and _GRR, the refusal, when it may not be read
   _GRR=""
   if _guard_names_forge_token "$1"; then _GRR="$_GUARD_TOKEN_DENY"
+  elif _guard_names_hermes_token "$1"; then _GRR="$_GUARD_HERMES_TOKEN_DENY"
+  elif _guard_names_hermes_home "$1"; then _GRR="$_GUARD_HERMES_HOME_DENY"
   elif _guard_path_reaches_launch "$1"; then _GRR="$_GUARD_LAUNCH_TOKEN_DENY"
   elif _guard_path_reaches _guard_sandbox_key_path "$1"; then _GRR="$_GUARD_SANDBOX_DENY"
   elif _guard_path_reaches _guard_bridge_path "$1"; then _GRR="$_GUARD_BRIDGE_DENY"
