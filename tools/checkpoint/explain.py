@@ -32,7 +32,7 @@ SENSITIVE = ("money-", "privacy-", "access-", "data-", "msg-", "contract-", "shi
 # Files whose contents never go to the model: environment and secrets files (the checkpoint's
 # access-secrets names) and key files.
 SECRET_FILE = re.compile(r"(?:^|/)(?:\.env(?:\.[^/]*)?|\.dev\.vars[^/]*|[^/]+\.env|secrets?\.(?:ya?ml|json|toml)"
-                         r"|[^/]+\.(?:pem|key|p12|pfx)|id_[^/]*)$", re.I)
+                         r"|[^/]+\.(?:pem|key|p12|pfx)|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?)$", re.I)
 DIFF_HEADER = re.compile(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
 PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explain.txt")
 MAX_MEDIA = 12

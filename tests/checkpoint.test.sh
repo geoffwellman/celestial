@@ -2375,7 +2375,7 @@ test_risk_open_cards_are_read_five_a_run_and_none_waits_for_ever() {
   for n in 91 92 93 94 95 96 97; do _rk_call "$n" 2026-12-06T10:00:00Z block "$floors"; _nd_outcome "$n" land "landed unchanged" true; done
   _bk_gh_list '[]'
   _nd_seed_explanations
-  checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'is read from the forge on a later run')" 7 || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'could not be read from the forge')" 5 || { echo "a run read $(_bk_count 'could not be read from the forge') cards, not five"; rm -rf "$T"; return 1; }
@@ -2452,7 +2452,7 @@ test_risk_backfill_keeps_its_share_when_labelling_uses_the_whole_budget() {
   _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
   _bk_gh_list '[]'
   _nd_seed_explanations
-  checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'is read from the forge on a later run')" 1 || { echo "the card was not filed blank"; rm -rf "$T"; return 1; }
   # Labelling takes every second it is given, and its last read ran out of time.
   _checkpoint_outcomes() { _CK_LATE=1; while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
@@ -2478,8 +2478,8 @@ test_risk_second_workspaces_blank_card_is_filled_when_the_first_labelling_takes_
   _nd_seed_explanations; T="$T2"; _nd_seed_explanations; T="$T1"
   export CEL_REGISTRY="$T1/registry.yaml" CEL_CHECKPOINT_LABELS_BUDGET=30
   printf 'workspaces:\n  alpha: {path: "%s"}\n  beta: {path: "%s"}\n' "$T1" "$T2" > "$CEL_REGISTRY"
-  checkpoint_label_tick "$T1" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
-  checkpoint_label_tick "$T2" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T1" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T2" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
   assert_eq "$(_bk_count 'is read from the forge on a later run')" 2 || { echo "the cards were not filed blank"; rm -rf "$T1" "$T2"; return 1; }
   # The first workspace's labelling takes every second it is given, and its last read ran out of time.
   _checkpoint_outcomes() { _CK_LATE=1; while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
@@ -2976,7 +2976,7 @@ test_risk_card_without_a_link_files_nothing_until_the_forge_names_the_pr() {
   _rk_call 31 2026-11-01T10:00:00Z block "$floors" "[]" "" ""
   _nd_outcome 31 land "landed unchanged" true
   _nd_seed_explanations
-  checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
   assert_eq "$(_lb_decisions | jq length)" 0 || { echo "a card with no link was filed"; rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   d="$(_lb_decisions | jq -c '.[0]')"
@@ -3195,7 +3195,7 @@ test_risk_prompt_sends_an_id_source_file_and_withholds_an_ssh_key() {
 +export const idMap = 1;
 diff --git a/keys/id_ed25519 b/keys/id_ed25519
 +PRIVATE BODY LINE'
-  out="$(jq -nc --arg d "$diff" '{row: {title: "t", summary: "s", floors: []}, diff: $d, truncated: false}' \
+  out="$(jq -nc --arg d "$diff" '{row: {repo: "widget", pr: 7, head: "abc", title: "t", summary: "s", floors: []}, diff: $d, truncated: false}' \
     | python3 "$CEL_ROOT/tools/checkpoint/explain.py" prompt)"
   assert_contains "$out" "+export const idMap = 1;" || return 1
   case "$out" in *"PRIVATE BODY LINE"*) echo "an ssh key body was sent"; return 1 ;; esac
@@ -3204,14 +3204,14 @@ diff --git a/keys/id_ed25519 b/keys/id_ed25519
 
 # A SIGNAL DURING THE POST LEAVES NO HEADER FILE: the key's 0600 file is removed on TERM too.
 test_risk_triage_post_removes_its_key_file_on_a_signal() {
-  local P="$T/tmp" pid
+  local T P pid
+  T="$(mktemp -d)"; P="$T/tmp"
   mkdir -p "$P" "$T/bin"
   printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
-  set -m
-  ( export TMPDIR="$P" PATH="$T/bin:$PATH"; source "$CEL_ROOT/lib/checkpoint.sh"; printf '{}' | _triage_bearer_post 10 https://example.invalid/x sk-test-key ) >/dev/null 2>&1 &
+  CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
   pid=$!
-  set +m
-  sleep 1
-  kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-  assert_eq "$(ls -A "$P" | wc -l)" 0 || { echo "a header file was left behind: $(ls -A "$P")"; return 1; }
+  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && break; sleep 0.05; done
+  kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  local left; left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
+  assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
 }

@@ -132,12 +132,16 @@ _triage_post() { # <body on stdin>
 # THE BEARER KEY NEVER TRAVELS IN CURL'S ARGV (where ps would show it): the headers go in a mode-600 file
 # that curl reads with -H @file, removed as curl returns. Body on stdin; curl's status is returned.
 _triage_bearer_post() { # <seconds> <url> <key>
-  local hdr rc=0
-  hdr="$(mktemp)" || return 1
-  printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr"
-  curl -fsS --max-time "$1" -H "@$hdr" --data-binary @- "$2" 2>/dev/null || rc=$?
-  rm -f "$hdr"
-  return "$rc"
+  # A subshell, so its traps are its own: the header file goes on EXIT, and on the signals that end the post.
+  (
+    hdr="$(mktemp)" || exit 1
+    trap 'rm -f "$hdr"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr"
+    curl -fsS --max-time "$1" -H "@$hdr" --data-binary @- "$2" 2>/dev/null
+  )
 }
 
 # Score every message that has no cached rank, in ONE request. Reads JSON

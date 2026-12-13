@@ -425,7 +425,7 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
              '{kind: "explanation", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
              || c_warn "cel checkpoint: could not keep the explanation of $id in $file" >&2 ;;
         1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex="" ;;
-        2) _CK_LATE=1; _checkpoint_explain_failed "the labelling step ran out of time before $id was explained"; ex="" ;;
+        2) _CK_LATE=1; _checkpoint_explain_failed "a git read ran out of time before $id was explained"; ex="" ;;
         3) _CK_EXPLAIN_DOWN=1; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
         4) _checkpoint_explain_failed "the explanation model ran out of time on $id - the other calls are still tried"; ex="" ;;
       esac
@@ -1152,6 +1152,9 @@ _checkpoint_pr_url() { # <wsdir> <repo> <pr>
 # unanswered does not hold its calls back.
 _checkpoint_questions() { # <wsdir> <product> <file>
   local wsdir="$1" product="$2" file="$3" ws box open answered input plan labs asks askrows row title dfields id rc=0
+  # The ask path's reads (the title, first line, link and media a card needs) run on the EXPLANATION budget, not the
+  # labelling deadline: a labelling step always uses up its 60 seconds on outcomes, and a card needs these parts to be filed.
+  local _CK_DEADLINE="${_CK_EXPLAIN_UNTIL:-0}" _CK_LATE=""
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
