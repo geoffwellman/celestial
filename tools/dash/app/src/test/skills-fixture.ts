@@ -13,8 +13,7 @@ export const skill = (over: Partial<Skill> & Pick<Skill, "name">): Skill => ({
   loaded_by: ["every agent"],
   workspaces: [],
   changed_at: "2026-12-12T09:00:00.000Z",
-  bytes: 512,
-  learned: { created: "2026-12-01T10:00:00.000Z", updated: "2026-12-12T09:00:00.000Z", projects: [] },
+  learned: { created: "2026-12-01T10:00:00.000Z", projects: [] },
   set: null,
   ...over,
 })

@@ -250,10 +250,11 @@ while [ $# -gt 0 ]; do
 done
 echo "$url" >> "$STUB_LOG"
 case "$url" in
-  */good/SKILL.md) cp "$STUB_GOOD" "$out" ;;
-  */bad/SKILL.md) cp "$STUB_BAD" "$out" ;;
+  */good/SKILL.md) src="$STUB_GOOD" ;;
+  */bad/SKILL.md) src="$STUB_BAD" ;;
   *) exit 22 ;;
 esac
+if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi
 SH
   chmod +x "$T/stub/curl"
   export CEL_SKILLS_CURL="$T/stub/curl" STUB_LOG="$T/fetched.log" STUB_GOOD="$T/good-fixture.md" STUB_BAD="$T/bad-fixture.md"
@@ -504,4 +505,97 @@ test_a_learned_skill_carries_the_projects_and_dates_its_provenance_records() {
   assert_eq "$(jq -r '.updated' <<< "$prov")" "2026-12-12T09:00:00Z" || return 1
   out="$(_sk show prov-one --json 2>&1)" || { echo "show prov-one refused: $out"; return 1; }
   assert_eq "$(jq -r '.learned.projects | join(",")' <<< "$out")" "/home/geoff/ws/plane/.cel/products/celestial/lead" || return 1
+}
+
+# a1: a refused write touches nothing on disk. The 30-day trash prune runs only once
+# a write is going ahead, and a refused add leaves no .incoming file behind.
+test_a_refused_write_prunes_no_trash_and_leaves_no_incoming_file() {
+  _sk_fixture
+  local tr="$HOME/.local/share/cel/skills/trash" out
+  mkdir -p "$tr/ancient.1" && printf -- '---\nname: ancient\ndescription: Old.\n---\nold\n' > "$tr/ancient.1/SKILL.md"
+  printf '{"name":"ancient","epoch":1,"deleted_at":"1970-01-01T00:00:01Z","scope":"box"}' > "$tr/ancient.1.json"
+  printf -- '---\nname: ws-one\ndescription: Y.\n---\nz\n' > "$T/taken.md"
+  if out="$(_sk add --file "$T/taken.md" 2>&1)"; then echo "a taken name was added"; return 1; fi
+  [ -f "$tr/ancient.1.json" ] || { echo "a refused add pruned the trash: $out"; return 1; }
+  if out="$(_sk rm linear 2>&1)"; then echo "a plane skill was removed"; return 1; fi
+  [ -f "$tr/ancient.1.json" ] || { echo "a refused rm pruned the trash: $out"; return 1; }
+  printf -- '---\nname: broken\n---\n' > "$T/broken.md"
+  if out="$(_sk add --file "$T/broken.md" 2>&1)"; then echo "an invalid SKILL.md was added"; return 1; fi
+  ! ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { echo "a refused add left a .incoming file"; return 1; }
+}
+
+# a1: a trash note whose JSON does not read is kept, and the prune names it.
+test_a_trash_note_that_does_not_read_is_kept_and_named() {
+  _sk_fixture
+  local tr="$HOME/.local/share/cel/skills/trash" out
+  mkdir -p "$tr/broken.2" && printf -- '---\nname: broken\ndescription: B.\n---\nb\n' > "$tr/broken.2/SKILL.md"
+  printf '{not json' > "$tr/broken.2.json"
+  out="$(_sk rm ws-one 2>&1)" || { echo "rm refused: $out"; return 1; }
+  [ -f "$tr/broken.2.json" ] && [ -d "$tr/broken.2" ] || { echo "a trash note that does not read was deleted"; return 1; }
+  assert_contains "$out" "broken.2.json" || return 1
+}
+
+# a2: a delete stopped between its steps leaves the skill in place or a trash entry
+# that restore puts back. CEL_SKILLS_STOP_AT stops a write after a named step (under
+# the suite only): "noted" once the trash note is written, "moved" once the folder is.
+test_a_delete_stopped_between_its_steps_leaves_the_skill_or_a_restorable_entry() {
+  local step out
+  for step in noted moved; do
+    _sk_fixture
+    if out="$(CEL_SKILLS_STOP_AT=$step "$CEL_ROOT/bin/cel" skills rm ws-one 2>&1)"; then
+      echo "a delete stopped at $step finished: $out"; return 1
+    fi
+    [ -f "$T/alpha/skills/ws-one/SKILL.md" ] && continue
+    _sk restore ws-one >/dev/null 2>&1 \
+      || { echo "a delete stopped at $step left neither the skill nor a restorable entry"; return 1; }
+    [ -f "$T/alpha/skills/ws-one/SKILL.md" ] || { echo "restore after $step did not put ws-one back"; return 1; }
+  done
+}
+
+# a3: a URL whose response is over the cap is cut off when it passes the cap, even
+# with no Content-Length. The stub sends 20 caps (STUB_BYTES) and touches STUB_DONE
+# only if it sent all of it.
+test_a_url_over_the_size_cap_is_cut_off_even_when_the_server_sends_no_content_length() {
+  _sk_fixture
+  mkdir -p "$T/stub"
+  cat > "$T/stub/curl" <<'SH'
+#!/bin/bash
+out=""
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+yes "a line of a skill that never ends" | { if [ -n "$out" ]; then head -c "$STUB_BYTES" > "$out"; else head -c "$STUB_BYTES"; fi; } || exit 1
+touch "$STUB_DONE"
+SH
+  chmod +x "$T/stub/curl"
+  local out
+  if out="$(STUB_BYTES=$((20 * 262144)) STUB_DONE="$T/stub/done" CEL_SKILLS_CURL="$T/stub/curl" \
+      "$CEL_ROOT/bin/cel" skills add --url https://github.com/acme/skills/blob/main/skills/big/SKILL.md 2>&1)"; then
+    echo "an over-cap URL was added"; return 1
+  fi
+  assert_contains "$out" "larger than" || return 1
+  [ ! -e "$T/stub/done" ] || { echo "the fetch read the whole over-cap response (no Content-Length)"; return 1; }
+  [ ! -e "$HOME/.omp/agent/managed-skills/big" ] || { echo "a refused URL was written"; return 1; }
+}
+
+# a1: an add stopped by a signal while it fetches leaves no .incoming file behind. The stub
+# writes part of the body, says so, and hangs until the add is stopped.
+test_an_add_stopped_while_it_fetches_leaves_no_incoming_file() {
+  _sk_fixture
+  mkdir -p "$T/stub"
+  cat > "$T/stub/curl" <<'SH'
+#!/bin/bash
+printf -- '---\nname: half\n'
+touch "$STUB_STARTED"
+sleep 30
+SH
+  chmod +x "$T/stub/curl"
+  local pid i
+  # in its own process group, so the stop reaches the fetch too, as Ctrl-C in a terminal does
+  STUB_STARTED="$T/stub/started" CEL_SKILLS_CURL="$T/stub/curl" \
+    setsid "$CEL_ROOT/bin/cel" skills add --url https://github.com/acme/skills/blob/main/skills/half/SKILL.md >/dev/null 2>&1 &
+  pid=$!
+  for i in $(seq 1 50); do [ -e "$T/stub/started" ] && break; sleep 0.1; done
+  [ -e "$T/stub/started" ] || { kill -- "-$pid" 2>/dev/null; echo "the stub never started"; return 1; }
+  ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { kill -- "-$pid" 2>/dev/null; echo "no .incoming file while fetching (the test proves nothing)"; return 1; }
+  kill -TERM -- "-$pid"; wait "$pid" 2>/dev/null || true
+  ! ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { echo "an add stopped while fetching left a .incoming file"; return 1; }
 }

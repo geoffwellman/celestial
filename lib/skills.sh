@@ -107,16 +107,29 @@ _skills_audit() { # <verb> <name> [from_scope] [to_scope] [source_url]
     >> "$(_skills_home)/audit.jsonl"
 }
 
-# Trash older than 30 days goes, folder and sidecar together.
+# Trash older than 30 days goes, folder and note together. A note that does not read
+# is kept and named: it is the only record of what the trash holds, so a broken one is
+# for the owner to look at. Called only once a write is going ahead (never before a
+# refusal), so a refused write changes nothing.
 _skills_prune_trash() {
   local j cut ep
   cut=$(( $(date +%s) - 30 * 86400 ))
   for j in "$(_skills_home)"/trash/*.json; do
     [ -f "$j" ] || continue
-    ep="$(jq -r '.epoch // 0' "$j" 2>/dev/null || echo 0)"
-    [ "$ep" -lt "$cut" ] 2>/dev/null || continue
+    ep="$(jq -r 'if (.epoch | type) == "number" then .epoch else empty end' "$j" 2>/dev/null || true)"
+    if [ -z "$ep" ]; then
+      echo "cel skills: trash note $(basename -- "$j") does not read; kept - look at it, then delete it by hand" >&2
+      continue
+    fi
+    [ "$ep" -lt "$cut" ] || continue
     rm -rf -- "${j%.json}" "$j"
   done
+}
+
+# A write stops after a named step when CEL_SKILLS_STOP_AT names it: the suite's
+# crash test. It is never honoured outside the suite (cel_under_suite).
+_skills_stop_at() { # <step>
+  if [ "${CEL_SKILLS_STOP_AT:-}" = "$1" ] && cel_under_suite; then exit 99; fi
 }
 
 _skills_wsdir() { # <ws> -> its directory (registered, with a workspace.yaml)
@@ -734,7 +747,6 @@ _skills_rm() {
 _skills_rm_locked() { # <name>...
   local n row kind set_name folder scope ep trash at
   local -a rows=()
-  _skills_prune_trash
   # Every name is checked before anything moves: one refusal moves none.
   for n in "$@"; do
     row="$(_skills_one "$n")" || exit 1
@@ -748,6 +760,7 @@ _skills_rm_locked() { # <name>...
     esac
     rows+=("$row")
   done
+  _skills_prune_trash
   trash="$(_skills_home)/trash"
   mkdir -p "$trash" || _skills_die "" "cel skills rm: could not make the trash - nothing deleted"
   local -a moved=()
@@ -755,14 +768,20 @@ _skills_rm_locked() { # <name>...
     n="$(jq -r '.name' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"; scope="$(jq -r '.scope' <<< "$row")"
     ep="$(date +%s)"
     while [ -e "$trash/$n.$ep" ] || [ -e "$trash/$n.$ep.json" ]; do ep=$((ep + 1)); done
+    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # The note goes first. A stop after it leaves the skill in place (restore skips a
+    # note with no folder); a stop after the move leaves a folder restore can put back.
+    jq -nc --arg name "$n" --argjson epoch "$ep" --arg at "$at" --arg scope "$scope" \
+      '{name: $name, epoch: $epoch, deleted_at: $at, scope: $scope}' > "$trash/$n.$ep.json" \
+      || _skills_die "$n" "cel skills rm $n: could not write its trash note - nothing deleted"
+    _skills_stop_at noted
     if ! mv -- "$folder" "$trash/$n.$ep"; then
+      rm -f -- "$trash/$n.$ep.json"
       [ "${#moved[@]}" -gt 0 ] || _skills_die "$n" "cel skills rm $n: could not move it - nothing deleted"
       _skills_die "$n" "cel skills rm $n: could not move it - $(IFS=', '; echo "${moved[*]}") went to trash before it (cel skills restore <name> puts each back); $n and the rest are untouched"
     fi
     moved+=("$n")
-    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    jq -nc --arg name "$n" --argjson epoch "$ep" --arg at "$at" --arg scope "$scope" \
-      '{name: $name, epoch: $epoch, deleted_at: $at, scope: $scope}' > "$trash/$n.$ep.json"
+    _skills_stop_at moved
     _skills_audit rm "$n" "$scope" trash
     _skills_refresh "$(_skills_scope_ws "$scope")"
     _skills_done "$n" "$scope" "$trash/$n.$ep" "moved $n to trash; cel skills restore $n puts it back (trash is pruned after 30 days)"
@@ -787,9 +806,9 @@ _skills_restore() {
 
 _skills_restore_locked() { # <name>
   local n="$1" j best="" bestep=-1 ep scope rows target parent
-  _skills_prune_trash
   for j in "$(_skills_home)"/trash/*.json; do
-    [ -f "$j" ] || continue
+    [ -f "$j" ] && [ -d "${j%.json}" ] || continue   # a note with no folder names nothing
+    jq -e '(.epoch | type) == "number"' "$j" >/dev/null 2>&1 || continue
     [ "$(jq -r '.name' "$j" 2>/dev/null)" = "$n" ] || continue
     ep="$(jq -r '.epoch' "$j")"
     if [ "$ep" -gt "$bestep" ]; then best="$j"; bestep="$ep"; fi
@@ -803,6 +822,7 @@ _skills_restore_locked() { # <name>
   parent="${target%%$'\t'*}"
   mkdir -p "$parent" || _skills_die "$n" "cel skills restore $n: could not make $parent - nothing restored"
   [ ! -e "$parent/$n" ] || _skills_die "$n" "cel skills restore $n: $parent/$n exists - nothing restored"
+  _skills_prune_trash
   mv -- "${best%.json}" "$parent/$n" || _skills_die "$n" "cel skills restore $n: could not move it back - nothing restored"
   rm -f -- "$best"
   _skills_audit restore "$n" trash "$scope"
@@ -831,7 +851,6 @@ _skills_scope() {
 
 _skills_scope_locked() { # <name> <scope>
   local n="$1" row kind from folder target parent res
-  _skills_prune_trash
   row="$(_skills_one "$n")" || exit 1
   kind="$(jq -r '.kind' <<< "$row")"; from="$(jq -r '.scope' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"
   case "$kind" in
@@ -844,6 +863,7 @@ _skills_scope_locked() { # <name> <scope>
   [ "$to" != "$from" ] || _skills_die "$n" "cel skills scope $n: it is already $from - nothing moved"
   [ ! -e "$parent/$n" ] || _skills_die "$n" "cel skills scope $n: $parent/$n exists - nothing moved"
   res="$(_skills_checked "$folder/SKILL.md" "$n")" || exit 1
+  _skills_prune_trash
   mkdir -p "$parent" || _skills_die "$n" "cel skills scope $n: could not make $parent - nothing moved"
   mv -- "$folder" "$parent/$n" || _skills_die "$n" "cel skills scope $n: could not move it - nothing moved"
   _skills_audit scope "$n" "$from" "$to"
@@ -877,6 +897,10 @@ _skills_add() {
   _skills_scope_target "$scope" >/dev/null || exit 1
   mkdir -p "$(_skills_home)" || _skills_die "" "cel skills add: could not make the skills folder - nothing written"
   inc="$(_skills_home)/.incoming.$$"
+  # the download is removed however the add ends, a signal during the fetch or check included
+  # shellcheck disable=SC2064 # the path is fixed now, on purpose
+  trap "rm -f -- $(printf '%q' "$inc")" EXIT
+  trap 'exit 130' INT TERM HUP
   if [ -n "$file" ]; then
     [ -f "$file" ] || _skills_die "" "cel skills add: $file is not a file - nothing written"
     cp -- "$file" "$inc" || _skills_die "" "cel skills add: could not read $file - nothing written"
@@ -898,7 +922,7 @@ _skills_add() {
     fi
     return 0
   fi
-  _skills_lock _skills_add_locked "$inc" "$name" "$scope" "$url"
+  _skills_lock _skills_add_locked "$inc" "$name" "$scope" "$url" || { rm -f -- "$inc"; exit 1; }
   rm -f -- "$inc"
 }
 
@@ -923,22 +947,27 @@ _skills_fetch() { # <url> <out>
   esac
   [[ "$raw" == */SKILL.md ]] || _skills_die "" "cel skills add: that URL is not a SKILL.md or its folder - nothing written"
   if [ -n "${CEL_SKILLS_CURL:-}" ] && cel_under_suite; then curl="$CEL_SKILLS_CURL"; fi
-  if ! "$curl" -fsSL --proto '=https' --tlsv1.2 --max-time 30 --max-filesize "$_SKILLS_MAX_BYTES" \
-      -o "$out" "$raw" 2>/dev/null; then
-    rm -f -- "$out"; _skills_die "" "cel skills add: could not fetch $raw - nothing written"
-  fi
+  # The body is read through a pipe that stops one byte past the cap, so an over-cap
+  # response is cut off as it passes the cap, with or without a Content-Length (curl's
+  # --max-filesize reads only that). The size is checked first: the cut makes curl fail.
+  local fetched=1
+  ( set -o pipefail; "$curl" -fsSL --proto '=https' --tlsv1.2 --max-time 30 --max-filesize "$_SKILLS_MAX_BYTES" \
+      "$raw" 2>/dev/null | head -c "$((_SKILLS_MAX_BYTES + 1))" > "$out" ) || fetched=0
   if [ "$(wc -c < "$out")" -gt "$_SKILLS_MAX_BYTES" ]; then
     rm -f -- "$out"; _skills_die "" "cel skills add: $raw is larger than $_SKILLS_MAX_BYTES bytes - nothing written"
+  fi
+  if [ "$fetched" = 0 ]; then
+    rm -f -- "$out"; _skills_die "" "cel skills add: could not fetch $raw - nothing written"
   fi
 }
 
 _skills_add_locked() { # <incoming> <name> <scope> <url>
   local inc="$1" n="$2" scope="$3" url="$4" target parent folder tmp to
-  _skills_prune_trash
   [ "$(_skills_catalog find "$n" | jq 'length')" = 0 ] \
     || _skills_die "$n" "cel skills add: $n is taken ($(_skills_catalog find "$n" | jq -r '[.[].scope] | join(", ")')) - nothing written"
   target="$(_skills_scope_target "$scope")" || exit 1
   parent="${target%%$'\t'*}"; to="${target#*$'\t'}"
+  _skills_prune_trash
   folder="$parent/$n"
   mkdir -p "$parent" || _skills_die "$n" "cel skills add: could not make $parent - nothing written"
   mkdir -- "$folder" 2>/dev/null || _skills_die "$n" "cel skills add: $folder exists - nothing written"
@@ -976,7 +1005,6 @@ _skills_set() { # on|off <set> --ws <ws>
 
 _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
   local onoff="$1" set="$2" ws="$3" wsdir="$4" cur new has tmp
-  _skills_prune_trash
   cur="$(_yqr -c '.skill_sets // []' "$wsdir/workspace.yaml")" \
     || _skills_die "$set" "cel skills set-$onoff: could not read $ws's workspace.yaml - nothing written"
   has="$(jq --arg s "$set" 'index($s) != null' <<< "$cur")"
@@ -987,6 +1015,7 @@ _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
     [ "$has" = true ] || { _skills_done "$set" "workspace:$ws" "$wsdir" "$set is already off in $ws - nothing changed"; return 0; }
     new="$(jq -c --arg s "$set" 'map(select(. != $s))' <<< "$cur")"
   fi
+  _skills_prune_trash
   tmp="$(mktemp "$wsdir/.workspace.yaml.XXXXXX")" \
     || _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml - nothing written"
   if ! yq -y --argjson s "$new" '.skill_sets = $s' "$wsdir/workspace.yaml" > "$tmp" \

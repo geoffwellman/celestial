@@ -16,12 +16,17 @@ _sk_boot() {
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/state" "$T/home" "$T/inbox"
   export SKILLS_STATE="$T/state"
+  [ -z "${SK_SLOW:-}" ] || printf '%s' "$SK_SLOW" > "$T/state/slow"
+  export CEL_DASH_STATE_DIR="$T/dash-state"
+  [ -z "${SK_SAVED:-}" ] || { mkdir -p "$T/dash-state"; printf '%s' "$SK_SAVED" > "$T/dash-state/dash-skills-feed.json"; }
   cat >"$T/bin/cel" <<'STUB'
 #!/usr/bin/env bash
 # a stub cel: logs each call, copies a --file, answers `skills` verbs from $SKILLS_STATE
 printf '%s\n' "$*" >> "$SKILLS_STATE/calls.log"
 [ "$1" = skills ] || { printf '[]'; exit 0; }
 shift
+# list and sets read their state when called, then answer after the slow delay, as a slow cel does
+case "$1" in list|sets) snap="$(cat "$SKILLS_STATE/$1.json")"; [ -f "$SKILLS_STATE/slow" ] && sleep "$(cat "$SKILLS_STATE/slow")"; printf '%s' "$snap"; exit 0 ;; esac
 verb="$1"; file=""; prev=""
 for a in "$@"; do [ "$prev" = --file ] && file="$a"; prev="$a"; done
 [ -n "$file" ] && cp "$file" "$SKILLS_STATE/file.copy"
@@ -45,6 +50,8 @@ case "$verb" in
 esac
 STUB
   chmod +x "$T/bin/cel"
+  # SK_YQ_SLOW: the registry read (yq) sleeps before it answers, as a cold or busy box's would
+  [ -z "${SK_YQ_SLOW:-}" ] || { printf '#!/bin/bash\nsleep %s\nexec %s "$@"\n' "$SK_YQ_SLOW" "$(command -v yq)" > "$T/bin/yq"; chmod +x "$T/bin/yq"; }
   cat >"$T/state/list.json" <<'JSON'
 [{"name":"widget-review","description":"Reviews a widget pull request","kind":"learned","scope":"box","path":"/x/widget-review/SKILL.md","editable":true,"deletable":true,"scopable":true,"loaded_by":["every agent"],"workspaces":[],"changed_at":"2026-12-12T09:00:00Z","bytes":512,"learned":null,"set":null},
 {"name":"tidy-tips","description":"A tip from the tidy set","kind":"set","scope":"workspace:alpha","path":"/x/tidy-tips/SKILL.md","editable":false,"deletable":false,"scopable":false,"loaded_by":["agents in alpha"],"workspaces":["alpha"],"changed_at":null,"bytes":10,"learned":null,"set":"tidy-set"}]
@@ -196,19 +203,121 @@ test_every_skills_post_needs_the_csrf_token() {
     assert_eq "$(_sk_post "$verb" '{"name":"widget-review","path":"/x/widget-review/SKILL.md","rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}' -H 'x-cel-csrf: wrong-token-wrong-token-wrong-token')" "403"
   done
   assert_eq "$(_sk_post rm '{"rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}]}' -H "x-cel-csrf: $TOKEN" -H 'Host: evil.example')" "403"
-  assert_not_contains "$(_sk_calls)" "skills "
+  assert_not_contains "$(_sk_calls | grep -v -e '^skills list --json$' -e '^skills sets --json$')" "skills " || return 1
   _sk_down
 }
 
-# The list is read once for every ask within its TTL; a change drops it, so the next ask sees the change.
-test_the_list_is_read_once_per_ttl_and_a_change_drops_it() {
-  _sk_boot
-  local feed
-  for _ in 1 2 3; do curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/skills"; done
-  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "1"
-  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
+# A saved copy of the skills feed as the dashboard writes it: the build it came from (_sk_ver),
+# when it was read, and the feed. One skill named $2 stands in for the list.
+_sk_ver() { printf '%s+%s#2' "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" "$(git -C "$CEL_ROOT" rev-parse HEAD)"; }
+_sk_saved_copy() { # <cel version> <skill name>
+  jq -nc --arg v "$1" --arg n "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
+    '{cel_version: $v, read_at: $at, feed: {skills: [{name: $n, description: "A saved skill.", kind: "learned", scope: "box", path: ("/x/" + $n), editable: true, deletable: true, scopable: true, loaded_by: ["every omp agent"], workspaces: [], changed_at: null, learned: null, set: null}], sets: [], error: null}}'
+}
+
+# A start with a saved copy listens at once and serves that copy at once, with its read
+# time, while a slow cel reads the list in the background.
+test_a_start_with_a_saved_copy_listens_and_answers_at_once_with_a_slow_cel() {
+  local ver saved t0 ms tt
+  ver="$(_sk_ver)"
+  saved="$(_sk_saved_copy "$ver" saved-one)"
+  t0="$(date +%s%N)"
+  SK_SAVED="$saved" SK_SLOW=3 _sk_boot
+  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [ "$ms" -lt 1000 ] || { echo "the start took ${ms} ms with a saved copy (it waits on cel)"; return 1; }
+  tt="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$tt" 'BEGIN { exit !(t < 1) }' || { echo "the first open took ${tt}s"; return 1; }
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "saved-one" || return 1
+  _sk_down
+}
+
+# The background read replaces the saved copy: the first ask answers the saved list,
+# and a later ask shows the list cel reads.
+test_the_background_read_replaces_a_saved_copy_and_a_later_ask_shows_it() {
+  local ver saved i feed
+  ver="$(_sk_ver)"
+  saved="$(_sk_saved_copy "$ver" saved-one)"
+  SK_SAVED="$saved" SK_SLOW=2 _sk_boot
   feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
-  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "2"
-  assert_eq "$(jq -r '.skills | length' <<<"$feed")" "2"
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' <<<"$feed")" "saved-one" || return 1
+  for i in $(seq 1 40); do
+    feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+    [ "$(jq -r '.skills | map(.name) | join(",")' <<<"$feed")" = "widget-review,tidy-tips" ] && break
+    sleep 0.25
+  done
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' <<<"$feed")" "widget-review,tidy-tips" || return 1
+  _sk_down
+}
+
+# A saved copy that does not read is not served: the start still listens at once, and
+# the first ask waits for the read, as a start with no copy does.
+test_a_corrupt_saved_copy_is_not_served_and_the_start_still_listens_at_once() {
+  local t0 ms
+  t0="$(date +%s%N)"
+  SK_SAVED='{"cel_version":' SK_SLOW=3 _sk_boot
+  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [ "$ms" -lt 1000 ] || { echo "the start took ${ms} ms with a corrupt copy (it waits on cel)"; return 1; }
+  curl -s -m 20 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+  assert_eq "$(jq -r '.skills | length' "$T/body")" "0" || return 1
+  jq -e '.loading | index("skills") != null' "$T/body" >/dev/null || { echo "the first ask did not wait for the read"; return 1; }
+  _sk_down
+}
+
+# A saved copy keeps the workspace list it was read with: while the registry is still
+# answering, the first ask shows that list and names no loading workspace.
+test_a_saved_copy_serves_its_workspace_list_while_the_registry_is_slow() {
+  local ver saved feed tt
+  ver="$(_sk_ver)"
+  saved="$(_sk_saved_copy "$ver" saved-one | jq -c '.feed.workspaces = [{name: "alpha", products: ["widget"]}]')"
+  SK_SAVED="$saved" SK_YQ_SLOW=4 _sk_boot
+  tt="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$tt" 'BEGIN { exit !(t < 0.5) }' || { echo "the first ask took ${tt}s with a saved copy (it waits on the registry)"; return 1; }
+  feed="$(cat "$T/body")"
+  assert_eq "$(jq -c '.workspaces' <<<"$feed")" '[{"name":"alpha","products":["widget"]}]' || return 1
+  assert_eq "$(jq -c '.loading' <<<"$feed")" "[]" || return 1
+  _sk_down
+}
+
+# A copy another build wrote is not served: a copy keyed by the release tag alone (the same
+# for every build on main) waits for the read, as a start with no copy does.
+test_a_saved_copy_from_another_build_is_not_served() {
+  local saved
+  saved="$(_sk_saved_copy "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" saved-one)"
+  SK_SAVED="$saved" SK_SLOW=3 _sk_boot
+  curl -s -m 20 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "" || { echo "a copy from another build was served"; return 1; }
+  _sk_down
+}
+
+# The ask after a change shows the change: the page reloads the list as soon as a change
+# answers, and a list from before the change is never its answer.
+test_the_ask_after_a_change_shows_the_change() {
+  _sk_boot
+  local i
+  for i in $(seq 1 20); do
+    curl -s -m 20 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+    [ "$(jq -r '.loading | length' "$T/body")" = 0 ] && break; sleep 0.2
+  done
+  assert_eq "$(jq -r '.sets[0].workspaces_on | join(",")' "$T/body")" "alpha" || return 1
+  echo 1 > "$T/state/slow"
+  # cel writes the change before it answers
+  printf '%s\n' '[{"set":"tidy-set","skills":["tidy-tips"],"workspaces_on":[]}]' > "$T/state/sets.json"
+  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200" || return 1
+  curl -s -m 20 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+  assert_eq "$(jq -r '.sets[0].workspaces_on | length' "$T/body")" "0" || { echo "the ask after the change showed the list from before it"; return 1; }
+  _sk_down
+}
+
+# A read that was already running when a change landed is not kept: the ask after the
+# change shows the change, and the saved copy holds it too.
+test_a_read_running_when_a_change_lands_is_not_kept_or_saved() {
+  SK_SLOW=2 _sk_boot
+  curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+  # the start's read took its snapshot before this change and is still sleeping
+  printf '%s\n' '[{"set":"tidy-set","skills":["tidy-tips"],"workspaces_on":[]}]' > "$T/state/sets.json"
+  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200" || return 1
+  curl -s -m 30 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
+  assert_eq "$(jq -r '.sets[0].workspaces_on | length' "$T/body")" "0" || { echo "the ask after the change showed the read from before it"; return 1; }
+  assert_eq "$(jq -r '.feed.sets[0].workspaces_on | length' "$T/dash-state/dash-skills-feed.json")" "0" || { echo "the saved copy holds the list from before the change"; return 1; }
   _sk_down
 }

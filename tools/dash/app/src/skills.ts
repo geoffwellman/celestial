@@ -36,8 +36,7 @@ export interface Skill {
   loaded_by: string[]
   workspaces: string[]
   changed_at: string | null
-  bytes: number
-  learned: { created: string | null; updated: string | null; projects: string[] } | null
+  learned: { created: string | null; projects: string[] } | null
   set: string | null
 }
 

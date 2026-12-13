@@ -66,10 +66,13 @@ beforeEach(() => {
 const open = async (path = "/skills") => {
   history.replaceState(null, "", path)
   render(<App />)
-  return screen.findByRole("table", { name: "Skills" })
+  return screen.findByRole("list", { name: "Skills" })
 }
-const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement
-const rowNames = () => screen.queryAllByRole("rowheader").map((h) => h.textContent)
+const rowsOf = () => {
+  const list = screen.queryByRole("list", { name: "Skills" })
+  return list ? within(list).queryAllByRole("listitem") : []
+}
+const rowNames = () => rowsOf().map((r) => within(r).getByRole("button").textContent)
 const posts = (verb: string) => posted.filter((p) => p.verb === verb)
 const dialog = () => screen.getByRole("alertdialog")
 const pathOf = (name: string) => `/home/alpha/.omp/agent/managed-skills/${name}/SKILL.md`
@@ -81,7 +84,7 @@ test("the Skills screen is in the navigation after Accounts and loads the list f
   expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeInTheDocument()
 })
 
-test("every kind and every place a skill is loaded is listed, in cel's words", async () => {
+test("every row shows its name, its kind and when it changed, and never where it is loaded", async () => {
   await open()
   const expected: [string, string, string][] = [
     ["widget-review", "Learned", "every agent"],
@@ -95,22 +98,35 @@ test("every kind and every place a skill is loaded is listed, in cel's words", a
     ["shared-helper", "Other", "another tool's agents"],
   ]
   for (const [name, kind, loaded] of expected) {
-    const cells = within(rowOf(name)).getAllByRole("cell").map((c) => c.textContent)
-    expect(cells[2], `${name} kind`).toBe(kind)
-    expect(cells[3], `${name} loaded by`).toBe(loaded)
+    const row = screen.getByRole("button", { name }).closest("li") as HTMLElement
+    expect(within(row).getByText(new RegExp(`^${kind} · `)), `${name} kind and age`).toBeInTheDocument()
+    expect(row.textContent, `${name} loaded by`).not.toContain(loaded)
+  }
+})
+
+test("the open skill's pane says where it is loaded", async () => {
+  await open()
+  const user = userEvent.setup()
+  for (const [name, loaded] of [
+    ["widget-review", "every agent"],
+    ["tidy-tips", "agents in alpha"],
+  ]) {
+    await user.click(screen.getByRole("button", { name }))
+    const pane = await screen.findByRole("complementary", { name: "Selected skill" })
+    expect(within(pane).getByText("Loaded by").nextElementSibling).toHaveTextContent(loaded)
   }
 })
 
 test("search finds a skill by a word of its name or of its description, across every row", async () => {
   feed = bigFeed()
-  const table = await open()
+  await open()
   const search = screen.getByRole("textbox", { name: "Search skills" })
   fireEvent.input(search, { target: { value: "lanterns" } })
   expect(rowNames()).toEqual(["deep-needle"])
   fireEvent.input(search, { target: { value: "generated 0100" } })
   expect(rowNames()).toEqual(["skill-0100"])
   fireEvent.input(search, { target: { value: "deep" } })
-  expect(within(table).getAllByRole("row")).toHaveLength(2)
+  expect(rowNames()).toEqual(["deep-needle"])
 }, 20000)
 
 test("the kind and loaded-by filters narrow the list, and All with Anywhere restores it", async () => {
@@ -135,8 +151,8 @@ test("the kind and loaded-by filters narrow the list, and All with Anywhere rest
 
 test("a list of 1,600 skills draws one page, and search still reaches a row beyond it", async () => {
   feed = bigFeed()
-  const table = await open()
-  expect(within(table).getAllByRole("row").length).toBeLessThanOrEqual(201)
+  const list = await open()
+  expect(within(list).getAllByRole("listitem").length).toBeLessThanOrEqual(200)
   expect(screen.getByRole("button", { name: /Show 200 more/ })).toBeInTheDocument()
   fireEvent.input(screen.getByRole("textbox", { name: "Search skills" }), { target: { value: "needle" } })
   expect(rowNames()).toEqual(["deep-needle"])
@@ -169,7 +185,7 @@ test("two places holding one name are told apart by their folder, and a change g
   })
   await open()
   const user = userEvent.setup()
-  const workspaceRow = screen.getAllByRole("row").find((r) => within(r).queryByText(workspacePath)) as HTMLElement
+  const workspaceRow = rowsOf().find((r) => within(r).queryByText(workspacePath)) as HTMLElement
   expect(workspaceRow).toBeDefined()
   await user.click(within(workspaceRow).getByRole("button", { name: "widget-review" }))
   expect(await screen.findByLabelText("SKILL.md text")).toHaveTextContent("Steps for widget-review.")

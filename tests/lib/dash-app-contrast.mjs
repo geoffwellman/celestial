@@ -21,12 +21,43 @@ import { measure } from './dash-contrast.mjs';
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIDTH = 1440;
-// the Skills list and its open skill's pane are measured for overlap at this size
-const SHORT = { width: 1365, height: 768 };
+
 
 const drawer = `document.querySelector('[data-slot=drawer-content][data-open]')`;
-// the Skills list's visible box and its open skill's pane, read in the browser: the pane never covers the list, and it paints its own surface
-const SKILLS_LAYOUT = `(() => { const box = (e) => e.getBoundingClientRect(); const pane = document.querySelector('.sk-detail'), list = document.querySelector('.sk-list'), table = document.querySelector('table[aria-label=Skills]'); if (!pane || !list || !table) return null; const p = box(pane), l = box(list), t = box(table); const clips = getComputedStyle(list).overflowX !== 'visible'; const s = clips ? { left: Math.max(t.left, l.left), right: Math.min(t.right, l.right), top: Math.max(t.top, l.top), bottom: Math.min(t.bottom, l.bottom) } : { left: t.left, right: t.right, top: t.top, bottom: t.bottom }; return { viewport: innerWidth, pane: { left: p.left, right: p.right, top: p.top, bottom: p.bottom }, list: { left: l.left, right: l.right, top: l.top, bottom: l.bottom }, shownTable: s, overlap: s.left < p.right && s.right > p.left && s.top < p.bottom && s.bottom > p.top, paneBackground: getComputedStyle(pane).backgroundColor, listOverflowX: getComputedStyle(list).overflowX }; })()`;
+// the Skills rows and the open skill's pane, read in the browser. Each row: its name whole (not clipped or clamped), Kind and
+// changed on the name's first line, the description under the name, clamped to two lines and over 60% of the row's width, and
+// no Loaded by (the pane has it). The list never runs under the pane.
+const loadedByName = () => Object.fromEntries(JSON.parse(readFileSync(join(fixDir, 'skills.json'), 'utf8')).skills.map((s) => [s.name, s.loaded_by.join(', ')]));
+const skillsLayout = (loaded) => `(() => {
+  const box = (e) => e.getBoundingClientRect();
+  const pane = document.querySelector('.sk-detail'), list = document.querySelector('.sk-list');
+  if (!pane || !list) return null;
+  const p = box(pane), l = box(list), lineHeight = (e) => parseFloat(getComputedStyle(e).lineHeight) || parseFloat(getComputedStyle(e).fontSize) * 1.2;
+  const lines = (e) => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].filter((x) => x.height > 0).map((x) => Math.round(x.top))).size; };
+  const loaded = ${JSON.stringify(loaded)};
+  const rows = [...list.querySelectorAll('.sk-open')].map((btn) => {
+    const row = btn.closest('tr, li'), name = btn.querySelector('.sk-name-text'), desc = row.querySelector('.sk-clamp'), meta = row.querySelector('.sk-meta');
+    const r = box(row), b = box(btn), text = btn.textContent.trim(), words = loaded[text];
+    return { name: text, height: r.height, widthFits: r.width <= list.clientWidth + 1,
+      shown: { left: Math.max(r.left, l.left), right: Math.min(r.right, l.right), top: Math.max(r.top, l.top), bottom: Math.min(r.bottom, l.bottom) },
+      nameLines: lines(name), nameClipped: name.scrollWidth > name.clientWidth + 1,
+      nameClamped: getComputedStyle(name).getPropertyValue('-webkit-line-clamp') !== 'none',
+      descLines: desc ? Math.round(box(desc).height / lineHeight(desc)) : 0,
+      descShare: desc ? box(desc).width / r.width : 0,
+      descBelowName: !!desc && box(desc).top >= b.bottom - 1,
+      metaOnFirstLine: !!meta && box(meta).top >= b.top - 2 && box(meta).top < b.top + lineHeight(name) && box(meta).right <= r.right + 1,
+      loadedInRow: words !== undefined && row.textContent.includes(words) };
+  });
+  return { viewport: innerWidth, overlap: rows.some((x) => x.shown.left < p.right && x.shown.right > p.left && x.shown.top < p.bottom && x.shown.bottom > p.top),
+    listFits: rows.every((x) => x.widthFits), paneBackground: getComputedStyle(pane).backgroundColor, listOverflowX: getComputedStyle(list).overflowX, rows };
+})()`;
+// the Skills layout views at each width; the open skill is scrolled into view first
+const skillsOpen = (width, height) => ({ view: `skills-open-${width}`, path: '/skills', width, height,
+  ready: `document.querySelector('.sk-list .sk-open')`,
+  open: `(() => { window.scrollTo(0, document.body.scrollHeight); const b = [...document.querySelectorAll('.sk-list .sk-open')].find((x) => x.textContent === 'widget-review'); b.scrollIntoView({ block: 'center' }); b.click(); })()`,
+  opened: `document.querySelector('[aria-label="SKILL.md text"]')`, layout: true });
+// the first draw of the rows after the feed's JSON arrives: performance.now at each (headless Chrome)
+const RENDER_HOOK = `(() => { window.__feedAt = null; window.__rowsAt = null; const f = window.fetch.bind(window); window.fetch = (input, init) => f(input, init).then((r) => { if (String(input).endsWith('/api/v2/skills') && window.__feedAt === null) r.clone().json().then(() => { window.__feedAt = performance.now(); }); return r; }); let n = 0; const look = () => { if (document.querySelector('.sk-list .sk-open')) requestAnimationFrame(() => { window.__rowsAt = performance.now(); }); else if (++n < 6000) requestAnimationFrame(look); }; document.addEventListener('DOMContentLoaded', look); })()`;
 // CONTRAST_ONLY names the views to measure; unset, every view is measured
 const ONLY = process.env.CONTRAST_ONLY ? process.env.CONTRAST_ONLY.split(',') : null;
 // path, what shows it is drawn, what to do first, what to measure
@@ -54,13 +85,13 @@ const VIEWS = [
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
     open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
     opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
-  { view: 'skills', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')` },
-  { view: 'skills-open', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
-    open: `[...document.querySelectorAll('table[aria-label=Skills] tbody th button')].find((b) => b.textContent === 'widget-review').click()`, opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
-  { view: 'skills-open-1365', path: '/skills', ...SHORT, ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
-    open: `(() => { window.scrollTo(0, document.body.scrollHeight); const b = [...document.querySelectorAll('table[aria-label=Skills] tbody th button')].find((x) => x.textContent === 'widget-review'); b.scrollIntoView({ block: 'center' }); b.click(); })()`,
-    opened: `document.querySelector('[aria-label="SKILL.md text"]')`, layout: true },
-  { view: 'skills-add', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+  { view: 'skills', path: '/skills', width: 1512, height: 900, ready: `document.querySelector('.sk-list .sk-open')` },
+  { view: 'skills-open', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
+    open: `[...document.querySelectorAll('.sk-list .sk-open')].find((b) => b.textContent === 'widget-review').click()`, opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
+  skillsOpen(1365, 768),
+  skillsOpen(1512, 900),
+  skillsOpen(1920, 1080),
+  { view: 'skills-add', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
     open: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a skill').click()`,
     opened: `document.querySelector('[role=dialog]')`, scope: '[role=dialog]' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
@@ -93,6 +124,7 @@ const main = async () => {
     };
     await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
     await send('Page.enable'); await send('Runtime.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: RENDER_HOOK });
     const ev = async (expr) => {
       const r = (await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result;
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -119,7 +151,8 @@ const main = async () => {
         }
         await sleep(700);
         // read before the page is stretched to its full height, so the pane and the list are as a user sees them
-        const layout = v.layout ? await ev(SKILLS_LAYOUT) : undefined;
+        const render = await ev(`({ feedAt: window.__feedAt ?? null, rowsAt: window.__rowsAt ?? null })`);
+        const layout = v.layout ? await ev(skillsLayout(loadedByName())) : undefined;
         const { height } = (await send('Page.getLayoutMetrics')).result.cssContentSize;
         await fit(Math.min(Math.ceil(height), 8000), v.width ?? WIDTH);
         await sleep(300);
@@ -128,7 +161,7 @@ const main = async () => {
           writeFileSync(join(shotDir, `app-${v.view}-${scheme}.png`), Buffer.from(r.result.data, 'base64'));
         }
         await tab();
-        out.views.push({ view: v.view, scheme, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
+        out.views.push({ view: v.view, scheme, render, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');
       }

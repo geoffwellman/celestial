@@ -8,11 +8,11 @@
 // start` with the owner's words - the page never sends a command line, and
 // nothing here types into a pane: a dashboard that could would be a remote
 // shell behind a cookie.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, renameSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { createForge } from './forge.mjs';
@@ -2196,6 +2196,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILL_SET = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   const SKILL_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
+  // the row the feed keeps: the fields the page reads from it (the list, and the detail
+  // it opens from a row); the row's bytes and learned.updated are not shown, so they are left out
+  const skillRow = ({ bytes: _bytes, learned, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
   // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
@@ -2206,23 +2209,117 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // cel's last words on stderr, without the verb's prefix
   const skillSaid = (r) => String(r.err || '').trim().split('\n').pop().replace(/^cel skills [a-z-]+: /, '')
     || (r.code === null ? 'cel skills did not answer' : `cel skills exited ${r.code} with no answer`);
-  // the list and the sets, read at most once per SKILLS_TTL and shared by every ask
+  // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
+  // server makes moves skillsGen on: a read that began before it is read again, so a list from
+  // before the write is never kept, saved or served as its result.
+  let skillsGen = 0;
+  let skillsDone = 0;
   const skillsRead = async () => {
-    const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
-    const rows = parsedOf(list.out);
-    const setRows = parsedOf(sets.out);
-    const listed = list.code === 0 && Array.isArray(rows);
-    const setted = sets.code === 0 && Array.isArray(setRows);
-    return {
-      skills: listed ? rows.filter(isObj) : [],
-      sets: setted ? setRows.filter(isObj) : [],
-      error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
-    };
+    for (;;) {
+      const gen = skillsGen;
+      const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
+      if (gen !== skillsGen) continue;
+      const rows = parsedOf(list.out);
+      const setRows = parsedOf(sets.out);
+      const listed = list.code === 0 && Array.isArray(rows);
+      const setted = sets.code === 0 && Array.isArray(setRows);
+      const out = {
+        skills: listed ? rows.filter(isObj).map(skillRow) : [],
+        sets: setted ? setRows.filter(isObj) : [],
+        error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
+      };
+      if (listed && setted) {
+        const places = await workspaces();
+        if (gen !== skillsGen) continue;
+        saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
+      }
+      skillsDone = gen;
+      return out;
+    }
   };
-  // the feed: skills and sets from cel, and each workspace with its products from
-  // the registry; a read still running is named in `loading`, never drawn as none
+  // The warm copy: the list is read in the background after each write the server makes,
+  // when the skills index moves (cel's list rewrites it when a skill changed), and every
+  // CEL_DASH_SKILLS_WARM_MS. An ask answers from the copy it has and never waits on cel for
+  // one it has. The last good read is saved, so a start serves it at once.
+  const skillsWarm = () => { slow('skills', 0, skillsRead); };
+  // after a write: the read in flight (which starts again if it began before the write) or a new one
+  const skillsFresh = () => { slow('skills', 0, skillsRead); return flights.skills.p || Promise.resolve(flights.skills.v); };
+  const SKILLS_WRITE_WAIT = () => Number(process.env.CEL_DASH_SKILLS_WRITE_WAIT_MS) || 10000;
+  // THE SAVED COPY: the last good read, written atomically and private (0600) under the
+  // dashboard's state dir with the cel version it came from and when it was read. A copy
+  // from another cel version, or whose body does not read, is ignored and never served.
+  const SKILLS_COPY = join(STATE_DIR, 'dash-skills-feed.json');
+  // the workspaces and their products as the last read saw them: served at start, so the first ask does not wait on the registry
+  let copyPlaces = null;
+  const placeOf = (w) => ({ name: w.name, products: w.products.map((p) => p.name) });
+  // a copy names the build it came from (the tag alone is the same across main's builds) and
+  // the feed's shape, so a copy another build wrote is never served
+  const SKILLS_COPY_SHAPE = 2;
+  const celBuild = (() => {
+    let tag = '';
+    try { tag = readFileSync(join(CEL_ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+    let sha = '';
+    try { sha = execFileSync('git', ['-C', CEL_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+    return tag && /^[0-9a-f]{40}$/.test(sha) ? `${tag}+${sha}#${SKILLS_COPY_SHAPE}` : '';
+  })();
+  const celVersion = () => celBuild;
+  const saveSkillsFeed = (feed, places) => {
+    const at = new Date().toISOString();
+    if (places) copyPlaces = places;
+    const tmp = `${SKILLS_COPY}.${process.pid}.tmp`;
+    try {
+      mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, JSON.stringify({ cel_version: celVersion(), read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
+      renameSync(tmp, SKILLS_COPY);
+    } catch {
+      try { rmSync(tmp, { force: true }); } catch { /* nothing to remove */ }
+    }
+  };
+  const loadSkillsCopy = () => {
+    const version = celVersion();
+    let v;
+    try { v = JSON.parse(readFileSync(SKILLS_COPY, 'utf8')); } catch { return null; }
+    const feed = isObj(v) ? v.feed : null;
+    if (!version || !isObj(v) || v.cel_version !== version || typeof v.read_at !== 'string'
+      || !Number.isFinite(Date.parse(v.read_at)) || !isObj(feed) || !Array.isArray(feed.skills) || !Array.isArray(feed.sets)) return null;
+    const places = Array.isArray(feed.workspaces) && feed.workspaces.every((w) => isObj(w) && typeof w.name === 'string'
+      && Array.isArray(w.products) && w.products.every((p) => typeof p === 'string')) ? feed.workspaces : null;
+    return { at: v.read_at, places, feed: { skills: feed.skills.filter(isObj), sets: feed.sets.filter(isObj), error: null } };
+  };
+  const SKILLS_INDEX = join(process.env.HOME || homedir(), '.local/share/cel/skills/index.json');
+  let skillsIndexSeen = null;
+  const watchSkillsIndex = () => {
+    let m = 0;
+    try { m = statSync(SKILLS_INDEX).mtimeMs; } catch { m = 0; }
+    if (skillsIndexSeen !== null && m !== skillsIndexSeen) skillsWarm();
+    skillsIndexSeen = m;
+  };
+  setInterval(watchSkillsIndex, Number(process.env.CEL_DASH_SKILLS_INDEX_MS) || 2000).unref();
+  // the minute's read runs only while the screen is in use (an ask in the last ten minutes)
+  let skillsAskedAt = 0;
+  setInterval(() => { if (Date.now() - skillsAskedAt < 600000) skillsWarm(); }, Number(process.env.CEL_DASH_SKILLS_WARM_MS) || 60000).unref();
+  // A saved copy is served at once and the read refreshes it; with none, the read starts now
+  // and the first ask waits for it (up to FAST_WAIT). The listen never waits on it.
+  const seeded = loadSkillsCopy();
+  if (seeded) {
+    flights.skills = { v: seeded.feed, t: Date.parse(seeded.at), p: null };
+    copyPlaces = seeded.places;
+  }
+  skillsWarm();
+  workspaces();
+  // the feed: skills and sets from cel, and each workspace with its products from the registry;
+  // a read still running is named in `loading`, never drawn as none. The registry's last answer
+  // serves at once; with none yet, the saved list does, and the ask waits for the registry only
+  // when there is neither.
   const skillsFeed = async () => {
-    const [got, places] = await Promise.all([within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()), within(workspaces(), FAST_WAIT())]);
+    skillsAskedAt = Date.now();
+    const wsCall = workspaces();
+    const warmWs = flights.v2ws.v !== undefined;
+    const fresh = skillsDone !== skillsGen;
+    const [got, places] = await Promise.all([
+      fresh ? within(skillsFresh(), SKILLS_WRITE_WAIT()) : within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()),
+      warmWs || !copyPlaces ? within(wsCall, FAST_WAIT()) : null,
+    ]);
     const read = got && got.v;
     const ws = places && places.v;
     return {
@@ -2230,8 +2327,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       error: got ? (read ? read.error : 'the skills could not be read') : null,
-      workspaces: ws ? ws.map((w) => ({ name: w.name, products: w.products.map((p) => p.name) })) : [],
-      loading: [...(got ? [] : ['skills']), ...(places ? [] : ['workspaces'])],
+      workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
+      loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],
     };
   };
   // a skill's folder path, which a page names it by when several places hold its name
@@ -2336,10 +2433,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         return [404, { ok: false, message: 'not a skills change' }];
     }
   };
-  // a change the page asked for drops the list's warm read, so the next ask sees it
+  // a change the page asked for moves the generation on: the next ask waits for a read made
+  // after it (SKILLS_WRITE_WAIT), and a read already running when it landed is read again
   const skillsWrite = async (verb, body) => {
     const answer = await skillChange(verb, body);
-    if (verb !== 'add-check') delete flights.skills;
+    if (verb !== 'add-check') { skillsGen += 1; skillsWarm(); }
     return answer;
   };
 

@@ -374,47 +374,37 @@ export function Skills() {
           )}
         </div>
       )}
-
       <div className="sk-grid">
         <section className="sk-list" aria-label="Skills list">
-          <p className="meta">
-            {feed
-              ? `${matched.length === skills.length ? plural(skills.length, "skill") : `${matched.length} of ${plural(skills.length, "skill")}`} · shown ${visible.length}`
-              : ""}
-          </p>
+          <div className="sk-count">
+            <p className="meta">
+              {feed
+                ? `${matched.length === skills.length ? plural(skills.length, "skill") : `${matched.length} of ${plural(skills.length, "skill")}`} · shown ${visible.length}`
+                : ""}
+            </p>
+            {visible.length > 0 && (
+              <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.path)]))}>
+                Select shown
+              </Button>
+            )}
+          </div>
           {feed && skills.length === 0 && !feed.error && <p className="empty">No skills on this box.</p>}
           {feed && skills.length > 0 && matched.length === 0 && <p className="empty">No skill matches. Clear the search or a filter.</p>}
           {visible.length > 0 && (
-            <table aria-label="Skills">
-              <thead>
-                <tr>
-                  <th scope="col">
-                    <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.path)]))}>
-                      Select shown
-                    </Button>
-                  </th>
-                  <th scope="col">Skill</th>
-                  <th scope="col">Description</th>
-                  <th scope="col">Kind</th>
-                  <th scope="col">Loaded by</th>
-                  <th scope="col">Changed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map(({ s }) => (
-                  <SkillRow
-                    key={s.path}
-                    s={s}
-                    label={labelOf(s.name, s.path)}
-                    dup={dupNames.has(s.name)}
-                    picked={picked.has(s.path)}
-                    open={opened?.path === s.path}
-                    onOpen={open}
-                    onToggle={toggle}
-                  />
-                ))}
-              </tbody>
-            </table>
+            <ul className="sk-rows" aria-label="Skills">
+              {visible.map(({ s }) => (
+                <SkillRow
+                  key={s.path}
+                  s={s}
+                  label={labelOf(s.name, s.path)}
+                  dup={dupNames.has(s.name)}
+                  picked={picked.has(s.path)}
+                  open={opened?.path === s.path}
+                  onOpen={open}
+                  onToggle={toggle}
+                />
+              ))}
+            </ul>
           )}
           {matched.length > shown && (
             <Button onClick={() => setShown((n) => n + PAGE)}>
@@ -497,7 +487,8 @@ export function Skills() {
   )
 }
 
-// One row of the list. Memoized, so a keystroke in the search redraws only the rows whose own state changed.
+// One row of the list: the name whole on the first line, its kind and changed time at the right of that line, and the
+// description clamped to two lines under it. Memoized, so a keystroke in the search redraws only the rows whose own state changed.
 const SkillRow = memo(function SkillRow({
   s,
   label,
@@ -516,23 +507,27 @@ const SkillRow = memo(function SkillRow({
   onToggle: (path: string, on: boolean) => void
 }) {
   return (
-    <tr data-open={open || undefined}>
-      <td>
-        <Checkbox aria-label={`Select ${label}`} checked={picked} onCheckedChange={(v) => onToggle(s.path, v === true)}>
-          <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
-        </Checkbox>
-      </td>
-      <th scope="row">
+    <li className="sk-item" data-open={open || undefined}>
+      <div className="sk-line">
+        <span className="sk-check">
+          <Checkbox aria-label={`Select ${label}`} checked={picked} onCheckedChange={(v) => onToggle(s.path, v === true)}>
+            <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+          </Checkbox>
+        </span>
         <Button className="sk-open" aria-current={open || undefined} onClick={() => onOpen(s)}>
-          {s.name}
+          <span className="sk-name-text" title={s.name}>
+            {s.name}
+          </span>
         </Button>
-        {dup && <span className="meta">{s.path}</span>}
-      </th>
-      <td>{s.description}</td>
-      <td>{KIND_WORD[kindOf(s)]}</td>
-      <td>{s.loaded_by.length ? s.loaded_by.join(", ") : scopeWord(s.scope)}</td>
-      <td title={when(s.changed_at)}>{ago(s.changed_at) || "unknown"}</td>
-    </tr>
+        <span className="meta sk-meta" title={when(s.changed_at)}>
+          {`${KIND_WORD[kindOf(s)]} · ${ago(s.changed_at) || "unknown"}`}
+        </span>
+      </div>
+      <p className="sk-clamp" title={s.description}>
+        {s.description}
+      </p>
+      {dup && <span className="meta sk-path">{s.path}</span>}
+    </li>
   )
 })
 
