@@ -2196,6 +2196,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILL_SET = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   const SKILL_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
+  // the row the feed keeps: the fields the page reads from it (the list, and the detail
+  // it opens from a row); the row's bytes and learned.updated are not shown, so they are left out
+  const skillRow = ({ bytes: _bytes, learned, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
   // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
@@ -2214,11 +2217,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const listed = list.code === 0 && Array.isArray(rows);
     const setted = sets.code === 0 && Array.isArray(setRows);
     return {
-      skills: listed ? rows.filter(isObj) : [],
+      skills: listed ? rows.filter(isObj).map(skillRow) : [],
       sets: setted ? setRows.filter(isObj) : [],
       error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
     };
   };
+  // The warm copy: read before the server listens (server.mjs), again in the background
+  // after each write the server makes, when the skills index moves (cel's list rewrites
+  // it when a skill changed), and every CEL_DASH_SKILLS_WARM_MS. An ask answers from the
+  // copy it has and never waits on cel for one it has; the read refreshes it for the next.
+  const skillsWarm = () => { slow('skills', 0, skillsRead); };
+  const warmSkills = () => Promise.all([slow('skills', 0, skillsRead), workspaces()]);
+  const SKILLS_INDEX = join(process.env.HOME || homedir(), '.local/share/cel/skills/index.json');
+  let skillsIndexSeen = null;
+  const watchSkillsIndex = () => {
+    let m = 0;
+    try { m = statSync(SKILLS_INDEX).mtimeMs; } catch { m = 0; }
+    if (skillsIndexSeen !== null && m !== skillsIndexSeen) skillsWarm();
+    skillsIndexSeen = m;
+  };
+  setInterval(watchSkillsIndex, Number(process.env.CEL_DASH_SKILLS_INDEX_MS) || 2000).unref();
+  setInterval(skillsWarm, Number(process.env.CEL_DASH_SKILLS_WARM_MS) || 60000).unref();
   // the feed: skills and sets from cel, and each workspace with its products from
   // the registry; a read still running is named in `loading`, never drawn as none
   const skillsFeed = async () => {
@@ -2339,7 +2358,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a change the page asked for drops the list's warm read, so the next ask sees it
   const skillsWrite = async (verb, body) => {
     const answer = await skillChange(verb, body);
-    if (verb !== 'add-check') delete flights.skills;
+    if (verb !== 'add-check') skillsWarm();
     return answer;
   };
 
@@ -2481,5 +2500,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  return { handle, openFor, pipelineStart, ownerStarts };
+  return { handle, openFor, pipelineStart, ownerStarts, warmSkills };
 };

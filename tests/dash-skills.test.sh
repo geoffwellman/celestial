@@ -16,12 +16,14 @@ _sk_boot() {
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/state" "$T/home" "$T/inbox"
   export SKILLS_STATE="$T/state"
+  [ -z "${SK_SLOW:-}" ] || printf '%s' "$SK_SLOW" > "$T/state/slow"
   cat >"$T/bin/cel" <<'STUB'
 #!/usr/bin/env bash
 # a stub cel: logs each call, copies a --file, answers `skills` verbs from $SKILLS_STATE
 printf '%s\n' "$*" >> "$SKILLS_STATE/calls.log"
 [ "$1" = skills ] || { printf '[]'; exit 0; }
 shift
+case "$1" in list|sets) [ -f "$SKILLS_STATE/slow" ] && sleep "$(cat "$SKILLS_STATE/slow")" ;; esac
 verb="$1"; file=""; prev=""
 for a in "$@"; do [ "$prev" = --file ] && file="$a"; prev="$a"; done
 [ -n "$file" ] && cp "$file" "$SKILLS_STATE/file.copy"
@@ -196,19 +198,40 @@ test_every_skills_post_needs_the_csrf_token() {
     assert_eq "$(_sk_post "$verb" '{"name":"widget-review","path":"/x/widget-review/SKILL.md","rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}' -H 'x-cel-csrf: wrong-token-wrong-token-wrong-token')" "403"
   done
   assert_eq "$(_sk_post rm '{"rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}]}' -H "x-cel-csrf: $TOKEN" -H 'Host: evil.example')" "403"
-  assert_not_contains "$(_sk_calls)" "skills "
+  assert_not_contains "$(_sk_calls | grep -v -e '^skills list --json$' -e '^skills sets --json$')" "skills " || return 1
   _sk_down
 }
 
-# The list is read once for every ask within its TTL; a change drops it, so the next ask sees the change.
-test_the_list_is_read_once_per_ttl_and_a_change_drops_it() {
+# The first open after a restart answers within a second even when cel is slow: the
+# server reads the list before it listens, so the first ask gets the warm copy.
+test_the_first_open_after_a_restart_answers_within_a_second_with_a_slow_cel() {
+  SK_SLOW=3 _sk_boot
+  local t
+  t="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$t" 'BEGIN { exit !(t < 1) }' || { echo "the first open took ${t}s"; return 1; }
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "widget-review,tidy-tips" || return 1
+  _sk_down
+}
+
+# A change answers from the warm copy at once and refreshes it in the background: the
+# ask after the change is quick too, and a later ask shows the change.
+test_a_change_answers_at_once_from_the_warm_copy_and_a_later_ask_shows_it() {
   _sk_boot
-  local feed
+  local feed i t n
   for _ in 1 2 3; do curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/skills"; done
-  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "1"
-  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
-  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
-  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "2"
-  assert_eq "$(jq -r '.skills | length' <<<"$feed")" "2"
+  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "1" || return 1
+  echo 3 > "$T/state/slow"
+  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200" || return 1
+  printf '%s\n' '[{"set":"tidy-set","skills":["tidy-tips"],"workspaces_on":[]}]' > "$T/state/sets.json"
+  t="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$t" 'BEGIN { exit !(t < 1) }' || { echo "an ask after a change took ${t}s: it waited on cel"; return 1; }
+  assert_eq "$(jq -r '.sets[0].workspaces_on | join(",")' "$T/body")" "alpha" || return 1
+  for i in $(seq 1 40); do
+    feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+    [ "$(jq -r '.sets[0].workspaces_on | length' <<<"$feed")" = 0 ] && break; sleep 0.25
+  done
+  assert_eq "$(jq -r '.sets[0].workspaces_on | length' <<<"$feed")" "0" || return 1
+  n="$(grep -c '^skills list --json$' "$T/state/calls.log")"
+  [ "$n" -ge 2 ] || { echo "the warm copy was not refreshed after the change ($n reads)"; return 1; }
   _sk_down
 }
