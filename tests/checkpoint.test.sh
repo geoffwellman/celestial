@@ -2569,9 +2569,10 @@ test_risk_an_older_title_record_with_no_first_line_is_read_again_once() {
   rm -rf "$T"
 }
 
-# A LEGACY TITLE RECORD THAT HAS A FIRST LINE IS TRUSTED AS IT IS: it is never read again, and a
-# forge that cannot be read does not degrade its card.
-test_risk_a_legacy_title_record_with_a_first_line_is_kept_and_not_read_again() {
+# A LEGACY TITLE RECORD THAT HAS A FIRST LINE IS TRUSTED FOR ITS TITLE AND FIRST LINE: its PR is read
+# again only for the address and media a card now needs, and a forge that cannot be read does not
+# degrade its card.
+test_risk_a_legacy_title_record_with_a_first_line_is_kept_and_not_degraded() {
   _nd_ws
   local floors
   floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
@@ -2582,7 +2583,7 @@ test_risk_a_legacy_title_record_with_a_first_line_is_kept_and_not_read_again() {
   checkpoint_label_tick "$T" >/dev/null 2>&1
   assert_contains "$(_bk_card 'widget#97 ' | jq -r .happened)" "What the PR did: Real first line." || { echo "$(_bk_card 'widget#97 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$T/gh.log" 2>/dev/null | grep -Ec '^pr (list|view)')" 0 || { echo "the PR was read again"; rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#97 ' | jq -r .happened)" 'widget#97 "Gadget path"' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
