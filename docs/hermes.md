@@ -39,14 +39,15 @@ the caller's own tasks in the same session; any other id is refused.
 A brief of 50 KB or less is sent inside the message. A larger one is copied to
 `~/.hermes/a2a-briefs/<key>.md` on the Hermes box, and the message points at it.
 
-`send` returns within about 30 seconds. Hermes's reply is capped at 25 seconds, and A2A's own
-reply timeout is 900 seconds: a longer task is marked failed with "did not reply in time", and
-Hermes keeps working. A send with no reply in time reports the task as working, with its task
-id not yet known, and its record keeps the message id. Hermes logs that message in its audit
-log (`~/.hermes/a2a_audit.jsonl`): `send` reads that log once, and `cel hermes get <key>` reads
-it again later, taking the task and context ids from the line that names the message, then
-moves the record to the task's own name. Both reads are read-only, over ssh. A call cut short
-before any reply is listed by `cel hermes list` as sending.
+`send` returns within about 30 seconds. Hermes's reply is capped at 25 seconds. A send with no
+reply in time reports the task as working, with its task id not yet known. Each message carries
+its task key on its second line, and Hermes logs it in its audit log (`~/.hermes/a2a_audit.jsonl`)
+as an inbound line with the caller's alias, the task id and a summary holding that key. `send`
+reads that log once, and `cel hermes get <key>` reads it again later, moves the record to the
+task's own name, and then asks Hermes for the task's state. A2A's own reply timeout is 900
+seconds: past it, A2A marks a task failed with "did not reply in time", and Hermes keeps working.
+Both reads are read-only, over ssh. A call cut short before any reply is listed by `cel hermes
+list` as sending.
 
 ## Checking back
 
@@ -55,7 +56,8 @@ The message asks Hermes to write its result to `result.md` there, then create
 the empty file `done`. `get` reads that folder first, so a task that finished
 after the reply timeout still comes back as done, with its result.
 
-- `working`: Hermes has not finished; check back with `cel hermes get <task>`.
+- `working`: Hermes has not finished. A reply timeout (A2A stopped waiting at 900 s) is still
+  working: check back with `cel hermes get <task>`.
 - `done`: with Hermes's result, or the folder it is in.
 - `failed`: Hermes ended the task with a reason, and no result was written.
 

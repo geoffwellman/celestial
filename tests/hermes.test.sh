@@ -56,9 +56,9 @@ cat > "$s/body.$n"
 if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
   # a reply past the cap: the call gives up with no answer; with "audit" in the file, the box has logged the message
   if grep -q audit "$s/slow"; then
-    mid="$(jq -r .params.message.messageId "$s/body.$n" 2>/dev/null)"
     mkdir -p "$s/home/.hermes"
-    [ -n "$mid" ] && [ "$mid" != null ] && printf '{"direction":"in","message_id":"%s","task_id":"task-9","context_id":"ctx-9"}\n' "$mid" >> "$s/home/.hermes/a2a_audit.jsonl"
+    jq -cn --arg t "$(jq -r '.params.message.parts[0].text' "$s/body.$n")" \
+      '{ts: 1, direction: "inbound", peer: "alpha-orch", task_id: "task-9", summary: ($t | .[0:300])}' >> "$s/home/.hermes/a2a_audit.jsonl"
   fi
   exit 28
 fi
@@ -425,15 +425,14 @@ test_a_reply_slower_than_the_cap_returns_at_once_and_get_resolves_the_task_from_
   : > "$STUB/slow"
   _cel send --brief-file "$BRIEF" --title "slow job" || { echo "$OUT $ERR"; _hf_done; return 1; }
   assert_contains "$OUT" "task id not yet known" || { echo "$OUT"; _hf_done; return 1; }
-  local key mid
+  local key
   key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
   assert_contains "$OUT" "cel hermes get $key" || { echo "$OUT"; _hf_done; return 1; }
-  mid="$(_body 1 | jq -r .params.message.messageId)"
-  assert_eq "$(jq -r .message_id "$(_status_dir alpha-orch)/$key.json")" "$mid" || { _hf_done; return 1; }
+  _text 1 | grep -qF "Task key: $key" || { echo "the message does not carry its key"; _hf_done; return 1; }
   grep -q -- "-m 25" "$STUB/curl-argv.1" || { echo "the call was not capped: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1; }
-  # the box logged the message; get reads the task and its context from the audit log, read-only
+  # the box logged the message under its key, as Hermes does: no message id on the line
   mkdir -p "$STUB/home/.hermes"
-  printf '{"direction":"in","message_id":"%s","task_id":"task-9","context_id":"ctx-9"}\n' "$mid" >> "$STUB/home/.hermes/a2a_audit.jsonl"
+  jq -cn --arg k "$key" '{ts: 1, direction: "inbound", peer: "alpha-orch", task_id: "task-9", summary: ("Task from alpha-orch: slow job\n\nTask key: " + $k)}' >> "$STUB/home/.hermes/a2a_audit.jsonl"
   rm -f "$STUB/slow"
   _reply_get task-9 ctx-9 TASK_STATE_WORKING
   _cel get "$key" || { echo "$OUT"; _hf_done; return 1; }
@@ -504,5 +503,60 @@ test_the_box_config_is_removed_when_the_call_is_cut_short() {
   cfg="$(sed -n 's/.* -K \([^ ]*\) .*/\1/p' "$STUB/curl-argv.1")"
   [ -n "$cfg" ] || { echo "no config path in: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1; }
   [ ! -e "$cfg" ] || { echo "the 0600 config is left on the box: $cfg"; rm -f "$cfg"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_a_mapped_key_whose_get_task_says_the_reply_timed_out_reads_working_until_a_done_file_reads_done() {
+  _hf || { _hf_done; return 1; }
+  : > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "long job" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  local key
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  rm -f "$STUB/slow"
+  mkdir -p "$STUB/home/.hermes"
+  jq -cn --arg k "$key" '{ts: 1, direction: "inbound", peer: "alpha-orch", task_id: "task-9", summary: ("Task from alpha-orch: long job\n\nTask key: " + $k)}' >> "$STUB/home/.hermes/a2a_audit.jsonl"
+  _reply_get task-9 ctx-9 TASK_STATE_FAILED "$TIMEOUT_TEXT"
+  _cel get "$key" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "working: task task-9" || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "A2A stopped waiting at 900 s; Hermes is still on it" || { echo "$OUT"; _hf_done; return 1; }
+  case "$OUT" in *"failed:"*) echo "a timed-out reply reads as failed: $OUT"; _hf_done; return 1 ;; esac
+  mkdir -p "$(_result_dir "$key")"
+  printf 'Build B is faster.\n' > "$(_result_dir "$key")/result.md"
+  touch "$(_result_dir "$key")/done"
+  _cel get task-9 || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "done: task task-9" || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "Build B is faster." || { echo "$OUT"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_a_mapped_key_whose_get_task_says_another_failure_reads_failed_with_its_reason() {
+  _hf || { _hf_done; return 1; }
+  : > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "crashing job" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  local key
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  rm -f "$STUB/slow"
+  mkdir -p "$STUB/home/.hermes"
+  jq -cn --arg k "$key" '{ts: 1, direction: "inbound", peer: "alpha-orch", task_id: "task-9", summary: ("Task from alpha-orch: crashing job\n\nTask key: " + $k)}' >> "$STUB/home/.hermes/a2a_audit.jsonl"
+  _reply_get task-9 ctx-9 TASK_STATE_FAILED "the tool crashed"
+  _cel_refused get "$key"
+  assert_eq "$RC" 1 || { echo "a real failure did not exit 1: $OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "failed: task task-9: the tool crashed" || { echo "$OUT"; _hf_done; return 1; }
+  case "$OUT" in *working*) echo "a real failure reads as working: $OUT"; _hf_done; return 1 ;; esac
+  _hf_done
+}
+
+test_a_key_logged_under_another_peer_is_not_this_callers_task() {
+  _hf || { _hf_done; return 1; }
+  : > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "mine" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  local key
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  rm -f "$STUB/slow"
+  mkdir -p "$STUB/home/.hermes"
+  jq -cn --arg k "$key" '{ts: 1, direction: "inbound", peer: "beta-orch", task_id: "task-9", summary: ("Task from beta-orch: other\n\nTask key: " + $k)}' >> "$STUB/home/.hermes/a2a_audit.jsonl"
+  _cel get "$key" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "no task id yet" || { echo "$OUT"; _hf_done; return 1; }
+  [ ! -e "$(_status_dir alpha-orch)/task-9.json" ] || { echo "another peer's line mapped the key"; _hf_done; return 1; }
   _hf_done
 }
