@@ -3215,3 +3215,34 @@ test_risk_triage_post_removes_its_key_file_on_a_signal() {
   local left; left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
   assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
 }
+
+# THE LABELLING STEP'S OUTCOMES DO NOT WAIT FOR ANOTHER WORKSPACE'S QUESTIONS: the first workspace asks about a UI
+# PR whose forge read takes time; the second workspace's outcomes are still read inside the labelling deadline, and
+# its card is filed on the explanation step's own time.
+test_risk_label_all_reads_the_second_workspaces_outcomes_when_the_first_asks_take_time() {
+  _nd_ws
+  local T1="$T" T2 floors id2
+  T2="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T2/"
+  sed -i 's/^name: bundled$/name: second/' "$T2/workspace.yaml"
+  mkdir -p "$T2/.cel/checkpoint" "$T2/repos"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 62 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme." 2
+  _nd_outcome 62 land "landed unchanged" true
+  T="$T2"
+  _rk_call 88 2026-12-06T10:00:00Z block "$floors" "[]" "Gadget path" "Adds a gadget."
+  _nd_outcome 88 land "landed unchanged" true
+  _rk_call 89 2026-12-06T10:00:00Z block "$floors" "[]" "Open PR" "Still open."
+  _nd_seed_explanations
+  id2="$(_nd_id 89)"
+  T="$T1"
+  # The forge is slow: every list read takes six seconds, and the first workspace's UI card needs one.
+  printf '[{"number":62,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme.\n\n![settings](https://github.com/user-attachments/assets/abc)"}]' > "$T1/pr-list.json"
+  printf '#!/usr/bin/env bash\necho "$@" >> "%s"\nsleep 6\n[ "$1 $2" = "pr list" ] && { cat "%s"; exit 0; }\nexit 1\n' "$T1/gh.log" "$T1/pr-list.json" > "$T1/gh"
+  chmod +x "$T1/gh"
+  checkpoint_label_all "$((EPOCHSECONDS + 4))" "$T1" "$T2" > "$T1/run.out" 2>&1 || { rm -rf "$T1" "$T2"; return 1; }
+  assert_eq "$(jq -r --arg id "$id2" 'has($id)' "$T2/.cel/checkpoint/.labels-checked.json")" true \
+    || { echo "the second workspace's outcomes were not read"; cat "$T1/run.out"; rm -rf "$T1" "$T2"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "card")' "$T2/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 \
+    || { echo "the second workspace's card was not filed"; rm -rf "$T1" "$T2"; return 1; }
+  rm -rf "$T1" "$T2"
+}
