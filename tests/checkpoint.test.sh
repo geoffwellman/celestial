@@ -2499,6 +2499,40 @@ test_risk_an_older_title_record_with_no_first_line_is_read_again_once() {
   rm -rf "$T"
 }
 
+# A LEGACY TITLE RECORD THAT HAS A FIRST LINE IS TRUSTED AS IT IS: it is never read again, and a
+# forge that cannot be read does not degrade its card.
+test_risk_a_legacy_title_record_with_a_first_line_is_kept_and_not_read_again() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 97 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 97 land "landed unchanged" true
+  printf '%s\n' '{"kind":"title","repo":"widget","pr":97,"title":"Gadget path","summary":"Real first line.","at":"2026-12-08T00:00:00Z"}' \
+    >> "$T/.cel/checkpoint/bundle.jsonl"
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#97 ' | jq -r .happened)" "What the PR did: Real first line." || { echo "$(_bk_card 'widget#97 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/gh.log" 2>/dev/null | grep -Ec '^pr (list|view)')" 0 || { echo "the PR was read again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LEGACY TITLE RECORD WITH NO FIRST LINE (kept by a release that did not read a forge's body)
+# does not lose its title when the forge cannot be read: the card still shows the title, and its
+# first line is not claimed as read.
+test_risk_a_legacy_title_record_with_no_first_line_keeps_its_title_when_the_forge_fails() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 98 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 98 land "landed unchanged" true
+  printf '%s\n' '{"kind":"title","repo":"widget","pr":98,"title":"Gadget path","summary":"","at":"2026-12-08T00:00:00Z"}' \
+    >> "$T/.cel/checkpoint/bundle.jsonl"
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#98 ' | jq -r .happened)" 'widget#98 "Gadget path"' || { echo "$(_bk_card 'widget#98 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'The PR has no description.')" 0 || { echo "the card says there is no description"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
 # leaves it, and his answer, as they were.
 test_risk_answered_card_is_not_rewritten_by_a_later_run() {
