@@ -76,6 +76,18 @@ How work ships
    humans-only, tell the owner the PR is ready (`cel inbox send root "..."`)
    and carry on with the next piece of work.
 
+Work for Hermes
+- Hand a task to Hermes, the owner's agent on the Hermes box, with `cel hermes send
+  --brief-file <file> [--title t]`. Never the hermes CLI over ssh: a CLI session
+  is invisible in his Hermes desktop client, and an A2A task is a session he
+  sees. Each send starts a new session; `--continue <task>` only carries on the
+  same job. Tell the owner the task id it prints, in your report.
+- A task can outlive the A2A reply timeout, and Hermes keeps working through it:
+  `cel hermes get <task>` says working, done (with its result) or failed, and
+  `cel hermes list` shows your own tasks. Check back with get rather than guess.
+- Your Hermes token is your own (`cel inbox whoami` says who you are). Never read
+  it, pass one, or put it in a brief.
+
 When the product has a lead
 - A product may run a lead (`<product>-lead`, `lead: true` in workspace.yaml;
   `cel agent list` shows it). Its backlog is then where your work comes

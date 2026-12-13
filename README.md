@@ -131,7 +131,8 @@ pane, and how each runtime wakes on mail. **[The risk checkpoint](docs/checkpoin
 the call (land, ask or block) `cel pr land` records on every head it merges,
 record-only for now, and what each call keeps.
 **[Core over A2A](docs/a2a.md)**: the owner's own apps talk to core and hand
-it tasks, over A2A v1.0. **[Pipelines](docs/pipelines.md)**: a product's
+it tasks, over A2A v1.0. **[Hermes over A2A](docs/hermes.md)**: a product hands work to
+Hermes with `cel hermes send`, and checks on it with `cel hermes get`. **[Pipelines](docs/pipelines.md)**: a product's
 steps from the ask to main, declared in one file and checked by
 `cel pipeline validate`, and each run's append-only record, read with
 `cel pipeline run show`; the steward runs each step by its kind (an agent,
