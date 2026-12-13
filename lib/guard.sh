@@ -923,10 +923,15 @@ _GUARD_TOKEN_DENY='deny the forge API token (~/.config/cel/forge) is read by `ce
 # holds its own A2A peer token at ~/.config/<alias>/hermes-a2a.token, and lib/hermes.sh
 # sends it to the Hermes box for `cel hermes` alone: an agent that read one could speak
 # to Hermes as that peer, whatever its alias. ~/.hermes is the owner's Hermes state on
-# this box. A tripwire, as the forge token's rule is: the name as written. A glob the
-# line spells out (hermes-a2a*, hermes-a2a.*) names it too; hermes-a2a-get.sh does not.
+# this box. A tripwire, as the forge token's rule is: the name as written, with the quotes,
+# backslashes and $ the shell folds out of it ("hermes-a2a".token, hermes-a2a\.token). The
+# name is the token's file name (hermes-a2a.token) or a glob of it: the stem, an optional dot,
+# then one of * ? [ { - or the start of the file name (hermes-a2a.tok...). The branch and the
+# changelog fragment share the stem but not that spelling, and hermes-a2a-get.sh is another tool's.
 _guard_names_hermes_token() { # <command-or-path>
-  [[ "$1" =~ hermes-a2a([.*?[{]|$|[^-A-Za-z0-9_]) ]]
+  local re='hermes-a2a(\.tok|\.?[*?[{])' s="$1"
+  s="${s//[\"\'\\\$]/}"
+  [[ "$s" =~ $re ]]
 }
 _guard_names_hermes_home() { # <command-or-path>: ~/.hermes, or a folder in it, as the line spells it
   local re='(^|[^A-Za-z0-9_.-])\.hermes(/|[[:space:]"'"'"';&|)]|$)'

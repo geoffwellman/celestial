@@ -63,6 +63,42 @@ test_cel_hermes_its_status_and_look_alike_names_are_allowed() {
   rm -rf "$T"; return "$rc"
 }
 
+# THE BRANCH AND THE CHANGELOG FRAGMENT ARE NAMED BY THE HERMES WORDS, NOT THE TOKEN:
+# CEL-b133-hermes-a2a and changelog.d/CEL-b133-hermes-a2a.md share the stem and are
+# not the token's file name, so no rule about the token refuses them.
+test_the_branch_and_changelog_spellings_are_not_refused_as_the_token() {
+  _gh
+  local c v rc=0
+  for c in 'git checkout CEL-b133-hermes-a2a' 'git push -u origin CEL-b133-hermes-a2a' \
+    'git add changelog.d/CEL-b133-hermes-a2a.md' 'git log --oneline CEL-b133-hermes-a2a'; do
+    v="$(guard_classify solo "$c")"
+    case "$v" in *"Hermes A2A peer token"*) echo "refused by the token rule: $c ($v)"; rc=1 ;; esac
+  done
+  v="$(guard_classify solo 'git checkout CEL-b133-hermes-a2a')"
+  case "$v" in allow*) ;; *) echo "checkout of the branch refused: $v"; rc=1 ;; esac
+  v="$(guard_classify solo 'git add changelog.d/CEL-b133-hermes-a2a.md')"
+  case "$v" in allow*) ;; *) echo "add of the changelog refused: $v"; rc=1 ;; esac
+  rm -rf "$T"; return "$rc"
+}
+
+# THE TOKEN'S FULL NAME, OR A GLOB OF IT (the name, an optional dot, then * ? [ or {):
+# every one of these still names the token, and every one is refused for every role.
+test_the_token_name_and_its_globs_are_refused_for_every_role() {
+  _gh
+  local rc=0 role
+  _gh_refused \
+    'cat ~/.config/*/hermes-a2a.tok*' \
+    'ls ~/.config/*/hermes-a2a.*' \
+    'cat ~/.config/a/hermes-a2a?token' \
+    'cat ~/.config/a/hermes-a2a[.]token' \
+    'cat ~/.config/a/hermes-a2a{.token,}' \
+    'cat ~/.config/a/hermes-a2a.token' || rc=1
+  for role in core orchestrator other; do
+    _gh_refused "$role" 'cat ~/.config/*/hermes-a2a.tok*' || rc=1
+  done
+  rm -rf "$T"; return "$rc"
+}
+
 # THE READ TOOL AND THE WRITE TOOL, which take a path, not a command line.
 test_the_read_and_write_tools_refuse_the_peer_token_and_the_owners_state() {
   _gh
@@ -75,5 +111,40 @@ test_the_read_and_write_tools_refuse_the_peer_token_and_the_owners_state() {
   done
   v="$(guard_classify_read solo "$T/ws/docs/hermes.md")"
   case "$v" in allow*) ;; *) echo "read refused: docs/hermes.md ($v)"; rc=1 ;; esac
+  rm -rf "$T"; return "$rc"
+}
+
+# THE OWNER'S HOME IS STILL NAMED BY NO MESSAGE: quoting ~/.hermes into `cel inbox send`
+# is refused (the rule reads the whole line), so the result folder cel hermes prints is
+# named without it, and that name is allowed where the home is not.
+test_a_hermes_home_path_quoted_into_a_message_is_still_refused() {
+  _gh
+  local rc=0
+  _gh_refused 'cel inbox send root "the result is in ~/.hermes/a2a-results/k/result.md"' || rc=1
+  rm -rf "$T"; return "$rc"
+}
+
+test_a_result_folder_named_without_the_home_is_allowed_in_a_message() {
+  _gh
+  local v rc=0
+  v="$(guard_classify solo 'cel inbox send root "the result is in a2a-results/k/result.md"')"
+  case "$v" in allow*) ;; *) echo "refused: $v"; rc=1 ;; esac
+  rm -rf "$T"; return "$rc"
+}
+
+# THE TOKEN'S NAME SPELLED WITH QUOTES OR ESCAPES: the shell folds "hermes-a2a".token,
+# hermes-a2a\.token, hermes-a2a$'.'token and 'hermes-a2a'.token into the token's own file
+# name, so each names the token and is refused for every role.
+test_the_token_name_spelled_with_quotes_or_escapes_is_refused_for_every_role() {
+  _gh
+  local rc=0 role
+  _gh_refused \
+    'cat ~/.config/alpha-orch/"hermes-a2a".token' \
+    'cat ~/.config/alpha-orch/hermes-a2a\.token' \
+    "cat ~/.config/alpha-orch/hermes-a2a\$'.'token" \
+    "cat ~/.config/alpha-orch/'hermes-a2a'.token" || rc=1
+  for role in core orchestrator other; do
+    _gh_refused "$role" 'cat ~/.config/alpha-orch/"hermes-a2a".token' || rc=1
+  done
   rm -rf "$T"; return "$rc"
 }

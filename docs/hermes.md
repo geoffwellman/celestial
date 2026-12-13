@@ -24,9 +24,10 @@ does for `cel pr` and `cel team`.
 
 `cel hermes` takes no token, no alias and no token path. It refuses `--token`,
 `--alias`, `--as`, `--from` and any path to a token file, and it refuses a
-brief that carries the caller's own token. The token goes to the Hermes box on
-stdin, never on a command line, and nothing it prints, logs or stores carries
-it; whatever Hermes sends back is scrubbed of it first.
+brief that carries the caller's own token. The token goes to the Hermes box on stdin; there
+the box's curl reads it from a 0600 config file it makes for that one call and removes after,
+so it is on no command line. Nothing it prints, logs or stores carries it; whatever Hermes
+sends back is scrubbed of it first.
 
 ## Sending a task
 
@@ -38,11 +39,14 @@ the caller's own tasks in the same session; any other id is refused.
 A brief of 50 KB or less is sent inside the message. A larger one is copied to
 `~/.hermes/a2a-briefs/<key>.md` on the Hermes box, and the message points at it.
 
-`send` waits for Hermes's reply. A2A's reply timeout is 900 seconds: a longer
-task is marked failed with "did not reply in time", and Hermes keeps working.
-The send then reports the task as working and says how to check back. If the
-call is cut short before Hermes answers, `cel hermes list` shows the send as
-sending, and `cel hermes get <key>` still reads its result folder.
+`send` returns within about 30 seconds. Hermes's reply is capped at 25 seconds, and A2A's own
+reply timeout is 900 seconds: a longer task is marked failed with "did not reply in time", and
+Hermes keeps working. A send with no reply in time reports the task as working, with its task
+id not yet known, and its record keeps the message id. Hermes logs that message in its audit
+log (`~/.hermes/a2a_audit.jsonl`): `send` reads that log once, and `cel hermes get <key>` reads
+it again later, taking the task and context ids from the line that names the message, then
+moves the record to the task's own name. Both reads are read-only, over ssh. A call cut short
+before any reply is listed by `cel hermes list` as sending.
 
 ## Checking back
 
@@ -64,3 +68,6 @@ key until Hermes gives the task an id). `cel hermes list` reads them.
 The guard refuses every agent's reads and writes of a Hermes peer token by its
 name, and of the owner's `~/.hermes` folder. It is a tripwire, as the forge
 token's rule is: a glob that avoids the name is not caught.
+
+`cel hermes` names a task's result folder as `a2a-results/<key>`, without the owner's Hermes
+home in front of it, so what it prints can be quoted into a message or a commit.

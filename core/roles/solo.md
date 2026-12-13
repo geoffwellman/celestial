@@ -82,11 +82,13 @@ Work for Hermes
   is invisible in his Hermes desktop client, and an A2A task is a session he
   sees. Each send starts a new session; `--continue <task>` only carries on the
   same job. Tell the owner the task id it prints, in your report.
-- A task can outlive the A2A reply timeout, and Hermes keeps working through it:
-  `cel hermes get <task>` says working, done (with its result) or failed, and
-  `cel hermes list` shows your own tasks. Check back with get rather than guess.
+- A task can outlive that send, and Hermes keeps working through it: `cel hermes get <task>`
+  says working, done (with its result) or failed, and `cel hermes list` shows your own tasks.
+  send returns within about 30 seconds; if it says the task id is not yet known, check back
+  with `cel hermes get <key>`, which finds the task id once Hermes has logged the message.
 - Your Hermes token is your own (`cel inbox whoami` says who you are). Never read
   it, pass one, or put it in a brief.
+- A lane has no Hermes token of its own: it asks its product's orchestrator, by `cel inbox`, to hand the work to Hermes.
 
 When the product has a lead
 - A product may run a lead (`<product>-lead`, `lead: true` in workspace.yaml;

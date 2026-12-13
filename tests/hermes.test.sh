@@ -12,18 +12,16 @@ TIMEOUT_TEXT="[agent did not reply in time]"
 _hf_stubs() { # the ssh and scp stand-ins, in $STUB
   cat > "$STUB/ssh" <<'SH'
 #!/bin/bash
-# The ssh stand-in. Its last word is the remote command. The A2A call (a curl)
-# takes the token from the first line of stdin and the body after it; any other
-# remote command runs under the fake home, where the Hermes box's files are.
+# The ssh stand-in. Its last word is the remote command. The A2A call runs on the box's
+# side, under bash, with a curl stand-in on its PATH that keeps what a process list would
+# show of it; any other remote command runs under the fake home, where the box's files are.
 s="$HERMES_STUB"
 printf '%s\n' "$*" >> "$s/argv.log"
 last="${*: -1}"
 case "$last" in
   *curl*)
     n=$(( $(cat "$s/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$s/calls"
-    IFS= read -r tok; printf '%s' "$tok" > "$s/token.$n"
-    cat > "$s/body.$n"
-    cat "$s/reply" ;;
+    HERMES_CALL="$n" PATH="$s/box-bin:$PATH" HOME="$s/home" bash -c "$last" ;;
   *) HOME="$s/home" bash -c "$last" </dev/null ;;
 esac
 SH
@@ -36,6 +34,37 @@ printf '%s\n' "$*" >> "$s/scp.log"
 cp -- "$src" "$s/copied/$name"
 mkdir -p "$s/home/.hermes/a2a-briefs"; cp -- "$src" "$s/home/.hermes/a2a-briefs/$name"
 SH
+  mkdir -p "$STUB/box-bin"
+  cat > "$STUB/box-bin/curl" <<'SH'
+#!/bin/bash
+# The curl stand-in on the Hermes box. It keeps the argv a process list would show, the
+# header config it was given (-K), and the token it was sent with; then it reads the body
+# on stdin and answers from the reply the test set.
+s="$HERMES_STUB"; n="$HERMES_CALL"
+all="$*"
+printf '%s\n' "$all" > "$s/curl-argv.$n"
+cfg=""; args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" = -K ] && cfg="${args[i+1]}"; done
+if [ -n "$cfg" ]; then
+  cat "$cfg" > "$s/curl-config.$n"
+  tok="$(sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p' "$cfg")"
+else
+  tok="$(printf '%s\n' "$all" | sed -n 's/.*Authorization: Bearer \([^ ]*\).*/\1/p')"
+fi
+printf '%s' "$tok" > "$s/token.$n"
+cat > "$s/body.$n"
+if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
+  # a reply past the cap: the call gives up with no answer; with "audit" in the file, the box has logged the message
+  if grep -q audit "$s/slow"; then
+    mid="$(jq -r .params.message.messageId "$s/body.$n" 2>/dev/null)"
+    mkdir -p "$s/home/.hermes"
+    [ -n "$mid" ] && [ "$mid" != null ] && printf '{"direction":"in","message_id":"%s","task_id":"task-9","context_id":"ctx-9"}\n' "$mid" >> "$s/home/.hermes/a2a_audit.jsonl"
+  fi
+  exit 28
+fi
+cat "$s/reply"
+SH
+  chmod +x "$STUB/box-bin/curl"
   chmod +x "$STUB/ssh" "$STUB/scp"
 }
 
@@ -338,5 +367,102 @@ test_a_process_that_sheds_its_agent_role_is_refused_even_with_an_identity() {
   assert_eq "$RC" 1 || { _hf_done; return 1; }
   assert_contains "$OUT" "no agent role" || { echo "$OUT"; _hf_done; return 1; }
   [ "$(_calls)" -eq 0 ] || { echo "a process without its role reached Hermes"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_a_launch_that_names_no_mailbox_is_refused_even_from_another_products_folder() {
+  _hf || { _hf_done; return 1; }
+  # a product's folder that cel inbox whoami would name, and a token for the alias it names
+  mkdir -p "$T/ws/repos/beta-product"
+  printf 'name: ws\n' > "$T/ws/workspace.yaml"
+  printf 'workspaces:\n  ws: {path: "%s/ws"}\n' "$T" > "$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  _hf_token beta-product-orch "tok-beta-$RANDOM$RANDOM"
+  # the launch and this process name no mailbox: a role alone, and the folder decides
+  mkdir -p "$T/proc/$$"; printf 'CEL_ROLE=solo\0' > "$T/proc/$$/environ"
+  export CEL_PROC_DIR="$T/proc"
+  unset CEL_INBOX_ME
+  cd "$T/ws/repos/beta-product" || { _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  _cel_refused send --brief-file "$BRIEF"
+  assert_eq "$RC" 1 || { echo "sent from a folder with no mailbox: $OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "CEL_INBOX_ME" || { echo "$OUT"; _hf_done; return 1; }
+  [ "$(_calls)" -eq 0 ] || { echo "a launch with no mailbox reached Hermes"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_the_token_never_reaches_the_command_line_the_box_runs() {
+  _hf || { _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" || { echo "$ERR"; _hf_done; return 1; }
+  # what the box's process list would show of the call: the token must not be in it
+  if grep -qF -- "$TOK" "$STUB/curl-argv.1"; then
+    echo "the token is on the Hermes box's curl command line: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1
+  fi
+  if grep -qF -- "$TOK" "$STUB/argv.log"; then echo "the token is in the ssh command line"; _hf_done; return 1; fi
+  # and the header still carries it, from the config curl was given
+  assert_eq "$(cat "$STUB/token.1")" "$TOK" || { _hf_done; return 1; }
+  _hf_done
+}
+
+test_get_scrubs_a_done_result_that_carries_the_token() {
+  _hf || { _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" || { echo "$ERR"; _hf_done; return 1; }
+  local key; key="$(jq -r .key "$(_status_dir alpha-orch)/task-1.json")"
+  mkdir -p "$(_result_dir "$key")"
+  printf 'The build used %s and is faster.\n' "$TOK" > "$(_result_dir "$key")/result.md"
+  touch "$(_result_dir "$key")/done"
+  _cel get task-1 || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "<redacted>" || { echo "$OUT"; _hf_done; return 1; }
+  case "$OUT" in *"$TOK"*) echo "the result printed the token: $OUT"; _hf_done; return 1 ;; esac
+  _hf_done
+}
+
+test_a_reply_slower_than_the_cap_returns_at_once_and_get_resolves_the_task_from_the_audit_log() {
+  _hf || { _hf_done; return 1; }
+  : > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "slow job" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "task id not yet known" || { echo "$OUT"; _hf_done; return 1; }
+  local key mid
+  key="$(ls "$(_status_dir alpha-orch)" | head -n1 | sed 's/\.json$//')"
+  assert_contains "$OUT" "cel hermes get $key" || { echo "$OUT"; _hf_done; return 1; }
+  mid="$(_body 1 | jq -r .params.message.messageId)"
+  assert_eq "$(jq -r .message_id "$(_status_dir alpha-orch)/$key.json")" "$mid" || { _hf_done; return 1; }
+  grep -q -- "-m 25" "$STUB/curl-argv.1" || { echo "the call was not capped: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1; }
+  # the box logged the message; get reads the task and its context from the audit log, read-only
+  mkdir -p "$STUB/home/.hermes"
+  printf '{"direction":"in","message_id":"%s","task_id":"task-9","context_id":"ctx-9"}\n' "$mid" >> "$STUB/home/.hermes/a2a_audit.jsonl"
+  rm -f "$STUB/slow"
+  _reply_get task-9 ctx-9 TASK_STATE_WORKING
+  _cel get "$key" || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "task-9" || { echo "$OUT"; _hf_done; return 1; }
+  [ -f "$(_status_dir alpha-orch)/task-9.json" ] || { echo "no task record after get"; _hf_done; return 1; }
+  assert_eq "$(jq -r .context "$(_status_dir alpha-orch)/task-9.json")" ctx-9 || { _hf_done; return 1; }
+  [ ! -e "$(_status_dir alpha-orch)/$key.json" ] || { echo "the pending record was kept"; _hf_done; return 1; }
+  # a follow-up carries on the context get resolved
+  _reply_send task-10 ctx-9 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" --title "follow up" --continue task-9 || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_eq "$(_body 3 | jq -r .params.message.contextId)" ctx-9 || { _hf_done; return 1; }
+  _hf_done
+}
+
+test_a_slow_reply_whose_task_the_box_already_logged_is_resolved_by_send_itself() {
+  _hf || { _hf_done; return 1; }
+  echo audit > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "logged" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "task task-9" || { echo "$OUT"; _hf_done; return 1; }
+  [ -f "$(_status_dir alpha-orch)/task-9.json" ] || { echo "no task record"; _hf_done; return 1; }
+  _hf_done
+}
+
+test_the_output_names_no_hermes_home_path_a_caller_could_quote() {
+  _hf || { _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_FAILED "$TIMEOUT_TEXT"
+  _cel send --brief-file "$BRIEF" --title "long job" || { echo "$ERR"; _hf_done; return 1; }
+  case "$OUT" in *.hermes*) echo "send names the Hermes home: $OUT"; _hf_done; return 1 ;; esac
+  _reply_get task-1 ctx-1 TASK_STATE_FAILED "$TIMEOUT_TEXT"
+  _cel get task-1 || { echo "$ERR"; _hf_done; return 1; }
+  case "$OUT" in *.hermes*) echo "get names the Hermes home: $OUT"; _hf_done; return 1 ;; esac
   _hf_done
 }

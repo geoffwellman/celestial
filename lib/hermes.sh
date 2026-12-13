@@ -23,6 +23,11 @@
 # asks GetTask. A brief over 50 KB is copied to ~/.hermes/a2a-briefs/<key>.md, and
 # the message points at it.
 #
+# THE REPLY IS CAPPED. A SendMessage with no reply within HERMES_SEND_SECS (25 s) returns at
+# once as working, its task id not yet known: the record keeps the message id, and Hermes logs
+# that message in ~/.hermes/a2a_audit.jsonl. send reads that log once; get <key> reads it again
+# later and takes the task and context id from the line with the message id. Read-only, over ssh.
+#
 # THE LOCAL RECORD of each task: ${XDG_DATA_HOME:-~/.local/share}/cel/hermes/<alias>/
 # <task>.json, or <key>.json until Hermes has given the task an id. It holds no token.
 #
@@ -38,6 +43,8 @@ HERMES_URL='http://127.0.0.1:9900/'
 HERMES_INLINE_MAX=51200          # a brief over 50 KB is copied to the box, not sent in the message
 HERMES_RESULT_MAX=262144         # a result is shown whole up to this many bytes
 HERMES_GET_MAX_SECS=120          # GetTask answers at once; a longer wait is a fault, not a task
+HERMES_SEND_SECS=25              # send returns within about this long; a task not yet answered by then is a task id not yet known
+HERMES_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 HERMES_REPLY_SECS=900            # A2A_REPLY_TIMEOUT on the Hermes box: a longer task is marked FAILED, and Hermes keeps working
 HERMES_TIMEOUT_TEXT='did not reply in time'
 
@@ -63,6 +70,7 @@ _hermes_me() { # <what> -> _HERMES_ME, the caller's alias: cel inbox whoami, con
   local what="$1" me=""
   [ -n "${CEL_ROLE:-}" ] || die "$what: this process carries no agent role, and a missing role proves nothing - a Hermes token belongs to an agent's own launch. Nothing sent."
   cel_launch_identity "$what"
+  [ -n "${CEL_INBOX_ME:-}" ] || die "$what: this launch names no mailbox (CEL_INBOX_ME is unset), and the folder does not say who you are - a Hermes token belongs to an agent launched with its alias. Nothing sent or read."
   me="$(cmd_inbox whoami 2>/dev/null)" || me=""
   [[ "$me" =~ ^[a-z0-9_][a-z0-9_-]{0,63}$ ]] \
     || die "$what: no agent identity for this process (cel inbox whoami says '${me:-nothing}') - a Hermes token belongs to an agent. Nothing sent."
@@ -72,6 +80,7 @@ _hermes_me() { # <what> -> _HERMES_ME, the caller's alias: cel inbox whoami, con
 _hermes_token_file() { printf '%s/%s/hermes-a2a.token' "${XDG_CONFIG_HOME:-$HOME/.config}" "$1"; }
 _hermes_data_dir() { printf '%s/cel/hermes/%s' "${XDG_DATA_HOME:-$HOME/.local/share}" "$1"; }
 _hermes_result_dir() { printf '~/.hermes/a2a-results/%s' "$1"; } # on the Hermes box, as the message names it
+_hermes_result_name() { printf 'a2a-results/%s' "$1"; } # the same folder, named without the owner's Hermes home for output a caller may quote
 _hermes_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 _hermes_uuid() { # -> a fresh uuid; 1 when none can be read
   local u=""
@@ -96,15 +105,17 @@ _hermes_scrub() { # <text> -> the text with this caller's token taken out
 }
 
 _hermes_remote() { # <remote command> -> its output; nonzero when ssh or the command failed
-  "$(_hermes_ssh)" -o BatchMode=yes hermes "$1" </dev/null
+  "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$1" </dev/null
 }
 
 _hermes_rpc() { # <max seconds, or empty> <JSON body> -> Hermes's reply. The token goes first on stdin.
+  # The box's curl reads its header from a config file made for this one call and removed after:
+  # the token is on no command line, only in that 0600 file for the length of the call.
   local max="$1" body="$2" cmd
-  cmd='read -r tok; curl -s'
+  cmd='read -r tok; c=$(mktemp) || exit 1; printf "header = \"Authorization: Bearer %s\"\n" "$tok" > "$c"; curl -s'
   if [ -n "$max" ]; then cmd+=" -m $max"; fi
-  cmd+=" -X POST '${HERMES_URL}' -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H \"Authorization: Bearer \$tok\" --data-binary @-"
-  { printf '%s\n' "$_HERMES_TOK"; printf '%s' "$body"; } | "$(_hermes_ssh)" -o BatchMode=yes hermes "$cmd"
+  cmd+=" -K \"\$c\" -X POST '${HERMES_URL}' -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' --data-binary @-; s=\$?; rm -f \"\$c\"; exit \$s"
+  { printf '%s\n' "$_HERMES_TOK"; printf '%s' "$body"; } | "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$cmd"
 }
 
 _hermes_local_state() { # <A2A state> <status text> -> done, working, failed or unknown
@@ -162,6 +173,19 @@ _hermes_find() { # <alias> <id> -> the record of that caller's task, by task id,
   done
   return 1
 }
+
+_hermes_audit_lookup() { # <message id> -> "<task>\t<context>" from the box's audit log, read-only; 1 while the log does not name it
+  local mid="$1" found pair task ctx
+  [[ "$mid" =~ ^[0-9a-f-]{36}$ ]] || return 1
+  found="$(_hermes_remote "grep -F -- '$mid' \"\$HOME/.hermes/a2a_audit.jsonl\" 2>/dev/null")" || true
+  [ -n "$found" ] || return 1
+  pair="$(printf '%s\n' "$found" | jq -rR 'fromjson? | select((.task_id? // "") != "") | [.task_id, (.context_id // "")] | @tsv' 2>/dev/null | tail -n1)"
+  [ -n "$pair" ] || return 1
+  task="${pair%%$'\t'*}"; ctx="${pair#*$'\t'}"
+  [[ "$task" =~ ^[A-Za-z0-9._:-]{1,160}$ ]] || return 1
+  if [ -n "$ctx" ] && ! [[ "$ctx" =~ ^[A-Za-z0-9._:-]{1,160}$ ]]; then return 1; fi
+  printf '%s\t%s' "$task" "$ctx"
+}
 _hermes_fail() { # <record or ""> <state> <message>: say why, keep what was recorded, and stop
   local f="$1" st="$2" m
   m="$(_hermes_scrub "$3")"
@@ -174,7 +198,7 @@ _hermes_fail() { # <record or ""> <state> <message>: say why, keep what was reco
 
 _hermes_send() {
   local brief="" title="" cont="" prev="" ctx="" a
-  local me dir rec key mid sent content text body reply task rctx a2a msg art local_state
+  local me dir rec key mid sent content text body reply task rctx a2a msg art local_state pair rpc_rc
   local pointer=0 bytes hit
   while [ "$#" -gt 0 ]; do
     a="$1"
@@ -220,9 +244,9 @@ _hermes_send() {
   key="$(_hermes_uuid)" && mid="$(_hermes_uuid)" || die "cel hermes send: cannot make an id. Nothing sent."
   sent="$(_hermes_now)"
   rec="$dir/$key.json"
-  _hermes_put "$rec" --arg key "$key" --arg title "$title" --arg sent "$sent" \
+  _hermes_put "$rec" --arg key "$key" --arg mid "$mid" --arg title "$title" --arg sent "$sent" \
     --arg res "$(_hermes_result_dir "$key")" --arg prev "$prev" \
-    '{key: $key, task: null, context: null, title: $title, sent_at: $sent, state: "sending",
+    '{key: $key, task: null, context: null, message_id: $mid, title: $title, sent_at: $sent, state: "sending",
       result: $res, continues: (if $prev == "" then null else $prev end)}'
 
   if [ "$bytes" -gt "$HERMES_INLINE_MAX" ]; then
@@ -248,8 +272,36 @@ _hermes_send() {
       params: {message: ({role: "ROLE_USER", parts: [{text: $text, mediaType: "text/plain"}], messageId: $mid}
         + (if $ctx == "" then {} else {contextId: $ctx} end))}}')"
 
-  reply="$(_hermes_rpc "" "$body")" \
-    || _hermes_fail "$rec" unknown "cel hermes send: no answer from Hermes over A2A (ssh or its server failed). The task may or may not have arrived; its result folder would be $(_hermes_result_dir "$key")."
+  rpc_rc=0
+  reply="$(_hermes_rpc "$HERMES_SEND_SECS" "$body")" || rpc_rc=$?
+  if [ "$rpc_rc" = 28 ]; then
+    # No reply within the cap: Hermes may have the message and be working on it. Its audit log
+    # names the task once it has logged the message, so look there once, read-only.
+    if pair="$(_hermes_audit_lookup "$mid")"; then
+      task="${pair%%$'\t'*}"; rctx="${pair#*$'\t'}"
+      if [ -n "$rctx" ]; then ctx="$rctx"; fi
+      _hermes_put "$dir/$task.json" --arg task "$task" --arg key "$key" --arg ctx "$ctx" --arg title "$title" \
+        --arg sent "$sent" --arg res "$(_hermes_result_dir "$key")" --arg prev "$prev" --arg now "$(_hermes_now)" \
+        '{task: $task, key: $key, context: (if $ctx == "" then null else $ctx end), title: $title, sent_at: $sent,
+          state: "working", a2a_state: null, result: $res, continues: (if $prev == "" then null else $prev end),
+          error: null, updated_at: $now}'
+      rm -f -- "$rec"
+      printf 'task %s\n' "$task"
+      printf 'session: Task from %s: %s\n' "$me" "$title"
+      printf 'state: working\n'
+      printf 'check back with: cel hermes get %s\n' "$task"
+      return 0
+    fi
+    _hermes_edit "$rec" --arg now "$(_hermes_now)" '.state = "working" | .updated_at = $now'
+    printf 'task id not yet known: Hermes gave no reply within %s s, so it may have the message and be working on it\n' "$HERMES_SEND_SECS"
+    printf 'session: Task from %s: %s\n' "$me" "$title"
+    printf 'state: working\n'
+    printf 'check back with: cel hermes get %s\n' "$key"
+    return 0
+  fi
+  if [ "$rpc_rc" != 0 ]; then
+    _hermes_fail "$rec" unknown "cel hermes send: no answer from Hermes over A2A (ssh or its server failed). The task may or may not have arrived; its result folder would be $(_hermes_result_name "$key")."
+  fi
   if ! jq -e 'type == "object"' <<< "$reply" >/dev/null 2>&1; then
     _hermes_fail "$rec" unknown "cel hermes send: Hermes answered with something that is not JSON. Nothing recorded as sent."
   fi
@@ -283,7 +335,7 @@ _hermes_send() {
     working)
       printf 'state: working\n'
       if [[ "$msg" == *"$HERMES_TIMEOUT_TEXT"* ]]; then
-        printf 'its A2A reply timed out (%s s); Hermes keeps working on it and writes its result to %s on the box\n' "$HERMES_REPLY_SECS" "$(_hermes_result_dir "$key")"
+        printf 'its A2A reply timed out (%s s); Hermes keeps working on it and writes its result to %s on the box\n' "$HERMES_REPLY_SECS" "$(_hermes_result_name "$key")"
       elif [ "$a2a" = TASK_STATE_INPUT_REQUIRED ]; then
         printf 'Hermes asks: %s\n' "$(_hermes_scrub "$msg")"
       fi
@@ -299,14 +351,15 @@ _hermes_send() {
 
 _hermes_get() {
   [ "$#" -eq 1 ] || die "usage: cel hermes get <task>"
-  local id="$1" me f task key rdir probe probe_out first rest second content body reply st msg art local_state
+  local id="$1" me f task key rdir probe probe_out first rest second content body reply st msg art local_state mid pair ctx
   [[ "$id" =~ ^[A-Za-z0-9._:-]{1,160}$ ]] || die "cel hermes get: '$id' is not a task id"
   _hermes_me "cel hermes get"; me="$_HERMES_ME"
+  _hermes_load_token "$me" "cel hermes get"
   f="$(_hermes_find "$me" "$id")" || die "cel hermes get $id: not one of your tasks ($me)"
   task="$(jq -r '.task // empty' "$f")"
   key="$(jq -r '.key // empty' "$f")"
   [[ "$key" =~ ^[0-9a-f-]{36}$ ]] || die "cel hermes get: the record for $id has no usable key"
-  rdir="$(_hermes_result_dir "$key")"
+  rdir="$(_hermes_result_name "$key")"
 
   # Hermes's result folder first: a finished task fills it whatever became of its reply.
   probe="d=\"\$HOME/.hermes/a2a-results/$key\"; if [ -e \"\$d/done\" ]; then echo DONE; if [ -e \"\$d/result.md\" ]; then echo RESULT; head -c $HERMES_RESULT_MAX \"\$d/result.md\"; else echo NO_RESULT; fi; else echo NOT_DONE; fi"
@@ -332,11 +385,22 @@ _hermes_get() {
     *) die "cel hermes get: the Hermes box answered in a form this does not read" ;;
   esac
   if [ -z "$task" ]; then
-    printf 'unknown: %s was interrupted before Hermes gave it a task id, and Hermes has not written %s/result.md\n' "$key" "$rdir"
-    return 0
+    mid="$(jq -r '.message_id // empty' "$f")"
+    if [ -z "$mid" ]; then
+      printf 'unknown: %s was interrupted before Hermes gave it a task id, and Hermes has not written %s/result.md\n' "$key" "$rdir"
+      return 0
+    fi
+    if ! pair="$(_hermes_audit_lookup "$mid")"; then
+      printf 'working: no task id yet for %s - Hermes has not logged its message; check back with: cel hermes get %s\n' "$key" "$key"
+      return 0
+    fi
+    task="${pair%%$'\t'*}"; ctx="${pair#*$'\t'}"
+    _hermes_edit "$f" --arg task "$task" --arg ctx "$ctx" --arg now "$(_hermes_now)" \
+      '.task = $task | .context = (if $ctx == "" then null else $ctx end) | .updated_at = $now'
+    mv -f -- "$f" "${f%/*}/$task.json" || die "cel hermes get: cannot name the record for task $task"
+    f="${f%/*}/$task.json"
   fi
 
-  _hermes_load_token "$me" "cel hermes get"
   body="$(jq -cn --arg id "$task" '{jsonrpc: "2.0", id: 1, method: "GetTask", params: {id: $id}}')"
   reply="$(_hermes_rpc "$HERMES_GET_MAX_SECS" "$body")" || die "cel hermes get: could not reach Hermes for task $task - try again"
   if ! jq -e 'type == "object"' <<< "$reply" >/dev/null 2>&1; then
