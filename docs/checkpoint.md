@@ -150,7 +150,13 @@ all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds):
 each forge read and git call gets no more than the time left, the first one
 that runs out of time ends the step, and the next run starts with the calls
 tried longest ago. It only reads the forge and git and writes the record and
-the questions: it never merges, closes or holds a PR.
+the questions: it never merges, closes or holds a PR. After the labelling, it
+fills in up to five open questions a run (the least recently tried first): a
+title, first line or location that could not be read when a question was filed
+is read now, and the question is updated in place. Every other open question is
+worked out again only when what its text is made from has changed since it was
+last worked out, and only within the step's time. An answered question is never
+touched.
 
 ### What the question says
 
@@ -159,16 +165,22 @@ A question is about one PR, so it can be judged from the decision alone:
 - **What the PR did**: its title and the first line of its description. For
   a call recorded before this release they are read from the forge, one list
   of the repo's recently changed PRs for each repo, and each kept as a line of
-  kind `title`. A title or first line that cannot be read is left out; the
-  question is filed without it and gets it on a later step.
+  kind `title`, read once. When they cannot be read the question says so
+  ("its title could not be read from the forge"), and when they are not read
+  yet it says that too ("is read from the forge on a later run"); a PR with no
+  description says "The PR has no description."
 - **What the check said and what happened**: the call and its outcome, in a
   sentence, with why it is asked (a reverted or hot-fixed land, or a sensitive
   signal on a PR that merged unchanged).
 - **Where each signal tripped**: each signal with its file, its line in the
   new file (a line in the old file is marked so), and the matched text. A
   secret shows its file and line, never its value. A call recorded before
-  lines were kept says so ("the location was not recorded for this call")
-  rather than inventing one.
+  lines were kept has its locations read from its PR's diff at the head it was
+  called on, the same diff and rules a new call is judged by, and each location
+  is kept as a line of kind `location`, read once. A signal whose location
+  cannot be read is said once, in one line ("Where each signal tripped could
+  not be read from the PR's diff: this head is no longer on the forge. It is
+  read again on a later run.").
 - **The PR's link**, when its repo is on GitHub.
 - **The four buttons**, each with what it teaches the check (above).
 
@@ -807,7 +819,10 @@ the one call it asks about with the outcome that call had then), `label`
 answer, `outcome` for a label taken from the outcome), `answer` (that a
 question's answer was read; `changed` lists the calls reverted since it, which
 it did not label), `title` (a PR's title and first line, read from the forge
-for a question whose call was recorded without them) and `replay` (a rules
+for a question whose call was recorded without them; one line a PR, so read
+once), `location` (where a call's signals tripped, read from its diff at its
+head for a question whose call kept no line for them; one line a call) and
+`replay` (a rules
 change replayed, [above](#rules-versions-and-replay)). Outcome
 and label lines carry the call's `id`, and a later one for the same call wins. The result
 (match, cautious miss, unsafe miss) is computed from the call and its label

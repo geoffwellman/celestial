@@ -1,0 +1,4 @@
+### Fixed
+- Risk check cards no longer say "not recorded" for a title, first line or location their PR still has. A card filed while the forge was slow or the diff was not read is filled in on a later run and updated in place: the same question, with the same id, and an answer you already gave is never touched.
+- A card for an older call reads where each signal tripped from its PR's diff at the head that was called, the same way a new call is read: the file, the line and the matched text. A location read once is kept, so it is not read again.
+- When the forge or the diff cannot be read, the card says so in one line (for example "its title could not be read from the forge", or "this head is no longer on the forge") and says it is read again on a later run, rather than looking complete. Each run fills in at most five open cards, so the labelling step keeps its time.

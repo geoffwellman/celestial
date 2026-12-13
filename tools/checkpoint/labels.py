@@ -8,6 +8,7 @@ are gate.py's.
   labels.py outcome < input.json  -> the outcome a call's PR came to
   labels.py plan    < input.json  -> per call: a label from its outcome, a question, or nothing yet
   labels.py ask     < input.json  -> one PR's question: the decision's fields
+  labels.py call    < call.json     -> what a call's card needs from its diff: its signal locations, and why it is asked
   labels.py answer  < input.json  -> the labels an answer gives
 
 OUTCOME (factory plan 3.5): landed as it was -> land; changes asked for after
@@ -239,10 +240,8 @@ def _case_text(case):
 
 def _where(e):
     """One piece of evidence, in plain words: its file and line and the matched
-    text. A record from before lines were kept says so plainly."""
+    text. A piece with no line names its file, and its matched text when it has one."""
     f = _plain_words(e.get("file") or "")
-    if "line" not in e:
-        return "%s: the location was not recorded for this call" % f
     if e.get("line") is None:
         return "%s, matched \"%s\" in its path" % (f, _plain_words(e.get("match") or "")) if e.get("match") \
             else "%s" % f
@@ -252,22 +251,118 @@ def _where(e):
     return "%s line %s%s, matched \"%s\"" % (f, e["line"], side, _plain_words(e["match"]))
 
 
-def _signals(c):
-    """Each signal that tripped the call, with its evidence where it was kept."""
-    rows, seen = [], set()
+def _t2(c):
+    """A call's T2 signals: the cases its record names (or its signals' list)."""
+    return list(c.get("t2_cases") or (c.get("signals") or {}).get("t2_cases") or [])
+
+
+def _lacks_line(evidence):
+    """Whether some piece of a floor's evidence keeps no line: a call recorded
+    before lines were kept, or a file-level floor (ui-no-qa)."""
+    return any(isinstance(e, dict) and "line" not in e for e in evidence)
+
+
+def needs_location(c):
+    """Whether a call's signals need their locations read from its diff: a floor
+    whose evidence keeps no line, or a T2 signal, which the record keeps no
+    location for at all."""
+    return any(isinstance(f, dict) and _lacks_line(f.get("evidence") or []) for f in c.get("floors") or []) \
+        or bool(_t2(c))
+
+
+def _located(case, loc):
+    """The evidence of a signal as it was read from the diff: the change's UI files
+    for ui-no-qa, else the case's own evidence."""
+    if case == "ui-no-qa":
+        return [{"file": p, "what": "UI file", "line": None, "match": None} for p in loc.get("ui_paths") or []]
+    return list((loc.get("cases") or {}).get(case) or [])
+
+
+def _no_match(loc):
+    """What a signal with no matching line says: that no line of the PR's diff
+    matches it, or - when the step cut the diff at its size cap - that none of the
+    part it read does."""
+    if loc.get("truncated"):
+        return "no line of the part of this PR's diff that could be read matches it"
+    return "no line of this PR's diff at this head matches it"
+
+
+def _unknown_note(loc, has_rows):
+    """The one line that says the location of the signals not listed is not known
+    yet: unread (and why), or read on a later run."""
+    subject = "Where the other signals tripped" if has_rows else "Where each signal tripped"
+    if loc.get("state") == "unread":
+        return "%s could not be read from the PR's diff: %s. It is read again on a later run." \
+            % (subject, _plain_words(loc.get("why") or "unknown"))
+    return "%s is read from the PR's diff on a later run." % subject
+
+
+def _signals(c, loc):
+    """Each signal that tripped the call, with where it tripped - its file, line
+    and matched text, as the record kept them or as the diff gives them - and a
+    line for the signals whose location is not known yet. loc is the call's
+    locations: state read (cases, ui_paths), unread (why) or pending; no loc at
+    all means nothing has been read. Returns (rows, the unknown line or None)."""
+    loc = loc if isinstance(loc, dict) else {}
+    known = loc.get("state") == "read"
+    rows, unknown, seen = [], False, set()
     for f in c.get("floors") or []:
         if not isinstance(f, dict):
             continue
-        seen.add(f.get("case"))
+        case = f.get("case")
+        seen.add(case)
         ev = f.get("evidence") or []
+        if _lacks_line(ev):
+            if not known:
+                unknown = True
+                continue
+            ev = _located(case, loc)
+            if not ev:
+                rows.append("- %s (%s)" % (_case_text(case), _no_match(loc)))
+                continue
         if not ev:
-            rows.append("- %s (%s)" % (_case_text(f.get("case")), f.get("floor") or "floor"))
-        for e in ev[:3]:
-            rows.append("- %s (%s)" % (_where(e), _case_text(f.get("case"))))
-    for case in c.get("t2_cases") or []:
-        if case not in seen:
-            rows.append("- %s (no line recorded for this call)" % _case_text(case))
-    return rows
+            rows.append("- %s (%s)" % (_case_text(case), f.get("floor") or "floor"))
+        rows += ["- %s (%s)" % (_where(e), _case_text(case)) for e in ev[:3]]
+    for case in _t2(c):
+        if case in seen:
+            continue
+        if not known:
+            unknown = True
+            continue
+        ev = _located(case, loc)
+        if not ev:
+            rows.append("- %s (%s)" % (_case_text(case), _no_match(loc)))
+        rows += ["- %s (%s)" % (_where(e), _case_text(case)) for e in ev[:3]]
+    return rows, (_unknown_note(loc, bool(rows)) if unknown else None)
+
+
+def _what(ref, title, state):
+    """The PR's reference and title, or what is not known of its title."""
+    if title:
+        return '%s "%s"' % (ref, title)
+    return "%s (%s)" % (ref, {"read": "the PR has no title",
+                              "unread": "its title could not be read from the forge"}.get(
+                                  state, "its title is read from the forge on a later run"))
+
+
+def _first_line(summary, state):
+    """What the PR did, or what is not known of its description."""
+    if summary:
+        return "What the PR did: %s" % summary
+    return {"read": "The PR has no description.",
+            "unread": "Its first line could not be read from the forge."}.get(
+                state, "Its first line is read from the forge on a later run.")
+
+
+_WHY_SAID = {
+    "sensitive": "It is asked about because a sensitive signal tripped the check and it merged unchanged.",
+    "unclear": "It is asked about again: your last answer gave it no clear label.",
+}
+
+
+def _shown_why(shown):
+    """The reason a card's text already gives ("sensitive" or "unclear"), or None."""
+    return next((why for why, text in _WHY_SAID.items() if text in (shown or "")), None)
 
 
 def ask(inp):
@@ -277,19 +372,19 @@ def ask(inp):
     title = _clip(inp.get("title"), 100)
     summary = _clip(inp.get("summary"), 200)
     ref = _ref(c)
-    what = '%s "%s"' % (ref, title) if title else "%s (its title was not recorded for this call)" % ref
+    state = inp.get("title_state")
     happened = [
-        "%s. The check said %s." % (what, c["call"]),
+        "%s. The check said %s." % (_what(ref, title, state), c["call"]),
         _FACT.get(c.get("happened"), "It ended as: %s." % _plain_words(c.get("happened") or "unknown")),
-        ("What the PR did: %s" % summary) if summary else "Its first line was not recorded for this call.",
+        _first_line(summary, state),
     ]
-    signals = _signals(c)
+    signals, unknown = _signals(c, inp.get("locations"))
     if signals:
         happened.append("Where each signal tripped:\n" + "\n".join(signals))
-    if inp.get("why") == "sensitive":
-        happened.append("It is asked about because a sensitive signal tripped the check and it merged unchanged.")
-    if inp.get("why") == "unclear":
-        happened.append("It is asked about again: your last answer gave it no clear label.")
+    if unknown:
+        happened.append(unknown)
+    if inp.get("why") in _WHY_SAID:
+        happened.append(_WHY_SAID[inp["why"]])
     context = "\n\n".join(filter(None, [
         "This is the risk checkpoint's record for %s (%s): it made the call %s on %s."
         % (ref, product, c["call"], "%s, head %s" % (ref, c["head"][:12])),
@@ -309,6 +404,19 @@ def ask(inp):
         "recommended": {"reverted": 3, "hot-fixed": 2}.get(c.get("happened")),
         "prs": [{"ref": ref, "url": url, "title": title}],
     }
+
+
+def call_facts(inp):
+    """What a card needs about its call that the card line does not keep: whether
+    its signals' locations are read from the diff (needs_location), and why it is
+    asked (for a card filed before the card line kept its reason). The input is
+     the call as the record holds it, with its outcome and what happened. A list of
+     calls gives a list of facts, one run for the lot."""
+    if isinstance(inp, list):
+        return [call_facts(c) for c in inp]
+    step = _decide(inp)
+    why = step[1] if step and step[0] == "ask" else None
+    return {"location": needs_location(inp), "why": why or _shown_why(inp.get("shown"))}
 
 
 _REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")
@@ -425,9 +533,9 @@ def answer(inp):
 
 
 def main(argv):
-    ops = {"outcome": outcome, "plan": plan, "ask": ask, "answer": answer}
+    ops = {"outcome": outcome, "plan": plan, "ask": ask, "call": call_facts, "answer": answer}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: labels.py outcome|plan|ask|answer < input.json\n")
+        sys.stderr.write("usage: labels.py outcome|plan|ask|call|answer < input.json\n")
         return 2
     json.dump(ops[argv[1]](json.load(sys.stdin)), sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")

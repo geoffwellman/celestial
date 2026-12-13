@@ -2,6 +2,7 @@
 """The risk checkpoint's call on one pull request head: rules r5, record-only.
 
   checkpoint.py evaluate < input.json  -> the call, as one JSON object
+  checkpoint.py locate < input.json    -> where a call's signals tripped, read from its diff
 
 THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
 
@@ -819,14 +820,15 @@ def _secret(line):
     return None
 
 
-def evaluate(inp):
-    facts = inp.get("facts") or {}
-    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
-    extra = _extra(overlay, inp.get("repo_rules"))
-    paths = Paths(extra)
-    files = parse_diff(inp.get("diff") or "")
+def _scan(inp, files, paths, extra):
+    """What the rules see on a diff, read once for evaluate() and locate() alike:
+    hits - each case's evidence (its first EVIDENCE_CAP pieces: the file, what was
+    seen, and the line and matched text where a line tripped it); suppressions -
+    the suppression comments added; skipped - the machine-written files not read,
+    each with the source of its build that stood for it; written - every
+    machine-written file; declaring - the integration test files that declare a
+    test. So a signal located on an old call is the one a new call would keep."""
     case_globs = {cid: _globs(gs) for cid, gs in extra["cases"].items()}
-    sensitive = _globs(extra["sensitive"])
     partners = [re.compile(re.escape(h), I) for h in extra["partners"]]
     personal_extra = [re.compile(r"\b" + re.escape(n) + r"\b", I) for n in extra["personal_fields"]]
     personal = re.compile(r"\b(?:" + PERSONAL + r")\b", I)
@@ -922,6 +924,19 @@ def evaluate(inp):
         hit("ship-tests", path, what)
     for path, what in scan_deps(files):
         hit("access-deps", path, what)
+    return {"hits": hits, "suppressions": suppressions, "skipped": skipped, "written": written, "declaring": declaring}
+
+
+def evaluate(inp):
+    facts = inp.get("facts") or {}
+    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
+    extra = _extra(overlay, inp.get("repo_rules"))
+    paths = Paths(extra)
+    files = parse_diff(inp.get("diff") or "")
+    scan = _scan(inp, files, paths, extra)
+    hits, skipped, written = scan["hits"], scan["skipped"], scan["written"]
+    suppressions, declaring = scan["suppressions"], scan["declaring"]
+    sensitive = _globs(extra["sensitive"])
 
     # ---- what was seen: everything the rules decide from, and no rule yet
     paths_changed = [f["path"] for f in files]
@@ -990,6 +1005,23 @@ def evaluate(inp):
                    "more": max(0, len(cleared) - EVIDENCE_CAP), "tests": counted[:EVIDENCE_CAP]},
     })
     return out
+
+
+def locate(inp):
+    """WHERE A CALL'S SIGNALS TRIPPED, read from its diff the way evaluate() reads
+    a new call (lib/checkpoint.sh's locations: a call recorded before lines were
+    kept, or a T2 signal it kept no location for). For each case asked, the
+    evidence _scan keeps for it - none when no line of the diff matches it; the
+    UI files of the change, which ui-no-qa's evidence names; and whether the diff
+    was cut at its size cap."""
+    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
+    extra = _extra(overlay, inp.get("repo_rules"))
+    paths = Paths(extra)
+    files = parse_diff(inp.get("diff") or "")
+    hits = _scan(inp, files, paths, extra)["hits"]
+    return {"cases": {cid: hits.get(cid, []) for cid in inp.get("cases") or []},
+            "ui_paths": [f["path"] for f in files if paths.ui_file(f["path"])][:20],
+            "truncated": bool(inp.get("truncated"))}
 
 
 def _step(table, n):
@@ -1348,11 +1380,12 @@ def _tests_of(code, files, base_files, paths, declaring):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] != "evaluate":
-        sys.stderr.write("usage: checkpoint.py evaluate < input.json\n")
+    ops = {"evaluate": evaluate, "locate": locate}
+    if len(argv) != 2 or argv[1] not in ops:
+        sys.stderr.write("usage: checkpoint.py evaluate|locate < input.json\n")
         return 2
     inp = json.load(sys.stdin)
-    json.dump(evaluate(inp), sys.stdout, separators=(",", ":"))
+    json.dump(ops[argv[1]](inp), sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
     return 0
 
