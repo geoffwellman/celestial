@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { SkillsFeed } from "../skills"
-import { bigFeed, skillDetail, skillsFeed } from "./skills-fixture"
+import { bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
 import { home } from "./fixture"
 
 let feed: SkillsFeed | Error = skillsFeed()
@@ -16,7 +16,10 @@ const answer = (verb: string, body: Record<string, unknown>): object => {
   if (verb === "add-check") {
     return { ok: true, name: "linked-skill", description: "Links to a skill", text: "---\nname: linked-skill\n---\n\nLinked body.\n", message: "" }
   }
-  if (verb === "rm") return { ok: true, results: (body.names as string[]).map((name) => ({ name, ok: true, message: "" })) }
+  if (verb === "rm") {
+    const rows = body.rows as { name: string; path: string }[]
+    return { ok: true, results: rows.map(({ name, path }) => ({ name, path, ok: true, message: "" })) }
+  }
   if (verb === "add") {
     const name = body.url ? "linked-skill" : String(body.text).match(/name: (\S+)/)?.[1]
     return { ok: true, name, scope: body.scope, message: "added" }
@@ -48,9 +51,11 @@ beforeEach(() => {
         if (feed instanceof Error) throw feed
         return Response.json(feed)
       }
-      if (url.startsWith("/api/v2/skill?name=")) {
-        const name = decodeURIComponent(url.split("name=")[1])
-        const row = feed instanceof Error ? undefined : feed.skills.find((s) => s.name === name)
+      if (url.startsWith("/api/v2/skill?")) {
+        const query = new URL(url, "http://dash.test").searchParams
+        const name = query.get("name")
+        const path = query.get("path")
+        const row = feed instanceof Error ? undefined : feed.skills.find((s) => s.name === name && s.path === path)
         return row ? Response.json(skillDetail({ ...row })) : new Response("no such skill", { status: 404 })
       }
       return Response.json(home())
@@ -67,6 +72,7 @@ const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr
 const rowNames = () => screen.queryAllByRole("rowheader").map((h) => h.textContent)
 const posts = (verb: string) => posted.filter((p) => p.verb === verb)
 const dialog = () => screen.getByRole("alertdialog")
+const pathOf = (name: string) => `/home/alpha/.omp/agent/managed-skills/${name}/SKILL.md`
 
 test("the Skills screen is in the navigation after Accounts and loads the list feed", async () => {
   await open()
@@ -144,6 +150,36 @@ test("opening a skill shows its text, and the other files in its folder under it
   expect(within(files).getByText("examples/pr.md")).toBeInTheDocument()
 })
 
+test("two places holding one name are told apart by their folder, and a change goes to the folder its row names", async () => {
+  const workspacePath = "/home/alpha/ws/widget-review/SKILL.md"
+  feed = skillsFeed({
+    skills: [
+      ...skills(),
+      skill({
+        name: "widget-review",
+        description: "The alpha workspace's copy of the review",
+        kind: "workspace",
+        scope: "workspace:alpha",
+        path: workspacePath,
+        workspaces: ["alpha"],
+        loaded_by: ["alpha's agents"],
+        learned: null,
+      }),
+    ],
+  })
+  await open()
+  const user = userEvent.setup()
+  const workspaceRow = screen.getAllByRole("row").find((r) => within(r).queryByText(workspacePath)) as HTMLElement
+  expect(workspaceRow).toBeDefined()
+  await user.click(within(workspaceRow).getByRole("button", { name: "widget-review" }))
+  expect(await screen.findByLabelText("SKILL.md text")).toHaveTextContent("Steps for widget-review.")
+  expect(asked).toContain(`/api/v2/skill?${new URLSearchParams({ name: "widget-review", path: workspacePath })}`)
+  await user.click(await screen.findByRole("combobox", { name: "Where it is loaded" }))
+  await user.click(await screen.findByRole("option", { name: "Box-wide: every agent" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(posts("scope").map((p) => p.body)).toEqual([{ name: "widget-review", path: workspacePath, scope: "box" }])
+})
+
 test("Edit saves the whole text through edit, and a refusal is shown in cel's words", async () => {
   replies.edit = { status: 409, body: { ok: false, message: "the name must stay widget-review: the folder is named for it" } }
   await open()
@@ -155,7 +191,7 @@ test("Edit saves the whole text through edit, and a refusal is shown in cel's wo
   await user.type(area, "---\nname: widget-review\ndescription: Reviews\n---\n\nNew steps.\n")
   await user.click(screen.getByRole("button", { name: "Save" }))
   expect(posts("edit")).toHaveLength(1)
-  expect(posts("edit")[0].body).toEqual({ name: "widget-review", text: expect.stringContaining("New steps.") })
+  expect(posts("edit")[0].body).toEqual({ name: "widget-review", path: pathOf("widget-review"), text: expect.stringContaining("New steps.") })
   expect(posts("edit")[0].csrf).toBe("test-token")
   expect(await screen.findByText("the name must stay widget-review: the folder is named for it")).toBeInTheDocument()
   expect((screen.getByRole("textbox", { name: "SKILL.md text" }) as HTMLTextAreaElement).value).toContain("New steps.")
@@ -188,7 +224,7 @@ test("a plane, vendored, set or other skill has no Edit and no Delete, and says 
   }
 })
 
-test("Delete asks once, naming the skill, and then posts rm for it", async () => {
+test("Delete asks once, naming the skill, and then posts rm for its folder", async () => {
   await open()
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "widget-review" }))
@@ -198,7 +234,7 @@ test("Delete asks once, naming the skill, and then posts rm for it", async () =>
   expect(posts("rm")).toHaveLength(0)
   await user.click(screen.getByRole("button", { name: "Move to trash" }))
   expect(posts("rm")).toHaveLength(1)
-  expect(posts("rm")[0].body).toEqual({ names: ["widget-review"] })
+  expect(posts("rm")[0].body).toEqual({ rows: [{ name: "widget-review", path: pathOf("widget-review") }] })
   expect(await screen.findByText(/Moved 1 skill to the trash: widget-review\./)).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Restore widget-review from the trash" })).toBeInTheDocument()
 })
@@ -217,7 +253,7 @@ test("a removal cel refuses says which skill it refused and why, and moves nothi
   expect(screen.queryByRole("button", { name: "Restore widget-review from the trash" })).toBeNull()
 })
 
-test("bulk Delete of several skills asks once, naming them, and posts one rm with every name", async () => {
+test("bulk Delete of several skills asks once, naming them, and posts one rm with every row", async () => {
   await open()
   const user = userEvent.setup()
   await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
@@ -229,7 +265,13 @@ test("bulk Delete of several skills asks once, naming them, and posts one rm wit
   expect(dialog()).toHaveTextContent("gadget-notes, old-draft, widget-review")
   await user.click(screen.getByRole("button", { name: "Move to trash" }))
   expect(posts("rm")).toHaveLength(1)
-  expect(posts("rm")[0].body).toEqual({ names: ["gadget-notes", "old-draft", "widget-review"] })
+  expect(posts("rm")[0].body).toEqual({
+    rows: [
+      { name: "gadget-notes", path: pathOf("gadget-notes") },
+      { name: "old-draft", path: pathOf("old-draft") },
+      { name: "widget-review", path: pathOf("widget-review") },
+    ],
+  })
 }, 20000)
 
 test("bulk Delete is held when a selected skill cannot be deleted", async () => {
@@ -243,7 +285,7 @@ test("bulk Delete is held when a selected skill cannot be deleted", async () => 
   expect(screen.getByText("Some of these can't be deleted here: tidy-tips.")).toBeInTheDocument()
 })
 
-test("Move to... on an open skill posts scope for it", async () => {
+test("Move to... on an open skill posts scope for its folder", async () => {
   await open()
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "widget-review" }))
@@ -251,7 +293,7 @@ test("Move to... on an open skill posts scope for it", async () => {
   await user.click(await screen.findByRole("option", { name: "Workspace beta: its agents" }))
   await user.click(screen.getByRole("button", { name: "Move to..." }))
   expect(posts("scope")).toHaveLength(1)
-  expect(posts("scope")[0].body).toEqual({ name: "widget-review", scope: "workspace:beta" })
+  expect(posts("scope")[0].body).toEqual({ name: "widget-review", path: pathOf("widget-review"), scope: "workspace:beta" })
   expect(await screen.findByText(/Moved 1 skill to Workspace beta\./)).toBeInTheDocument()
 })
 
@@ -264,8 +306,8 @@ test("bulk Move to... posts scope for each selected skill", async () => {
   await user.click(await screen.findByRole("option", { name: "Off: kept, loaded by no agent" }))
   await user.click(screen.getByRole("button", { name: "Move to..." }))
   expect(posts("scope").map((p) => p.body)).toEqual([
-    { name: "gadget-notes", scope: "off" },
-    { name: "widget-review", scope: "off" },
+    { name: "gadget-notes", path: pathOf("gadget-notes"), scope: "off" },
+    { name: "widget-review", path: pathOf("widget-review"), scope: "off" },
   ])
 })
 

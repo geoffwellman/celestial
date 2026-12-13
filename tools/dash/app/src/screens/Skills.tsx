@@ -26,14 +26,14 @@ import {
   type Answer,
   type Kind,
   type Place,
-  type Result,
   type Skill,
   type SkillDetail,
   type SkillSet,
   type Where,
 } from "../skills"
 
-// The rows a page shows; search and the filters look at every skill.
+// The rows a page shows; search and the filters look at every skill. A skill is
+// keyed by its folder path: two places can hold one name.
 const PAGE = 200
 const NONE: Skill[] = []
 const NO_SETS: SkillSet[] = []
@@ -51,16 +51,27 @@ interface Edit {
   saving: boolean
 }
 
+interface Opened {
+  name: string
+  path: string
+}
+
+interface Detail {
+  path: string
+  data: SkillDetail | null
+  error: string | null
+}
+
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown")
 
 // What a change did, in cel's words: what went, what was refused and why.
-function movedWords(verb: "trash" | "scope", moved: string[], refused: Result[], to?: string) {
+function movedWords(verb: "trash" | "scope", moved: string[], refused: string[], to?: string) {
   const went = moved.length
     ? verb === "trash"
       ? `Moved ${plural(moved.length, "skill")} to the trash: ${moved.join(", ")}.`
       : `Moved ${plural(moved.length, "skill")} to ${scopeWord(to ?? "")}.`
     : ""
-  const not = refused.length ? `Not moved: ${refused.map((r) => `${r.name ?? "a skill"} (${r.message || "refused"})`).join("; ")}.` : ""
+  const not = refused.length ? `Not moved: ${refused.join("; ")}.` : ""
   return [went, not].filter(Boolean).join(" ")
 }
 
@@ -71,12 +82,12 @@ export function Skills() {
   const [where, setWhere] = useState<Where>("all")
   const [shown, setShown] = useState(PAGE)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
-  const [openName, setOpenName] = useState<string | null>(null)
-  const [detail, setDetail] = useState<{ name: string; data: SkillDetail | null; error: string | null } | null>(null)
+  const [opened, setOpened] = useState<Opened | null>(null)
+  const [detail, setDetail] = useState<Detail | null>(null)
   const [reread, setReread] = useState(0)
   const [moveTo, setMoveTo] = useState<string | null>(null)
   const [bulkTo, setBulkTo] = useState<string | null>(null)
-  const [askDelete, setAskDelete] = useState<string[] | null>(null)
+  const [askDelete, setAskDelete] = useState<Skill[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState(false)
@@ -88,17 +99,25 @@ export function Skills() {
     () =>
       skills
         .map((s) => ({ s, hay: `${s.name} ${s.description}`.toLowerCase() }))
-        .sort((a, b) => (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : 0)),
+        .sort((a, b) => (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : a.s.path < b.s.path ? -1 : a.s.path > b.s.path ? 1 : 0)),
     [skills],
   )
-  const byNameMap = useMemo(() => new Map(skills.map((s) => [s.name, s])), [skills])
+  const byPath = useMemo(() => new Map(skills.map((s) => [s.path, s])), [skills])
+  const dupNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const s of skills) counts.set(s.name, (counts.get(s.name) ?? 0) + 1)
+    return new Set([...counts].filter(([, n]) => n > 1).map(([name]) => name))
+  }, [skills])
+  const labelOf = (name: string, path: string) => (dupNames.has(name) ? `${name} at ${path}` : name)
   const matched = useMemo(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
     return rows.filter(({ s, hay }) => (kind === "all" || kindOf(s) === kind) && loadedIn(s, where) && words.every((w) => hay.includes(w)))
   }, [rows, query, kind, where])
   const visible = matched.slice(0, shown)
-  const chosen = [...picked].filter((n) => byNameMap.has(n)).sort()
-  const chosenRows = chosen.map((n) => byNameMap.get(n)).filter((s): s is Skill => !!s)
+  const chosenRows = [...picked]
+    .map((p) => byPath.get(p))
+    .filter((s): s is Skill => !!s)
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const allDeletable = chosenRows.length > 0 && chosenRows.every((s) => s.deletable)
   const allScopable = chosenRows.length > 0 && chosenRows.every((s) => s.scopable)
   const scopeItems = scopeOptions(places)
@@ -109,32 +128,33 @@ export function Skills() {
     ...places.map((p) => ({ value: `workspace:${p.name}`, label: `Workspace ${p.name}` })),
     ...places.flatMap((p) => p.products.map((n) => ({ value: `product:${p.name}/${n}`, label: `Product ${p.name}/${n}` }))),
   ]
-  const openSkill = openName ? byNameMap.get(openName) ?? null : null
+  const openSkill = opened ? byPath.get(opened.path) ?? null : null
 
-  // the open skill's text, read again after a change to it
+  // the open skill's text, at its own folder, read again after a change to it
   useEffect(() => {
-    if (!openName) return
+    if (!opened) return
     const controller = new AbortController()
-    setDetail((d) => (d && d.name === openName ? d : { name: openName, data: null, error: null }))
-    loadSkill(openName, controller.signal).then(
-      (data) => setDetail({ name: openName, data, error: null }),
+    const path = opened.path
+    setDetail((d) => (d && d.path === path ? d : { path, data: null, error: null }))
+    loadSkill(opened.name, path, controller.signal).then(
+      (data) => setDetail({ path, data, error: null }),
       (err: unknown) => {
         if (controller.signal.aborted) return
-        setDetail({ name: openName, data: null, error: err instanceof Error ? err.message : String(err) })
+        setDetail({ path, data: null, error: err instanceof Error ? err.message : String(err) })
       },
     )
     return () => controller.abort()
-  }, [openName, reread])
+  }, [opened, reread])
 
-  const open = useCallback((name: string) => {
-    setOpenName(name)
+  const open = useCallback((s: Skill) => {
+    setOpened({ name: s.name, path: s.path })
     setMoveTo(null)
   }, [])
-  const toggle = useCallback((name: string, on: boolean) => {
+  const toggle = useCallback((path: string, on: boolean) => {
     setPicked((p) => {
       const next = new Set(p)
-      if (on) next.add(name)
-      else next.delete(name)
+      if (on) next.add(path)
+      else next.delete(path)
       return next
     })
   }, [])
@@ -145,10 +165,11 @@ export function Skills() {
     refresh()
   }
 
-  const runDelete = async (names: string[]) => {
+  // one rm call for the rows, each at its own folder: cel names each answer
+  const runDelete = async (rowsToDelete: Skill[]) => {
     setAskDelete(null)
     setBusy(true)
-    const out = await change("rm", { names })
+    const out = await change("rm", { rows: rowsToDelete.map((r) => ({ name: r.name, path: r.path })) })
     setBusy(false)
     const results = out.answer?.results
     if (!results) {
@@ -156,42 +177,60 @@ export function Skills() {
       refresh()
       return
     }
-    const moved = results.filter((r) => r.ok && r.name).map((r) => r.name as string)
-    const refused = results.filter((r) => !r.ok)
-    setPicked((p) => new Set([...p].filter((n) => !moved.includes(n))))
-    if (openName && moved.includes(openName)) setOpenName(null)
+    const moved = rowsToDelete.filter((r) => results.some((x) => x.ok && x.path === r.path))
+    const movedPaths = moved.map((r) => r.path)
+    const refused = results.filter((x) => !x.ok).map((x) => `${labelOf(x.name ?? "a skill", x.path ?? "")} (${x.message || "refused"})`)
+    setPicked((p) => new Set([...p].filter((path) => !movedPaths.includes(path))))
+    if (opened && movedPaths.includes(opened.path)) setOpened(null)
     setNotice({
       tone: refused.length ? "bad" : "ok",
-      text: [movedWords("trash", moved, refused), moved.length ? "Agents pick this up at their next start." : ""].filter(Boolean).join(" "),
-      restore: moved.length ? moved : undefined,
+      text: [
+        movedWords("trash", moved.map((r) => labelOf(r.name, r.path)), refused),
+        moved.length ? "Agents pick this up at their next start." : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      restore: moved.length ? moved.map((r) => r.name) : undefined,
     })
     refresh()
   }
 
+  // restore is cel's by name: a trashed skill has no row, so no folder path
   const restore = async (names: string[]) => {
     setBusy(true)
-    const results = await changeEach("restore", names, (name) => ({ name }))
+    const failed: string[] = []
+    for (const name of names) {
+      const out = await change("restore", { name })
+      if (!out.ok) failed.push(`${name} (${out.message || "refused"})`)
+    }
     setBusy(false)
-    const failed = results.filter((r) => !r.ok)
     setNotice({
       tone: failed.length ? "bad" : "ok",
       text: failed.length
-        ? `Not restored: ${failed.map((r) => `${r.name ?? "a skill"} (${r.message || "refused"})`).join("; ")}.`
+        ? `Not restored: ${failed.join("; ")}.`
         : `Restored ${plural(names.length, "skill")} from the trash. Agents pick this up at their next start.`,
     })
     refresh()
   }
 
-  const move = async (names: string[], to: string) => {
+  const move = async (rowsToMove: Skill[], to: string) => {
     setBusy(true)
-    const results = await changeEach("scope", names, (name) => ({ name, scope: to }))
+    const results = await changeEach("scope", rowsToMove, (r) => ({ name: r.name, path: r.path, scope: to }))
     setBusy(false)
-    const ok = results.filter((r) => r.ok).map((r) => r.name as string)
-    const refused = results.filter((r) => !r.ok)
-    if (openName && ok.includes(openName)) setReread((n) => n + 1)
+    const movedRows = rowsToMove.filter((r) => results.some((x) => x.ok && x.path === r.path))
+    const movedPaths = movedRows.map((r) => r.path)
+    const refused = results.filter((x) => !x.ok).map((x) => `${labelOf(x.name ?? "a skill", x.path ?? "")} (${x.message || "refused"})`)
+    // a move changes the folder, so the moved rows are deselected and their page closed; the new folder shows on the next read
+    setPicked((p) => new Set([...p].filter((path) => !movedPaths.includes(path))))
+    if (opened && movedPaths.includes(opened.path)) setOpened(null)
     setNotice({
       tone: refused.length ? "bad" : "ok",
-      text: [movedWords("scope", ok, refused, to), ok.length ? "Agents pick this up at their next start." : ""].filter(Boolean).join(" "),
+      text: [
+        movedWords("scope", movedRows.map((r) => labelOf(r.name, r.path)), refused, to),
+        movedRows.length ? "Agents pick this up at their next start." : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
     })
     refresh()
   }
@@ -205,11 +244,11 @@ export function Skills() {
     refresh()
   }
 
-  const addDone = (name: string, to: string) => {
+  const addDone = (name: string, to: string, path: string) => {
     setAddOpen(false)
     setNotice({ tone: "ok", text: `Added ${name} to ${scopeWord(to)}. Agents pick this up at their next start.` })
     refresh()
-    if (name) open(name)
+    if (name && path) setOpened({ name, path })
   }
 
   const said: string[] = []
@@ -283,17 +322,17 @@ export function Skills() {
         <Button onClick={() => setAddOpen(true)}>Add a skill</Button>
       </section>
 
-      {chosen.length > 0 && (
+      {chosenRows.length > 0 && (
         <section className="sk-bulk" aria-label="Selected skills">
           <p>
-            <strong>{plural(chosen.length, "skill")} selected</strong>
+            <strong>{plural(chosenRows.length, "skill")} selected</strong>
           </p>
           <Button
             focusableWhenDisabled
             aria-disabled={!allDeletable || busy}
-            onClick={() => allDeletable && !busy && setAskDelete(chosen)}
+            onClick={() => allDeletable && !busy && setAskDelete(chosenRows)}
           >
-            Delete {chosen.length}
+            Delete {chosenRows.length}
           </Button>
           <Select items={scopeItems} value={bulkTo} placeholder="Move to..." onValueChange={(v) => setBulkTo(v)}>
             <SelectLabel className="vh">Move the selected skills to</SelectLabel>
@@ -311,13 +350,17 @@ export function Skills() {
           <Button
             focusableWhenDisabled
             aria-disabled={!bulkTo || !allScopable || busy}
-            onClick={() => bulkTo && allScopable && !busy && void move(chosen, bulkTo)}
+            onClick={() => bulkTo && allScopable && !busy && void move(chosenRows, bulkTo)}
           >
             Move to...
           </Button>
           <Button onClick={() => setPicked(new Set())}>Clear selection</Button>
-          {!allDeletable && <p className="meta">Some of these can't be deleted here: {chosenRows.filter((s) => !s.deletable).map((s) => s.name).join(", ")}.</p>}
-          {!allScopable && <p className="meta">Some of these can't be moved here: {chosenRows.filter((s) => !s.scopable).map((s) => s.name).join(", ")}.</p>}
+          {!allDeletable && (
+            <p className="meta">Some of these can't be deleted here: {chosenRows.filter((s) => !s.deletable).map((s) => labelOf(s.name, s.path)).join(", ")}.</p>
+          )}
+          {!allScopable && (
+            <p className="meta">Some of these can't be moved here: {chosenRows.filter((s) => !s.scopable).map((s) => labelOf(s.name, s.path)).join(", ")}.</p>
+          )}
         </section>
       )}
 
@@ -346,7 +389,7 @@ export function Skills() {
               <thead>
                 <tr>
                   <th scope="col">
-                    <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.name)]))}>
+                    <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.path)]))}>
                       Select shown
                     </Button>
                   </th>
@@ -359,7 +402,16 @@ export function Skills() {
               </thead>
               <tbody>
                 {visible.map(({ s }) => (
-                  <SkillRow key={s.name} s={s} picked={picked.has(s.name)} open={openName === s.name} onOpen={open} onToggle={toggle} />
+                  <SkillRow
+                    key={s.path}
+                    s={s}
+                    label={labelOf(s.name, s.path)}
+                    dup={dupNames.has(s.name)}
+                    picked={picked.has(s.path)}
+                    open={opened?.path === s.path}
+                    onOpen={open}
+                    onToggle={toggle}
+                  />
                 ))}
               </tbody>
             </table>
@@ -374,16 +426,17 @@ export function Skills() {
         <aside className="sk-detail" aria-label="Selected skill">
           {!openSkill && <p className="empty">Choose a skill to read its text, see where it is loaded, or change it.</p>}
           {openSkill && (
-            <SkillPane key={openSkill.name}
+            <SkillPane
+              key={openSkill.path}
               skill={openSkill}
-              detail={detail && detail.name === openSkill.name ? detail : null}
-              onSaved={savedEdit}
+              detail={detail && detail.path === openSkill.path ? detail : null}
               moveTo={moveTo ?? openSkill.scope}
               setMoveTo={setMoveTo}
               scopeItems={scopeItems}
               busy={busy}
-              onDelete={() => setAskDelete([openSkill.name])}
-              onMove={(to) => void move([openSkill.name], to)}
+              onDelete={() => setAskDelete([openSkill])}
+              onMove={(to) => void move([openSkill], to)}
+              onSaved={savedEdit}
             />
           )}
         </aside>
@@ -420,9 +473,14 @@ export function Skills() {
         <AlertDialogBackdrop />
         <AlertDialogContent>
           <div data-slot="stack">
-            <AlertDialogTitle>{askDelete && askDelete.length === 1 ? `Delete ${askDelete[0]}?` : `Delete ${plural(askDelete?.length ?? 0, "skill")}?`}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {askDelete && askDelete.length === 1
+                ? `Delete ${labelOf(askDelete[0].name, askDelete[0].path)}?`
+                : `Delete ${plural(askDelete?.length ?? 0, "skill")}?`}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              Moves {askDelete?.join(", ")} to the trash, where restore brings them back. Agents stop loading {askDelete && askDelete.length === 1 ? "it" : "them"} at their next start.
+              Moves {askDelete?.map((r) => labelOf(r.name, r.path)).join(", ")} to the trash, where restore brings them back. Agents stop loading{" "}
+              {askDelete && askDelete.length === 1 ? "it" : "them"} at their next start.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
@@ -442,28 +500,33 @@ export function Skills() {
 // One row of the list. Memoized, so a keystroke in the search redraws only the rows whose own state changed.
 const SkillRow = memo(function SkillRow({
   s,
+  label,
+  dup,
   picked,
   open,
   onOpen,
   onToggle,
 }: {
   s: Skill
+  label: string
+  dup: boolean
   picked: boolean
   open: boolean
-  onOpen: (name: string) => void
-  onToggle: (name: string, on: boolean) => void
+  onOpen: (s: Skill) => void
+  onToggle: (path: string, on: boolean) => void
 }) {
   return (
     <tr data-open={open || undefined}>
       <td>
-        <Checkbox aria-label={`Select ${s.name}`} checked={picked} onCheckedChange={(v) => onToggle(s.name, v === true)}>
+        <Checkbox aria-label={`Select ${label}`} checked={picked} onCheckedChange={(v) => onToggle(s.path, v === true)}>
           <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
         </Checkbox>
       </td>
       <th scope="row">
-        <Button className="sk-open" aria-current={open || undefined} onClick={() => onOpen(s.name)}>
+        <Button className="sk-open" aria-current={open || undefined} onClick={() => onOpen(s)}>
           {s.name}
         </Button>
+        {dup && <span className="meta">{s.path}</span>}
       </th>
       <td>{s.description}</td>
       <td>{KIND_WORD[kindOf(s)]}</td>
@@ -475,14 +538,14 @@ const SkillRow = memo(function SkillRow({
 
 interface PaneProps {
   skill: Skill
-  detail: { name: string; data: SkillDetail | null; error: string | null } | null
-  onSaved: (name: string) => void
+  detail: Detail | null
   moveTo: string
   setMoveTo: (to: string) => void
   scopeItems: { value: string; label: string }[]
   busy: boolean
   onDelete: () => void
   onMove: (to: string) => void
+  onSaved: (name: string) => void
 }
 
 function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelete, onMove, onSaved }: PaneProps) {
@@ -491,7 +554,7 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
   const save = async () => {
     if (!editing || !data) return
     setEditing({ ...editing, saving: true, error: null })
-    const out = await change("edit", { name: data.name, text: editing.text })
+    const out = await change("edit", { name: data.name, path: skill.path, text: editing.text })
     if (out.ok) {
       setEditing(null)
       onSaved(data.name)
@@ -521,7 +584,7 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
         )}
         <dt>Changed</dt>
         <dd>{when(skill.changed_at)}</dd>
-        <dt>File</dt>
+        <dt>Folder</dt>
         <dd>
           <code>{skill.path}</code>
         </dd>
@@ -625,7 +688,7 @@ interface AddProps {
   open: boolean
   places: Place[]
   onOpenChange: (open: boolean) => void
-  onAdded: (name: string, to: string) => void
+  onAdded: (name: string, to: string, path: string) => void
 }
 
 // Add a skill: pasted (its name, description and body, written as SKILL.md) or
@@ -660,11 +723,12 @@ function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
   const save = async () => {
     setSaving(true)
     setError(null)
-    const out = how === "paste"
-      ? await change("add", { text: skillMdOf(name.trim(), description.trim(), body), scope: to })
-      : await change("add", { url: url.trim(), scope: to })
+    const out =
+      how === "paste"
+        ? await change("add", { text: skillMdOf(name.trim(), description.trim(), body), scope: to })
+        : await change("add", { url: url.trim(), scope: to })
     setSaving(false)
-    if (out.ok) onAdded(out.answer?.name ?? (how === "paste" ? name.trim() : preview?.name ?? ""), to)
+    if (out.ok) onAdded(out.answer?.name ?? (how === "paste" ? name.trim() : preview?.name ?? ""), to, out.answer?.path ?? "")
     else setError(out.message)
   }
 

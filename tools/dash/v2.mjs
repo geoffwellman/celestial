@@ -2233,9 +2233,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       loading: [...(got ? [] : ['skills']), ...(places ? [] : ['workspaces'])],
     };
   };
-  const skillOf = async (name) => {
+  // a skill's folder path, which a page names it by when several places hold its name
+  const SKILL_PATH = (v) => (typeof v === 'string' && v.length <= 4096 && /^\/[^\u0000\n]*$/.test(v) ? v : null);
+  // one skill's text: cel's show of the name, at the folder the row names when given
+  const skillOf = async (name, path) => {
     if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME.test(name)) return { code: 400, error: 'a skill is named by its folder name' };
-    const r = await skillCel(['show', name, '--json']);
+    const r = await skillCel(['show', name, ...(path === null ? [] : ['--path', path]), '--json']);
     const v = r.code === 0 ? parsedOf(r.out) : null;
     if (isObj(v) && typeof v.text === 'string') return { code: 200, v: { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] } };
     if (r.code === 0) return { code: 502, error: 'cel skills show did not answer' };
@@ -2249,17 +2252,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (isStr(v.refused)) return [403, { ok: false, message: v.refused }];
     if (v.ok !== true) return [409, { ok: false, message: isStr(v.message) ? v.message : skillSaid(r) }];
     return [200, v];
-  };
-  // `cel skills rm` answers one result per name (an object for one, a list for
-  // several): each is its own answer, so the page says what went to the trash
-  // and what cel refused
-  const removedAnswer = (r, names) => {
-    const v = parsedOf(r.out);
-    const got = Array.isArray(v) ? v.filter(isObj) : isObj(v) ? [v] : [];
-    if (!got.length) return [502, { ok: false, message: skillSaid(r), results: [] }];
-    const results = got.map((x, i) => ({ name: isStr(x.name) ? x.name : (names[i] ?? null), ok: x.ok === true, message: isStr(x.message) ? x.message : '' }));
-    const ok = results.every((x) => x.ok);
-    return [ok ? 200 : 409, { ok, results, message: ok ? '' : results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.message || 'refused'}`).join('; ') }];
   };
   // SKILL.md text in a private folder for cel's --file, removed once the verb answers
   const withSkillFile = async (text, run) => {
@@ -2284,15 +2276,24 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     switch (verb) {
       case 'edit': {
         const name = skill(body.name);
+        const path = SKILL_PATH(body.path);
         const text = textOf(body.text);
-        if (!name || text === null) return bad('an edit is one skill and its whole SKILL.md text');
-        return changeAnswer(await withSkillFile(text, (file) => skillCel(['edit', name, '--file', file, '--json'])));
+        if (!name || !path || text === null) return bad('an edit is one skill, its folder path and its whole SKILL.md text');
+        return changeAnswer(await withSkillFile(text, (file) => skillCel(['edit', name, '--path', path, '--file', file, '--json'])));
       }
       case 'rm': {
-        const names = Array.isArray(body.names) && body.names.length && body.names.length <= 200 ? body.names.map(skill) : null;
-        if (!names || names.includes(null)) return bad('a removal names one to 200 skills');
-        const uniq = [...new Set(names)];
-        return removedAnswer(await skillCel(['rm', ...uniq, '--json']), uniq);
+        // one cel call per row: cel takes one --path per call, and answers each on its own
+        const rows = Array.isArray(body.rows) && body.rows.length && body.rows.length <= 200
+          ? body.rows.map((v) => (isObj(v) && skill(v.name) && SKILL_PATH(v.path) ? { name: v.name, path: v.path } : null))
+          : null;
+        if (!rows || rows.includes(null)) return bad('a removal names one to 200 skills, each with its folder path');
+        const results = [];
+        for (const { name, path } of rows) {
+          const [code, answer] = changeAnswer(await skillCel(['rm', name, '--path', path, '--json']));
+          results.push({ name, path, ok: code === 200, message: code === 200 ? '' : answer.message });
+        }
+        const ok = results.every((x) => x.ok);
+        return [ok ? 200 : 409, { ok, results, message: ok ? '' : results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.message || 'refused'}`).join('; ') }];
       }
       case 'restore': {
         const name = skill(body.name);
@@ -2301,9 +2302,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       case 'scope': {
         const name = skill(body.name);
+        const path = SKILL_PATH(body.path);
         const to = scopeOf(body.scope);
-        if (!name || !to) return bad('a move is one skill and box, off, workspace:<ws> or product:<ws>/<product>');
-        return changeAnswer(await skillCel(['scope', name, to, '--json']));
+        if (!name || !path || !to) return bad('a move is one skill, its folder path, and box, off, workspace:<ws> or product:<ws>/<product>');
+        return changeAnswer(await skillCel(['scope', name, to, '--path', path, '--json']));
       }
       case 'add': {
         if (body.scope !== undefined && !scopeOf(body.scope)) return bad('a skill lives in box, off, workspace:<ws> or product:<ws>/<product>');
@@ -2423,7 +2425,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
     // one skill's text and files (cel skills show --json), for the Skills screen
     if (name === 'skill') {
-      const r = await skillOf(url.searchParams.get('name') || '');
+      const pathQ = url.searchParams.get('path');
+      const path = pathQ === null ? null : SKILL_PATH(pathQ);
+      if (pathQ !== null && path === null) { res.writeHead(400).end('a path is an absolute folder path'); return true; }
+      const r = await skillOf(url.searchParams.get('name') || '', path);
       if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
       json(res, 200, r.v); return true;
     }

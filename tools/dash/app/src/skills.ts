@@ -3,9 +3,10 @@ import { sendControl } from "./api"
 
 // The Skills screen's feeds and changes: GET /api/v2/skills (`cel skills list`
 // and `cel skills sets`, --json, and each workspace with its products from the
-// registry), GET /api/v2/skill?name= (one skill's text and files, `cel skills
-// show --json`) and POST /api/v2/skills/<verb> (one cel verb per change, --json,
-// its answer as cel gives it). Every name, word and value is cel's.
+// registry), GET /api/v2/skill?name=&path= (one skill's text and files, `cel
+// skills show --json`) and POST /api/v2/skills/<verb> (one cel verb per change,
+// --json, its answer as cel gives it). Every name, word and value is cel's. A
+// skill is named by its folder path: two places can hold one name.
 
 export type Kind = "learned" | "workspace" | "set" | "plane" | "vendored" | "other"
 export const KINDS: Kind[] = ["learned", "workspace", "set", "plane", "vendored", "other"]
@@ -156,15 +157,18 @@ export function useSkills() {
   return { feed: state.feed, error: state.error, refresh }
 }
 
-// One skill's text, read on opening it; rejects with cel's words.
-export async function loadSkill(name: string, signal?: AbortSignal): Promise<SkillDetail> {
-  const response = await fetch(`/api/v2/skill?name=${encodeURIComponent(name)}`, { signal, headers: { accept: "application/json" } })
+// One skill's text, read on opening it, at the folder the row names; rejects
+// with cel's words.
+export async function loadSkill(name: string, path: string, signal?: AbortSignal): Promise<SkillDetail> {
+  const query = new URLSearchParams({ name, path }).toString()
+  const response = await fetch(`/api/v2/skill?${query}`, { signal, headers: { accept: "application/json" } })
   if (!response.ok) throw new Error((await response.text()).trim() || String(response.status))
   return (await response.json()) as SkillDetail
 }
 
 export interface Result {
   name: string | null
+  path: string | null
   ok: boolean
   message: string
 }
@@ -173,6 +177,7 @@ export interface Answer {
   ok: boolean
   message?: string
   name?: string
+  path?: string
   description?: string
   text?: string
   results?: Result[]
@@ -206,13 +211,13 @@ export async function change(verb: string, body: object): Promise<Outcome> {
   }
 }
 
-// The same change to each skill in turn, one cel call each; cel answers each on
-// its own, so the results say which went through.
-export async function changeEach(verb: string, names: string[], body: (name: string) => object): Promise<Result[]> {
+// The same change to each skill's own folder in turn, one cel call each; cel
+// answers each on its own, so the results say which went through.
+export async function changeEach(verb: string, rows: Skill[], body: (row: Skill) => object): Promise<Result[]> {
   const results: Result[] = []
-  for (const name of names) {
-    const out = await change(verb, body(name))
-    results.push({ name, ok: out.ok, message: out.message })
+  for (const row of rows) {
+    const out = await change(verb, body(row))
+    results.push({ name: row.name, path: row.path, ok: out.ok, message: out.message })
   }
   return results
 }
