@@ -3,6 +3,8 @@
 // indicators, state fills and graphics, each against what is painted behind.
 //
 //   node dash-app-contrast.mjs <base-url> <fixture-dir> [shot-dir]
+// CONTRAST_ONLY=<view>[,<view>] measures just those views (the shell suite uses
+// it to check one view's layout without the whole pass).
 //
 // The page is served by the real dash server; every /api/ request it makes is
 // answered from <fixture-dir>/<name>.json (as tests/lib/dash-app-browser.mjs
@@ -19,8 +21,14 @@ import { measure } from './dash-contrast.mjs';
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIDTH = 1440;
+// the Skills list and its open skill's pane are measured for overlap at this size
+const SHORT = { width: 1365, height: 768 };
 
 const drawer = `document.querySelector('[data-slot=drawer-content][data-open]')`;
+// the Skills list's visible box and its open skill's pane, read in the browser: the pane never covers the list, and it paints its own surface
+const SKILLS_LAYOUT = `(() => { const box = (e) => e.getBoundingClientRect(); const pane = document.querySelector('.sk-detail'), list = document.querySelector('.sk-list'), table = document.querySelector('table[aria-label=Skills]'); if (!pane || !list || !table) return null; const p = box(pane), l = box(list), t = box(table); const clips = getComputedStyle(list).overflowX !== 'visible'; const s = clips ? { left: Math.max(t.left, l.left), right: Math.min(t.right, l.right), top: Math.max(t.top, l.top), bottom: Math.min(t.bottom, l.bottom) } : { left: t.left, right: t.right, top: t.top, bottom: t.bottom }; return { viewport: innerWidth, pane: { left: p.left, right: p.right, top: p.top, bottom: p.bottom }, list: { left: l.left, right: l.right, top: l.top, bottom: l.bottom }, shownTable: s, overlap: s.left < p.right && s.right > p.left && s.top < p.bottom && s.bottom > p.top, paneBackground: getComputedStyle(pane).backgroundColor, listOverflowX: getComputedStyle(list).overflowX }; })()`;
+// CONTRAST_ONLY names the views to measure; unset, every view is measured
+const ONLY = process.env.CONTRAST_ONLY ? process.env.CONTRAST_ONLY.split(',') : null;
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
   { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')` },
@@ -46,6 +54,15 @@ const VIEWS = [
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
     open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
     opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
+  { view: 'skills', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')` },
+  { view: 'skills-open', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+    open: `[...document.querySelectorAll('table[aria-label=Skills] tbody th button')].find((b) => b.textContent === 'widget-review').click()`, opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
+  { view: 'skills-open-1365', path: '/skills', ...SHORT, ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+    open: `(() => { window.scrollTo(0, document.body.scrollHeight); const b = [...document.querySelectorAll('table[aria-label=Skills] tbody th button')].find((x) => x.textContent === 'widget-review'); b.scrollIntoView({ block: 'center' }); b.click(); })()`,
+    opened: `document.querySelector('[aria-label="SKILL.md text"]')`, layout: true },
+  { view: 'skills-add', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+    open: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a skill').click()`,
+    opened: `document.querySelector('[role=dialog]')`, scope: '[role=dialog]' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
 ];
 
@@ -82,7 +99,7 @@ const main = async () => {
       return r.result.value;
     };
     const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(`!!(${expr})`)) return true; await sleep(100); } return false; };
-    const fit = async (height) => send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height, deviceScaleFactor: 1, mobile: false });
+    const fit = async (height, width = WIDTH) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     // a real key sets the keyboard modality, so each focus the measure makes
     // matches :focus-visible as it would from Tab
     const tab = async () => {
@@ -90,8 +107,9 @@ const main = async () => {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     };
     for (const v of VIEWS) {
+      if (ONLY && !ONLY.includes(v.view)) continue;
       for (const scheme of ['light', 'dark']) {
-        await fit(1000);
+        await fit(v.height ?? 1000, v.width ?? WIDTH);
         await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
         await send('Page.navigate', { url: base + v.path });
         if (!(await until(v.ready))) { out.views.push({ view: v.view, scheme, error: 'never drawn' }); continue; }
@@ -100,15 +118,17 @@ const main = async () => {
           if (!(await until(v.opened))) { out.views.push({ view: v.view, scheme, error: 'never opened' }); continue; }
         }
         await sleep(700);
+        // read before the page is stretched to its full height, so the pane and the list are as a user sees them
+        const layout = v.layout ? await ev(SKILLS_LAYOUT) : undefined;
         const { height } = (await send('Page.getLayoutMetrics')).result.cssContentSize;
-        await fit(Math.min(Math.ceil(height), 8000));
+        await fit(Math.min(Math.ceil(height), 8000), v.width ?? WIDTH);
         await sleep(300);
         if (shotDir) {
           const r = await send('Page.captureScreenshot', { format: 'png' });
           writeFileSync(join(shotDir, `app-${v.view}-${scheme}.png`), Buffer.from(r.result.data, 'base64'));
         }
         await tab();
-        out.views.push({ view: v.view, scheme, ...(await measure(ev, { scope: v.scope })) });
+        out.views.push({ view: v.view, scheme, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');
       }

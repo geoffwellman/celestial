@@ -1,0 +1,4 @@
+### Added
+- The dashboard has a Skills screen: every skill the box's agents load, in one list. It draws 200 rows at a time and searches all 1,600 skills by a word of a skill's name or description; the kind and "loaded by" filters narrow it to box-wide, a workspace, a product, off, or one kind. Opening a skill shows its text and the other files in its folder.
+- From the Skills screen you can edit a skill you own, delete one or many (one confirm names them, and restore brings them back from the trash), move a skill to box-wide, a workspace, a product or off, and add one by pasting its text or from a GitHub link (the link is checked and previewed before anything is saved). Each set of vendored skills has a switch per workspace. Every change says the agents pick it up at their next start.
+- A plane, vendored or set skill has no Edit: cel refreshes it from its pinned source by `cel update`, so it is changed by a pull request.

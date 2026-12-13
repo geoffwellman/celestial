@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /accounts /talk; do
+  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /accounts /skills /talk; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -80,7 +80,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply talk; do
+  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -88,6 +88,23 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
       assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s"; _da_down; return 1; }
       [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
     done
+  done
+  _da_down
+}
+
+# The Skills list and its open skill's pane at 1365x768, scrolled: the pane has its own
+# opaque surface and sits beside the list, never over it. The harness reads both boxes in
+# a real browser; jsdom has no layout to measure.
+test_dash_app_skills_pane_never_covers_the_list_at_1365x768() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=skills-open-1365 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/l.json"
+  assert_eq "$(jq -c .errors "$T/l.json")" "[]" || { _da_down; return 1; }
+  local s got
+  for s in light dark; do
+    got="$(jq -c --arg s "$s" '.views[] | select(.view == "skills-open-1365" and .scheme == $s)
+      | {error, viewport: .layout.viewport, overlap: .layout.overlap, listOverflowX: .layout.listOverflowX, paneOpaque: (.layout.paneBackground != "rgba(0, 0, 0, 0)" and .layout.paneBackground != "transparent")}' "$T/l.json")"
+    assert_eq "$(jq -c '{error, viewport, overlap, listOverflowX, paneOpaque}' <<<"$got")" '{"error":null,"viewport":1365,"overlap":false,"listOverflowX":"auto","paneOpaque":true}' || { echo "$s: $got"; _da_down; return 1; }
   done
   _da_down
 }

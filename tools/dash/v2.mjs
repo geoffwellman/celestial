@@ -2181,6 +2181,168 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
   };
 
+  // ---- skills (tools/dash/app's Skills screen) ----------------------------
+  // The box's skills and sets as `cel skills list --json` and `cel skills sets
+  // --json` give them, one skill's text and files as `cel skills show <name>
+  // --json`, and each change as the cel verb that makes it, with --json: edit,
+  // rm, restore, scope, add (--file for a paste, --url, or --url --check for a
+  // preview), set-on and set-off. NOTHING HERE READS A SKILL FILE: cel reads,
+  // validates and writes them, and says why a change is refused in its own
+  // words. A change is the owner's: the page's POST carries the dashboard's
+  // control token, which security.allow checks before this runs.
+  const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+  const SKILL_TEXT_MAX = 256 * 1024;
+  const SKILL_SCOPE = /^(box|off|workspace:[A-Za-z0-9._-]+|product:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/;
+  const SKILL_SET = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+  const SKILL_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+  const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
+  // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
+  // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
+  const skillCel = (args, timeout = 45000) => new Promise((done) => {
+    execFile(CEL(), ['skills', ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+  });
+  const parsedOf = (text) => { try { return JSON.parse(text); } catch { return null; } };
+  // cel's last words on stderr, without the verb's prefix
+  const skillSaid = (r) => String(r.err || '').trim().split('\n').pop().replace(/^cel skills [a-z-]+: /, '')
+    || (r.code === null ? 'cel skills did not answer' : `cel skills exited ${r.code} with no answer`);
+  // the list and the sets, read at most once per SKILLS_TTL and shared by every ask
+  const skillsRead = async () => {
+    const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
+    const rows = parsedOf(list.out);
+    const setRows = parsedOf(sets.out);
+    const listed = list.code === 0 && Array.isArray(rows);
+    const setted = sets.code === 0 && Array.isArray(setRows);
+    return {
+      skills: listed ? rows.filter(isObj) : [],
+      sets: setted ? setRows.filter(isObj) : [],
+      error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
+    };
+  };
+  // the feed: skills and sets from cel, and each workspace with its products from
+  // the registry; a read still running is named in `loading`, never drawn as none
+  const skillsFeed = async () => {
+    const [got, places] = await Promise.all([within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()), within(workspaces(), FAST_WAIT())]);
+    const read = got && got.v;
+    const ws = places && places.v;
+    return {
+      at: new Date().toISOString(),
+      skills: read ? read.skills : [],
+      sets: read ? read.sets : [],
+      error: got ? (read ? read.error : 'the skills could not be read') : null,
+      workspaces: ws ? ws.map((w) => ({ name: w.name, products: w.products.map((p) => p.name) })) : [],
+      loading: [...(got ? [] : ['skills']), ...(places ? [] : ['workspaces'])],
+    };
+  };
+  // a skill's folder path, which a page names it by when several places hold its name
+  const SKILL_PATH = (v) => (typeof v === 'string' && v.length <= 4096 && /^\/[^\u0000\n]*$/.test(v) ? v : null);
+  // one skill's text: cel's show of the name, at the folder the row names when given
+  const skillOf = async (name, path) => {
+    if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME.test(name)) return { code: 400, error: 'a skill is named by its folder name' };
+    const r = await skillCel(['show', name, ...(path === null ? [] : ['--path', path]), '--json']);
+    const v = r.code === 0 ? parsedOf(r.out) : null;
+    if (isObj(v) && typeof v.text === 'string') return { code: 200, v: { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] } };
+    if (r.code === 0) return { code: 502, error: 'cel skills show did not answer' };
+    return { code: 404, error: skillSaid(r) };
+  };
+  // cel's answer to one change as it is: a refusal cel gives as 403, a change it
+  // did not make as 409 with its words, no JSON at all as 502
+  const changeAnswer = (r) => {
+    const v = parsedOf(r.out);
+    if (!isObj(v)) return [502, { ok: false, message: skillSaid(r) }];
+    if (isStr(v.refused)) return [403, { ok: false, message: v.refused }];
+    if (v.ok !== true) return [409, { ok: false, message: isStr(v.message) ? v.message : skillSaid(r) }];
+    return [200, v];
+  };
+  // SKILL.md text in a private folder for cel's --file, removed once the verb answers
+  const withSkillFile = async (text, run) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cel-skill-'));
+    try {
+      const file = join(dir, 'SKILL.md');
+      writeFileSync(file, text);
+      return await run(file);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // one change, validated here only for shape (names, scopes, text size): cel
+  // judges the content and writes nothing when it is invalid
+  const skillChange = async (verb, body) => {
+    if (!isObj(body)) return [400, { ok: false, message: 'a skills change is an object' }];
+    const bad = (message) => [400, { ok: false, message }];
+    const skill = (v) => (typeof v === 'string' && v.length <= 64 && SKILL_NAME.test(v) ? v : null);
+    const scopeOf = (v) => (typeof v === 'string' && SKILL_SCOPE.test(v) ? v : null);
+    const httpsOf = (v) => (typeof v === 'string' && v.length <= 2048 && /^https:\/\/\S+$/.test(v) ? v : null);
+    const textOf = (v) => (typeof v === 'string' && Buffer.byteLength(v) <= SKILL_TEXT_MAX ? v : null);
+    switch (verb) {
+      case 'edit': {
+        const name = skill(body.name);
+        const path = SKILL_PATH(body.path);
+        const text = textOf(body.text);
+        if (!name || !path || text === null) return bad('an edit is one skill, its folder path and its whole SKILL.md text');
+        return changeAnswer(await withSkillFile(text, (file) => skillCel(['edit', name, '--path', path, '--file', file, '--json'])));
+      }
+      case 'rm': {
+        // one cel call per row: cel takes one --path per call, and answers each on its own
+        const rows = Array.isArray(body.rows) && body.rows.length && body.rows.length <= 200
+          ? body.rows.map((v) => (isObj(v) && skill(v.name) && SKILL_PATH(v.path) ? { name: v.name, path: v.path } : null))
+          : null;
+        if (!rows || rows.includes(null)) return bad('a removal names one to 200 skills, each with its folder path');
+        const results = [];
+        for (const { name, path } of rows) {
+          const [code, answer] = changeAnswer(await skillCel(['rm', name, '--path', path, '--json']));
+          results.push({ name, path, ok: code === 200, message: code === 200 ? '' : answer.message });
+        }
+        const ok = results.every((x) => x.ok);
+        return [ok ? 200 : 409, { ok, results, message: ok ? '' : results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.message || 'refused'}`).join('; ') }];
+      }
+      case 'restore': {
+        const name = skill(body.name);
+        if (!name) return bad('a restore names one skill in the trash');
+        return changeAnswer(await skillCel(['restore', name, '--json']));
+      }
+      case 'scope': {
+        const name = skill(body.name);
+        const path = SKILL_PATH(body.path);
+        const to = scopeOf(body.scope);
+        if (!name || !path || !to) return bad('a move is one skill, its folder path, and box, off, workspace:<ws> or product:<ws>/<product>');
+        return changeAnswer(await skillCel(['scope', name, to, '--path', path, '--json']));
+      }
+      case 'add': {
+        if (body.scope !== undefined && !scopeOf(body.scope)) return bad('a skill lives in box, off, workspace:<ws> or product:<ws>/<product>');
+        const at = body.scope === undefined ? [] : ['--scope', body.scope];
+        if (body.url !== undefined) {
+          const url = httpsOf(body.url);
+          if (!url) return bad('an add by URL is an https link to a SKILL.md or its folder');
+          return changeAnswer(await skillCel(['add', '--url', url, ...at, '--json']));
+        }
+        const text = textOf(body.text);
+        if (text === null) return bad('an add is a SKILL.md text, or a URL');
+        return changeAnswer(await withSkillFile(text, (file) => skillCel(['add', '--file', file, ...at, '--json'])));
+      }
+      case 'add-check': {
+        const url = httpsOf(body.url);
+        if (!url) return bad('a check is an https link to a SKILL.md or its folder');
+        return changeAnswer(await skillCel(['add', '--url', url, '--check', '--json']));
+      }
+      case 'set-on':
+      case 'set-off': {
+        const set = typeof body.set === 'string' && SKILL_SET.test(body.set) ? body.set : null;
+        const ws = typeof body.ws === 'string' && SKILL_WS.test(body.ws) ? body.ws : null;
+        if (!set || !ws) return bad('a set switch is one set in one workspace');
+        return changeAnswer(await skillCel([verb, set, '--ws', ws, '--json']));
+      }
+      default:
+        return [404, { ok: false, message: 'not a skills change' }];
+    }
+  };
+  // a change the page asked for drops the list's warm read, so the next ask sees it
+  const skillsWrite = async (verb, body) => {
+    const answer = await skillChange(verb, body);
+    if (verb !== 'add-check') delete flights.skills;
+    return answer;
+  };
+
   const json = (res, code, v) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(v));
 
   // true when the request was ours
@@ -2230,6 +2392,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
+      // a change to the skills (the Skills screen): one cel verb, the owner's
+      if (name.startsWith('skills/')) {
+        let body;
+        try { body = await readBody(req, SKILL_TEXT_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, answer] = await skillsWrite(name.slice('skills/'.length), body);
+        json(res, code, answer);
+        return true;
+      }
       res.writeHead(404).end('not found');
       return true;
     }
@@ -2252,6 +2422,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     // the box's shared agents, for the Runs screen: box-wide, whatever ?ws=
     if (name === 'shared') { json(res, 200, await sharedFeed()); return true; }
+    // the box's skills and their sets, for the Skills screen: box-wide, whatever ?ws=
+    if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
+    // one skill's text and files (cel skills show --json), for the Skills screen
+    if (name === 'skill') {
+      const pathQ = url.searchParams.get('path');
+      const path = pathQ === null ? null : SKILL_PATH(pathQ);
+      if (pathQ !== null && path === null) { res.writeHead(400).end('a path is an absolute folder path'); return true; }
+      const r = await skillOf(url.searchParams.get('name') || '', path);
+      if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
+      json(res, 200, r.v); return true;
+    }
     // the box's gateway accounts and pools (the Accounts screen): box-wide
     if (name === 'accounts') { json(res, 200, await accountsFeed()); return true; }
     // one run, and a step's agent terminal, for the Runs screen; one

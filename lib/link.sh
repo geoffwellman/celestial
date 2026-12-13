@@ -10,6 +10,8 @@ _CEL_LINK=1
 . "${BASH_SOURCE[0]%/*}/manifest.sh"
 # shellcheck source=lib/agy.sh
 . "${BASH_SOURCE[0]%/*}/agy.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
 
 # A link into core/skills/ whose skill was retired (fanout, pr-loop) is
 # removed: a dangling skill link is listed by some runtimes and read as an
@@ -64,51 +66,98 @@ fetch_vendored_skills() {
   return 0
 }
 
-# CODEX AND WORKSPACE-SCOPED SKILLS. Codex finds skills only in the repo
-# (cwd up to the git root), ~/.agents/skills (which omp, pi and OpenCode read
-# too) and its own skills dir; it has no per-launch skill directory. So every
-# workspace-scoped skill (vendored-skills.yaml `set:`) is linked into
-# codex's skills dir - which no other runtime reads - and DISABLED in its
-# config.toml, in one marked block (tools/skills/vendor.py codex-config); a
-# launch for a declared workspace enables that workspace's with
-# `-c skills.config=[...]` (lib/run.sh), which codex merges over this block
-# per path. Codex resolves a skill's path before matching an entry (0.166,
-# proved with the link path and the resolved one), and both sides write the
-# resolved path. The block is written before a link appears and outlives it,
-# so a scoped skill is never enabled everywhere. A config.toml vendor.py will
-# not edit (one of the user's own skills settings in any spelling, an
-# incomplete block of ours, invalid TOML) is left alone and codex gets none
-# of them: their links are removed.
+# CODEX AND WORKSPACE-SCOPED SKILLS. Codex finds skills only in the repo (cwd up
+# to the git root), ~/.agents/skills (which omp, pi and OpenCode read too) and its
+# own skills dir; it has no per-launch skill directory. So every workspace-scoped
+# skill is linked into codex's skills dir - which no other runtime reads - and
+# DISABLED in its config.toml, in one marked block (tools/skills/vendor.py
+# codex-config). Those are the vendored sets a workspace opts into
+# (vendored-skills.yaml `set:`), each registered workspace's own skills
+# (<ws>/skills/<name>) and each product's (<ws>/.cel/products/<p>/skills/<name>).
+# A launch enables exactly the names of its own view (lib/run.sh
+# _run_workspace_skills) with `-c skills.config=[...]`, which codex merges over
+# this block per path, so no codex agent of another workspace or product gets one.
+# Codex resolves a skill's path before matching an entry (0.166, proved with the
+# link path and the resolved one), and both sides write the resolved path. The
+# block is written before a link appears and outlives it, so a scoped skill is
+# never enabled everywhere. A config.toml vendor.py will not edit (one of the
+# user's own skills settings in any spelling, an incomplete block of ours, invalid
+# TOML) is left alone and codex gets none of them: their links are removed.
+
+# The registered workspaces' directories, one per line.
+_codex_ws_dirs() {
+  local ws p
+  while IFS= read -r ws; do
+    [ -n "$ws" ] || continue
+    p="$(registry_path "$ws" 2>/dev/null)"
+    [ -n "$p" ] && [ -f "$p/workspace.yaml" ] && printf '%s\n' "$p"
+  done < <(registry_names 2>/dev/null)
+  return 0
+}
+
+# "<name>\t<target>" for every workspace-scoped skill: the vendored sets, then
+# each workspace's own skills and each product's (names are unique across
+# scopes, lib/skills.sh). Fails with vendor.py's message when it cannot tell.
+_codex_scoped_lines() { # <workspace dirs, one per line>
+  local names n wp d
+  names="$(python3 "$CEL_ROOT/tools/skills/vendor.py" scoped 2>&1)" || { printf '%s' "$names"; return 1; }
+  for n in $names; do printf '%s\t%s\n' "$n" "$CEL_ROOT/core/workspace-skills/$n"; done
+  while IFS= read -r wp; do
+    [ -n "$wp" ] || continue
+    for d in "$wp"/skills/*/ "$wp"/.cel/products/*/skills/*/; do
+      [ -f "$d/SKILL.md" ] || continue
+      d="${d%/}"; printf '%s\t%s\n' "${d##*/}" "$d"
+    done
+  done <<< "$1"
+  return 0
+}
+
+# Whether a link's target is one cel links as a scoped skill (the prune's test).
+_codex_owned_target() { # <target> <workspace dirs, one per line>
+  local wp
+  case "$1" in "$CEL_ROOT"/core/workspace-skills/*) return 0 ;; esac
+  while IFS= read -r wp; do
+    [ -n "$wp" ] || continue
+    case "$1" in "$wp"/skills/*|"$wp"/.cel/products/*/skills/*) return 0 ;; esac
+  done <<< "$2"
+  return 1
+}
+
 link_codex_workspace_skills() {
-  local a sd f names n l tmp keep refused
+  local a sd f lines n t l tmp keep refused wsdirs
   local -a paths
   [ -f "$CEL_ROOT/vendored-skills.yaml" ] || return 0
+  wsdirs="$(_codex_ws_dirs)"
   for a in $(agent_names); do
     [ "$(agent_workspace_skills "$a" strategy)" = codex_config ] || continue
     sd="$(agent_skills_dir "$a")"
     [ -n "$sd" ] || continue
     f="${sd%/*}/config.toml"
-    if ! names="$(python3 "$CEL_ROOT/tools/skills/vendor.py" scoped 2>&1)"; then
-      c_warn "$a: workspace-scoped skills not linked (${names##*vendor.py: })"; continue
+    if ! lines="$(_codex_scoped_lines "$wsdirs")"; then
+      c_warn "$a: workspace-scoped skills not linked (${lines##*vendor.py: })"; continue
     fi
     paths=() keep=" " refused=0
-    for n in $names; do paths+=("$(readlink -f -- "$CEL_ROOT/core/workspace-skills/$n")/SKILL.md"); done
+    while IFS=$'\t' read -r n t; do
+      [ -n "$n" ] || continue
+      paths+=("$(readlink -f -- "$t")/SKILL.md")
+    done <<< "$lines"
     mkdir -p "${f%/*}" || return
     tmp="$(mktemp "$f.cel-XXXXXX")" || return
     if python3 "$CEL_ROOT/tools/skills/vendor.py" codex-config "$f" ${paths[@]+"${paths[@]}"} > "$tmp" 2> "$tmp.err"; then
-      for n in $names; do keep+="$n "; done
+      while IFS=$'\t' read -r n t; do [ -n "$n" ] && keep+="$n "; done <<< "$lines"
     else
       c_warn "$a: workspace-scoped skills not linked for $a ($(sed -n 's/^vendor.py: //p' "$tmp.err" | head -1))"
-      names="" refused=1
+      refused=1
     fi
     rm -f "$tmp.err"
     # Unlink what is no longer scoped (or everything, on a refusal) before
     # its entry goes; add entries before their links appear.
     for l in "$sd"/*; do
       [ -L "$l" ] || continue
-      case "$(readlink "$l")" in
-        "$CEL_ROOT"/core/workspace-skills/*) case "$keep" in *" ${l##*/} "*) ;; *) rm -f "$l" ;; esac ;;
-      esac
+      t="$(readlink "$l")"
+      if _codex_owned_target "$t" "$wsdirs"; then
+        case "$keep" in *" ${l##*/} "*) ;; *) rm -f "$l" ;; esac
+      fi
     done
     if [ "$refused" = 1 ] || { [ -f "$f" ] && cmp -s "$tmp" "$f"; } || { [ ! -f "$f" ] && [ ! -s "$tmp" ]; }; then
       rm -f "$tmp"
@@ -116,9 +165,12 @@ link_codex_workspace_skills() {
       [ ! -f "$f" ] || chmod --reference="$f" "$tmp"
       mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
     fi
-    [ -n "$names" ] || continue
+    [ "$refused" = 0 ] || continue
     mkdir -p "$sd"
-    for n in $names; do ln -sfn "$CEL_ROOT/core/workspace-skills/$n" "$sd/$n"; done
+    while IFS=$'\t' read -r n t; do
+      [ -n "$n" ] || continue
+      ln -sfn "$t" "$sd/$n"
+    done <<< "$lines"
     c_ok "$a workspace-scoped skills -> $sd (disabled unless a launch enables them)"
   done
   return 0

@@ -35,8 +35,8 @@ AGY_AGENT_TOOLS='read_file, run_command, write_file, edit_file, manage_task, sen
 # This workspace's scoped skills (lib/workspace.sh ws_link_vendored_skills),
 # one directory per line, in glob order - the order _run_workspace_skills
 # counts them in.
-agy_workspace_skill_dirs() { # <wsdir>
-  local d s; d="$(ws_skills_dir "$1")"
+agy_workspace_skill_dirs() { # <wsdir> [product] - the launch view a launch of that product names
+  local d s; d="$(ws_launch_skills_dir "$1" "${2:-}")"
   for s in "$d"/skills/*/; do
     [ -f "$s/SKILL.md" ] && printf '%s\n' "${s%/}"
   done
@@ -46,14 +46,14 @@ agy_workspace_skill_dirs() { # <wsdir>
 # THE ROLE IS AN AGENT FILE, one per agent name (unique among live agents),
 # so two lanes or two workspaces never share or overwrite one. Written on
 # every launch; a dry run writes nothing.
-agy_agent_args() { # <agent-name> <body> <dry 0|1> <wsdir> -> AGENT_ARGS, AGENT_ROLE_FILE, AGENT_FILE_SKILLS
-  local name="$1" body="$2" dry="$3" wsdir="$4" dir file tmp s
+agy_agent_args() { # <agent-name> <body> <dry 0|1> <wsdir> [product] -> AGENT_ARGS, AGENT_ROLE_FILE, AGENT_FILE_SKILLS
+  local name="$1" body="$2" dry="$3" wsdir="$4" product="${5:-}" dir file tmp s
   local -a skills=() names=()
   [[ "$name" =~ ^[a-z][a-z0-9_-]*$ ]] || { c_err "agy: '$name' is not an agent name"; return 1; }
   dir="$(expand "$(agent_injection agy dir)")"; file="$dir/cel-$name.md"
   while IFS= read -r s; do
     skills+=("$s"); names+=("${s##*/}")
-  done < <(agy_workspace_skill_dirs "$wsdir")
+  done < <(agy_workspace_skill_dirs "$wsdir" "$product")
   if [ "$dry" -eq 0 ]; then
     mkdir -p "$dir" || return 1
     tmp="$(mktemp "$dir/.cel-$name.XXXXXX")" || return 1

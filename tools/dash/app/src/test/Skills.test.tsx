@@ -1,0 +1,396 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, expect, test, vi } from "vitest"
+import { App } from "../App"
+import type { SkillsFeed } from "../skills"
+import { bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
+import { home } from "./fixture"
+
+let feed: SkillsFeed | Error = skillsFeed()
+let replies: Record<string, { status: number; body: object }> = {}
+const asked: string[] = []
+const posted: { verb: string; body: Record<string, unknown>; csrf: string | null }[] = []
+
+// cel's answer to a change when the test does not set one
+const answer = (verb: string, body: Record<string, unknown>): object => {
+  if (verb === "add-check") {
+    return { ok: true, name: "linked-skill", description: "Links to a skill", text: "---\nname: linked-skill\n---\n\nLinked body.\n", message: "" }
+  }
+  if (verb === "rm") {
+    const rows = body.rows as { name: string; path: string }[]
+    return { ok: true, results: rows.map(({ name, path }) => ({ name, path, ok: true, message: "" })) }
+  }
+  if (verb === "add") {
+    const name = body.url ? "linked-skill" : String(body.text).match(/name: (\S+)/)?.[1]
+    return { ok: true, name, scope: body.scope, message: "added" }
+  }
+  return { ok: true, name: body.name, scope: body.scope, message: "done" }
+}
+
+beforeEach(() => {
+  feed = skillsFeed()
+  replies = {}
+  asked.length = 0
+  posted.length = 0
+  const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
+  token.setAttribute("content", "test-token")
+  document.head.append(token)
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const verb = url.replace("/api/v2/skills/", "")
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        posted.push({ verb, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        const reply = replies[verb]
+        if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status })
+        return Response.json(answer(verb, body))
+      }
+      asked.push(url)
+      if (url === "/api/v2/skills") {
+        if (feed instanceof Error) throw feed
+        return Response.json(feed)
+      }
+      if (url.startsWith("/api/v2/skill?")) {
+        const query = new URL(url, "http://dash.test").searchParams
+        const name = query.get("name")
+        const path = query.get("path")
+        const row = feed instanceof Error ? undefined : feed.skills.find((s) => s.name === name && s.path === path)
+        return row ? Response.json(skillDetail({ ...row })) : new Response("no such skill", { status: 404 })
+      }
+      return Response.json(home())
+    }),
+  )
+})
+
+const open = async (path = "/skills") => {
+  history.replaceState(null, "", path)
+  render(<App />)
+  return screen.findByRole("table", { name: "Skills" })
+}
+const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement
+const rowNames = () => screen.queryAllByRole("rowheader").map((h) => h.textContent)
+const posts = (verb: string) => posted.filter((p) => p.verb === verb)
+const dialog = () => screen.getByRole("alertdialog")
+const pathOf = (name: string) => `/home/alpha/.omp/agent/managed-skills/${name}/SKILL.md`
+
+test("the Skills screen is in the navigation after Accounts and loads the list feed", async () => {
+  await open()
+  expect(asked).toContain("/api/v2/skills")
+  expect(screen.getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeInTheDocument()
+})
+
+test("every kind and every place a skill is loaded is listed, in cel's words", async () => {
+  await open()
+  const expected: [string, string, string][] = [
+    ["widget-review", "Learned", "every agent"],
+    ["gadget-notes", "Learned", "beta's agents"],
+    ["widget-recipe", "Learned", "widget's agents"],
+    ["old-draft", "Learned", "nobody (off)"],
+    ["alpha-checklist", "Workspace", "alpha's agents"],
+    ["tidy-tips", "Set", "agents in alpha"],
+    ["verify", "Plane", "every agent"],
+    ["publish", "Vendored", "every agent"],
+    ["shared-helper", "Other", "another tool's agents"],
+  ]
+  for (const [name, kind, loaded] of expected) {
+    const cells = within(rowOf(name)).getAllByRole("cell").map((c) => c.textContent)
+    expect(cells[2], `${name} kind`).toBe(kind)
+    expect(cells[3], `${name} loaded by`).toBe(loaded)
+  }
+})
+
+test("search finds a skill by a word of its name or of its description, across every row", async () => {
+  feed = bigFeed()
+  const table = await open()
+  const search = screen.getByRole("textbox", { name: "Search skills" })
+  fireEvent.input(search, { target: { value: "lanterns" } })
+  expect(rowNames()).toEqual(["deep-needle"])
+  fireEvent.input(search, { target: { value: "generated 0100" } })
+  expect(rowNames()).toEqual(["skill-0100"])
+  fireEvent.input(search, { target: { value: "deep" } })
+  expect(within(table).getAllByRole("row")).toHaveLength(2)
+}, 20000)
+
+test("the kind and loaded-by filters narrow the list, and All with Anywhere restores it", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Set" }))
+  expect(rowNames()).toEqual(["tidy-tips"])
+  await user.click(screen.getByRole("radio", { name: "All" }))
+  await user.click(screen.getByRole("combobox", { name: "Loaded by" }))
+  await user.click(await screen.findByRole("option", { name: "Off" }))
+  expect(rowNames()).toEqual(["old-draft"])
+  await user.click(screen.getByRole("combobox", { name: "Loaded by" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace beta" }))
+  expect(rowNames()).toEqual(["gadget-notes"])
+  await user.click(screen.getByRole("combobox", { name: "Loaded by" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace alpha" }))
+  expect(rowNames()).toEqual(["alpha-checklist", "tidy-tips"])
+  await user.click(screen.getByRole("combobox", { name: "Loaded by" }))
+  await user.click(await screen.findByRole("option", { name: "Anywhere" }))
+  expect(rowNames()).toHaveLength(feed instanceof Error ? 0 : feed.skills.length)
+})
+
+test("a list of 1,600 skills draws one page, and search still reaches a row beyond it", async () => {
+  feed = bigFeed()
+  const table = await open()
+  expect(within(table).getAllByRole("row").length).toBeLessThanOrEqual(201)
+  expect(screen.getByRole("button", { name: /Show 200 more/ })).toBeInTheDocument()
+  fireEvent.input(screen.getByRole("textbox", { name: "Search skills" }), { target: { value: "needle" } })
+  expect(rowNames()).toEqual(["deep-needle"])
+}, 20000)
+
+test("opening a skill shows its text, and the other files in its folder under it", async () => {
+  await open()
+  await userEvent.setup().click(screen.getByRole("button", { name: "widget-review" }))
+  expect(await screen.findByLabelText("SKILL.md text")).toHaveTextContent("Steps for widget-review.")
+  const files = screen.getByRole("region", { name: "Other files in its folder" })
+  expect(within(files).getByText("examples/pr.md")).toBeInTheDocument()
+})
+
+test("two places holding one name are told apart by their folder, and a change goes to the folder its row names", async () => {
+  const workspacePath = "/home/alpha/ws/widget-review/SKILL.md"
+  feed = skillsFeed({
+    skills: [
+      ...skills(),
+      skill({
+        name: "widget-review",
+        description: "The alpha workspace's copy of the review",
+        kind: "workspace",
+        scope: "workspace:alpha",
+        path: workspacePath,
+        workspaces: ["alpha"],
+        loaded_by: ["alpha's agents"],
+        learned: null,
+      }),
+    ],
+  })
+  await open()
+  const user = userEvent.setup()
+  const workspaceRow = screen.getAllByRole("row").find((r) => within(r).queryByText(workspacePath)) as HTMLElement
+  expect(workspaceRow).toBeDefined()
+  await user.click(within(workspaceRow).getByRole("button", { name: "widget-review" }))
+  expect(await screen.findByLabelText("SKILL.md text")).toHaveTextContent("Steps for widget-review.")
+  expect(asked).toContain(`/api/v2/skill?${new URLSearchParams({ name: "widget-review", path: workspacePath })}`)
+  await user.click(await screen.findByRole("combobox", { name: "Where it is loaded" }))
+  await user.click(await screen.findByRole("option", { name: "Box-wide: every agent" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(posts("scope").map((p) => p.body)).toEqual([{ name: "widget-review", path: workspacePath, scope: "box" }])
+})
+
+test("Edit saves the whole text through edit, and a refusal is shown in cel's words", async () => {
+  replies.edit = { status: 409, body: { ok: false, message: "the name must stay widget-review: the folder is named for it" } }
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Edit" }))
+  const area = screen.getByRole("textbox", { name: "SKILL.md text" })
+  await user.clear(area)
+  await user.type(area, "---\nname: widget-review\ndescription: Reviews\n---\n\nNew steps.\n")
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(posts("edit")).toHaveLength(1)
+  expect(posts("edit")[0].body).toEqual({ name: "widget-review", path: pathOf("widget-review"), text: expect.stringContaining("New steps.") })
+  expect(posts("edit")[0].csrf).toBe("test-token")
+  expect(await screen.findByText("the name must stay widget-review: the folder is named for it")).toBeInTheDocument()
+  expect((screen.getByRole("textbox", { name: "SKILL.md text" }) as HTMLTextAreaElement).value).toContain("New steps.")
+}, 20000)
+
+test("a saved edit leaves the editor and says agents pick it up at their next start", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Edit" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText("Saved widget-review. Agents pick this up at their next start.")).toBeInTheDocument()
+  expect(screen.queryByRole("textbox", { name: "SKILL.md text" })).toBeNull()
+  expect(screen.getByLabelText("SKILL.md text")).toBeInTheDocument()
+})
+
+test("a plane, vendored, set or other skill has no Edit and no Delete, and says why in one line", async () => {
+  await open()
+  const user = userEvent.setup()
+  for (const [name, why] of [
+    ["verify", "Refreshed from its pinned source by cel update: change it by PR."],
+    ["publish", "Refreshed from its pinned source by cel update: change it by PR."],
+    ["tidy-tips", "Refreshed from its pinned source by cel update: change it by PR."],
+    ["shared-helper", "Not cel's: it lives in another tool's folder, so cel does not edit it."],
+  ] as const) {
+    await user.click(screen.getByRole("button", { name }))
+    expect(await screen.findByText(why)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull()
+  }
+})
+
+test("Delete asks once, naming the skill, and then posts rm for its folder", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Delete" }))
+  expect(dialog()).toHaveTextContent("Delete widget-review?")
+  expect(dialog()).toHaveTextContent("Moves widget-review to the trash")
+  expect(posts("rm")).toHaveLength(0)
+  await user.click(screen.getByRole("button", { name: "Move to trash" }))
+  expect(posts("rm")).toHaveLength(1)
+  expect(posts("rm")[0].body).toEqual({ rows: [{ name: "widget-review", path: pathOf("widget-review") }] })
+  expect(await screen.findByText(/Moved 1 skill to the trash: widget-review\./)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Restore widget-review from the trash" })).toBeInTheDocument()
+})
+
+test("a removal cel refuses says which skill it refused and why, and moves nothing", async () => {
+  replies.rm = {
+    status: 409,
+    body: { ok: false, results: [{ name: "widget-review", ok: false, message: "in use by a running agent" }], message: "widget-review: in use by a running agent" },
+  }
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Delete" }))
+  await user.click(screen.getByRole("button", { name: "Move to trash" }))
+  expect(await screen.findByText("Not moved: widget-review (in use by a running agent).")).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Restore widget-review from the trash" })).toBeNull()
+})
+
+test("bulk Delete of several skills asks once, naming them, and posts one rm with every row", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
+  await user.click(screen.getByRole("checkbox", { name: "Select old-draft" }))
+  await user.click(screen.getByRole("checkbox", { name: "Select gadget-notes" }))
+  expect(screen.getByText("3 skills selected")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Delete 3" }))
+  expect(dialog()).toHaveTextContent("Delete 3 skills?")
+  expect(dialog()).toHaveTextContent("gadget-notes, old-draft, widget-review")
+  await user.click(screen.getByRole("button", { name: "Move to trash" }))
+  expect(posts("rm")).toHaveLength(1)
+  expect(posts("rm")[0].body).toEqual({
+    rows: [
+      { name: "gadget-notes", path: pathOf("gadget-notes") },
+      { name: "old-draft", path: pathOf("old-draft") },
+      { name: "widget-review", path: pathOf("widget-review") },
+    ],
+  })
+}, 20000)
+
+test("bulk Delete is held when a selected skill cannot be deleted", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
+  await user.click(screen.getByRole("checkbox", { name: "Select tidy-tips" }))
+  expect(screen.getByRole("button", { name: "Delete 2" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(screen.getByRole("button", { name: "Delete 2" }))
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+  expect(screen.getByText("Some of these can't be deleted here: tidy-tips.")).toBeInTheDocument()
+})
+
+test("Move to... on an open skill posts scope for its folder", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("combobox", { name: "Where it is loaded" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace beta: its agents" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(posts("scope")).toHaveLength(1)
+  expect(posts("scope")[0].body).toEqual({ name: "widget-review", path: pathOf("widget-review"), scope: "workspace:beta" })
+  expect(await screen.findByText(/Moved 1 skill to Workspace beta\./)).toBeInTheDocument()
+})
+
+test("bulk Move to... posts scope for each selected skill", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
+  await user.click(screen.getByRole("checkbox", { name: "Select gadget-notes" }))
+  await user.click(screen.getByRole("combobox", { name: "Move the selected skills to" }))
+  await user.click(await screen.findByRole("option", { name: "Off: kept, loaded by no agent" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(posts("scope").map((p) => p.body)).toEqual([
+    { name: "gadget-notes", path: pathOf("gadget-notes"), scope: "off" },
+    { name: "widget-review", path: pathOf("widget-review"), scope: "off" },
+  ])
+})
+
+test("Add by paste writes the SKILL.md with its name and description, in the place chosen", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "Add a skill" }))
+  await user.type(await screen.findByRole("textbox", { name: "Name" }), "field-notes")
+  await user.type(screen.getByRole("textbox", { name: "Description" }), "Notes from the field")
+  await user.type(screen.getByRole("textbox", { name: "Body" }), "Keep notes short.")
+  await user.click(screen.getByRole("combobox", { name: "Where it lives" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace alpha: its agents" }))
+  await user.click(screen.getByRole("button", { name: "Add skill" }))
+  expect(posts("add")).toHaveLength(1)
+  expect(posts("add")[0].body).toEqual({
+    text: '---\nname: field-notes\ndescription: "Notes from the field"\n---\n\nKeep notes short.\n',
+    scope: "workspace:alpha",
+  })
+  expect(await screen.findByText("Added field-notes to Workspace alpha. Agents pick this up at their next start.")).toBeInTheDocument()
+})
+
+test("Add from a URL shows cel's preview before anything is saved", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "Add a skill" }))
+  await user.click(await screen.findByRole("radio", { name: "From a URL" }))
+  const add = screen.getByRole("button", { name: "Add skill" })
+  expect(add).toHaveAttribute("aria-disabled", "true")
+  await user.type(screen.getByRole("textbox", { name: "GitHub link" }), "https://github.com/alpha/skills/blob/main/linked/SKILL.md")
+  await user.click(screen.getByRole("button", { name: "Check the link" }))
+  expect(await screen.findByLabelText("Preview from cel")).toHaveTextContent("Links to a skill")
+  expect(posts("add")).toHaveLength(0)
+  await user.click(screen.getByRole("button", { name: "Add skill" }))
+  expect(posts("add-check").map((p) => p.body)).toEqual([{ url: "https://github.com/alpha/skills/blob/main/linked/SKILL.md" }])
+  expect(posts("add").map((p) => p.body)).toEqual([{ url: "https://github.com/alpha/skills/blob/main/linked/SKILL.md", scope: "box" }])
+})
+
+test("a link cel will not check says why in its words, and nothing can be added", async () => {
+  replies["add-check"] = { status: 409, body: { ok: false, message: "not a SKILL.md: no frontmatter at the top" } }
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("button", { name: "Add a skill" }))
+  await user.click(await screen.findByRole("radio", { name: "From a URL" }))
+  await user.type(screen.getByRole("textbox", { name: "GitHub link" }), "https://github.com/alpha/skills/blob/main/SKILL.md")
+  await user.click(screen.getByRole("button", { name: "Check the link" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("not a SKILL.md: no frontmatter at the top")
+  expect(screen.getByRole("button", { name: "Add skill" })).toHaveAttribute("aria-disabled", "true")
+})
+
+test("each set's switch turns it on or off in one workspace through set-on or set-off", async () => {
+  await open()
+  const user = userEvent.setup()
+  const set = screen.getByRole("article", { name: "Set tidy-set" })
+  await user.click(within(set).getByRole("switch", { name: "tidy-set in beta" }))
+  expect(posts("set-on").map((p) => p.body)).toEqual([{ set: "tidy-set", ws: "beta" }])
+  await user.click(within(set).getByRole("switch", { name: "tidy-set in alpha" }))
+  expect(posts("set-off").map((p) => p.body)).toEqual([{ set: "tidy-set", ws: "alpha" }])
+  expect(await screen.findByText("tidy-set is off in alpha. Agents pick this up at their next start.")).toBeInTheDocument()
+})
+
+test("a feed that cannot be read is said to be unknown, never drawn as no skills", async () => {
+  feed = new Error("502 cel skills list exited 1 with no answer")
+  history.replaceState(null, "", "/skills")
+  render(<App />)
+  expect(await screen.findByText(/Shown as unknown, not as none/)).toBeInTheDocument()
+  expect(screen.queryByText("No skills on this box.")).toBeNull()
+})
+
+test("the keyboard reaches search, the filters and Add; Enter opens the dialog and Escape returns focus to Add", async () => {
+  const user = userEvent.setup()
+  await open()
+  const add = screen.getByRole("button", { name: "Add a skill" })
+  const reached: Element[] = []
+  for (let i = 0; i < 120 && document.activeElement !== add; i++) {
+    await user.tab()
+    reached.push(document.activeElement as Element)
+  }
+  expect(add).toHaveFocus()
+  expect(reached).toContain(screen.getByRole("textbox", { name: "Search skills" }))
+  expect(reached).toContain(screen.getByRole("radio", { name: "All" }))
+  await user.keyboard("{Enter}")
+  await screen.findByRole("dialog")
+  await user.keyboard("{Escape}")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(add).toHaveFocus()
+})

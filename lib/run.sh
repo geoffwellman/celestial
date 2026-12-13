@@ -111,14 +111,16 @@ _run_keep_model_args() { # <runtime>
   [ "$1" != omp ] || AGENT_ARGS=(--no-prewalk "${AGENT_ARGS[@]}")
 }
 
-# THE WORKSPACE'S SCOPED SKILLS reach this launch and no other workspace's
-# (agents.yaml workspace_skills; linked by cel ws sync, lib/workspace.sh
-# ws_link_vendored_skills). Ahead of every other arg, so claude's variadic
-# --add-dir ends at the next flag. Nothing when none are linked; a launch
-# that cannot scope the ones that are is REFUSED, never started without them.
-_run_workspace_skills() { # <runtime> <wsdir> -> AGENT_ARGS, LAUNCH_ENV_EXTRA
+# THE WORKSPACE'S AND THE PRODUCT'S SCOPED SKILLS reach this launch and no
+# other's (agents.yaml workspace_skills; the views lib/workspace.sh builds:
+# ws_link_vendored_skills). A product's agents name the product's view, which
+# holds the workspace's skills plus the product's own; everyone else names the
+# workspace's. Ahead of every other arg, so claude's variadic --add-dir ends at
+# the next flag. Nothing when none are linked; a launch that cannot scope the
+# ones that are is REFUSED, never started without them.
+_run_workspace_skills() { # <runtime> <wsdir> [product] -> AGENT_ARGS, LAUNCH_ENV_EXTRA
   local rt="$1" d s n names=() strategy path list="" p
-  d="$(ws_skills_dir "$2")"
+  d="$(ws_launch_skills_dir "$2" "${3:-}")"
   for s in "$d"/skills/*/; do
     [ -f "$s/SKILL.md" ] || continue
     n="${s%/}"; names+=("${n##*/}")
@@ -253,8 +255,8 @@ EOF
 #
 # AGENT_ROLE_FILE is set to the path the role travelled as, or emptied: the
 # launch environment below carries it, and `cel gc` proves ownership with it.
-_run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [agent-name]
-  local rt="$1" tag="$2" body="$3" dry="$4" wsdir="$5" rolefile="${6:-}" agent="${7:-}" strategy
+_run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [agent-name] [product]
+  local rt="$1" tag="$2" body="$3" dry="$4" wsdir="$5" rolefile="${6:-}" agent="${7:-}" product="${8:-}" strategy
   [ "$rt" != omp ] || body="$body"$'\n\n'"$(_run_omp_shell_brief)"
   AGENT_ROLE_FILE=""
   strategy="$(agent_injection "$rt" strategy)"
@@ -292,7 +294,7 @@ _run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [a
       fi
       # agy: one agent file per agent name, carrying the scoped skills too.
       if [ "$rt" = agy ]; then
-        agy_agent_args "${agent:-$tag}" "$body" "$dry" "$wsdir" || die 'cel agent start: could not write the agy agent file'
+        agy_agent_args "${agent:-$tag}" "$body" "$dry" "$wsdir" "$product" || die 'cel agent start: could not write the agy agent file'
         return 0
       fi
       local dir file
@@ -4066,6 +4068,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local rproduct job_key review_author=""
       rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
+      product="$rproduct"
       alias_name="$rproduct/job-$review_job"
       [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
         || die "cel agent start reviewer --job: its agent would be cut to $(_run_agent_name "$alias_name") (a name is at most 32 characters) - give the job a shorter id"
@@ -4135,6 +4138,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
       sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
+      product="$sproduct"
       sdecl="$(_run_shared_decl "$review_shared")" || die "cel agent start reviewer --shared: $sdecl - nothing started"
       IFS=$'\t' read -r skind sfocus sabout <<<"$sdecl"
       [ "$sfocus" != - ] || sfocus=""
@@ -4205,6 +4209,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ;;
     reviewer)
       [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
+      product="$(ws_product_of_repo "$wsdir" "$repo")"
       # AN EXTRA REVIEWER (--focus) or QA AGENT (--qa) is one of the packs
       # there are for its kind, under a name no other reviewer of the PR
       # answers to.
@@ -4655,7 +4660,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # sign-in instead, so it is refused rather than silently rerouted.
   [ "$runtime" != agy ] || [ "${PROFILE_VIA:-}" != gateway ] \
     || die "cel agent start: agy has no gateway route in cel yet - give its profile no via: gateway (it then uses agy's own sign-in)"
-  _run_agent_args "$runtime" "$tag" "$RUN_BODY" "$dry_run" "$wsdir" "$bodyfile" "$agent_name"
+  _run_agent_args "$runtime" "$tag" "$RUN_BODY" "$dry_run" "$wsdir" "$bodyfile" "$agent_name" "$product"
 
   # Tools, model and thinking flags ride ahead of the role injection, spelled
   # the way THIS runtime spells them (agents.yaml tools_flag / model_flag /
@@ -4733,7 +4738,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   esac
   # agy updates itself at start unless told not to, off the pinned release.
   [ "$runtime" != agy ] || LAUNCH_ENV_EXTRA+=(AGY_CLI_DISABLE_AUTO_UPDATE=true)
-  _run_workspace_skills "$runtime" "$wsdir"
+  _run_workspace_skills "$runtime" "$wsdir" "$product"
   # A scrubbed helper (_run_launch_scrub) still needs the provider key its
   # profile authenticates with when it reaches a provider directly.
   local -a LAUNCH_ENV_KEEP=()

@@ -1,0 +1,1042 @@
+# shellcheck shell=bash
+# cel skills - the Skills screen's verbs (the dashboard runs these with --json
+# and shows their answer; the screen reads nothing itself). The contract the
+# screen and these verbs share is kept beside the build, not in this repo.
+#
+# WHERE A SKILL LIVES, AND WHAT MOVING IT MEANS. One copy of each skill, ever:
+#   box        ~/.omp/agent/managed-skills/<name>      learned; every omp agent
+#   workspace  <ws>/skills/<name>                      learned; that workspace's agents
+#   product    <ws>/.cel/products/<p>/skills/<name>    learned; that product's agents
+#   off        ~/.local/share/cel/skills/off/<name>    kept; no agent loads it
+# plane, vendored and set skills are cel's (core/skills, core/workspace-skills,
+# pinned in vendored-skills.yaml): listed and read, never edited, deleted or
+# moved here. other is not cel's (~/.agents/skills, ~/.claude/skills): listed.
+#
+# THE WRITES are owner-only, by the test cel decide uses (_skills_person), and
+# run under one lock (~/.local/share/cel/skills/.lock). Each validates first
+# (tools/skills/vendor.py frontmatter and check_names, called, not copied) and
+# writes nothing when refused. Each write appends one line to
+# ~/.local/share/cel/skills/audit.jsonl; a refusal appends nothing. A delete
+# moves the folder to ~/.local/share/cel/skills/trash/<name>.<epoch>/ with a
+# sidecar <name>.<epoch>.json; trash older than 30 days is pruned by the next write.
+[ -n "${_CEL_SKILLS:-}" ] && return 0
+_CEL_SKILLS=1
+# shellcheck source=lib/common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh"
+# shellcheck source=lib/workspace.sh
+. "${BASH_SOURCE[0]%/*}/workspace.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
+# shellcheck source=lib/decide.sh
+. "${BASH_SOURCE[0]%/*}/decide.sh"
+# shellcheck source=lib/link.sh
+. "${BASH_SOURCE[0]%/*}/link.sh"
+
+_SKILLS_JSON=0
+_SKILLS_MAX_BYTES=262144
+
+_skills_home() { printf '%s' "$HOME/.local/share/cel/skills"; }
+_skills_box() { printf '%s' "$HOME/.omp/agent/managed-skills"; }
+
+# Refusals. With --json the refusal is one JSON line on fd 7, the command's
+# own stdout, which cmd_skills saves before any command substitution runs: a
+# helper called as $(...) can refuse and still reach the caller's stdout. In
+# text mode the message goes to stderr. Either way the process exits 1 (inside
+# a $(...) or a locked subshell that ends that subshell, and the caller's
+# `|| exit 1` carries the refusal out).
+_skills_die() { # <name or ""> <message>
+  if [ "$_SKILLS_JSON" = 1 ]; then
+    jq -nc --arg n "$1" --arg m "$2" '{ok: false, name: $n, message: $m}' >&7
+  else
+    printf '%s\n' "$2" >&2
+  fi
+  exit 1
+}
+
+_skills_done() { # <name> <scope> <path> <message>
+  if [ "$_SKILLS_JSON" = 1 ]; then
+    jq -nc --arg n "$1" --arg s "$2" --arg p "$3" --arg m "$4" \
+      '{ok: true, name: $n, scope: $s, path: $p, message: $m}'
+  else
+    printf '%s\n' "$4"
+  fi
+}
+
+# THE PERSON TEST: the one cel decide applies, its steps called here so the
+# refusal says "cel skills". An agent in any mark of its launch is refused; a
+# person reaches the verbs from their own shell or from the dashboard's server
+# (_decide_from_dashboard).
+_skills_person() { # <verb>
+  local v
+  [ -z "$(cel_agent_role)" ] \
+    || _skills_die "" "cel skills $1: an agent does not change skills - the owner does, from his own shell or his dashboard; nothing written"
+  for v in $_DECIDE_AGENT_VARS; do
+    [ -z "${!v:-}" ] \
+      || _skills_die "" "cel skills $1: this process carries $v=${!v} but no agent role - an agent that shed its role is not a person; nothing written"
+  done
+  _decide_from_dashboard && return 0
+  _decide_at_terminal \
+    || _skills_die "" "cel skills $1: no terminal on stdin - a person changes skills from their own shell or the dashboard; nothing written"
+  _decide_human_chain \
+    || _skills_die "" "cel skills $1: $_DECIDE_CHAIN_WHY - a person changes skills from a shell they opened or the dashboard; nothing written"
+}
+
+# One lock for every write; a write that cannot get it within 20 s is refused.
+_skills_lock() { # <function> <args...>
+  mkdir -p "$(_skills_home)" || return 1
+  (
+    exec 9>>"$(_skills_home)/.lock" && flock -w 20 9 \
+      || _skills_die "" "another skills write holds the lock - nothing written"
+    "$@"
+  )
+}
+
+_skills_audit() { # <verb> <name> [from_scope] [to_scope] [source_url]
+  local by at
+  by=""
+  declare -F cmd_inbox >/dev/null && by="$(cmd_inbox whoami 2>/dev/null || true)"
+  [ -n "$by" ] || by="$(id -un)"
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  mkdir -p "$(_skills_home)"
+  jq -nc --arg at "$at" --arg by "$by" --arg verb "$1" --arg name "$2" \
+    --arg from "${3:-}" --arg to "${4:-}" --arg url "${5:-}" \
+    '{at: $at, by: $by, verb: $verb, name: $name}
+     + (if $from != "" then {from_scope: $from} else {} end)
+     + (if $to != "" then {to_scope: $to} else {} end)
+     + (if $url != "" then {source_url: $url} else {} end)' \
+    >> "$(_skills_home)/audit.jsonl"
+}
+
+# Trash older than 30 days goes, folder and sidecar together.
+_skills_prune_trash() {
+  local j cut ep
+  cut=$(( $(date +%s) - 30 * 86400 ))
+  for j in "$(_skills_home)"/trash/*.json; do
+    [ -f "$j" ] || continue
+    ep="$(jq -r '.epoch // 0' "$j" 2>/dev/null || echo 0)"
+    [ "$ep" -lt "$cut" ] 2>/dev/null || continue
+    rm -rf -- "${j%.json}" "$j"
+  done
+}
+
+_skills_wsdir() { # <ws> -> its directory (registered, with a workspace.yaml)
+  local p
+  p="$(registry_path "$1" 2>/dev/null)"
+  [ -n "$p" ] && [ -f "$p/workspace.yaml" ] \
+    || _skills_die "" "no workspace named $1 (cel ws list shows them)"
+  printf '%s' "$p"
+}
+
+# The workspace a scope names, or nothing (box, off).
+_skills_scope_ws() { # <scope>
+  case "$1" in
+    workspace:*) printf '%s' "${1#workspace:}" ;;
+    product:*) local r="${1#product:}"; printf '%s' "${r%%/*}" ;;
+  esac
+}
+
+# A scope spelled as the owner gives it -> "<parent dir>\t<scope>", the scope
+# spelled back. Dies on anything else, or on a workspace or product that does
+# not exist. (Two fields, read by parameter expansion: IFS tabs would merge
+# the empty ws and product fields of box and off.)
+_skills_scope_target() { # <scope>
+  local s="$1" ws wsdir p
+  case "$s" in
+    box) printf '%s\tbox' "$(_skills_box)" ;;
+    off) printf '%s\toff' "$(_skills_home)/off" ;;
+    workspace:*)
+      ws="${s#workspace:}"; [ -n "$ws" ] || _skills_die "" "scope workspace:<ws> names no workspace"
+      wsdir="$(_skills_wsdir "$ws")" || exit 1
+      printf '%s\tworkspace:%s' "$wsdir/skills" "$ws" ;;
+    product:*/*)
+      p="${s#product:}"; ws="${p%%/*}"; p="${p#*/}"
+      [ -n "$ws" ] && [ -n "$p" ] || _skills_die "" "scope product:<ws>/<product> names one product of one workspace"
+      wsdir="$(_skills_wsdir "$ws")" || exit 1
+      ws_product_names "$wsdir" | grep -qxF -- "$p" \
+        || _skills_die "" "no product $p in workspace $ws (cel ws status lists them)"
+      printf '%s\tproduct:%s/%s' "$wsdir/.cel/products/$p/skills" "$ws" "$p" ;;
+    *) _skills_die "" "scope is box, workspace:<ws>, product:<ws>/<product> or off" ;;
+  esac
+}
+
+# Launch views, repo links and codex's links follow a change of scope at once
+# (lib/workspace.sh, lib/link.sh). A launch that comes later sees them; a
+# running agent picks the change up at its next start.
+_skills_refresh() { # <ws>...
+  local w wsdir r
+  for w in "$@"; do
+    [ -n "$w" ] || continue
+    wsdir="$(registry_path "$w" 2>/dev/null)"
+    [ -n "$wsdir" ] && [ -f "$wsdir/workspace.yaml" ] || continue
+    ws_link_vendored_skills "$wsdir" >/dev/null 2>&1 || true
+    while IFS= read -r r; do
+      [ -n "$r" ] && [ -d "$wsdir/repos/$r" ] && ws_link_skills "$wsdir" "$wsdir/repos/$r" >/dev/null 2>&1
+    done < <(ws_repo_names "$wsdir" 2>/dev/null)
+  done
+  link_codex_workspace_skills >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------- the catalog
+# One python pass over every location. Listing is read-only and timed: about
+# 1,600 skills answer well under a second, so each file's frontmatter is read
+# once with the C YAML loader and the manifest once. Validation does not use
+# this program (see _SKILLS_CHECK_PY).
+read -r -d '' _SKILLS_PY <<'PY' || true
+import datetime, glob, json, os, re, sys
+import yaml
+
+root = os.path.realpath(os.environ["CEL_ROOT"])
+home = os.environ["HOME"]
+sk_home = os.environ["SK_HOME"]
+box = os.environ["SK_BOX"]
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+def manifest_skills():
+    # vendored-skills.yaml's `skills:` map, read with the C loader. Listing needs
+    # no checks (tools/skills/vendor.py's load_manifest parses the same file with
+    # the pure-Python loader, about 0.4 s); the rules run where skills are written.
+    try:
+        with open(os.path.join(root, "vendored-skills.yaml"), encoding="utf-8") as f:
+            data = yaml.load(f, Loader=LOADER)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    skills = data.get("skills") if isinstance(data, dict) else None
+    return skills if isinstance(skills, dict) else {}
+FM = re.compile(r"\A---\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
+
+
+def load_yaml(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.load(f, Loader=LOADER)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def frontmatter(md):
+    try:
+        with open(md, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    m = FM.match(text)
+    if not m:
+        return {}
+    try:
+        data = yaml.load(m.group(1), Loader=LOADER)
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def skill_dirs(base):
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    return [(n, os.path.join(base, n)) for n in names
+            if os.path.isfile(os.path.join(base, n, "SKILL.md"))]
+
+
+def cel_link(d):
+    """(folder kind, real folder) when d is a link into a celestial checkout's core/skills or core/workspace-skills, else None."""
+    if not os.path.islink(d):
+        return None
+    real = os.path.realpath(d)
+    parent = os.path.dirname(real)
+    if os.path.basename(parent) not in ("skills", "workspace-skills"):
+        return None
+    if os.path.basename(os.path.dirname(parent)) != "core":
+        return None
+    if not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(parent)), "bin", "cel")):
+        return None
+    return os.path.basename(parent), real
+
+
+def workspaces():
+    out = []
+    for line in os.environ.get("SK_WSLIST", "").splitlines():
+        name, _, path = line.partition("\t")
+        if name and path:
+            out.append((name, path))
+    return out
+
+
+def locations(wss, only):
+    manifest = manifest_skills()
+    recs = []
+
+    def add(name, kind, scope, folder, ws=None, product=None, skill_set=None):
+        if only is None or name == only:
+            recs.append({"name": name, "kind": kind, "scope": scope, "folder": folder,
+                         "ws": ws, "product": product, "set": skill_set})
+
+    for n, d in skill_dirs(os.path.join(root, "core", "skills")):
+        e = manifest.get(n)
+        if isinstance(e, dict) and "set" in e:
+            continue
+        kind = "vendored" if isinstance(e, dict) else "plane"
+        add(n, kind, kind, d)
+    for n, d in skill_dirs(os.path.join(root, "core", "workspace-skills")):
+        e = manifest.get(n)
+        if isinstance(e, dict) and "set" in e:
+            add(n, "set", "set", d, skill_set=e["set"])
+    for n, d in skill_dirs(box):
+        add(n, "learned", "box", d)
+    for ws, wp in wss:
+        for n, d in skill_dirs(os.path.join(wp, "skills")):
+            add(n, "workspace", "workspace:" + ws, d, ws=ws)
+        for pd in sorted(glob.glob(os.path.join(wp, ".cel", "products", "*"))):
+            p = os.path.basename(pd)
+            for n, d in skill_dirs(os.path.join(pd, "skills")):
+                add(n, "workspace", "product:%s/%s" % (ws, p), d, ws=ws, product=p)
+    for n, d in skill_dirs(os.path.join(sk_home, "off")):
+        add(n, "learned", "off", d)
+    core_names = {n for base in (os.path.join(root, "core", "skills"), os.path.join(root, "core", "workspace-skills"))
+                  for n, _ in skill_dirs(base)}
+    seen_other = set()
+    for base in (os.path.join(home, ".agents", "skills"), os.path.join(home, ".claude", "skills")):
+        for n, d in skill_dirs(base):
+            real = os.path.realpath(d)
+            if real == root or real.startswith(root + os.sep):
+                continue
+            link = cel_link(d)
+            if link is None:
+                # one folder that two runtime dirs reach (a link to the other) is one skill
+                if real not in seen_other:
+                    seen_other.add(real)
+                    add(n, "other", "other", d)
+            elif n not in core_names:
+                # a link into an installed (or another) checkout is that plane skill, listed once
+                core_names.add(n)
+                e = manifest.get(n)
+                kind = "set" if isinstance(e, dict) and "set" in e else ("vendored" if isinstance(e, dict) else "plane")
+                add(n, kind, kind, link[1], skill_set=e.get("set") if kind == "set" else None)
+    return recs, manifest
+
+
+def sets_on(wss):
+    on = {}
+    for ws, wp in wss:
+        sets = load_yaml(os.path.join(wp, "workspace.yaml")).get("skill_sets") or []
+        if not isinstance(sets, list):
+            continue
+        for s in sets:
+            if isinstance(s, str):
+                taken = on.setdefault(s, [])
+                if ws not in taken:
+                    taken.append(ws)
+    return on
+
+
+def created_map():
+    first = {}
+    try:
+        with open(os.path.join(sk_home, "audit.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("verb") == "add" and isinstance(r.get("name"), str):
+                    first.setdefault(r["name"], r.get("at"))
+    except OSError:
+        pass
+    return first
+
+
+def iso(ts):
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# THE DESCRIPTION INDEX (skills/index.json under the cel data folder): a SKILL.md's
+# description is read once per version of the file. A file whose inode, size and
+# mtime are unchanged keeps it, so a list over ~1,600 skills stats them and reads
+# only what changed (opening each file is the cost on a loaded box). A full list
+# prunes the entries of skills that are gone; a change is written atomically.
+INDEX_PATH = os.path.join(sk_home, "index.json")
+
+
+def load_index():
+    try:
+        with open(INDEX_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+INDEX = load_index()
+USED = {}
+CHANGED = []
+
+
+def stamp_of(v):
+    """A provenance timestamp as cel writes them (UTC, to the second), or None."""
+    if isinstance(v, datetime.datetime):
+        if v.tzinfo is not None:
+            v = v.astimezone(datetime.timezone.utc)
+        return v.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return v if isinstance(v, str) else None
+
+
+def meta_of(md, st):
+    """The SKILL.md's description and its x-omp-provenance dates and projects, read once per version of the file."""
+    stamp = [st.st_ino, st.st_size, st.st_mtime_ns]
+    e = INDEX.get(md)
+    if isinstance(e, dict) and e.get("stamp") == stamp and isinstance(e.get("description"), str) and isinstance(e.get("prov"), dict):
+        USED[md] = e
+        return e
+    fm = frontmatter(md)
+    desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
+    prov = fm.get("x-omp-provenance") if isinstance(fm.get("x-omp-provenance"), dict) else {}
+    projects = prov.get("projects") if isinstance(prov.get("projects"), list) else []
+    e = {"stamp": stamp, "description": desc,
+         "prov": {"created": stamp_of(prov.get("created")), "updated": stamp_of(prov.get("updated")),
+                  "projects": [p for p in projects if isinstance(p, str)]}}
+    INDEX[md] = e
+    USED[md] = e
+    CHANGED.append(md)
+    return e
+
+
+def save_index(prune):
+    merged = dict(USED) if prune else dict(INDEX)
+    if not prune:
+        merged.update(USED)
+    if not CHANGED and merged.keys() == INDEX.keys():
+        return
+    tmp = "%s.%d.tmp" % (INDEX_PATH, os.getpid())
+    try:
+        os.makedirs(sk_home, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(merged, f)
+        os.replace(tmp, INDEX_PATH)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def row(rec, sets, created):
+    md = os.path.join(rec["folder"], "SKILL.md")
+    try:
+        st = os.stat(md)
+    except OSError:
+        return None
+    meta = meta_of(md, st)
+    desc, prov = meta["description"], meta["prov"]
+    kind, scope, ws, product = rec["kind"], rec["scope"], rec["ws"], rec["product"]
+    if kind in ("plane", "vendored"):
+        loaded, wsl = ["every agent"], []
+    elif kind == "set":
+        wsl = sets.get(rec["set"], [])
+        loaded = ["agents in %s" % w for w in wsl] or ["nobody (off)"]
+    elif kind == "other":
+        loaded, wsl = ["its own agent (not cel's)"], []
+    elif scope == "box":
+        loaded, wsl = ["every omp agent"], []
+    elif scope == "off":
+        loaded, wsl = ["nobody (off)"], []
+    elif product:
+        loaded, wsl = ["%s's agents" % product], [ws]
+    else:
+        loaded, wsl = ["agents in %s" % ws], [ws]
+    movable = kind in ("learned", "workspace")
+    changed = iso(st.st_mtime)
+    learned = None
+    if movable:
+        learned = {"created": prov["created"] or created.get(rec["name"]) or changed,
+                   "updated": prov["updated"] or changed, "projects": prov["projects"]}
+    return {"name": rec["name"], "description": desc, "kind": kind, "scope": scope,
+            "path": rec["folder"], "editable": movable, "deletable": movable, "scopable": movable,
+            "loaded_by": loaded, "workspaces": wsl, "changed_at": changed, "bytes": st.st_size,
+            "learned": learned, "set": rec["set"]}
+
+
+def set_groups(manifest):
+    groups = {}
+    for n, e in manifest.items():
+        if isinstance(e, dict) and "set" in e:
+            groups.setdefault(e["set"], []).append(n)
+    return groups
+
+
+def main():
+    mode = sys.argv[1]
+    arg = sys.argv[2] if len(sys.argv) > 2 else ""
+    wss = workspaces()
+    if mode == "sets":
+        manifest = manifest_skills()
+        on = sets_on(wss)
+        print(json.dumps([{"set": s, "skills": sorted(v), "workspaces_on": sorted(on.get(s, []))}
+                          for s, v in sorted(set_groups(manifest).items())]))
+        return 0
+    recs, _ = locations(wss, arg if mode in ("find", "show") else None)
+    on = sets_on(wss)
+    created = created_map()
+    rows = [r for r in (row(x, on, created) for x in recs) if r]
+    save_index(mode == "list")
+    if mode == "list":
+        if arg:
+            rows = [r for r in rows if not r["workspaces"] or arg in r["workspaces"]]
+        print(json.dumps(sorted(rows, key=lambda r: (r["name"], r["scope"]))))
+        return 0
+    if mode == "find":
+        print(json.dumps(rows))
+        return 0
+    if mode == "show":
+        if len(sys.argv) > 3:
+            rows = [r for r in rows if r["path"] == sys.argv[3]]
+        if len(rows) != 1:
+            print("%d skills named %s" % (len(rows), arg), file=sys.stderr)
+            return 3
+        r = rows[0]
+        with open(os.path.join(r["path"], "SKILL.md"), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        files = []
+        for dp, dn, fns in os.walk(r["path"]):
+            dn.sort()
+            for fn in sorted(fns):
+                p = os.path.join(dp, fn)
+                rel = os.path.relpath(p, r["path"])
+                if rel == "SKILL.md":
+                    continue
+                try:
+                    files.append({"path": rel, "bytes": os.path.getsize(p)})
+                except OSError:
+                    pass
+        print(json.dumps(dict(r, text=text, files=files)))
+        return 0
+    return 2
+
+
+sys.exit(main())
+PY
+
+_skills_catalog() { # <mode> [arg] -> the catalog's JSON on stdout
+  local wslist="" n p
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    p="$(registry_path "$n" 2>/dev/null)"
+    [ -n "$p" ] && [ -f "$p/workspace.yaml" ] && wslist+="$n"$'\t'"$p"$'\n'
+  done < <(registry_names 2>/dev/null)
+  CEL_ROOT="$CEL_ROOT" SK_HOME="$(_skills_home)" SK_BOX="$(_skills_box)" SK_WSLIST="$wslist" \
+    python3 -c "$_SKILLS_PY" "$@"
+}
+
+# --kind <kind> and --path <path> pick one of the places a name is in (show, edit,
+# rm, scope). The verb sets them from its flags before it looks the name up.
+_skills_pick_arg() { # <--kind|--path> <value>
+  case "$1" in
+    --kind)
+      case "$2" in
+        plane|vendored|set|learned|workspace|other) _SKILLS_PICK_KIND="$2" ;;
+        *) _skills_die "" "cel skills: --kind is plane, vendored, set, learned, workspace or other - nothing changed" ;;
+      esac ;;
+    --path) _SKILLS_PICK_PATH="$2" ;;
+  esac
+}
+
+# THE ONE ROW for <name>, as JSON. Refuses when none, or when several places hold
+# it; then --kind or --path picks one, and the refusal says so.
+_skills_one() { # <name>
+  local rows n
+  rows="$(_skills_catalog find "$1")" || _skills_die "$1" "cel skills: could not read the skills"
+  if [ -n "${_SKILLS_PICK_KIND:-}" ]; then
+    rows="$(jq -c --arg k "$_SKILLS_PICK_KIND" '[.[] | select(.kind == $k)]' <<< "$rows")"
+  fi
+  if [ -n "${_SKILLS_PICK_PATH:-}" ]; then
+    rows="$(jq -c --arg p "$_SKILLS_PICK_PATH" '[.[] | select(.path == $p)]' <<< "$rows")"
+  fi
+  n="$(jq 'length' <<< "$rows")"
+  case "$n" in
+    1) jq -c '.[0]' <<< "$rows" ;;
+    0) _skills_die "$1" "no skill named $1${_SKILLS_PICK_KIND:+ of kind $_SKILLS_PICK_KIND}${_SKILLS_PICK_PATH:+ at $_SKILLS_PICK_PATH} (cel skills list shows them)" ;;
+    *) _skills_die "$1" "$1 is in $n places ($(jq -r '[.[] | "\(.kind) at \(.path)"] | join("; ")' <<< "$rows")); pass --kind <kind> or --path <path> to pick one; nothing changed" ;;
+  esac
+}
+
+# THE VALIDATOR: tools/skills/vendor.py's frontmatter and check_names, called on
+# a staged copy whose folder is the skill's name. Prints {ok, name,
+# description, message}; a refusal says what is wrong, in its own words.
+read -r -d '' _SKILLS_CHECK_PY <<'PY' || true
+import importlib.util, json, os, shutil, sys
+vend, src, stage, want = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("vendor", vend)
+v = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(v)
+
+
+def say(ok, msg, name="", desc=""):
+    print(json.dumps({"ok": ok, "name": name, "description": desc, "message": msg}))
+    sys.exit(0)
+
+
+try:
+    fm = v.frontmatter(src)
+except v.Failure as e:
+    say(False, str(e).replace(src, "SKILL.md"))
+name = fm.get("name")
+if want and name != want:
+    named = "no name" if name is None else "the name %r" % name
+    say(False, "the SKILL.md gives %s, not %r - a skill keeps its folder's name; nothing written" % (named, want))
+label = name if isinstance(name, str) and v.NAME.match(name) and len(name) <= v.NAME_MAX else "invalid"
+folder = os.path.join(stage, label)
+os.makedirs(folder)
+dst = os.path.join(folder, "SKILL.md")
+shutil.copyfile(src, dst)
+try:
+    v.check_names([dst])
+except v.Failure as e:
+    say(False, str(e).replace(dst, "SKILL.md"))
+say(True, "", name, fm.get("description"))
+PY
+
+_skills_check() { # <SKILL.md> <want name or ""> -> the check's JSON on stdout
+  local stage rc
+  mkdir -p "$(_skills_home)"
+  stage="$(mktemp -d "$(_skills_home)/.stage.XXXXXX")" || return 1
+  python3 -c "$_SKILLS_CHECK_PY" "$CEL_ROOT/tools/skills/vendor.py" "$1" "$stage" "${2:-}"
+  rc=$?
+  rm -rf -- "$stage"
+  return $rc
+}
+
+# A valid SKILL.md returns its check's JSON; a refused one exits with its message.
+_skills_checked() { # <SKILL.md> <want name or "">
+  local res
+  res="$(_skills_check "$1" "${2:-}")" || _skills_die "${2:-}" "cel skills: could not read the SKILL.md - nothing written"
+  if [ "$(jq -r '.ok' <<< "$res")" != true ]; then
+    _skills_die "${2:-}" "$(jq -r '.message' <<< "$res")"
+  fi
+  printf '%s' "$res"
+}
+
+# ----------------------------------------------------------------- read verbs
+_skills_list() {
+  local ws="" json=0 rows n k s l c
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --ws) ws="${2:?cel skills list --ws needs a workspace}"; shift ;;
+      --ws=*) ws="${1#--ws=}" ;;
+      *) _SKILLS_JSON=$json; _skills_die "" "cel skills list: unknown argument $1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  if [ -n "$ws" ]; then _skills_wsdir "$ws" >/dev/null || exit 1; fi
+  rows="$(_skills_catalog list "$ws")" || _skills_die "" "cel skills list: could not read the skills"
+  if [ "$json" = 1 ]; then printf '%s\n' "$rows"; return 0; fi
+  printf '  %-34s %-10s %-30s %-34s %s\n' NAME KIND SCOPE LOADED CHANGED
+  jq -r '.[] | [.name, .kind, .scope, (.loaded_by | join(", ")), .changed_at] | @tsv' <<< "$rows" \
+    | while IFS=$'\t' read -r n k s l c; do
+        printf '  %-34s %-10s %-30s %-34s %s\n' "$n" "$k" "$s" "$l" "$c"
+      done
+}
+
+_skills_show() {
+  local name="" json=0 row
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills show: unknown argument $1" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  [ -n "$name" ] || _skills_die "" "usage: cel skills show <name> [--json]"
+  row="$(_skills_one "$name")" || exit 1
+  row="$(_skills_catalog show "$name" "$(jq -r '.path' <<< "$row")")" || _skills_die "$name" "cel skills show: could not read $name"
+  if [ "$json" = 1 ]; then printf '%s\n' "$row"; else jq -r '.text' <<< "$row"; fi
+}
+
+_skills_sets() {
+  local json=0 rows
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      *) _SKILLS_JSON=$json; _skills_die "" "cel skills sets: unknown argument $1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  rows="$(_skills_catalog sets)" || _skills_die "" "cel skills sets: could not read the sets"
+  if [ "$json" = 1 ]; then printf '%s\n' "$rows"; return 0; fi
+  jq -r '.[] | "\(.set)\tskills: \(.skills | length)\ton in: \(if (.workspaces_on | length) == 0 then "nothing" else (.workspaces_on | join(", ")) end)"' <<< "$rows"
+}
+
+# ---------------------------------------------------------------- write verbs
+_skills_edit() {
+  local name="" file="" json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --file) file="${2:?cel skills edit --file needs a path}"; shift ;;
+      --file=*) file="${1#--file=}" ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills edit: unknown argument $1" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person edit
+  [ -n "$name" ] && [ -n "$file" ] || _skills_die "" "usage: cel skills edit <name> --file <SKILL.md> [--json]"
+  [ -f "$file" ] || _skills_die "$name" "cel skills edit $name: $file is not a file - nothing written"
+  _skills_lock _skills_edit_locked "$name" "$file"
+}
+
+_skills_edit_locked() { # <name> <file>
+  local row kind folder scope tmp
+  row="$(_skills_one "$1")" || exit 1
+  kind="$(jq -r '.kind' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"; scope="$(jq -r '.scope' <<< "$row")"
+  case "$kind" in
+    learned|workspace) ;;
+    plane|vendored|set)
+      _skills_die "$1" "cel skills edit $1: $1 is a $kind skill, refreshed from its pinned source by cel update, so an edit here would be lost - change it by PR" ;;
+    other) _skills_die "$1" "cel skills edit $1: $1 is not cel's (its own agent installed it) - edit it there" ;;
+  esac
+  _skills_checked "$2" "$1" >/dev/null || exit 1
+  tmp="$(mktemp "$folder/.SKILL.md.XXXXXX")" || _skills_die "$1" "cel skills edit $1: could not write - nothing written"
+  if ! cat -- "$2" > "$tmp" || ! chmod --reference="$folder/SKILL.md" "$tmp" \
+    || ! mv -f -- "$tmp" "$folder/SKILL.md"; then
+    rm -f -- "$tmp"; _skills_die "$1" "cel skills edit $1: could not write - nothing written"
+  fi
+  _skills_audit edit "$1"
+  _skills_done "$1" "$scope" "$folder" "edited $1 ($scope); agents pick this up at their next start"
+}
+
+_skills_rm() {
+  local names=() json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills rm: unknown argument $1" ;;
+      *) names+=("$1") ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person rm
+  [ "${#names[@]}" -gt 0 ] || _skills_die "" "usage: cel skills rm <name>... [--json]"
+  _skills_lock _skills_rm_locked "${names[@]}"
+}
+
+_skills_rm_locked() { # <name>...
+  local n row kind set_name folder scope ep trash at
+  local -a rows=()
+  _skills_prune_trash
+  # Every name is checked before anything moves: one refusal moves none.
+  for n in "$@"; do
+    row="$(_skills_one "$n")" || exit 1
+    kind="$(jq -r '.kind' <<< "$row")"
+    case "$kind" in
+      learned|workspace) ;;
+      plane|vendored) _skills_die "$n" "cel skills rm $n: $n is a $kind skill, refreshed from its pinned source by cel update; change it by PR - nothing deleted" ;;
+      set) set_name="$(jq -r '.set' <<< "$row")"
+        _skills_die "$n" "cel skills rm $n: $n is in the $set_name set, pinned in vendored-skills.yaml; turn the set off for a workspace with cel skills set-off - nothing deleted" ;;
+      other) _skills_die "$n" "cel skills rm $n: $n is not cel's (its own agent installed it); delete it there - nothing deleted" ;;
+    esac
+    rows+=("$row")
+  done
+  trash="$(_skills_home)/trash"
+  mkdir -p "$trash" || _skills_die "" "cel skills rm: could not make the trash - nothing deleted"
+  local -a moved=()
+  for row in "${rows[@]}"; do
+    n="$(jq -r '.name' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"; scope="$(jq -r '.scope' <<< "$row")"
+    ep="$(date +%s)"
+    while [ -e "$trash/$n.$ep" ] || [ -e "$trash/$n.$ep.json" ]; do ep=$((ep + 1)); done
+    if ! mv -- "$folder" "$trash/$n.$ep"; then
+      [ "${#moved[@]}" -gt 0 ] || _skills_die "$n" "cel skills rm $n: could not move it - nothing deleted"
+      _skills_die "$n" "cel skills rm $n: could not move it - $(IFS=', '; echo "${moved[*]}") went to trash before it (cel skills restore <name> puts each back); $n and the rest are untouched"
+    fi
+    moved+=("$n")
+    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq -nc --arg name "$n" --argjson epoch "$ep" --arg at "$at" --arg scope "$scope" \
+      '{name: $name, epoch: $epoch, deleted_at: $at, scope: $scope}' > "$trash/$n.$ep.json"
+    _skills_audit rm "$n" "$scope" trash
+    _skills_refresh "$(_skills_scope_ws "$scope")"
+    _skills_done "$n" "$scope" "$trash/$n.$ep" "moved $n to trash; cel skills restore $n puts it back (trash is pruned after 30 days)"
+  done
+}
+
+_skills_restore() {
+  local name="" json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills restore: unknown argument $1" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person restore
+  [ -n "$name" ] || _skills_die "" "usage: cel skills restore <name> [--json]"
+  _skills_lock _skills_restore_locked "$name"
+}
+
+_skills_restore_locked() { # <name>
+  local n="$1" j best="" bestep=-1 ep scope rows target parent
+  _skills_prune_trash
+  for j in "$(_skills_home)"/trash/*.json; do
+    [ -f "$j" ] || continue
+    [ "$(jq -r '.name' "$j" 2>/dev/null)" = "$n" ] || continue
+    ep="$(jq -r '.epoch' "$j")"
+    if [ "$ep" -gt "$bestep" ]; then best="$j"; bestep="$ep"; fi
+  done
+  [ -n "$best" ] || _skills_die "$n" "cel skills restore $n: nothing named $n is in trash"
+  scope="$(jq -r '.scope' "$best")"
+  rows="$(_skills_catalog find "$n")" || _skills_die "$n" "cel skills restore $n: could not read the skills"
+  [ "$(jq 'length' <<< "$rows")" = 0 ] \
+    || _skills_die "$n" "cel skills restore $n: the name is taken now ($(jq -r '[.[].scope] | join(", ")' <<< "$rows")) - nothing restored"
+  target="$(_skills_scope_target "$scope")" || exit 1
+  parent="${target%%$'\t'*}"
+  mkdir -p "$parent" || _skills_die "$n" "cel skills restore $n: could not make $parent - nothing restored"
+  [ ! -e "$parent/$n" ] || _skills_die "$n" "cel skills restore $n: $parent/$n exists - nothing restored"
+  mv -- "${best%.json}" "$parent/$n" || _skills_die "$n" "cel skills restore $n: could not move it back - nothing restored"
+  rm -f -- "$best"
+  _skills_audit restore "$n" trash "$scope"
+  _skills_refresh "$(_skills_scope_ws "$scope")"
+  _skills_done "$n" "$scope" "$parent/$n" "restored $n to $scope"
+}
+
+_skills_scope() {
+  local name="" to="" json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills scope: unknown argument $1" ;;
+      *) if [ -z "$name" ]; then name="$1"; else to="$1"; fi ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person scope
+  [ -n "$name" ] && [ -n "$to" ] \
+    || _skills_die "" "usage: cel skills scope <name> box|workspace:<ws>|product:<ws>/<product>|off [--json]"
+  _skills_lock _skills_scope_locked "$name" "$to"
+}
+
+_skills_scope_locked() { # <name> <scope>
+  local n="$1" row kind from folder target parent res
+  _skills_prune_trash
+  row="$(_skills_one "$n")" || exit 1
+  kind="$(jq -r '.kind' <<< "$row")"; from="$(jq -r '.scope' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"
+  case "$kind" in
+    learned|workspace) ;;
+    *) _skills_die "$n" "cel skills scope $n: $n is a $kind skill; its place is set by cel update, not moved here - nothing moved" ;;
+  esac
+  target="$(_skills_scope_target "$2")" || exit 1
+  parent="${target%%$'\t'*}"
+  to="${target#*$'\t'}"
+  [ "$to" != "$from" ] || _skills_die "$n" "cel skills scope $n: it is already $from - nothing moved"
+  [ ! -e "$parent/$n" ] || _skills_die "$n" "cel skills scope $n: $parent/$n exists - nothing moved"
+  res="$(_skills_checked "$folder/SKILL.md" "$n")" || exit 1
+  mkdir -p "$parent" || _skills_die "$n" "cel skills scope $n: could not make $parent - nothing moved"
+  mv -- "$folder" "$parent/$n" || _skills_die "$n" "cel skills scope $n: could not move it - nothing moved"
+  _skills_audit scope "$n" "$from" "$to"
+  _skills_refresh "$(_skills_scope_ws "$from")" "$(_skills_scope_ws "$to")"
+  _skills_done "$n" "$to" "$parent/$n" "moved $n from $from to $to; agents pick this up at their next start"
+}
+
+# ADD: --file <SKILL.md> or --url <https GitHub blob, tree or raw URL>; --scope
+# (default box); --check reads or fetches and validates, and writes nothing.
+_skills_add() {
+  local file="" url="" scope="box" check=0 json=0 inc res name desc text
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --check) check=1 ;;
+      --file) file="${2:?cel skills add --file needs a path}"; shift ;;
+      --file=*) file="${1#--file=}" ;;
+      --url) url="${2:?cel skills add --url needs a URL}"; shift ;;
+      --url=*) url="${1#--url=}" ;;
+      --scope) scope="${2:?cel skills add --scope needs a scope}"; shift ;;
+      --scope=*) scope="${1#--scope=}" ;;
+      *) _SKILLS_JSON=$json; _skills_die "" "cel skills add: unknown argument $1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  if { [ -n "$file" ] && [ -n "$url" ]; } || { [ -z "$file" ] && [ -z "$url" ]; }; then
+    _skills_die "" "cel skills add: give one of --file <SKILL.md> or --url <URL>"
+  fi
+  [ "$check" = 1 ] || _skills_person add
+  _skills_scope_target "$scope" >/dev/null || exit 1
+  mkdir -p "$(_skills_home)" || _skills_die "" "cel skills add: could not make the skills folder - nothing written"
+  inc="$(_skills_home)/.incoming.$$"
+  if [ -n "$file" ]; then
+    [ -f "$file" ] || _skills_die "" "cel skills add: $file is not a file - nothing written"
+    cp -- "$file" "$inc" || _skills_die "" "cel skills add: could not read $file - nothing written"
+  else
+    _skills_fetch "$url" "$inc"
+  fi
+  res="$(_skills_checked "$inc" "")" || { rm -f -- "$inc"; exit 1; }
+  name="$(jq -r '.name' <<< "$res")"; desc="$(jq -r '.description' <<< "$res")"
+  if [ "$check" = 1 ]; then
+    text="$(cat -- "$inc")"
+    rm -f -- "$inc"
+    if [ "$json" = 1 ]; then
+      jq -nc --arg n "$name" --arg d "$desc" --arg t "$text" \
+        --arg m "checked: $name is valid - nothing written" \
+        '{ok: true, name: $n, description: $d, text: $t, message: $m}'
+    else
+      printf 'name: %s\ndescription: %s\n\n%s\n' "$name" "$desc" "$text"
+      printf 'checked: %s is valid - nothing written\n' "$name"
+    fi
+    return 0
+  fi
+  _skills_lock _skills_add_locked "$inc" "$name" "$scope" "$url"
+  rm -f -- "$inc"
+}
+
+# Reads an https SKILL.md (or a GitHub folder's) into <out>, size-capped. Only
+# https is fetched, and only from GitHub or raw.githubusercontent.com. The fetch
+# is curl; CEL_SKILLS_CURL names a stub under the suite only (cel_under_suite).
+_skills_fetch() { # <url> <out>
+  local u="$1" out="$2" path raw curl="curl"
+  case "$u" in
+    https://*) ;;
+    *) _skills_die "" "cel skills add: only https URLs are fetched; $u is not one - nothing written" ;;
+  esac
+  u="${u%%[?#]*}"
+  case "$u" in
+    https://github.com/*/blob/*)
+      path="${u#https://github.com/}"; raw="https://raw.githubusercontent.com/${path/\/blob\//\/}" ;;
+    https://github.com/*/tree/*)
+      path="${u#https://github.com/}"; path="${path/\/tree\//\/}"; path="${path%/}"
+      raw="https://raw.githubusercontent.com/$path/SKILL.md" ;;
+    https://raw.githubusercontent.com/*) raw="$u" ;;
+    *) _skills_die "" "cel skills add: give a GitHub blob, tree or raw URL of a SKILL.md or its folder - nothing written" ;;
+  esac
+  [[ "$raw" == */SKILL.md ]] || _skills_die "" "cel skills add: that URL is not a SKILL.md or its folder - nothing written"
+  if [ -n "${CEL_SKILLS_CURL:-}" ] && cel_under_suite; then curl="$CEL_SKILLS_CURL"; fi
+  if ! "$curl" -fsSL --proto '=https' --tlsv1.2 --max-time 30 --max-filesize "$_SKILLS_MAX_BYTES" \
+      -o "$out" "$raw" 2>/dev/null; then
+    rm -f -- "$out"; _skills_die "" "cel skills add: could not fetch $raw - nothing written"
+  fi
+  if [ "$(wc -c < "$out")" -gt "$_SKILLS_MAX_BYTES" ]; then
+    rm -f -- "$out"; _skills_die "" "cel skills add: $raw is larger than $_SKILLS_MAX_BYTES bytes - nothing written"
+  fi
+}
+
+_skills_add_locked() { # <incoming> <name> <scope> <url>
+  local inc="$1" n="$2" scope="$3" url="$4" target parent folder tmp to
+  _skills_prune_trash
+  [ "$(_skills_catalog find "$n" | jq 'length')" = 0 ] \
+    || _skills_die "$n" "cel skills add: $n is taken ($(_skills_catalog find "$n" | jq -r '[.[].scope] | join(", ")')) - nothing written"
+  target="$(_skills_scope_target "$scope")" || exit 1
+  parent="${target%%$'\t'*}"; to="${target#*$'\t'}"
+  folder="$parent/$n"
+  mkdir -p "$parent" || _skills_die "$n" "cel skills add: could not make $parent - nothing written"
+  mkdir -- "$folder" 2>/dev/null || _skills_die "$n" "cel skills add: $folder exists - nothing written"
+  tmp="$(mktemp "$folder/.SKILL.md.XXXXXX")" || { rmdir -- "$folder"; _skills_die "$n" "cel skills add: could not write - nothing written"; }
+  if ! cat -- "$inc" > "$tmp" || ! chmod 0644 "$tmp" || ! mv -f -- "$tmp" "$folder/SKILL.md"; then
+    rm -rf -- "$folder"; _skills_die "$n" "cel skills add: could not write - nothing written"
+  fi
+  _skills_audit add "$n" "" "$to" "$url"
+  _skills_refresh "$(_skills_scope_ws "$to")"
+  _skills_done "$n" "$to" "$folder" "added $n to $to; agents pick it up at their next start"
+}
+
+_skills_set() { # on|off <set> --ws <ws>
+  local onoff="$1" set="" ws="" json=0 wsdir out
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --ws) ws="${2:?cel skills set-$onoff --ws needs a workspace}"; shift ;;
+      --ws=*) ws="${1#--ws=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills set-$onoff: unknown argument $1" ;;
+      *) set="$1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person "set-$onoff"
+  [ -n "$set" ] && [ -n "$ws" ] || _skills_die "" "usage: cel skills set-$onoff <set> --ws <workspace> [--json]"
+  if ! python3 "$CEL_ROOT/tools/skills/vendor.py" set "$set" >/dev/null 2>&1; then
+    _skills_die "$set" "cel skills set-$onoff: no skill set $set (cel skills sets lists them)"
+  fi
+  wsdir="$(_skills_wsdir "$ws")" || exit 1
+  _skills_lock _skills_set_locked "$onoff" "$set" "$ws" "$wsdir"
+}
+
+_skills_set_locked() { # <on|off> <set> <ws> <wsdir>
+  local onoff="$1" set="$2" ws="$3" wsdir="$4" cur new has tmp
+  _skills_prune_trash
+  cur="$(_yqr -c '.skill_sets // []' "$wsdir/workspace.yaml")" \
+    || _skills_die "$set" "cel skills set-$onoff: could not read $ws's workspace.yaml - nothing written"
+  has="$(jq --arg s "$set" 'index($s) != null' <<< "$cur")"
+  if [ "$onoff" = on ]; then
+    [ "$has" = false ] || { _skills_done "$set" "workspace:$ws" "$wsdir" "$set is already on in $ws - nothing changed"; return 0; }
+    new="$(jq -c --arg s "$set" '. + [$s]' <<< "$cur")"
+  else
+    [ "$has" = true ] || { _skills_done "$set" "workspace:$ws" "$wsdir" "$set is already off in $ws - nothing changed"; return 0; }
+    new="$(jq -c --arg s "$set" 'map(select(. != $s))' <<< "$cur")"
+  fi
+  tmp="$(mktemp "$wsdir/.workspace.yaml.XXXXXX")" \
+    || _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml - nothing written"
+  if ! yq -y --argjson s "$new" '.skill_sets = $s' "$wsdir/workspace.yaml" > "$tmp" \
+    || ! chmod --reference="$wsdir/workspace.yaml" "$tmp" \
+    || ! mv -f -- "$tmp" "$wsdir/workspace.yaml"; then
+    rm -f -- "$tmp"; _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml - nothing written"
+  fi
+  _skills_audit "set-$onoff" "$set" "" "workspace:$ws"
+  _skills_refresh "$ws"
+  if [ "$onoff" = on ]; then
+    _skills_done "$set" "workspace:$ws" "$wsdir" "$set is on in $ws; its agents get it at their next start"
+  else
+    _skills_done "$set" "workspace:$ws" "$wsdir" "$set is off in $ws; its agents lose it at their next start"
+  fi
+}
+
+_skills_usage() {
+  cat <<'USAGE'
+  cel skills list [--ws <ws>] [--json]     every skill cel can see: kind, scope, loaded by, changed
+  cel skills show <name> [--json]          its SKILL.md text (--json: the row, text and other files)
+  cel skills sets [--json]                 the vendored skill sets, and the workspaces each is on in
+  cel skills edit <name> --file <SKILL.md> [--json]    owner: replace a learned or workspace skill's text
+  cel skills rm <name>... [--json]         owner: move learned or workspace skills to trash
+  cel skills restore <name> [--json]       owner: put the newest trashed <name> back where it was
+  cel skills scope <name> <scope> [--json] owner: move a skill to box, workspace:<ws>, product:<ws>/<product> or off
+  cel skills add --file <SKILL.md> [--scope <scope>] [--check] [--json]
+  cel skills add --url <https GitHub URL> [--scope <scope>] [--check] [--json]
+                                           owner: add a skill (--check validates and writes nothing)
+  cel skills set-on|set-off <set> --ws <ws> [--json]   owner: a vendored set for one workspace
+  cel skills show|edit|rm|scope ... --kind <kind> or --path <path>   picks one place when a name is in several
+USAGE
+}
+
+cmd_skills() { # <verb> [args] - see _skills_usage
+  local sub="${1:-}"
+  # fd 7 is the command's own stdout, kept for refusals made inside $(...).
+  exec 7>&1
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    list) _skills_list "$@" ;;
+    show) _skills_show "$@" ;;
+    sets) _skills_sets "$@" ;;
+    edit) _skills_edit "$@" ;;
+    rm) _skills_rm "$@" ;;
+    restore) _skills_restore "$@" ;;
+    scope) _skills_scope "$@" ;;
+    add) _skills_add "$@" ;;
+    set-on) _skills_set on "$@" ;;
+    set-off) _skills_set off "$@" ;;
+    ""|help|-h|--help) _skills_usage ;;
+    *) _skills_die "" "unknown: cel skills $sub (list|show|sets|edit|rm|restore|scope|add|set-on|set-off)" ;;
+  esac
+}

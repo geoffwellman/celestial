@@ -2430,3 +2430,155 @@ td.meta {
     grid-column: 1 / -1;
   }
 }
+
+/* the Skills screen: a search and filter bar, the list beside the selected skill's text, the sets below */
+.skills .sk-bar,
+.skills .sk-row,
+.skills .sk-move,
+.skills .sk-bulk,
+.skills .sk-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+}
+
+.skills .sk-bar {
+  align-items: flex-end;
+}
+
+.skills .sk-search {
+  flex: 1 1 16rem;
+}
+
+.skills .sk-bulk,
+.skills .sk-notice {
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-border);
+}
+
+.skills .sk-notice[data-tone="bad"] {
+  border-inline-start: 3px solid var(--down);
+}
+
+.skills .sk-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(18rem, 1fr);
+  gap: calc(var(--ui-spacing) * 4);
+  align-items: start;
+}
+
+/* the list keeps its own column: a wide table scrolls inside it, never under the pane */
+.skills .sk-list {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.skills .sk-list table {
+  width: 100%;
+}
+
+.skills tr[data-open] {
+  background: var(--ui-muted);
+}
+
+.skills .sk-open[aria-current] {
+  background: var(--ui-foreground);
+  color: var(--ui-background);
+}
+
+.skills .sk-detail {
+  position: sticky;
+  top: calc(var(--ui-spacing) * 4);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 3);
+  min-width: 0;
+  padding: calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+}
+
+.skills .sk-detail .empty {
+  padding: 0;
+}
+
+.skills .sk-text {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 0;
+  padding: calc(var(--ui-spacing) * 2);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+  font-family: var(--ui-font-mono);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skills .sk-files {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.skills .sk-edit {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.skills .sk-edit textarea,
+.skills .sk-dialog textarea {
+  font-family: var(--ui-font-mono);
+}
+
+.skills .sk-error {
+  padding-inline-start: calc(var(--ui-spacing) * 2);
+  border-inline-start: 3px solid var(--down);
+}
+
+.skills .sk-sets {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.skills .sk-set {
+  padding-top: calc(var(--ui-spacing) * 3);
+  border-top: 1px solid var(--ui-border);
+}
+
+.skills .sk-set-ws {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skills .sk-set-ws li {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.skills .sk-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 3);
+  max-height: 85vh;
+  overflow: auto;
+}
+
+@media (max-width: 60rem) {
+  .skills .sk-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .skills .sk-detail {
+    position: static;
+  }
+}

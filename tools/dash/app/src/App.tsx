@@ -24,6 +24,7 @@ import { Home } from "./screens/Home"
 import { Pipelines } from "./screens/Pipelines"
 import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
+import { Skills } from "./screens/Skills"
 import { Talk } from "./screens/Talk"
 import { WITH } from "./talk"
 import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
@@ -214,6 +215,8 @@ function Shell() {
             <Runs ws={ws} />
           ) : screen.path === "/accounts" ? (
             <Accounts />
+          ) : screen.path === "/skills" ? (
+            <Skills />
           ) : screen.path === "/talk" ? (
             <Talk ws={ws} />
           ) : (

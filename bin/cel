@@ -551,6 +551,10 @@ cel - the celestial plane
                                 items (never real decisions); dry run by default
   cel decide bridge tick        one pass of the Focus Flow bridge (its timer runs it; a
                                 no-op until its url and token are in its own folder)
+  cel skills list|show|sets [--json]  the Skills screen's reads: every skill and where it loads,
+                                one skill's text, the vendored skill sets (docs/skills.md)
+  cel skills edit|rm|restore|scope|add|set-on|set-off  owner only: change skills, moved or
+                                removed in trash, with an audit line (docs/skills.md)
   cel a2a on|off|status         core as an A2A v1.0 agent for the owner's own apps
                                 (cel-a2a.service, loopback and optionally the
                                 tailnet; on/off from the owner's own terminal)
@@ -782,6 +786,7 @@ case "${1:-help}" in
               *) c_err "cel inbox: unknown argument '${1:-}'"; exit 2 ;;
             esac;;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;
+  skills)   shift; . "$CEL_ROOT/lib/skills.sh";   cmd_skills "$@";;
   services) shift; . "$CEL_ROOT/lib/services.sh"; cmd_services "$@";;
   serve)    shift
             case "${1:-}" in
