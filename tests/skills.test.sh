@@ -575,3 +575,27 @@ SH
   [ ! -e "$T/stub/done" ] || { echo "the fetch read the whole over-cap response (no Content-Length)"; return 1; }
   [ ! -e "$HOME/.omp/agent/managed-skills/big" ] || { echo "a refused URL was written"; return 1; }
 }
+
+# a1: an add stopped by a signal while it fetches leaves no .incoming file behind. The stub
+# writes part of the body, says so, and hangs until the add is stopped.
+test_an_add_stopped_while_it_fetches_leaves_no_incoming_file() {
+  _sk_fixture
+  mkdir -p "$T/stub"
+  cat > "$T/stub/curl" <<'SH'
+#!/bin/bash
+printf -- '---\nname: half\n'
+touch "$STUB_STARTED"
+sleep 30
+SH
+  chmod +x "$T/stub/curl"
+  local pid i
+  # in its own process group, so the stop reaches the fetch too, as Ctrl-C in a terminal does
+  STUB_STARTED="$T/stub/started" CEL_SKILLS_CURL="$T/stub/curl" \
+    setsid "$CEL_ROOT/bin/cel" skills add --url https://github.com/acme/skills/blob/main/skills/half/SKILL.md >/dev/null 2>&1 &
+  pid=$!
+  for i in $(seq 1 50); do [ -e "$T/stub/started" ] && break; sleep 0.1; done
+  [ -e "$T/stub/started" ] || { kill -- "-$pid" 2>/dev/null; echo "the stub never started"; return 1; }
+  ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { kill -- "-$pid" 2>/dev/null; echo "no .incoming file while fetching (the test proves nothing)"; return 1; }
+  kill -TERM -- "-$pid"; wait "$pid" 2>/dev/null || true
+  ! ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { echo "an add stopped while fetching left a .incoming file"; return 1; }
+}

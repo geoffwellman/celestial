@@ -12,7 +12,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendF
 import { join, dirname, resolve } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { createForge } from './forge.mjs';
@@ -2209,41 +2209,62 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // cel's last words on stderr, without the verb's prefix
   const skillSaid = (r) => String(r.err || '').trim().split('\n').pop().replace(/^cel skills [a-z-]+: /, '')
     || (r.code === null ? 'cel skills did not answer' : `cel skills exited ${r.code} with no answer`);
-  // the list and the sets, read at most once per SKILLS_TTL and shared by every ask
+  // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
+  // server makes moves skillsGen on: a read that began before it is read again, so a list from
+  // before the write is never kept, saved or served as its result.
+  let skillsGen = 0;
+  let skillsDone = 0;
   const skillsRead = async () => {
-    const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
-    const rows = parsedOf(list.out);
-    const setRows = parsedOf(sets.out);
-    const listed = list.code === 0 && Array.isArray(rows);
-    const setted = sets.code === 0 && Array.isArray(setRows);
-    const out = {
-      skills: listed ? rows.filter(isObj).map(skillRow) : [],
-      sets: setted ? setRows.filter(isObj) : [],
-      error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
-    };
-    if (listed && setted) {
-      const places = await workspaces();
-      saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
+    for (;;) {
+      const gen = skillsGen;
+      const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
+      if (gen !== skillsGen) continue;
+      const rows = parsedOf(list.out);
+      const setRows = parsedOf(sets.out);
+      const listed = list.code === 0 && Array.isArray(rows);
+      const setted = sets.code === 0 && Array.isArray(setRows);
+      const out = {
+        skills: listed ? rows.filter(isObj).map(skillRow) : [],
+        sets: setted ? setRows.filter(isObj) : [],
+        error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
+      };
+      if (listed && setted) {
+        const places = await workspaces();
+        if (gen !== skillsGen) continue;
+        saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
+      }
+      skillsDone = gen;
+      return out;
     }
-    return out;
   };
   // The warm copy: the list is read in the background after each write the server makes,
   // when the skills index moves (cel's list rewrites it when a skill changed), and every
   // CEL_DASH_SKILLS_WARM_MS. An ask answers from the copy it has and never waits on cel for
   // one it has. The last good read is saved, so a start serves it at once.
   const skillsWarm = () => { slow('skills', 0, skillsRead); };
+  // after a write: the read in flight (which starts again if it began before the write) or a new one
+  const skillsFresh = () => { slow('skills', 0, skillsRead); return flights.skills.p || Promise.resolve(flights.skills.v); };
+  const SKILLS_WRITE_WAIT = () => Number(process.env.CEL_DASH_SKILLS_WRITE_WAIT_MS) || 10000;
   // THE SAVED COPY: the last good read, written atomically and private (0600) under the
   // dashboard's state dir with the cel version it came from and when it was read. A copy
   // from another cel version, or whose body does not read, is ignored and never served.
   const SKILLS_COPY = join(STATE_DIR, 'dash-skills-feed.json');
-  let skillsReadAt = null;
   // the workspaces and their products as the last read saw them: served at start, so the first ask does not wait on the registry
   let copyPlaces = null;
   const placeOf = (w) => ({ name: w.name, products: w.products.map((p) => p.name) });
-  const celVersion = () => { try { return readFileSync(join(CEL_ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; } };
+  // a copy names the build it came from (the tag alone is the same across main's builds) and
+  // the feed's shape, so a copy another build wrote is never served
+  const SKILLS_COPY_SHAPE = 2;
+  const celBuild = (() => {
+    let tag = '';
+    try { tag = readFileSync(join(CEL_ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+    let sha = '';
+    try { sha = execFileSync('git', ['-C', CEL_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+    return tag && /^[0-9a-f]{40}$/.test(sha) ? `${tag}+${sha}#${SKILLS_COPY_SHAPE}` : '';
+  })();
+  const celVersion = () => celBuild;
   const saveSkillsFeed = (feed, places) => {
     const at = new Date().toISOString();
-    skillsReadAt = at;
     if (places) copyPlaces = places;
     const tmp = `${SKILLS_COPY}.${process.pid}.tmp`;
     try {
@@ -2274,13 +2295,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     skillsIndexSeen = m;
   };
   setInterval(watchSkillsIndex, Number(process.env.CEL_DASH_SKILLS_INDEX_MS) || 2000).unref();
-  setInterval(skillsWarm, Number(process.env.CEL_DASH_SKILLS_WARM_MS) || 60000).unref();
+  // the minute's read runs only while the screen is in use (an ask in the last ten minutes)
+  let skillsAskedAt = 0;
+  setInterval(() => { if (Date.now() - skillsAskedAt < 600000) skillsWarm(); }, Number(process.env.CEL_DASH_SKILLS_WARM_MS) || 60000).unref();
   // A saved copy is served at once and the read refreshes it; with none, the read starts now
   // and the first ask waits for it (up to FAST_WAIT). The listen never waits on it.
   const seeded = loadSkillsCopy();
   if (seeded) {
     flights.skills = { v: seeded.feed, t: Date.parse(seeded.at), p: null };
-    skillsReadAt = seeded.at;
     copyPlaces = seeded.places;
   }
   skillsWarm();
@@ -2290,17 +2312,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // serves at once; with none yet, the saved list does, and the ask waits for the registry only
   // when there is neither.
   const skillsFeed = async () => {
+    skillsAskedAt = Date.now();
     const wsCall = workspaces();
     const warmWs = flights.v2ws.v !== undefined;
+    const fresh = skillsDone !== skillsGen;
     const [got, places] = await Promise.all([
-      within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()),
+      fresh ? within(skillsFresh(), SKILLS_WRITE_WAIT()) : within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()),
       warmWs || !copyPlaces ? within(wsCall, FAST_WAIT()) : null,
     ]);
     const read = got && got.v;
     const ws = places && places.v;
     return {
       at: new Date().toISOString(),
-      skills_read_at: skillsReadAt,
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       error: got ? (read ? read.error : 'the skills could not be read') : null,
@@ -2410,10 +2433,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         return [404, { ok: false, message: 'not a skills change' }];
     }
   };
-  // a change the page asked for drops the list's warm read, so the next ask sees it
+  // a change the page asked for moves the generation on: the next ask waits for a read made
+  // after it (SKILLS_WRITE_WAIT), and a read already running when it landed is read again
   const skillsWrite = async (verb, body) => {
     const answer = await skillChange(verb, body);
-    if (verb !== 'add-check') skillsWarm();
+    if (verb !== 'add-check') { skillsGen += 1; skillsWarm(); }
     return answer;
   };
 

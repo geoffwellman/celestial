@@ -897,6 +897,10 @@ _skills_add() {
   _skills_scope_target "$scope" >/dev/null || exit 1
   mkdir -p "$(_skills_home)" || _skills_die "" "cel skills add: could not make the skills folder - nothing written"
   inc="$(_skills_home)/.incoming.$$"
+  # the download is removed however the add ends, a signal during the fetch or check included
+  # shellcheck disable=SC2064 # the path is fixed now, on purpose
+  trap "rm -f -- $(printf '%q' "$inc")" EXIT
+  trap 'exit 130' INT TERM HUP
   if [ -n "$file" ]; then
     [ -f "$file" ] || _skills_die "" "cel skills add: $file is not a file - nothing written"
     cp -- "$file" "$inc" || _skills_die "" "cel skills add: could not read $file - nothing written"
