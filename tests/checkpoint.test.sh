@@ -2511,6 +2511,26 @@ test_risk_card_for_a_pr_outside_the_list_read_gets_its_title_from_its_own_view()
   rm -rf "$T"
 }
 
+# A UI PR OUTSIDE THE FORGE'S NEWEST-PRS LIST KEEPS ITS OWN SCREENSHOTS AND VIDEO: its view carries
+# the description, so the media that description links are read from the view as they are from the
+# list, and its card shows them.
+test_risk_ui_card_for_a_pr_outside_the_list_shows_the_media_of_its_own_view() {
+  _nd_ws
+  local floors d
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 89 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme." 2
+  _nd_outcome 89 land "landed unchanged" true
+  _bk_gh_view '[{"number":90,"title":"Newer","state":"OPEN","body":"Newer body."}]' \
+    '{"number":89,"title":"Settings page gets a dark scheme","state":"OPEN","url":"https://github.com/someone/widget/pull/89","body":"Adds a dark colour scheme.\n\n![settings](https://example.invalid/shots/settings.png)\n\nDemo: https://example.invalid/demo.mp4"}'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  d="$(_bk_card 'widget#89 ')"
+  assert_eq "$(jq -c '.prs[0].media' <<<"$d")" \
+    '[{"kind":"image","url":"https://example.invalid/shots/settings.png"},{"kind":"video","url":"https://example.invalid/demo.mp4"}]' \
+    || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "- https://example.invalid/demo.mp4" || { echo "$d"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A PR WITH AN EMPTY DESCRIPTION SAYS SO: read on its own, its card says "The PR has no
 # description." (not "could not be read"), and it is kept as read, never read again.
 test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
@@ -2519,7 +2539,7 @@ test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
   floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
   _rk_call 92 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 92 land "landed unchanged" true
   _bk_gh_view '[{"number":93,"title":"Newer","state":"OPEN","body":"Newer body."}]' \
-    '{"number":92,"title":"Bare path","state":"OPEN","body":""}'
+    '{"number":92,"title":"Bare path","state":"OPEN","url":"https://github.com/someone/widget/pull/92","body":""}'
   checkpoint_label_tick "$T" >/dev/null 2>&1
   assert_contains "$(_bk_card 'widget#92 ' | jq -r .happened)" "The PR has no description." || { echo "$(_bk_card 'widget#92 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_count 'Its first line could not be read')" 0 || { rm -rf "$T"; return 1; }

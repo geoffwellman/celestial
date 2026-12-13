@@ -771,8 +771,18 @@ _CK_TITLE_APPLY='def complete: has("url") and has("media");
                 summary: (if (.summary // "") == "" then $f.summary else .summary end)}
         + (if ($f | complete) then {title_state: "read", pr_url: $f.url, media: $f.media, media_state: "read"} else {} end)
       end)'
+# A TITLE RECORD FROM ONE FORGE PR OBJECT: its title, first line, address and the media its description
+# links (explain.py media, the body included). One JSON line; nothing when the object is not a PR.
+_checkpoint_title_rec() { # <repo> <at> <PR object JSON> -> the title record
+  local media
+  media="$(jq -c '[{number, body}]' <<<"$3" | python3 "$CEL_ROOT/tools/checkpoint/explain.py" media 2>/dev/null)" || media="{}"
+  jq -c --arg r "$1" --arg at "$2" --argjson media "$media" '
+    {kind: "title", v: 2, repo: $r, pr: .number, title: (.title // ""), url: (.url // null),
+     summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")),
+     media: ($media[(.number | tostring)] // []), at: $at}' <<<"$3" 2>/dev/null
+}
 _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
-  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs new left rc known legacy want missing one n rec media tmap
+  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs left rc known legacy want missing one n rec p tmap
   local lines="" attempted='[]'
   # A title record names the read that wrote it. A record of v 2 is known. An older record is known
   # when it has a first line (its title and first line are trusted as they are). An older record with no
@@ -792,18 +802,15 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
         _ck_timed _solo_forge forge_pr_list "$wsdir" "$repo" all --since "$(date -d "$since -1 day" +%F)" --limit 300 2>/dev/null)" \
         || { rc=$?; case "$rc" in 124|137) _CK_LATE=1 ;; esac; continue; }
       want="$(jq -c --arg r "$repo" "$_CK_TITLE_NEED"'[.[] | select(.repo == $r and need) | .pr] | unique' <<<"$rows")"
-      media="$(jq -c '[.[] | {number, body}]' <<<"$prs" | python3 "$CEL_ROOT/tools/checkpoint/explain.py" media 2>/dev/null)" || media="{}"
       # Every PR read is kept, an empty description too: a PR with no description is read, and said so.
-      new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" --argjson want "$want" --argjson media "$media" '
-        .[] | select((.number as $n | $want | index($n)) != null)
-        | {kind: "title", v: 2, repo: $r, pr: .number, title: (.title // ""), url: (.url // null),
-           summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")),
-           media: ($media[(.number | tostring)] // []), at: $at}' <<<"$prs" 2>/dev/null)" || continue
-      [ -z "$new" ] || lines+="${lines:+$'\n'}$new"
+      while IFS= read -r p; do
+        rec="$(_checkpoint_title_rec "$repo" "$(_ck_iso)" "$p")" && [ -n "$rec" ] || continue
+        lines+="${lines:+$'\n'}$rec"
+      done < <(jq -c --argjson want "$want" '.[] | select((.number as $n | $want | index($n)) != null)' <<<"$prs" 2>/dev/null)
       # THE LIST HOLDS THE NEWEST PRS ONLY: a wanted PR it does not hold is read on its own view,
       # at most five a call, each only while the deadline lasts. A view that cannot be read leaves
-      # the PR unread, as the list does. A view carries no description, so it gives no media: its
-      # PR's screenshots are not known from it, and a UI card waits for them.
+      # the PR unread, as the list does. A view carries its description too, so its media is read
+      # from it as from the list's.
       missing="$(jq -c --argjson want "$want" '[.[].number] as $have | [$want[] | select(. as $n | $have | index($n) == null)]' <<<"$prs")"
       while IFS= read -r n; do
         [ -n "$n" ] || continue
@@ -812,9 +819,7 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
         one="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
           _ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$n" 2>/dev/null)" \
           || { rc=$?; case "$rc" in 124|137) _CK_LATE=1 ;; esac; continue; }
-        if rec="$(jq -c --arg r "$repo" --argjson n "$n" --arg at "$(_ck_iso)" '
-            {kind: "title", v: 2, repo: $r, pr: $n, title: (.title // ""), url: (.url // null),
-             summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")), at: $at}' <<<"$one" 2>/dev/null)" \
+        if rec="$(_checkpoint_title_rec "$repo" "$(_ck_iso)" "$(jq -c --argjson n "$n" '. + {number: $n}' <<<"$one" 2>/dev/null)")" \
            && [ -n "$rec" ]; then
           lines+="${lines:+$'\n'}$rec"
         fi
