@@ -2462,6 +2462,29 @@ test_risk_backfill_keeps_its_share_when_labelling_uses_the_whole_budget() {
   rm -rf "$T"
 }
 
+# AN OPEN CARD FILED BEFORE IT HAD AN EXPLANATION GETS ONE: such a card is blank, and the fill-in
+# keeps the explanation time the asks did not use, so its model call gets its floor of time even
+# when the fill-in's own slice is shorter than the floor.
+test_risk_open_card_without_an_explanation_is_explained_by_the_fill_in() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[]'
+  _nd_seed_explanations
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#87 ')" 1 || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  # As a card an earlier release filed: its call has no explanation in the record.
+  jq -c 'select(.kind != "explanation")' "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+  _nd_explainer
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  # A 30 s step: the fill-in's own slice (10 s) is under the model call's floor (20 s).
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 30))" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "What changed: The change adds a dark colour scheme to the settings page." \
+    || { echo "the open card was not explained: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
 # WHOLE ALLOWANCE: the steward labels every workspace, then fills in the open cards' blanks
 # in the time labelling leaves, so one workspace's labelling cannot starve another's blanks.
