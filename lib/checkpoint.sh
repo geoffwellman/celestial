@@ -643,7 +643,7 @@ _checkpoint_harvest() { # <wsdir> <file>
 # back with title, summary and title_state ("read", "unread", or absent: pending).
 # With <noread> nothing is read: only the kept lines are applied.
 _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
-  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs new left rc known
+  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs new left rc known want missing one n rec
   local lines="" attempted='[]'
   known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
   rows="$(jq -c --argjson k "$known" '
@@ -659,12 +659,31 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
       prs="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
         _ck_timed _solo_forge forge_pr_list "$wsdir" "$repo" all --since "$(date -d "$since -1 day" +%F)" --limit 300 2>/dev/null)" \
         || { rc=$?; case "$rc" in 124|137) _CK_LATE=1 ;; esac; continue; }
-      new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" \
-        --argjson want "$(jq -c --arg r "$repo" '[.[] | select(.repo == $r and (.title_state // "") != "read" and ((.title // "") == "" or (.summary // "") == "")) | .pr] | unique' <<<"$rows")" '
-        .[] | select((.number as $n | $want | index($n)) != null and ((.title // "") != "" or (.body // "") != ""))
+      want="$(jq -c --arg r "$repo" '[.[] | select(.repo == $r and (.title_state // "") != "read" and ((.title // "") == "" or (.summary // "") == "")) | .pr] | unique' <<<"$rows")"
+      # Every PR read is kept, an empty description too: a PR with no description is read, and said so.
+      new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" --argjson want "$want" '
+        .[] | select((.number as $n | $want | index($n)) != null)
         | {kind: "title", repo: $r, pr: .number, title: (.title // ""),
            summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")), at: $at}' <<<"$prs" 2>/dev/null)" || continue
       [ -z "$new" ] || lines+="${lines:+$'\n'}$new"
+      # THE LIST HOLDS THE NEWEST PRS ONLY: a wanted PR it does not hold is read on its own view,
+      # at most five a call, each only while the deadline lasts. A view that cannot be read leaves
+      # the PR unread, as the list does.
+      missing="$(jq -c --argjson want "$want" '[.[].number] as $have | [$want[] | select(. as $n | $have | index($n) == null)]' <<<"$prs")"
+      while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        left=$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))
+        [ "$left" -gt 0 ] && [ -z "${_CK_LATE:-}" ] || break
+        one="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
+          _ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$n" 2>/dev/null)" \
+          || { rc=$?; case "$rc" in 124|137) _CK_LATE=1 ;; esac; continue; }
+        if rec="$(jq -c --arg r "$repo" --argjson n "$n" --arg at "$(_ck_iso)" '
+            {kind: "title", repo: $r, pr: $n, title: (.title // ""),
+             summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")), at: $at}' <<<"$one" 2>/dev/null)" \
+           && [ -n "$rec" ]; then
+          lines+="${lines:+$'\n'}$rec"
+        fi
+      done < <(jq -r '.[]' <<<"$missing" | head -n 5)
     done < <(jq -r '[.[] | select((.title_state // "") != "read" and ((.title // "") == "" or (.summary // "") == ""))]
       | group_by(.repo)[] | [.[0].repo, (map((.at // "")[0:10]) | min)] | @tsv' <<<"$rows")
     _checkpoint_append "$file" "$lines" || lines=""
