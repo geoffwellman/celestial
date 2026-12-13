@@ -1008,10 +1008,17 @@ checkpoint_replay() { # <file> [--dry-run]
 # asked about one PR at a time. Best effort - what cannot be read now is read on
 # a later tick; a record that cannot be written says so.
 checkpoint_label_tick() { # <wsdir> [deadline epoch]
-  local wsdir="$1" deadline="${2:-}" p file rc=0 i
+  local wsdir="$1" deadline="${2:-}" p file rc=0 i share slice
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
   [ -n "$deadline" ] || deadline="$(checkpoint_labels_deadline)"
-  _CK_FETCHED=() _CK_DEADLINE="$deadline" _CK_LATE=""
+  # THE FILL-IN'S SHARE OF THE STEP. Labelling stops reading a third of the time before the
+  # step ends, and the open cards' blanks (_checkpoint_backfill, after labelling) are filled
+  # in that third: labelling alone used the whole budget every hour, so the fill-in never got
+  # a turn. The third is shared out one slice per product, each on its own clock, so no
+  # product's cards wait behind another's.
+  share=$(( (deadline - EPOCHSECONDS) / 3 ))
+  [ "$share" -gt 0 ] || share=0
+  _CK_FETCHED=() _CK_DEADLINE="$((deadline - share))" _CK_LATE=""
   _checkpoint_withdraw_legacy "$wsdir" || { c_warn "cel checkpoint: could not withdraw the old daily risk cards"; rc=1; }
   local -a files=() prods=()
   while IFS= read -r p; do
@@ -1021,14 +1028,18 @@ checkpoint_label_tick() { # <wsdir> [deadline epoch]
     files+=("$file") prods+=("$p")
   done < <(ws_product_names "$wsdir")
   [ "${#files[@]}" -gt 0 ] || return 0
-  _checkpoint_outcomes "$wsdir" "$deadline" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
+  _checkpoint_outcomes "$wsdir" "$((deadline - share))" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
   for i in "${!files[@]}"; do
     _checkpoint_locked "${files[$i]}" _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
     _checkpoint_locked "${files[$i]}" _checkpoint_questions "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not label or ask about ${prods[$i]}'s calls"; rc=1; }
   done
-  # THE OPEN CARDS' BLANKS, after every product's labelling has had its turn (_checkpoint_backfill)
+  # THE OPEN CARDS' BLANKS, after every product's labelling has had its turn, each product on
+  # its own slice of the share. Labelling's late reads are its own: the fill-in starts without them.
+  slice=$(( share / ${#files[@]} ))
   for i in "${!files[@]}"; do
+    _CK_LATE=""
+    _CK_DEADLINE="$(( EPOCHSECONDS + slice < deadline ? EPOCHSECONDS + slice : deadline ))"
     _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" \
       || { c_warn "cel checkpoint: could not fill in ${prods[$i]}'s open risk cards"; rc=1; }
   done

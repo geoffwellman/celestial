@@ -2385,6 +2385,25 @@ test_risk_one_malformed_call_does_not_stop_the_other_cards_being_filed() {
   rm -rf "$T"
 }
 
+# THE OPEN CARDS' BLANKS GET THEIR SHARE OF THE STEP WHEN LABELLING USES ALL OF ITS TIME: a
+# labelling that runs out of time (its forge read was late) must not leave a blank card
+# unread for the whole step; the step keeps a third of its time back for the fill-in.
+test_risk_backfill_keeps_its_share_when_labelling_uses_the_whole_budget() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'is read from the forge on a later run')" 1 || { echo "the card was not filed blank"; rm -rf "$T"; return 1; }
+  # Labelling takes every second it is given, and its last read ran out of time.
+  _checkpoint_outcomes() { _CK_LATE=1; while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 6))" >/dev/null 2>&1
+  assert_eq "$(_bk_count 'widget#87 "Refund path"')" 1 || { echo "the blank card was not filled in: the fill-in got no share of the step"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
 # leaves it, and his answer, as they were.
 test_risk_answered_card_is_not_rewritten_by_a_later_run() {
