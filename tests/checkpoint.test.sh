@@ -3156,3 +3156,62 @@ test_risk_media_is_inline_only_from_github_attachments_and_the_forge_host() {
     '[["https://evil.example/a.png",false],["https://github.com/user-attachments/assets/abc",true],["https://user-images.githubusercontent.com/1/c.png",true],["https://forge.example/shots/d.png",true]]' \
     || { echo "$out"; return 1; }
 }
+
+# THE TITLE READ OF AN ASK RUNS ON THE EXPLANATION BUDGET, NOT THE LABELLING DEADLINE: a UI PR's card needs its
+# media from the forge, and a Forgejo repo's card needs its link from the forge; both are filed in a run whose
+# labelling deadline is already gone.
+test_risk_explanation_has_its_own_time_for_a_ui_pr_media() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 62 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme." 2
+  _nd_outcome 62 land "landed unchanged" true
+  _bk_gh_list '[{"number":62,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme.\n\n![settings](https://github.com/user-attachments/assets/abc)"}]'
+  checkpoint_label_tick "$T" "$EPOCHSECONDS" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 1 || { echo "a UI card was not filed when labelling ran out of time"; rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r '.[0].happened')" "Screenshots and video in the PR:" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_risk_explanation_has_its_own_time_for_a_forgejo_link() {
+  _nd_ws
+  local floors d link
+  source "$CEL_ROOT/tests/lib/forgejo-stub.sh"; _forgejo_stub "$T"
+  sed -i 's#^    url: git@github.com:someone/widget.git$#    url: git@forgejo.internal:geoff/gizmo.git\n    forge: forgejo\n    host: http://forgejo.internal#' "$T/workspace.yaml"
+  link="http://forgejo.internal/geoff/gizmo/pulls/31"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 31 2026-11-01T10:00:00Z block "$floors" "[]" "" ""
+  _nd_outcome 31 land "landed unchanged" true
+  checkpoint_label_tick "$T" "$EPOCHSECONDS" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_decisions | jq length)" 1 || { echo "a Forgejo card was not filed when labelling ran out of time"; rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  assert_eq "$(jq -r '.prs[0].url' <<<"$d")" "$link" || { echo "$d"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SECRET-NAMED FILES ARE KEY AND ENVIRONMENT FILES: a source file whose name starts with id_ is sent; an ssh key is not.
+test_risk_prompt_sends_an_id_source_file_and_withholds_an_ssh_key() {
+  local out diff
+  diff='diff --git a/src/id_map.ts b/src/id_map.ts
++export const idMap = 1;
+diff --git a/keys/id_ed25519 b/keys/id_ed25519
++PRIVATE BODY LINE'
+  out="$(jq -nc --arg d "$diff" '{row: {title: "t", summary: "s", floors: []}, diff: $d, truncated: false}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" prompt)"
+  assert_contains "$out" "+export const idMap = 1;" || return 1
+  case "$out" in *"PRIVATE BODY LINE"*) echo "an ssh key body was sent"; return 1 ;; esac
+  assert_contains "$out" "(contents not sent)" || return 1
+}
+
+# A SIGNAL DURING THE POST LEAVES NO HEADER FILE: the key's 0600 file is removed on TERM too.
+test_risk_triage_post_removes_its_key_file_on_a_signal() {
+  local P="$T/tmp" pid
+  mkdir -p "$P" "$T/bin"
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
+  set -m
+  ( export TMPDIR="$P" PATH="$T/bin:$PATH"; source "$CEL_ROOT/lib/checkpoint.sh"; printf '{}' | _triage_bearer_post 10 https://example.invalid/x sk-test-key ) >/dev/null 2>&1 &
+  pid=$!
+  set +m
+  sleep 1
+  kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  assert_eq "$(ls -A "$P" | wc -l)" 0 || { echo "a header file was left behind: $(ls -A "$P")"; return 1; }
+}
