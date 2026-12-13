@@ -126,9 +126,18 @@ _triage_post() { # <body on stdin>
   # Ten seconds, NO RETRIES, exactly as liveness's router: a ranker that
   # retries costs most on the days the provider is unwell, and the fallback is
   # already a working path.
-  curl -fsS --max-time "${CEL_TRIAGE_TIMEOUT:-10}" \
-    -H 'content-type: application/json' -H "authorization: Bearer $key" \
-    --data-binary @- "$url" 2>/dev/null
+  _triage_bearer_post "${CEL_TRIAGE_TIMEOUT:-10}" "$url" "$key"
+}
+
+# THE BEARER KEY NEVER TRAVELS IN CURL'S ARGV (where ps would show it): the headers go in a mode-600 file
+# that curl reads with -H @file, removed as curl returns. Body on stdin; curl's status is returned.
+_triage_bearer_post() { # <seconds> <url> <key>
+  local hdr rc=0
+  hdr="$(mktemp)" || return 1
+  printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr"
+  curl -fsS --max-time "$1" -H "@$hdr" --data-binary @- "$2" 2>/dev/null || rc=$?
+  rm -f "$hdr"
+  return "$rc"
 }
 
 # Score every message that has no cached rank, in ONE request. Reads JSON

@@ -209,8 +209,10 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           <ul className="media">
             {media.map((m) => (
               <li key={m.url}>
-                {m.kind === "image" && <img src={m.url} alt="Screenshot from the PR" loading="lazy" className="shot" />}
-                {m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
+                {m.inline && m.kind === "image" && (
+                  <img src={m.url} alt="Screenshot from the PR" loading="lazy" referrerPolicy="no-referrer" className="shot" />
+                )}
+                {m.inline && m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
                 <a href={m.url} target="_blank" rel="noreferrer">
                   {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
                 </a>

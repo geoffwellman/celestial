@@ -123,6 +123,24 @@ happened, where that can say, and from you where it cannot.
    `deepseek/deepseek-v4.1-flash`), reached through the classifier's provider and
    key; its prompt is `tools/checkpoint/explain.txt`.
 
+   What is sent, and to whom: the explanation model is OpenRouter, reached with
+   the classifier's key. Each request carries the PR's title, the start of its
+   description, the check's signals and up to 98 KB of the PR's diff at the
+   judged head. Before it leaves the box, every span the checkpoint's secret
+   rules match is redacted from the text, every added or removed line the
+   scanner reads as a credential is redacted, and the contents of secret-named
+   files (`.env`, `*.pem`, `*.key`, `id_*`, and the access-secrets names) are not
+   sent at all. The request asks OpenRouter to deny data collection by default;
+   `checkpoint.explain_data_collection` may be `allow`. The explanation step has
+   its own time (`CEL_CHECKPOINT_EXPLAIN_BUDGET`, default 120 seconds), apart from
+   the labelling step's 60; no model call starts with less than 20 seconds left
+   (`CEL_CHECKPOINT_EXPLAIN_FLOOR`). A call whose explanation cannot be made is
+   recorded with its reason and asked again after six hours, at most three times.
+
+   Screenshots and video are shown inline only when they come from GitHub's own
+   attachments or image hosts, or from the forge the PR lives on; any other
+   address is a plain link and is not loaded.
+
    The old daily "Risk check review" cards are withdrawn once, by the
    steward's first labelling run after this release, with the reason given on
    each. Calls on them are labelled from their outcomes or asked about on

@@ -332,29 +332,32 @@ _checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model}
 # provider, key and chat endpoint), within <seconds>; the answer's JSON on stdout. CEL_CHECKPOINT_EXPLAIN_POST
 # names a command to run instead of curl - the seam a test drives this through, so the suite never needs a key,
 # a network or anybody's credit.
-_checkpoint_model_post() { # <seconds> <body on stdin> -> the answer's JSON
+_checkpoint_model_post() { # <seconds> <body on stdin> -> the answer's JSON; the request's own status (28: ran out of time)
   local route api key
   if [ -n "${CEL_CHECKPOINT_EXPLAIN_POST:-}" ]; then
     [ -x "$CEL_CHECKPOINT_EXPLAIN_POST" ] || return 1
-    "$CEL_CHECKPOINT_EXPLAIN_POST" || return 1
-    return 0
+    "$CEL_CHECKPOINT_EXPLAIN_POST"
+    return
   fi
   have curl || return 1
   route="$(_triage_route)" || return 1
   IFS=$'\t' read -r _ api key <<<"$route"
-  curl -fsS --max-time "$1" -H 'content-type: application/json' -H "authorization: Bearer $key" \
-    --data-binary @- "$api" 2>/dev/null
+  _triage_bearer_post "$1" "$api" "$key"
 }
 
 # ONE CALL'S EXPLANATION, MADE NOW: the diff at its head (cut at _CK_EXPLAIN_MAX_DIFF), the prompt
 # (explain.py prompt: tools/checkpoint/explain.txt, then the PR's text, the signals and the diff), the model's
 # answer, checked with every sensitive path named (explain.py parse). Prints {explanation, touches, model} and
-# returns 0. Otherwise prints the reason and returns 1 (this call), 2 (a read ran out of time) or 3 (the model
-# did not answer).
+# returns 0. Otherwise prints the reason and returns 1 (the diff, the prompt or the answer cannot be read: the call
+# is recorded with its reason and backed off), 2 (a git read ran out of time), 3 (the model refused, or the box has
+# no key) or 4 (the model ran out of time: the rest of the run still tries). The request asks OpenRouter for data
+# collection denied unless checkpoint.explain_data_collection says allow.
 _checkpoint_explain_call() { # <wsdir> <row JSON> <seconds left> -> the explanation JSON
-  local wsdir="$1" row="$2" left="$3" tmp trunc rc model body answer text parsed
+  local wsdir="$1" row="$2" left="$3" tmp trunc rc model dc body answer text parsed
   model="$(cel_config_get checkpoint explain_model)"
   [ -n "$model" ] || model=deepseek/deepseek-v4.1-flash
+  dc="$(cel_config_get checkpoint explain_data_collection)"
+  [ "$dc" = allow ] || dc=deny
   tmp="$(mktemp -d)" || return 1
   trunc="$(CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
     _checkpoint_head_diff "$wsdir" "$row" "$tmp/diff" "$_CK_EXPLAIN_MAX_DIFF")"; rc=$?
@@ -362,9 +365,10 @@ _checkpoint_explain_call() { # <wsdir> <row JSON> <seconds left> -> the explanat
   jq -nc --argjson row "$row" --rawfile diff "$tmp/diff" --argjson trunc "$trunc" \
     '{row: $row, diff: $diff, truncated: $trunc}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" prompt > "$tmp/prompt" \
     || { rm -rf "$tmp"; printf '%s' "its prompt could not be made"; return 1; }
-  body="$(jq -nc --arg m "$model" --rawfile p "$tmp/prompt" '{model: $m, temperature: 0, messages: [{role: "user", content: $p}]}')"
-  answer="$(printf '%s' "$body" | _checkpoint_model_post "$(_ck_min "${CEL_CHECKPOINT_EXPLAIN_TIMEOUT:-45}" "$left")")" \
-    || { rm -rf "$tmp"; return 3; }
+  body="$(jq -nc --arg m "$model" --arg dc "$dc" --rawfile p "$tmp/prompt" \
+    '{model: $m, temperature: 0, provider: {data_collection: $dc}, messages: [{role: "user", content: $p}]}')"
+  answer="$(printf '%s' "$body" | _checkpoint_model_post "$(_ck_min "${CEL_CHECKPOINT_EXPLAIN_TIMEOUT:-45}" "$left")")"; rc=$?
+  if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; [ "$rc" -eq 28 ] && return 4; return 3; fi
   text="$(jq -r '.choices[0].message.content // empty' <<<"$answer" 2>/dev/null)"
   parsed="$(jq -nc --arg a "$text" --argjson row "$row" '{answer: $a, row: $row}' \
     | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse)" \
@@ -380,30 +384,52 @@ _checkpoint_explain_failed() { # <why>
   c_warn "cel checkpoint: $1 - the call waits, and is asked about again on a later run" >&2
 }
 
+# THE EXPLANATION BUDGET, AND A CALL THAT CANNOT BE EXPLAINED. The explanation step has its own time
+# (CEL_CHECKPOINT_EXPLAIN_BUDGET seconds from the start of the labelling step, default 120): the labelling deadline
+# does not limit it. A model call is never started with less than CEL_CHECKPOINT_EXPLAIN_FLOOR seconds left (default
+# 20). A call whose explanation cannot be made - its diff unreadable, its answer unreadable - is recorded with its
+# reason (kind explain_failed) and backed off: asked again after _CK_EXPLAIN_BACKOFF seconds, at most _CK_EXPLAIN_TRIES
+# times, so such calls cannot take every slot of a run.
+_CK_EXPLAIN_BACKOFF=21600
+_CK_EXPLAIN_TRIES=3
+_checkpoint_explain_refused() { # <file> <row JSON> <why>
+  _checkpoint_append "$1" "$(jq -nc --argjson r "$2" --arg why "$3" --arg at "$(_ck_iso)" --argjson epoch "$(_ck_now)" \
+    '{kind: "explain_failed", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, why: $why, at: $at, epoch: $epoch}')" \
+    || c_warn "cel checkpoint: could not keep why $(jq -r .id <<<"$2") has no explanation in $1" >&2
+}
+_checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 when the call is not to be asked yet
+  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson now "$3" --argjson wait "$_CK_EXPLAIN_BACKOFF" --argjson tries "$_CK_EXPLAIN_TRIES" '
+    [.[] | select(.kind == "explain_failed" and .id == $id)] as $f
+    | ($f | length) >= $tries or (($f | length) > 0 and ($now - ($f | map(.epoch) | max)) < $wait)' | grep -qx true
+}
+
 # THE EXPLANATIONS OF A ROW OF CALLS: each row gets the explanation its call has in the record; a call with none
-# gets one made now within the labelling step's budget - at most _CK_EXPLAIN_PER_RUN a run, only while the deadline
-# lasts, and not once the model has failed this run. A row whose explanation cannot be made comes back with
-# explanation null, so its card is not filed. With <noexplain> only the record's own explanations are used.
+# gets one made now, within the explanation budget - at most _CK_EXPLAIN_PER_RUN a run, only while the budget lasts
+# and at least the floor is left, not once the model has refused this run, and not while the call is backed off. A
+# row whose explanation cannot be made comes back with explanation null, so its card is not filed. With <noexplain>
+# only the record's own explanations are used.
 _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON, each with explanation or null
-  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc
+  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc now
   cached="$(_checkpoint_explanations "$file")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     id="$(jq -r .id <<<"$row")"
     ex="$(jq -c --arg id "$id" '.[$id] // empty' <<<"$cached")"
-    left=$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))
+    left=$(( ${_CK_EXPLAIN_UNTIL:-0} - EPOCHSECONDS )) now="$(_ck_now)"
     if [ -z "$ex" ] && [ -z "$noexplain" ] && [ "${_CK_EXPLAIN_RUN:-0}" -lt "$_CK_EXPLAIN_PER_RUN" ] \
-       && [ -z "${_CK_EXPLAIN_DOWN:-}" ] && [ -z "${_CK_LATE:-}" ] && [ "$left" -gt 0 ]; then
-      _CK_EXPLAIN_RUN=$(( ${_CK_EXPLAIN_RUN:-0} + 1 ))
+       && [ -z "${_CK_EXPLAIN_DOWN:-}" ] && [ "$left" -ge "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" ] \
+       && ! _checkpoint_explain_backed_off "$file" "$id" "$now"; then
       ex="$(_checkpoint_explain_call "$wsdir" "$row" "$left")"; rc=$?
       case "$rc" in
         0) _checkpoint_append "$file" "$(jq -c --arg at "$(_ck_iso)" --argjson r "$row" \
              '{kind: "explanation", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
              || c_warn "cel checkpoint: could not keep the explanation of $id in $file" >&2 ;;
+        1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex="" ;;
         2) _CK_LATE=1; _checkpoint_explain_failed "the labelling step ran out of time before $id was explained"; ex="" ;;
         3) _CK_EXPLAIN_DOWN=1; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
-        *) _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex="" ;;
+        4) _checkpoint_explain_failed "the explanation model ran out of time on $id - the other calls are still tried"; ex="" ;;
       esac
+      case "$rc" in 0|3|4) _CK_EXPLAIN_RUN=$(( ${_CK_EXPLAIN_RUN:-0} + 1 )) ;; esac
     fi
     row="$(jq -c --argjson e "${ex:-null}" '. + {explanation: $e}' <<<"$row")"
     out+="${out:+$'\n'}$row"
@@ -775,7 +801,7 @@ _CK_TITLE_APPLY='def complete: has("url") and has("media");
 # links (explain.py media, the body included). One JSON line; nothing when the object is not a PR.
 _checkpoint_title_rec() { # <repo> <at> <PR object JSON> -> the title record
   local media
-  media="$(jq -c '[{number, body}]' <<<"$3" | python3 "$CEL_ROOT/tools/checkpoint/explain.py" media 2>/dev/null)" || media="{}"
+  media="$(jq -c '[{number, body, url}]' <<<"$3" | python3 "$CEL_ROOT/tools/checkpoint/explain.py" media 2>/dev/null)" || media="{}"
   jq -c --arg r "$1" --arg at "$2" --argjson media "$media" '
     {kind: "title", v: 2, repo: $r, pr: .number, title: (.title // ""), url: (.url // null),
      summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")),
@@ -1216,6 +1242,8 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   shift
   # The explanations a run asks the model for are counted over the whole run, not per workspace (_CK_EXPLAIN_PER_RUN).
   _CK_EXPLAIN_RUN=0 _CK_EXPLAIN_DOWN="" _CK_EXPLAIN_WARNED=""
+  local xb="${CEL_CHECKPOINT_EXPLAIN_BUDGET:-120}"; [[ "$xb" =~ ^[0-9]+$ ]] || xb=120
+  _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + xb ))
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0

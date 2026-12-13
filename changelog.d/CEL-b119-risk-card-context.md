@@ -7,3 +7,10 @@
 ### Changed
 - A risk check card is filed only with its link, its explanation and, for a UI PR, the answer on its screenshots and video. A call missing one of them is recorded and waits, and the next run asks again. If the explanation model cannot be reached, or the box has no key, nothing is filed and the labelling step says so once.
 - Open risk check cards are filled in on a later run, in place: the same question, with the same id, and an answer you already gave is never touched.
+
+### Fixed
+- A secret in a PR's diff never reaches the explanation model, nor a risk check card: the secret rules redact it from the prompt, the contents of secret-named files are not sent, and an explanation that echoes one is redacted.
+- The paths a sensitive signal tripped on are named on the card for every family of signal, data and messages and contracts included, even when the model names none.
+- The classifier's key no longer appears in a process's command line: it is passed to curl from a private header file.
+- A labelling step that runs out of time no longer stops risk check explanations: they have their own time, a call is not started with too little of it, and a call that cannot be explained backs off instead of holding the other calls.
+- Screenshots and video in a risk check card load only from GitHub's attachments and image hosts, or the forge the PR lives on; any other address is a plain link.

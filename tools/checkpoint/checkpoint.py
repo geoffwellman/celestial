@@ -820,6 +820,16 @@ def _secret(line):
     return None
 
 
+REDACTED = "[redacted]"
+
+
+def _redact(text):
+    """The text with every span the secret rules match replaced: the same rules _secret reads, the value withheld."""
+    for rule in hygiene.SECRET_RULES.values():
+        text = rule.sub(REDACTED, text)
+    return text
+
+
 def _scan(inp, files, paths, extra):
     """What the rules see on a diff, read once for evaluate() and locate() alike:
     hits - each case's evidence (its first EVIDENCE_CAP pieces: the file, what was
@@ -842,7 +852,7 @@ def _scan(inp, files, paths, extra):
         secret keeps its line and never its value (no match)."""
         ev = hits.setdefault(cid, [])
         if len(ev) < EVIDENCE_CAP:
-            e = {"file": path, "what": _clip(what), "line": line, "match": _clip(match, 80) if match else None}
+            e = {"file": path, "what": _clip(_redact(what)), "line": line, "match": _clip(match, 80) if match else None}
             if side:
                 e["side"] = side
             ev.append(e)
@@ -858,7 +868,7 @@ def _scan(inp, files, paths, extra):
         is_test, is_doc, unread = paths.test(p), paths.doc(p), p in skipped
         for ln, line in zip(f["added_no"], f["added"]):
             if SUPPRESSION.search(line) and len(suppressions) < 20:
-                suppressions.append({"file": p, "line": _clip(line)})
+                suppressions.append({"file": p, "line": _clip(_redact(line))})
             cat = _secret(line)
             if cat:  # never the value: the category and where
                 hit("access-secret-literal", p, f"a {cat} in an added line", line=ln)
