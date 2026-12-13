@@ -2480,6 +2480,25 @@ test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
   rm -rf "$T"
 }
 
+# A TITLE RECORD AN OLDER RELEASE KEPT WITH NO FIRST LINE (a Forgejo PR's body was not read
+# then, so it was kept as read with no description) IS READ AGAIN ONCE: the next run reads the
+# PR, and the card shows its first line.
+test_risk_an_older_title_record_with_no_first_line_is_read_again_once() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 94 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 94 land "landed unchanged" true
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  printf '%s\n' '{"kind":"title","repo":"widget","pr":94,"title":"Gadget path","summary":"","at":"2026-12-08T00:00:00Z"}' \
+    >> "$T/.cel/checkpoint/bundle.jsonl"
+  _bk_gh_list '[{"number":94,"title":"Gadget path","state":"OPEN","body":"Real first line.\n\nMore."}]'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#94 ' | jq -r .happened)" "What the PR did: Real first line." || { echo "$(_bk_card 'widget#94 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'The PR has no description.')" 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
 # leaves it, and his answer, as they were.
 test_risk_answered_card_is_not_rewritten_by_a_later_run() {

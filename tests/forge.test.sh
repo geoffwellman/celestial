@@ -570,7 +570,7 @@ test_forgejo_whoami_and_pr_view_normalise_the_api() {
   _fj_ws
   _json_eq "$(forge_whoami "$T" widget)" '{"login":"geoff"}' || { rm -rf "$T"; return 1; }
   local out; out="$(forge_pr_view "$T" widget 31)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
-  _json_eq "$out" "{\"number\":31,\"title\":\"Session audio: guided beds\",\"state\":\"open\",\"head_sha\":\"$FJ_FIXTURE_HEAD\",\"head_ref\":\"WG-31-session-beds\",\"base_ref\":\"main\",\"author\":\"geoff\",\"draft\":false,\"mergeable\":\"clean\",\"created_at\":\"2026-11-07T23:52:37Z\",\"updated_at\":\"2026-11-07T23:52:37Z\",\"merged_at\":null,\"closed_at\":null,\"url\":\"http://forgejo.internal/geoff/gizmo/pulls/31\",\"labels\":[]}" \
+  _json_eq "$out" "{\"number\":31,\"title\":\"Session audio: guided beds\",\"body\":\"What and why.\",\"state\":\"open\",\"head_sha\":\"$FJ_FIXTURE_HEAD\",\"head_ref\":\"WG-31-session-beds\",\"base_ref\":\"main\",\"author\":\"geoff\",\"draft\":false,\"mergeable\":\"clean\",\"created_at\":\"2026-11-07T23:52:37Z\",\"updated_at\":\"2026-11-07T23:52:37Z\",\"merged_at\":null,\"closed_at\":null,\"url\":\"http://forgejo.internal/geoff/gizmo/pulls/31\",\"labels\":[]}" \
     || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/user" || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31" || { rm -rf "$T"; return 1; }
@@ -579,6 +579,15 @@ test_forgejo_whoami_and_pr_view_normalise_the_api() {
   # has computed the PR): unknown, never conflicting.
   assert_eq "$(STUB_FJ_MERGEABLE=false forge_pr_view "$T" widget 31 | jq -r .mergeable)" unknown || { rm -rf "$T"; return 1; }
   assert_eq "$(printf '{"number":4,"state":"open","labels":[{"id":7,"name":"hold"}]}' | jq -c "$_FORGE_JQ_FJ"' fj_pr | .labels')" '["hold"]' || { rm -rf "$T"; return 1; }
+  _fj_no_gh || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A FORGEJO PULL'S BODY IS KEPT: a question's first line comes from it. The normaliser once
+# kept no body, so every Forgejo PR read as having no description.
+test_forgejo_pr_view_carries_the_pull_body() {
+  _fj_ws
+  assert_eq "$(forge_pr_view "$T" widget 31 | jq -r .body)" "What and why." || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   _fj_no_gh || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
