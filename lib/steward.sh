@@ -364,13 +364,17 @@ _steward_checkpoint_labels() {
   (
     # shellcheck source=lib/checkpoint.sh
     . "${BASH_SOURCE[0]%/*}/checkpoint.sh"
-    local ws wsdir deadline
-    deadline="$(checkpoint_labels_deadline)"
+    local ws wsdir
+    local -a dirs=()
     for ws in $(registry_names 2>/dev/null); do
       wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
       [ -d "$(checkpoint_dir "$wsdir")" ] || continue
-      checkpoint_label_tick "$wsdir" "$deadline" || c_warn "steward: the risk checkpoint's labelling did not finish in $ws - it runs again next time"
+      dirs+=("$wsdir")
     done
+    # Every workspace is labelled first, then the open cards' blanks are filled in on the time
+    # labelling leaves (checkpoint_label_all): one workspace's labelling cannot starve another's.
+    checkpoint_label_all "$(checkpoint_labels_deadline)" "${dirs[@]}" \
+      || c_warn "steward: the risk checkpoint's labelling did not finish - it runs again next time"
   ) || true
 }
 
