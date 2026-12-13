@@ -1237,8 +1237,10 @@ checkpoint_replay() { # <file> [--dry-run]
 #      filed - in turn, each given its fair share of what is left (_checkpoint_asks_ws). A slow forge or git read
 #      here cannot cost any workspace its outcomes.
 #   3. FILL-IN: the open cards' blanks, product by product, on the fill-in slice (a third of the labelling time,
-#      taken after the asks); a product with no blank takes none, and the slice is shared out among the products
-#      still to go, so one product cannot take the whole slice from another's blank.
+#      taken after the asks), or to the end of the explanation budget when the asks left some of it unused: an open
+#      card filed before it had an explanation is blank, and its explanation needs a model call's floor of time. A
+#      product with no blank takes none, and the time is shared out among the products still to go, so one product
+#      cannot take all of it from another's blank.
 # The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
 # already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
@@ -1264,6 +1266,7 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
     i=$(( i + 1 ))
   done
   fill=$(( EPOCHSECONDS + share ))
+  [ "$xend" -le "$fill" ] || fill="$xend"
   _CK_EXPLAIN_UNTIL="$fill"
   for wsdir in "$@"; do
     mapfile -t pl < <(_checkpoint_products "$wsdir")
