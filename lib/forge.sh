@@ -831,7 +831,7 @@ _FORGE_JQ_FJ='
 def _s: if . == null or . == "" then null else . end;
 def fj_pr:
   if type == "object" and (.number | type) == "number" then . else error("not a pull request") end
-  | { number, title: (.title | _s),
+  | { number, title: (.title | _s), body: (.body | _s),
       state: (if .merged == true then "merged" elif .state == "open" or .state == "closed" then .state else null end),
       head_sha: (.head.sha | _s), head_ref: (.head.ref | _s), base_ref: (.base.ref | _s),
       author: (.user.login | _s),

@@ -643,9 +643,14 @@ _checkpoint_harvest() { # <wsdir> <file>
 # back with title, summary and title_state ("read", "unread", or absent: pending).
 # With <noread> nothing is read: only the kept lines are applied.
 _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
-  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs new left rc known want missing one n rec
+  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" repo since prs new left rc known legacy want missing one n rec
   local lines="" attempted='[]'
-  known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
+  # A title record names the read that wrote it. A record of v 2 is known. An older record is known
+  # when it has a first line (it is trusted as it is, never read again). An older record with no
+  # first line - kept as read by a release that did not read a forge's body - is not known: its PR is
+  # read again, once, and a card whose re-read does not give a first line keeps the text it had.
+  known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
+  legacy="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and .v != 2)) | INDEX(.repo + "#" + (.pr | tostring))')"
   rows="$(jq -c --argjson k "$known" '
     map(. as $r | ($k[$r.repo + "#" + ($r.pr | tostring)]) as $f
       | if $f == null then . else . + {title: (if (.title // "") == "" then $f.title else .title end),
@@ -663,7 +668,7 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
       # Every PR read is kept, an empty description too: a PR with no description is read, and said so.
       new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" --argjson want "$want" '
         .[] | select((.number as $n | $want | index($n)) != null)
-        | {kind: "title", repo: $r, pr: .number, title: (.title // ""),
+        | {kind: "title", v: 2, repo: $r, pr: .number, title: (.title // ""),
            summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")), at: $at}' <<<"$prs" 2>/dev/null)" || continue
       [ -z "$new" ] || lines+="${lines:+$'\n'}$new"
       # THE LIST HOLDS THE NEWEST PRS ONLY: a wanted PR it does not hold is read on its own view,
@@ -678,7 +683,7 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
           _ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$n" 2>/dev/null)" \
           || { rc=$?; case "$rc" in 124|137) _CK_LATE=1 ;; esac; continue; }
         if rec="$(jq -c --arg r "$repo" --argjson n "$n" --arg at "$(_ck_iso)" '
-            {kind: "title", repo: $r, pr: $n, title: (.title // ""),
+            {kind: "title", v: 2, repo: $r, pr: $n, title: (.title // ""),
              summary: ((.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")), at: $at}' <<<"$one" 2>/dev/null)" \
            && [ -n "$rec" ]; then
           lines+="${lines:+$'\n'}$rec"
@@ -688,13 +693,21 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
       | group_by(.repo)[] | [.[0].repo, (map((.at // "")[0:10]) | min)] | @tsv' <<<"$rows")
     _checkpoint_append "$file" "$lines" || lines=""
   fi
-  jq -c --argjson t "$(jq -sc 'INDEX(.repo + "#" + (.pr | tostring))' <<<"$lines")" --argjson att "$attempted" '
+  rows="$(jq -c --argjson t "$(jq -sc 'INDEX(.repo + "#" + (.pr | tostring))' <<<"$lines")" --argjson att "$attempted" '
     map(. as $r | ($t[$r.repo + "#" + ($r.pr | tostring)]) as $f
       | if $f != null then . + {title: (if (.title // "") == "" then $f.title else .title end),
           summary: (if (.summary // "") == "" then $f.summary else .summary end), title_state: "read"}
         elif (.title_state // "") == "" and ((.title // "") == "" or (.summary // "") == "") and ($att | index($r.repo)) != null
           then . + {title_state: "unread"}
-        else . end)' <<<"$rows"
+        else . end)' <<<"$rows")"
+  # A legacy title record (one a release before v 2 kept) still names its PR's title, and its first
+  # line when it has one. A row that no read gave a title keeps the title it has, and is not marked
+  # read: its first line stays unknown.
+  jq -c --argjson g "$legacy" '
+    map(. as $r | ($g[$r.repo + "#" + ($r.pr | tostring)]) as $l
+      | if $l == null or (.title_state // "") == "read" then . else
+          . + {title: (if (.title // "") == "" then ($l.title // "") else .title end),
+               summary: (if (.summary // "") == "" then ($l.summary // "") else .summary end)} end)' <<<"$rows"
 }
 
 # The card's fields as the owner's decision holds them (lib/decide.sh).
@@ -845,7 +858,7 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
   # A card line with no reason (an older release's, or one whose call no longer gives one)
   # gets the reason its call gives, else the one its text already shows; a card that kept one keeps it.
   rows="$(jq -c 'map(del(.shown) | .why = (.why // .facts.why))' <<<"$rows")"
-  titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
+  titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
   jq -c --argjson t "$titles" --argjson l "$locs" '
     map((.repo + "#" + (.pr | tostring)) as $pk
