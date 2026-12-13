@@ -4068,6 +4068,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local rproduct job_key review_author=""
       rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
+      product="$rproduct"
       alias_name="$rproduct/job-$review_job"
       [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
         || die "cel agent start reviewer --job: its agent would be cut to $(_run_agent_name "$alias_name") (a name is at most 32 characters) - give the job a shorter id"
@@ -4137,6 +4138,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
       sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
+      product="$sproduct"
       sdecl="$(_run_shared_decl "$review_shared")" || die "cel agent start reviewer --shared: $sdecl - nothing started"
       IFS=$'\t' read -r skind sfocus sabout <<<"$sdecl"
       [ "$sfocus" != - ] || sfocus=""
@@ -4207,6 +4209,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ;;
     reviewer)
       [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
+      product="$(ws_product_of_repo "$wsdir" "$repo")"
       # AN EXTRA REVIEWER (--focus) or QA AGENT (--qa) is one of the packs
       # there are for its kind, under a name no other reviewer of the PR
       # answers to.

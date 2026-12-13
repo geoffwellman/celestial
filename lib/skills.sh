@@ -750,11 +750,16 @@ _skills_rm_locked() { # <name>...
   done
   trash="$(_skills_home)/trash"
   mkdir -p "$trash" || _skills_die "" "cel skills rm: could not make the trash - nothing deleted"
+  local -a moved=()
   for row in "${rows[@]}"; do
     n="$(jq -r '.name' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"; scope="$(jq -r '.scope' <<< "$row")"
     ep="$(date +%s)"
     while [ -e "$trash/$n.$ep" ] || [ -e "$trash/$n.$ep.json" ]; do ep=$((ep + 1)); done
-    mv -- "$folder" "$trash/$n.$ep" || _skills_die "$n" "cel skills rm $n: could not move it - nothing deleted"
+    if ! mv -- "$folder" "$trash/$n.$ep"; then
+      [ "${#moved[@]}" -gt 0 ] || _skills_die "$n" "cel skills rm $n: could not move it - nothing deleted"
+      _skills_die "$n" "cel skills rm $n: could not move it - $(IFS=', '; echo "${moved[*]}") went to trash before it (cel skills restore <name> puts each back); $n and the rest are untouched"
+    fi
+    moved+=("$n")
     at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     jq -nc --arg name "$n" --argjson epoch "$ep" --arg at "$at" --arg scope "$scope" \
       '{name: $name, epoch: $epoch, deleted_at: $at, scope: $scope}' > "$trash/$n.$ep.json"
@@ -868,7 +873,7 @@ _skills_add() {
   if { [ -n "$file" ] && [ -n "$url" ]; } || { [ -z "$file" ] && [ -z "$url" ]; }; then
     _skills_die "" "cel skills add: give one of --file <SKILL.md> or --url <URL>"
   fi
-  _skills_person add
+  [ "$check" = 1 ] || _skills_person add
   _skills_scope_target "$scope" >/dev/null || exit 1
   mkdir -p "$(_skills_home)" || _skills_die "" "cel skills add: could not make the skills folder - nothing written"
   inc="$(_skills_home)/.incoming.$$"

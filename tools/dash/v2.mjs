@@ -2196,8 +2196,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILL_SET = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   const SKILL_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
-  // `cel skills <args>` with argv, no shell: { code, out, err }
-  const skillCel = (args, timeout = 20000) => new Promise((done) => {
+  // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
+  // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
+  const skillCel = (args, timeout = 45000) => new Promise((done) => {
     execFile(CEL(), ['skills', ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
       done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
   });

@@ -4433,3 +4433,28 @@ test_qa_runs_and_shared_and_repo_jobs_name_their_repos_product_for_rex() {
     || { _shared_clean; return 1; }
   _shared_clean
 }
+
+# A PR reviewer is one of its product's agents: a reviewer of a product's repo
+# launches with that product's skills view (its own skills, which the workspace's
+# do not carry), and a reviewer of a repo outside any product gets no such view.
+test_a_reviewer_launches_with_its_products_skills_view_not_another_products() {
+  _reviewer_gateway_fixture
+  cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T/"
+  mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone"
+  printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
+  mkdir -p "$T/.cel/products/bundle/skills/bundle-only" "$T/skills/ws-shared"
+  printf -- '---\nname: bundle-only\ndescription: Bundle skill.\n---\nbody\n' > "$T/.cel/products/bundle/skills/bundle-only/SKILL.md"
+  printf -- '---\nname: ws-shared\ndescription: Workspace skill.\n---\nbody\n' > "$T/skills/ws-shared/SKILL.md"
+  ws_link_vendored_skills "$T" >/dev/null 2>&1
+  local view out_w out_l
+  view="$(ws_product_view_dir "$T" bundle)/skills"
+  out_w="$(cd "$T" && cmd_run reviewer --repo widget --pr 12 --dry-run 2>&1)" \
+    || { printf '%s\n' "$out_w" >&2; _ws_gateway_clean; return 1; }
+  assert_contains "$out_w" "$view" || { _ws_gateway_clean; return 1; }
+  out_l="$(cd "$T" && cmd_run reviewer --repo lone --pr 12 --dry-run 2>&1)" \
+    || { printf '%s\n' "$out_l" >&2; _ws_gateway_clean; return 1; }
+  if [[ "$out_l" == *"$view"* ]]; then
+    echo "a reviewer of lone's repo got bundle's skills view"; _ws_gateway_clean; return 1
+  fi
+  _ws_gateway_clean
+}

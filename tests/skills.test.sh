@@ -318,6 +318,10 @@ test_an_agent_is_refused_every_write_and_its_reads_stay_open() {
   out="$(CEL_INBOX_ME=some-agent "$cel" skills rm ws-one 2>&1)" && { echo "a process with an agent's mail identity was allowed"; return 1; }
   [ -f "$T/alpha/skills/ws-one/SKILL.md" ] || { echo "an agent's refused rm moved ws-one"; return 1; }
   [ ! -e "$HOME/.local/share/cel/skills/audit.jsonl" ] || { echo "a refused agent write was audited"; return 1; }
+  # a check is a preview: an agent may run it (it writes nothing), and no write it stands for is let through
+  CEL_ROLE=solo "$cel" skills add --file "$T/x.md" --check >/dev/null 2>&1 \
+    || { echo "an agent's add --check was refused"; return 1; }
+  [ ! -e "$HOME/.local/share/cel/skills/audit.jsonl" ] || { echo "an agent's check was audited"; return 1; }
   CEL_ROLE=solo "$cel" skills list --json >/dev/null || { echo "an agent could not list"; return 1; }
   CEL_ROLE=solo "$cel" skills show ws-one >/dev/null || { echo "an agent could not show"; return 1; }
   return 0
