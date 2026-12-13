@@ -2205,6 +2205,15 @@ _bk_gh_list() { # <pr list JSON>
     "$T/gh.log" "$T/pr-list.json" > "$T/gh"
   chmod +x "$T/gh"
 }
+# A gh stub whose `pr list` answers <list JSON> and whose `pr view` answers <view JSON> for any
+# number; every other read fails. Every call is logged in gh.log.
+_bk_gh_view() { # <pr list JSON> <pr view JSON>
+  printf '%s' "$1" > "$T/pr-list.json"
+  printf '%s' "$2" > "$T/pr-view.json"
+  printf '#!/usr/bin/env bash\necho "$@" >> "%s"\n[ "$1 $2" = "pr list" ] && { cat "%s"; exit 0; }\n[ "$1 $2" = "pr view" ] && { cat "%s"; exit 0; }\nexit 1\n' \
+    "$T/gh.log" "$T/pr-list.json" "$T/pr-view.json" > "$T/gh"
+  chmod +x "$T/gh"
+}
 # The open questions of the checkpoint as they read now (decide's latest version).
 _bk_open() { decide_all_json | jq -sc '[.[] | select(.asker == "checkpoint")]'; }
 # The open question about one PR, from its text: <"widget#N "> -> the question or null.
@@ -2429,6 +2438,46 @@ test_risk_second_workspaces_blank_card_is_filled_when_the_first_labelling_takes_
   assert_eq "$(_bk_count 'widget#88 "Gadget path"')" 1 || { echo "the second workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
   assert_eq "$(_bk_count 'widget#87 "Refund path"')" 1 || { echo "the first workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
   rm -rf "$T1" "$T2"
+}
+
+# A PR OUTSIDE THE LIST READ GETS ITS TITLE AND FIRST LINE FROM ITS OWN VIEW: the forge's
+# list holds the newest PRs only, so an older PR a card is about can be missing from it. Its
+# own view is read (once, and kept), and the card says what the PR did, not "could not be read".
+test_risk_card_for_a_pr_outside_the_list_read_gets_its_title_from_its_own_view() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 89 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 89 land "landed unchanged" true
+  _bk_gh_view '[{"number":90,"title":"Newer","state":"OPEN","body":"Newer body."}]' \
+    '{"number":89,"title":"Older path","state":"OPEN","body":"Older body.\n\nThe rest."}'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_eq "$(_bk_count 'widget#89 "Older path"')" 1 || { echo "the card has no title from its own view"; rm -rf "$T"; return 1; }
+  assert_contains "$(_bk_card 'widget#89 ' | jq -r .happened)" "What the PR did: Older body." || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'could not be read')" 0 || { rm -rf "$T"; return 1; }
+  local views
+  views="$(grep -c '^pr view' "$T/gh.log")"
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_eq "$(grep -c '^pr view' "$T/gh.log")" "$views" || { echo "its own view was read again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A PR WITH AN EMPTY DESCRIPTION SAYS SO: read on its own, its card says "The PR has no
+# description." (not "could not be read"), and it is kept as read, never read again.
+test_risk_a_pr_with_an_empty_description_says_so_and_is_not_read_again() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 92 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 92 land "landed unchanged" true
+  _bk_gh_view '[{"number":93,"title":"Newer","state":"OPEN","body":"Newer body."}]' \
+    '{"number":92,"title":"Bare path","state":"OPEN","body":""}'
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#92 ' | jq -r .happened)" "The PR has no description." || { echo "$(_bk_card 'widget#92 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'Its first line could not be read')" 0 || { rm -rf "$T"; return 1; }
+  local views
+  views="$(grep -c '^pr view' "$T/gh.log")"
+  checkpoint_label_tick "$T" >/dev/null 2>&1
+  assert_eq "$(grep -c '^pr view' "$T/gh.log")" "$views" || { echo "the empty description was read again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
