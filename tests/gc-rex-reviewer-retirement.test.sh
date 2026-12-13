@@ -1760,3 +1760,36 @@ test_targeted_rex_reviewer_whose_block_is_in_no_session_is_refused_and_named() {
   unset RR_WINDOW
   _rr_cleanup
 }
+
+# A DRY RUN WRITES NOTHING. A reviewer whose window moved by hand is followed to
+# its block for the dry run's answer only: its receipt stays byte-identical.
+test_targeted_rex_reviewer_dry_run_of_a_moved_window_leaves_its_receipt_as_it_was() {
+  export RR_WINDOW=1
+  _rr_fixture
+  _rr_set '.windowScope=true | .movedBlock=true'
+  cel_agent_list() { _rr_agents; }
+  local before
+  before="$(sha256sum "$RR_RECEIPT")"
+  _rr_target "$RR_WS" widget 71 1 >/dev/null 2>&1 || true
+  assert_eq "$(sha256sum "$RR_RECEIPT")" "$before" || return
+  unset RR_WINDOW
+  _rr_cleanup
+}
+
+# A MOVED REVIEWER THAT FAILS A LATER PROOF KEEPS ITS RECEIPT AS IT WAS. An extra
+# terminal in its window refuses the retirement after the block has been
+# followed: the refusal leaves the receipt byte-identical and the reviewer running.
+test_targeted_rex_reviewer_refused_after_its_window_moved_keeps_its_receipt() {
+  export RR_WINDOW=1
+  _rr_fixture
+  _rr_set '.windowScope=true | .movedBlock=true | .extraBlock=true'
+  cel_agent_list() { _rr_agents; }
+  local before out
+  before="$(sha256sum "$RR_RECEIPT")"
+  out="$(_rr_target "$RR_WS" widget 71 0 2>/dev/null)" || true
+  printf '%s' "$out" | jq -e '.status != "retired"' >/dev/null || { echo "retired past an extra terminal: $out"; return 1; }
+  assert_eq "$(sha256sum "$RR_RECEIPT")" "$before" || return
+  _rr_kept || return
+  unset RR_WINDOW
+  _rr_cleanup
+}

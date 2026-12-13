@@ -614,3 +614,228 @@ test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
   assert_eq "$(rex_product_session_ids)" "$host" || { _sg_down; return 1; }
   _sg_down
 }
+
+# THE STEWARD CLOSES A SESSION NO AGENT IS IN. A product session whose agent's
+# terminal has gone holds no window: the tick closes it and settles the product
+# record that named it.
+test_steward_tick_closes_an_empty_product_session_and_settles_its_record() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { echo 'fixture: block close failed'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the empty session was kept'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "" || { echo 'the product record was kept'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A DEAD AGENT'S RESTORED SHELL IS NOT AN AGENT. Its process ended, and a Rex
+# restart left an idle login shell in its terminal: the session holds nothing
+# else, so the tick closes it.
+test_steward_tick_closes_a_session_holding_only_a_dead_agents_restored_shell() {
+  _sg_setup
+  export CEL_REX_LOGIN_SHELL=zsh
+  _sg_host || { _sg_down; return 1; }
+  local S pid
+  S="$(_sg_field widget-orch .rex_session)"; pid="$(_sg_field widget-orch .pid)"
+  rex_generation_tick >/dev/null 2>&1
+  "$CEL_REX_BIN" restart >/dev/null || { echo 'fixture: restart failed'; _sg_down; return 1; }
+  for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
+  kill -0 "$pid" 2>/dev/null && { echo 'fixture: the agent is still running'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session holding a dead agent shell was kept'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "" || { _sg_down; return 1; }
+  _sg_down
+}
+
+# AN OWNER'S WINDOW IS KEPT. A session left holding only the owner's own window
+# (the agent's window closed) is not closed; its product record stays, so the
+# product's next agent rejoins it.
+test_steward_tick_keeps_a_session_holding_only_an_owners_window() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" window new -s "$S" owner --cwd "$WS" -- sleep 300 >/dev/null || { _sg_down; return 1; }
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(_sg_windows "$S")" owner || { echo 'the owner window or its session went'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { echo 'the product record went'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A PRODUCT SESSION WITH A LIVE AGENT IS KEPT, with its record and its window.
+test_steward_tick_keeps_a_product_session_with_a_live_agent() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S
+  S="$(_sg_field widget-orch .rex_session)"
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(_sg_windows "$S")" widget-orch || { _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { _sg_down; return 1; }
+  _sg_down
+}
+
+# A SESSION A LAUNCH IS USING IS NOT CLOSED. The agent's terminal has gone, but
+# its receipt is locked by a launch in progress: the tick leaves the session
+# alone, and closes it once that launch has let go.
+test_steward_tick_never_closes_a_session_a_launch_holds() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W f holder i=0
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  f="$CEL_REX_STATE/widget-orch.json"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  ( exec 9>"$f.lock"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$f.lock" -c true >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); [ "$i" -lt 100 ] || break; done
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'a session a launch holds was closed'; kill "$holder"; _sg_down; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was kept after the launch let go'; _sg_down; return 1; }
+  _sg_down
+}
+
+# THE SWEEP CLOSES ONLY A PRODUCT'S SESSION. A zero-window session no product
+# record names - one Celestial did not make for a product - is not Celestial's to
+# close, however empty: the tick keeps it.
+test_steward_tick_keeps_an_empty_session_that_is_not_a_product_session() {
+  _sg_setup
+  local out s b
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" -- sleep 300)" || { _sg_down; return 1; }
+  s="$(jq -r '.session_id' <<<"$out")"; b="$(jq -r '.initial_windows[0].block_ids[0]' <<<"$out")"
+  "$CEL_REX_BIN" block close -s "$s" "$b" >/dev/null || { echo 'fixture: block close failed'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$s" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'an empty session that is not a product session was closed'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A RESTART IN PROGRESS IS NOT SWEPT. A product agent's restart moves its receipt
+# aside (.replacing) and stops the old terminal before its window is opened: the
+# session is empty and names no receipt in that gap. The tick keeps it.
+test_steward_tick_keeps_a_product_session_while_a_restart_holds_its_receipt_aside() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  mv "$CEL_REX_STATE/widget-orch.json" "$CEL_REX_STATE/widget-orch.json.replacing" || { _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session of a restart in progress was closed'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { echo 'its record was settled'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A PRODUCT RECORD A LAUNCH HOLDS IS NOT SWEPT. The record's lock is what a
+# launch takes to open its window; while another process holds it, the tick
+# keeps the session and its record.
+test_steward_tick_keeps_a_product_session_whose_record_lock_a_launch_holds() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W lk holder i=0
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  lk="$(_rex_product_dir)/alpha__widget.lock"
+  ( exec 9>"$lk"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$lk" -c true >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); [ "$i" -lt 100 ] || break; done
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'a session whose record a launch holds was closed'; kill "$holder"; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { kill "$holder"; _sg_down; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  _sg_down
+}
+
+# A LAUNCH'S ADMISSION IS NOT SWEPT. While launch.lock is held (a launch in its
+# admission), the tick closes nothing; once it is let go, the empty session goes.
+test_steward_tick_closes_nothing_while_a_launch_holds_its_admission() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W holder i=0
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  ( exec 9>"$CEL_REX_STATE/launch.lock"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$CEL_REX_STATE/launch.lock" -c true >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); [ "$i" -lt 100 ] || break; done
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'a session was closed under a held launch admission'; kill "$holder"; _sg_down; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was kept after the admission let go'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A PRODUCT RECORD'S LOCK, LET GO, LETS THE SESSION GO. A launch holding the
+# record's lock keeps an empty product session; once it lets go, the next tick
+# closes the session and settles its record.
+test_steward_tick_closes_an_empty_product_session_once_its_record_lock_is_let_go() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B W lk holder i=0
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"; W="$(_sg_field widget-orch .rex_window)"
+  "$CEL_REX_BIN" block close -s "$S" -w "$W" "$B" >/dev/null || { _sg_down; return 1; }
+  lk="$(_rex_product_dir)/alpha__widget.lock"
+  ( exec 9>"$lk"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$lk" -c true >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); [ "$i" -lt 100 ] || break; done
+  rex_generation_tick >/dev/null 2>&1
+  [ -n "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was closed under its record lock'; kill "$holder" 2>/dev/null; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "$S" || { kill "$holder" 2>/dev/null; _sg_down; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  rex_generation_tick >/dev/null 2>&1
+  [ -z "$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session was kept after its record lock was let go'; _sg_down; return 1; }
+  assert_eq "$(rex_product_session_ids)" "" || { echo 'its record was kept'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A SESSION CELESTIAL DOES NOT MANAGE COSTS THE TICK NO REX CALL. With a product
+# session in place, a zero-window session no product record names is never asked
+# about: the sweep takes only the sessions it manages.
+test_steward_tick_makes_no_rex_call_for_a_session_no_product_names() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local out s
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" -- sleep 300)" || { _sg_down; return 1; }
+  s="$(jq -r '.session_id' <<<"$out")"
+  : > "$FAKE_REX_DIR/calls"
+  rex_generation_tick >/dev/null 2>&1
+  ! grep -qxF "session inspect $s --json" "$FAKE_REX_DIR/calls" \
+    || { echo 'the tick asked Rex about a session no product record names'; _sg_down; return 1; }
+  [ -n "$(jq -r --arg s "$s" '.sessions[] | select(.session_id == $s) | .session_id' "$FAKE_REX_DIR/state.json")" ] \
+    || { echo 'the session no product names was closed'; _sg_down; return 1; }
+  _sg_down
+}
+
+# AN UNPLACED RECEIPT WHOSE SESSION IS GONE IS NOT SCANNED AGAIN. Its block is in
+# no session, so the first tick names it once. While Rex no longer lists its
+# recorded session, a later tick asks Rex about no session for it.
+test_steward_tick_does_not_scan_sessions_for_an_unplaced_receipt_whose_session_is_gone() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local S B
+  S="$(_sg_field widget-orch .rex_session)"; B="$(_sg_field widget-orch .rex_block)"
+  "$CEL_REX_BIN" kill "$S" >/dev/null || { echo 'fixture: kill failed'; _sg_down; return 1; }
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'widget-orch\t%s' "$B")" \
+    || { echo 'the block was not named once'; _sg_down; return 1; }
+  : > "$FAKE_REX_DIR/calls"
+  rex_generation_tick >/dev/null 2>&1
+  ! grep -q '^session inspect ' "$FAKE_REX_DIR/calls" \
+    || { echo 'the tick asked Rex about sessions for an unplaced receipt'; grep '^session inspect ' "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'widget-orch\t%s' "$B")" \
+    || { echo 'the block left the named list'; _sg_down; return 1; }
+  _sg_down
+}

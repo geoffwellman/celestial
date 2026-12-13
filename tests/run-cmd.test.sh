@@ -4408,3 +4408,28 @@ EOS
   [ ! -s "$T/herdr.log" ] || { echo "a pane call was made for a refused launch: $(cat "$T/herdr.log")"; _pools_clean; return 1; }
   _pools_clean
 }
+
+# A QA RUN'S AGENT AND A SHARED AGENT'S JOB OPEN IN THE PRODUCT SESSION OF THEIR
+# REPO (design answer 5), as a reviewer does: the repo reviewer's job, a shared
+# reviewer's job, a shared QA job and a plain QA run each reach the Rex launch
+# naming the product their repo belongs to.
+test_qa_runs_and_shared_and_repo_jobs_name_their_repos_product_for_rex() {
+  _ws_pr_fixture; _shared_box; _repo_reviewer_pipeline "$T"
+  _rex_preflight() { :; }
+  _rex_launch() { printf '%s\t%s\n' "$1" "${_REX_PRODUCT:-}" >>"$T/products"; _REX_PANE=rex/s1/b1; }
+  _shared_launching "$T" widget "widget#12@$HEAD_SHA" 1 qa
+  local out
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --shared qa --qa browser --session-backend rex 2>&1)" \
+    || { echo "the QA job did not launch: $out"; _shared_clean; return 1; }
+  _shared_launching "$T" widget "widget#12@$HEAD_SHA" 2
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --shared reviewer --session-backend rex 2>&1)" \
+    || { echo "the shared reviewer job did not launch: $out"; _shared_clean; return 1; }
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --qa browser --session-backend rex 2>&1)" \
+    || { echo "the QA run did not launch: $out"; _shared_clean; return 1; }
+  _repo_reviewer_launching "$T" "widget#12@$HEAD_SHA"
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --job review --session-backend rex 2>&1)" \
+    || { echo "the repo reviewer job did not launch: $out"; _shared_clean; return 1; }
+  assert_eq "$(cat "$T/products")" "$(printf 'qa-j1\twidget\nreviewer-j2\twidget\nwidget-pr-12-qa-browser\twidget\nwidget-job-review\twidget')" \
+    || { _shared_clean; return 1; }
+  _shared_clean
+}

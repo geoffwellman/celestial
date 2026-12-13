@@ -458,3 +458,60 @@ test_a_moved_window_record_follows_its_window_for_restart_and_stop() {
   _rex_live "$f8" || { echo 'pr-8 died'; _rg_down; return 1; }
   _rg_down
 }
+
+# A STEWARD TICK MAKES EVERY RECEIPT FOLLOW ITS BLOCK. A window Rex moved by
+# hand keeps its block: after one tick the receipt names the session that holds
+# the block (session, window and pane), and the tick moves no window itself.
+test_steward_tick_makes_a_moved_window_receipt_follow_its_block() {
+  _rg_setup
+  _rg_layout
+  local S_7 B_7 W_7 T out
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; T="$(_rg_field widget-orch .rex_session)"
+  "$CEL_REX_BIN" window move "$W_7" -s "$S_7" --to "$T" >/dev/null || { echo 'fixture: window move failed'; _rg_down; return 1; }
+  out="$(rex_generation_tick 2>&1)" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_session, .rex_window, .pane_id] | join(" ")')" \
+    "$T $W_7 rex/$T/$B_7" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_session_of_block "$B_7")" "$T" || { echo 'the tick moved the window'; _rg_down; return 1; }
+  _rg_down
+}
+
+# A BLOCK IN NO SESSION IS LEFT AS RECORDED AND NAMED ONCE. A window closed by
+# hand leaves its receipt unchanged; the steward names it on the first tick and
+# not on the ticks after.
+test_steward_names_a_block_in_no_session_once_and_leaves_its_receipt() {
+  _rg_setup
+  _rg_layout
+  local S_7 B_7 W_7 before log
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; before="$(cat "$CEL_REX_STATE/widget-pr-7-review.json")"
+  "$CEL_REX_BIN" block close -s "$S_7" -w "$W_7" "$B_7" >/dev/null || { echo 'fixture: block close failed'; _rg_down; return 1; }
+  # the steward reads the tick's stdout as Rex's answer: the note goes to stderr only
+  local err
+  err="$(rex_generation_tick 2>&1 1>"$RT/out1")"
+  assert_eq "$(cat "$RT/out1")" "" || { echo "the note reached the tick output: $(cat "$RT/out1")"; _rg_down; return 1; }
+  assert_eq "$(grep -c 'widget-pr-7-review' <<<"$err")" 1 || { echo "$err"; _rg_down; return 1; }
+  log="$( { rex_generation_tick; rex_generation_tick; } 2>&1 )"
+  assert_eq "$(grep -c 'widget-pr-7-review' <<<"$log")" 0 || { echo "named again: $log"; _rg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/widget-pr-7-review.json")" "$before" || { echo 'the receipt changed'; _rg_down; return 1; }
+  _rg_down
+}
+
+# A SESSION-SCOPED RECEIPT NAMES NO WINDOW. Its block moved by hand into another
+# session: the receipt follows the session and pane, and gains no window it never
+# had (a window is named only by a window-scoped receipt).
+test_reconcile_follows_a_session_scoped_receipt_without_adding_a_window() {
+  _rg_setup
+  _rg_orch widget-orch
+  _rg_reviewer widget-pr-7-review 7
+  local f="$CEL_REX_STATE/widget-orch.json" S_O B_O W_O T before
+  S_O="$(_rg_field widget-orch .rex_session)"; B_O="$(_rg_field widget-orch .rex_block)"
+  W_O="$(_rg_window_of_block "$B_O")"; T="$(_rg_field widget-pr-7-review .rex_session)"
+  jq 'del(.rex_window)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
+  before="$(_rg_field widget-orch '.rex_window // "-"')"
+  "$CEL_REX_BIN" window move "$W_O" -s "$S_O" --to "$T" >/dev/null || { echo 'fixture: window move failed'; _rg_down; return 1; }
+  _rex_reconcile_receipt "$f" || { echo 'the receipt did not reconcile'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch .rex_session)" "$T" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch '.rex_window // "-"')" "$before" || { echo 'a window was added to a session-scoped receipt'; _rg_down; return 1; }
+  _rg_down
+}

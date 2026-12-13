@@ -76,8 +76,16 @@ saved session and its model. The product's own session is the one its record nam
 while Rex lists it; otherwise the orchestrator's session is adopted and renamed to the
 product's label (else the lead's, else the oldest lane's). Each moved agent's window is
 renamed to the agent's name, its receipt is rewritten to window scope under the
-receipt's locks, and a reviewer's registry row follows its pane. A session an agent
-left is closed only when no window is left in it; an owner's window keeps it.
+receipt's locks, and a reviewer's registry row follows its pane. A product session an
+agent left is closed by the steward's next tick once no agent's terminal is in it. The steward
+closes nothing else: a session no product record names is left alone whatever its windows. It
+takes no session at all while a restart or a launch is in progress, and closes one only while
+holding its product record's lock, which a launch takes to open its window. A session holding
+an owner's window, or a launch in progress, is kept.
+Each steward tick also makes every agent's receipt follow its block: a window Rex moved
+by hand keeps its block, and the receipt names the session and pane that hold it now.
+A block in no session is left as recorded and named once in the steward's log, and it is not
+searched for again while the session its receipt names is gone from Rex.
 
 The plan is recorded first (`regroup/<time>.json` in the Rex state folder). A dry run
 prints the plan and writes nothing. An agent whose launch is still running is skipped
@@ -641,7 +649,7 @@ whose environment names its receipt: a tool's job or a background task that
 outlived it; a process whose environment can't be read - another user's -
 or that was started with its environment cleared, as by `env -i`, is not
 seen, so it does not hold the reconcile back). Rex's word is one of three:
-its terminal is gone (no window of its session holds its block, or the
+its terminal is gone (no window of any session holds its block - a window moved by hand keeps its block, so the receipt follows it first - or the
 session is gone); the terminal it still shows holds only the finished
 program - Rex reports no child and no foreground there and records its last
 exit; or it holds only the idle login shell a Rex server restart puts in

@@ -862,23 +862,27 @@ function holdsOnlyItsTerminal(topology, r) {
 // Rex answers a window-scoped call only for a block that is in that window.
 const blockTarget = r => ['-s', r.rex_session, ...(receiptScope(r) === 'window' ? ['-w', r.rex_window] : []), '-b', r.rex_block];
 
-// THE RECEIPT FOLLOWS ITS BLOCK. A reviewer's window moved by hand keeps its id
-// and block, and the session it left may be closed, so the receipt's session
+// THE RECEIPT FOLLOWS ITS BLOCK, IN MEMORY. A reviewer's window moved by hand keeps
+// its id and block, and the session it left may be closed, so the receipt's session
 // names nothing while Rex still holds the block (`cel agent regroup` moves windows
-// the same way). A window-scoped receipt whose block is in another window is
-// rewritten to that window and pane. The row keeps the pane it had: the caller
-// removes the row by that pane. Returns the pane the receipt names now. Anything
-// else - a row or receipt that is not this one, a session-scoped receipt, a block
-// Rex holds in no session - is left as it is for the identity proofs to refuse.
+// the same way). A window-scoped receipt whose block is in another window is followed
+// to that window and pane: the identity proofs read it as followed, and nothing is
+// written. The receipt on disk is what a retirement removes, and only while it is
+// unchanged, so a dry run and a refused proof leave it byte-identical. Returns
+// { pane, record }: the pane the receipt names now, and the followed receipt (null
+// when it names its place already). Anything else - a row or receipt that is not
+// this one, a session-scoped receipt, a block Rex holds in no session - is left as
+// it is for the identity proofs to refuse.
 function followReceipt(rex, receipt, pane) {
-  if (!fs.existsSync(receipt)) return pane;
+  const kept = { pane, record: null };
+  if (!fs.existsSync(receipt)) return kept;
   const r = jsonFile(receipt, true).value;
-  if (!object(r) || r.backend !== 'rex' || r.pane_id !== pane || typeof r.rex_block !== 'string' || receiptScope(r) !== 'window') return pane;
+  if (!object(r) || r.backend !== 'rex' || r.pane_id !== pane || typeof r.rex_block !== 'string' || receiptScope(r) !== 'window') return kept;
   // A window still holding the block is the common case: asked of the reviewer's own window only (never a session)
   let held = false;
   try { held = windowTopology(rex(['window', 'inspect', r.rex_window, '-s', r.rex_session, '--json'])).layers.some(layer => layer.includes(r.rex_block)); }
   catch { held = false; } // the session or window it names is gone: the roster below finds the block, if Rex has it
-  if (held) return pane;
+  if (held) return kept;
   const roster = rex(['ls', '--json', '--short=false']);
   requireProof(Array.isArray(roster.sessions) && roster.sessions.every(s => object(s) && typeof s.session_id === 'string'), 'unknown_rex_roster');
   let where = null;
@@ -887,12 +891,9 @@ function followReceipt(rex, receipt, pane) {
     const holds = topology.windows.find(w => w.layers.some(layer => layer.includes(r.rex_block)));
     if (holds) { where = { session: topology.id, window: holds.id }; break; }
   }
-  if (!where || (where.session === r.rex_session && where.window === r.rex_window)) return pane;
+  if (!where || (where.session === r.rex_session && where.window === r.rex_window)) return kept;
   const moved = `rex/${where.session}/${r.rex_block}`;
-  const tmp = `${receipt}.follow-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ ...r, rex_session: where.session, rex_window: where.window, pane_id: moved }, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, receipt);
-  return moved;
+  return { pane: moved, record: { ...r, rex_session: where.session, rex_window: where.window, pane_id: moved } };
 }
 
 function containerPresent(rex, r) {
@@ -1066,6 +1067,7 @@ export async function retire(options) {
   const rex = (args, opts) => command(process.env.CEL_REX_BIN || 'rex', ['--autostart=false', ...args], opts);
   // the pane the receipt names: the row's, unless the receipt followed its block (followReceipt)
   let receiptPane = pane;
+  let followed = null; // the receipt as followReceipt reads it there: the identity proofs use it; nothing writes it
   const gh = () => {
     const bin = githubBinary(ghBin);
     let token;
@@ -1104,7 +1106,7 @@ export async function retire(options) {
     ? JSON.stringify(retirementBasis(r, endedPullRequest())) === JSON.stringify(basis)
     : currentRoundHash(basis) === basis.hash;
   const snapshot = inspect => {
-    const saved = jsonFile(receipt, true), r = saved.value;
+    const saved = jsonFile(receipt, true), r = followed ?? saved.value;
     const parent = fs.lstatSync(path.dirname(receipt));
     requireProof(parent.isDirectory() && parent.uid === uid && (parent.mode & 0o077) === 0, 'unsafe_receipt_directory');
     requireProof(object(r) && r.name === agent && r.repo === repo && String(r.pr) === number && r.pane_id === receiptPane && r.pane_id === `rex/${r.rex_session}/${r.rex_block}` && r.backend === 'rex' && r.role === 'reviewer', 'receipt_identity_mismatch');
@@ -1165,7 +1167,9 @@ export async function retire(options) {
   };
   try {
     requireProof(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) && /^[1-9][0-9]*$/.test(number) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(agent) && /^rex\/[^/]+\/[^/]+$/.test(pane), 'invalid_arguments');
-    receiptPane = followReceipt(rex, receipt, pane);
+    const following = followReceipt(rex, receipt, pane);
+    receiptPane = following.pane;
+    followed = following.record;
     const proofDir = path.join(path.dirname(receipt), 'retirements');
     const completed = path.join(proofDir, `${agent}-${sha(JSON.stringify([repo, number, pane, agent]))}.retired.json`);
     let completion;
