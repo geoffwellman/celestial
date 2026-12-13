@@ -1412,6 +1412,30 @@ _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and d
   return 1
 }
 
+# SKILLS ARE THE OWNER'S TO CHANGE (docs/skills.md): `cel skills edit|rm|restore|
+# scope|add|set-on|set-off` writes them, and each refuses an agent itself (lib/skills.sh
+# _skills_person). This is the tripwire in front of them, for every agent role (a
+# person's own shell is untouched): a line that runs one of those verbs, however the
+# segmenter reads it, and a request to the dashboard's Skills doors for a write
+# (/api/v2/skills/<write>). `cel skills add --check` (it writes nothing) and the reads
+# (list, show, sets) stay open.
+_GUARD_SKILLS_DENY='deny changing skills is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - read them with cel skills list|show, and tell the owner what to change'
+_guard_skills_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *skills* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  if _guard_sends_request "$3" && [[ "$3" =~ api/v2/skills/(edit|rm|restore|scope|add|set-on|set-off)([^a-z-]|$) ]]; then
+    printf '%s' "$_GUARD_SKILLS_DENY"; return 0
+  fi
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    if [[ "$seg" =~ ^cel\ skills\ (edit|rm|restore|scope|add|set-on|set-off)(\ |$) ]] \
+      && [[ " $seg " != *" --check "* ]]; then
+      printf '%s' "$_GUARD_SKILLS_DENY"; return 0
+    fi
+  done < <(_guard_segments "$2")
+  return 1
+}
+
 # THE ACCOUNTS SCREEN'S SAVE AND APPLY ARE THE OWNER'S, AS THE PIPELINE'S ARE
 # (tools/dash/app Accounts): the dashboard's doors for them are refused to
 # every agent. The dashboard server runs outside any agent's process, so cel's
@@ -3608,6 +3632,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_pipeline_owner "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_skills_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_accounts_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi

@@ -47,6 +47,65 @@ selected runtime (a revision-named local marketplace for OMP, Claude Code and
 Codex). Edited cached bundles are preserved and refused rather than reset.
 Skills-only copying is deliberately unsupported.
 
+## Managing skills (`cel skills`)
+
+`cel skills` is the source of the dashboard's Skills screen: the screen shows
+its `--json` and changes nothing itself. Reads are open to every agent and every
+person:
+
+```sh
+cel skills list [--ws <ws>] [--json]    # every skill: kind, scope, loaded by, changed
+cel skills show <name> [--json]         # its SKILL.md; --json adds the row and its other files
+cel skills sets [--json]                # the vendored sets, and the workspaces each is on in
+```
+
+Where a skill lives, its scope, is one copy, and a move relocates the folder:
+
+- `box`: `~/.omp/agent/managed-skills/<name>`, loaded by every omp agent.
+- `workspace:<ws>`: `<ws>/skills/<name>`, loaded by that workspace's agents.
+- `product:<ws>/<product>`: `<ws>/.cel/products/<product>/skills/<name>`, loaded by
+  that product's agents: its orchestrator, lead, lanes, reviewers and team members.
+- `off`: `~/.local/share/cel/skills/off/<name>`, kept and loaded by no agent.
+
+Learned and workspace skills are the owner's: `edit`, `rm` (to trash) and `scope`
+change them. Plane, vendored and set skills are cel's: cel update refreshes them
+from their pinned source, so an edit is refused with that reason and the change
+goes in by PR. A set is turned on or off per workspace (`set-on`, `set-off`). Other
+skills (`~/.agents/skills`, `~/.claude/skills`) are not cel's and are only listed.
+
+The writes are the owner's, from his own shell or his dashboard, and every agent is
+refused each of them, by verb and by request to the dashboard's doors
+(lib/guard.sh). Each validates first with `tools/skills/vendor.py` (its frontmatter
+and name rules) and writes nothing when refused:
+
+```sh
+cel skills edit <name> --file <SKILL.md> [--json]   # the name must stay the folder's name
+cel skills rm <name>... [--json]                    # to trash; restore puts it back
+cel skills restore <name> [--json]                  # the newest trashed copy, where it was
+cel skills scope <name> box|workspace:<ws>|product:<ws>/<product>|off [--json]
+cel skills add --file <SKILL.md> [--scope <scope>] [--check] [--json]
+cel skills add --url <https GitHub blob, tree or raw URL> [--scope <scope>] [--check] [--json]
+cel skills set-on|set-off <set> --ws <ws> [--json]
+```
+
+`--check` reads or fetches and validates, and prints the name, description and
+text without writing. A URL must be `https` and point at GitHub (blob, tree or raw)
+and at a SKILL.md or its folder; it is size-capped. A name taken anywhere (any
+scope, cel's own included) is refused. Every write runs under one lock, writes
+atomically, and appends one line to `~/.local/share/cel/skills/audit.jsonl`
+(`at`, `by`, `verb`, `name`, and the scopes or source URL it moved between); a
+refusal appends nothing. Trash is kept 30 days and pruned by the next write.
+
+A change reaches an agent at its next start. A launch names the skills it gets:
+a workspace's agents get the sets its `workspace.yaml` names and the workspace's
+own skills; a product's agents also get that product's own skills, and no other
+product's. Claude, omp, pi, OpenCode and agy get that view as their per-launch
+directory (the same mechanism as the sets below). Codex has none: its scoped
+skills are linked disabled and a launch enables its own by name, so no codex agent
+of another workspace or product is enabled. A runtime that cannot scope a launch's
+skills refuses the launch, as before. Box skills are read by omp from its own
+managed folder, so no launch names them.
+
 ## Vendored skills
 
 Third-party skills sit in `core/skills/` beside the plane's own and are
