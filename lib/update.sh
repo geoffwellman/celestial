@@ -97,7 +97,8 @@ _update_move() { # <target commit> <ff|reset>
 # bridge's timer (written and enabled only when its units differ -
 # install_decide_bridge_units); the local-docker image (built only when
 # missing or from another Dockerfile, skipped without Docker -
-# sandbox_image_ensure); the Daytona snapshot, whose refresh is started
+# sandbox_image_ensure); the kept product images no record names, swept once
+# (_update_image_sweep); the Daytona snapshot, whose refresh is started
 # detached when the default is not the installed image recipe's and never
 # waited for (sandbox_snapshot_follow); the config sections renamed since the box was
 # configured (_update_config_sections); and the retired delegation ledgers,
@@ -123,10 +124,17 @@ _update_reconcile() {
   _update_disk_units || rc=1
   install_decide_bridge_units || rc=1
   sandbox_image_ensure || rc=1
+  _update_image_sweep
   sandbox_snapshot_follow
   _update_archive_ledgers
   return "$rc"
 }
+
+# THE KEPT PRODUCT IMAGES NO RECORD NAMES (lib/image.sh image_sweep_all): one
+# sweep of every product's and variant's record per pass, so the kept images
+# earlier promotions left behind go. Best effort: what the sweep cannot finish
+# it says itself, and the pass goes on.
+_update_image_sweep() { ( . "${BASH_SOURCE[0]%/*}/image.sh" && image_sweep_all ) || true; }
 
 # CONFIG SECTIONS THAT WERE RENAMED. The triage classifier reads
 # `classifier:`; a box configured before the rename holds the same keys under

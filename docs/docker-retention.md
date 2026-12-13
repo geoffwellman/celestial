@@ -51,7 +51,8 @@ on, and every image being built and tested, each until its own build ends
 (or a day after it began, for a build that was killed). Every line is a plain
 tag, never a pattern, and a bad record leaves the old file in place
 (docs/agent-images.md "Disk and the steward's sweep"). Every other `cel/`
-image is the sweep's to remove.
+image is the sweep's to remove, except a kept image no longer current or
+previous, which `cel image` untags itself once it is unused.
 
 **Producers must share the ownership lock**, including builds, image import,
 tag moves and keep-file replacement. The sweep never waits for the lock: if a

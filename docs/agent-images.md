@@ -120,7 +120,10 @@ above are what keep such things from being asked for.
 
 A new dependencies image becomes the product's **current** image only after
 it passes the smoke test; the image that was current becomes **previous**,
-and the one that was previous is no longer kept. The checks, in order, each
+and the one that was previous is no longer kept: its kept tag and its
+dependencies tag are removed, and with them the image, unless a container
+(running or stopped) still uses it. Then it is kept and says so, and the next
+promotion tries again. The checks, in order, each
 in a container of its own of the new image (by its digest) with no network,
 as its own user; the first that fails ends the test. A check whose container
 is still running after `CEL_IMAGE_SMOKE_TIMEOUT` seconds (600 unless set)
@@ -299,8 +302,12 @@ each keep theirs. A build that was killed never ends: an entry whose build
 began more than `CEL_IMAGE_CANDIDATE_MAX_SECS` seconds ago (86400, a day,
 unless set) is taken to have died - it is no longer listed, that is said on
 stderr, and the product's next build drops it from the record. The
-steward's Docker sweep removes everything else of `cel/`. It is the only
-sweep that removes images: Celestial deletes no Daytona snapshot.
+steward's Docker sweep removes everything else of `cel/`. A promotion removes
+the image it no longer keeps, as above, and `cel update` runs the same sweep
+once for every product's and variant's record, removing the kept images that
+earlier promotions left behind. Each says how much space it freed. Neither
+removes an image a container uses: that one is kept and said, and the next
+sweep tries again. Celestial deletes no Daytona snapshot.
 
 Each line of the keep file is a plain tag - `cel/<name>:<tag>`, letters,
 digits, `.`, `_` and `-`, never a pattern - of the record's own product and
