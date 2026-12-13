@@ -109,12 +109,13 @@ test_dash_app_skills_pane_never_covers_the_list_at_1365x768() {
   _da_down
 }
 
-# The Skills list at 1365, 1512 and 1920 wide, light and dark, with a skill open after
-# scrolling (a real browser: jsdom has no layout). The table fits its column and nothing runs
-# under the pane; each name takes its own width; the checkbox column is narrow; a description
-# is at most two lines; a row is at most 96 px. The first draw of the rows is timed on a
-# 1,600-skill feed at 1512 wide: the feed's JSON to the first painted row, headless Chrome.
-# DASH_SHOTS_DIR, when set, keeps each view's screenshot there.
+# The Skills rows at 1365, 1512 and 1920 wide, light and dark, with a skill open after
+# scrolling (a real browser: jsdom has no layout). Each row is its name whole on the first line,
+# with its kind and changed time at the right of that line; its description is under the name,
+# clamped to two lines, and over 60% of the row's width; no row is over 96 px; Loaded by is not
+# in a row (the pane has it); and nothing runs under the pane. The first draw of the rows is
+# timed on a 1,600-skill feed at 1512 wide: the feed's JSON to the first painted row, headless
+# Chrome. DASH_SHOTS_DIR, when set, keeps each view's screenshot there.
 test_dash_app_skills_list_fits_and_clamps_at_1365_1512_1920() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
@@ -124,14 +125,15 @@ test_dash_app_skills_list_fits_and_clamps_at_1365_1512_1920() {
   assert_eq "$(jq -c .errors "$T/l.json")" "[]" || { _da_down; return 1; }
   for w in 1365 1512 1920; do
     for s in light dark; do
-      got="$(jq -c --arg v "skills-open-$w" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s).layout | . as $l
-        | {viewport, overlap, tableFitsList, paneOpaque: (.paneBackground != "rgba(0, 0, 0, 0)" and .paneBackground != "transparent"),
+      got="$(jq -c --arg v "skills-open-$w" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s).layout
+        | {viewport, overlap, listFits, paneOpaque: (.paneBackground != "rgba(0, 0, 0, 0)" and .paneBackground != "transparent"),
            rows: (.rows | length), tallest_row: ([.rows[].height] | max | floor),
-           widest_name_pct: ([.rows[] | .nameWidth / $l.listClientWidth * 100] | max | floor),
-           narrowest_description: ([.rows[].descWidth] | min | floor), widest_check: ([.rows[].checkWidth] | max | floor),
-           tallest_clamp: ([.rows[].clampHeight] | max | floor), name_buttons_fit: ([.rows[] | .nameBtnWidth <= .nameWidth + 1] | all)}' "$T/l.json")"
+           name_lines: ([.rows[].nameLines] | max), names_whole: ([.rows[] | (.nameClipped | not) and (.nameClamped | not)] | all),
+           desc_lines: ([.rows[].descLines] | max), desc_share: ((([.rows[].descShare] | min) * 100) | floor),
+           desc_below_name: ([.rows[].descBelowName] | all), meta_on_first_line: ([.rows[].metaOnFirstLine] | all),
+           loaded_in_row: ([.rows[].loadedInRow] | any)}' "$T/l.json")"
       echo "measured $w $s: $got" >&2
-      assert_eq "$(jq -c '[.viewport, .overlap, .tableFitsList, .paneOpaque, (.rows >= 6), (.tallest_row <= 96), (.narrowest_description >= 200), (.widest_name_pct <= 40), (.widest_check <= 56), (.tallest_clamp <= 48), .name_buttons_fit]' <<<"$got")" "[$w,false,true,true,true,true,true,true,true,true,true]" || fails=1
+      assert_eq "$(jq -c '[.viewport, .overlap, .listFits, .paneOpaque, (.rows >= 6), (.tallest_row <= 96), (.name_lines <= 2), .names_whole, (.desc_lines <= 2), (.desc_share >= 60), .desc_below_name, .meta_on_first_line, (.loaded_in_row | not)]' <<<"$got")" "[$w,false,true,true,true,true,true,true,true,true,true,true,true]" || fails=1
     done
   done
   local big="$T/big"

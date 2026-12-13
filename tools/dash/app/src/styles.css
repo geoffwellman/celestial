@@ -2468,54 +2468,87 @@ td.meta {
   align-items: start;
 }
 
-/* the list keeps its own column: a wide table scrolls inside it, never under the pane */
+/* the list keeps its own column: a row never runs under the pane */
 .skills .sk-list {
   min-width: 0;
   overflow-x: auto;
 }
 
-.skills .sk-list table {
-  width: 100%;
-  table-layout: fixed;
+/* a row is two lines: its name whole, with its kind and age at the right of it, then its description, clamped to two
+   lines under the name. The name's button wraps only at a hyphen and never clamps. */
+.skills .sk-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-/* a row is its name and the first two lines of its description. The checkbox keeps a narrow
-   column, the name a share that wraps at word breaks, and the description the widest share. */
-.skills .sk-list th.sk-check,
-.skills .sk-list td.sk-check {
-  width: 3rem;
+.skills .sk-row {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 0.5);
+  min-width: 0;
+  padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2);
+  border-bottom: 1px solid var(--ui-border);
 }
 
-.skills .sk-list th.sk-name {
-  width: 22%;
-  overflow-wrap: anywhere;
+.skills .sk-row[data-open] {
+  background: var(--ui-muted);
 }
 
-.skills .sk-list th.sk-desc,
-.skills .sk-list td.sk-desc {
-  width: 40%;
+.skills .sk-line {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(var(--ui-spacing) * 2);
+  min-width: 0;
 }
 
-.skills .sk-list th,
-.skills .sk-list td {
-  vertical-align: top;
+.skills .sk-check {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 1.4em;
+  margin-block-start: 0.125rem;
 }
 
 .skills .sk-open {
   display: block;
-  width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
   height: auto;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  padding-block: 1px;
+  line-height: 1.4;
   text-align: start;
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 .skills .sk-name-text {
+  display: block;
+}
+
+.skills .sk-open[aria-current] {
+  background: var(--ui-foreground);
+  color: var(--ui-background);
+}
+
+.skills .sk-meta {
+  flex: none;
+  margin-inline-start: auto;
+  padding-block-start: 0.15rem;
+  white-space: nowrap;
+}
+
+.skills .sk-clamp {
+  margin: 0;
+  line-height: 1.4;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.skills .sk-path {
   overflow-wrap: anywhere;
 }
 
@@ -2525,24 +2558,6 @@ td.meta {
   align-items: center;
   justify-content: space-between;
   gap: calc(var(--ui-spacing) * 2);
-}
-
-
-.skills .sk-clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-
-.skills tr[data-open] {
-  background: var(--ui-muted);
-}
-
-.skills .sk-open[aria-current] {
-  background: var(--ui-foreground);
-  color: var(--ui-background);
 }
 
 .skills .sk-detail {
