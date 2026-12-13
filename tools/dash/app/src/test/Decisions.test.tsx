@@ -678,3 +678,54 @@ test("an agent finds every control by name, and answering waits for a person", a
   expect(result.ok, result.error?.message).toBe(true)
   expect(screen.getAllByRole("region", { name: /column/ }).length).toBe(3)
 })
+
+test("a PR's own screenshots and video show inline on its card, and an attachment is a link to open", async () => {
+  const items = decisionList()
+  items[0] = {
+    ...items[0],
+    prs: [
+      {
+        ref: "widget#31",
+        url: "https://example.invalid/pr/31",
+        media: [
+          { kind: "image", url: "https://example.invalid/shots/settings.png", inline: true },
+          { kind: "video", url: "https://example.invalid/demo.mp4", inline: true },
+          { kind: "link", url: "https://github.com/user-attachments/assets/abc" },
+        ],
+      },
+    ],
+  }
+  feed = decisionsFeed({ items })
+  await open()
+  const c = card()
+  expect(within(c).getByRole("heading", { level: 3, name: "Screenshots and video" })).toBeInTheDocument()
+  expect(within(c).getByRole("img", { name: "Screenshot from the PR" })).toHaveAttribute("src", "https://example.invalid/shots/settings.png")
+  expect(c.querySelector("video")).toHaveAttribute("src", "https://example.invalid/demo.mp4")
+  expect(within(c).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://github.com/user-attachments/assets/abc")
+})
+
+test("a PR's screenshots are requested without a referrer and without credentials", async () => {
+  const items = decisionList()
+  items[0] = {
+    ...items[0],
+    prs: [{ ref: "widget#31", url: "https://example.invalid/pr/31", media: [{ kind: "image", url: "https://example.invalid/shots/settings.png", inline: true }] }],
+  }
+  feed = decisionsFeed({ items })
+  await open()
+  const img = within(card()).getByRole("img", { name: "Screenshot from the PR" })
+  expect(img).toHaveAttribute("referrerpolicy", "no-referrer")
+  expect(img).not.toHaveAttribute("crossorigin")
+})
+
+test("media from an address that is not an allowed PR host is a plain link, never loaded inline", async () => {
+  const items = decisionList()
+  items[0] = {
+    ...items[0],
+    prs: [{ ref: "widget#31", url: "https://example.invalid/pr/31", media: [{ kind: "image", url: "https://evil.example/track.png", inline: false }] }],
+  }
+  feed = decisionsFeed({ items })
+  await open()
+  const c = card()
+  expect(c.querySelector("img[src='https://evil.example/track.png']")).toBeNull()
+  expect(within(c).getByRole("link", { name: "open the image" })).toHaveAttribute("href", "https://evil.example/track.png")
+})

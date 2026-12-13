@@ -89,6 +89,25 @@ triage_decisions_url() { # <provider> <api>
   esac
 }
 
+# The classifier's route: "<provider><TAB><chat endpoint><TAB><key>", read from the box's
+# classifier.router (or the older classifier keys), or nothing when the box has no key or no
+# endpoint for the provider. The ranker's decisions call and the risk checkpoint's explanation
+# (lib/checkpoint.sh) both post through it, so neither carries a key or a provider of its own.
+_triage_route() {
+  local provider key_env key api
+  provider="$(cel_config_get classifier.router provider)"
+  [ -n "$provider" ] || provider=openrouter
+  key_env="$(cel_config_get classifier.router key_env)"
+  [ -n "$key_env" ] || key_env="$(cel_config_get classifier key_env)"
+  [ -n "$key_env" ] || key_env="$(provider_get "$provider" key_env)"
+  key="${key_env:+${!key_env:-}}"
+  [ -n "$key" ] || key="$(cel_config_get classifier key)"
+  [ -n "$key" ] || return 1
+  api="$(provider_get "$provider" api)"
+  [ -n "$api" ] || return 1
+  printf '%s\t%s\t%s' "$provider" "$api" "$key"
+}
+
 # The one HTTP call. CEL_TRIAGE_POST names a command to run instead of curl -
 # the seam a test drives this through, so the suite never needs a key, a
 # network or anybody's credit. Body on stdin, JSON document on stdout.
@@ -99,25 +118,30 @@ _triage_post() { # <body on stdin>
     return 0
   fi
   have curl || return 1
-  local provider model key_env key api url
-  provider="$(cel_config_get classifier.router provider)"
-  [ -n "$provider" ] || provider=openrouter
-  model="$(cel_config_get classifier.router model)"
-  key_env="$(cel_config_get classifier.router key_env)"
-  [ -n "$key_env" ] || key_env="$(cel_config_get classifier key_env)"
-  [ -n "$key_env" ] || key_env="$(provider_get "$provider" key_env)"
-  key="${key_env:+${!key_env:-}}"
-  [ -n "$key" ] || key="$(cel_config_get classifier key)"
-  [ -n "$key" ] || return 1
-  api="$(provider_get "$provider" api)"
+  local route provider api key url
+  route="$(_triage_route)" || return 1
+  IFS=$'\t' read -r provider api key <<<"$route"
   url="$(triage_decisions_url "$provider" "$api")"
   [ -n "$url" ] || return 1
   # Ten seconds, NO RETRIES, exactly as liveness's router: a ranker that
   # retries costs most on the days the provider is unwell, and the fallback is
   # already a working path.
-  curl -fsS --max-time "${CEL_TRIAGE_TIMEOUT:-10}" \
-    -H 'content-type: application/json' -H "authorization: Bearer $key" \
-    --data-binary @- "$url" 2>/dev/null
+  _triage_bearer_post "${CEL_TRIAGE_TIMEOUT:-10}" "$url" "$key"
+}
+
+# THE BEARER KEY NEVER TRAVELS IN CURL'S ARGV (where ps would show it): the headers go in a mode-600 file
+# that curl reads with -H @file, removed as curl returns. Body on stdin; curl's status is returned.
+_triage_bearer_post() { # <seconds> <url> <key>
+  # A subshell, so its traps are its own: the header file goes on EXIT, and on the signals that end the post.
+  (
+    hdr="$(mktemp)" || exit 1
+    trap 'rm -f "$hdr"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr"
+    curl -fsS --max-time "$1" -H "@$hdr" --data-binary @- "$2" 2>/dev/null
+  )
 }
 
 # Score every message that has no cached rank, in ONE request. Reads JSON

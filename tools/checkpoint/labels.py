@@ -365,6 +365,35 @@ def _shown_why(shown):
     return next((why for why, text in _WHY_SAID.items() if text in (shown or "")), None)
 
 
+def _touches_text(touches):
+    """What a change touches, one line a kind: each path named, or that it touches none."""
+    if not touches:
+        return "It touches no data, settings, money or deploy path."
+    return "It touches:\n" + "\n".join("- %s: %s" % (t["kind"], t["what"]) for t in touches)
+
+
+def _media_text(ui, media):
+    """A UI PR's screenshots and video as the card's text: each one a link (an attachment is named
+    as one the check cannot tell apart); the plain line that there are none; or, while they are not
+    read yet, that they are read on a later run. Nothing for a PR that changes no UI."""
+    if not ui:
+        return None
+    if media is None:
+        return "Its screenshots and video are read from the PR on a later run."
+    if not media:
+        return "This PR has no screenshots or video."
+    return "Screenshots and video in the PR:\n" + "\n".join(
+        "- %s%s" % (m["url"], " (an attachment: open it to see whether it is a screenshot or a video)"
+                    if m["kind"] == "link" else "") for m in media)
+
+
+def is_ui(c):
+    """Whether a call's PR changes UI: its change has UI files, the paths the ui-no-qa floor names."""
+    if ((c.get("signals") or {}).get("ui_files") or 0) > 0:
+        return True
+    return any(isinstance(f, dict) and f.get("case") == "ui-no-qa" for f in c.get("floors") or [])
+
+
 def ask(inp):
     """One PR's question: the decision's fields."""
     c, product = inp["call"], inp["product"]
@@ -373,11 +402,21 @@ def ask(inp):
     summary = _clip(inp.get("summary"), 200)
     ref = _ref(c)
     state = inp.get("title_state")
-    happened = [
+    happened = []
+    if url:
+        happened.append("Open the PR at the head the check judged (%s): %s" % (c["head"][:12], url))
+    happened += [
         "%s. The check said %s." % (_what(ref, title, state), c["call"]),
         _FACT.get(c.get("happened"), "It ended as: %s." % _plain_words(c.get("happened") or "unknown")),
         _first_line(summary, state),
     ]
+    explanation = inp.get("explanation")
+    if explanation:
+        happened.append("What changed: %s" % explanation["explanation"])
+        happened.append(_touches_text(explanation.get("touches") or []))
+    media = _media_text(inp.get("ui"), inp.get("media"))
+    if media:
+        happened.append(media)
     signals, unknown = _signals(c, inp.get("locations"))
     if signals:
         happened.append("Where each signal tripped:\n" + "\n".join(signals))
@@ -390,6 +429,9 @@ def ask(inp):
         % (ref, product, c["call"], "%s, head %s" % (ref, c["head"][:12])),
         "Pick the label that fits. Each button teaches the check what to do next time.",
     ]))
+    pr = {"ref": ref, "url": url, "title": title}
+    if inp.get("ui") and inp.get("media") is not None:
+        pr["media"] = inp["media"]
     return {
         "title": "Risk check: %s at %s" % (ref, c["head"][:12]),
         "choice": "Which label fits this PR? Pick one button.",
@@ -402,7 +444,7 @@ def ask(inp):
         # have merged, a later fix that a person should have looked. A sensitive
         # PR that merged unchanged is his judgement alone: no recommendation.
         "recommended": {"reverted": 3, "hot-fixed": 2}.get(c.get("happened")),
-        "prs": [{"ref": ref, "url": url, "title": title}],
+        "prs": [pr],
     }
 
 
@@ -416,7 +458,7 @@ def call_facts(inp):
         return [call_facts(c) for c in inp]
     step = _decide(inp)
     why = step[1] if step and step[0] == "ask" else None
-    return {"location": needs_location(inp), "why": why or _shown_why(inp.get("shown"))}
+    return {"location": needs_location(inp), "why": why or _shown_why(inp.get("shown")), "ui": is_ui(inp)}
 
 
 _REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")

@@ -1620,3 +1620,27 @@ test_inbox_open_fp_lists_every_open_item_of_one_condition() {
   assert_contains "$(_cel_inbox open --fp k --json --workspace demo 2>&1)" "not with --ranked, --all-workspaces or --json" || return 1
   rm -rf "$CEL_INBOX_DIR"
 }
+
+# THE CLASSIFIER'S KEY IS NOT IN CURL'S ARGV: it reaches curl through a mode-600 header file, removed on return.
+test_triage_request_keeps_the_key_out_of_curl_argv() {
+  _triage_fixture
+  unset CEL_TRIAGE_POST
+  local key="sk-or-v1-$(printf 'k%.0s' {1..40})"
+  mkdir -p "$TB/bin"
+  cat > "$TB/bin/curl" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TB/curl.argv"
+for a in "\$@"; do case "\$a" in @*) [ "\$a" = "@-" ] || { printf '%s' "\${a#@}" > "$TB/curl.hdrpath"; stat -c %a "\${a#@}" > "$TB/curl.mode"; cat "\${a#@}" > "$TB/curl.hdr"; } ;; esac; done
+cat >/dev/null
+printf '{"answers":{}}'
+EOS
+  chmod +x "$TB/bin/curl"
+  _triage_send status "LEVEL3 a status message"
+  PATH="$TB/bin:$PATH" OPENROUTER_API_KEY="$key" _triage_ranked >/dev/null 2>&1
+  [ -s "$TB/curl.argv" ] || { echo "the classifier never called curl"; rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
+  case "$(cat "$TB/curl.argv")" in *"$key"*) echo "the key is in curl's argv"; rm -rf "$TB" "$CEL_INBOX_DIR"; return 1 ;; esac
+  assert_eq "$(cat "$TB/curl.mode")" 600 || { rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
+  assert_contains "$(cat "$TB/curl.hdr")" "authorization: Bearer $key" || { rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
+  [ ! -e "$(cat "$TB/curl.hdrpath")" ] || { echo "the header file was left behind"; rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
+  rm -rf "$TB" "$CEL_INBOX_DIR"
+}

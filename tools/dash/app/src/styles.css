@@ -784,6 +784,21 @@ td.meta {
   border: 1px dashed var(--ui-input);
 }
 
+.card .media {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 1.5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card .shot {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
 .card form,
 .card .todo {
   display: flex;
