@@ -124,6 +124,7 @@ interface CardProps {
 function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, answer, cardRef }: CardProps) {
   const d = entry.lead
   const happened = happenedOf(d)
+  const media = (d.prs ?? []).flatMap((p) => p.media ?? [])
   const rec = d.recommended && d.options[d.recommended - 1] ? { n: d.recommended, label: d.options[d.recommended - 1].label } : null
   const picked = draft.choice === undefined ? rec : draft.choice
   const choice = picked && d.options[picked.n - 1]?.label === picked.label ? picked : null
@@ -200,6 +201,22 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           <p>
             <Linked text={happened} />
           </p>
+        </div>
+      )}
+      {media.length > 0 && (
+        <div className="part">
+          <h3>Screenshots and video</h3>
+          <ul className="media">
+            {media.map((m) => (
+              <li key={m.url}>
+                {m.kind === "image" && <img src={m.url} alt="Screenshot from the PR" loading="lazy" className="shot" />}
+                {m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
+                <a href={m.url} target="_blank" rel="noreferrer">
+                  {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
+                </a>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {locked && (

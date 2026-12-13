@@ -47,6 +47,11 @@ Keys that look similar and are live: `classifier.router.provider`,
 `services[].restart` hint, which the steward reads (`restart: auto` restarts a
 service once before it is escalated; see [background services](background-services.md)).
 
+The box key `checkpoint.explain_model` is live too: the chat model that writes
+each risk check card's explanation (default `deepseek/deepseek-v4.1-flash`). It
+is reached through the classifier's provider and key, not a key of its own. The
+ranker's `classifier.router.model` stays a decision model and is not used for it.
+
 ## Legacy names still read, and when they stop
 
 A legacy name is read for one release after its rename, with a warning from

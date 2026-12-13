@@ -107,6 +107,22 @@ happened, where that can say, and from you where it cannot.
    outcome shows it is needed; it is not held back for a day. A PR you have
    answered or skipped is not asked again.
 
+   Each question opens with the PR's link at the head the check judged (for a
+   GitHub pull request, its files at that head), then says what the PR did and
+   what changed, in a few plain sentences, and names each data, settings, money
+   or deploy path it touches. A sensitive path the check tripped on is always
+   named. The explanation is written by a model from the diff at that head, once
+   per call and head, and kept in the record as a line of kind `explanation`. A
+   PR that changes UI shows its own screenshots and video, linked from its
+   description, or says plainly that it has none.
+
+   A question is filed only with all of these. A call whose explanation cannot
+   be made waits, and the next run asks again. If the model cannot be reached,
+   or the box has no key, nothing is filed and the step says so once. The model
+   is `checkpoint.explain_model` in the box config (default
+   `deepseek/deepseek-v4.1-flash`), reached through the classifier's provider and
+   key; its prompt is `tools/checkpoint/explain.txt`.
+
    The old daily "Risk check review" cards are withdrawn once, by the
    steward's first labelling run after this release, with the reason given on
    each. Calls on them are labelled from their outcomes or asked about on

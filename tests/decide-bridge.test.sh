@@ -152,7 +152,7 @@ test_bridge_mirrors_a_checkpoint_card_whole_with_its_line_breaks() {
   assert_eq "$(jq -r .summary <<<"$c")" \
     "$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored' <<<"$card")" || { echo "$c"; _fb_done; return 1; }
   assert_eq "$(jq -r '.summary | split("\n") | map(select(startswith("- "))) | length' <<<"$c")" 2 || { _fb_done; return 1; }
-  assert_eq "$(jq -r '.summary | split("\n\n") | length' <<<"$c")" 7 || { _fb_done; return 1; }
+  assert_eq "$(jq -r '.summary | split("\n\n") | length' <<<"$c")" 8 || { _fb_done; return 1; }
   assert_eq "$(jq -r '"\(.title) | \([.options[].label] | join(", ")) | \(.recommended)"' <<<"$c")" \
     "Risk check: widget#406 at c0ffee406d00 | widget#406: Land - it was fine, widget#406: Ask - a person should look first, widget#406: Block - it should not have merged, widget#406: Skip this PR | null" \
     || { _fb_done; return 1; }
@@ -169,7 +169,8 @@ test_bridge_mirrors_a_hostile_pr_title_as_plain_words() {
   local card c
   card="$(_ck_ask_input 406 "$(_ck_hostile_title)" | python3 "$CEL_ROOT/tools/checkpoint/labels.py" ask)" || { _fb_done; return 1; }
   c="$(_fb_checkpoint_card "$card")" || { _fb_done; return 1; }
-  _ck_no_markup "$(jq -r '[.title, .summary, (.options[] | .label, (.detail // ""))] | join("\n")' <<<"$c")" "the Focus Flow card" \
+  # The summary's first line is the PR's own link (its address has "://"); the title and the rest must show no markup.
+  _ck_no_markup "$(jq -r '[.title, (.summary | split("\n") | .[1:] | join("\n")), (.options[] | .label, (.detail // ""))] | join("\n")' <<<"$c")" "the Focus Flow card" \
     || { _fb_done; return 1; }
   assert_contains "$(jq -r .summary <<<"$c")" 'widget#406 "click me evil.example/x everyone' || { echo "$c"; _fb_done; return 1; }
   _fb_done

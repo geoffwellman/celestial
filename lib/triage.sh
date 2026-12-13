@@ -89,6 +89,25 @@ triage_decisions_url() { # <provider> <api>
   esac
 }
 
+# The classifier's route: "<provider><TAB><chat endpoint><TAB><key>", read from the box's
+# classifier.router (or the older classifier keys), or nothing when the box has no key or no
+# endpoint for the provider. The ranker's decisions call and the risk checkpoint's explanation
+# (lib/checkpoint.sh) both post through it, so neither carries a key or a provider of its own.
+_triage_route() {
+  local provider key_env key api
+  provider="$(cel_config_get classifier.router provider)"
+  [ -n "$provider" ] || provider=openrouter
+  key_env="$(cel_config_get classifier.router key_env)"
+  [ -n "$key_env" ] || key_env="$(cel_config_get classifier key_env)"
+  [ -n "$key_env" ] || key_env="$(provider_get "$provider" key_env)"
+  key="${key_env:+${!key_env:-}}"
+  [ -n "$key" ] || key="$(cel_config_get classifier key)"
+  [ -n "$key" ] || return 1
+  api="$(provider_get "$provider" api)"
+  [ -n "$api" ] || return 1
+  printf '%s\t%s\t%s' "$provider" "$api" "$key"
+}
+
 # The one HTTP call. CEL_TRIAGE_POST names a command to run instead of curl -
 # the seam a test drives this through, so the suite never needs a key, a
 # network or anybody's credit. Body on stdin, JSON document on stdout.
@@ -99,17 +118,9 @@ _triage_post() { # <body on stdin>
     return 0
   fi
   have curl || return 1
-  local provider model key_env key api url
-  provider="$(cel_config_get classifier.router provider)"
-  [ -n "$provider" ] || provider=openrouter
-  model="$(cel_config_get classifier.router model)"
-  key_env="$(cel_config_get classifier.router key_env)"
-  [ -n "$key_env" ] || key_env="$(cel_config_get classifier key_env)"
-  [ -n "$key_env" ] || key_env="$(provider_get "$provider" key_env)"
-  key="${key_env:+${!key_env:-}}"
-  [ -n "$key" ] || key="$(cel_config_get classifier key)"
-  [ -n "$key" ] || return 1
-  api="$(provider_get "$provider" api)"
+  local route provider api key url
+  route="$(_triage_route)" || return 1
+  IFS=$'\t' read -r provider api key <<<"$route"
   url="$(triage_decisions_url "$provider" "$api")"
   [ -n "$url" ] || return 1
   # Ten seconds, NO RETRIES, exactly as liveness's router: a ranker that

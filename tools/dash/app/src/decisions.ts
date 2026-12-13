@@ -12,6 +12,14 @@ export interface DecisionOption {
 // (`routine: true`, with `notice` naming what kind) come from P3's noise class,
 // and owner to-dos (`todo: true`: something only he can do, no choice in
 // it) carry the suggested `action` and a `link`.
+// A screenshot, a video or an attachment a PR's own description links (a risk card's
+// explanation reads them, lib/checkpoint.sh): an image or a video shows inline on the card,
+// an attachment is a link to open.
+export interface PrMedia {
+  kind: "image" | "video" | "link"
+  url: string
+}
+
 export interface Decision {
   id: string
   workspace: string
@@ -24,7 +32,7 @@ export interface Decision {
   blocks?: string
   urgent?: boolean
   confirmed?: string
-  prs?: { ref: string; url?: string }[]
+  prs?: { ref: string; url?: string; media?: PrMedia[] }[]
   topic?: string
   route?: { role: string; product?: string; people: string[] }
   me?: string | null
