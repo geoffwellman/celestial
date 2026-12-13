@@ -6,9 +6,10 @@
 # image tag as a JSON file, logs every call, keeps the context of the last
 # dependencies build, and can hold a build (or release one held build), fail
 # one, report what a run of an image found, or fail or hang one named check
-# of the smoke test; it answers the
-# steward's Docker sweep too (CEL_BOX_DOCKER). The box's own docker is never
-# called.
+# of the smoke test; it answers the steward's Docker sweep too
+# (CEL_BOX_DOCKER), lists each tag for `image ls --format`, and says which
+# containers use an image (`ps --filter ancestor=`) from $IM_DIR/in-use. The
+# box's own docker is never called.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/assert.sh"
 
@@ -29,13 +30,22 @@ by() { # <tag or id> -> its file
 }
 case "$1" in
   info) ;;
-  system) printf '%s\n' '{"Type":"Images","Size":"9GB","Reclaimable":"0B"}' '{"Type":"Build Cache","Size":"0B","Reclaimable":"0B"}' ;;
+  system) # each image id the stub holds counts 1.5GB reclaimable (none is used by a container)
+    n="$(for f in "$IM_DIR"/images/*.json; do jq -r .Id "$f"; done | sort -u | grep -c .)"
+    printf '%s\n' "{\"Type\":\"Images\",\"Size\":\"9GB\",\"Reclaimable\":\"$((n * 1500000000))B\"}" '{"Type":"Build Cache","Size":"0B","Reclaimable":"0B"}' ;;
   container) ;;                      # no containers, running or stopped
+  ps) # the containers using an image: one per id listed in $IM_DIR/in-use, by its ancestor filter
+    [ -f "$IM_DIR/in-use" ] || exit 0
+    while IFS= read -r x; do [ "ancestor=$x" = "${!#}" ] && printf 'c-%s\n' "${x:7:12}"; done <"$IM_DIR/in-use"
+    exit 0 ;;
   builder) printf 'Total reclaimed space: 0B\n' ;;
   tag) f="$(by "$2")" || exit 1; jq -c --arg t "$3" '.Tag = $t' "$f" >"$(st "$3")" ;;
   image)
     case "$2" in
-      ls) jq -sc 'map(.Id) | unique | .[] | {ID: .}' "$IM_DIR"/images/*.json ;;
+      ls) case "$*" in
+            *Repository*) for f in "$IM_DIR"/images/*.json; do jq -r '"\(.Tag) \(.Id)"' "$f"; done ;;
+            *) jq -sc 'map(.Id) | unique | .[] | {ID: .}' "$IM_DIR"/images/*.json ;;
+          esac ;;
       rm) for f in "$IM_DIR"/images/*.json; do [ "$(jq -r .Id "$f")" != "$3" ] || rm -f "$f"; done ;;
       inspect)
         f="$(by "${!#}")" || { echo "Error: No such image: ${!#}" >&2; exit 1; }
@@ -121,6 +131,15 @@ _im_rollback() { # <args...> -> IM_OUT, IM_RC
 _im_rec() { cat "$XDG_DATA_HOME/cel/images/fixture/${1:-code}.json" 2>/dev/null; } # [variant] -> the record
 _im_keep() { cat "$XDG_CONFIG_HOME/cel/docker-keep-patterns.d/cel-images.patterns" 2>/dev/null; }
 _im_id() { jq -r .Id "$T/images/${1//[\/:]/_}.json"; } # <tag> -> the stub's image id
+_im_file() { printf '%s/images/%s.json' "$T" "${1//[\/:]/_}"; } # <tag> -> the stub's file for it
+_im_tags() { local f; for f in "$T"/images/*.json; do jq -r .Tag "$f"; done; return 0; } # -> every tag the stub holds
+_im_tags_of() { local f; for f in "$T"/images/*.json; do [ "$(jq -r .Id "$f")" = "$1" ] && jq -r .Tag "$f"; done; return 0; } # <image id> -> its tags
+_im_human() { (source "$CEL_ROOT/lib/image.sh"; _image_human_size "$1"); } # <bytes> -> the size cel says
+_im_leftover() { jq -c --arg t "$1" '.Tag = $t' <<<"$2" >"$(_im_file "$1")"; } # <tag> <image JSON> -> that image under <tag> too
+_im_sweep() { # -> IM_OUT, IM_RC: every record swept, as `cel update` does it
+  IM_RC=0
+  IM_OUT="$(_im_env /bin/bash -c '. "$CEL_ROOT/lib/image.sh" && image_sweep_all' 2>&1)" || IM_RC=$?
+}
 # A new commit on origin/main changing the lockfile, fetched: a new
 # dependencies tag, so the next build makes a new image.
 _im_bump() { # <text>
@@ -473,6 +492,54 @@ test_image_second_promotion_drops_the_old_previous() {
   assert_contains "$(_im_keep | grep -v '^#' | grep -v kept-)" "cel/tools-code:" || return 1
 }
 
+# A PROMOTION LEAVES NO IMAGE BEHIND THAT IT NO LONGER KEEPS: the third
+# promotion drops the oldest image from the record, and that image goes whole -
+# its kept tag, its dependencies tag and every file of it - while the current
+# and previous images keep theirs.
+test_image_promotion_removes_the_image_it_no_longer_keeps() {
+  _im_fixture
+  _im_promoted one two || return 1
+  local rec old_id old_kept old_tag
+  rec="$(_im_rec)"
+  old_id="$(jq -r .previous.digest <<<"$rec")"
+  old_kept="$(jq -r .previous.kept <<<"$rec")"
+  old_tag="$(jq -r .previous.tag <<<"$rec")"
+  _im_bump three
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  rec="$(_im_rec)"
+  assert_contains "$IM_OUT" "cel image: cel/fixture-code: removed 1 image(s) no longer current or previous ($old_kept), freed $(_im_human 1500000000)" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_tags_of "$old_id")" "" || return 1
+  assert_eq "$(_im_tags | grep -cxF -e "$old_kept" -e "$old_tag")" 0 || { _im_tags; return 1; }
+  assert_eq "$(_im_tags | grep -cxF -e "$(jq -r .current.kept <<<"$rec")" -e "$(jq -r .current.tag <<<"$rec")" \
+    -e "$(jq -r .previous.kept <<<"$rec")" -e "$(jq -r .previous.tag <<<"$rec")")" 4 || { _im_tags; return 1; }
+}
+
+# AN IMAGE A CONTAINER USES IS KEPT, NAMED AND SAID ONCE: the promotion that
+# would drop it leaves it under its tags and says which tag it keeps, once; the
+# next promotion, with no container left on it, removes it.
+test_image_promotion_keeps_an_image_a_container_uses_and_says_so_once() {
+  _im_fixture
+  _im_promoted one two || return 1
+  local rec old_id old_kept
+  rec="$(_im_rec)"
+  old_id="$(jq -r .previous.digest <<<"$rec")"
+  old_kept="$(jq -r .previous.kept <<<"$rec")"
+  printf '%s\n' "$old_id" >"$T/in-use"
+  _im_bump three
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(grep -cF -- "$old_kept is kept, not removed" <<<"$IM_OUT")" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(grep -c 'a container uses' <<<"$IM_OUT")" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_tags | grep -cxF "$old_kept")" 1 || return 1
+  rm -f "$T/in-use"
+  _im_bump four
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_tags | grep -cxF "$old_kept")" 0 || { _im_tags; return 1; }
+  assert_eq "$(_im_tags_of "$old_id")" "" || return 1
+}
+
 # ROLLBACK SWAPS CURRENT AND PREVIOUS, and a second rollback swaps back. A
 # build whose image is the rolled-back one does not promote it again.
 test_image_rollback_swaps_and_a_second_rollback_swaps_back() {
@@ -515,16 +582,16 @@ test_image_rollback_with_no_previous_is_refused() {
 }
 
 # THE STEWARD'S SWEEP KEEPS CURRENT AND PREVIOUS AND REMOVES THE REST: after
-# three promotions the first image is no longer kept, and `cel box
-# sweep-docker` removes it and only it; an image being built is kept while
-# it is.
+# three promotions the first image is already gone (its promotion removed it),
+# and `cel box sweep-docker` removes an image no record names - here the
+# dependencies image of a build that never promoted - and only it; an image
+# being built is kept while it is.
 test_image_sweep_keeps_current_and_previous_and_removes_the_rest() {
   _im_fixture
   _im_promoted one two three || return 1
   local rec first; rec="$(_im_rec)"
-  first="$(grep -l '"cel.image":"dependencies"' "$T"/images/*.json | xargs -n1 jq -r .Id | sort -u \
-    | grep -vxF -e "$(jq -r .current.digest <<<"$rec")" -e "$(jq -r .previous.digest <<<"$rec")")"
-  assert_eq "$(grep -c . <<<"$first")" 1 || { echo "first: $first"; return 1; }
+  first="sha256:$(printf '%064d' 7)"
+  printf '{"Id":"%s","Tag":"cel/fixture-code:0000-1111","Size":1,"Config":{"Labels":{"cel.image":"dependencies"},"Env":[]}}\n' "$first" >"$(_im_file cel/fixture-code:0000-1111)"
   mkdir -p "$T/proc"
   local rc=0
   _im_env CEL_BOX_DOCKER="$T/bin/docker" CEL_PROC="$T/proc" "$CEL_ROOT/bin/cel" box sweep-docker >/dev/null || rc=$?
@@ -548,6 +615,94 @@ test_image_sweep_keeps_current_and_previous_and_removes_the_rest() {
   wait "$bp" || { cat "$T/out"; return 1; }
   assert_eq "$(_im_rec | jq -c .candidates)" "[]" || return 1
   assert_eq "$(_im_rec | jq -r .current.tag)" "$tag"
+}
+
+# THE KEPT IMAGES EARLIER PROMOTIONS LEFT BEHIND GO, ONCE (`cel update` sweeps
+# every record): an image under a kept tag that its record no longer names goes
+# with its dependencies tag, and cel says how much space that freed. A second
+# sweep finds nothing and says nothing. Another product's kept image is not
+# looked at.
+test_image_sweep_removes_leftover_kept_images_once_and_says_the_space() {
+  _im_fixture
+  _im_promoted one two || return 1
+  local rec old_id old_kept old_tag old_json rmis
+  rec="$(_im_rec)"
+  old_id="$(jq -r .previous.digest <<<"$rec")"
+  old_kept="$(jq -r .previous.kept <<<"$rec")"
+  old_tag="$(jq -r .previous.tag <<<"$rec")"
+  old_json="$(cat "$(_im_file "$old_tag")")"
+  _im_bump three
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  rec="$(_im_rec)"
+  # The leftover as an earlier promotion left it: the image under both its tags again.
+  _im_leftover "$old_kept" "$old_json"
+  _im_leftover "$old_tag" "$old_json"
+  printf '{"Id":"sha256:%064d","Tag":"cel/gadget-code:kept-zzzzzzzzzzzz","Size":1,"Config":{"Labels":{},"Env":[]}}\n' 9 >"$(_im_file cel/gadget-code:kept-zzzzzzzzzzzz)"
+  assert_eq "$(_im_tags_of "$old_id" | grep -c .)" 2 || return 1
+  _im_sweep
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$IM_OUT" "cel image: cel/fixture-code: removed 1 image(s) no longer current or previous ($old_kept), freed $(_im_human 1500000000)" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_tags_of "$old_id")" "" || return 1
+  assert_eq "$(_im_tags | grep -cxF -e "$(jq -r .current.kept <<<"$rec")" -e "$(jq -r .current.tag <<<"$rec")" \
+    -e "$(jq -r .previous.kept <<<"$rec")" -e "$(jq -r .previous.tag <<<"$rec")")" 4 || { _im_tags; return 1; }
+  assert_eq "$(_im_tags | grep -cxF 'cel/gadget-code:kept-zzzzzzzzzzzz')" 1 || return 1
+  rmis="$(grep -c '^rmi ' "$T/docker.log" || true)"
+  _im_sweep
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$IM_OUT" "" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(grep -c '^rmi ' "$T/docker.log")" "$rmis" || return 1
+}
+
+# THE RECORD'S OWN IMAGES ARE NEVER SWEPT: an extra kept tag on the previous
+# image (one the record does not name) is not untagged, because the record
+# names that image by its digest; its named kept tag is not either.
+test_image_sweep_never_untags_the_record_current_or_previous() {
+  _im_fixture
+  _im_promoted one two three || return 1
+  local rec prev_id prev_kept prev_tag prev_json rmis
+  rec="$(_im_rec)"
+  prev_id="$(jq -r .previous.digest <<<"$rec")"
+  prev_kept="$(jq -r .previous.kept <<<"$rec")"
+  prev_tag="$(jq -r .previous.tag <<<"$rec")"
+  prev_json="$(cat "$(_im_file "$prev_kept")")"
+  _im_leftover cel/fixture-code:kept-extra "$prev_json"
+  rmis="$(grep -c '^rmi ' "$T/docker.log" || true)"
+  _im_sweep
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$IM_OUT" "" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(grep -c '^rmi ' "$T/docker.log")" "$rmis" || return 1
+  assert_eq "$(_im_tags_of "$prev_id" | grep -cxF -e "$prev_kept" -e "$prev_tag" -e cel/fixture-code:kept-extra)" 3 || return 1
+}
+
+# CEL UPDATE SWEEPS ONCE: the reconcile pass `cel update` runs removes the kept
+# images earlier promotions left behind, and says what it freed. The steps
+# around it are stubbed; what this proves is the sweep in that pass.
+test_cel_update_reconcile_sweeps_the_kept_images_earlier_promotions_left() {
+  _im_fixture
+  _im_promoted one two || return 1
+  local rec old_id old_kept old_tag old_json
+  rec="$(_im_rec)"
+  old_id="$(jq -r .previous.digest <<<"$rec")"
+  old_kept="$(jq -r .previous.kept <<<"$rec")"
+  old_tag="$(jq -r .previous.tag <<<"$rec")"
+  old_json="$(cat "$(_im_file "$old_tag")")"
+  _im_bump three
+  _im fixture
+  _im_leftover "$old_kept" "$old_json"
+  _im_leftover "$old_tag" "$old_json"
+  IM_RC=0
+  IM_OUT="$(_im_env /bin/bash -c '
+    . "$CEL_ROOT/lib/update.sh"
+    _update_config_sections() { :; }; rt_ensure() { return 0; }; rt_bin_dir() { printf "%s" "$XDG_DATA_HOME"; }
+    rt_runtime_has_sandbox() { return 1; }; rt_runtime_commit() { :; }; sandbox_units_park() { :; }
+    a2a_unit_park() { :; }; boxguard_wd_update_note() { :; }; _update_disk_units() { :; }
+    install_decide_bridge_units() { :; }; sandbox_image_ensure() { :; }; sandbox_snapshot_follow() { :; }
+    _update_archive_ledgers() { :; }
+    _update_reconcile' 2>&1)" || IM_RC=$?
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "cel image: cel/fixture-code: removed 1 image(s) no longer current or previous ($old_kept), freed $(_im_human 1500000000)" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_tags_of "$old_id")" "" || return 1
 }
 
 # Agy is never among the agent CLIs the smoke test runs, by rule: even a

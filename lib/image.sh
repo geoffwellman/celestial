@@ -21,11 +21,13 @@
 # CURRENT AND PREVIOUS: a new dependencies image becomes the product's
 # current one only after it passes the smoke test (_image_smoke), and the
 # promotion is one rename of its record (_image_record): the old current
-# becomes previous, the old previous is no longer kept. `cel image rollback`
-# swaps the two. Both are listed in this producer's file of the Docker
-# retention contract (_image_keep_write, docs/docker-retention.md), so the
-# steward's sweep never removes them; an image being built and tested is
-# listed too while its own build runs, however many builds run at once.
+# becomes previous, and the old previous is no longer kept: its kept tag and
+# dependencies tag go, and the image with them (_image_sweep), unless a
+# container uses it. `cel image rollback` swaps the two. Both are listed in
+# this producer's file of the Docker retention contract (_image_keep_write,
+# docs/docker-retention.md), so the steward's sweep never removes them; an
+# image being built and tested is listed too while its own build runs, however
+# many builds run at once.
 #
 # STEPS START FROM THE CURRENT IMAGE AND THE STEWARD KEEPS IT CURRENT: a
 # one-time step in host Docker starts from it (image_current, which the run
@@ -482,14 +484,96 @@ _image_unadmit() { # <product> <variant> <id>   (under the lock)
 
 # THE PROMOTION, one rename: the old current is previous, <facts> current,
 # the old previous no longer kept, and build <id> no longer a candidate. The
-# kept tag goes on the image first.
+# kept tag goes on the image first, and the sweep then lets the old previous go.
 _image_promote() { # <product> <variant> <id> <facts JSON>   (under the lock)
   local j
   j="$(_image_record_read "$1" "$2")" || return 1
   "$IMG_D" tag "$(jq -r .digest <<<"$4")" "$(jq -r .kept <<<"$4")" >/dev/null \
     || { printf 'cel image: cannot tag %s - nothing changed\n' "$(jq -r .kept <<<"$4")" >&2; return 1; }
   _image_record_put "$1" "$2" "$(jq -c --arg id "$3" --argjson c "$4" \
-    '.previous = .current | .current = $c | .candidates |= map(select(.id != $id))' <<<"$j")"
+    '.previous = .current | .current = $c | .candidates |= map(select(.id != $id))' <<<"$j")" || return 1
+  _image_sweep "$1" "$2"
+}
+
+# THE SWEEP OF ONE PRODUCT'S AND VARIANT'S KEPT IMAGES (under the lock, after
+# the record is written). A kept tag the record names, and an image the record
+# names by digest, are never touched. Any other kept tag of this product and
+# variant is an image no longer kept: it is untagged, and so is its
+# dependencies tag when the record names no entry with that tag and the tag
+# still points at the image; the image goes with its last tag. Untagging is
+# never forced: a container (running or stopped) that uses the image keeps it,
+# said once, and the next sweep tries again. Says what it removed and the space
+# docker reports freed. Never fails its caller: a sweep that cannot finish says
+# why, and removes nothing it cannot prove unused.
+_image_sweep() { # <product> <variant>   (under the lock; IMG_D set)
+  local p="$1" v="$2" repo="cel/$1-$2" j protected ids rows mine leftovers tag id t tid cs err
+  local n=0 names="" before="" after="" measured=0 freed
+  j="$(_image_record_read "$p" "$v")" || return 0
+  protected="$(jq -r '[.current.tag, .current.kept, .previous.tag, .previous.kept, ((.candidates // [])[].tag)]
+    | .[] | select(type == "string")' <<<"$j")" || return 0
+  ids="$(jq -r '[.current.digest, .previous.digest] | .[] | select(type == "string")' <<<"$j")" || return 0
+  rows="$("$IMG_D" image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}')" \
+    || { printf 'cel image: cannot list the Docker images - %s is not swept\n' "$repo" >&2; return 0; }
+  mine="$(awk -v r="$repo:" 'index($1, r) == 1' <<<"$rows")"
+  leftovers="$(awk -v r="$repo:" 'index($1, r) == 1 && substr($1, length(r) + 1) ~ /^kept-/' <<<"$rows")"
+  while IFS=' ' read -r tag id; do
+    [ -n "$tag" ] || continue
+    case $'\n'"$protected"$'\n' in *$'\n'"$tag"$'\n'*) continue ;; esac
+    case $'\n'"$ids"$'\n' in *$'\n'"$id"$'\n'*) continue ;; esac
+    if ! cs="$("$IMG_D" ps -a -q --filter "ancestor=$id")"; then
+      printf 'cel image: cannot tell whether a container uses %s - it is kept\n' "$tag" >&2; continue
+    fi
+    if [ -n "$cs" ]; then
+      printf 'cel image: %s is kept, not removed - a container uses its image; the next promotion tries again\n' "$tag"; continue
+    fi
+    [ "$measured" = 1 ] || { before="$(_image_reclaimable)"; measured=1; }
+    if ! err="$("$IMG_D" rmi "$tag" 2>&1 >/dev/null)"; then
+      printf 'cel image: cannot remove %s: %s - it is kept\n' "$tag" "$(head -n 1 <<<"$err")" >&2; continue
+    fi
+    n=$((n + 1)); names+="${names:+ }$tag"
+    while IFS=' ' read -r t tid; do
+      [ "$tid" = "$id" ] && [ "$t" != "$tag" ] || continue
+      case $'\n'"$protected"$'\n' in *$'\n'"$t"$'\n'*) continue ;; esac
+      [ "$(_image_inspect "$IMG_D" "$t" | jq -r '.Id // empty')" = "$id" ] || continue
+      "$IMG_D" rmi "$t" >/dev/null 2>&1 || printf 'cel image: cannot remove %s - it is kept\n' "$t" >&2
+    done <<<"$mine"
+  done <<<"$leftovers"
+  [ "$n" -gt 0 ] || return 0
+  after="$(_image_reclaimable)"
+  if [ -n "$before" ] && [ -n "$after" ]; then
+    freed="$(_image_human_size "$(( before > after ? before - after : 0 ))")"
+  else
+    freed="space not measured"
+  fi
+  printf 'cel image: %s: removed %d image(s) no longer current or previous (%s), freed %s\n' "$repo" "$n" "$names" "$freed"
+}
+
+# The images' reclaimable bytes docker reports, as `cel box` reads them; nothing
+# when docker cannot say.
+_image_reclaimable() {
+  local rows
+  rows="$("$IMG_D" system df --format json 2>/dev/null)" || return 0
+  [ -n "$rows" ] || return 0
+  _box_docker_row "$rows" Images | cut -f2
+}
+
+# THE SWEEP OF EVERY RECORD, as `cel update` runs it (lib/update.sh): each
+# product's and variant's record is swept under the lock, so the kept images
+# earlier promotions left behind go once. Quiet without a usable Docker; a file
+# under the records folder that is not a product's image record is said and
+# skipped.
+image_sweep_all() {
+  local f p v
+  IMG_D="$(_sandbox_docker)" || return 0
+  for f in "${XDG_DATA_HOME:-$HOME/.local/share}"/cel/images/*/*.json; do
+    [ -e "$f" ] || continue
+    p="${f%/*}"; p="${p##*/}"
+    v="${f##*/}"; v="${v%.json}"
+    if [[ ! "$p" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || [ "$p" = tools ] || [[ " $IMAGE_VARIANTS " != *" $v "* ]]; then
+      printf 'cel image: %s is not a product image record - not swept\n' "$f" >&2; continue
+    fi
+    _image_locked _image_sweep "$p" "$v" || true
+  done
 }
 
 # The facts of image <digest> as the record keeps them: from its own labels,

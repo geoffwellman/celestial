@@ -1,0 +1,2 @@
+### Fixed
+- An agent image promotion no longer leaves the image it stops keeping on the box. The promotion that makes a new image current removes the image that was previous, its kept tag and its dependencies tag, so a product keeps its current and previous image and no more; an image a container still uses is kept, named, and removed by the next promotion once no container uses it. `cel update` removes the kept images earlier promotions left behind, once, and says how much space they freed (b120).
