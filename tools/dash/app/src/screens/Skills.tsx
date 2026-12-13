@@ -507,7 +507,7 @@ const SkillRow = memo(function SkillRow({
   onToggle: (path: string, on: boolean) => void
 }) {
   return (
-    <li className="sk-row" data-open={open || undefined}>
+    <li className="sk-item" data-open={open || undefined}>
       <div className="sk-line">
         <span className="sk-check">
           <Checkbox aria-label={`Select ${label}`} checked={picked} onCheckedChange={(v) => onToggle(s.path, v === true)}>

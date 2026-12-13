@@ -2482,7 +2482,7 @@ td.meta {
   list-style: none;
 }
 
-.skills .sk-row {
+.skills .sk-item {
   display: flex;
   flex-direction: column;
   gap: calc(var(--ui-spacing) * 0.5);
@@ -2491,7 +2491,7 @@ td.meta {
   border-bottom: 1px solid var(--ui-border);
 }
 
-.skills .sk-row[data-open] {
+.skills .sk-item[data-open] {
   background: var(--ui-muted);
 }
 
