@@ -146,17 +146,19 @@ before the last reset is marked so: the gate no longer counts it.
 
 The steward's labelling step runs every hour
 (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600). It has a time budget for
-all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds): the
-labelling stops reading a third of it early, and that third is kept for the fill-in
-below, one slice per product. Each forge read and git call gets no more than the time
+all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds). Every
+workspace is labelled first, and labelling stops reading a third of the budget before
+its end; that third is kept for the fill-in below, which runs after all workspaces are
+labelled and takes time only for the products that have a blank card: the time left is
+shared out among those still to go, so unused time goes on to the next. Each forge read and git call gets no more than the time
 left, the first one that runs out of time ends the labelling, and the next run starts
 with the calls tried longest ago. It only reads the forge and git and writes the record
 and the questions: it never merges, closes or holds a PR. After the labelling, it
-fills in up to five open questions a run for each product (the least recently tried
-first), from its slice: a title, first line or location that could not be read when a
+fills in up to five open questions a run for each product that has a blank (the least
+recently tried first): a title, first line or location that could not be read when a
 question was filed is read now, and the question is updated in place. Every other open
 question is worked out again only when what its text is made from has changed since it
-was last worked out, and only within that slice. An answered question is never touched.
+was last worked out, within the labelling's time. An answered question is never touched.
 
 ### What the question says
 

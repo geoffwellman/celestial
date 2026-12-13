@@ -2399,9 +2399,36 @@ test_risk_backfill_keeps_its_share_when_labelling_uses_the_whole_budget() {
   # Labelling takes every second it is given, and its last read ran out of time.
   _checkpoint_outcomes() { _CK_LATE=1; while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
   _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
-  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 6))" >/dev/null 2>&1
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 30))" >/dev/null 2>&1
   assert_eq "$(_bk_count 'widget#87 "Refund path"')" 1 || { echo "the blank card was not filled in: the fill-in got no share of the step"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
+# WHOLE ALLOWANCE: the steward labels every workspace, then fills in the open cards' blanks
+# in the time labelling leaves, so one workspace's labelling cannot starve another's blanks.
+test_risk_second_workspaces_blank_card_is_filled_when_the_first_labelling_takes_all_its_time() {
+  . "$CEL_ROOT/lib/steward.sh"
+  _nd_ws
+  local T1="$T" T2 floors
+  T2="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T2/"
+  sed -i 's/^name: bundled$/name: second/' "$T2/workspace.yaml"
+  mkdir -p "$T2/.cel/checkpoint" "$T2/repos"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  T="$T2"; _rk_call 88 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 88 land "landed unchanged" true; T="$T1"
+  export CEL_REGISTRY="$T1/registry.yaml" CEL_CHECKPOINT_LABELS_BUDGET=30
+  printf 'workspaces:\n  alpha: {path: "%s"}\n  beta: {path: "%s"}\n' "$T1" "$T2" > "$CEL_REGISTRY"
+  checkpoint_label_tick "$T1" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
+  checkpoint_label_tick "$T2" "$((EPOCHSECONDS - 1))" || { rm -rf "$T1" "$T2"; return 1; }
+  assert_eq "$(_bk_count 'is read from the forge on a later run')" 2 || { echo "the cards were not filed blank"; rm -rf "$T1" "$T2"; return 1; }
+  # The first workspace's labelling takes every second it is given, and its last read ran out of time.
+  _checkpoint_outcomes() { _CK_LATE=1; while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."},{"number":88,"title":"Gadget path","state":"OPEN","body":"Gadgets."}]'
+  _steward_checkpoint_labels >/dev/null 2>&1
+  assert_eq "$(_bk_count 'widget#88 "Gadget path"')" 1 || { echo "the second workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
+  assert_eq "$(_bk_count 'widget#87 "Refund path"')" 1 || { echo "the first workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
+  rm -rf "$T1" "$T2"
 }
 
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR

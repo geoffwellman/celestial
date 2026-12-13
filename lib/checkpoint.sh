@@ -785,7 +785,7 @@ _checkpoint_facts() { # <rows JSON> -> rows JSON, each with facts {location, why
 # less its rotation, with the salt: product, workspace and routing), then its card id.
 _checkpoint_fps() { # <salt> <rows JSON> -> "fingerprint<TAB>card id" per row
   local cid canon h
-  jq -rc --arg s "$1" '.[] | .card_id + "\t" + (del(.tried) + {salt: $s} | tojson)' <<<"$2" \
+  jq -rc --arg s "$1" '.[] | .card_id + "\t" + (del(.tried, .blank) + {salt: $s} | tojson)' <<<"$2" \
     | while IFS=$'\t' read -r cid canon; do
         read -r h _ < <(printf '%s' "$canon" | sha256sum)
         printf '%s\t%s\n' "$h" "$cid"
@@ -804,24 +804,12 @@ _checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
   _decide_locked "$3" _decide_update_write "$3" checkpoint "$cid" "$dfields"
 }
 
-# THE OPEN CARDS' BLANKS, FILLED IN PLACE, AND THE OPEN CARDS WORKED OUT AGAIN. A card
-# filed while its PR's title, first line or signal locations could not be read says so,
-# and nothing went back to it. This runs after every product's labelling, so the
-# labelling keeps its share of the step. It reads for at most five open cards a run
-# (_CK_BACKFILL_CARDS, the bound on what one run spends on the forge and on git; a read
-# is made only while the step's deadline lasts). The cards are taken least recently
-# tried first, so the first run goes oldest first, and a card that cannot be read never
-# holds back the rest. Every other open card is worked out again only where what its
-# text is made from has changed since it was last worked out (the fingerprint kept in
-# .cards-checked.json as "rendered"), and only while the step's deadline lasts: an
-# unchanged card costs no process, so a long list of them cannot hold up the step.
-# A question the owner has answered is not open, so it is never touched.
-_CK_BACKFILL_CARDS=5
-_checkpoint_backfill() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt titles locs row blank seq newchk newrend lh
-  local rc=0 n=0 readj plainj i cid fp
-  local -a reads=() plain=() readids=() rrows rfps prows pfps
-  local -A rendered=() fresh=()
+# THE OPEN CARDS OF A PRODUCT, ONE ROW EACH (a JSON array): the facts their calls give, the
+# reason each is asked (its card line's, else its call's, else the one its text already shows),
+# and blank: its PR's title, first line or signal locations are still unread. Nothing is read
+# from the forge or from git here.
+_checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
+  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -840,19 +828,47 @@ _checkpoint_backfill() { # <wsdir> <product> <file>
   rows="$(jq -c 'map(del(.shown) | .why = (.why // .facts.why))' <<<"$rows")"
   titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
+  jq -c --argjson t "$titles" --argjson l "$locs" '
+    map((.repo + "#" + (.pr | tostring)) as $pk
+      | . + {blank: ((($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
+                     or ((.facts.location == true) and ($l[.id] == null)))})' <<<"$rows"
+}
+
+# THE OPEN CARDS' BLANKS AND THE OPEN CARDS WORKED OUT AGAIN, IN TWO MODES (checkpoint_label_all).
+# "plain" works out again the open cards whose text is made from something that has changed since
+# it was last worked out (the fingerprint kept in .cards-checked.json as "rendered"), within the
+# labelling's time: an unchanged card costs no process. "blanks" fills in the open cards filed
+# with a blank: a card whose PR's title, first line or signal locations could not be read says so,
+# and nothing went back to it. It reads for at most five open cards a product a run
+# (_CK_BACKFILL_CARDS, the bound on what one run spends on the forge and on git; each read is made
+# only while the step's deadline lasts), the least recently tried first, so a card that cannot be
+# read never holds back the rest. Only a product with a blank takes time in this mode. A question
+# the owner has answered is not open, so it is never touched.
+_CK_BACKFILL_CARDS=5
+_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks>
+  local mode="$4"
+  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt row blank seq newchk newrend lh
+  local rc=0 n=0 readj plainj i cid fp
+  local -a reads=() plain=() readids=() rrows rfps prows pfps
+  local -A rendered=() fresh=()
+  ws="$(ws_name "$wsdir")"
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
+  chk="$(_checkpoint_tried_read "$wsdir")"
+  rows="$(_checkpoint_blank_rows "$wsdir" "$product" "$file")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    blank="$(jq -r --argjson t "$titles" --argjson l "$locs" '
-      (.repo + "#" + (.pr | tostring)) as $pk
-      | (($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
-        or ((.facts.location == true) and ($l[.id] == null))' <<<"$row")"
+    blank="$(jq -r .blank <<<"$row")"
     # A blank card this run does not read is left alone: it keeps the text its last
     # attempt wrote (worked out again now, an attempted read would read "not read yet").
-    if [ "$blank" = true ] && [ "$n" -lt "$_CK_BACKFILL_CARDS" ] && [ -z "${_CK_LATE:-}" ] \
-       && [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
-      reads+=("$row")
-      n=$((n + 1))
-    elif [ "$blank" != true ]; then
+    if [ "$blank" = true ]; then
+      if [ "$mode" = blanks ] && [ "$n" -lt "$_CK_BACKFILL_CARDS" ] && [ -z "${_CK_LATE:-}" ] \
+         && [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
+        reads+=("$row")
+        n=$((n + 1))
+      fi
+    elif [ "$mode" = plain ]; then
       plain+=("$row")
     fi
   done < <(jq -c '.[]' <<<"$rows")
@@ -1007,43 +1023,80 @@ checkpoint_replay() { # <file> [--dry-run]
 # the rules changed, then each product's calls: labelled from their outcome, or
 # asked about one PR at a time. Best effort - what cannot be read now is read on
 # a later tick; a record that cannot be written says so.
-checkpoint_label_tick() { # <wsdir> [deadline epoch]
-  local wsdir="$1" deadline="${2:-}" p file rc=0 i share slice
+# THE STEP'S LABELLING AND FILL-IN, FOR EVERY WORKSPACE TOGETHER (the steward's tick). Every
+# workspace is labelled first, to a deadline a third of the step's time before its end. Then the
+# open cards' blanks are filled in, product by product, on the time that is left: a product with
+# no blank takes none, and the time left is shared out among the products still to go, so one
+# product cannot take the whole share from another's blank, and a product's unused time goes on.
+checkpoint_label_all() { # <deadline epoch> <wsdir>...
+  local deadline="$1" share lab wsdir p file i rc=0 left per
+  local -a pl=() todo=()
+  shift
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
-  [ -n "$deadline" ] || deadline="$(checkpoint_labels_deadline)"
-  # THE FILL-IN'S SHARE OF THE STEP. Labelling stops reading a third of the time before the
-  # step ends, and the open cards' blanks (_checkpoint_backfill, after labelling) are filled
-  # in that third: labelling alone used the whole budget every hour, so the fill-in never got
-  # a turn. The third is shared out one slice per product, each on its own clock, so no
-  # product's cards wait behind another's.
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0
-  _CK_FETCHED=() _CK_DEADLINE="$((deadline - share))" _CK_LATE=""
-  _checkpoint_withdraw_legacy "$wsdir" || { c_warn "cel checkpoint: could not withdraw the old daily risk cards"; rc=1; }
-  local -a files=() prods=()
+  lab=$(( deadline - share ))
+  for wsdir in "$@"; do _checkpoint_label_ws "$wsdir" "$lab" || rc=1; done
+  for wsdir in "$@"; do
+    mapfile -t pl < <(_checkpoint_products "$wsdir")
+    for i in "${!pl[@]}"; do
+      p="${pl[i]%%$'\t'*}" file="${pl[i]#*$'\t'}"
+      if [ "$(_checkpoint_blank_rows "$wsdir" "$p" "$file" | jq '[.[] | select(.blank)] | length')" -gt 0 ]; then
+        todo+=("$wsdir"$'\t'"$p"$'\t'"$file")
+      fi
+    done
+  done
+  for i in "${!todo[@]}"; do
+    IFS=$'\t' read -r wsdir p file <<<"${todo[i]}"
+    left=$(( deadline - EPOCHSECONDS ))
+    per=$(( left / (${#todo[@]} - i) ))
+    [ "$per" -gt 0 ] || per=0
+    _CK_LATE="" _CK_DEADLINE="$(( EPOCHSECONDS + per ))"
+    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks \
+      || { c_warn "cel checkpoint: could not fill in $p's open risk cards"; rc=1; }
+  done
+  return "$rc"
+}
+
+# One workspace's products that have a record: "product<TAB>file" per product.
+_checkpoint_products() { # <wsdir>
+  local p file
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    file="$(checkpoint_file "$wsdir" "$p")"
+    file="$(checkpoint_file "$1" "$p")"
     [ -f "$file" ] || continue
-    files+=("$file") prods+=("$p")
-  done < <(ws_product_names "$wsdir")
-  [ "${#files[@]}" -gt 0 ] || return 0
-  _checkpoint_outcomes "$wsdir" "$((deadline - share))" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
+    printf '%s\t%s\n' "$p" "$file"
+  done < <(ws_product_names "$1")
+}
+
+# One workspace's labelling, to <deadline>: its outcomes, then each product's labels, replay and
+# questions, then the plain re-render of its open cards.
+_checkpoint_label_ws() { # <wsdir> <deadline epoch>
+  local wsdir="$1" p file i rc=0
+  local -a files=() prods=() pl=()
+  _CK_FETCHED=() _CK_DEADLINE="$2" _CK_LATE=""
+  _checkpoint_withdraw_legacy "$wsdir" || { c_warn "cel checkpoint: could not withdraw the old daily risk cards"; rc=1; }
+  mapfile -t pl < <(_checkpoint_products "$wsdir")
+  for i in "${!pl[@]}"; do
+    prods+=("${pl[i]%%$'\t'*}") files+=("${pl[i]#*$'\t'}")
+  done
+  [ "${#files[@]}" -gt 0 ] || return "$rc"
+  _checkpoint_outcomes "$wsdir" "$2" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
   for i in "${!files[@]}"; do
     _checkpoint_locked "${files[$i]}" _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
     _checkpoint_locked "${files[$i]}" _checkpoint_questions "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not label or ask about ${prods[$i]}'s calls"; rc=1; }
   done
-  # THE OPEN CARDS' BLANKS, after every product's labelling has had its turn, each product on
-  # its own slice of the share. Labelling's late reads are its own: the fill-in starts without them.
-  slice=$(( share / ${#files[@]} ))
   for i in "${!files[@]}"; do
-    _CK_LATE=""
-    _CK_DEADLINE="$(( EPOCHSECONDS + slice < deadline ? EPOCHSECONDS + slice : deadline ))"
-    _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" \
-      || { c_warn "cel checkpoint: could not fill in ${prods[$i]}'s open risk cards"; rc=1; }
+    _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" plain \
+      || { c_warn "cel checkpoint: could not work out again ${prods[$i]}'s open risk cards"; rc=1; }
   done
   return "$rc"
+}
+
+# One workspace's labelling and fill-in (checkpoint_label_all for that workspace alone).
+checkpoint_label_tick() { # <wsdir> [deadline epoch]
+  checkpoint_label_all "${2:-$(checkpoint_labels_deadline)}" "$1"
 }
 checkpoint_labels_deadline() { # -> the epoch the labelling step stops reading at
   local b="${CEL_CHECKPOINT_LABELS_BUDGET:-60}"
