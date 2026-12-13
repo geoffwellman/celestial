@@ -2347,6 +2347,44 @@ test_risk_old_card_line_without_why_keeps_its_reason_on_a_later_run() {
   rm -rf "$T"
 }
 
+# A CARD WHOSE LINE GIVES NO REASON, AND WHOSE CALL NOW GIVES NONE, KEEPS THE REASON ITS
+# TEXT ALREADY SHOWS: a later run does not drop the sentence the owner reads.
+test_risk_card_with_no_reason_on_its_line_keeps_the_reason_its_text_shows() {
+  _nd_ws
+  local floors sentence="It is asked about because a sensitive signal tripped the check and it merged unchanged."
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 86 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 86 land "landed unchanged" true
+  _bk_gh_list '[{"number":86,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count "$sentence")" 1 || { echo "the card was not filed with its reason"; rm -rf "$T"; return 1; }
+  # The card line says no reason, and the call no longer reads as sensitive.
+  jq -c 'if .kind == "card" then .why = null elif .kind == "call" then .floors = [] else . end' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/bundle.tmp" && mv -f "$T/bundle.tmp" "$T/.cel/checkpoint/bundle.jsonl" \
+    || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count "$sentence")" 1 || { echo "a later run dropped the reason the owner reads"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ONE MALFORMED CALL DOES NOT STOP THE OTHERS' CARDS BEING FILED: a call labels.py cannot
+# read costs its own card, and the ask path files every other call's card as before.
+test_risk_one_malformed_call_does_not_stop_the_other_cards_being_filed() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 101 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 101 land "landed unchanged" true
+  _rk_call 102 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 102 land "landed unchanged" true
+  _rk_call 103 2026-12-06T10:00:00Z land "$floors"; _nd_outcome 103 land reverted true
+  jq -c 'if .kind == "call" and .pr == 103 then .floors = 5 else . end' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/bundle.tmp" && mv -f "$T/bundle.tmp" "$T/.cel/checkpoint/bundle.jsonl" \
+    || { rm -rf "$T"; return 1; }
+  _bk_gh_list '[]'
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true # the malformed call fails the step's exit; the others must still be filed
+  assert_eq "$(_bk_count 'widget#101 ')" 1 || { echo "the card for #101 was not filed"; rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#102 ')" 1 || { echo "the card for #102 was not filed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A QUESTION THE OWNER HAS ANSWERED IS NOT REWRITTEN: a later run that can read its PR
 # leaves it, and his answer, as they were.
 test_risk_answered_card_is_not_rewritten_by_a_later_run() {

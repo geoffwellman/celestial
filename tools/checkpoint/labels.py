@@ -354,6 +354,17 @@ def _first_line(summary, state):
                 state, "Its first line is read from the forge on a later run.")
 
 
+_WHY_SAID = {
+    "sensitive": "It is asked about because a sensitive signal tripped the check and it merged unchanged.",
+    "unclear": "It is asked about again: your last answer gave it no clear label.",
+}
+
+
+def _shown_why(shown):
+    """The reason a card's text already gives ("sensitive" or "unclear"), or None."""
+    return next((why for why, text in _WHY_SAID.items() if text in (shown or "")), None)
+
+
 def ask(inp):
     """One PR's question: the decision's fields."""
     c, product = inp["call"], inp["product"]
@@ -372,10 +383,8 @@ def ask(inp):
         happened.append("Where each signal tripped:\n" + "\n".join(signals))
     if unknown:
         happened.append(unknown)
-    if inp.get("why") == "sensitive":
-        happened.append("It is asked about because a sensitive signal tripped the check and it merged unchanged.")
-    if inp.get("why") == "unclear":
-        happened.append("It is asked about again: your last answer gave it no clear label.")
+    if inp.get("why") in _WHY_SAID:
+        happened.append(_WHY_SAID[inp["why"]])
     context = "\n\n".join(filter(None, [
         "This is the risk checkpoint's record for %s (%s): it made the call %s on %s."
         % (ref, product, c["call"], "%s, head %s" % (ref, c["head"][:12])),
@@ -406,7 +415,8 @@ def call_facts(inp):
     if isinstance(inp, list):
         return [call_facts(c) for c in inp]
     step = _decide(inp)
-    return {"location": needs_location(inp), "why": step[1] if step and step[0] == "ask" else None}
+    why = step[1] if step and step[0] == "ask" else None
+    return {"location": needs_location(inp), "why": why or _shown_why(inp.get("shown"))}
 
 
 _REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")

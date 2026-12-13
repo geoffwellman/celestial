@@ -696,7 +696,7 @@ _checkpoint_dfields() { # <ws> <fields JSON>
 _checkpoint_located() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
   local wsdir="$1" file="$2" rows="$3" noread="${4:-}" row id loc state why rc left out="" known
   known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
-  rows="$(_checkpoint_facts "$rows")" || return 1
+  rows="$(_checkpoint_facts "$rows")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     if [ "$(jq -r '.facts.location' <<<"$row")" != true ]; then
@@ -760,13 +760,25 @@ _checkpoint_tried_write() { # <wsdir> <rotation JSON>
   { printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$f"; } || { rm -f -- "$tmp"; return 1; }
 }
 
-# THE FACTS OF EACH ROW'S CALL, ONE RUN FOR THE LOT (labels.py call): whether its
-# signals' locations need reading, and why it is asked. A row that has them passes.
+# THE FACTS OF EACH ROW'S CALL (labels.py call): whether its signals' locations need
+# reading, and why it is asked (or the reason its card's text already gives). One run
+# does the lot. When that run fails - a call labels.py cannot read - each call is run
+# alone, and a call that still fails gets no facts (no location, no reason) while the
+# others go on. A row that has its facts already passes.
 _checkpoint_facts() { # <rows JSON> -> rows JSON, each with facts {location, why}
-  local facts
-  jq -e 'all(.[]; has("facts"))' <<<"$1" >/dev/null && { printf '%s' "$1"; return 0; }
-  facts="$(jq -c . <<<"$1" | _ck_labels call)" || return 1
-  jq -c --argjson f "$facts" 'to_entries | map(.value + {facts: $f[.key]})' <<<"$1"
+  local rows="$1" n i one facts
+  jq -e 'all(.[]; has("facts"))' <<<"$rows" >/dev/null && { printf '%s' "$rows"; return 0; }
+  n="$(jq length <<<"$rows")"
+  facts="$(jq -c . <<<"$rows" | _ck_labels call 2>/dev/null)" \
+    && jq -e --argjson n "$n" 'type == "array" and length == $n' <<<"$facts" >/dev/null || {
+      facts="[]"
+      for ((i = 0; i < n; i++)); do
+        one="$(jq -c ".[$i]" <<<"$rows" | _ck_labels call 2>/dev/null)" \
+          && jq -e 'type == "object"' <<<"$one" >/dev/null || one='{"location": false, "why": null}'
+        facts="$(jq -c --argjson o "$one" '. + [$o]' <<<"$facts")"
+      done
+    }
+  jq -c --argjson f "$facts" 'to_entries | map(.value + {facts: $f[.key]})' <<<"$rows"
 }
 
 # ONE LINE PER ROW, IN ORDER: the fingerprint of what its card is rendered from (the row
@@ -806,7 +818,7 @@ _checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
 # A question the owner has answered is not open, so it is never touched.
 _CK_BACKFILL_CARDS=5
 _checkpoint_backfill() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt titles locs row blank seq newchk newrend
+  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt titles locs row blank seq newchk newrend lh
   local rc=0 n=0 readj plainj i cid fp
   local -a reads=() plain=() readids=() rrows rfps prows pfps
   local -A rendered=() fresh=()
@@ -820,12 +832,12 @@ _checkpoint_backfill() { # <wsdir> <product> <file>
     | [.[] | select(.kind == "card" and .product == $p and ($open[.id] != null)) | . as $card
         | ($calls[$card.calls[0].id] // null) as $c | select($c != null)
         | $c + {card_id: $card.id, card_at: $card.at, why: ($card.why // null), outcome: $card.calls[0].outcome,
-                happened: $card.calls[0].happened, tried: ($k.cards[$card.id] // 0)}]
+                happened: $card.calls[0].happened, shown: ($open[$card.id].happened // ""), tried: ($k.cards[$card.id] // 0)}]
     | sort_by([.tried, .card_at])')"
-  rows="$(_checkpoint_facts "$rows")" || return 1
-  # A card line kept before the card kept its reason (every card of an older release)
-  # gets the reason its call gives; a card that kept one keeps it.
-  rows="$(jq -c 'map(.why = (.why // .facts.why))' <<<"$rows")"
+  rows="$(_checkpoint_facts "$rows")"
+  # A card line with no reason (an older release's, or one whose call no longer gives one)
+  # gets the reason its call gives, else the one its text already shows; a card that kept one keeps it.
+  rows="$(jq -c 'map(del(.shown) | .why = (.why // .facts.why))' <<<"$rows")"
   titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title")) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
   while IFS= read -r row; do
@@ -851,7 +863,8 @@ _checkpoint_backfill() { # <wsdir> <product> <file>
   plainj="$(_checkpoint_titled "$wsdir" "$file" "$plainj" noread)"
   plainj="$(_checkpoint_located "$wsdir" "$file" "$plainj" noread)"
   route="$(_decide_route "$ws" checkpoint owner)"
-  salt="$product|$ws|$route"
+  read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
+  salt="$product|$ws|$route|$lh"
   while IFS=$'\t' read -r cid fp; do rendered[$cid]=$fp; done \
     < <(jq -r '(.rendered // {}) | to_entries[] | "\(.key)\t\(.value)"' <<<"$chk")
   # Every card read this run is worked out (the reads are bounded above). A plain card is
