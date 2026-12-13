@@ -1228,30 +1228,43 @@ checkpoint_replay() { # <file> [--dry-run]
     printf '%s\n' "$line" >> "$file" && printf '%s\n' "$line" )
 }
 
-# THE STEWARD'S LABELLING STEP for one workspace, every product: outcomes
-# (under the deadline, CEL_CHECKPOINT_LABELS_BUDGET seconds from now by
-# default, 60), the old daily cards withdrawn once, the answers, a replay when
-# the rules changed, then each product's calls: labelled from their outcome, or
-# asked about one PR at a time. Best effort - what cannot be read now is read on
-# a later tick; a record that cannot be written says so.
-# THE STEP'S LABELLING AND FILL-IN, FOR EVERY WORKSPACE TOGETHER (the steward's tick). Every
-# workspace is labelled first, to a deadline a third of the step's time before its end. Then the
-# open cards' blanks are filled in, product by product, on the time that is left: a product with
-# no blank takes none, and the time left is shared out among the products still to go, so one
-# product cannot take the whole share from another's blank, and a product's unused time goes on.
+# THE STEP'S LABELLING, ASKS AND FILL-IN, FOR EVERY WORKSPACE TOGETHER (the steward's tick), in three phases:
+#   1. LABELLING, to a deadline a third of the step's time before its end: every workspace's outcomes, labels,
+#      replay and plain re-render of its open cards (_checkpoint_label_ws). Every workspace's outcomes are read
+#      before any workspace asks, so no workspace's outcomes wait on another's questions.
+#   2. ASKS, on the explanation budget (CEL_CHECKPOINT_EXPLAIN_BUDGET seconds from the start of the step, default
+#      120): each workspace's questions - titles, links, media, signal locations and explanations, and the cards
+#      filed - in turn, each given its fair share of what is left (_checkpoint_asks_ws). A slow forge or git read
+#      here cannot cost any workspace its outcomes.
+#   3. FILL-IN: the open cards' blanks, product by product, on the fill-in slice (a third of the labelling time,
+#      taken after the asks); a product with no blank takes none, and the slice is shared out among the products
+#      still to go, so one product cannot take the whole slice from another's blank.
+# The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
+# already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
-  local deadline="$1" share lab wsdir p file i rc=0 left per
-  local -a pl=() todo=()
+  local deadline="$1" share lab fill xb xend per left i n p file wsdir rc=0
+  local -a todo=() pl=()
   shift
+  n=$#
   # The explanations a run asks the model for are counted over the whole run, not per workspace (_CK_EXPLAIN_PER_RUN).
   _CK_EXPLAIN_RUN=0 _CK_EXPLAIN_DOWN="" _CK_EXPLAIN_WARNED=""
-  local xb="${CEL_CHECKPOINT_EXPLAIN_BUDGET:-120}"; [[ "$xb" =~ ^[0-9]+$ ]] || xb=120
-  _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + xb ))
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0
   lab=$(( deadline - share ))
   for wsdir in "$@"; do _checkpoint_label_ws "$wsdir" "$lab" || rc=1; done
+  xb="${CEL_CHECKPOINT_EXPLAIN_BUDGET:-120}"; [[ "$xb" =~ ^[0-9]+$ ]] || xb=120
+  xend=$(( EPOCHSECONDS + xb ))
+  i=0
+  for wsdir in "$@"; do
+    per=$(( (xend - EPOCHSECONDS) / (n - i) ))
+    [ "$per" -gt 0 ] || per=0
+    _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + per ))
+    _checkpoint_asks_ws "$wsdir" || rc=1
+    i=$(( i + 1 ))
+  done
+  fill=$(( EPOCHSECONDS + share ))
+  _CK_EXPLAIN_UNTIL="$fill"
   for wsdir in "$@"; do
     mapfile -t pl < <(_checkpoint_products "$wsdir")
     for i in "${!pl[@]}"; do
@@ -1263,7 +1276,7 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   done
   for i in "${!todo[@]}"; do
     IFS=$'\t' read -r wsdir p file <<<"${todo[i]}"
-    left=$(( deadline - EPOCHSECONDS ))
+    left=$(( fill - EPOCHSECONDS ))
     per=$(( left / (${#todo[@]} - i) ))
     [ "$per" -gt 0 ] || per=0
     _CK_LATE="" _CK_DEADLINE="$(( EPOCHSECONDS + per ))"
@@ -1284,8 +1297,8 @@ _checkpoint_products() { # <wsdir>
   done < <(ws_product_names "$1")
 }
 
-# One workspace's labelling, to <deadline>: its outcomes, then each product's labels, replay and
-# questions, then the plain re-render of its open cards.
+# One workspace's LABELLING (phase 1 of checkpoint_label_all, to <deadline>): its outcomes, then each product's
+# harvested answers and replay, then the plain re-render of its open cards. Its questions are _checkpoint_asks_ws.
 _checkpoint_label_ws() { # <wsdir> <deadline epoch>
   local wsdir="$1" p file i rc=0
   local -a files=() prods=() pl=()
@@ -1300,11 +1313,29 @@ _checkpoint_label_ws() { # <wsdir> <deadline epoch>
   for i in "${!files[@]}"; do
     _checkpoint_locked "${files[$i]}" _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
-    _checkpoint_locked "${files[$i]}" _checkpoint_questions "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not label or ask about ${prods[$i]}'s calls"; rc=1; }
   done
   for i in "${!files[@]}"; do
     _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" plain \
       || { c_warn "cel checkpoint: could not work out again ${prods[$i]}'s open risk cards"; rc=1; }
+  done
+  return "$rc"
+}
+
+# One workspace's ASKS (phase 2 of checkpoint_label_all): each product's questions - the labels its outcomes give,
+# the ask rows' titles, links, media, signal locations and explanations, and the cards filed. They read the forge
+# and git and call the explanation model, so they run on the explanation budget (_CK_EXPLAIN_UNTIL), never on the
+# labelling deadline.
+_checkpoint_asks_ws() { # <wsdir>
+  local wsdir="$1" i rc=0
+  local -a files=() prods=() pl=()
+  _CK_FETCHED=()
+  mapfile -t pl < <(_checkpoint_products "$wsdir")
+  for i in "${!pl[@]}"; do
+    prods+=("${pl[i]%%$'\t'*}") files+=("${pl[i]#*$'\t'}")
+  done
+  for i in "${!files[@]}"; do
+    _checkpoint_locked "${files[$i]}" _checkpoint_questions "$wsdir" "${prods[$i]}" "${files[$i]}" \
+      || { c_warn "cel checkpoint: could not label or ask about ${prods[$i]}'s calls"; rc=1; }
   done
   return "$rc"
 }
