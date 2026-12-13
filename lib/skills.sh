@@ -238,6 +238,21 @@ def skill_dirs(base):
             if os.path.isfile(os.path.join(base, n, "SKILL.md"))]
 
 
+def cel_link(d):
+    """(folder kind, real folder) when d is a link into a celestial checkout's core/skills or core/workspace-skills, else None."""
+    if not os.path.islink(d):
+        return None
+    real = os.path.realpath(d)
+    parent = os.path.dirname(real)
+    if os.path.basename(parent) not in ("skills", "workspace-skills"):
+        return None
+    if os.path.basename(os.path.dirname(parent)) != "core":
+        return None
+    if not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(parent)), "bin", "cel")):
+        return None
+    return os.path.basename(parent), real
+
+
 def workspaces():
     out = []
     for line in os.environ.get("SK_WSLIST", "").splitlines():
@@ -277,12 +292,26 @@ def locations(wss, only):
                 add(n, "workspace", "product:%s/%s" % (ws, p), d, ws=ws, product=p)
     for n, d in skill_dirs(os.path.join(sk_home, "off")):
         add(n, "learned", "off", d)
+    core_names = {n for base in (os.path.join(root, "core", "skills"), os.path.join(root, "core", "workspace-skills"))
+                  for n, _ in skill_dirs(base)}
+    seen_other = set()
     for base in (os.path.join(home, ".agents", "skills"), os.path.join(home, ".claude", "skills")):
         for n, d in skill_dirs(base):
             real = os.path.realpath(d)
             if real == root or real.startswith(root + os.sep):
                 continue
-            add(n, "other", "other", d)
+            link = cel_link(d)
+            if link is None:
+                # one folder that two runtime dirs reach (a link to the other) is one skill
+                if real not in seen_other:
+                    seen_other.add(real)
+                    add(n, "other", "other", d)
+            elif n not in core_names:
+                # a link into an installed (or another) checkout is that plane skill, listed once
+                core_names.add(n)
+                e = manifest.get(n)
+                kind = "set" if isinstance(e, dict) and "set" in e else ("vendored" if isinstance(e, dict) else "plane")
+                add(n, kind, kind, link[1], skill_set=e.get("set") if kind == "set" else None)
     return recs, manifest
 
 
@@ -442,6 +471,8 @@ def main():
         print(json.dumps(rows))
         return 0
     if mode == "show":
+        if len(sys.argv) > 3:
+            rows = [r for r in rows if r["path"] == sys.argv[3]]
         if len(rows) != 1:
             print("%d skills named %s" % (len(rows), arg), file=sys.stderr)
             return 3
@@ -479,15 +510,35 @@ _skills_catalog() { # <mode> [arg] -> the catalog's JSON on stdout
     python3 -c "$_SKILLS_PY" "$@"
 }
 
-# THE ONE ROW for <name>, as JSON. Refuses when none or several places hold it.
+# --kind <kind> and --path <path> pick one of the places a name is in (show, edit,
+# rm, scope). The verb sets them from its flags before it looks the name up.
+_skills_pick_arg() { # <--kind|--path> <value>
+  case "$1" in
+    --kind)
+      case "$2" in
+        plane|vendored|set|learned|workspace|other) _SKILLS_PICK_KIND="$2" ;;
+        *) _skills_die "" "cel skills: --kind is plane, vendored, set, learned, workspace or other - nothing changed" ;;
+      esac ;;
+    --path) _SKILLS_PICK_PATH="$2" ;;
+  esac
+}
+
+# THE ONE ROW for <name>, as JSON. Refuses when none, or when several places hold
+# it; then --kind or --path picks one, and the refusal says so.
 _skills_one() { # <name>
   local rows n
   rows="$(_skills_catalog find "$1")" || _skills_die "$1" "cel skills: could not read the skills"
+  if [ -n "${_SKILLS_PICK_KIND:-}" ]; then
+    rows="$(jq -c --arg k "$_SKILLS_PICK_KIND" '[.[] | select(.kind == $k)]' <<< "$rows")"
+  fi
+  if [ -n "${_SKILLS_PICK_PATH:-}" ]; then
+    rows="$(jq -c --arg p "$_SKILLS_PICK_PATH" '[.[] | select(.path == $p)]' <<< "$rows")"
+  fi
   n="$(jq 'length' <<< "$rows")"
   case "$n" in
     1) jq -c '.[0]' <<< "$rows" ;;
-    0) _skills_die "$1" "no skill named $1 (cel skills list shows them)" ;;
-    *) _skills_die "$1" "$1 is in $n places ($(jq -r '[.[].scope] | join(", ")' <<< "$rows")); nothing changed" ;;
+    0) _skills_die "$1" "no skill named $1${_SKILLS_PICK_KIND:+ of kind $_SKILLS_PICK_KIND}${_SKILLS_PICK_PATH:+ at $_SKILLS_PICK_PATH} (cel skills list shows them)" ;;
+    *) _skills_die "$1" "$1 is in $n places ($(jq -r '[.[] | "\(.kind) at \(.path)"] | join("; ")' <<< "$rows")); pass --kind <kind> or --path <path> to pick one; nothing changed" ;;
   esac
 }
 
@@ -575,6 +626,8 @@ _skills_show() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
       -*) _SKILLS_JSON=$json; _skills_die "" "cel skills show: unknown argument $1" ;;
       *) name="$1" ;;
     esac
@@ -582,8 +635,8 @@ _skills_show() {
   done
   _SKILLS_JSON=$json
   [ -n "$name" ] || _skills_die "" "usage: cel skills show <name> [--json]"
-  _skills_one "$name" >/dev/null || exit 1
-  row="$(_skills_catalog show "$name")" || _skills_die "$name" "cel skills show: could not read $name"
+  row="$(_skills_one "$name")" || exit 1
+  row="$(_skills_catalog show "$name" "$(jq -r '.path' <<< "$row")")" || _skills_die "$name" "cel skills show: could not read $name"
   if [ "$json" = 1 ]; then printf '%s\n' "$row"; else jq -r '.text' <<< "$row"; fi
 }
 
@@ -610,6 +663,8 @@ _skills_edit() {
       --json) json=1 ;;
       --file) file="${2:?cel skills edit --file needs a path}"; shift ;;
       --file=*) file="${1#--file=}" ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
       -*) _SKILLS_JSON=$json; _skills_die "" "cel skills edit: unknown argument $1" ;;
       *) name="$1" ;;
     esac
@@ -647,6 +702,8 @@ _skills_rm() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
       -*) _SKILLS_JSON=$json; _skills_die "" "cel skills rm: unknown argument $1" ;;
       *) names+=("$1") ;;
     esac
@@ -737,6 +794,8 @@ _skills_scope() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
+      --kind|--path) _skills_pick_arg "$1" "${2:?$1 needs a value}"; shift ;;
+      --kind=*|--path=*) _skills_pick_arg "${1%%=*}" "${1#*=}" ;;
       -*) _SKILLS_JSON=$json; _skills_die "" "cel skills scope: unknown argument $1" ;;
       *) if [ -z "$name" ]; then name="$1"; else to="$1"; fi ;;
     esac
@@ -936,6 +995,7 @@ _skills_usage() {
   cel skills add --url <https GitHub URL> [--scope <scope>] [--check] [--json]
                                            owner: add a skill (--check validates and writes nothing)
   cel skills set-on|set-off <set> --ws <ws> [--json]   owner: a vendored set for one workspace
+  cel skills show|edit|rm|scope ... --kind <kind> or --path <path>   picks one place when a name is in several
 USAGE
 }
 

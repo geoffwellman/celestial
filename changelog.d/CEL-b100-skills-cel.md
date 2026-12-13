@@ -7,3 +7,4 @@
 ### Changed
 
 - A workspace's launch view carries its own skills as well as its sets, and each product with skills of its own has a view that adds them. Codex links a workspace's and a product's scoped skills disabled and enables a launch's own only, so no codex agent of another workspace or product gets them.
+- `cel skills list` counts a runtime's link into an installed plane's `core/skills` or `core/workspace-skills` once, as that plane, vendored or set skill, not as a second "other" skill; a folder two runtime dirs reach is listed once. `show`, `edit`, `rm` and `scope` accept `--kind` or `--path` to pick one of several places a name is in, and their refusal says so.

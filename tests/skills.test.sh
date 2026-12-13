@@ -415,3 +415,68 @@ test_list_over_1600_skills_answers_within_a_second() {
   echo "list --json over $(jq 'length' "$T/list.json") skills: cold ${cold} ms, warm ${warm} ms" >&2
   [ "$warm" -lt 1000 ] || { echo "warm list took ${warm} ms (bound 1000 ms)"; return 1; }
 }
+
+# A link in a runtime's skills dir into a celestial checkout's core/skills is that
+# plane or vendored skill, not a second skill: the installed plane's links on the
+# box are listed once, and show names them. A real folder or a link elsewhere is
+# still another agent's skill.
+test_a_celestial_link_in_a_runtime_dir_is_the_skill_it_names_not_another() {
+  _sk_fixture
+  local P="$T/plane" out kinds
+  mkdir -p "$P/bin" "$HOME/.claude/skills" "$T/elsewhere"
+  : > "$P/bin/cel"
+  _sk_put "$P/core/skills/linear" linear "Linear, as the installed plane ships it."
+  _sk_put "$P/core/skills/review" review "Review, as the installed plane ships it."
+  _sk_put "$P/core/skills/planeonly" planeonly "Planeonly, as the installed plane ships it."
+  _sk_put "$T/elsewhere/x" x "A skill of another tool."
+  _sk_put "$HOME/.claude/skills/mine" mine "A skill the owner wrote."
+  ln -s "$P/core/skills/linear" "$HOME/.claude/skills/linear"
+  ln -s "$P/core/skills/review" "$HOME/.claude/skills/review"
+  ln -s "$P/core/skills/planeonly" "$HOME/.claude/skills/planeonly"
+  ln -s "$T/elsewhere/x" "$HOME/.claude/skills/x"
+  _sk list --json > "$T/rows.json" || { echo "list failed"; return 1; }
+  kinds() { jq -r --arg n "$1" '[.[] | select(.name == $n) | .kind] | join(",")' "$T/rows.json"; }
+  assert_eq "$(kinds linear)" "plane" || return 1
+  assert_eq "$(kinds review)" "plane" || return 1
+  assert_eq "$(kinds x)" "other" || return 1
+  assert_eq "$(kinds mine)" "other" || return 1
+  assert_eq "$(kinds planeonly)" "plane" || return 1
+  out="$(_sk show planeonly --json 2>&1)" || { echo "show planeonly refused: $out"; return 1; }
+  assert_eq "$(jq -r '.kind' <<< "$out")" "plane" || return 1
+  assert_contains "$(jq -r '.text' <<< "$out")" "as the installed plane ships it" || return 1
+}
+
+# A name two real skills hold (the owner's own folder and cel's plane skill) is
+# refused, and the refusal names --kind and --path; either one picks a place.
+test_a_name_two_real_skills_hold_is_refused_until_kind_or_path_picks_one() {
+  _sk_fixture
+  local out path
+  _sk_put "$HOME/.claude/skills/linear" linear "A linear skill of the owner's own."
+  if out="$(_sk show linear 2>&1)"; then echo "show of a two-place name was not refused"; return 1; fi
+  assert_contains "$out" "--kind" || return 1
+  if out="$(_sk rm linear 2>&1)"; then echo "rm of a two-place name was not refused"; return 1; fi
+  [ -d "$HOME/.claude/skills/linear" ] || { echo "a refused rm moved the owner's skill"; return 1; }
+  out="$(_sk show linear --kind other --json 2>&1)" || { echo "show --kind other refused: $out"; return 1; }
+  assert_eq "$(jq -r '.kind' <<< "$out")" "other" || return 1
+  assert_contains "$(jq -r '.text' <<< "$out")" "owner's own" || return 1
+  out="$(_sk show linear --kind plane --json 2>&1)" || { echo "show --kind plane refused: $out"; return 1; }
+  assert_eq "$(jq -r '.kind' <<< "$out")" "plane" || return 1
+  path="$HOME/.claude/skills/linear"
+  out="$(_sk show linear --path "$path" --json 2>&1)" || { echo "show --path refused: $out"; return 1; }
+  assert_eq "$(jq -r '.kind' <<< "$out")" "other" || return 1
+}
+
+# One real folder that two runtime dirs reach (one a link to the other) is one
+# other skill: the list and show never refuse it as two places.
+test_a_runtime_link_to_another_runtimes_folder_is_one_skill() {
+  _sk_fixture
+  local out
+  mkdir -p "$HOME/.claude/skills"
+  _sk_put "$HOME/.agents/skills/shared" shared "One folder that two runtimes reach."
+  ln -s "$HOME/.agents/skills/shared" "$HOME/.claude/skills/shared"
+  out="$(_sk list --json)" || { echo "list failed"; return 1; }
+  assert_eq "$(jq -r '[.[] | select(.name == "shared") | .kind] | join(",")' <<< "$out")" "other" || return 1
+  out="$(_sk show shared --json 2>&1)" || { echo "show shared refused: $out"; return 1; }
+  assert_eq "$(jq -r '.kind' <<< "$out")" "other" || return 1
+  assert_contains "$(jq -r '.text' <<< "$out")" "One folder that two runtimes reach." || return 1
+}

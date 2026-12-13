@@ -56,6 +56,7 @@ person:
 ```sh
 cel skills list [--ws <ws>] [--json]    # every skill: kind, scope, loaded by, changed
 cel skills show <name> [--json]         # its SKILL.md; --json adds the row and its other files
+cel skills show <name> --kind <kind> | --path <path> [--json]   # when a name is in several places
 cel skills sets [--json]                # the vendored sets, and the workspaces each is on in
 ```
 
@@ -70,8 +71,16 @@ Where a skill lives, its scope, is one copy, and a move relocates the folder:
 Learned and workspace skills are the owner's: `edit`, `rm` (to trash) and `scope`
 change them. Plane, vendored and set skills are cel's: cel update refreshes them
 from their pinned source, so an edit is refused with that reason and the change
-goes in by PR. A set is turned on or off per workspace (`set-on`, `set-off`). Other
-skills (`~/.agents/skills`, `~/.claude/skills`) are not cel's and are only listed.
+goes in by PR. A set is turned on or off per workspace (`set-on`, `set-off`). A
+link in `~/.agents/skills` or `~/.claude/skills` into a celestial checkout's
+`core/skills` or `core/workspace-skills` is that plane, vendored or set skill (the
+installed plane's links are the box's), listed once. Other skills are not cel's and
+are only listed: a real folder, or a link to a folder outside cel, and one folder
+that two runtime dirs reach is one skill.
+
+`show`, `edit`, `rm` and `scope` take `--kind` (plane, vendored, set, learned,
+workspace, other) or `--path` (the row's path, from `list --json`) to pick one of
+several places a name is in; without one the refusal says so and nothing changes.
 
 The writes are the owner's, from his own shell or his dashboard, and every agent is
 refused each of them, by verb and by request to the dashboard's doors
