@@ -152,8 +152,9 @@ test("the kind and loaded-by filters narrow the list, and All with Anywhere rest
 test("a list of 1,600 skills draws one page, and search still reaches a row beyond it", async () => {
   feed = bigFeed()
   const list = await open()
-  expect(within(list).getAllByRole("listitem").length).toBeLessThanOrEqual(200)
-  expect(screen.getByRole("button", { name: /Show 200 more/ })).toBeInTheDocument()
+  expect(within(list).getAllByRole("listitem").length).toBe(50)
+  await userEvent.click(screen.getByRole("button", { name: /Show 50 more/ }))
+  expect(within(list).getAllByRole("listitem").length).toBe(100)
   fireEvent.input(screen.getByRole("textbox", { name: "Search skills" }), { target: { value: "needle" } })
   expect(rowNames()).toEqual(["deep-needle"])
 }, 20000)

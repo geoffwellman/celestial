@@ -32,9 +32,10 @@ import {
   type Where,
 } from "../skills"
 
-// The rows a page shows; search and the filters look at every skill. A skill is
-// keyed by its folder path: two places can hold one name.
-const PAGE = 200
+// The rows a page shows (more on asking); search and the filters look at every skill. A
+// skill is keyed by its folder path: two places can hold one name. 50 rows fill more than
+// a screen and draw in a third of the time 200 did.
+const PAGE = 50
 const NONE: Skill[] = []
 const NO_SETS: SkillSet[] = []
 const NO_PLACES: Place[] = []

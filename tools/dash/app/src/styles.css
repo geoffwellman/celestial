@@ -2489,6 +2489,9 @@ td.meta {
   min-width: 0;
   padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2);
   border-bottom: 1px solid var(--ui-border);
+  /* a row off screen is laid out only when it scrolls near */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4.5rem;
 }
 
 .skills .sk-item[data-open] {
