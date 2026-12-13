@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useState } from "react"
+import { sendControl } from "./api"
+
+// The Skills screen's feeds and changes: GET /api/v2/skills (`cel skills list`
+// and `cel skills sets`, --json, and each workspace with its products from the
+// registry), GET /api/v2/skill?name= (one skill's text and files, `cel skills
+// show --json`) and POST /api/v2/skills/<verb> (one cel verb per change, --json,
+// its answer as cel gives it). Every name, word and value is cel's.
+
+export type Kind = "learned" | "workspace" | "set" | "plane" | "vendored" | "other"
+export const KINDS: Kind[] = ["learned", "workspace", "set", "plane", "vendored", "other"]
+export const KIND_WORD: Record<Kind, string> = {
+  learned: "Learned",
+  workspace: "Workspace",
+  set: "Set",
+  plane: "Plane",
+  vendored: "Vendored",
+  other: "Other",
+}
+
+export interface SkillFile {
+  path: string
+  bytes: number
+}
+
+export interface Skill {
+  name: string
+  description: string
+  kind: Kind
+  scope: string
+  path: string
+  editable: boolean
+  deletable: boolean
+  scopable: boolean
+  loaded_by: string[]
+  workspaces: string[]
+  changed_at: string | null
+  bytes: number
+  learned: { created: string | null; updated: string | null; projects: string[] } | null
+  set: string | null
+}
+
+export interface SkillDetail extends Skill {
+  text: string
+  files: SkillFile[]
+}
+
+export interface SkillSet {
+  set: string
+  skills: string[]
+  workspaces_on: string[]
+}
+
+export interface Place {
+  name: string
+  products: string[]
+}
+
+export interface SkillsFeed {
+  at: string
+  skills: Skill[]
+  sets: SkillSet[]
+  workspaces: Place[]
+  error: string | null
+  loading: string[]
+}
+
+export const kindOf = (s: Skill): Kind => ((KINDS as string[]).includes(s.kind) ? s.kind : "other")
+
+// Where a skill is loaded, as the filter names it: "box", "off", "workspace:<ws>"
+// or "product:<ws>/<product>". A workspace also takes the set skills it has on.
+export type Where = "all" | "box" | "off" | `workspace:${string}` | `product:${string}`
+
+export function loadedIn(s: Skill, where: Where): boolean {
+  if (where === "all") return true
+  if (where.startsWith("workspace:")) return s.scope === where || s.workspaces.includes(where.slice("workspace:".length))
+  return s.scope === where
+}
+
+export function scopeWord(scope: string): string {
+  if (scope === "box") return "Box-wide"
+  if (scope === "off") return "Off"
+  if (scope.startsWith("workspace:")) return `Workspace ${scope.slice("workspace:".length)}`
+  if (scope.startsWith("product:")) return `Product ${scope.slice("product:".length)}`
+  return scope
+}
+
+export interface Option {
+  value: string
+  label: string
+}
+
+// Where a skill can be moved: box-wide, each workspace, each of its products, off.
+export function scopeOptions(places: Place[]): Option[] {
+  return [
+    { value: "box", label: "Box-wide: every agent" },
+    ...places.map((p) => ({ value: `workspace:${p.name}`, label: `Workspace ${p.name}: its agents` })),
+    ...places.flatMap((p) => p.products.map((n) => ({ value: `product:${p.name}/${n}`, label: `Product ${p.name}/${n}: its agents` }))),
+    { value: "off", label: "Off: kept, loaded by no agent" },
+  ]
+}
+
+// A plane, vendored or set skill is refreshed from its pinned source, so it has
+// no Edit here.
+export function whyNotEdited(s: Skill): string | null {
+  if (s.editable) return null
+  if (s.kind === "plane" || s.kind === "vendored" || s.kind === "set") {
+    return "Refreshed from its pinned source by cel update: change it by PR."
+  }
+  if (s.kind === "other") return "Not cel's: it lives in another tool's folder, so cel does not edit it."
+  return "cel does not let this skill be edited here."
+}
+
+// The skill's SKILL.md as a paste makes it: its name and description as the
+// frontmatter cel validates (the description as a JSON string, which YAML reads
+// as it is), then the body.
+export function skillMdOf(name: string, description: string, body: string): string {
+  return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body.replace(/\s+$/, "")}\n`
+}
+
+const REFRESH_MS = 8000
+const LOADING_REFRESH_MS = 2000
+
+// The skills feed, polled as the other screens poll; `refresh` asks again now,
+// after a change. A feed still reading says so in `loading`, and the next ask
+// comes sooner.
+export function useSkills() {
+  const [state, setState] = useState<{ feed: SkillsFeed | null; error: string | null }>({ feed: null, error: null })
+  const [again, setAgain] = useState(0)
+  useEffect(() => {
+    let alive = true
+    let timer: number | undefined
+    const controller = new AbortController()
+    const tick = async () => {
+      let next = REFRESH_MS
+      try {
+        const response = await fetch("/api/v2/skills", { signal: controller.signal, headers: { accept: "application/json" } })
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 160)}`)
+        const feed = (await response.json()) as SkillsFeed
+        if (feed.loading?.length) next = LOADING_REFRESH_MS
+        if (alive) setState({ feed, error: null })
+      } catch (error) {
+        if (!alive || controller.signal.aborted) return
+        setState((s) => ({ ...s, error: error instanceof Error ? error.message : String(error) }))
+      }
+      if (alive) timer = window.setTimeout(tick, next)
+    }
+    void tick()
+    return () => {
+      alive = false
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [again])
+  const refresh = useCallback(() => setAgain((n) => n + 1), [])
+  return { feed: state.feed, error: state.error, refresh }
+}
+
+// One skill's text, read on opening it; rejects with cel's words.
+export async function loadSkill(name: string, signal?: AbortSignal): Promise<SkillDetail> {
+  const response = await fetch(`/api/v2/skill?name=${encodeURIComponent(name)}`, { signal, headers: { accept: "application/json" } })
+  if (!response.ok) throw new Error((await response.text()).trim() || String(response.status))
+  return (await response.json()) as SkillDetail
+}
+
+export interface Result {
+  name: string | null
+  ok: boolean
+  message: string
+}
+
+export interface Answer {
+  ok: boolean
+  message?: string
+  name?: string
+  description?: string
+  text?: string
+  results?: Result[]
+}
+
+export interface Outcome {
+  ok: boolean
+  answer: Answer | null
+  message: string
+}
+
+const answerOf = (text: string): Answer | null => {
+  try {
+    const v: unknown = JSON.parse(text)
+    return v && typeof v === "object" ? (v as Answer) : null
+  } catch {
+    return null
+  }
+}
+
+// One change through its verb. Its answer is cel's own, a refusal included: a
+// refusal reads as its message, never as a generic failure.
+export async function change(verb: string, body: object): Promise<Outcome> {
+  try {
+    const sent = await sendControl(`/api/v2/skills/${verb}`, JSON.stringify(body))
+    const answer = answerOf(sent.text)
+    const ok = sent.ok && answer?.ok === true
+    return { ok, answer, message: ok ? "" : answer?.message || sent.text || `Refused (${sent.status})` }
+  } catch (error) {
+    return { ok: false, answer: null, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// The same change to each skill in turn, one cel call each; cel answers each on
+// its own, so the results say which went through.
+export async function changeEach(verb: string, names: string[], body: (name: string) => object): Promise<Result[]> {
+  const results: Result[] = []
+  for (const name of names) {
+    const out = await change(verb, body(name))
+    results.push({ name, ok: out.ok, message: out.message })
+  }
+  return results
+}

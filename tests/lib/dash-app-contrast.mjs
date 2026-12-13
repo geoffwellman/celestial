@@ -46,6 +46,12 @@ const VIEWS = [
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
     open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
     opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
+  { view: 'skills', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')` },
+  { view: 'skills-open', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+    open: `[...document.querySelectorAll('table[aria-label=Skills] tbody th button')].find((b) => b.textContent === 'widget-review').click()`, opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
+  { view: 'skills-add', path: '/skills', ready: `document.querySelector('table[aria-label=Skills] tbody th button')`,
+    open: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a skill').click()`,
+    opened: `document.querySelector('[role=dialog]')`, scope: '[role=dialog]' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
 ];
 

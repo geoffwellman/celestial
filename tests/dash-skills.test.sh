@@ -1,0 +1,198 @@
+# shellcheck shell=bash
+# The Skills screen's routes (/api/v2/skills, /api/v2/skill and the POST
+# /api/v2/skills/<verb> changes): each runs its cel verb with --json, passes
+# cel's answer through, refuses a bad shape before cel runs, and needs the
+# dashboard's control token on every POST. cel is a stub that logs its argv
+# and answers from state files, so no skill on the box is read or written.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
+
+assert_not_contains() {
+  case "$1" in *"$2"*) printf 'assert_not_contains failed\n  haystack: [%s]\n  needle:   [%s]\n' "$1" "$2" >&2; return 1 ;; esac
+  return 0
+}
+
+_sk_boot() {
+  T="$(mktemp -d)"
+  mkdir -p "$T/bin" "$T/alpha" "$T/state" "$T/home" "$T/inbox"
+  export SKILLS_STATE="$T/state"
+  cat >"$T/bin/cel" <<'STUB'
+#!/usr/bin/env bash
+# a stub cel: logs each call, copies a --file, answers `skills` verbs from $SKILLS_STATE
+printf '%s\n' "$*" >> "$SKILLS_STATE/calls.log"
+[ "$1" = skills ] || { printf '[]'; exit 0; }
+shift
+verb="$1"; file=""; prev=""
+for a in "$@"; do [ "$prev" = --file ] && file="$a"; prev="$a"; done
+[ -n "$file" ] && cp "$file" "$SKILLS_STATE/file.copy"
+case "$verb" in
+  list) cat "$SKILLS_STATE/list.json" ;;
+  sets) cat "$SKILLS_STATE/sets.json" ;;
+  show)
+    if [ -f "$SKILLS_STATE/show-$2.json" ]; then cat "$SKILLS_STATE/show-$2.json"
+    else echo "cel skills show: no skill named $2" >&2; exit 1; fi ;;
+  *)
+    if [ -f "$SKILLS_STATE/answer-$verb.json" ]; then
+      cat "$SKILLS_STATE/answer-$verb.json"
+      exit "$(cat "$SKILLS_STATE/answer-$verb.exit" 2>/dev/null || echo 0)"
+    fi
+    printf '{"ok":true,"name":"x","message":"done"}' ;;
+esac
+STUB
+  chmod +x "$T/bin/cel"
+  cat >"$T/state/list.json" <<'JSON'
+[{"name":"widget-review","description":"Reviews a widget pull request","kind":"learned","scope":"box","path":"/x/widget-review/SKILL.md","editable":true,"deletable":true,"scopable":true,"loaded_by":["every agent"],"workspaces":[],"changed_at":"2026-12-12T09:00:00Z","bytes":512,"learned":null,"set":null},
+{"name":"tidy-tips","description":"A tip from the tidy set","kind":"set","scope":"workspace:alpha","path":"/x/tidy-tips/SKILL.md","editable":false,"deletable":false,"scopable":false,"loaded_by":["agents in alpha"],"workspaces":["alpha"],"changed_at":null,"bytes":10,"learned":null,"set":"tidy-set"}]
+JSON
+  cat >"$T/state/sets.json" <<'JSON'
+[{"set":"tidy-set","skills":["tidy-tips"],"workspaces_on":["alpha"]}]
+JSON
+  cat >"$T/state/show-widget-review.json" <<'JSON'
+{"name":"widget-review","description":"Reviews a widget pull request","kind":"learned","scope":"box","path":"/x/widget-review/SKILL.md","editable":true,"deletable":true,"scopable":true,"loaded_by":["every agent"],"workspaces":[],"changed_at":"2026-12-12T09:00:00Z","bytes":512,"learned":null,"set":null,"text":"---\nname: widget-review\ndescription: Reviews\n---\n\nSteps.\n","files":[{"path":"examples/pr.md","bytes":12}]}
+JSON
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$T/registry.yaml"
+  printf 'name: alpha\nproducts:\n  - name: widget\n    repos: []\n' > "$T/alpha/workspace.yaml"
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
+  trap '_sk_down' EXIT
+  CEL_DASH_CEL="$T/bin/cel" _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
+    "$T/bin:$PATH" || return 1
+  local i; for i in $(seq 1 30); do
+    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
+  done
+  TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+}
+_sk_down() {
+  _dash_stop_group "${DASH_PID:-}"
+  if [ -n "${T:-}" ]; then rm -rf "$T"; fi
+  DASH_PID=""; T=""; trap - EXIT
+}
+_sk_get() { curl -s -m 20 -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$DASH_PORT$1"; }
+# one change: _sk_post <verb> <json> [extra curl args...] -> the status; the answer is in $T/body
+_sk_post() {
+  local verb="$1" b="$2"; shift 2
+  curl -s -m 20 -o "$T/body" -w '%{http_code}' -X POST -H 'content-type: application/json' "$@" \
+    -d "$b" "http://127.0.0.1:$DASH_PORT/api/v2/skills/$verb"
+}
+_sk_calls() { cat "$T/state/calls.log" 2>/dev/null || true; }
+
+# The list and the sets are cel's, with each workspace and its products from the registry.
+test_skills_feed_reads_the_list_and_sets_through_cel_json() {
+  _sk_boot
+  local i feed
+  for i in $(seq 1 20); do
+    feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+    [ "$(jq -r '.loading | length' <<<"$feed")" = 0 ] && break; sleep 0.2
+  done
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' <<<"$feed")" "widget-review,tidy-tips"
+  assert_eq "$(jq -r '.sets[0].set + " " + (.sets[0].workspaces_on | join(","))' <<<"$feed")" "tidy-set alpha"
+  assert_eq "$(jq -c '.workspaces' <<<"$feed")" '[{"name":"alpha","products":["widget"]}]'
+  assert_eq "$(jq -r '.error' <<<"$feed")" "null"
+  assert_contains "$(_sk_calls)" "skills list --json"
+  assert_contains "$(_sk_calls)" "skills sets --json"
+  _sk_down
+}
+
+# One skill's text is cel's show; a name that is not a folder name is refused before cel runs.
+test_skill_text_is_read_with_cel_show_and_bad_names_are_refused() {
+  _sk_boot
+  assert_eq "$(_sk_get '/api/v2/skill?name=widget-review')" "200"
+  assert_eq "$(jq -r '.text | split("\n")[0]' "$T/body")" "---"
+  assert_eq "$(jq -c '.files' "$T/body")" '[{"path":"examples/pr.md","bytes":12}]'
+  assert_contains "$(_sk_calls)" "skills show widget-review --json"
+  assert_eq "$(_sk_get '/api/v2/skill?name=../etc')" "400"
+  assert_eq "$(_sk_get '/api/v2/skill?name=Widget')" "400"
+  assert_eq "$(_sk_get '/api/v2/skill?name=nope')" "404"
+  assert_contains "$(cat "$T/body")" "no skill named nope"
+  assert_not_contains "$(_sk_calls)" "skills show ../etc"
+  _sk_down
+}
+
+# Each change runs its own cel verb with --json, and cel's answer comes back as it is.
+test_each_change_runs_its_own_cel_verb_with_json() {
+  _sk_boot
+  local text='---\nname: widget-review\ndescription: Reviews\n---\n\nNew steps.\n'
+  assert_eq "$(_sk_post edit "{\"name\":\"widget-review\",\"text\":\"$text\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills edit widget-review --file "
+  assert_contains "$(_sk_calls)" " --json"
+  assert_contains "$(cat "$T/state/file.copy")" "New steps."
+  assert_eq "$(jq -r .ok "$T/body")" "true"
+  assert_eq "$(_sk_post rm '{"names":["widget-review","tidy-tips"]}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills rm widget-review tidy-tips --json"
+  assert_eq "$(_sk_post restore '{"name":"widget-review"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills restore widget-review --json"
+  assert_eq "$(_sk_post scope '{"name":"widget-review","scope":"workspace:alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills scope widget-review workspace:alpha --json"
+  assert_eq "$(_sk_post add "{\"text\":\"$text\",\"scope\":\"product:alpha/widget\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills add --file "
+  assert_contains "$(_sk_calls)" "--scope product:alpha/widget --json"
+  assert_eq "$(_sk_post add '{"url":"https://github.com/alpha/skills/blob/main/SKILL.md","scope":"box"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills add --url https://github.com/alpha/skills/blob/main/SKILL.md --scope box --json"
+  assert_eq "$(_sk_post add-check '{"url":"https://github.com/alpha/skills/blob/main/SKILL.md"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills add --url https://github.com/alpha/skills/blob/main/SKILL.md --check --json"
+  assert_eq "$(_sk_post set-on '{"set":"tidy-set","ws":"beta"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills set-on tidy-set --ws beta --json"
+  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills set-off tidy-set --ws alpha --json"
+  _sk_down
+}
+
+# A refusal cel gives comes back in cel's words; a removal answers each name, so a
+# refused one is said by name while the others still say they went.
+test_cels_refusals_come_back_in_its_words_and_a_removal_says_each_name() {
+  _sk_boot
+  printf '{"ok":false,"message":"the name must stay widget-review: the folder is named for it"}' > "$T/state/answer-edit.json"
+  printf '1' > "$T/state/answer-edit.exit"
+  assert_eq "$(_sk_post edit '{"name":"widget-review","text":"x"}' -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$(jq -r .message "$T/body")" "the name must stay widget-review: the folder is named for it"
+  printf '{"refused":"agents may not change skills"}' > "$T/state/answer-scope.json"
+  assert_eq "$(_sk_post scope '{"name":"widget-review","scope":"box"}' -H "x-cel-csrf: $TOKEN")" "403"
+  assert_eq "$(jq -r .message "$T/body")" "agents may not change skills"
+  printf '[{"name":"widget-review","ok":true,"message":""},{"name":"tidy-tips","ok":false,"message":"in use by a running agent"}]' > "$T/state/answer-rm.json"
+  printf '1' > "$T/state/answer-rm.exit"
+  assert_eq "$(_sk_post rm '{"names":["widget-review","tidy-tips"]}' -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$(jq -c '[.results[] | [.name, .ok]]' "$T/body")" '[["widget-review",true],["tidy-tips",false]]'
+  assert_eq "$(jq -r .message "$T/body")" "tidy-tips: in use by a running agent"
+  _sk_down
+}
+
+# A change with a bad shape is refused before cel runs: nothing is written.
+test_a_change_with_a_bad_shape_is_refused_before_cel_writes() {
+  _sk_boot
+  assert_eq "$(_sk_post scope '{"name":"widget-review","scope":"product:/x"}' -H "x-cel-csrf: $TOKEN")" "400"
+  assert_eq "$(_sk_post rm '{"names":["../../etc"]}' -H "x-cel-csrf: $TOKEN")" "400"
+  assert_eq "$(_sk_post add '{"url":"http://example.invalid/SKILL.md"}' -H "x-cel-csrf: $TOKEN")" "400"
+  assert_eq "$(_sk_post set-on '{"set":"tidy-set"}' -H "x-cel-csrf: $TOKEN")" "400"
+  assert_eq "$(_sk_post nosuch '{}' -H "x-cel-csrf: $TOKEN")" "404"
+  assert_not_contains "$(_sk_calls)" "skills scope"
+  assert_not_contains "$(_sk_calls)" "skills rm"
+  assert_not_contains "$(_sk_calls)" "skills add"
+  assert_not_contains "$(_sk_calls)" "skills set-on"
+  _sk_down
+}
+
+# Every change needs the dashboard's control token; without it cel is never asked.
+test_every_skills_post_needs_the_csrf_token() {
+  _sk_boot
+  local verb
+  for verb in edit rm restore scope add add-check set-on set-off; do
+    assert_eq "$(_sk_post "$verb" '{"name":"widget-review","names":["widget-review"],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}')" "403"
+    assert_eq "$(_sk_post "$verb" '{"name":"widget-review","names":["widget-review"],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}' -H 'x-cel-csrf: wrong-token-wrong-token-wrong-token')" "403"
+  done
+  assert_eq "$(_sk_post rm '{"names":["widget-review"]}' -H "x-cel-csrf: $TOKEN" -H 'Host: evil.example')" "403"
+  assert_not_contains "$(_sk_calls)" "skills "
+  _sk_down
+}
+
+# The list is read once for every ask within its TTL; a change drops it, so the next ask sees the change.
+test_the_list_is_read_once_per_ttl_and_a_change_drops_it() {
+  _sk_boot
+  local feed
+  for _ in 1 2 3; do curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/skills"; done
+  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "1"
+  assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
+  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  assert_eq "$(grep -c '^skills list --json$' "$T/state/calls.log")" "2"
+  assert_eq "$(jq -r '.skills | length' <<<"$feed")" "2"
+  _sk_down
+}
