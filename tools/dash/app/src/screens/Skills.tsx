@@ -374,27 +374,31 @@ export function Skills() {
           )}
         </div>
       )}
-
       <div className="sk-grid">
         <section className="sk-list" aria-label="Skills list">
-          <p className="meta">
-            {feed
-              ? `${matched.length === skills.length ? plural(skills.length, "skill") : `${matched.length} of ${plural(skills.length, "skill")}`} · shown ${visible.length}`
-              : ""}
-          </p>
+          <div className="sk-count">
+            <p className="meta">
+              {feed
+                ? `${matched.length === skills.length ? plural(skills.length, "skill") : `${matched.length} of ${plural(skills.length, "skill")}`} · shown ${visible.length}`
+                : ""}
+            </p>
+            {visible.length > 0 && (
+              <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.path)]))}>
+                Select shown
+              </Button>
+            )}
+          </div>
           {feed && skills.length === 0 && !feed.error && <p className="empty">No skills on this box.</p>}
           {feed && skills.length > 0 && matched.length === 0 && <p className="empty">No skill matches. Clear the search or a filter.</p>}
           {visible.length > 0 && (
             <table aria-label="Skills">
               <thead>
                 <tr>
-                  <th scope="col">
-                    <Button className="sk-all" onClick={() => setPicked((p) => new Set([...p, ...visible.map((r) => r.s.path)]))}>
-                      Select shown
-                    </Button>
+                  <th scope="col" className="sk-check">
+                    <span className="vh">Select</span>
                   </th>
-                  <th scope="col">Skill</th>
-                  <th scope="col">Description</th>
+                  <th scope="col" className="sk-name">Skill</th>
+                  <th scope="col" className="sk-desc">Description</th>
                   <th scope="col">Kind</th>
                   <th scope="col">Loaded by</th>
                   <th scope="col">Changed</th>
@@ -517,18 +521,22 @@ const SkillRow = memo(function SkillRow({
 }) {
   return (
     <tr data-open={open || undefined}>
-      <td>
+      <td className="sk-check">
         <Checkbox aria-label={`Select ${label}`} checked={picked} onCheckedChange={(v) => onToggle(s.path, v === true)}>
           <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
         </Checkbox>
       </td>
-      <th scope="row">
+      <th scope="row" className="sk-name">
         <Button className="sk-open" aria-current={open || undefined} onClick={() => onOpen(s)}>
-          {s.name}
+          <span className="sk-name-text" title={s.name}>
+            {s.name}
+          </span>
         </Button>
         {dup && <span className="meta">{s.path}</span>}
       </th>
-      <td>{s.description}</td>
+      <td className="sk-desc" title={s.description}>
+        <span className="sk-clamp">{s.description}</span>
+      </td>
       <td>{KIND_WORD[kindOf(s)]}</td>
       <td>{s.loaded_by.length ? s.loaded_by.join(", ") : scopeWord(s.scope)}</td>
       <td title={when(s.changed_at)}>{ago(s.changed_at) || "unknown"}</td>

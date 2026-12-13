@@ -2476,6 +2476,64 @@ td.meta {
 
 .skills .sk-list table {
   width: 100%;
+  table-layout: fixed;
+}
+
+/* a row is its name and the first two lines of its description. The checkbox keeps a narrow
+   column, the name a share that wraps at word breaks, and the description the widest share. */
+.skills .sk-list th.sk-check,
+.skills .sk-list td.sk-check {
+  width: 3rem;
+}
+
+.skills .sk-list th.sk-name {
+  width: 22%;
+  overflow-wrap: anywhere;
+}
+
+.skills .sk-list th.sk-desc,
+.skills .sk-list td.sk-desc {
+  width: 40%;
+}
+
+.skills .sk-list th,
+.skills .sk-list td {
+  vertical-align: top;
+}
+
+.skills .sk-open {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.skills .sk-name-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.skills .sk-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+
+.skills .sk-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .skills tr[data-open] {

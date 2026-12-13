@@ -80,7 +80,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-add talk; do
+  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -107,6 +107,41 @@ test_dash_app_skills_pane_never_covers_the_list_at_1365x768() {
     assert_eq "$(jq -c '{error, viewport, overlap, listOverflowX, paneOpaque}' <<<"$got")" '{"error":null,"viewport":1365,"overlap":false,"listOverflowX":"auto","paneOpaque":true}' || { echo "$s: $got"; _da_down; return 1; }
   done
   _da_down
+}
+
+# The Skills list at 1365, 1512 and 1920 wide, light and dark, with a skill open after
+# scrolling (a real browser: jsdom has no layout). The table fits its column and nothing runs
+# under the pane; each name takes its own width; the checkbox column is narrow; a description
+# is at most two lines; a row is at most 96 px. The first draw of the rows is timed on a
+# 1,600-skill feed at 1512 wide: the feed's JSON to the first painted row, headless Chrome.
+# DASH_SHOTS_DIR, when set, keeps each view's screenshot there.
+test_dash_app_skills_list_fits_and_clamps_at_1365_1512_1920() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  local fails=0 w s got
+  [ -z "${DASH_SHOTS_DIR:-}" ] || mkdir -p "$DASH_SHOTS_DIR"
+  CONTRAST_ONLY=skills-open-1365,skills-open-1512,skills-open-1920 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" "${DASH_SHOTS_DIR:-}" > "$T/l.json"
+  assert_eq "$(jq -c .errors "$T/l.json")" "[]" || { _da_down; return 1; }
+  for w in 1365 1512 1920; do
+    for s in light dark; do
+      got="$(jq -c --arg v "skills-open-$w" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s).layout | . as $l
+        | {viewport, overlap, tableFitsList, paneOpaque: (.paneBackground != "rgba(0, 0, 0, 0)" and .paneBackground != "transparent"),
+           rows: (.rows | length), tallest_row: ([.rows[].height] | max | floor),
+           widest_name_pct: ([.rows[] | .nameWidth / $l.listClientWidth * 100] | max | floor),
+           narrowest_description: ([.rows[].descWidth] | min | floor), widest_check: ([.rows[].checkWidth] | max | floor),
+           tallest_clamp: ([.rows[].clampHeight] | max | floor), name_buttons_fit: ([.rows[] | .nameBtnWidth <= .nameWidth + 1] | all)}' "$T/l.json")"
+      echo "measured $w $s: $got" >&2
+      assert_eq "$(jq -c '[.viewport, .overlap, .tableFitsList, .paneOpaque, (.rows >= 6), (.tallest_row <= 96), (.narrowest_description >= 200), (.widest_name_pct <= 40), (.widest_check <= 56), (.tallest_clamp <= 48), .name_buttons_fit]' <<<"$got")" "[$w,false,true,true,true,true,true,true,true,true,true]" || fails=1
+    done
+  done
+  local big="$T/big"
+  cp -r "$CEL_ROOT/tests/fixtures/dash-v2" "$big"
+  jq '.skills = [.skills[0]] + [range(1; 1600) as $i | .skills[0] + {name: "skill-\($i)", path: "/x/skill-\($i)/SKILL.md"}]' "$big/skills.json" > "$big/skills.new" && mv "$big/skills.new" "$big/skills.json"
+  CONTRAST_ONLY=skills CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$big" "" > "$T/t.json"
+  got="$(jq -c '[.views[] | select(.view == "skills") | ((.render.rowsAt - .render.feedAt) * 10 | round / 10)]' "$T/t.json")"
+  echo "first rows drawn, 1,600-skill feed at 1512, [light, dark] ms: $got" >&2
+  _da_down
+  return "$fails"
 }
 
 # The committed build is the one the sources make: a box serves app/dist as it
