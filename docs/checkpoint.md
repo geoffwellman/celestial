@@ -217,6 +217,7 @@ another's share:
   the time of its latest explanation (or failed one) in its own record. A product
   whose fair share is under one model call's floor still gets that floor when the
   time allows, so the product first in that order always has a chance to be explained.
+  A product's cards are written after every workspace's asks, outside that budget, so one product's card writes cannot take the next product's share.
 - **Fill-in** runs after all workspaces are labelled, on the fill-in slice, product
   by product in the same order of waiting. A product takes part when it has a blank
   card, or an open question whose text has moved since it was last worked out, even

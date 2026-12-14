@@ -1296,7 +1296,7 @@ _checkpoint_pr_url() { # <wsdir> <repo> <pr>
 # the card it is on until the owner answers or drops it; a card withdrawn
 # unanswered does not hold its calls back.
 _checkpoint_questions() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws box open answered input plan labs asks askrows row title dfields id rc=0
+  local wsdir="$1" product="$2" file="$3" ws box open answered input plan labs asks askrows rc=0
   # The ask path's reads (the title, first line, link and media a card needs) run on the EXPLANATION budget, not the
   # labelling deadline: a labelling step always uses up its 60 seconds on outcomes, and a card needs these parts to be filed.
   local _CK_DEADLINE="${_CK_EXPLAIN_UNTIL:-0}" _CK_LATE=""
@@ -1336,8 +1336,50 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   askrows="$(_checkpoint_located "$wsdir" "$file" "$askrows")"
   askrows="$(_checkpoint_diffmedia "$wsdir" "$file" "$askrows")"
   askrows="$(_checkpoint_explained "$wsdir" "$file" "$askrows")"
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
+  _checkpoint_keep_rows "$wsdir" "$product" "$file" "$askrows" || rc=1
+  return "$rc"
+}
+
+# THE ASKS' ROWS, KEPT FOR THE RUN: a product's read and explained rows wait in the run's folder (cards.jsonl), and their
+# cards are filed by _checkpoint_file_cards after every workspace's asks. Filing makes no read and no model call, but it
+# takes time (the card's text, a decision write), and that time must not come out of the next product's explanation budget.
+# Each kept line carries how many cards each call was on when its asks were worked out (under the record's lock), so the
+# filing can tell a card another labelling step filed for the same call in between.
+_checkpoint_keep_rows() { # <wsdir> <product> <file> <rows JSON>
+  local seen
+  [ "$(jq length <<<"$4")" -gt 0 ] || return 0
+  seen="$(_ck_card_counts "$3")" || return 1
+  jq -c --arg w "$1" --arg p "$2" --arg f "$3" --argjson seen "$seen" \
+    '{wsdir: $w, product: $p, file: $f, seen: $seen, rows: .}' <<<"$4" >> "$_CK_RUN/cards.jsonl"
+}
+_ck_card_counts() { # <file> -> {call id: the cards it is on}
+  _checkpoint_all "$1" | jq -cs 'reduce (.[] | select(.kind == "card") | (.calls // [])[].id | tostring) as $i ({}; .[$i] += 1)'
+}
+# THE KEPT ROWS' CARDS (phase 2b of checkpoint_label_all): each kept product's rows are filed (_checkpoint_file_rows).
+_checkpoint_file_cards() {
+  local line rc=0
+  local -a kept=()
+  [ -f "$_CK_RUN/cards.jsonl" ] || return 0
+  mapfile -t kept < "$_CK_RUN/cards.jsonl"
+  for line in "${kept[@]}"; do
+    _checkpoint_locked "$(jq -r .file <<<"$line")" _checkpoint_file_rows "$line" \
+      || { c_warn "cel checkpoint: could not file $(jq -r .product <<<"$line")'s risk cards"; rc=1; }
+  done
+  return "$rc"
+}
+# ONE PRODUCT'S KEPT ROWS, FILED: <one kept line, as _checkpoint_keep_rows wrote it>. Each row with all its parts is filed as
+# its card (_checkpoint_fileable), with the decision written and the card line appended to the product's record. A call
+# that is on more cards now than when its asks were worked out was filed meanwhile by another labelling step: not again.
+_checkpoint_file_rows() { # <kept line JSON>
+  local wsdir product file ws row dfields title id now rc=0
+  local -a rows=()
+  wsdir="$(jq -r .wsdir <<<"$1")" product="$(jq -r .product <<<"$1")" file="$(jq -r .file <<<"$1")"
+  ws="$(ws_name "$wsdir")"
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  now="$(_ck_card_counts "$file")" || return 1
+  mapfile -t rows < <(jq -c --argjson now "$now" '.seen as $s | .rows[] | select(($now[.id | tostring] // 0) <= ($s[.id | tostring] // 0))' <<<"$1")
+  for row in "${rows[@]}"; do
     # A CARD IS FILED WITH ALL ITS PARTS (_checkpoint_fileable): a call without its link, its explanation or, for a PR that changes UI, its screenshots' answer waits, and is asked about again on a later run.
     _checkpoint_fileable "$wsdir" "$row" || continue
     dfields="$(_checkpoint_card "$wsdir" "$product" "$row")" || { rc=1; continue; }
@@ -1348,7 +1390,7 @@ _checkpoint_questions() { # <wsdir> <product> <file>
       --arg ws "$ws" --arg p "$product" --arg t "$title" '
       {kind: "card", id: $id, day: $d, at: $at, workspace: $ws, product: $p, title: $t, why: .why,
        calls: [{id, repo, pr, head, outcome, happened}]}' <<<"$row")" || rc=1
-  done < <(jq -c '.[]' <<<"$askrows")
+  done
   return "$rc"
 }
 
@@ -1381,6 +1423,8 @@ checkpoint_replay() { # <file> [--dry-run]
 #      workspace whose forge never answers takes only its share, and the next one's outcomes are still read this run.
 #   2. ASKS, on the explanation budget (CEL_CHECKPOINT_EXPLAIN_BUDGET seconds from the start of the step, default
 #      120): each workspace's share of it, in turn (_checkpoint_asks_ws), and within a workspace each product's share.
+#      The budget covers an ask's reads and model calls, not its card's writes: the cards are filed after every
+#      workspace's asks (_checkpoint_file_cards), so one product's writes cannot take the next product's share.
 #      A slow forge or git read here cannot cost any workspace its outcomes.
 #   3. FILL-IN: the open cards' blanks and moved cards, product by product, on the fill-in slice (a third of the labelling time,
 #      taken after the asks), or to the end of the explanation budget when the asks left some of it unused. Each product is read
@@ -1447,6 +1491,8 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
     _checkpoint_asks_ws "$wsdir" || rc=1
     i=$(( i + 1 ))
   done
+  # THE KEPT ROWS' CARDS: filed after every workspace's asks, so their writes take none of a product's explanation budget.
+  _checkpoint_file_cards || rc=1
   fill=$(( EPOCHSECONDS + share ))
   [ "$xend" -le "$fill" ] || fill="$xend"
   for wsdir in "$@"; do
@@ -1566,8 +1612,9 @@ _checkpoint_label_ws() { # <wsdir> <deadline epoch>
 }
 
 # One workspace's ASKS (phase 2 of checkpoint_label_all): each product's questions - the labels its outcomes give,
-# the ask rows' titles, links, media, signal locations and explanations, and the cards filed. They read the forge
-# and git and call the explanation model, so they run on the explanation budget, never on the labelling deadline.
+# the ask rows' titles, links, media, signal locations and explanations. They read the forge and git and call the
+# explanation model, so they run on the explanation budget, never on the labelling deadline. The rows are kept for the
+# run, and their cards are filed afterwards (_checkpoint_file_cards).
 # THE WORKSPACE'S BUDGET IS SHARED OUT BY PRODUCT (_ck_share, against the workspace's end in _CK_EXPLAIN_UNTIL): the
 # product that has waited longest for an explanation goes first, and each product gets its fair part of what is left.
 _checkpoint_asks_ws() { # <wsdir>
