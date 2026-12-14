@@ -2580,6 +2580,53 @@ test_risk_explanation_keeps_an_overlong_first_sentence_cut_and_a_sentence_about_
   assert_eq "$(jq -r .explanation <<<"$out")" "The diff adds a refunds table." || { echo "$out"; return 1; }
 }
 
+# A MODEL'S TOUCH IS ONE SHORT LINE, "file - why": the file whole, and the why cut at a clause or a word that fits, never
+# ending on a joining word. "file: why" is read as "file - why". A touch with no file, and one already short, is kept as it is.
+_pt_parse() { # <touch text> -> the touches an answer gives, as JSON
+  local answer
+  answer="$(jq -nc --arg w "$1" '{explanation: "The change adds a rate lookup.", touches: [{kind: "data", what: $w}]}')"
+  jq -nc --arg a "$answer" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse | jq -c .touches
+}
+_pt_check() { # <touch text> -> status 0 when it is one line of at most 101 characters, ending at a word, not on a joining word
+  local t="$1" last
+  [ "${#t}" -le 101 ] || { echo "longer than 101: $t"; return 1; }
+  case "$t" in *…) ;; *) return 0 ;; esac
+  last="${t%…}"; last="${last##* }"
+  case "$last" in and|or|the|of|to|with|each|a|an|in|on|at|by|for|from|that|which|its|is|are) echo "ends on a joining word: $t"; return 1 ;; esac
+  return 0
+}
+test_risk_model_touch_is_one_short_line_ending_at_a_clause() {
+  local long stored out t
+  long="rust/crates/cel-pipeline/src/run.rs: run show/list JSON now exports the run's event log bodies stripped , each step's takes, returns, rules and limits, and each step's output is kept whole, with its rules"
+  out="$(_pt_parse "$long")" || { echo "the answer was refused"; return 1; }
+  t="$(jq -r '.[0].what' <<<"$out")"
+  case "$t" in "rust/crates/cel-pipeline/src/run.rs - "*) ;; *) echo "not file - why: $t"; return 1 ;; esac
+  _pt_check "$t" || return 1
+  assert_eq "$(jq 'length' <<<"$out")" 1 || return 1
+  # The same touch as a stored explanation keeps (the card re-derives it at render time): a 160-character cut from before.
+  stored="rust/crates/cel-pipeline/src/run.rs: run show/list JSON now exports the run's event log bodies stripped , each step's takes, returns, rules and limits, and..."
+  out="$(jq -nc --arg w "$stored" '{row: {floors: [], signals: {}}, touches: [{kind: "data", what: $w}]}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" card | jq -c .touches)" || return 1
+  t="$(jq -r '.[0].what' <<<"$out")"
+  case "$t" in "rust/crates/cel-pipeline/src/run.rs - "*) ;; *) echo "stored touch not re-derived: $t"; return 1 ;; esac
+  _pt_check "$t" || return 1
+  # A touch with no file is kept as it is; a short file touch is read as file - why.
+  assert_eq "$(_pt_parse "the charge helper config" | jq -r '.[0].what')" "the charge helper config" || return 1
+  assert_eq "$(_pt_parse "src/billing/refund.ts: the fee cap" | jq -r '.[0].what')" "src/billing/refund.ts - the fee cap" || return 1
+  # An early clause boundary does not throw the why away: the cut keeps most of the room.
+  t="$(_pt_parse "src/billing/price.ts - changes the price, which every customer on the annual plan pays when their renewal runs at month end and so on" | jq -r '.[0].what')"
+  [ "${#t}" -ge 70 ] || { echo "the why was thrown away at an early clause: $t"; return 1; }
+  _pt_check "$t" || return 1
+  # A setting key or an extensionless file is the head too, and keeps its why.
+  for long in "expo.name - the app name shown on the store page and on every user's home screen after the next store release goes out" \
+              "Dockerfile - installs the toolchain into the base image that every sandbox in every product starts from, which is large"; do
+    t="$(_pt_parse "$long" | jq -r '.[0].what')"
+    case "$t" in "${long%% - *} - "*) ;; *) echo "not head - why: $t"; return 1 ;; esac
+    [ "${#t}" -ge 70 ] || { echo "the why was thrown away: $t"; return 1; }
+    _pt_check "$t" || return 1
+  done
+}
+
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
 # WHOLE ALLOWANCE: the steward labels every workspace, then fills in the open cards' blanks
 # in the time labelling leaves, so one workspace's labelling cannot starve another's blanks.
@@ -2606,6 +2653,122 @@ test_risk_second_workspaces_blank_card_is_filled_when_the_first_labelling_takes_
   assert_eq "$(_bk_count 'widget#88 "Gadget path"')" 1 || { echo "the second workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
   assert_eq "$(_bk_count 'widget#87 "Refund path"')" 1 || { echo "the first workspace's blank card was not filled in"; rm -rf "$T1" "$T2"; return 1; }
   rm -rf "$T1" "$T2"
+}
+
+# THE CARD RENDERS OF A RUN, LOGGED: each render of an open card appends its PR to $T/renders.log and holds for _PA_DELAY
+# seconds first (0 unless a test sets it, to hold the fill-in's window). Installed once per test.
+_pa_watch_renders() {
+  local real
+  real="$(declare -f _checkpoint_card)"
+  eval "${real/_checkpoint_card/_checkpoint_card_plain}"
+  _checkpoint_card() { jq -r .pr <<<"$3" >> "$T/renders.log"; [ -z "${_PA_HOLD:-}" ] || sleep "$(( _CK_DEADLINE - EPOCHSECONDS + 1 ))"; _checkpoint_card_plain "$@"; }
+}
+# THE EXPLANATION A CARD IS MADE FROM CHANGES, so its fingerprint moves: <pr> <explanation>.
+_pa_reexplain() {
+  jq -c --argjson pr "$1" --arg t "$2" 'if .kind == "explanation" and .pr == $pr then .explanation = $t else . end' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv -f -- "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+}
+# THE OWNER'S DECISION UPDATES WRITTEN SO FAR (one per card text that changed).
+_pa_updates() { jq -cR 'fromjson? | select(.kind == "update")' "$(cmd_inbox path --workspace bundled)" 2>/dev/null | wc -l; }
+
+# AN OPEN COMPLETE CARD WHOSE TEXT HAS MOVED IS REDRAWN IN THE FILL-IN WHEN THE LABELLING TAKES ALL ITS TIME: the card is
+# filed on a run with time; its explanation then changes (its fingerprint moves), and the next run's outcomes use the whole
+# labelling deadline, so only the fill-in can redraw it. The owner's card then says the new explanation.
+test_risk_moved_open_card_is_redrawn_in_the_fill_in_when_labelling_takes_all_its_time() {
+  _nd_ws
+  local floors updates
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  _pa_reexplain 87 "Adds a dark colour scheme to the settings page."
+  updates="$(_pa_updates)"
+  _checkpoint_outcomes() { while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 12))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "settings page" \
+    || { echo "the moved card was not redrawn: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_pa_updates)" $((updates + 1)) || { echo "the redraw wrote no decision update"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RUN WITH A GENEROUS DEADLINE REDRAWS A MOVED CARD, with no explanation budget at all: the labelling's own time (and the
+# fill-in slice taken from it) is what does it. Guards the step's deadline: a run that lost it had no time anywhere, and redrew
+# nothing.
+test_risk_moved_open_card_is_redrawn_on_the_labelling_time_alone() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  _pa_reexplain 87 "Adds a dark colour scheme to the settings page."
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "settings page" \
+    || { echo "a run with a 60 s deadline redrew nothing: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OPEN CARD WHOSE FINGERPRINT HAS NOT MOVED IS NOT RENDERED AGAIN: after two runs with time (the card is filed and its
+# fingerprint kept), a third run renders nothing and writes no decision update.
+test_risk_open_card_whose_fingerprint_has_not_moved_is_not_rendered_again() {
+  _nd_ws
+  local floors box before
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  _pa_watch_renders
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  : > "$T/renders.log"
+  before="$(_pa_updates)"
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_eq "$(wc -l < "$T/renders.log")" 0 || { echo "an unchanged card was rendered: $(paste -sd, "$T/renders.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(_pa_updates)" "$before" || { echo "an unchanged card wrote a decision update"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE STALE CARDS THE FILL-IN LEAVES ARE REDRAWN FIRST ON THE NEXT RUN: three complete open cards whose text has moved, and a
+# fill-in with time for one render. The product's fill-in deadline is set as checkpoint_label_all sets it (_CK_DEADLINE), and each
+# render holds until that deadline (_PA_HOLD), so the first render takes the whole window. The card one run redraws is not the one
+# the next run reaches first: when it moves again, the next run redraws one of the other two.
+test_risk_stale_cards_the_fill_in_leaves_are_redrawn_first_on_the_next_run() {
+  _nd_ws
+  local floors pr first next file rows
+  local -a r1=() r2=()
+  file="$T/.cel/checkpoint/bundle.jsonl"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  for pr in 87 88 89; do _rk_call "$pr" 2026-12-06T10:00:00Z block "$floors"; _nd_outcome "$pr" land "landed unchanged" true; done
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."},{"number":88,"title":"Gadget path","state":"OPEN","body":"Gadgets."},{"number":89,"title":"Dial path","state":"OPEN","body":"Dials."}]'
+  _nd_seed_explanations
+  _pa_watch_renders
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_eq "$(_bk_open | jq length)" 3 || { echo "the three cards were not filed"; rm -rf "$T"; return 1; }
+  for pr in 87 88 89; do _pa_reexplain "$pr" "Adds a dark colour scheme to the settings page."; done
+  _PA_HOLD=1
+  : > "$T/renders.log"
+  rows="$(_checkpoint_blank_rows "$T" bundle "$file")" || { rm -rf "$T"; return 1; }
+  _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + 6 )) _checkpoint_backfill "$T" bundle "$file" blanks "$rows" || true
+  mapfile -t r1 < "$T/renders.log"
+  assert_eq "${#r1[@]}" 1 || { echo "the first run's fill-in rendered: ${r1[*]:-nothing}"; rm -rf "$T"; return 1; }
+  first="${r1[0]}"
+  _pa_reexplain "$first" "Adds a dark colour scheme, a third wording."
+  : > "$T/renders.log"
+  rows="$(_checkpoint_blank_rows "$T" bundle "$file")" || { rm -rf "$T"; return 1; }
+  _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + 6 )) _checkpoint_backfill "$T" bundle "$file" blanks "$rows" || true
+  mapfile -t r2 < "$T/renders.log"
+  assert_eq "${#r2[@]}" 1 || { echo "the next run's fill-in rendered: ${r2[*]:-nothing}"; rm -rf "$T"; return 1; }
+  next="${r2[0]}"
+  [ "$next" != "$first" ] || { echo "the card redrawn last run was redrawn again before the others (PR $first)"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # A PR OUTSIDE THE LIST READ GETS ITS TITLE AND FIRST LINE FROM ITS OWN VIEW: the forge's

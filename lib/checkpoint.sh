@@ -1035,8 +1035,8 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
 }
 
-# THE OPEN CARDS' ROTATION, beside the record (.cards-checked.json): seq, the number
-# of runs that read for open cards, and per card the run that last tried it.
+# THE OPEN CARDS' ROTATION, beside the record (.cards-checked.json): seq, a counter that goes up once for each pass that tried
+# an open card (a read or a redraw; a run can count twice), and per card the seq of the pass that last tried it.
 _checkpoint_tried_read() { # <wsdir> -> {seq, cards}
   local out
   out="$(jq -c 'select(type == "object" and (.cards | type) == "object")' "$(checkpoint_dir "$1")/.cards-checked.json" 2>/dev/null)" || out=""
@@ -1080,6 +1080,47 @@ _checkpoint_fps() { # <salt> <rows JSON> -> "fingerprint<TAB>card id" per row
         read -r h _ < <(printf '%s' "$canon" | sha256sum)
         printf '%s\t%s\n' "$h" "$cid"
       done
+}
+
+# THE SALT A FINGERPRINT IS KEPT UNDER: the product, the workspace, its routing and the hashes of the rule files that word a
+# card. A change to any of them moves every open card's fingerprint.
+_checkpoint_salt() { # <wsdir> <product> -> the salt
+  local ws route lh eh
+  ws="$(ws_name "$1")"
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  route="$(_decide_route "$ws" checkpoint owner)"
+  read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
+  read -r eh _ < <(cat "$CEL_ROOT/tools/checkpoint/explain.py" "$CEL_ROOT/tools/checkpoint/checkpoint.py" \
+    "$CEL_ROOT/tools/release/hygiene.py" | sha256sum)
+  printf '%s|%s|%s|%s|%s' "$2" "$ws" "$route" "$lh" "$eh"
+}
+# THE RENDERS A RUN HAS TRIED, noted in the run's folder: a card one phase rendered (or tried to) is not rendered again by
+# another phase of the same run, whether that render worked or not.
+_ck_render_noted() { [ -z "${_CK_RUN:-}" ] || printf '%s\n' "$1" >> "$_CK_RUN/rendered"; }
+_ck_renders_tried() { # -> the card ids this run has tried to render, a JSON array
+  if [ -n "${_CK_RUN:-}" ] && [ -f "$_CK_RUN/rendered" ]; then jq -Rsc 'split("\n") | map(select(. != ""))' "$_CK_RUN/rendered"
+  else printf '[]'; fi
+}
+# THE OPEN CARDS WHOSE TEXT MAY HAVE MOVED, in the order given (least recently tried first): the rows that are not blank, whose
+# fingerprint differs from the one kept for the card, and that no render of this run has tried. The fingerprint is worked out
+# from the rows' file records (the enrichment a render reads: nothing from the forge, git or the model). Each comes back as
+# {fingerprint, row}, the row as a render takes it.
+_checkpoint_moved() { # <wsdir> <product> <file> <rows JSON> -> [{fingerprint, row}]
+  local wsdir="$1" product="$2" file="$3" nb salt fps kept
+  nb="$(jq -c '[.[] | select(.blank != true)]' <<<"$4")"
+  [ "$(jq length <<<"$nb")" -gt 0 ] || { printf '[]'; return 0; }
+  nb="$(_checkpoint_titled "$wsdir" "$file" "$nb" noread)"
+  nb="$(_checkpoint_located "$wsdir" "$file" "$nb" noread)"
+  nb="$(_checkpoint_diffmedia "$wsdir" "$file" "$nb" noread)"
+  nb="$(_checkpoint_explained "$wsdir" "$file" "$nb" noexplain)"
+  salt="$(_checkpoint_salt "$wsdir" "$product")"
+  fps="$(_checkpoint_fps "$salt" "$nb" | jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {key: .[1], value: .[0]}) | from_entries')"
+  kept="$(_checkpoint_tried_read "$wsdir" | jq -c '.rendered // {}')"
+  jq -c --argjson f "$fps" --argjson k "$kept" --argjson done "$(_ck_renders_tried)" '
+    map(. as $r | ($f[$r.card_id]) as $fp
+      | select(($done | index($r.card_id)) == null and $k[$r.card_id] != $fp)
+      | {fingerprint: $fp, row: $r})' <<<"$nb"
 }
 
 # ONE OPEN CARD WORKED OUT AGAIN: where its text differs, the question is updated under
@@ -1134,27 +1175,26 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON; status 1 whe
                      or ((.facts.ui == true) and ((($t[$pk] // {}) | (has("url") and has("media"))) | not)))})' <<<"$rows"
 }
 
-# THE OPEN CARDS' BLANKS AND THE OPEN CARDS WORKED OUT AGAIN, IN TWO MODES (checkpoint_label_all).
-# "plain" works out again the open cards whose text is made from something that has changed since
-# it was last worked out (the fingerprint kept in .cards-checked.json as "rendered"), within the
-# labelling's time: an unchanged card costs no process. "blanks" fills in the open cards filed
-# with a blank: a card whose PR's title, first line or signal locations could not be read says so,
-# and nothing went back to it. It reads for at most five open cards a product a run
-# (_CK_BACKFILL_CARDS, the bound on what one run spends on the forge and on git; each read is made
-# only while the step's deadline lasts), the least recently tried first, so a card that cannot be
-# read never holds back the rest. Only a product with a blank takes time in this mode. A question
-# the owner has answered is not open, so it is never touched.
+# THE OPEN CARDS' BLANKS AND THE OPEN CARDS WORKED OUT AGAIN, IN TWO MODES (checkpoint_label_all). "plain" works out again the
+# open cards whose text has moved (_checkpoint_moved: the fingerprint kept in .cards-checked.json as "rendered" no longer
+# matches), within the labelling's time: an unchanged card costs no process. "blanks" is the fill-in: it fills in the open cards
+# filed with a blank (a card whose PR's title, first line or signal locations could not be read says so, and nothing went back
+# to it), reading for at most five a product a run (_CK_BACKFILL_CARDS, the bound on what one run spends on the forge and on git;
+# each read is made only while the step's deadline lasts), the least recently tried first. Then it works out again the moved
+# cards the labelling did not reach, least recently tried first, while the step's deadline lasts. A card a render of the run
+# has tried is not rendered again in it, and a render is a try, as a read is, so the cards left over are first on the next run.
+# A question the owner has answered is not open, so it is never touched.
 _CK_BACKFILL_CARDS=5
 # THE EXPLANATIONS ONE LABELLING RUN ASKS THE MODEL FOR (at most this many, each within the step's
 # deadline), and the diff a prompt carries, in bytes: the rest is said cut.
 _CK_EXPLAIN_PER_RUN=5
 _CK_EXPLAIN_MAX_DIFF=98304
-_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them>
+_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them> [moved JSON]
   local mode="$4"
-  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt row blank seq newchk newrend lh eh
-  local rc=0 n=0 readj plainj i cid fp
-  local -a reads=() plain=() readids=() rrows rfps prows pfps
-  local -A rendered=() fresh=()
+  local wsdir="$1" product="$2" file="$3" ws open chk rows row salt moved newchk newrend seq
+  local rc=0 n=0 i cid fp readj
+  local -a reads=() touched=() rrows rfps mrows
+  local -A fresh=()
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -1162,63 +1202,61 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
   chk="$(_checkpoint_tried_read "$wsdir")"
   # The rows are read once, by the caller; only those whose card is still open are worked on here (under the lock).
   rows="$(jq -c --argjson open "$open" '[.[] | select($open[.card_id] != null)]' <<<"$5")"
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    blank="$(jq -r .blank <<<"$row")"
-    # A blank card this run does not read is left alone: it keeps the text its last
-    # attempt wrote (worked out again now, an attempted read would read "not read yet").
-    if [ "$blank" = true ]; then
-      if [ "$mode" = blanks ] && [ "$n" -lt "$_CK_BACKFILL_CARDS" ] && [ -z "${_CK_LATE:-}" ] \
-         && [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
-        reads+=("$row")
-        n=$((n + 1))
-      fi
-    elif [ "$mode" = plain ]; then
-      plain+=("$row")
-    fi
-  done < <(jq -c '.[]' <<<"$rows")
+  # The fill-in reads the blanks: at most _CK_BACKFILL_CARDS, each only while the deadline lasts. A blank card this run does not
+  # read is left alone: it keeps the text its last attempt wrote (worked out again now, an attempted read would read "not read yet").
+  if [ "$mode" = blanks ]; then
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      [ "$(jq -r .blank <<<"$row")" = true ] || continue
+      { [ "$n" -lt "$_CK_BACKFILL_CARDS" ] && [ -z "${_CK_LATE:-}" ] && [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; } || continue
+      reads+=("$row")
+      n=$((n + 1))
+    done < <(jq -c '.[]' <<<"$rows")
+  fi
   readj="$(printf '%s\n' "${reads[@]}" | jq -sc .)"
-  plainj="$(printf '%s\n' "${plain[@]}" | jq -sc .)"
-  readj="$(_checkpoint_titled "$wsdir" "$file" "$readj")"
-  readj="$(_checkpoint_located "$wsdir" "$file" "$readj")"
-  readj="$(_checkpoint_diffmedia "$wsdir" "$file" "$readj")"
-  readj="$(_checkpoint_explained "$wsdir" "$file" "$readj")"
-  plainj="$(_checkpoint_titled "$wsdir" "$file" "$plainj" noread)"
-  plainj="$(_checkpoint_located "$wsdir" "$file" "$plainj" noread)"
-  plainj="$(_checkpoint_diffmedia "$wsdir" "$file" "$plainj" noread)"
-  plainj="$(_checkpoint_explained "$wsdir" "$file" "$plainj" noexplain)"
-  route="$(_decide_route "$ws" checkpoint owner)"
-  read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
-  read -r eh _ < <(cat "$CEL_ROOT/tools/checkpoint/explain.py" "$CEL_ROOT/tools/checkpoint/checkpoint.py" \
-    "$CEL_ROOT/tools/release/hygiene.py" | sha256sum)
-  salt="$product|$ws|$route|$lh|$eh"
-  while IFS=$'\t' read -r cid fp; do rendered[$cid]=$fp; done \
-    < <(jq -r '(.rendered // {}) | to_entries[] | "\(.key)\t\(.value)"' <<<"$chk")
-  # Every card read this run is worked out (the reads are bounded above). A plain card is
-  # worked out only where its fingerprint has moved, and not once the deadline has passed.
+  if [ "${#reads[@]}" -gt 0 ]; then
+    readj="$(_checkpoint_titled "$wsdir" "$file" "$readj")"
+    readj="$(_checkpoint_located "$wsdir" "$file" "$readj")"
+    readj="$(_checkpoint_diffmedia "$wsdir" "$file" "$readj")"
+    readj="$(_checkpoint_explained "$wsdir" "$file" "$readj")"
+  fi
+  salt="$(_checkpoint_salt "$wsdir" "$product")"
+  # Every card read this run is worked out (the reads are bounded above).
   mapfile -t rrows < <(jq -c '.[]' <<<"$readj")
   mapfile -t rfps < <(_checkpoint_fps "$salt" "$readj")
   for i in "${!rrows[@]}"; do
     fp="${rfps[i]%%$'\t'*}" cid="${rfps[i]#*$'\t'}"
-    readids+=("$cid")
+    _ck_render_noted "$cid"
     if _checkpoint_render_card "$wsdir" "$product" "$ws" "$open" "${rrows[i]}"; then fresh[$cid]=$fp; else rc=1; fi
+    touched+=("$cid")
   done
-  mapfile -t prows < <(jq -c '.[]' <<<"$plainj")
-  mapfile -t pfps < <(_checkpoint_fps "$salt" "$plainj")
-  for i in "${!prows[@]}"; do
-    fp="${pfps[i]%%$'\t'*}" cid="${pfps[i]#*$'\t'}"
-    if [ "${rendered[$cid]:-}" = "$fp" ]; then fresh[$cid]=$fp; continue; fi
+  # The cards whose text has moved, each worked out again while the deadline lasts. Worked out after the reads, so they see
+  # what the reads wrote; a product the fill-in took for its moved cards alone brings the set its planning worked out (the
+  # reads, of blanks only, cannot change it). A card the deadline does not reach keeps its fingerprint, so it is first in
+  # line on the next run.
+  moved="[]"
+  if [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
+    if [ -n "${6:-}" ]; then moved="$(jq -c --argjson open "$open" '[.[] | select($open[.row.card_id] != null)]' <<<"$6")"
+    else moved="$(_checkpoint_moved "$wsdir" "$product" "$file" "$rows")" || { rc=1; moved="[]"; }
+    fi
+  fi
+  mapfile -t mrows < <(jq -c '.[]' <<<"$moved")
+  for row in "${mrows[@]}"; do
     [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ] || break
-    if _checkpoint_render_card "$wsdir" "$product" "$ws" "$open" "${prows[i]}"; then fresh[$cid]=$fp; else rc=1; fi
+    fp="$(jq -r .fingerprint <<<"$row")"
+    cid="$(jq -r .row.card_id <<<"$row")"
+    _ck_render_noted "$cid"
+    if _checkpoint_render_card "$wsdir" "$product" "$ws" "$open" "$(jq -c .row <<<"$row")"; then fresh[$cid]=$fp; else rc=1; fi
+    touched+=("$cid")
   done
-  # The fingerprints kept: those of open cards (a card answered or withdrawn drops out), with this run's.
+  # The fingerprints kept: those of open cards (a card answered or withdrawn drops out), with this run's renders.
   newrend="$(for cid in "${!fresh[@]}"; do printf '%s\t%s\n' "$cid" "${fresh[$cid]}"; done \
     | jq -Rsc --argjson o "$open" --argjson old "$(jq -c '.rendered // {}' <<<"$chk")" '
         (split("\n") | map(select(. != "") | split("\t") | {(.[0]): .[1]}) | add // {}) as $new
         | ($old | with_entries(select(.key as $k | $o | has($k)))) + $new')"
-  if [ "${#readids[@]}" -gt 0 ]; then seq="$(( $(jq -r '.seq // 0' <<<"$chk") + 1 ))"; else seq="$(jq -r '.seq // 0' <<<"$chk")"; fi
+  if [ "${#touched[@]}" -gt 0 ]; then seq="$(( $(jq -r '.seq // 0' <<<"$chk") + 1 ))"; else seq="$(jq -r '.seq // 0' <<<"$chk")"; fi
   newchk="$(jq -c --argjson s "$seq" --argjson rend "$newrend" \
-    --argjson ids "$(printf '%s\n' "${readids[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" '
+    --argjson ids "$(printf '%s\n' "${touched[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" '
       (if ($ids | length) > 0 then .seq = $s | reduce $ids[] as $i (.; .cards[$i] = $s) else . end)
       | .rendered = $rend' <<<"$chk")"
   [ "$newchk" = "$chk" ] || _checkpoint_tried_write "$wsdir" "$newchk" || rc=1
@@ -1344,15 +1382,16 @@ checkpoint_replay() { # <file> [--dry-run]
 #   2. ASKS, on the explanation budget (CEL_CHECKPOINT_EXPLAIN_BUDGET seconds from the start of the step, default
 #      120): each workspace's share of it, in turn (_checkpoint_asks_ws), and within a workspace each product's share.
 #      A slow forge or git read here cannot cost any workspace its outcomes.
-#   3. FILL-IN: the open cards' blanks, product by product, on the fill-in slice (a third of the labelling time, taken
-#      after the asks), or to the end of the explanation budget when the asks left some of it unused. Each product is
-#      read once (_checkpoint_blank_rows), and the products with a blank are filled in the one waiting longest first,
-#      each given its share of what is left.
+#   3. FILL-IN: the open cards' blanks and moved cards, product by product, on the fill-in slice (a third of the labelling time,
+#      taken after the asks), or to the end of the explanation budget when the asks left some of it unused. Each product is read
+#      once (_checkpoint_blank_rows). The products with a blank, or with a card whose text has moved, are filled in the one
+#      waiting longest first, each given its share of what is left; within a product, its blanks are read first, then its moved
+#      cards are worked out again.
 # The explanations a run asks the model for are counted over the whole run, across these subshells (_CK_EXPLAIN_PER_RUN).
 # The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
 # already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
-  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows ws rc=0
+  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows ws moved rc=0
   local -a todo=() prot=()
   shift
   n=$#
@@ -1423,16 +1462,25 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
         rc=1
         continue
       fi
-      [ "$(jq '[.[] | select(.blank)] | length' <<<"$rows")" -gt 0 ] || continue
-      todo+=("$last"$'\t'"$wsdir"$'\t'"$p"$'\t'"$file"$'\t'"$rows")
+      # A product with a blank is filled in. One without joins the fill-in when a card's text has moved (_checkpoint_moved: the
+      # same rows, not read again, and no card a render of this run has tried), worked out only while the fill-in has time,
+      # and that set goes on to the fill-in so it is not worked out twice.
+      moved=""
+      if [ "$(jq '[.[] | select(.blank)] | length' <<<"$rows")" -eq 0 ]; then
+        [ "$(( fill - EPOCHSECONDS ))" -gt 0 ] || continue
+        moved="$(_checkpoint_moved "$wsdir" "$p" "$file" "$rows")" \
+          || { c_warn "cel checkpoint: could not tell which of $p's open risk cards in $ws have changed"; rc=1; continue; }
+        [ "$(jq length <<<"$moved")" -gt 0 ] || continue
+      fi
+      todo+=("$last"$'\t'"$wsdir"$'\t'"$p"$'\t'"$file"$'\t'"$rows"$'\t'"$moved")
     done
   done
   if [ "${#todo[@]}" -gt 0 ]; then mapfile -t todo < <(printf '%s\n' "${todo[@]}" | sort -s -t $'\t' -k1,1n); fi
   for i in "${!todo[@]}"; do
-    IFS=$'\t' read -r last wsdir p file rows <<<"${todo[i]}"
+    IFS=$'\t' read -r last wsdir p file rows moved <<<"${todo[i]}"
     per="$(_ck_share $(( fill - EPOCHSECONDS )) $(( ${#todo[@]} - i )))"
     _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + per )) _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + per ))
-    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks "$rows" \
+    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks "$rows" "$moved" \
       || { c_warn "cel checkpoint: could not fill in $p's open risk cards"; rc=1; }
   done
   rm -rf -- "$_CK_RUN"; _CK_RUN=""
