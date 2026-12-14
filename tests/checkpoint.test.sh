@@ -1128,6 +1128,27 @@ test_label_outcome_reads_the_forge_and_a_revert_in_git() {
   rm -rf "$T"
 }
 
+# ONE LABELLING RUN FETCHES A REPO'S BASE ONCE: three calls on widget's main have merged, and each outcome reads git for a
+# revert and a hot fix. The run fetches main once, not once a read.
+test_label_outcomes_fetch_each_base_once_a_run() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  local W="$T/work" f="$T/.cel/checkpoint/bundle.jsonl" call n
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  call="$(head -n 1 "$f")"
+  for n in 8 9; do jq -c --argjson n "$n" '.pr = $n | .id = "widget#\($n)@" + .head' <<<"$call" >> "$f"; done
+  git -C "$W" checkout -q main && git -C "$W" merge -q --squash feature && git -C "$W" commit -qm "change (#7)"
+  git -C "$W" push -q "$T/origin.git" main
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  eval "$(declare -f _ck_git | sed '1s/^_ck_git /_ck_real_git /')"
+  _ck_git() { [ "$2" != fetch ] || printf '%s\n' "$*" >> "$T/fetches"; _ck_real_git "$@"; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s '[.[] | select(.kind == "outcome") | .outcome] | join(" ")')" "land land land" \
+    || { echo "the three outcomes were not read"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'refs/cel/checkpoint/labels/main' "$T/fetches")" 1 \
+    || { echo "main was fetched more than once: $(cat "$T/fetches")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A LATER HEAD LANDED: the call was on the first head; the PR merged at the
 # second. Ask.
 test_label_outcome_is_ask_when_a_later_head_landed() {
