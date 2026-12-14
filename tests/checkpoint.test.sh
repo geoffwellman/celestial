@@ -3660,6 +3660,47 @@ test_risk_asks_give_each_product_its_share_of_the_workspace_window() {
   rm -rf "$T"
 }
 
+# TWO LABELLING STEPS AT ONCE FILE ONE CARD FOR A CALL: a step works out its asks under the record's lock and files their
+# cards after every workspace's asks, under the lock again. Here the first step to reach its filing waits six seconds, so
+# the other works out its asks in between, finds no card yet, and files first; the waiting step then sees that card and
+# files none.
+test_risk_two_labelling_steps_at_once_file_one_card_per_call() {
+  _nd_ws
+  local a b
+  _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
+  eval "$(declare -f _checkpoint_file_cards | sed '1s/^_checkpoint_file_cards /_ck_real_file_cards /')"
+  _checkpoint_file_cards() { ! mkdir "$T/first-filing" 2>/dev/null || sleep 6; _ck_real_file_cards "$@"; }
+  checkpoint_label_tick "$T" >/dev/null 2>&1 & a=$!
+  sleep 0.3
+  checkpoint_label_tick "$T" >/dev/null 2>&1 & b=$!
+  wait "$a"; wait "$b"
+  assert_eq "$(jq -c 'select(.kind == "card")' "$T/.cel/checkpoint/lone.jsonl" | wc -l)" 1 \
+    || { echo "the call was not on exactly one card"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE FILL-IN READS EACH PRODUCT'S OPEN CARDS ONCE AND PASSES THEM ON: two products' open cards lack their explanations.
+# In one run the fill-in reads each product's rows once (_checkpoint_blank_rows), and filling them in
+# (_checkpoint_backfill) reads neither the rows nor the record again.
+test_risk_fill_in_reads_each_products_open_cards_once_and_passes_them_on() {
+  _nd_ws
+  _fi_call "$T/.cel/checkpoint/bundle.jsonl" 71 "Bundle change" "Changes a thing." "$(_fi_money)"
+  _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  _fi_unexplain "$T/.cel/checkpoint/bundle.jsonl" "$T/.cel/checkpoint/lone.jsonl"
+  _fi_slow_explainer 0; : > "$T/explain.log"; : > "$T/rows.log"
+  eval "$(declare -f _checkpoint_blank_rows | sed '1s/^_checkpoint_blank_rows /_ck_real_blank_rows /')"
+  eval "$(declare -f _checkpoint_all | sed '1s/^_checkpoint_all /_ck_real_all /')"
+  _checkpoint_blank_rows() { printf '%s %s\n' "${FUNCNAME[1]}" "$2" >> "$T/rows.log"; _ck_real_blank_rows "$@"; }
+  _checkpoint_all() { [ "${FUNCNAME[1]}" != _checkpoint_backfill ] || echo "record $1" >> "$T/rows.log"; _ck_real_all "$@"; }
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  [ "$(_fi_requests | wc -l)" -ge 2 ] || { echo "the fill-in explained no card: $(_fi_requests | paste -sd, -)"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^checkpoint_label_all bundle$' "$T/rows.log")" 1 || { echo "bundle's rows: $(cat "$T/rows.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^checkpoint_label_all lone$' "$T/rows.log")" 1 || { echo "lone's rows: $(cat "$T/rows.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c -E '^(_checkpoint_backfill |record )' "$T/rows.log")" 0 || { echo "the fill-in read again: $(cat "$T/rows.log")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE FILL-IN'S TIME IS SHARED OUT BY PRODUCT, THE LONGEST WAITING FIRST: five open cards of the first product and one of
 # the second lack their explanations, and the fill-in has sixteen seconds, four per model call. The first product gets its
 # share (half) and the second product's card is still explained in the same run. The first request is the first

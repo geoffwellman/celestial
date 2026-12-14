@@ -1343,9 +1343,17 @@ _checkpoint_questions() { # <wsdir> <product> <file>
 # THE ASKS' ROWS, KEPT FOR THE RUN: a product's read and explained rows wait in the run's folder (cards.jsonl), and their
 # cards are filed by _checkpoint_file_cards after every workspace's asks. Filing makes no read and no model call, but it
 # takes time (the card's text, a decision write), and that time must not come out of the next product's explanation budget.
+# Each kept line carries how many cards each call was on when its asks were worked out (under the record's lock), so the
+# filing can tell a card another labelling step filed for the same call in between.
 _checkpoint_keep_rows() { # <wsdir> <product> <file> <rows JSON>
+  local seen
   [ "$(jq length <<<"$4")" -gt 0 ] || return 0
-  jq -c --arg w "$1" --arg p "$2" --arg f "$3" '{wsdir: $w, product: $p, file: $f, rows: .}' <<<"$4" >> "$_CK_RUN/cards.jsonl"
+  seen="$(_ck_card_counts "$3")" || return 1
+  jq -c --arg w "$1" --arg p "$2" --arg f "$3" --argjson seen "$seen" \
+    '{wsdir: $w, product: $p, file: $f, seen: $seen, rows: .}' <<<"$4" >> "$_CK_RUN/cards.jsonl"
+}
+_ck_card_counts() { # <file> -> {call id: the cards it is on}
+  _checkpoint_all "$1" | jq -cs 'reduce (.[] | select(.kind == "card") | (.calls // [])[].id | tostring) as $i ({}; .[$i] += 1)'
 }
 # THE KEPT ROWS' CARDS (phase 2b of checkpoint_label_all): each kept product's rows are filed (_checkpoint_file_rows).
 _checkpoint_file_cards() {
@@ -1360,15 +1368,17 @@ _checkpoint_file_cards() {
   return "$rc"
 }
 # ONE PRODUCT'S KEPT ROWS, FILED: <one kept line, as _checkpoint_keep_rows wrote it>. Each row with all its parts is filed as
-# its card (_checkpoint_fileable), with the decision written and the card line appended to the product's record.
+# its card (_checkpoint_fileable), with the decision written and the card line appended to the product's record. A call
+# that is on more cards now than when its asks were worked out was filed meanwhile by another labelling step: not again.
 _checkpoint_file_rows() { # <kept line JSON>
-  local wsdir product file ws row dfields title id rc=0
+  local wsdir product file ws row dfields title id now rc=0
   local -a rows=()
   wsdir="$(jq -r .wsdir <<<"$1")" product="$(jq -r .product <<<"$1")" file="$(jq -r .file <<<"$1")"
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  mapfile -t rows < <(jq -c '.rows[]' <<<"$1")
+  now="$(_ck_card_counts "$file")" || return 1
+  mapfile -t rows < <(jq -c --argjson now "$now" '.seen as $s | .rows[] | select(($now[.id | tostring] // 0) <= ($s[.id | tostring] // 0))' <<<"$1")
   for row in "${rows[@]}"; do
     # A CARD IS FILED WITH ALL ITS PARTS (_checkpoint_fileable): a call without its link, its explanation or, for a PR that changes UI, its screenshots' answer waits, and is asked about again on a later run.
     _checkpoint_fileable "$wsdir" "$row" || continue
