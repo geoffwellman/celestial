@@ -656,10 +656,7 @@ _checkpoint_revert() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
   git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || return 1
   e="$(date -u -d "$5" +%s 2>/dev/null)" || return 1
   ref="refs/cel/checkpoint/labels/$base"
-  if [ -z "${_CK_FETCHED["$repodir $base"]:-}" ]; then
-    _ck_git "$repodir" fetch -q --no-tags origin "+refs/heads/$base:$ref" 2>/dev/null || { _ck_late "$?"; return; }
-    _CK_FETCHED["$repodir $base"]=1
-  fi
+  _ck_fetch_base "$repodir" "$base" || return
   cands="$(_ck_git "$repodir" log --first-parent -F --grep="(#$num)" --format=%H \
     --since="$(_ck_gitdate $((e - 86400)))" --until="$(_ck_gitdate $((e + 86400)))" "$ref" 2>/dev/null)" || return 1
   alt="$(printf '%s\n' "$head" $cands | grep -E '^[0-9a-f]{40}$' | sort -u | paste -sd'|')"
@@ -717,10 +714,7 @@ _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
   git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || return 1
   e="$(date -u -d "$5" +%s 2>/dev/null)" || return 1
   ref="refs/cel/checkpoint/labels/$base"
-  if [ -z "${_CK_FETCHED["$repodir $base"]:-}" ]; then
-    _ck_git "$repodir" fetch -q --no-tags origin "+refs/heads/$base:$ref" 2>/dev/null || { _ck_late "$?"; return; }
-    _CK_FETCHED["$repodir $base"]=1
-  fi
+  _ck_fetch_base "$repodir" "$base" || return
   land="$(_ck_git "$repodir" log --first-parent -F --grep="(#$num)" --format=%H \
     --since="$(_ck_gitdate $((e - 86400)))" --until="$(_ck_gitdate $((e + 86400)))" "$ref" 2>/dev/null | head -n 1)" || return 1
   [ -n "$land" ] || { printf 'null'; return 0; }
@@ -741,6 +735,20 @@ _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
   done < <(_ck_git "$repodir" log --first-parent --format='%x1e%H%x1f%cI%x1f%s%x1f%b' \
     --since="$(_ck_gitdate $((e + 1)))" --until="$(_ck_gitdate $((e + 14 * 86400)))" "$ref" 2>/dev/null)
   printf 'null'
+}
+# THE BASE, FETCHED ONCE A RUN: to refs/cel/checkpoint/labels/<base>, unless _CK_FETCHED says this run has it. The revert and
+# hot-fix reads run in subshells, so a mark they set is lost; _checkpoint_outcomes fetches in its own shell first, and its
+# mark is what they inherit. A fetch that fails is marked too, so the run's later reads fail at once (git cannot say)
+# instead of fetching again; one that ran out of time is not (status 2, and the caller stops asking).
+_ck_fetch_base() { # <repodir> <base>
+  local rc=0
+  case "${_CK_FETCHED["$1 $2"]:-}" in 1) return 0 ;; failed) return 1 ;; esac
+  _ck_git "$1" fetch -q --no-tags origin "+refs/heads/$2:refs/cel/checkpoint/labels/$2" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) _CK_FETCHED["$1 $2"]=1 ;;
+    124|137) return 2 ;;
+    *) _CK_FETCHED["$1 $2"]=failed; return 1 ;;
+  esac
 }
 # A read's status: 2 when `timeout` ended it (124, or 137 after its KILL), else 1.
 _ck_late() { case "$1" in 124|137) return 2 ;; *) return 1 ;; esac; }
@@ -766,7 +774,7 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 # ends the loop - a forge that is down is not asked thirty more times.
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
-  local seen item f call prior out at left rc=0 ok=0 checked='{}'
+  local seen item f call prior out at left base rc=0 ok=0 checked='{}'
   _CK_LATE=""
   local -A add=()
   seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
@@ -784,6 +792,19 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
     fi
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
     checked="$(jq -c --arg id "$(jq -r .id <<<"$call")" --argjson t "$EPOCHSECONDS" '.[$id] = $t' <<<"$checked")"
+    ok=0
+    # The call's base is fetched here, in this shell, so the mark holds for every later call and for the subshells
+    # checkpoint_outcome reads in. A call with no base on record (its PR names it) fetches in checkpoint_outcome.
+    base="$(jq -r '.base // ""' <<<"$call")"
+    if [ -n "$base" ]; then
+      CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
+        _ck_fetch_base "$wsdir/repos/$(jq -r .repo <<<"$call")" "$base" || ok=$?
+    fi
+    if [ "$ok" = 2 ]; then
+      c_warn "cel checkpoint: a forge or git read ran out of time - no more outcomes this time"
+      _CK_LATE=1
+      break
+    fi
     ok=0
     out="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
       CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
