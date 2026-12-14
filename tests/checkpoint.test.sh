@@ -3779,6 +3779,21 @@ test_risk_a_signal_located_only_in_a_fixture_is_not_a_touch() {
   assert_eq "$(jq -c '[.touches, .unplaced]' <<<"$out")" '[[],false]' || { echo "$out"; return 1; }
 }
 
+# ONLY PATHS ARE READ AS TESTS, FAKES OR FIXTURES: a sentence about a fake or a fixture is about the change and stands; a
+# file whose name merely contains the letters (prefixture.ts) is not a fixture; a fixture file still is. A build or
+# platform file (build.gradle, config.plist, main.tf) is a path, so a touch that is only one is dropped.
+test_risk_touches_read_fakes_and_fixtures_only_in_paths_and_know_build_files() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  ans='{"explanation": "The change swaps the gateway.", "touches": [{"kind":"money","what":"removes the test fixture bypass in billing.ts so real charges run"},{"kind":"money","what":"replaces the fake payment gateway with the real Stripe client"},{"kind":"settings","what":"src/prefixture.ts sets the retry"},{"kind":"settings","what":"src/pay.fixture.ts sets the retry"},{"kind":"deploy","what":"android/app build.gradle"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[] | .what]' <<<"$out")" '["removes the test fixture bypass in billing.ts so real charges run","replaces the fake payment gateway with the real Stripe client","src/prefixture.ts sets the retry"]' || { echo "$out"; return 1; }
+  for f in config.plist main.tf gradle.properties schema.graphql App.vue bun.lockb; do
+    out="$(_ex_parse "{\"explanation\": \"The change swaps the gateway.\", \"touches\": [{\"kind\":\"settings\",\"what\":\"$f\"}]}" "$row")" || { echo "refused"; return 1; }
+    assert_eq "$(jq -c '.touches' <<<"$out")" '[]' || { echo "$f stood as a touch: $out"; return 1; }
+  done
+}
+
 # A PATH SEVERAL SIGNALS TRIP ON IS ONE TOUCH, OF ITS STRONGEST KIND (money over data), with every signal on its one line.
 test_risk_a_path_several_signals_trip_on_is_one_touch_of_its_strongest_kind() {
   local row out
