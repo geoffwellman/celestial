@@ -132,14 +132,15 @@ _triage_post() { # <body on stdin>
 # THE BEARER KEY NEVER TRAVELS IN CURL'S ARGV (where ps would show it): the headers go in a mode-600 file
 # that curl reads with -H @file, removed as curl returns. Body on stdin; curl's status is returned.
 _triage_bearer_post() { # <seconds> <url> <key>
-  # A subshell, so its traps are its own: the header file goes on EXIT, and on the signals that end the post.
+  # A subshell, so its traps are its own: the header file goes on EXIT, and on the signals that end the post. The traps
+  # are set, and the file's name known, before the file exists, so a signal at any moment leaves no key behind.
   (
-    hdr="$(mktemp)" || exit 1
+    hdr="${TMPDIR:-/tmp}/cel-triage-hdr.$BASHPID.$RANDOM"
     trap 'rm -f "$hdr"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr"
+    ( set -C; umask 077; printf 'content-type: application/json\nauthorization: Bearer %s\n' "$3" > "$hdr" ) 2>/dev/null || exit 1
     curl -fsS --max-time "$1" -H "@$hdr" --data-binary @- "$2" 2>/dev/null
   )
 }

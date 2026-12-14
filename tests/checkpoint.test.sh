@@ -3358,6 +3358,23 @@ test_risk_triage_post_removes_its_key_file_on_a_signal() {
   assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
 }
 
+# A SIGNAL THE MOMENT THE HEADER FILE APPEARS LEAVES NO KEY: the post knows the file's name and has set its traps before the
+# file exists. A mktemp that holds the post just after making its file (the window a loaded box gives) is never used.
+test_risk_triage_post_leaves_no_key_when_signalled_as_its_file_appears() {
+  local T P pid left
+  T="$(mktemp -d)"; P="$T/tmp"
+  mkdir -p "$P" "$T/bin"
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
+  printf '#!/usr/bin/env bash\nf="$(%s "$@")" || exit 1\nprintf "%%s\\n" "$f"\nsleep 3\n' "$(command -v mktemp)" > "$T/bin/mktemp"
+  chmod +x "$T/bin/mktemp"
+  CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
+  pid=$!
+  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && break; sleep 0.05; done
+  kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
+  assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
+}
+
 # THE LABELLING STEP'S OUTCOMES DO NOT WAIT FOR ANOTHER WORKSPACE'S QUESTIONS: the first workspace asks about a UI
 # PR whose forge read takes time; the second workspace's outcomes are still read inside the labelling deadline, and
 # its card is filed on the explanation step's own time.
