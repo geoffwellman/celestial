@@ -2349,7 +2349,9 @@ test_risk_open_card_that_lost_its_explanation_says_it_is_explained_later() {
   assert_contains "$(_bk_card 'widget#67 ' | jq -r .happened)" "What changed: The change adds a dark colour scheme to the settings page." || { rm -rf "$T"; return 1; }
   jq -c 'select(.kind != "explanation")' "$T/.cel/checkpoint/bundle.jsonl" > "$T/bundle.tmp" \
     && mv -f "$T/bundle.tmp" "$T/.cel/checkpoint/bundle.jsonl" || { rm -rf "$T"; return 1; }
-  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  # No model call this run: no explanation budget, and a floor no slice reaches (the fill-in keeps
+  # its own slice, which on a quick box is long enough for a call).
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 CEL_CHECKPOINT_EXPLAIN_FLOOR=100000 checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_bk_open | jq length)" 1 || { echo "a card was filed again"; rm -rf "$T"; return 1; }
   assert_eq "$(_bk_card 'widget#67 ' | jq -r .id)" "$id" || { echo "the card is not the same question"; rm -rf "$T"; return 1; }
   assert_contains "$(_bk_card 'widget#67 ' | jq -r .happened)" "What it changed is explained from its diff on a later run." || { echo "$(_bk_card 'widget#67 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
