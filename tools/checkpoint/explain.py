@@ -47,8 +47,9 @@ GIF = re.compile(r"\.gif(?:[?#]\S*)?$", re.IGNORECASE)
 ATTACHMENT = re.compile(r"^https://github\.com/user-attachments/assets/", re.IGNORECASE)
 MAX_EXPLANATION = 900
 # A sentence that reads the diff rather than the change ("The diff is whole...", "From the diff...", "Note: ...") and
-# one that speaks in the first person ("I read ..."): dropped from an explanation.
-READING = re.compile(r"^(?:the diff\b|from the diff\b|note:)", re.IGNORECASE)
+# one that speaks in the first person ("I read ..."): dropped from an explanation. "The diff adds a table" is about
+# the change, and kept.
+READING = re.compile(r"^(?:the diff (?:is|was|looks|seems|appears|reads|shows that)\b|from the diff\b|note:)", re.IGNORECASE)
 FIRST_PERSON = re.compile(r"^I\s")
 SENTENCE_END = re.compile(r"(?<=[.?])\s+")
 LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
@@ -243,11 +244,15 @@ def _explanation(text):
     """The explanation an answer gives: its whole sentences about the change. A sentence that reads the diff or
     speaks in the first person is dropped; a leading "Your PR" or "your change" reads as the change itself ("This PR",
     "this change"). The sentences kept are the first that fit within MAX_EXPLANATION characters: a sentence is never
-    cut, and nothing is added. Empty when no whole sentence is left."""
+    cut, and nothing is added - except a first sentence longer than the whole allowance on its own, which is cut at
+    its last word that fits and ends with an ellipsis, so the call is not failed for it. Empty when no sentence is left."""
     sentences = [s for s in SENTENCE_END.split(L._plain_words(C._redact(text))) if s]
     kept = [s for s in sentences if not (READING.match(s) or FIRST_PERSON.match(s))]
-    if kept:
-        kept[0] = LEADING_YOUR.sub(lambda m: "This" if m.group(1)[0] == "Y" else "this", kept[0], count=1)
+    if not kept:
+        return ""
+    kept[0] = LEADING_YOUR.sub(lambda m: "This" if m.group(1)[0] == "Y" else "this", kept[0], count=1)
+    if len(kept[0]) > MAX_EXPLANATION:
+        return kept[0][:MAX_EXPLANATION - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     out = []
     for s in kept:
         if len(" ".join(out + [s])) > MAX_EXPLANATION:

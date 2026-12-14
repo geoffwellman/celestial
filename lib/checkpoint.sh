@@ -298,8 +298,9 @@ _checkpoint_added_files() { # <wsdir> <call JSON> -> the paths
 }
 # THE IMAGES AND VIDEO A UI PR ADDS: read once per call from its diff at the head the call was made on (explain.py added
 # links each at that head), and kept as a line of kind "diffmedia". The card lists them with the description's own media
-# (_checkpoint_card). Only a row that changes UI is read, and only while the step has time left; a diff that cannot be read
-# keeps nothing, and the card still shows the description's media.
+# (_checkpoint_card). Only a row that changes UI is read, and only while the step has time left. A diff git cannot list
+# (its head no longer served, its base not in the checkout) is kept as an empty list with the reason, so the card is not
+# blank for it and nothing reads it again; a git read that runs out of time keeps nothing and is read on a later run.
 _checkpoint_diffmedia() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON, each with diffmedia when read
   local wsdir="$1" file="$2" rows="$3" noread="${4:-}" row id media link paths plist rc out="" known
   known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)')"
@@ -322,6 +323,10 @@ _checkpoint_diffmedia() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON, ea
                  '{kind: "diffmedia", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at, media: $m}')" \
                  || c_warn "cel checkpoint: could not keep the images of $id in $file" >&2
              fi ;;
+          1) _checkpoint_append "$file" "$(jq -nc --argjson r "$row" --arg at "$(_ck_iso)" --arg why "$paths" \
+               '{kind: "diffmedia", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at, media: [], why: $why}')" \
+               || c_warn "cel checkpoint: could not keep why $id lists no images in $file" >&2
+             media="[]" ;;
           2) _CK_LATE=1 ;;
         esac
       fi
@@ -380,9 +385,13 @@ _checkpoint_fileable() { # <wsdir> <row JSON> -> status 0 when the card has all 
 }
 
 # THE EXPLANATIONS THE RECORD KEEPS: one line of kind "explanation" per call, its id the call's own (head
-# included), the latest winning. Read as {call id: {explanation, touches, model, unplaced}}.
+# included), the latest winning. Read as {call id: {explanation, touches, model, unplaced}}. Only lines of this
+# release's shape count (_CK_EXPLAIN_V): an older line - cut mid-sentence, its touches uncapped - reads as no
+# explanation, so its call is explained again (within _CK_EXPLAIN_PER_RUN) and its open card worked out again.
+_CK_EXPLAIN_V=2
 _checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model, unplaced}}
-  _checkpoint_all "$1" | jq -sc 'map(select(.kind == "explanation")) | INDEX(.id) | map_values({explanation, touches, model, unplaced})'
+  _checkpoint_all "$1" | jq -sc --argjson v "$_CK_EXPLAIN_V" '
+    map(select(.kind == "explanation" and (.v // 1) == $v)) | INDEX(.id) | map_values({explanation, touches, model, unplaced})'
 }
 
 # THE EXPLANATION MODEL: one chat completion on the box's classifier route (lib/triage.sh _triage_route: its
@@ -455,16 +464,18 @@ _checkpoint_explain_refused() { # <file> <row JSON> <why>
     || c_warn "cel checkpoint: could not keep why $(jq -r .id <<<"$2") has no explanation in $1" >&2
 }
 # A CALL WHOSE TRIES ARE USED UP (_CK_EXPLAIN_TRIES explain_failed records) is not asked again: its card says what it
-# changed could not be explained (labels.py), and nothing says a later run will.
-_checkpoint_explain_gave_up() { # <file> <call id> -> status 0 when its tries are used up for good
-  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson tries "$_CK_EXPLAIN_TRIES" '
-    [.[] | select(.kind == "explain_failed" and .id == $id)] | length >= $tries' | grep -qx true
+# changed could not be explained (labels.py), and nothing says a later run will. The failures are read once a run of
+# rows: {call id: {n: failures, last: epoch of the latest}}.
+_checkpoint_explain_failures() { # <file> -> {call id: {n, last}}
+  _checkpoint_all "$1" | jq -sc '[.[] | select(.kind == "explain_failed")] | group_by(.id)
+    | map({key: .[0].id, value: {n: length, last: (map(.epoch) | max)}}) | from_entries'
 }
-_checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 when the call is not to be asked yet
-  _checkpoint_explain_gave_up "$1" "$2" && return 0
-  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson now "$3" --argjson wait "$_CK_EXPLAIN_BACKOFF" '
-    [.[] | select(.kind == "explain_failed" and .id == $id)] as $f
-    | ($f | length) > 0 and ($now - ($f | map(.epoch) | max)) < $wait' | grep -qx true
+_checkpoint_explain_gave_up() { # <failures JSON> <call id> -> status 0 when its tries are used up for good
+  jq -e --arg id "$2" --argjson tries "$_CK_EXPLAIN_TRIES" '(.[$id].n // 0) >= $tries' <<<"$1" >/dev/null
+}
+_checkpoint_explain_backed_off() { # <failures JSON> <call id> <epoch now> -> status 0 when the call is not to be asked yet
+  jq -e --arg id "$2" --argjson now "$3" --argjson tries "$_CK_EXPLAIN_TRIES" --argjson wait "$_CK_EXPLAIN_BACKOFF" '
+    .[$id] as $f | $f != null and ($f.n >= $tries or ($now - $f.last) < $wait)' <<<"$1" >/dev/null
 }
 
 # THE EXPLANATIONS OF A ROW OF CALLS: each row gets the explanation its call has in the record; a call with none
@@ -473,8 +484,9 @@ _checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 wh
 # row whose explanation cannot be made comes back with explanation null, so its card is not filed. With <noexplain>
 # only the record's own explanations are used.
 _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON, each with explanation or null
-  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc now gave
+  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached fails row id ex out="" left rc now gave
   cached="$(_checkpoint_explanations "$file")"
+  fails="$(_checkpoint_explain_failures "$file")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     id="$(jq -r .id <<<"$row")"
@@ -482,13 +494,14 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
     left=$(( ${_CK_EXPLAIN_UNTIL:-0} - EPOCHSECONDS )) now="$(_ck_now)"
     if [ -z "$ex" ] && [ -z "$noexplain" ] && [ "${_CK_EXPLAIN_RUN:-0}" -lt "$_CK_EXPLAIN_PER_RUN" ] \
        && [ -z "${_CK_EXPLAIN_DOWN:-}" ] && [ "$left" -ge "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" ] \
-       && ! _checkpoint_explain_backed_off "$file" "$id" "$now"; then
+       && ! _checkpoint_explain_backed_off "$fails" "$id" "$now"; then
       ex="$(_checkpoint_explain_call "$wsdir" "$row" "$left")"; rc=$?
       case "$rc" in
-        0) _checkpoint_append "$file" "$(jq -c --arg at "$(_ck_iso)" --argjson r "$row" \
-             '{kind: "explanation", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
+        0) _checkpoint_append "$file" "$(jq -c --arg at "$(_ck_iso)" --argjson r "$row" --argjson v "$_CK_EXPLAIN_V" \
+             '{kind: "explanation", v: $v, id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
              || c_warn "cel checkpoint: could not keep the explanation of $id in $file" >&2 ;;
-        1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex="" ;;
+        1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex=""
+           fails="$(jq -c --arg id "$id" --argjson now "$now" '.[$id] = {n: ((.[$id].n // 0) + 1), last: $now}' <<<"$fails")" ;;
         2) _CK_LATE=1; _checkpoint_explain_failed "a git read ran out of time before $id was explained"; ex="" ;;
         3) _CK_EXPLAIN_DOWN=1; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
         4) _checkpoint_explain_failed "the explanation model ran out of time on $id - the other calls are still tried"; ex="" ;;
@@ -497,7 +510,7 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
     fi
     # A call whose tries are used up says so on its card: what it changed could not be explained (never a later run).
     gave=false
-    if [ -z "$ex" ] && _checkpoint_explain_gave_up "$file" "$id"; then gave=true; fi
+    if [ -z "$ex" ] && _checkpoint_explain_gave_up "$fails" "$id"; then gave=true; fi
     row="$(jq -c --argjson e "${ex:-null}" --argjson g "$gave" '. + {explanation: $e, unexplained: ($e == null and $g)}' <<<"$row")"
     out+="${out:+$'\n'}$row"
   done < <(jq -c '.[]' <<<"$rows")
@@ -1003,7 +1016,7 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
     {call: (. + {t2_cases: (.signals.t2_cases // [])}), product: $p, url: $url, title: (.title // ""),
      why: .why, title_state: (.title_state // null), locations: (.locations // null),
      explanation: (.explanation // null), unexplained: (.unexplained == true), ui: (.facts.ui == true),
-     media: (if .media == null then null else ((.media + (.diffmedia // [])) | reduce .[] as $m ([]; if any(.[]; .url == $m.url) then . else . + [$m] end) | .[0:12]) end)}' <<<"$row" \
+     media: (if .media == null and .diffmedia == null then null else (((.media // []) + (.diffmedia // [])) | reduce .[] as $m ([]; if any(.[]; .url == $m.url) then . else . + [$m] end) | .[0:12]) end)}' <<<"$row" \
     | _ck_labels ask)" || return 1
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
 }

@@ -1417,7 +1417,7 @@ _nd_call() { # <pr> <called at> <call>
 # THE CALLS' EXPLANATIONS AS AN EARLIER RUN KEPT THEM: one explanation line per call in the record, so a run
 # with no time left for the model still files the cards whose explanations it already has.
 _nd_seed_explanations() {
-  jq -c 'select(.kind == "call") | {kind: "explanation", id, repo, pr, head, at: "2026-12-07T00:00:00Z",
+  jq -c 'select(.kind == "call") | {kind: "explanation", v: 2, id, repo, pr, head, at: "2026-12-07T00:00:00Z",
     explanation: "Adds a dark colour scheme.", touches: [], model: "deepseek/deepseek-v4.1-flash"}' \
     "$T/.cel/checkpoint/bundle.jsonl" > "$T/seed.tmp" && cat "$T/seed.tmp" >> "$T/.cel/checkpoint/bundle.jsonl"
 }
@@ -2206,7 +2206,7 @@ test_risk_card_says_a_location_could_not_be_read_for_an_older_call() {
   _rk_call 62 2026-12-06T10:00:00Z block "$floors"
   _nd_outcome 62 land "landed unchanged" true
   local head; head="$(_nd_head 62)"; rm -rf "$T/repos/widget"
-  jq -nc --arg id "widget#62@$head" '{kind: "explanation", id: $id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$T/.cel/checkpoint/bundle.jsonl"
+  jq -nc --arg id "widget#62@$head" '{kind: "explanation", v: 2, id: $id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$T/.cel/checkpoint/bundle.jsonl"
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   h="$(_bk_card 'widget#62 ' | jq -r .happened)"
   assert_contains "$h" "Where each signal tripped could not be read from the PR's diff: there is no checkout of widget to read it from. It is read again on a later run." || { echo "$h"; rm -rf "$T"; return 1; }
@@ -2307,7 +2307,7 @@ _bk_old_record() { # <record file> [head]
   jq -nc --argjson c "$c" '{kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head,
     at: "2026-12-08T00:00:00Z", outcome: "land", happened: "landed unchanged", final: true, evidence: [],
     merged_at: "2026-12-07T12:00:00Z", merged_head: $c.head}' >> "$f"
-  [ -z "$h" ] || jq -nc --argjson c "$c" '{kind: "explanation", id: $c.id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$f"
+  [ -z "$h" ] || jq -nc --argjson c "$c" '{kind: "explanation", v: 2, id: $c.id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$f"
 }
 
 # A CARD FILED WITHOUT ITS PR'S TITLE GETS IT ON A LATER RUN, IN PLACE. A card filed
@@ -2538,6 +2538,46 @@ test_risk_open_card_without_an_explanation_is_explained_by_the_fill_in() {
   assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "What changed: The change adds a dark colour scheme to the settings page." \
     || { echo "the open card was not explained: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# AN OPEN CARD WHOSE EXPLANATION AN OLDER RELEASE MADE IS EXPLAINED AGAIN: an explanation line without this release's
+# shape (v) - cut mid-sentence, touches uncapped - reads as none, so the fill-in asks the model again and the open card
+# gets the new wording in place.
+test_risk_open_card_with_an_older_releases_explanation_is_explained_again() {
+  _nd_ws
+  local floors h
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  jq -c 'select(.kind == "call") | {kind: "explanation", v: 2, id, repo, pr, head, at: "2026-12-07T00:00:00Z",
+    explanation: "Your PR changes refunds so that the old cut sto", touches: [], model: "deepseek/deepseek-v4.1-flash"}' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/seed.tmp" && cat "$T/seed.tmp" >> "$T/.cel/checkpoint/bundle.jsonl"
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "old cut sto" || { echo "the card was not filed on the old explanation"; rm -rf "$T"; return 1; }
+  # As an older release kept it: the same line without this release's shape.
+  jq -c 'if .kind == "explanation" then del(.v) else . end' "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+  _nd_explainer
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1
+  assert_eq "$(_bk_count 'widget#87 ')" 1 || { echo "not one card for #87"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#87 ' | jq -r .happened)"
+  assert_contains "$h" "What changed: The change adds a dark colour scheme to the settings page." || { echo "$h"; rm -rf "$T"; return 1; }
+  case "$h" in *"old cut sto"*) echo "the older explanation is still shown: $h"; rm -rf "$T"; return 1 ;; esac
+  assert_eq "$(jq -c 'select(.kind == "explanation" and .v == 2)' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN EXPLANATION'S EDGES: a first sentence longer than the whole allowance is cut at a word and says so (the call is not
+# failed for it); a sentence that begins "The diff adds" is about the change and kept; "The diff is whole" is dropped.
+test_risk_explanation_keeps_an_overlong_first_sentence_cut_and_a_sentence_about_the_diffs_content() {
+  local long out
+  long="This PR $(printf 'changes refunds %.0s' $(seq 1 80))end."
+  out="$(jq -nc --arg a "$(jq -nc --arg e "$long" '{explanation: $e, touches: []}')" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse)" || { echo "an over-long first sentence was refused"; return 1; }
+  [ "$(jq -r '.explanation | length' <<<"$out")" -le 900 ] || { echo "longer than 900: $out"; return 1; }
+  [[ "$(jq -r .explanation <<<"$out")" =~ (changes|refunds)…$ ]] || { echo "not cut at a word with an ellipsis: $out"; return 1; }
+  out="$(jq -nc --arg a "$(jq -nc '{explanation: "The diff is whole. The diff adds a refunds table.", touches: []}')" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse)" || { echo "parse refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "The diff adds a refunds table." || { echo "$out"; return 1; }
 }
 
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
