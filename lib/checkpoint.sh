@@ -244,8 +244,11 @@ _checkpoint_base_rules() { # <repodir> <base_sha> -> the rules JSON, or null
 # "false" when not, and returns 0. Prints the reason and returns 1 when it cannot be read; returns 2 when a
 # git read ran out of time. A head the checkout does not hold is fetched once from the forge
 # (refs/pull/<n>/head); a head the forge no longer serves cannot be read.
-_checkpoint_head_diff() { # <wsdir> <call JSON> <out> <max bytes> -> "true" or "false"
-  local wsdir="$1" call="$2" out="$3" max="$4" repo num head base_sha mb repodir pref frc=0 size
+# THE BASE A CALL'S DIFF IS READ FROM, AT ITS HEAD (the merge base): the head made present in the checkout, fetched once from
+# the forge when the checkout does not hold it. Prints the merge base; prints the reason and returns 1 when it cannot be read,
+# and 2 when a git read ran out of time.
+_checkpoint_head_base() { # <wsdir> <call JSON> -> the merge base
+  local wsdir="$1" call="$2" repo num head base_sha mb repodir pref frc=0
   repo="$(jq -r .repo <<<"$call")" num="$(jq -r .pr <<<"$call")" head="$(jq -r .head <<<"$call")"
   base_sha="$(jq -r '.base_sha // ""' <<<"$call")" repodir="$wsdir/repos/$repo"
   git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 \
@@ -269,10 +272,69 @@ _checkpoint_head_diff() { # <wsdir> <call JSON> <out> <max bytes> -> "true" or "
     mb="$(_ck_git "$repodir" merge-base "$base_sha" "$head" 2>/dev/null)" || mb=""
   fi
   [ -n "$mb" ] || { printf '%s' "its diff base is not in the checkout"; return 1; }
+  printf '%s' "$mb"
+}
+# A CALL'S DIFF AT ITS HEAD, written to <out> and cut at <max> bytes: "true" when it was cut, "false" when not; the
+# reason when it cannot be read (see _checkpoint_head_base).
+_checkpoint_head_diff() { # <wsdir> <call JSON> <out> <max bytes> -> "true" or "false"
+  local wsdir="$1" call="$2" out="$3" max="$4" mb rc repodir head size
+  mb="$(_checkpoint_head_base "$wsdir" "$call")"; rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s' "$mb"; return "$rc"; }
+  repodir="$wsdir/repos/$(jq -r .repo <<<"$call")" head="$(jq -r .head <<<"$call")"
   _ck_git "$repodir" diff --no-color --no-ext-diff -M "$mb" "$head" > "$out" 2>/dev/null \
     || { printf '%s' "git could not diff $mb..$head"; return 1; }
   size="$(stat -c %s "$out")"
   if [ "$size" -gt "$max" ]; then truncate -s "$max" "$out"; printf 'true'; else printf 'false'; fi
+}
+# THE FILES A CALL'S PR ADDS AT ITS HEAD, one path a line (the files its diff shows as added); the reason when they cannot
+# be read (see _checkpoint_head_base).
+_checkpoint_added_files() { # <wsdir> <call JSON> -> the paths
+  local wsdir="$1" call="$2" mb rc repodir head
+  mb="$(_checkpoint_head_base "$wsdir" "$call")"; rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s' "$mb"; return "$rc"; }
+  repodir="$wsdir/repos/$(jq -r .repo <<<"$call")" head="$(jq -r .head <<<"$call")"
+  _ck_git "$repodir" diff --no-color --no-renames --diff-filter=A --name-only "$mb" "$head" 2>/dev/null \
+    || { printf '%s' "git could not list what $mb..$head adds"; return 1; }
+}
+# THE IMAGES AND VIDEO A UI PR ADDS: read once per call from its diff at the head the call was made on (explain.py added
+# links each at that head), and kept as a line of kind "diffmedia". The card lists them with the description's own media
+# (_checkpoint_card). Only a row that changes UI is read, and only while the step has time left. A diff git cannot list
+# (its head no longer served, its base not in the checkout) is kept as an empty list with the reason, so the card is not
+# blank for it and nothing reads it again; a git read that runs out of time keeps nothing and is read on a later run.
+_checkpoint_diffmedia() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON, each with diffmedia when read
+  local wsdir="$1" file="$2" rows="$3" noread="${4:-}" row id media link paths plist rc out="" known
+  known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)')"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    id="$(jq -r .id <<<"$row")"
+    media="$(jq -c --arg id "$id" '.[$id].media // empty' <<<"$known")"
+    if [ -z "$media" ] && [ -z "$noread" ] && [ -z "${_CK_LATE:-}" ] && [ "$(jq -r '.facts.ui == true' <<<"$row")" = true ] \
+       && [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
+      link="$(_checkpoint_link_of "$wsdir" "$row")"
+      if [ -n "$link" ]; then
+        paths="$(CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))")" \
+          _checkpoint_added_files "$wsdir" "$row")"; rc=$?
+        case "$rc" in
+          0) plist="$(printf '%s\n' "$paths" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+             media="$(jq -nc --argjson p "$plist" --arg u "$link" --arg h "$(jq -r .head <<<"$row")" \
+               '{paths: $p, pr_url: $u, head: $h}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || media=""
+             if [ -n "$media" ]; then
+               _checkpoint_append "$file" "$(jq -nc --argjson r "$row" --arg at "$(_ck_iso)" --argjson m "$media" \
+                 '{kind: "diffmedia", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at, media: $m}')" \
+                 || c_warn "cel checkpoint: could not keep the images of $id in $file" >&2
+             fi ;;
+          1) _checkpoint_append "$file" "$(jq -nc --argjson r "$row" --arg at "$(_ck_iso)" --arg why "$paths" \
+               '{kind: "diffmedia", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at, media: [], why: $why}')" \
+               || c_warn "cel checkpoint: could not keep why $id lists no images in $file" >&2
+             media="[]" ;;
+          2) _CK_LATE=1 ;;
+        esac
+      fi
+    fi
+    if [ -n "$media" ]; then row="$(jq -c --argjson m "$media" '. + {diffmedia: $m}' <<<"$row")"; fi
+    out+="${out:+$'\n'}$row"
+  done < <(jq -c '.[]' <<<"$rows")
+  jq -sc . <<<"$out"
 }
 
 # WHERE A CALL'S SIGNALS TRIPPED, READ FROM ITS DIFF AT THE HEAD IT WAS CALLED ON (_checkpoint_head_diff): the
@@ -323,9 +385,13 @@ _checkpoint_fileable() { # <wsdir> <row JSON> -> status 0 when the card has all 
 }
 
 # THE EXPLANATIONS THE RECORD KEEPS: one line of kind "explanation" per call, its id the call's own (head
-# included), the latest winning. Read as {call id: {explanation, touches, model}}.
-_checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model}}
-  _checkpoint_all "$1" | jq -sc 'map(select(.kind == "explanation")) | INDEX(.id) | map_values({explanation, touches, model})'
+# included), the latest winning. Read as {call id: {explanation, touches, model, unplaced}}. Only lines of this
+# release's shape count (_CK_EXPLAIN_V): an older line - cut mid-sentence, its touches uncapped - reads as no
+# explanation, so its call is explained again (within _CK_EXPLAIN_PER_RUN) and its open card worked out again.
+_CK_EXPLAIN_V=2
+_checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model, unplaced}}
+  _checkpoint_all "$1" | jq -sc --argjson v "$_CK_EXPLAIN_V" '
+    map(select(.kind == "explanation" and (.v // 1) == $v)) | INDEX(.id) | map_values({explanation, touches, model, unplaced})'
 }
 
 # THE EXPLANATION MODEL: one chat completion on the box's classifier route (lib/triage.sh _triage_route: its
@@ -397,10 +463,19 @@ _checkpoint_explain_refused() { # <file> <row JSON> <why>
     '{kind: "explain_failed", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, why: $why, at: $at, epoch: $epoch}')" \
     || c_warn "cel checkpoint: could not keep why $(jq -r .id <<<"$2") has no explanation in $1" >&2
 }
-_checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 when the call is not to be asked yet
-  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson now "$3" --argjson wait "$_CK_EXPLAIN_BACKOFF" --argjson tries "$_CK_EXPLAIN_TRIES" '
-    [.[] | select(.kind == "explain_failed" and .id == $id)] as $f
-    | ($f | length) >= $tries or (($f | length) > 0 and ($now - ($f | map(.epoch) | max)) < $wait)' | grep -qx true
+# A CALL WHOSE TRIES ARE USED UP (_CK_EXPLAIN_TRIES explain_failed records) is not asked again: its card says what it
+# changed could not be explained (labels.py), and nothing says a later run will. The failures are read once a run of
+# rows: {call id: {n: failures, last: epoch of the latest}}.
+_checkpoint_explain_failures() { # <file> -> {call id: {n, last}}
+  _checkpoint_all "$1" | jq -sc '[.[] | select(.kind == "explain_failed")] | group_by(.id)
+    | map({key: .[0].id, value: {n: length, last: (map(.epoch) | max)}}) | from_entries'
+}
+_checkpoint_explain_gave_up() { # <failures JSON> <call id> -> status 0 when its tries are used up for good
+  jq -e --arg id "$2" --argjson tries "$_CK_EXPLAIN_TRIES" '(.[$id].n // 0) >= $tries' <<<"$1" >/dev/null
+}
+_checkpoint_explain_backed_off() { # <failures JSON> <call id> <epoch now> -> status 0 when the call is not to be asked yet
+  jq -e --arg id "$2" --argjson now "$3" --argjson tries "$_CK_EXPLAIN_TRIES" --argjson wait "$_CK_EXPLAIN_BACKOFF" '
+    .[$id] as $f | $f != null and ($f.n >= $tries or ($now - $f.last) < $wait)' <<<"$1" >/dev/null
 }
 
 # THE EXPLANATIONS OF A ROW OF CALLS: each row gets the explanation its call has in the record; a call with none
@@ -409,8 +484,9 @@ _checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 wh
 # row whose explanation cannot be made comes back with explanation null, so its card is not filed. With <noexplain>
 # only the record's own explanations are used.
 _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON, each with explanation or null
-  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc now
+  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached fails row id ex out="" left rc now gave
   cached="$(_checkpoint_explanations "$file")"
+  fails="$(_checkpoint_explain_failures "$file")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     id="$(jq -r .id <<<"$row")"
@@ -418,20 +494,24 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
     left=$(( ${_CK_EXPLAIN_UNTIL:-0} - EPOCHSECONDS )) now="$(_ck_now)"
     if [ -z "$ex" ] && [ -z "$noexplain" ] && [ "${_CK_EXPLAIN_RUN:-0}" -lt "$_CK_EXPLAIN_PER_RUN" ] \
        && [ -z "${_CK_EXPLAIN_DOWN:-}" ] && [ "$left" -ge "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" ] \
-       && ! _checkpoint_explain_backed_off "$file" "$id" "$now"; then
+       && ! _checkpoint_explain_backed_off "$fails" "$id" "$now"; then
       ex="$(_checkpoint_explain_call "$wsdir" "$row" "$left")"; rc=$?
       case "$rc" in
-        0) _checkpoint_append "$file" "$(jq -c --arg at "$(_ck_iso)" --argjson r "$row" \
-             '{kind: "explanation", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
+        0) _checkpoint_append "$file" "$(jq -c --arg at "$(_ck_iso)" --argjson r "$row" --argjson v "$_CK_EXPLAIN_V" \
+             '{kind: "explanation", v: $v, id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, at: $at} + .' <<<"$ex")" \
              || c_warn "cel checkpoint: could not keep the explanation of $id in $file" >&2 ;;
-        1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex="" ;;
+        1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex=""
+           fails="$(jq -c --arg id "$id" --argjson now "$now" '.[$id] = {n: ((.[$id].n // 0) + 1), last: $now}' <<<"$fails")" ;;
         2) _CK_LATE=1; _checkpoint_explain_failed "a git read ran out of time before $id was explained"; ex="" ;;
         3) _CK_EXPLAIN_DOWN=1; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
         4) _checkpoint_explain_failed "the explanation model ran out of time on $id - the other calls are still tried"; ex="" ;;
       esac
       case "$rc" in 0|3|4) _CK_EXPLAIN_RUN=$(( ${_CK_EXPLAIN_RUN:-0} + 1 )) ;; esac
     fi
-    row="$(jq -c --argjson e "${ex:-null}" '. + {explanation: $e}' <<<"$row")"
+    # A call whose tries are used up says so on its card: what it changed could not be explained (never a later run).
+    gave=false
+    if [ -z "$ex" ] && _checkpoint_explain_gave_up "$fails" "$id"; then gave=true; fi
+    row="$(jq -c --argjson e "${ex:-null}" --argjson g "$gave" '. + {explanation: $e, unexplained: ($e == null and $g)}' <<<"$row")"
     out+="${out:+$'\n'}$row"
   done < <(jq -c '.[]' <<<"$rows")
   jq -sc . <<<"$out"
@@ -935,7 +1015,8 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
   fields="$(jq -c --arg p "$product" --arg url "$link" '
     {call: (. + {t2_cases: (.signals.t2_cases // [])}), product: $p, url: $url, title: (.title // ""),
      why: .why, title_state: (.title_state // null), locations: (.locations // null),
-     explanation: (.explanation // null), ui: (.facts.ui == true), media: (.media // null)}' <<<"$row" \
+     explanation: (.explanation // null), unexplained: (.unexplained == true), ui: (.facts.ui == true),
+     media: (if .media == null and .diffmedia == null then null else (((.media // []) + (.diffmedia // [])) | reduce .[] as $m ([]; if any(.[]; .url == $m.url) then . else . + [$m] end) | .[0:12]) end)}' <<<"$row" \
     | _ck_labels ask)" || return 1
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
 }
@@ -1004,7 +1085,7 @@ _checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
 # and blank: its PR's title, first line or signal locations are still unread. Nothing is read
 # from the forge or from git here.
 _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
-  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs
+  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs gave dm
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -1024,11 +1105,16 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
   titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
   ex="$(_checkpoint_explanations "$file")"
-  jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" '
+  # The calls whose tries are used up are not blank: no read will explain them any more.
+  gave="$(_checkpoint_all "$file" | jq -sc --argjson n "$_CK_EXPLAIN_TRIES" '
+    [.[] | select(.kind == "explain_failed")] | group_by(.id) | map(select(length >= $n) | {key: .[0].id, value: true}) | from_entries')"
+  dm="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)')"
+  jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" --argjson g "$gave" --argjson d "$dm" '
     map((.repo + "#" + (.pr | tostring)) as $pk
       | . + {blank: ((($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
                      or ((.facts.location == true) and ($l[.id] == null))
-                     or ($e[.id] == null)
+                     or (($e[.id] == null) and ($g[.id] != true))
+                     or ((.facts.ui == true) and ($d[.id] == null))
                      or ((.facts.ui == true) and ((($t[$pk] // {}) | (has("url") and has("media"))) | not)))})' <<<"$rows"
 }
 
@@ -1078,9 +1164,11 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks>
   plainj="$(printf '%s\n' "${plain[@]}" | jq -sc .)"
   readj="$(_checkpoint_titled "$wsdir" "$file" "$readj")"
   readj="$(_checkpoint_located "$wsdir" "$file" "$readj")"
+  readj="$(_checkpoint_diffmedia "$wsdir" "$file" "$readj")"
   readj="$(_checkpoint_explained "$wsdir" "$file" "$readj")"
   plainj="$(_checkpoint_titled "$wsdir" "$file" "$plainj" noread)"
   plainj="$(_checkpoint_located "$wsdir" "$file" "$plainj" noread)"
+  plainj="$(_checkpoint_diffmedia "$wsdir" "$file" "$plainj" noread)"
   plainj="$(_checkpoint_explained "$wsdir" "$file" "$plainj" noexplain)"
   route="$(_decide_route "$ws" checkpoint owner)"
   read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
@@ -1189,6 +1277,7 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   askrows="$(_checkpoint_facts "$askrows")"
   askrows="$(_checkpoint_titled "$wsdir" "$file" "$askrows")"
   askrows="$(_checkpoint_located "$wsdir" "$file" "$askrows")"
+  askrows="$(_checkpoint_diffmedia "$wsdir" "$file" "$askrows")"
   askrows="$(_checkpoint_explained "$wsdir" "$file" "$askrows")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue

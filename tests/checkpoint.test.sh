@@ -1383,15 +1383,22 @@ _nd_repo() {
     && GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z git -C "$r" commit -qm base
 }
 _nd_base() { _nd_repo; git -C "$T/repos/widget" rev-parse main; }
-_nd_head() { # <pr> -> the commit that is that PR's head: the base plus one file, the same id each time
-  local r="$T/repos/widget" blob tree idx="$T/index-pr-$1"
+_nd_head() { # <pr> -> the commit that is that PR's head: the base plus one file (and the _nd_add_file files), the same id each time
+  local r="$T/repos/widget" blob tree idx="$T/index-pr-$1" f
   _nd_repo
   GIT_INDEX_FILE="$idx" git -C "$r" read-tree "$(_nd_base)" \
     && blob="$(printf 'pr %s\n' "$1" | git -C "$r" hash-object -w --stdin)" \
-    && GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,pr-$1.txt" \
-    && tree="$(GIT_INDEX_FILE="$idx" git -C "$r" write-tree)" && rm -f "$idx" \
+    && GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,pr-$1.txt" || return 1
+  for f in "$T"/extra/"$1"/*; do
+    [ -f "$f" ] || continue
+    blob="$(git -C "$r" hash-object -w "$f")" || return 1
+    GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,$(basename "$f" | sed 's#__#/#g')" || return 1
+  done
+  tree="$(GIT_INDEX_FILE="$idx" git -C "$r" write-tree)" && rm -f "$idx" \
     && GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z git -C "$r" commit-tree "$tree" -p "$(_nd_base)" -m "pr $1"
 }
+# A file the PR adds at its head (_nd_head): <pr> <path> <content>; a "/" in the path is kept as "__" in the file's name.
+_nd_add_file() { mkdir -p "$T/extra/$1" && printf '%s' "$3" > "$T/extra/$1/$(printf '%s' "$2" | sed 's#/#__#g')"; }
 # THE EXPLANATION MODEL, STUBBED (CEL_CHECKPOINT_EXPLAIN_POST): each request is logged after a
 # "--request--" line and answered with $T/explain.answer; <down> makes every request fail.
 _nd_explainer() { # [down]
@@ -1410,7 +1417,7 @@ _nd_call() { # <pr> <called at> <call>
 # THE CALLS' EXPLANATIONS AS AN EARLIER RUN KEPT THEM: one explanation line per call in the record, so a run
 # with no time left for the model still files the cards whose explanations it already has.
 _nd_seed_explanations() {
-  jq -c 'select(.kind == "call") | {kind: "explanation", id, repo, pr, head, at: "2026-12-07T00:00:00Z",
+  jq -c 'select(.kind == "call") | {kind: "explanation", v: 2, id, repo, pr, head, at: "2026-12-07T00:00:00Z",
     explanation: "Adds a dark colour scheme.", touches: [], model: "deepseek/deepseek-v4.1-flash"}' \
     "$T/.cel/checkpoint/bundle.jsonl" > "$T/seed.tmp" && cat "$T/seed.tmp" >> "$T/.cel/checkpoint/bundle.jsonl"
 }
@@ -2199,7 +2206,7 @@ test_risk_card_says_a_location_could_not_be_read_for_an_older_call() {
   _rk_call 62 2026-12-06T10:00:00Z block "$floors"
   _nd_outcome 62 land "landed unchanged" true
   local head; head="$(_nd_head 62)"; rm -rf "$T/repos/widget"
-  jq -nc --arg id "widget#62@$head" '{kind: "explanation", id: $id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$T/.cel/checkpoint/bundle.jsonl"
+  jq -nc --arg id "widget#62@$head" '{kind: "explanation", v: 2, id: $id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$T/.cel/checkpoint/bundle.jsonl"
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   h="$(_bk_card 'widget#62 ' | jq -r .happened)"
   assert_contains "$h" "Where each signal tripped could not be read from the PR's diff: there is no checkout of widget to read it from. It is read again on a later run." || { echo "$h"; rm -rf "$T"; return 1; }
@@ -2300,7 +2307,7 @@ _bk_old_record() { # <record file> [head]
   jq -nc --argjson c "$c" '{kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head,
     at: "2026-12-08T00:00:00Z", outcome: "land", happened: "landed unchanged", final: true, evidence: [],
     merged_at: "2026-12-07T12:00:00Z", merged_head: $c.head}' >> "$f"
-  [ -z "$h" ] || jq -nc --argjson c "$c" '{kind: "explanation", id: $c.id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$f"
+  [ -z "$h" ] || jq -nc --argjson c "$c" '{kind: "explanation", v: 2, id: $c.id, at: "2026-12-07T00:00:00Z", explanation: "Adds a dark colour scheme.", touches: []}' >> "$f"
 }
 
 # A CARD FILED WITHOUT ITS PR'S TITLE GETS IT ON A LATER RUN, IN PLACE. A card filed
@@ -2531,6 +2538,46 @@ test_risk_open_card_without_an_explanation_is_explained_by_the_fill_in() {
   assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "What changed: The change adds a dark colour scheme to the settings page." \
     || { echo "the open card was not explained: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# AN OPEN CARD WHOSE EXPLANATION AN OLDER RELEASE MADE IS EXPLAINED AGAIN: an explanation line without this release's
+# shape (v) - cut mid-sentence, touches uncapped - reads as none, so the fill-in asks the model again and the open card
+# gets the new wording in place.
+test_risk_open_card_with_an_older_releases_explanation_is_explained_again() {
+  _nd_ws
+  local floors h
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  jq -c 'select(.kind == "call") | {kind: "explanation", v: 2, id, repo, pr, head, at: "2026-12-07T00:00:00Z",
+    explanation: "Your PR changes refunds so that the old cut sto", touches: [], model: "deepseek/deepseek-v4.1-flash"}' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/seed.tmp" && cat "$T/seed.tmp" >> "$T/.cel/checkpoint/bundle.jsonl"
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" >/dev/null 2>&1
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "old cut sto" || { echo "the card was not filed on the old explanation"; rm -rf "$T"; return 1; }
+  # As an older release kept it: the same line without this release's shape.
+  jq -c 'if .kind == "explanation" then del(.v) else . end' "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+  _nd_explainer
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1
+  assert_eq "$(_bk_count 'widget#87 ')" 1 || { echo "not one card for #87"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#87 ' | jq -r .happened)"
+  assert_contains "$h" "What changed: The change adds a dark colour scheme to the settings page." || { echo "$h"; rm -rf "$T"; return 1; }
+  case "$h" in *"old cut sto"*) echo "the older explanation is still shown: $h"; rm -rf "$T"; return 1 ;; esac
+  assert_eq "$(jq -c 'select(.kind == "explanation" and .v == 2)' "$T/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN EXPLANATION'S EDGES: a first sentence longer than the whole allowance is cut at a word and says so (the call is not
+# failed for it); a sentence that begins "The diff adds" is about the change and kept; "The diff is whole" is dropped.
+test_risk_explanation_keeps_an_overlong_first_sentence_cut_and_a_sentence_about_the_diffs_content() {
+  local long out
+  long="This PR $(printf 'changes refunds %.0s' $(seq 1 80))end."
+  out="$(jq -nc --arg a "$(jq -nc --arg e "$long" '{explanation: $e, touches: []}')" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse)" || { echo "an over-long first sentence was refused"; return 1; }
+  [ "$(jq -r '.explanation | length' <<<"$out")" -le 900 ] || { echo "longer than 900: $out"; return 1; }
+  [[ "$(jq -r .explanation <<<"$out")" =~ (changes|refunds)…$ ]] || { echo "not cut at a word with an ellipsis: $out"; return 1; }
+  out="$(jq -nc --arg a "$(jq -nc '{explanation: "The diff is whole. The diff adds a refunds table.", touches: []}')" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse)" || { echo "parse refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "The diff adds a refunds table." || { echo "$out"; return 1; }
 }
 
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
@@ -3317,4 +3364,179 @@ test_risk_label_all_reads_the_second_workspaces_outcomes_when_the_first_asks_tak
   assert_eq "$(jq -c 'select(.kind == "card")' "$T2/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 \
     || { echo "the second workspace's card was not filed"; rm -rf "$T1" "$T2"; return 1; }
   rm -rf "$T1" "$T2"
+}
+
+# ----------------------------------------------- the explanation's wording
+# An explanation's answer as explain.py parse reads it: <answer text> <row JSON> -> the explanation and touches.
+_ex_parse() {
+  jq -nc --arg a "$1" --argjson row "$2" '{answer: $a, row: $row}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse
+}
+# The card's text for a call that merged unchanged under one money signal, given an explanation JSON (or null).
+_ex_card() {
+  jq -nc --argjson e "$1" '
+    {call: {id: "widget#7@abc1234567890abc", repo: "widget", pr: 7, head: "abc1234567890abc", call: "block",
+            happened: "landed unchanged", outcome: "land", final: true, t2_cases: ["money-per-call"], floors: []},
+     product: "bundle", url: "", title: "Voice change", summary: "", why: null, title_state: "read",
+     locations: null, explanation: $e, ui: false, media: null}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/labels.py" ask | jq -r .happened
+}
+
+# A LONG EXPLANATION KEEPS WHOLE SENTENCES: an answer of about 1,200 characters is cut at a sentence end, within
+# 900 characters, ending with a full stop and no ellipsis - never a part sentence.
+test_risk_explanation_keeps_whole_sentences_under_900_characters() {
+  local text i ex row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  text=""
+  for i in $(seq 1 20); do text+="Sentence $i of the widget change reads plainly and stops here. "; done
+  text="${text% }"
+  assert_eq "$(( ${#text} > 1100 ))" 1 || return 1
+  out="$(_ex_parse "$(jq -nc --arg e "$text" '{explanation: $e, touches: []}')" "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  ex="$(jq -r .explanation <<<"$out")"
+  [ "${#ex}" -le 900 ] || { echo "kept ${#ex} characters"; return 1; }
+  [ "${#ex}" -ge 837 ] || { echo "kept only ${#ex} characters: the whole sentences that fit are not all kept"; return 1; }
+  case "$ex" in *...*) echo "the explanation was cut with an ellipsis"; return 1 ;; esac
+  case "$ex" in *.) ;; *) echo "the explanation does not end with a full stop"; return 1 ;; esac
+  case "$text" in "$ex "*) ;; *) echo "the explanation is not whole sentences of the answer"; return 1 ;; esac
+}
+
+# THE EXPLANATION IS ABOUT THE CHANGE: a leading "Your PR" or "your change" reads "This PR" or "this change".
+test_risk_explanation_says_this_pr_not_your_pr() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  out="$(_ex_parse '{"explanation": "Your PR renames the widget setting. It is kept as it was.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "This PR renames the widget setting. It is kept as it was." || return 1
+  out="$(_ex_parse '{"explanation": "your change renames the widget setting.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "this change renames the widget setting."
+}
+
+# A SENTENCE ABOUT THE READING IS NOT THE CHANGE: one that begins "The diff", "From the diff", "I" or "Note:" is
+# dropped; "diff" inside a sentence about the change is kept.
+test_risk_explanation_drops_notes_on_the_reading_and_keeps_diff_in_a_sentence() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  out="$(_ex_parse '{"explanation": "The change moves the diff viewer to the right. It changes how each diff is shown. The diff is whole, so nothing is cut short. From the diff, nothing else changed. I read the whole file. Note: the setting keeps its name.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "The change moves the diff viewer to the right. It changes how each diff is shown."
+}
+
+# A TOUCH FROM A SIGNAL WITH NO FILE NAMES WHAT SET IT OFF, OR IS LEFT OUT: named with its match and place when the
+# diff shows them; when nothing is known it is not listed under "It touches", and the card does not say it touches none.
+test_risk_no_file_touch_names_its_match_and_place_or_is_left_out() {
+  local ans row out card
+  ans='{"explanation": "The change adds a voice call.", "touches": []}'
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/voice.ts","what":"adds ElevenLabs: x","line":12,"match":"ElevenLabs"}]},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["pay-per-use services - matched \"ElevenLabs\" in generate/voice.ts line 12"]' || { echo "$out"; return 1; }
+  card="$(_ex_card "$out")"
+  assert_contains "$card" '- money: pay-per-use services - matched "ElevenLabs" in generate/voice.ts line 12' || { echo "$card"; return 1; }
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c .touches <<<"$out")" "[]" || return 1
+  card="$(_ex_card "$out")"
+  case "$card" in *"It touches"*|*"no file"*) echo "a touch with no place is listed: $card"; return 1 ;; esac
+  assert_contains "$card" "What changed: The change adds a voice call." || { echo "$card"; return 1; }
+}
+
+# A CARD WHOSE EXPLANATION HAS USED ITS THREE TRIES SAYS SO: what it changed could not be explained from its diff, and
+# nothing claims a later run. The model is asked three times, each at least six hours after the last, and never after.
+test_risk_card_whose_explanation_tries_are_used_up_says_it_could_not_be_explained() {
+  _nd_ws
+  local floors h at
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 88 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 88 land "landed unchanged" true
+  _bk_gh_list '[{"number":88,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#88 ')" 1 || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  # As a card an earlier release filed: its call has no explanation in the record.
+  jq -c 'select(.kind != "explanation")' "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+  _nd_explainer
+  _nd_explain_answer 'the model wrote no JSON at all'
+  for at in 2026-12-08T16:00:00Z 2026-12-08T23:00:00Z 2026-12-09T06:00:00Z 2026-12-09T13:00:00Z; do
+    _nd_clock "$at"
+    checkpoint_label_tick "$T" "$((EPOCHSECONDS + 30))" >/dev/null 2>&1
+  done
+  assert_eq "$(grep -c '^--request--$' "$T/explain.log")" 3 || { echo "the model was not asked three times and no more"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#88 ' | jq -r .happened)"
+  assert_contains "$h" "What it changed could not be explained from its diff." || { echo "$h"; rm -rf "$T"; return 1; }
+  case "$h" in *"later run"*) echo "the card claims a later run: $h"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+# ------------------------------------ the touches cap and the PR's own images (review round 3)
+# A PR's image or video files, added at its head, are its screenshots: a UI PR whose description links none still shows them.
+test_risk_ui_pr_adding_an_image_shows_it_at_its_head_when_its_description_links_none() {
+  _nd_ws
+  local floors head d
+  _nd_add_file 91 docs/evidence/settings.png "image bytes"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 91 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme." 2
+  _nd_outcome 91 land "landed unchanged" true
+  head="$(_nd_head 91)"
+  _bk_gh_list '[{"number":91,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  assert_contains "$(jq -r .happened <<<"$d")" "Screenshots and video in the PR:" || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "/widget/blob/$head/docs/evidence/settings.png" || { echo "$d"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE LINKS OF A PR'S ADDED IMAGES AND VIDEO ARE AT ITS HEAD, ON THE FORGE'S OWN FILE PAGE, AS LINKS: GitHub's blob, or the
+# forge's file at the commit, with the PR's own scheme (the box's Forgejo is http). Not inline: a private repo's file needs
+# the owner's forge login, which an image on the dashboard cannot send.
+test_risk_added_images_and_video_are_linked_at_the_head_on_github_and_forgejo() {
+  local gh fj fs
+  gh="$(jq -nc '{paths: ["docs/evidence/shot.png", "src/app.ts", "docs/clip.mp4"], pr_url: "https://github.com/someone/widget/pull/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$(jq -c '[.[] | {url, inline}]' <<<"$gh")" '[{"url":"https://github.com/someone/widget/blob/abc123/docs/evidence/shot.png","inline":false},{"url":"https://github.com/someone/widget/blob/abc123/docs/clip.mp4","inline":false}]' || { echo "$gh"; return 1; }
+  fj="$(jq -nc '{paths: ["docs/evidence/shot.png"], pr_url: "http://forgejo.internal/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$(jq -c '[.[] | {url, kind, inline}]' <<<"$fj")" '[{"url":"http://forgejo.internal/someone/widget/src/commit/abc123/docs/evidence/shot.png","kind":"image","inline":false}]' || { echo "$fj"; return 1; }
+  fs="$(jq -nc '{paths: ["a.png"], pr_url: "ftp://forgejo.internal/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$fs" '[]' || { echo "a scheme that is not http(s) gave links: $fs"; return 1; }
+}
+
+# A PR that changes no UI shows no screenshots line, even when it adds an image.
+test_risk_a_pr_that_changes_no_ui_adds_no_screenshots_line() {
+  _nd_ws
+  local floors h
+  _nd_add_file 92 docs/evidence/notes.png "image bytes"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 92 2026-12-06T10:00:00Z block "$floors" "[]" "Refund note" "Adds a note."
+  _nd_outcome 92 land "landed unchanged" true
+  _bk_gh_list '[{"number":92,"title":"Refund note","state":"OPEN","body":"Adds a note.","url":"https://github.com/someone/widget/pull/92"}]'
+  _nd_seed_explanations
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#92 ')" 1 || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#92 ' | jq -r .happened)"
+  case "$h" in *"Screenshots and video"*|*"no screenshots or video"*) echo "a screenshots line on a card that changes no UI: $h"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+# THE MODEL'S TOUCHES ARE CAPPED: the paths a sensitive signal tripped on come first, then at most five the model adds.
+test_risk_touches_name_the_signal_paths_then_at_most_five_the_model_adds() {
+  local row files ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"},{"file":"src/billing/b.ts","line":2,"match":"stripe","what":"x"}]}]}'
+  files="$(for n in $(seq 0 14); do printf '{"kind":"settings","what":"src/mod-%s.ts"},' "$n"; done)"
+  ans="{\"explanation\": \"The change adds a charge helper.\", \"touches\": [${files%,}]}"
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)","src/billing/b.ts (charging and refunds)","src/mod-0.ts","src/mod-1.ts","src/mod-2.ts","src/mod-3.ts","src/mod-4.ts"]'
+}
+
+# A PATH THE MODEL ADDS IN TESTS, FAKES OR EVIDENCE IS NOT A TOUCH: a test file, a fake, a fixture and a screenshot are dropped.
+test_risk_touches_drop_the_model_paths_in_tests_fakes_and_evidence() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  ans='{"explanation": "The change adds a voice call.", "touches": [{"kind":"settings","what":"tests/billing.test.ts"},{"kind":"settings","what":"src/fake/stub.ts"},{"kind":"data","what":"docs/evidence/run/conversation.png"},{"kind":"settings","what":"src/fixtures/voice.json"},{"kind":"settings","what":"src/app.ts"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/app.ts"]'
+}
+
+# A SIGNAL WITH NO FILE IS NOT LISTED WHEN ITS KIND ALREADY HAS A TRIPPED PATH: no "(no file)" line beside a money path.
+test_risk_no_file_touch_is_dropped_when_its_kind_already_has_a_tripped_path() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"}]}],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/voice.ts","what":"x","line":12,"match":"ElevenLabs"}]},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse '{"explanation": "The change adds a charge helper.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)"]'
 }

@@ -8,6 +8,7 @@ this builds the prompt, reads the model's answer and finds the media.
   explain.py media  < [{number, body, url}, ...]  -> {"<number>": [{kind, url, inline}, ...]}
   explain.py prompt < {row, diff, truncated}      -> the prompt text
   explain.py parse  < {answer, row}               -> {explanation, touches}; status 1 when the answer is unusable
+  explain.py added  < {paths, pr_url, head}       -> [{kind, url, inline}, ...]: the images and video a PR adds, at its head
 
 The prompt is tools/checkpoint/explain.txt, then the PR's own text and the check's
 signals, then the diff. Secrets never go to the model: every span the checkpoint's own
@@ -15,13 +16,14 @@ secret rules match is redacted from the prompt, and the contents of secret-named
 are not sent at all. The answer is read defensively: it is redacted by the same rules,
 a touch of a kind it does not name is dropped, and every path a sensitive signal tripped
 on is in the touches whether the model named it or not.
+The explanation is whole sentences about the change (_explanation): at most MAX_EXPLANATION characters, cut only at a sentence end.
 """
 
 import json
 import os
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import checkpoint as C
 import labels as L
@@ -36,13 +38,26 @@ SECRET_FILE = re.compile(r"(?:^|/)(?:\.env(?:\.[^/]*)?|\.dev\.vars[^/]*|[^/]+\.e
 DIFF_HEADER = re.compile(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
 PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explain.txt")
 MAX_MEDIA = 12
-MAX_TOUCHES = 20
+MAX_MODEL_TOUCHES = 5
 MARKDOWN_MEDIA = re.compile(r"!\[[^\]]*\]\(\s*<?(https?://[^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 HTML_MEDIA = re.compile(r"<(?:img|video|source)\b[^>]*?\bsrc\s*=\s*[\"'](https?://[^\"']+)[\"']", re.IGNORECASE)
 BARE_URL = re.compile(r"https?://[^\s<>\"')\]]+")
 VIDEO = re.compile(r"\.(?:mp4|webm|mov)(?:[?#]\S*)?$", re.IGNORECASE)
 GIF = re.compile(r"\.gif(?:[?#]\S*)?$", re.IGNORECASE)
 ATTACHMENT = re.compile(r"^https://github\.com/user-attachments/assets/", re.IGNORECASE)
+MAX_EXPLANATION = 900
+# A sentence that reads the diff rather than the change ("The diff is whole...", "From the diff...", "Note: ...") and
+# one that speaks in the first person ("I read ..."): dropped from an explanation. "The diff adds a table" is about
+# the change, and kept.
+READING = re.compile(r"^(?:the diff (?:is|was|looks|seems|appears|reads|shows that)\b|from the diff\b|note:)", re.IGNORECASE)
+FIRST_PERSON = re.compile(r"^I\s")
+SENTENCE_END = re.compile(r"(?<=[.?])\s+")
+LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
+# The model's additions are not touches when they are tests, fakes, fixtures or a PR's evidence (screenshots, video).
+NOT_A_TOUCH = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|fixtures?|evidence|screenshots?)/|\.(?:test|spec)\.[^/]*$"
+                         r"|fake|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+IMAGE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:pull|pulls)/[0-9]+")
 
 
 def _inline(url, own_host):
@@ -166,42 +181,92 @@ def _sensitive(case):
     return isinstance(case, str) and case.startswith(SENSITIVE)
 
 
-def _forced(row):
-    """The touches every sensitive signal forces, whether the model names them or not: one for each path a
-    floor tripped on (its kind, the path and the case), and one for each sensitive signal with no path - a
-    floor with no evidence, or a T2 signal the record keeps no place for - naming the signal with no file."""
-    out, seen = [], set()
+def _located(row, case):
+    """The places a signal's read from the diff gives (its file, line and matched text), when the diff was read."""
+    loc = row.get("locations") if isinstance(row.get("locations"), dict) else {}
+    if loc.get("state") != "read" or not isinstance(loc.get("cases"), dict):
+        return []
+    return [e for e in loc["cases"].get(case) or []
+            if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
 
-    def add(case, path):
+
+def _named(case, e):
+    """A signal as its touch names it: its matched text and where the diff shows it."""
+    where = _path_text(C._redact(e["file"]))
+    if e.get("line") is not None:
+        where += " line %s" % e["line"]
+    match = L._plain_words(C._redact(e["match"])) if isinstance(e.get("match"), str) else ""
+    if match:
+        return '%s - matched "%s" in %s' % (L._case_text(case), match, where)
+    return "%s - in %s" % (L._case_text(case), where)
+
+
+def _forced(row):
+    """The touches every sensitive signal forces, whether the model names them or not: one for each path a floor
+    tripped on (its kind, the path and the case). A sensitive signal with no path of its own (a floor with no file,
+    or a T2 signal the record keeps no place for) is named with the matched text and place the diff shows for it when
+    it does; it is listed as no touch when its kind already has a tripped path, and when nothing is known of it.
+    Returns the touches and whether some sensitive signal has no known place."""
+    out, seen, unplaced = [], set(), False
+
+    def add(case, path, what):
         if (case, path) in seen:
             return
         seen.add((case, path))
-        what = "%s (no file)" % L._case_text(case) if path is None else "%s (%s)" % (path, L._case_text(case))
         out.append({"kind": _kind_of(case), "what": what, "path": path})
 
-    floors = [f for f in row.get("floors") or [] if isinstance(f, dict)]
+    def place(case):
+        found = _located(row, case)[:3]
+        for e in found:
+            add(case, _path_text(C._redact(e["file"])), _named(case, e))
+        return not found
+
+    floors = [f for f in row.get("floors") or [] if isinstance(f, dict) and _sensitive(f.get("case"))]
     for floor in floors:
         case = floor.get("case")
-        if not _sensitive(case):
-            continue
-        paths = [_path_text(C._redact(e["file"])) for e in floor.get("evidence") or []
-                 if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
-        if not paths:
-            add(case, None)
-        for p in paths:
-            add(case, p)
+        for e in floor.get("evidence") or []:
+            if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file"):
+                p = _path_text(C._redact(e["file"]))
+                add(case, p, "%s (%s)" % (p, L._case_text(case)))
+    pathed = {t["kind"] for t in out}
     floored = {f.get("case") for f in floors}
-    for case in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or []):
-        if _sensitive(case) and case not in floored:
-            add(case, None)
-    return out
+    bare = [f.get("case") for f in floors
+            if not any(isinstance(e, dict) and e.get("file") for e in f.get("evidence") or [])]
+    bare += [c for c in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or [])
+             if _sensitive(c) and c not in floored]
+    for case in bare:
+        if _kind_of(case) not in pathed:
+            unplaced = place(case) or unplaced
+    return out, unplaced
+
+
+def _explanation(text):
+    """The explanation an answer gives: its whole sentences about the change. A sentence that reads the diff or
+    speaks in the first person is dropped; a leading "Your PR" or "your change" reads as the change itself ("This PR",
+    "this change"). The sentences kept are the first that fit within MAX_EXPLANATION characters: a sentence is never
+    cut, and nothing is added - except a first sentence longer than the whole allowance on its own, which is cut at
+    its last word that fits and ends with an ellipsis, so the call is not failed for it. Empty when no sentence is left."""
+    sentences = [s for s in SENTENCE_END.split(L._plain_words(C._redact(text))) if s]
+    kept = [s for s in sentences if not (READING.match(s) or FIRST_PERSON.match(s))]
+    if not kept:
+        return ""
+    kept[0] = LEADING_YOUR.sub(lambda m: "This" if m.group(1)[0] == "Y" else "this", kept[0], count=1)
+    if len(kept[0]) > MAX_EXPLANATION:
+        return kept[0][:MAX_EXPLANATION - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    out = []
+    for s in kept:
+        if len(" ".join(out + [s])) > MAX_EXPLANATION:
+            break
+        out.append(s)
+    return " ".join(out)
 
 
 def parse(answer, row):
-    """The explanation and touches an answer gives, checked. The explanation and each touch are redacted
-    by the secret rules, then read as plain words; a touch is kept only with a known kind and a line of
-    what; every path a sensitive signal tripped on is named in the touches, added first when the model left
-    it out. None when the answer holds no explanation."""
+    """The explanation and touches an answer gives, checked. The explanation is whole sentences about the change
+    (_explanation). Each touch is redacted by the secret rules, then read as plain words; a touch is kept only with a
+    known kind and a line of what, and not when it names a test, a fake, a fixture or evidence. The paths a sensitive
+    signal tripped on come first, always; then at most MAX_MODEL_TOUCHES the model adds, in its own order. "unplaced"
+    says a sensitive signal has no known place, so no touch is listed for it. None when the answer holds no explanation."""
     text = _strip_fence(answer or "")
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
@@ -212,27 +277,58 @@ def parse(answer, row):
         return None
     if not isinstance(obj, dict) or not isinstance(obj.get("explanation"), str):
         return None
-    explanation = L._clip(C._redact(obj["explanation"]), 600)
+    explanation = _explanation(obj["explanation"])
     if not explanation:
         return None
-    forced = _forced(row)
+    forced, unplaced = _forced(row)
     touches = [{"kind": t["kind"], "what": t["what"]} for t in forced]
     named = [L._plain_words(t["path"]) for t in forced if t["path"]]
+    added = 0
     for t in obj["touches"] if isinstance(obj.get("touches"), list) else []:
+        if added == MAX_MODEL_TOUCHES:
+            break
         if not (isinstance(t, dict) and t.get("kind") in KINDS and isinstance(t.get("what"), str)):
             continue
         what = L._clip(C._redact(t["what"]), 160)
-        if what and not any(n and n in what for n in named):
-            touches.append({"kind": t["kind"], "what": what})
-    return {"explanation": explanation, "touches": touches[:max(MAX_TOUCHES, len(forced))]}
+        if not what or NOT_A_TOUCH.search(what) or any(n and n in what for n in named):
+            continue
+        touches.append({"kind": t["kind"], "what": what})
+        added += 1
+    return {"explanation": explanation, "touches": touches, "unplaced": unplaced}
+
+
+def added_media(paths, pr_url, head):
+    """The screenshots and video a PR adds: each image or video file among the files it adds at its head, linked to
+    the forge's own page for that file at that head (GitHub's blob, the forge's src at the commit), with the PR
+    address's own scheme (the box's Forgejo is plain http). Shown as links, not inline: a private repo's file needs
+    the owner's forge login, which a page on the dashboard cannot send for an image, while a click to the forge can.
+    Nothing when the PR's address or its head is not known; at most MAX_MEDIA, each path once."""
+    url = urlsplit(pr_url or "")
+    m = PR_PATH.match(url.path or "")
+    if url.scheme not in ("https", "http") or not url.hostname or not m or not head:
+        return []
+    base, owner, repo, at = url.scheme + "://" + url.netloc.lower(), m.group(1), m.group(2), quote(head, safe="")
+    out, seen = [], set()
+    for path in paths:
+        if not isinstance(path, str) or path in seen or not (IMAGE_FILE.search(path) or VIDEO.search(path)):
+            continue
+        seen.add(path)
+        file = quote(path, safe="/")
+        if url.hostname.lower() == "github.com":
+            link = "%s/%s/%s/blob/%s/%s" % (base, owner, repo, at, file)
+        else:
+            link = "%s/%s/%s/src/commit/%s/%s" % (base, owner, repo, at, file)
+        out.append({"kind": "video" if VIDEO.search(path) else "image", "url": link, "inline": False})
+    return out[:MAX_MEDIA]
 
 
 def main(argv):
     ops = {"media": lambda d: {str(i["number"]): media(i.get("body"), i.get("url")) for i in d},
            "prompt": lambda d: prompt(d["row"], d.get("diff") or "", bool(d.get("truncated"))),
-           "parse": lambda d: parse(d.get("answer") or "", d["row"])}
+           "parse": lambda d: parse(d.get("answer") or "", d["row"]),
+           "added": lambda d: added_media(d.get("paths") or [], d.get("pr_url") or "", d.get("head") or "")}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: explain.py media|prompt|parse < input.json\n")
+        sys.stderr.write("usage: explain.py media|prompt|parse|added < input.json\n")
         return 2
     out = ops[argv[1]](json.load(sys.stdin))
     if out is None:
