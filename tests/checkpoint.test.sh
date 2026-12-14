@@ -3494,9 +3494,11 @@ test_risk_asks_give_each_product_its_share_of_the_workspace_window() {
 }
 
 # THE FILL-IN'S TIME IS SHARED OUT BY PRODUCT, THE LONGEST WAITING FIRST: five open cards of the first product and one of
-# the second lack their explanations, and the fill-in has eight seconds, two per model call. The first product gets its
-# share (two calls) and the second product's card is still explained in the same run. The first request is the first
-# product's, the one that has waited longest (no explanation at all).
+# the second lack their explanations, and the fill-in has sixteen seconds, four per model call. The first product gets its
+# share (half) and the second product's card is still explained in the same run. The first request is the first
+# product's, the one that has waited longest (no explanation at all). The calls are long beside the work around them
+# (git, python, jq: a second or more on a loaded box), so the shares hold under load; with the first product given the
+# whole window, it takes every call.
 test_risk_fill_in_gives_each_product_its_share_and_the_longest_waiting_first() {
   _nd_ws
   local n
@@ -3504,9 +3506,9 @@ test_risk_fill_in_gives_each_product_its_share_and_the_longest_waiting_first() {
   _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
   _CK_EXPLAIN_PER_RUN=9 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
   _fi_unexplain "$T/.cel/checkpoint/bundle.jsonl" "$T/.cel/checkpoint/lone.jsonl"
-  _fi_slow_explainer 2
+  _fi_slow_explainer 4
   : > "$T/explain.log"
-  CEL_CHECKPOINT_EXPLAIN_BUDGET=8 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 9))" >/dev/null 2>&1 || true
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=16 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 9))" >/dev/null 2>&1 || true
   jq -e 'select(.kind == "explanation" and .pr == 81)' "$T/.cel/checkpoint/lone.jsonl" >/dev/null \
     || { echo "the second product's card was not explained; requests: $(_fi_requests | paste -sd, -)"; rm -rf "$T"; return 1; }
   assert_eq "$(_fi_requests | head -n 1)" 71 || { echo "the first request was not the longest waiting product's"; rm -rf "$T"; return 1; }
