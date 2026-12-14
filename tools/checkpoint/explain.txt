@@ -18,5 +18,5 @@ The kinds:
 - "money": prices, charges, refunds, invoices, and anything that spends money per call.
 - "deploy": the release pipeline, deploy scripts, infrastructure and DNS.
 
-Name every path the change touches, each by its file or setting, under the kind that fits.
+Name only the paths that genuinely touch data, settings, money or deploy, each by its file or setting, under the kind that fits, most important first, at most five. Leave out tests, fakes, fixtures and evidence such as screenshots.
 If the change touches none of the four, return an empty list.

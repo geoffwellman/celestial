@@ -1383,15 +1383,22 @@ _nd_repo() {
     && GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z git -C "$r" commit -qm base
 }
 _nd_base() { _nd_repo; git -C "$T/repos/widget" rev-parse main; }
-_nd_head() { # <pr> -> the commit that is that PR's head: the base plus one file, the same id each time
-  local r="$T/repos/widget" blob tree idx="$T/index-pr-$1"
+_nd_head() { # <pr> -> the commit that is that PR's head: the base plus one file (and the _nd_add_file files), the same id each time
+  local r="$T/repos/widget" blob tree idx="$T/index-pr-$1" f
   _nd_repo
   GIT_INDEX_FILE="$idx" git -C "$r" read-tree "$(_nd_base)" \
     && blob="$(printf 'pr %s\n' "$1" | git -C "$r" hash-object -w --stdin)" \
-    && GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,pr-$1.txt" \
-    && tree="$(GIT_INDEX_FILE="$idx" git -C "$r" write-tree)" && rm -f "$idx" \
+    && GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,pr-$1.txt" || return 1
+  for f in "$T"/extra/"$1"/*; do
+    [ -f "$f" ] || continue
+    blob="$(git -C "$r" hash-object -w "$f")" || return 1
+    GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo "100644,$blob,$(basename "$f" | sed 's#__#/#g')" || return 1
+  done
+  tree="$(GIT_INDEX_FILE="$idx" git -C "$r" write-tree)" && rm -f "$idx" \
     && GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z git -C "$r" commit-tree "$tree" -p "$(_nd_base)" -m "pr $1"
 }
+# A file the PR adds at its head (_nd_head): <pr> <path> <content>; a "/" in the path is kept as "__" in the file's name.
+_nd_add_file() { mkdir -p "$T/extra/$1" && printf '%s' "$3" > "$T/extra/$1/$(printf '%s' "$2" | sed 's#/#__#g')"; }
 # THE EXPLANATION MODEL, STUBBED (CEL_CHECKPOINT_EXPLAIN_POST): each request is logged after a
 # "--request--" line and answered with $T/explain.answer; <down> makes every request fail.
 _nd_explainer() { # [down]
@@ -3417,4 +3424,75 @@ test_risk_card_whose_explanation_tries_are_used_up_says_it_could_not_be_explaine
   assert_contains "$h" "What it changed could not be explained from its diff." || { echo "$h"; rm -rf "$T"; return 1; }
   case "$h" in *"later run"*) echo "the card claims a later run: $h"; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
+}
+
+# ------------------------------------ the touches cap and the PR's own images (review round 3)
+# A PR's image or video files, added at its head, are its screenshots: a UI PR whose description links none still shows them.
+test_risk_ui_pr_adding_an_image_shows_it_at_its_head_when_its_description_links_none() {
+  _nd_ws
+  local floors head d
+  _nd_add_file 91 docs/evidence/settings.png "image bytes"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 91 2026-12-06T10:00:00Z block "$floors" "[]" "Settings page gets a dark scheme" "Adds a dark colour scheme." 2
+  _nd_outcome 91 land "landed unchanged" true
+  head="$(_nd_head 91)"
+  _bk_gh_list '[{"number":91,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme."}]'
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c '.[0]')"
+  assert_contains "$(jq -r .happened <<<"$d")" "Screenshots and video in the PR:" || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "/widget/$head/docs/evidence/settings.png" || { echo "$d"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE LINKS OF A PR'S ADDED IMAGES AND VIDEO ARE AT ITS HEAD: GitHub's raw files, or the forge's raw file at the commit.
+test_risk_added_images_and_video_are_linked_at_the_head_on_github_and_forgejo() {
+  local gh fj
+  gh="$(jq -nc '{paths: ["docs/evidence/shot.png", "src/app.ts", "docs/clip.mp4"], pr_url: "https://github.com/someone/widget/pull/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$(jq -c '[.[] | .url]' <<<"$gh")" '["https://raw.githubusercontent.com/someone/widget/abc123/docs/evidence/shot.png","https://raw.githubusercontent.com/someone/widget/abc123/docs/clip.mp4"]' || { echo "$gh"; return 1; }
+  fj="$(jq -nc '{paths: ["docs/evidence/shot.png"], pr_url: "https://forge.example.invalid/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$(jq -c '[.[] | {url, kind, inline}]' <<<"$fj")" '[{"url":"https://forge.example.invalid/someone/widget/raw/commit/abc123/docs/evidence/shot.png","kind":"image","inline":true}]' || { echo "$fj"; return 1; }
+}
+
+# A PR that changes no UI shows no screenshots line, even when it adds an image.
+test_risk_a_pr_that_changes_no_ui_adds_no_screenshots_line() {
+  _nd_ws
+  local floors h
+  _nd_add_file 92 docs/evidence/notes.png "image bytes"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 92 2026-12-06T10:00:00Z block "$floors" "[]" "Refund note" "Adds a note."
+  _nd_outcome 92 land "landed unchanged" true
+  _bk_gh_list '[{"number":92,"title":"Refund note","state":"OPEN","body":"Adds a note.","url":"https://github.com/someone/widget/pull/92"}]'
+  _nd_seed_explanations
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#92 ')" 1 || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#92 ' | jq -r .happened)"
+  case "$h" in *"Screenshots and video"*|*"no screenshots or video"*) echo "a screenshots line on a card that changes no UI: $h"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+# THE MODEL'S TOUCHES ARE CAPPED: the paths a sensitive signal tripped on come first, then at most five the model adds.
+test_risk_touches_name_the_signal_paths_then_at_most_five_the_model_adds() {
+  local row files ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"},{"file":"src/billing/b.ts","line":2,"match":"stripe","what":"x"}]}]}'
+  files="$(for n in $(seq 0 14); do printf '{"kind":"settings","what":"src/mod-%s.ts"},' "$n"; done)"
+  ans="{\"explanation\": \"The change adds a charge helper.\", \"touches\": [${files%,}]}"
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)","src/billing/b.ts (charging and refunds)","src/mod-0.ts","src/mod-1.ts","src/mod-2.ts","src/mod-3.ts","src/mod-4.ts"]'
+}
+
+# A PATH THE MODEL ADDS IN TESTS, FAKES OR EVIDENCE IS NOT A TOUCH: a test file, a fake, a fixture and a screenshot are dropped.
+test_risk_touches_drop_the_model_paths_in_tests_fakes_and_evidence() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  ans='{"explanation": "The change adds a voice call.", "touches": [{"kind":"settings","what":"tests/billing.test.ts"},{"kind":"settings","what":"src/fake/stub.ts"},{"kind":"data","what":"docs/evidence/run/conversation.png"},{"kind":"settings","what":"src/fixtures/voice.json"},{"kind":"settings","what":"src/app.ts"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/app.ts"]'
+}
+
+# A SIGNAL WITH NO FILE IS NOT LISTED WHEN ITS KIND ALREADY HAS A TRIPPED PATH: no "(no file)" line beside a money path.
+test_risk_no_file_touch_is_dropped_when_its_kind_already_has_a_tripped_path() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"}]}],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/voice.ts","what":"x","line":12,"match":"ElevenLabs"}]},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse '{"explanation": "The change adds a charge helper.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)"]'
 }

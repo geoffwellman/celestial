@@ -8,6 +8,7 @@ this builds the prompt, reads the model's answer and finds the media.
   explain.py media  < [{number, body, url}, ...]  -> {"<number>": [{kind, url, inline}, ...]}
   explain.py prompt < {row, diff, truncated}      -> the prompt text
   explain.py parse  < {answer, row}               -> {explanation, touches}; status 1 when the answer is unusable
+  explain.py added  < {paths, pr_url, head}       -> [{kind, url, inline}, ...]: the images and video a PR adds, at its head
 
 The prompt is tools/checkpoint/explain.txt, then the PR's own text and the check's
 signals, then the diff. Secrets never go to the model: every span the checkpoint's own
@@ -22,7 +23,7 @@ import json
 import os
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import checkpoint as C
 import labels as L
@@ -37,7 +38,7 @@ SECRET_FILE = re.compile(r"(?:^|/)(?:\.env(?:\.[^/]*)?|\.dev\.vars[^/]*|[^/]+\.e
 DIFF_HEADER = re.compile(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$')
 PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explain.txt")
 MAX_MEDIA = 12
-MAX_TOUCHES = 20
+MAX_MODEL_TOUCHES = 5
 MARKDOWN_MEDIA = re.compile(r"!\[[^\]]*\]\(\s*<?(https?://[^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 HTML_MEDIA = re.compile(r"<(?:img|video|source)\b[^>]*?\bsrc\s*=\s*[\"'](https?://[^\"']+)[\"']", re.IGNORECASE)
 BARE_URL = re.compile(r"https?://[^\s<>\"')\]]+")
@@ -51,6 +52,11 @@ READING = re.compile(r"^(?:the diff\b|from the diff\b|note:)", re.IGNORECASE)
 FIRST_PERSON = re.compile(r"^I\s")
 SENTENCE_END = re.compile(r"(?<=[.?])\s+")
 LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
+# The model's additions are not touches when they are tests, fakes, fixtures or a PR's evidence (screenshots, video).
+NOT_A_TOUCH = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|fixtures?|evidence|screenshots?)/|\.(?:test|spec)\.[^/]*$"
+                         r"|fake|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+IMAGE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:pull|pulls)/[0-9]+")
 
 
 def _inline(url, own_host):
@@ -195,11 +201,11 @@ def _named(case, e):
 
 
 def _forced(row):
-    """The touches every sensitive signal forces, whether the model names them or not: one for each path a
-    floor tripped on (its kind, the path and the case). A sensitive signal with no path of its own (a floor with no
-    file, or a T2 signal the record keeps no place for) is named with the matched text and place the diff shows for
-    it, when it does; when nothing is known it is listed as no touch. Returns the touches and whether some sensitive
-    signal has no known place."""
+    """The touches every sensitive signal forces, whether the model names them or not: one for each path a floor
+    tripped on (its kind, the path and the case). A sensitive signal with no path of its own (a floor with no file,
+    or a T2 signal the record keeps no place for) is named with the matched text and place the diff shows for it when
+    it does; it is listed as no touch when its kind already has a tripped path, and when nothing is known of it.
+    Returns the touches and whether some sensitive signal has no known place."""
     out, seen, unplaced = [], set(), False
 
     def add(case, path, what):
@@ -214,20 +220,21 @@ def _forced(row):
             add(case, _path_text(C._redact(e["file"])), _named(case, e))
         return not found
 
-    floors = [f for f in row.get("floors") or [] if isinstance(f, dict)]
+    floors = [f for f in row.get("floors") or [] if isinstance(f, dict) and _sensitive(f.get("case"))]
     for floor in floors:
         case = floor.get("case")
-        if not _sensitive(case):
-            continue
-        paths = [_path_text(C._redact(e["file"])) for e in floor.get("evidence") or []
-                 if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
-        for p in paths:
-            add(case, p, "%s (%s)" % (p, L._case_text(case)))
-        if not paths:
-            unplaced = place(case) or unplaced
+        for e in floor.get("evidence") or []:
+            if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file"):
+                p = _path_text(C._redact(e["file"]))
+                add(case, p, "%s (%s)" % (p, L._case_text(case)))
+    pathed = {t["kind"] for t in out}
     floored = {f.get("case") for f in floors}
-    for case in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or []):
-        if _sensitive(case) and case not in floored:
+    bare = [f.get("case") for f in floors
+            if not any(isinstance(e, dict) and e.get("file") for e in f.get("evidence") or [])]
+    bare += [c for c in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or [])
+             if _sensitive(c) and c not in floored]
+    for case in bare:
+        if _kind_of(case) not in pathed:
             unplaced = place(case) or unplaced
     return out, unplaced
 
@@ -252,9 +259,9 @@ def _explanation(text):
 def parse(answer, row):
     """The explanation and touches an answer gives, checked. The explanation is whole sentences about the change
     (_explanation). Each touch is redacted by the secret rules, then read as plain words; a touch is kept only with a
-    known kind and a line of what; every path a sensitive signal tripped on is named in the touches, added first when
-    the model left it out. "unplaced" says a sensitive signal has no known place, so no touch is listed for it. None
-    when the answer holds no explanation."""
+    known kind and a line of what, and not when it names a test, a fake, a fixture or evidence. The paths a sensitive
+    signal tripped on come first, always; then at most MAX_MODEL_TOUCHES the model adds, in its own order. "unplaced"
+    says a sensitive signal has no known place, so no touch is listed for it. None when the answer holds no explanation."""
     text = _strip_fence(answer or "")
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
@@ -271,21 +278,51 @@ def parse(answer, row):
     forced, unplaced = _forced(row)
     touches = [{"kind": t["kind"], "what": t["what"]} for t in forced]
     named = [L._plain_words(t["path"]) for t in forced if t["path"]]
+    added = 0
     for t in obj["touches"] if isinstance(obj.get("touches"), list) else []:
+        if added == MAX_MODEL_TOUCHES:
+            break
         if not (isinstance(t, dict) and t.get("kind") in KINDS and isinstance(t.get("what"), str)):
             continue
         what = L._clip(C._redact(t["what"]), 160)
-        if what and not any(n and n in what for n in named):
-            touches.append({"kind": t["kind"], "what": what})
-    return {"explanation": explanation, "touches": touches[:max(MAX_TOUCHES, len(forced))], "unplaced": unplaced}
+        if not what or NOT_A_TOUCH.search(what) or any(n and n in what for n in named):
+            continue
+        touches.append({"kind": t["kind"], "what": what})
+        added += 1
+    return {"explanation": explanation, "touches": touches, "unplaced": unplaced}
+
+
+def added_media(paths, pr_url, head):
+    """The screenshots and video a PR adds: each image or video file among the files it adds at its head, linked at
+    that head - GitHub's raw file (raw.githubusercontent.com, shown inline), or the forge's raw file at the commit
+    (shown inline on the PR's own forge). Nothing when the PR's address or its head is not known; at most MAX_MEDIA,
+    each path once."""
+    url = urlsplit(pr_url or "")
+    m = PR_PATH.match(url.path or "")
+    if url.scheme != "https" or not url.hostname or not m or not head:
+        return []
+    host, owner, repo, at = url.hostname.lower(), m.group(1), m.group(2), quote(head, safe="")
+    out, seen = [], set()
+    for path in paths:
+        if not isinstance(path, str) or path in seen or not (IMAGE_FILE.search(path) or VIDEO.search(path)):
+            continue
+        seen.add(path)
+        file = quote(path, safe="/")
+        if host == "github.com":
+            link = "https://raw.githubusercontent.com/%s/%s/%s/%s" % (owner, repo, at, file)
+        else:
+            link = "https://%s/%s/%s/raw/commit/%s/%s" % (host, owner, repo, at, file)
+        out.append({"kind": "video" if VIDEO.search(path) else "image", "url": link, "inline": _inline(link, host)})
+    return out[:MAX_MEDIA]
 
 
 def main(argv):
     ops = {"media": lambda d: {str(i["number"]): media(i.get("body"), i.get("url")) for i in d},
            "prompt": lambda d: prompt(d["row"], d.get("diff") or "", bool(d.get("truncated"))),
-           "parse": lambda d: parse(d.get("answer") or "", d["row"])}
+           "parse": lambda d: parse(d.get("answer") or "", d["row"]),
+           "added": lambda d: added_media(d.get("paths") or [], d.get("pr_url") or "", d.get("head") or "")}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: explain.py media|prompt|parse < input.json\n")
+        sys.stderr.write("usage: explain.py media|prompt|parse|added < input.json\n")
         return 2
     out = ops[argv[1]](json.load(sys.stdin))
     if out is None:

@@ -110,15 +110,18 @@ happened, where that can say, and from you where it cannot.
    Each question opens with the PR's link at the head the check judged (for a
    GitHub pull request, its files at that head), then says what changed, in a few
    plain sentences, and names each data, settings, money or deploy path it
-   touches. The explanation is whole sentences about the change, at most 900
+   touches: the paths a sensitive signal tripped on, then at most five more the model
+   adds, each one a real data, settings, money or deploy path (tests, fakes, fixtures and
+   screenshots are not touches). The explanation is whole sentences about the change, at most 900
    characters: a sentence that reads the diff itself is dropped, and a sentence
    is never cut. A sensitive path the check tripped on is always named; a
    sensitive signal with no file is named with its match and place when the
    diff shows them, and left out of the touches when it does not. The
    explanation is written by a model from the diff at that head, once per call
    and head, and kept in the record as a line of kind `explanation`. A PR that
-   changes UI shows its own screenshots and video, linked from its
-   description, or says plainly that it has none.
+   changes UI shows its own screenshots and video: those its description links, and the image and
+   video files its diff adds, linked at the head the check judged. A PR with none says so, or says
+   plainly that it has none.
 
    A question is filed only with all of these. A call whose explanation cannot
    be made waits, and the next run asks again. If the model cannot be reached,
