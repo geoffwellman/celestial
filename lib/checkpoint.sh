@@ -1387,7 +1387,7 @@ checkpoint_replay() { # <file> [--dry-run]
 # The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
 # already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
-  local deadline share lab fill xb xend per i n p file wsdir line last rows ws moved rc=0
+  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows ws moved rc=0
   local -a todo=() prot=()
   shift
   n=$#
