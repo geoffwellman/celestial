@@ -354,6 +354,9 @@ _WHY_SAID = {
     "unclear": "It is asked about again: your last answer gave it no clear label.",
 }
 
+# What a card says of a call whose explanation has used its tries: it could not be explained, and no later run.
+_NOT_EXPLAINED = "What it changed could not be explained from its diff."
+
 
 def _shown_why(shown):
     """The reason a card's text already gives ("sensitive" or "unclear"), or None."""
@@ -406,7 +409,11 @@ def ask(inp):
     explanation = inp.get("explanation")
     if explanation:
         happened.append("What changed: %s" % explanation["explanation"])
-        happened.append(_touches_text(explanation.get("touches") or []))
+        # A touch with no known place is left out, and the list does not say the change touches none.
+        if explanation.get("touches") or not explanation.get("unplaced"):
+            happened.append(_touches_text(explanation.get("touches") or []))
+    elif inp.get("unexplained"):
+        happened.append(_NOT_EXPLAINED)
     else:
         happened.append(_UNEXPLAINED)
     media = _media_text(inp.get("ui"), inp.get("media"))

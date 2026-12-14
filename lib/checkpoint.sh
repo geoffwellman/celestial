@@ -323,9 +323,9 @@ _checkpoint_fileable() { # <wsdir> <row JSON> -> status 0 when the card has all 
 }
 
 # THE EXPLANATIONS THE RECORD KEEPS: one line of kind "explanation" per call, its id the call's own (head
-# included), the latest winning. Read as {call id: {explanation, touches, model}}.
-_checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model}}
-  _checkpoint_all "$1" | jq -sc 'map(select(.kind == "explanation")) | INDEX(.id) | map_values({explanation, touches, model})'
+# included), the latest winning. Read as {call id: {explanation, touches, model, unplaced}}.
+_checkpoint_explanations() { # <file> -> {call id: {explanation, touches, model, unplaced}}
+  _checkpoint_all "$1" | jq -sc 'map(select(.kind == "explanation")) | INDEX(.id) | map_values({explanation, touches, model, unplaced})'
 }
 
 # THE EXPLANATION MODEL: one chat completion on the box's classifier route (lib/triage.sh _triage_route: its
@@ -397,10 +397,17 @@ _checkpoint_explain_refused() { # <file> <row JSON> <why>
     '{kind: "explain_failed", id: $r.id, repo: $r.repo, pr: $r.pr, head: $r.head, why: $why, at: $at, epoch: $epoch}')" \
     || c_warn "cel checkpoint: could not keep why $(jq -r .id <<<"$2") has no explanation in $1" >&2
 }
+# A CALL WHOSE TRIES ARE USED UP (_CK_EXPLAIN_TRIES explain_failed records) is not asked again: its card says what it
+# changed could not be explained (labels.py), and nothing says a later run will.
+_checkpoint_explain_gave_up() { # <file> <call id> -> status 0 when its tries are used up for good
+  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson tries "$_CK_EXPLAIN_TRIES" '
+    [.[] | select(.kind == "explain_failed" and .id == $id)] | length >= $tries' | grep -qx true
+}
 _checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 when the call is not to be asked yet
-  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson now "$3" --argjson wait "$_CK_EXPLAIN_BACKOFF" --argjson tries "$_CK_EXPLAIN_TRIES" '
+  _checkpoint_explain_gave_up "$1" "$2" && return 0
+  _checkpoint_all "$1" | jq -sc --arg id "$2" --argjson now "$3" --argjson wait "$_CK_EXPLAIN_BACKOFF" '
     [.[] | select(.kind == "explain_failed" and .id == $id)] as $f
-    | ($f | length) >= $tries or (($f | length) > 0 and ($now - ($f | map(.epoch) | max)) < $wait)' | grep -qx true
+    | ($f | length) > 0 and ($now - ($f | map(.epoch) | max)) < $wait' | grep -qx true
 }
 
 # THE EXPLANATIONS OF A ROW OF CALLS: each row gets the explanation its call has in the record; a call with none
@@ -409,7 +416,7 @@ _checkpoint_explain_backed_off() { # <file> <call id> <epoch now> -> status 0 wh
 # row whose explanation cannot be made comes back with explanation null, so its card is not filed. With <noexplain>
 # only the record's own explanations are used.
 _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON, each with explanation or null
-  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc now
+  local wsdir="$1" file="$2" rows="$3" noexplain="${4:-}" cached row id ex out="" left rc now gave
   cached="$(_checkpoint_explanations "$file")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
@@ -431,7 +438,10 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
       esac
       case "$rc" in 0|3|4) _CK_EXPLAIN_RUN=$(( ${_CK_EXPLAIN_RUN:-0} + 1 )) ;; esac
     fi
-    row="$(jq -c --argjson e "${ex:-null}" '. + {explanation: $e}' <<<"$row")"
+    # A call whose tries are used up says so on its card: what it changed could not be explained (never a later run).
+    gave=false
+    if [ -z "$ex" ] && _checkpoint_explain_gave_up "$file" "$id"; then gave=true; fi
+    row="$(jq -c --argjson e "${ex:-null}" --argjson g "$gave" '. + {explanation: $e, unexplained: ($e == null and $g)}' <<<"$row")"
     out+="${out:+$'\n'}$row"
   done < <(jq -c '.[]' <<<"$rows")
   jq -sc . <<<"$out"
@@ -935,7 +945,7 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
   fields="$(jq -c --arg p "$product" --arg url "$link" '
     {call: (. + {t2_cases: (.signals.t2_cases // [])}), product: $p, url: $url, title: (.title // ""),
      why: .why, title_state: (.title_state // null), locations: (.locations // null),
-     explanation: (.explanation // null), ui: (.facts.ui == true), media: (.media // null)}' <<<"$row" \
+     explanation: (.explanation // null), unexplained: (.unexplained == true), ui: (.facts.ui == true), media: (.media // null)}' <<<"$row" \
     | _ck_labels ask)" || return 1
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
 }
@@ -1004,7 +1014,7 @@ _checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
 # and blank: its PR's title, first line or signal locations are still unread. Nothing is read
 # from the forge or from git here.
 _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
-  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs
+  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs gave
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -1024,11 +1034,14 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
   titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
   locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
   ex="$(_checkpoint_explanations "$file")"
-  jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" '
+  # The calls whose tries are used up are not blank: no read will explain them any more.
+  gave="$(_checkpoint_all "$file" | jq -sc --argjson n "$_CK_EXPLAIN_TRIES" '
+    [.[] | select(.kind == "explain_failed")] | group_by(.id) | map(select(length >= $n) | {key: .[0].id, value: true}) | from_entries')"
+  jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" --argjson g "$gave" '
     map((.repo + "#" + (.pr | tostring)) as $pk
       | . + {blank: ((($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
                      or ((.facts.location == true) and ($l[.id] == null))
-                     or ($e[.id] == null)
+                     or (($e[.id] == null) and ($g[.id] != true))
                      or ((.facts.ui == true) and ((($t[$pk] // {}) | (has("url") and has("media"))) | not)))})' <<<"$rows"
 }
 

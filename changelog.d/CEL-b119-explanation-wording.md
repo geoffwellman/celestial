@@ -1,0 +1,7 @@
+### Changed
+- A risk check card's explanation is whole sentences about the change, up to 900 characters. It used to be cut at 600 characters, mid-sentence.
+- The explanation is written about the change: it begins "This PR" or "The change", never "your". A sentence that reads the diff itself (such as "The diff is whole, so...") is dropped.
+- A sensitive signal with no file, such as a pay-per-use service, is named on the card with its matched text and where the diff shows it. When the diff does not show it, it is left out of "It touches", and the card does not say the change touches no path. The signal still shows under "Where each signal tripped".
+
+### Fixed
+- A call whose explanation has used its three tries says so on its card: what it changed could not be explained from its diff. The card no longer says a later run will explain it.

@@ -3318,3 +3318,103 @@ test_risk_label_all_reads_the_second_workspaces_outcomes_when_the_first_asks_tak
     || { echo "the second workspace's card was not filed"; rm -rf "$T1" "$T2"; return 1; }
   rm -rf "$T1" "$T2"
 }
+
+# ----------------------------------------------- the explanation's wording
+# An explanation's answer as explain.py parse reads it: <answer text> <row JSON> -> the explanation and touches.
+_ex_parse() {
+  jq -nc --arg a "$1" --argjson row "$2" '{answer: $a, row: $row}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse
+}
+# The card's text for a call that merged unchanged under one money signal, given an explanation JSON (or null).
+_ex_card() {
+  jq -nc --argjson e "$1" '
+    {call: {id: "widget#7@abc1234567890abc", repo: "widget", pr: 7, head: "abc1234567890abc", call: "block",
+            happened: "landed unchanged", outcome: "land", final: true, t2_cases: ["money-per-call"], floors: []},
+     product: "bundle", url: "", title: "Voice change", summary: "", why: null, title_state: "read",
+     locations: null, explanation: $e, ui: false, media: null}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/labels.py" ask | jq -r .happened
+}
+
+# A LONG EXPLANATION KEEPS WHOLE SENTENCES: an answer of about 1,200 characters is cut at a sentence end, within
+# 900 characters, ending with a full stop and no ellipsis - never a part sentence.
+test_risk_explanation_keeps_whole_sentences_under_900_characters() {
+  local text i ex row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  text=""
+  for i in $(seq 1 20); do text+="Sentence $i of the widget change reads plainly and stops here. "; done
+  text="${text% }"
+  assert_eq "$(( ${#text} > 1100 ))" 1 || return 1
+  out="$(_ex_parse "$(jq -nc --arg e "$text" '{explanation: $e, touches: []}')" "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  ex="$(jq -r .explanation <<<"$out")"
+  [ "${#ex}" -le 900 ] || { echo "kept ${#ex} characters"; return 1; }
+  [ "${#ex}" -ge 837 ] || { echo "kept only ${#ex} characters: the whole sentences that fit are not all kept"; return 1; }
+  case "$ex" in *...*) echo "the explanation was cut with an ellipsis"; return 1 ;; esac
+  case "$ex" in *.) ;; *) echo "the explanation does not end with a full stop"; return 1 ;; esac
+  case "$text" in "$ex "*) ;; *) echo "the explanation is not whole sentences of the answer"; return 1 ;; esac
+}
+
+# THE EXPLANATION IS ABOUT THE CHANGE: a leading "Your PR" or "your change" reads "This PR" or "this change".
+test_risk_explanation_says_this_pr_not_your_pr() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  out="$(_ex_parse '{"explanation": "Your PR renames the widget setting. It is kept as it was.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "This PR renames the widget setting. It is kept as it was." || return 1
+  out="$(_ex_parse '{"explanation": "your change renames the widget setting.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "this change renames the widget setting."
+}
+
+# A SENTENCE ABOUT THE READING IS NOT THE CHANGE: one that begins "The diff", "From the diff", "I" or "Note:" is
+# dropped; "diff" inside a sentence about the change is kept.
+test_risk_explanation_drops_notes_on_the_reading_and_keeps_diff_in_a_sentence() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  out="$(_ex_parse '{"explanation": "The change moves the diff viewer to the right. It changes how each diff is shown. The diff is whole, so nothing is cut short. From the diff, nothing else changed. I read the whole file. Note: the setting keeps its name.", "touches": []}' "$row")" \
+    || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -r .explanation <<<"$out")" "The change moves the diff viewer to the right. It changes how each diff is shown."
+}
+
+# A TOUCH FROM A SIGNAL WITH NO FILE NAMES WHAT SET IT OFF, OR IS LEFT OUT: named with its match and place when the
+# diff shows them; when nothing is known it is not listed under "It touches", and the card does not say it touches none.
+test_risk_no_file_touch_names_its_match_and_place_or_is_left_out() {
+  local ans row out card
+  ans='{"explanation": "The change adds a voice call.", "touches": []}'
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/voice.ts","what":"adds ElevenLabs: x","line":12,"match":"ElevenLabs"}]},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["pay-per-use services - matched \"ElevenLabs\" in generate/voice.ts line 12"]' || { echo "$out"; return 1; }
+  card="$(_ex_card "$out")"
+  assert_contains "$card" '- money: pay-per-use services - matched "ElevenLabs" in generate/voice.ts line 12' || { echo "$card"; return 1; }
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c .touches <<<"$out")" "[]" || return 1
+  card="$(_ex_card "$out")"
+  case "$card" in *"It touches"*|*"no file"*) echo "a touch with no place is listed: $card"; return 1 ;; esac
+  assert_contains "$card" "What changed: The change adds a voice call." || { echo "$card"; return 1; }
+}
+
+# A CARD WHOSE EXPLANATION HAS USED ITS THREE TRIES SAYS SO: what it changed could not be explained from its diff, and
+# nothing claims a later run. The model is asked three times, each at least six hours after the last, and never after.
+test_risk_card_whose_explanation_tries_are_used_up_says_it_could_not_be_explained() {
+  _nd_ws
+  local floors h at
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 88 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 88 land "landed unchanged" true
+  _bk_gh_list '[{"number":88,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS - 1))" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_bk_count 'widget#88 ')" 1 || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  # As a card an earlier release filed: its call has no explanation in the record.
+  jq -c 'select(.kind != "explanation")' "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+  _nd_explainer
+  _nd_explain_answer 'the model wrote no JSON at all'
+  for at in 2026-12-08T16:00:00Z 2026-12-08T23:00:00Z 2026-12-09T06:00:00Z 2026-12-09T13:00:00Z; do
+    _nd_clock "$at"
+    checkpoint_label_tick "$T" "$((EPOCHSECONDS + 30))" >/dev/null 2>&1
+  done
+  assert_eq "$(grep -c '^--request--$' "$T/explain.log")" 3 || { echo "the model was not asked three times and no more"; rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#88 ' | jq -r .happened)"
+  assert_contains "$h" "What it changed could not be explained from its diff." || { echo "$h"; rm -rf "$T"; return 1; }
+  case "$h" in *"later run"*) echo "the card claims a later run: $h"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}

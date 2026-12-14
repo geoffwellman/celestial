@@ -109,11 +109,15 @@ happened, where that can say, and from you where it cannot.
 
    Each question opens with the PR's link at the head the check judged (for a
    GitHub pull request, its files at that head), then says what changed, in a few
-   plain sentences, and names each data, settings, money
-   or deploy path it touches. A sensitive path the check tripped on is always
-   named. The explanation is written by a model from the diff at that head, once
-   per call and head, and kept in the record as a line of kind `explanation`. A
-   PR that changes UI shows its own screenshots and video, linked from its
+   plain sentences, and names each data, settings, money or deploy path it
+   touches. The explanation is whole sentences about the change, at most 900
+   characters: a sentence that reads the diff itself is dropped, and a sentence
+   is never cut. A sensitive path the check tripped on is always named; a
+   sensitive signal with no file is named with its match and place when the
+   diff shows them, and left out of the touches when it does not. The
+   explanation is written by a model from the diff at that head, once per call
+   and head, and kept in the record as a line of kind `explanation`. A PR that
+   changes UI shows its own screenshots and video, linked from its
    description, or says plainly that it has none.
 
    A question is filed only with all of these. A call whose explanation cannot
@@ -135,7 +139,9 @@ happened, where that can say, and from you where it cannot.
    its own time (`CEL_CHECKPOINT_EXPLAIN_BUDGET`, default 120 seconds), apart from
    the labelling step's 60; no model call starts with less than 20 seconds left
    (`CEL_CHECKPOINT_EXPLAIN_FLOOR`). A call whose explanation cannot be made is
-   recorded with its reason and asked again after six hours, at most three times.
+   recorded with its reason and asked again after six hours, at most three
+   times. Once its three tries are used, its open card says that what it changed
+   could not be explained from its diff, and nothing asks again.
 
    Screenshots and video are shown inline only when they come from GitHub's own
    attachments or image hosts, or from the forge the PR lives on; any other

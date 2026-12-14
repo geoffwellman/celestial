@@ -15,6 +15,7 @@ secret rules match is redacted from the prompt, and the contents of secret-named
 are not sent at all. The answer is read defensively: it is redacted by the same rules,
 a touch of a kind it does not name is dropped, and every path a sensitive signal tripped
 on is in the touches whether the model named it or not.
+The explanation is whole sentences about the change (_explanation): at most MAX_EXPLANATION characters, cut only at a sentence end.
 """
 
 import json
@@ -43,6 +44,13 @@ BARE_URL = re.compile(r"https?://[^\s<>\"')\]]+")
 VIDEO = re.compile(r"\.(?:mp4|webm|mov)(?:[?#]\S*)?$", re.IGNORECASE)
 GIF = re.compile(r"\.gif(?:[?#]\S*)?$", re.IGNORECASE)
 ATTACHMENT = re.compile(r"^https://github\.com/user-attachments/assets/", re.IGNORECASE)
+MAX_EXPLANATION = 900
+# A sentence that reads the diff rather than the change ("The diff is whole...", "From the diff...", "Note: ...") and
+# one that speaks in the first person ("I read ..."): dropped from an explanation.
+READING = re.compile(r"^(?:the diff\b|from the diff\b|note:)", re.IGNORECASE)
+FIRST_PERSON = re.compile(r"^I\s")
+SENTENCE_END = re.compile(r"(?<=[.?])\s+")
+LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
 
 
 def _inline(url, own_host):
@@ -166,18 +174,45 @@ def _sensitive(case):
     return isinstance(case, str) and case.startswith(SENSITIVE)
 
 
+def _located(row, case):
+    """The places a signal's read from the diff gives (its file, line and matched text), when the diff was read."""
+    loc = row.get("locations") if isinstance(row.get("locations"), dict) else {}
+    if loc.get("state") != "read" or not isinstance(loc.get("cases"), dict):
+        return []
+    return [e for e in loc["cases"].get(case) or []
+            if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
+
+
+def _named(case, e):
+    """A signal as its touch names it: its matched text and where the diff shows it."""
+    where = _path_text(C._redact(e["file"]))
+    if e.get("line") is not None:
+        where += " line %s" % e["line"]
+    match = L._plain_words(C._redact(e["match"])) if isinstance(e.get("match"), str) else ""
+    if match:
+        return '%s - matched "%s" in %s' % (L._case_text(case), match, where)
+    return "%s - in %s" % (L._case_text(case), where)
+
+
 def _forced(row):
     """The touches every sensitive signal forces, whether the model names them or not: one for each path a
-    floor tripped on (its kind, the path and the case), and one for each sensitive signal with no path - a
-    floor with no evidence, or a T2 signal the record keeps no place for - naming the signal with no file."""
-    out, seen = [], set()
+    floor tripped on (its kind, the path and the case). A sensitive signal with no path of its own (a floor with no
+    file, or a T2 signal the record keeps no place for) is named with the matched text and place the diff shows for
+    it, when it does; when nothing is known it is listed as no touch. Returns the touches and whether some sensitive
+    signal has no known place."""
+    out, seen, unplaced = [], set(), False
 
-    def add(case, path):
+    def add(case, path, what):
         if (case, path) in seen:
             return
         seen.add((case, path))
-        what = "%s (no file)" % L._case_text(case) if path is None else "%s (%s)" % (path, L._case_text(case))
         out.append({"kind": _kind_of(case), "what": what, "path": path})
+
+    def place(case):
+        found = _located(row, case)[:3]
+        for e in found:
+            add(case, _path_text(C._redact(e["file"])), _named(case, e))
+        return not found
 
     floors = [f for f in row.get("floors") or [] if isinstance(f, dict)]
     for floor in floors:
@@ -186,22 +221,40 @@ def _forced(row):
             continue
         paths = [_path_text(C._redact(e["file"])) for e in floor.get("evidence") or []
                  if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
-        if not paths:
-            add(case, None)
         for p in paths:
-            add(case, p)
+            add(case, p, "%s (%s)" % (p, L._case_text(case)))
+        if not paths:
+            unplaced = place(case) or unplaced
     floored = {f.get("case") for f in floors}
     for case in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or []):
         if _sensitive(case) and case not in floored:
-            add(case, None)
-    return out
+            unplaced = place(case) or unplaced
+    return out, unplaced
+
+
+def _explanation(text):
+    """The explanation an answer gives: its whole sentences about the change. A sentence that reads the diff or
+    speaks in the first person is dropped; a leading "Your PR" or "your change" reads as the change itself ("This PR",
+    "this change"). The sentences kept are the first that fit within MAX_EXPLANATION characters: a sentence is never
+    cut, and nothing is added. Empty when no whole sentence is left."""
+    sentences = [s for s in SENTENCE_END.split(L._plain_words(C._redact(text))) if s]
+    kept = [s for s in sentences if not (READING.match(s) or FIRST_PERSON.match(s))]
+    if kept:
+        kept[0] = LEADING_YOUR.sub(lambda m: "This" if m.group(1)[0] == "Y" else "this", kept[0], count=1)
+    out = []
+    for s in kept:
+        if len(" ".join(out + [s])) > MAX_EXPLANATION:
+            break
+        out.append(s)
+    return " ".join(out)
 
 
 def parse(answer, row):
-    """The explanation and touches an answer gives, checked. The explanation and each touch are redacted
-    by the secret rules, then read as plain words; a touch is kept only with a known kind and a line of
-    what; every path a sensitive signal tripped on is named in the touches, added first when the model left
-    it out. None when the answer holds no explanation."""
+    """The explanation and touches an answer gives, checked. The explanation is whole sentences about the change
+    (_explanation). Each touch is redacted by the secret rules, then read as plain words; a touch is kept only with a
+    known kind and a line of what; every path a sensitive signal tripped on is named in the touches, added first when
+    the model left it out. "unplaced" says a sensitive signal has no known place, so no touch is listed for it. None
+    when the answer holds no explanation."""
     text = _strip_fence(answer or "")
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
@@ -212,10 +265,10 @@ def parse(answer, row):
         return None
     if not isinstance(obj, dict) or not isinstance(obj.get("explanation"), str):
         return None
-    explanation = L._clip(C._redact(obj["explanation"]), 600)
+    explanation = _explanation(obj["explanation"])
     if not explanation:
         return None
-    forced = _forced(row)
+    forced, unplaced = _forced(row)
     touches = [{"kind": t["kind"], "what": t["what"]} for t in forced]
     named = [L._plain_words(t["path"]) for t in forced if t["path"]]
     for t in obj["touches"] if isinstance(obj.get("touches"), list) else []:
@@ -224,7 +277,7 @@ def parse(answer, row):
         what = L._clip(C._redact(t["what"]), 160)
         if what and not any(n and n in what for n in named):
             touches.append({"kind": t["kind"], "what": what})
-    return {"explanation": explanation, "touches": touches[:max(MAX_TOUCHES, len(forced))]}
+    return {"explanation": explanation, "touches": touches[:max(MAX_TOUCHES, len(forced))], "unplaced": unplaced}
 
 
 def main(argv):
