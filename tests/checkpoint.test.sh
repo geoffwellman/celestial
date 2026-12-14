@@ -3028,6 +3028,29 @@ test_risk_sensitive_paths_are_named_even_when_the_model_leaves_them_out() {
   rm -rf "$T"
 }
 
+# AN OPEN CARD'S TOUCHES ARE WORKED OUT FROM ITS ROW WHEN IT IS RENDERED, WITH NO NEW MODEL CALL: a stored explanation an
+# earlier release kept still lists the model's settings touch for a pay-per-use file. The card shows that file's money touch
+# where the signal tripped, and keeps the model's touch that names nothing the check tripped on.
+test_risk_stored_explanation_touches_are_worked_out_again_at_render_time() {
+  local floors h
+  _nd_ws
+  _nd_add_file 61 generate/guide.ts "$(for i in $(seq 1 14); do echo "const line$i = $i;"; done; echo 'const provider = "OpenRouter";')"
+  floors="[$(_rk_floor money-invoices ask server/src/ledger.ts 3 ledger)]"
+  _rk_call 61 2026-12-06T10:00:00Z block "$floors" '["money-per-call"]' "Rate lookup" "Adds a rate lookup."
+  _nd_outcome 61 land "landed unchanged" true
+  _bk_gh_list '[]'
+  jq -c 'select(.kind == "call") | {kind: "explanation", v: 2, id, repo, pr, head, at: "2026-12-07T00:00:00Z",
+    explanation: "Adds a rate lookup.", model: "deepseek/deepseek-v4.1-flash",
+    touches: [{kind: "settings", what: "generate/guide.ts"}, {kind: "settings", what: "the rate table in the guide"}]}' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/seed.tmp" && cat "$T/seed.tmp" >> "$T/.cel/checkpoint/bundle.jsonl"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  h="$(_bk_card 'widget#61 ' | jq -r .happened)"
+  assert_contains "$h" 'money: pay-per-use services - matched "OpenRouter" in generate/guide.ts line 15' || { echo "$h"; rm -rf "$T"; return 1; }
+  assert_contains "$h" "settings: the rate table in the guide" || { echo "$h"; rm -rf "$T"; return 1; }
+  case "$h" in *"settings: generate/guide.ts"*) echo "the old touch is still shown: $h"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
 # EACH CALL IS EXPLAINED ONCE PER HEAD: a later run reads the explanation the record keeps
 # and asks the model nothing.
 test_risk_each_call_is_explained_once_per_head() {
@@ -3690,25 +3713,57 @@ test_risk_a_pr_that_changes_no_ui_adds_no_screenshots_line() {
 test_risk_touches_name_the_signal_paths_then_at_most_five_the_model_adds() {
   local row files ans out
   row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"},{"file":"src/billing/b.ts","line":2,"match":"stripe","what":"x"}]}]}'
-  files="$(for n in $(seq 0 14); do printf '{"kind":"settings","what":"src/mod-%s.ts"},' "$n"; done)"
+  files="$(for n in $(seq 0 14); do printf '{"kind":"settings","what":"src/mod-%s.ts holds a rate"},' "$n"; done)"
   ans="{\"explanation\": \"The change adds a charge helper.\", \"touches\": [${files%,}]}"
   out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
-  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)","src/billing/b.ts (charging and refunds)","src/mod-0.ts","src/mod-1.ts","src/mod-2.ts","src/mod-3.ts","src/mod-4.ts"]'
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)","src/billing/b.ts (charging and refunds)","src/mod-0.ts holds a rate","src/mod-1.ts holds a rate","src/mod-2.ts holds a rate","src/mod-3.ts holds a rate","src/mod-4.ts holds a rate"]'
 }
 
 # A PATH THE MODEL ADDS IN TESTS, FAKES OR EVIDENCE IS NOT A TOUCH: a test file, a fake, a fixture and a screenshot are dropped.
 test_risk_touches_drop_the_model_paths_in_tests_fakes_and_evidence() {
   local row ans out
   row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
-  ans='{"explanation": "The change adds a voice call.", "touches": [{"kind":"settings","what":"tests/billing.test.ts"},{"kind":"settings","what":"src/fake/stub.ts"},{"kind":"data","what":"docs/evidence/run/conversation.png"},{"kind":"settings","what":"src/fixtures/voice.json"},{"kind":"settings","what":"src/app.ts"}]}'
+  ans='{"explanation": "The change adds a voice call.", "touches": [{"kind":"settings","what":"tests/billing.test.ts"},{"kind":"settings","what":"src/fake/stub.ts"},{"kind":"data","what":"docs/evidence/run/conversation.png"},{"kind":"settings","what":"src/fixtures/voice.json"},{"kind":"settings","what":"src/app.ts sets the app name"}]}'
   out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
-  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/app.ts"]'
+  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/app.ts sets the app name"]'
 }
 
-# A SIGNAL WITH NO FILE IS NOT LISTED WHEN ITS KIND ALREADY HAS A TRIPPED PATH: no "(no file)" line beside a money path.
-test_risk_no_file_touch_is_dropped_when_its_kind_already_has_a_tripped_path() {
+# A SIGNAL WITH NO FILE IS ITS OWN TOUCH BESIDE A PATH OF ITS KIND: a pay-per-use file the diff shows is listed on its own
+# line, though a money floor tripped on another file. One touch per path.
+test_risk_no_file_touch_is_listed_beside_a_path_of_its_own_kind() {
   local row out
   row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-charge","floor":"ask","evidence":[{"file":"src/billing/a.ts","line":1,"match":"stripe","what":"x"}]}],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/voice.ts","what":"x","line":12,"match":"ElevenLabs"}]},"ui_paths":[],"truncated":false}}'
   out="$(_ex_parse '{"explanation": "The change adds a charge helper.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
-  assert_eq "$(jq -c '[.touches[].what]' <<<"$out")" '["src/billing/a.ts (charging and refunds)"]'
+  assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" \
+    '["money: src/billing/a.ts (charging and refunds)","money: pay-per-use services - matched \"ElevenLabs\" in generate/voice.ts line 12"]' || { echo "$out"; return 1; }
+}
+
+# A PAY-PER-USE SIGNAL THE DIFF LOCATES IS A MONEY TOUCH OF ITS FILE, EVEN WHERE A MONEY FLOOR TRIPPED ON ANOTHER FILE. The
+# model's settings touch for that same file is dropped, since it names a path the card already lists; the touch it makes
+# for words of its own is kept.
+test_risk_located_pay_per_use_path_is_a_money_touch_and_the_models_touch_for_it_is_dropped() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"money-invoices","floor":"ask","evidence":[{"file":"server/src/ledger.ts","line":3,"match":"ledger","what":"x"}]}],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"generate/guide.ts","what":"adds OpenRouter: x","line":15,"match":"OpenRouter"}]},"ui_paths":[],"truncated":false}}'
+  ans='{"explanation": "The change adds a rate lookup.", "touches": [{"kind": "settings", "what": "generate/guide.ts"}, {"kind": "settings", "what": "the rate table in the guide"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" \
+    '["money: server/src/ledger.ts (invoices and receipts)","money: pay-per-use services - matched \"OpenRouter\" in generate/guide.ts line 15","settings: the rate table in the guide"]' || { echo "$out"; return 1; }
+}
+
+# A MODEL TOUCH THAT IS ONLY A PATH IS DROPPED: it says nothing of what changed. A file, a file with its line, and two files
+# are dropped; a touch with words beside the same file is kept.
+test_risk_model_touch_that_is_only_a_path_is_dropped() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  ans='{"explanation": "The change adds a timeout.", "touches": [{"kind": "settings", "what": "src/config/settings.ts"}, {"kind": "settings", "what": "src/config/limits.ts line 4"}, {"kind": "data", "what": "src/store/export.ts and src/store/import.ts"}, {"kind": "settings", "what": "src/config/settings.ts sets the timeout"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["settings: src/config/settings.ts sets the timeout"]' || { echo "$out"; return 1; }
+}
+
+# A PATH SEVERAL SIGNALS TRIP ON IS ONE TOUCH, OF ITS STRONGEST KIND (money over data), with every signal on its one line.
+test_risk_a_path_several_signals_trip_on_is_one_touch_of_its_strongest_kind() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[{"case":"data-bulk","floor":"ask","evidence":[{"file":"server/src/ledger.ts","line":9,"match":"bulk","what":"x"}]},{"case":"money-invoices","floor":"ask","evidence":[{"file":"server/src/ledger.ts","line":3,"match":"ledger","what":"x"}]}]}'
+  out="$(_ex_parse '{"explanation": "The change rewrites the ledger.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["money: server/src/ledger.ts (bulk data changes; invoices and receipts)"]' || { echo "$out"; return 1; }
 }

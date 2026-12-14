@@ -110,15 +110,20 @@ happened, where that can say, and from you where it cannot.
    Each question opens with the PR's link at the head the check judged (for a
    GitHub pull request, its files at that head), then says what changed, in a few
    plain sentences, and names each data, settings, money or deploy path it
-   touches: the paths a sensitive signal tripped on, then at most five more the model
-   adds, each one a real data, settings, money or deploy path (tests, fakes, fixtures and
-   screenshots are not touches). The explanation is whole sentences about the change, at most 900
+   touches: one line for each path a sensitive signal tripped on, of the kind of its
+   strongest signal (money, then deploy, data, settings), with every signal on that path
+   on the same line. Then at most five more the model adds, each one a real data,
+   settings, money or deploy path (tests, fakes, fixtures and screenshots are not
+   touches); a model touch that names a path the check tripped on, or says only a path,
+   is dropped. The explanation is whole sentences about the change, at most 900
    characters: a sentence that reads the diff itself is dropped, and a sentence
    is never cut. A sensitive path the check tripped on is always named; a
    sensitive signal with no file is named with its match and place when the
    diff shows them, and left out of the touches when it does not. The
    explanation is written by a model from the diff at that head, once per call
-   and head, and kept in the record as a line of kind `explanation`. A PR that
+   and head, and kept in the record as a line of kind `explanation`. Its touches are
+   worked out again from the record when the card is rendered, so a card written under
+   an earlier rule shows the current one, with no new model call. A PR that
    changes UI shows its own screenshots and video: those its description links, and the image and
    video files its diff adds, linked at the head the check judged. A PR with none says so, or says
    plainly that it has none.

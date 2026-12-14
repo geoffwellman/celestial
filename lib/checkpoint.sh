@@ -1016,10 +1016,16 @@ _checkpoint_located() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
 }
 
 # THE DECISION'S FIELDS FOR ONE CALL'S QUESTION (labels.py ask), from its row with
-# the titles and locations as far as they are known.
+# the titles and locations as far as they are known. A stored explanation's touches are worked out again from the
+# row (explain.py card): the paths its signals tripped on are named as the rules now name them, and no model is asked.
 _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
-  local wsdir="$1" product="$2" row="$3" fields link
+  local wsdir="$1" product="$2" row="$3" fields link touches
   link="$(_checkpoint_link_of "$wsdir" "$row")"
+  if jq -e '.explanation != null' <<<"$row" >/dev/null; then
+    touches="$(jq -c '{row: ., touches: .explanation.touches}' <<<"$row" | python3 "$CEL_ROOT/tools/checkpoint/explain.py" card)" \
+      || return 1
+    row="$(jq -c --argjson t "$touches" '.explanation += {touches: $t.touches, unplaced: $t.unplaced}' <<<"$row")"
+  fi
   fields="$(jq -c --arg p "$product" --arg url "$link" '
     {call: (. + {t2_cases: (.signals.t2_cases // [])}), product: $p, url: $url, title: (.title // ""),
      why: .why, title_state: (.title_state // null), locations: (.locations // null),
@@ -1065,8 +1071,8 @@ _checkpoint_facts() { # <rows JSON> -> rows JSON, each with facts {location, why
   jq -c --argjson f "$facts" 'to_entries | map(.value + {facts: $f[.key]})' <<<"$rows"
 }
 
-# ONE LINE PER ROW, IN ORDER: the fingerprint of what its card is rendered from (the row
-# less its rotation, with the salt: product, workspace and routing), then its card id.
+# ONE LINE PER ROW, IN ORDER: the fingerprint of what its card is rendered from (the row less its rotation, with the
+# salt: product, workspace, routing and the hashes of the rule files that word a card), then its card id.
 _checkpoint_fps() { # <salt> <rows JSON> -> "fingerprint<TAB>card id" per row
   local cid canon h
   jq -rc --arg s "$1" '.[] | .card_id + "\t" + (del(.tried, .blank) + {salt: $s} | tojson)' <<<"$2" \
@@ -1183,7 +1189,8 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
   plainj="$(_checkpoint_explained "$wsdir" "$file" "$plainj" noexplain)"
   route="$(_decide_route "$ws" checkpoint owner)"
   read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
-  salt="$product|$ws|$route|$lh"
+  read -r eh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/explain.py")
+  salt="$product|$ws|$route|$lh|$eh"
   while IFS=$'\t' read -r cid fp; do rendered[$cid]=$fp; done \
     < <(jq -r '(.rendered // {}) | to_entries[] | "\(.key)\t\(.value)"' <<<"$chk")
   # Every card read this run is worked out (the reads are bounded above). A plain card is
