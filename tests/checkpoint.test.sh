@@ -3366,6 +3366,178 @@ test_risk_label_all_reads_the_second_workspaces_outcomes_when_the_first_asks_tak
   rm -rf "$T1" "$T2"
 }
 
+# ------------------------------------------ fair time across products and workspaces
+# A product or workspace that asks for more of a step's time than its share cannot take the others' share, and the
+# explanations a run makes are counted once for the whole run, across its subshells. A card here is a land call whose
+# block carries a money floor (so it asks), landed unchanged; _fi_call writes that call and its outcome to one file.
+_fi_money() { printf '[%s]' "$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)"; }
+_fi_call() { # <product file> <pr> <title> <summary> <floors JSON>
+  local id; id="$(_nd_id "$2")"
+  jq -nc --argjson pr "$2" --arg id "$id" --arg title "$3" --arg summary "$4" --argjson f "$5" --arg base "$(_nd_base)" '
+    {kind: "call", id: $id, at: "2026-12-06T10:00:00Z", repo: "widget", pr: $pr, head: ($id | split("@")[1]), base: "main",
+     base_sha: $base, call: "block", title: $title, summary: $summary, score: 65, floors: $f, points: [], process: [],
+     signals: {files: 2, changed_lines: 40, code_files: 1, ui_files: 0, t2_cases: [], case_evidence: {}},
+     mode: "record", rules: "r5", overlay: true}' >> "$1"
+  jq -nc --argjson pr "$2" --arg id "$id" '
+    {kind: "outcome", id: $id, repo: "widget", pr: $pr, head: ($id | split("@")[1]), at: "2026-12-08T00:00:00Z",
+     outcome: "land", happened: "landed unchanged", final: true, evidence: [], merged_at: null, merged_head: null}' >> "$1"
+}
+# THE EXPLANATION MODEL, SLOW: each request takes <seconds> before its answer comes back (the stub _nd_explainer makes).
+_fi_slow_explainer() { # <seconds>
+  _nd_explainer
+  printf '#!/usr/bin/env bash\necho "--request--" >> "%s"\ncat >> "%s"\necho >> "%s"\nsleep %s\ncat "%s"\n' \
+    "$T/explain.log" "$T/explain.log" "$T/explain.log" "$1" "$T/explain.answer" > "$T/explain"
+  chmod +x "$T/explain"
+}
+# THE PR EACH EXPLANATION REQUEST WAS MADE FOR, in the order the requests were made (its diff names pr-<n>.txt).
+_fi_requests() {
+  awk '/^--request--$/ { n++; next } match($0, /pr-[0-9]+\.txt/) { if (!(n in seen)) seen[n] = substr($0, RSTART + 3, RLENGTH - 7) }
+    END { for (i = 1; i <= n; i++) print seen[i] }' "$T/explain.log" 2>/dev/null
+}
+# AN EXPLANATION A PRODUCT ALREADY HAS, dated: it marks when that product last had one (its wait). <product file> <pr> <at>
+_fi_seed_explanation() {
+  jq -nc --argjson pr "$2" --arg id "$(_nd_id "$2")" --arg at "$3" '
+    {kind: "explanation", v: 2, id: $id, repo: "widget", pr: $pr, head: ($id | split("@")[1]), at: $at,
+     explanation: "Seeded.", touches: [], model: "test"}' >> "$1"
+}
+# A SECOND WORKSPACE: the fixture under the name second, its repo the first workspace's (the diffs its explanations read).
+_fi_second_ws() { # -> the second workspace's folder
+  local t2; t2="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$t2/"
+  sed -i 's/^name: bundled$/name: second/' "$t2/workspace.yaml"
+  mkdir -p "$t2/.cel/checkpoint" "$t2/repos"; ln -s "$T/repos/widget" "$t2/repos/widget"
+  printf '%s' "$t2"
+}
+# THE RECORD'S EXPLANATIONS REMOVED: every card of the folder's products is open and unexplained, as a card filed before explanations is.
+_fi_unexplain() { # <product file>...
+  local f
+  for f in "$@"; do
+    jq -c 'select(.kind != "explanation")' "$f" > "$f.tmp" && mv -f -- "$f.tmp" "$f"
+  done
+}
+
+# THE LABELLING DEADLINE IS SHARED OUT BY WORKSPACE: a workspace whose forge never answers takes only its share of the
+# labelling time, and the next workspace's outcome is still read in the same run. (Alone, the first would use it all.)
+test_risk_labelling_gives_each_workspace_its_share_of_the_deadline() {
+  _nd_ws
+  local T1="$T" T2 h51
+  T2="$(_fi_second_ws)"
+  _lb_call bundle widget 41 "$(_nd_head 41)" 1 land -
+  _lb_call bundle widget 42 "$(_nd_head 42)" 1 land -
+  _lb_call bundle widget 43 "$(_nd_head 43)" 1 land -
+  h51="$(_nd_head 51)"; T="$T2"; _lb_call bundle widget 51 "$h51" 1 land -; T="$T1"
+  cat > "$T1/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$@" >> "$T1/gh.log"
+if [ "\$3" = 51 ]; then echo '{"state":"open"}'; exit 0; fi
+exec sleep 30
+EOF
+  chmod +x "$T1/gh"
+  checkpoint_label_all "$((EPOCHSECONDS + 6))" "$T1" "$T2" >/dev/null 2>&1 || true
+  grep -q 'pr view 51' "$T1/gh.log" \
+    || { echo "the second workspace's outcome was not read in the run"; cat "$T1/gh.log"; rm -rf "$T1" "$T2"; return 1; }
+  rm -rf "$T1" "$T2"
+}
+
+# THE ASKS' EXPLANATION WINDOW IS SHARED OUT BY PRODUCT: the first product has five asks, each a model call of two
+# seconds, and the workspace's window is eight seconds. Alone, the first product would spend the whole window; the
+# second product's ask still gets its explanation, and its card is filed, in the same run.
+test_risk_asks_give_each_product_its_share_of_the_workspace_window() {
+  _nd_ws
+  local n
+  for n in 71 72 73 74 75; do _fi_call "$T/.cel/checkpoint/bundle.jsonl" "$n" "Bundle change $n" "Changes a thing." "$(_fi_money)"; done
+  _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
+  _fi_slow_explainer 2
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=8 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 6))" >/dev/null 2>&1 || true
+  assert_eq "$(jq -c 'select(.kind == "card")' "$T/.cel/checkpoint/lone.jsonl" | wc -l)" 1 \
+    || { echo "the second product's card was not filed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE FILL-IN'S TIME IS SHARED OUT BY PRODUCT, THE LONGEST WAITING FIRST: five open cards of the first product and one of
+# the second lack their explanations, and the fill-in has eight seconds, two per model call. The first product gets its
+# share (two calls) and the second product's card is still explained in the same run. The first request is the first
+# product's, the one that has waited longest (no explanation at all).
+test_risk_fill_in_gives_each_product_its_share_and_the_longest_waiting_first() {
+  _nd_ws
+  local n
+  for n in 71 72 73 74 75; do _fi_call "$T/.cel/checkpoint/bundle.jsonl" "$n" "Bundle change $n" "Changes a thing." "$(_fi_money)"; done
+  _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
+  _CK_EXPLAIN_PER_RUN=9 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  _fi_unexplain "$T/.cel/checkpoint/bundle.jsonl" "$T/.cel/checkpoint/lone.jsonl"
+  _fi_slow_explainer 2
+  : > "$T/explain.log"
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=8 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 9))" >/dev/null 2>&1 || true
+  jq -e 'select(.kind == "explanation" and .pr == 81)' "$T/.cel/checkpoint/lone.jsonl" >/dev/null \
+    || { echo "the second product's card was not explained; requests: $(_fi_requests | paste -sd, -)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_fi_requests | head -n 1)" 71 || { echo "the first request was not the longest waiting product's"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE EXPLANATION COUNT IS FOR THE WHOLE RUN, NOT FOR A PRODUCT OR A WORKSPACE: two products of the first workspace (three
+# and two open cards, unexplained; the second has waited since 1 December) and a product of a second workspace (two) all
+# have cards to explain, with plenty of time. Exactly five requests are made, and the product that has waited longest
+# is asked first.
+test_risk_explanation_run_bound_holds_across_products_and_workspaces() {
+  _nd_ws
+  local T1="$T" T2 n
+  T2="$(_fi_second_ws)"
+  for n in 101 102 103; do _fi_call "$T1/.cel/checkpoint/bundle.jsonl" "$n" "Bundle change $n" "Changes a thing." "$(_fi_money)"; done
+  for n in 111 112; do _fi_call "$T1/.cel/checkpoint/lone.jsonl" "$n" "Gadget change $n" "Adds a gadget." "$(_fi_money)"; done
+  for n in 121 122; do _fi_call "$T2/.cel/checkpoint/bundle.jsonl" "$n" "Second change $n" "Changes a thing." "$(_fi_money)"; done
+  _CK_EXPLAIN_PER_RUN=99 checkpoint_label_all "$((EPOCHSECONDS + 60))" "$T1" "$T2" >/dev/null 2>&1 || true
+  _fi_unexplain "$T1/.cel/checkpoint/bundle.jsonl" "$T1/.cel/checkpoint/lone.jsonl" "$T2/.cel/checkpoint/bundle.jsonl"
+  _fi_seed_explanation "$T1/.cel/checkpoint/lone.jsonl" 190 2026-12-01T00:00:00Z
+  _fi_seed_explanation "$T2/.cel/checkpoint/bundle.jsonl" 191 2026-12-07T00:00:00Z
+  : > "$T1/explain.log"
+  checkpoint_label_all "$((EPOCHSECONDS + 60))" "$T1" "$T2" >/dev/null 2>&1 || true
+  assert_eq "$(_fi_requests | paste -sd, -)" "101,102,103,111,112" \
+    || { echo "the run's explanation requests were not five, longest waiting first"; rm -rf "$T1" "$T2"; return 1; }
+  rm -rf "$T1" "$T2"
+}
+
+# A CARD READ THAT FAILS IS NAMED IN THE LOG, AND TOLD TO THE OWNER ONCE IF IT REPEATS: the product's record cannot be read,
+# so its open card cannot be read on any run. Each run names it; the owner hears it once, on the second run, and hears it
+# cleared once the read works again.
+test_risk_fill_in_names_a_failed_card_read_and_tells_the_owner_once_it_repeats() {
+  _nd_ws
+  local f box out
+  f="$T/.cel/checkpoint/bundle.jsonl"; box="$(cmd_inbox path --workspace bundled)"
+  _fi_call "$f" 201 "Dark scheme" "Adds a scheme." "$(_fi_money)"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  jq -e 'select(.kind == "card")' "$f" >/dev/null || { echo "no card was filed"; rm -rf "$T"; return 1; }
+  chmod 000 "$f"
+  if [ -r "$f" ]; then chmod 600 "$f"; echo "the record is still readable"; rm -rf "$T"; return 1; fi
+  out="$(checkpoint_label_tick "$T" 2>&1)" || true
+  assert_contains "$out" "could not read bundle's open risk cards" || { echo "run 1 said nothing: $out"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'checkpoint-read-bundle' "$box" || true)" 0 || { echo "the owner heard it before it repeated"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  out="$(checkpoint_label_tick "$T" 2>&1)" || true
+  assert_contains "$out" "could not read bundle's open risk cards" || { echo "run 2 said nothing: $out"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'checkpoint-read-bundle' "$box" || true)" 1 || { echo "the owner was not told once"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  out="$(checkpoint_label_tick "$T" 2>&1)" || true
+  assert_contains "$out" "could not read bundle's open risk cards" || { echo "run 3 said nothing"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'checkpoint-read-bundle' "$box" || true)" 1 || { echo "the owner was told again"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  chmod 600 "$f"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  assert_contains "$(cat "$box")" "cleared:" || { echo "the owner was not told it cleared"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A DECISION READ THAT FAILS IS NAMED IN THE LOG: the workspace's mailbox cannot be read, so its open cards cannot be read.
+test_risk_fill_in_names_a_failed_decision_read() {
+  _nd_ws
+  local box out
+  box="$(cmd_inbox path --workspace bundled)"
+  _fi_call "$T/.cel/checkpoint/bundle.jsonl" 202 "Dark scheme" "Adds a scheme." "$(_fi_money)"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  [ -f "$box" ] || { echo "no mailbox was written"; rm -rf "$T"; return 1; }
+  chmod 000 "$box"
+  if [ -r "$box" ]; then chmod 600 "$box"; echo "the mailbox is still readable"; rm -rf "$T"; return 1; fi
+  out="$(checkpoint_label_tick "$T" 2>&1)" || true
+  chmod 600 "$box"
+  assert_contains "$out" "could not read bundle's open risk cards" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # ----------------------------------------------- the explanation's wording
 # An explanation's answer as explain.py parse reads it: <answer text> <row JSON> -> the explanation and touches.
 _ex_parse() {
