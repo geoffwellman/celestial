@@ -24,6 +24,8 @@ const WIDTH = 1440;
 
 
 const drawer = `document.querySelector('[data-slot=drawer-content][data-open]')`;
+// The Skills screen opens on Installed, so a learned skill's row is drawn after All is chosen, and the open waits for it.
+const allThenOpen = (act) => `(async () => { [...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'All').click(); const row = () => [...document.querySelectorAll('.sk-list .sk-open')].find((b) => b.textContent === 'widget-review'); while (!row()) await new Promise((r) => setTimeout(r, 50)); ${act} })()`;
 // the Skills rows and the open skill's pane, read in the browser. Each row: its name whole (not clipped or clamped), Kind and
 // changed on the name's first line, the description under the name, clamped to two lines and over 60% of the row's width, and
 // no Loaded by (the pane has it). The list never runs under the pane.
@@ -54,7 +56,7 @@ const skillsLayout = (loaded) => `(() => {
 // the Skills layout views at each width; the open skill is scrolled into view first
 const skillsOpen = (width, height) => ({ view: `skills-open-${width}`, path: '/skills', width, height,
   ready: `document.querySelector('.sk-list .sk-open')`,
-  open: `(() => { window.scrollTo(0, document.body.scrollHeight); const b = [...document.querySelectorAll('.sk-list .sk-open')].find((x) => x.textContent === 'widget-review'); b.scrollIntoView({ block: 'center' }); b.click(); })()`,
+  open: allThenOpen("window.scrollTo(0, document.body.scrollHeight); const b = row(); b.scrollIntoView({ block: 'center' }); b.click();"),
   opened: `document.querySelector('[aria-label="SKILL.md text"]')`, layout: true });
 // the first draw of the rows after the feed's JSON arrives: performance.now at each (headless Chrome)
 const RENDER_HOOK = `(() => { window.__feedAt = null; window.__rowsAt = null; const f = window.fetch.bind(window); window.fetch = (input, init) => f(input, init).then((r) => { if (String(input).endsWith('/api/v2/skills') && window.__feedAt === null) r.clone().json().then(() => { window.__feedAt = performance.now(); }); return r; }); let n = 0; const look = () => { if (document.querySelector('.sk-list .sk-open')) requestAnimationFrame(() => { window.__rowsAt = performance.now(); }); else if (++n < 6000) requestAnimationFrame(look); }; document.addEventListener('DOMContentLoaded', look); })()`;
@@ -87,7 +89,7 @@ const VIEWS = [
     opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
   { view: 'skills', path: '/skills', width: 1512, height: 900, ready: `document.querySelector('.sk-list .sk-open')` },
   { view: 'skills-open', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
-    open: `[...document.querySelectorAll('.sk-list .sk-open')].find((b) => b.textContent === 'widget-review').click()`, opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
+    open: allThenOpen("row().click()"), opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
   skillsOpen(1365, 768),
   skillsOpen(1512, 900),
   skillsOpen(1920, 1080),

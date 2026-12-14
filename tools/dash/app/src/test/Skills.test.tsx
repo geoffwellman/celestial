@@ -28,6 +28,7 @@ const answer = (verb: string, body: Record<string, unknown>): object => {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   feed = skillsFeed()
   replies = {}
   asked.length = 0
@@ -86,6 +87,8 @@ test("the Skills screen is in the navigation after Accounts and loads the list f
 
 test("every row shows its name, its kind and when it changed, and never where it is loaded", async () => {
   await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "All" }))
   const expected: [string, string, string][] = [
     ["widget-review", "Learned", "every agent"],
     ["gadget-notes", "Learned", "beta's agents"],
@@ -107,6 +110,7 @@ test("every row shows its name, its kind and when it changed, and never where it
 test("the open skill's pane says where it is loaded", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "All" }))
   for (const [name, loaded] of [
     ["widget-review", "every agent"],
     ["tidy-tips", "agents in alpha"],
@@ -161,6 +165,7 @@ test("a list of 1,600 skills draws one page, and search still reaches a row beyo
 
 test("opening a skill shows its text, and the other files in its folder under it", async () => {
   await open()
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Learned" }))
   await userEvent.setup().click(screen.getByRole("button", { name: "widget-review" }))
   expect(await screen.findByLabelText("SKILL.md text")).toHaveTextContent("Steps for widget-review.")
   const files = screen.getByRole("region", { name: "Other files in its folder" })
@@ -201,6 +206,7 @@ test("Edit saves the whole text through edit, and a refusal is shown in cel's wo
   replies.edit = { status: 409, body: { ok: false, message: "the name must stay widget-review: the folder is named for it" } }
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await user.click(await screen.findByRole("button", { name: "Edit" }))
   const area = screen.getByRole("textbox", { name: "SKILL.md text" })
@@ -217,6 +223,7 @@ test("Edit saves the whole text through edit, and a refusal is shown in cel's wo
 test("a saved edit leaves the editor and says agents pick it up at their next start", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await user.click(await screen.findByRole("button", { name: "Edit" }))
   await user.click(screen.getByRole("button", { name: "Save" }))
@@ -244,6 +251,7 @@ test("a plane, vendored, set or other skill has no Edit and no Delete, and says 
 test("Delete asks once, naming the skill, and then posts rm for its folder", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await user.click(await screen.findByRole("button", { name: "Delete" }))
   expect(dialog()).toHaveTextContent("Delete widget-review?")
@@ -263,6 +271,7 @@ test("a removal cel refuses says which skill it refused and why, and moves nothi
   }
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await user.click(await screen.findByRole("button", { name: "Delete" }))
   await user.click(screen.getByRole("button", { name: "Move to trash" }))
@@ -273,6 +282,7 @@ test("a removal cel refuses says which skill it refused and why, and moves nothi
 test("bulk Delete of several skills asks once, naming them, and posts one rm with every row", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
   await user.click(screen.getByRole("checkbox", { name: "Select old-draft" }))
   await user.click(screen.getByRole("checkbox", { name: "Select gadget-notes" }))
@@ -294,6 +304,7 @@ test("bulk Delete of several skills asks once, naming them, and posts one rm wit
 test("bulk Delete is held when a selected skill cannot be deleted", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "All" }))
   await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
   await user.click(screen.getByRole("checkbox", { name: "Select tidy-tips" }))
   expect(screen.getByRole("button", { name: "Delete 2" })).toHaveAttribute("aria-disabled", "true")
@@ -305,6 +316,7 @@ test("bulk Delete is held when a selected skill cannot be deleted", async () => 
 test("Move to... on an open skill posts scope for its folder", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await user.click(await screen.findByRole("combobox", { name: "Where it is loaded" }))
   await user.click(await screen.findByRole("option", { name: "Workspace beta: its agents" }))
@@ -317,6 +329,7 @@ test("Move to... on an open skill posts scope for its folder", async () => {
 test("bulk Move to... posts scope for each selected skill", async () => {
   await open()
   const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
   await user.click(screen.getByRole("checkbox", { name: "Select widget-review" }))
   await user.click(screen.getByRole("checkbox", { name: "Select gadget-notes" }))
   await user.click(screen.getByRole("combobox", { name: "Move the selected skills to" }))
@@ -404,10 +417,62 @@ test("the keyboard reaches search, the filters and Add; Enter opens the dialog a
   }
   expect(add).toHaveFocus()
   expect(reached).toContain(screen.getByRole("textbox", { name: "Search skills" }))
-  expect(reached).toContain(screen.getByRole("radio", { name: "All" }))
+  expect(reached).toContain(screen.getByRole("radio", { name: "Installed" }))
   await user.keyboard("{Enter}")
   await screen.findByRole("dialog")
   await user.keyboard("{Escape}")
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(add).toHaveFocus()
+})
+
+test("the Skills screen opens on Installed: no learned skill is listed, and the count says how many are learned", async () => {
+  await open()
+  expect(screen.getByRole("radio", { name: "Installed" })).toBeChecked()
+  expect(rowNames()).toEqual(["alpha-checklist", "publish", "shared-helper", "tidy-tips", "verify"])
+  expect(screen.getByText(/5 installed skills/)).toBeInTheDocument()
+  expect(screen.getByText(/4 learned \(Learned shows them\)/)).toBeInTheDocument()
+})
+
+test("choosing Learned lists the learned skills, and Installed is one click back", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  expect(rowNames()).toEqual(["gadget-notes", "old-draft", "widget-recipe", "widget-review"])
+  await user.click(screen.getByRole("radio", { name: "Installed" }))
+  expect(rowNames()).toEqual(["alpha-checklist", "publish", "shared-helper", "tidy-tips", "verify"])
+})
+
+test("a search that matches only learned skills shows none under Installed, says they are in Learned, and Learned lists them", async () => {
+  await open()
+  const user = userEvent.setup()
+  fireEvent.input(screen.getByRole("textbox", { name: "Search skills" }), { target: { value: "widget" } })
+  expect(rowNames()).toEqual([])
+  expect(screen.getByText(/0 of 5 installed skills/)).toBeInTheDocument()
+  expect(screen.getByText(/2 more in Learned/)).toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  expect(rowNames()).toEqual(["widget-recipe", "widget-review"])
+})
+
+test("the kind choice stays while the owner opens a skill, goes to another screen and back, and after a change", async () => {
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await screen.findByLabelText("SKILL.md text")
+  expect(screen.getByRole("radio", { name: "Learned" })).toBeChecked()
+  await user.click(screen.getByRole("link", { name: "Factory" }))
+  await waitFor(() => expect(location.pathname).toBe("/"))
+  await user.click(screen.getByRole("link", { name: "Skills" }))
+  expect(await screen.findByRole("radio", { name: "Learned" })).toBeChecked()
+  expect(rowNames()).toEqual(["gadget-notes", "old-draft", "widget-recipe", "widget-review"])
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  const before = asked.filter((u) => u === "/api/v2/skills").length
+  await user.click(screen.getByRole("combobox", { name: "Where it is loaded" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace beta: its agents" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(posts("scope").map((p) => p.body)).toEqual([{ name: "widget-review", path: pathOf("widget-review"), scope: "workspace:beta" }])
+  expect(await screen.findByText(/Moved 1 skill to/)).toBeInTheDocument()
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/skills").length).toBeGreaterThan(before))
+  expect(screen.getByRole("radio", { name: "Learned" })).toBeChecked()
+  expect(rowNames()).toEqual(["gadget-notes", "old-draft", "widget-recipe", "widget-review"])
 })

@@ -15,6 +15,7 @@ import {
   KINDS,
   change,
   changeEach,
+  inKind,
   kindOf,
   loadSkill,
   loadedIn,
@@ -24,7 +25,7 @@ import {
   useSkills,
   whyNotEdited,
   type Answer,
-  type Kind,
+  type KindChoice,
   type Place,
   type Skill,
   type SkillDetail,
@@ -39,6 +40,26 @@ const PAGE = 50
 const NONE: Skill[] = []
 const NO_SETS: SkillSet[] = []
 const NO_PLACES: Place[] = []
+
+// The kind choice is kept in this browser, as Decisions keeps its view, so opening a
+// skill, leaving the screen and coming back find it as it was left.
+const KIND_KEY = "cel-app-skills-kind"
+const CHOICES: KindChoice[] = ["installed", "all", ...KINDS]
+const storedKind = (): KindChoice => {
+  try {
+    const saved = localStorage.getItem(KIND_KEY)
+    return saved !== null && (CHOICES as string[]).includes(saved) ? (saved as KindChoice) : "installed"
+  } catch {
+    return "installed"
+  }
+}
+const rememberKind = (choice: KindChoice) => {
+  try {
+    localStorage.setItem(KIND_KEY, choice)
+  } catch {
+    /* a browser that keeps nothing still works, it just forgets */
+  }
+}
 
 interface Notice {
   tone: "ok" | "bad"
@@ -79,7 +100,7 @@ function movedWords(verb: "trash" | "scope", moved: string[], refused: string[],
 export function Skills() {
   const { feed, error, refresh } = useSkills()
   const [query, setQuery] = useState("")
-  const [kind, setKind] = useState<"all" | Kind>("all")
+  const [kind, setKind] = useState<KindChoice>(storedKind)
   const [where, setWhere] = useState<Where>("all")
   const [shown, setShown] = useState(PAGE)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
@@ -110,10 +131,22 @@ export function Skills() {
     return new Set([...counts].filter(([, n]) => n > 1).map(([name]) => name))
   }, [skills])
   const labelOf = (name: string, path: string) => (dupNames.has(name) ? `${name} at ${path}` : name)
-  const matched = useMemo(() => {
+  const { matched, learnedHits } = useMemo(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    return rows.filter(({ s, hay }) => (kind === "all" || kindOf(s) === kind) && loadedIn(s, where) && words.every((w) => hay.includes(w)))
+    const found: typeof rows = []
+    let learned = 0
+    for (const row of rows) {
+      if (!loadedIn(row.s, where) || !words.every((w) => row.hay.includes(w))) continue
+      if (inKind(row.s, kind)) found.push(row)
+      else if (kind === "installed") learned++
+    }
+    return { matched: found, learnedHits: learned }
   }, [rows, query, kind, where])
+  const inChoice = useMemo(() => skills.filter((s) => inKind(s, kind)).length, [skills, kind])
+  const noun = kind === "installed" ? "installed skill" : kind === "all" ? "skill" : `${KIND_WORD[kind].toLowerCase()} skill`
+  const counted = matched.length === inChoice ? plural(inChoice, noun) : `${matched.length} of ${plural(inChoice, noun)}`
+  const learnedNote =
+    learnedHits === 0 ? "" : query.trim() ? ` · ${learnedHits.toLocaleString()} more in Learned` : ` · ${learnedHits.toLocaleString()} learned (Learned shows them)`
   const visible = matched.slice(0, shown)
   const chosenRows = [...picked]
     .map((p) => byPath.get(p))
@@ -287,17 +320,20 @@ export function Skills() {
           aria-label="Kind"
           value={kind}
           onValueChange={(v) => {
-            setKind(v === "all" || v === null ? "all" : (v as Kind))
+            const choice = (v ?? "installed") as KindChoice
+            setKind(choice)
+            rememberKind(choice)
             setShown(PAGE)
           }}
         >
           <SegmentedControlIndicator />
-          <SegmentedControlItem value="all">All</SegmentedControlItem>
+          <SegmentedControlItem value="installed">Installed</SegmentedControlItem>
           {KINDS.map((k) => (
             <SegmentedControlItem key={k} value={k}>
               {KIND_WORD[k]}
             </SegmentedControlItem>
           ))}
+          <SegmentedControlItem value="all">All</SegmentedControlItem>
         </SegmentedControl>
         <Select
           items={whereItems}
@@ -380,7 +416,7 @@ export function Skills() {
           <div className="sk-count">
             <p className="meta">
               {feed
-                ? `${matched.length === skills.length ? plural(skills.length, "skill") : `${matched.length} of ${plural(skills.length, "skill")}`} · shown ${visible.length}`
+                ? `${counted} · shown ${visible.length}${learnedNote}`
                 : ""}
             </p>
             {visible.length > 0 && (
@@ -390,7 +426,10 @@ export function Skills() {
             )}
           </div>
           {feed && skills.length === 0 && !feed.error && <p className="empty">No skills on this box.</p>}
-          {feed && skills.length > 0 && matched.length === 0 && <p className="empty">No skill matches. Clear the search or a filter.</p>}
+          {feed && skills.length > 0 && matched.length === 0 && learnedHits > 0 && (
+            <p className="empty">No installed skill matches. Choose Learned to see the {plural(learnedHits, "learned skill")} that do.</p>
+          )}
+          {feed && skills.length > 0 && matched.length === 0 && learnedHits === 0 && <p className="empty">No skill matches. Clear the search or a filter.</p>}
           {visible.length > 0 && (
             <ul className="sk-rows" aria-label="Skills">
               {visible.map(({ s }) => (
