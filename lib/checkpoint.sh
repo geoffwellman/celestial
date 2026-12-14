@@ -1296,7 +1296,7 @@ _checkpoint_pr_url() { # <wsdir> <repo> <pr>
 # the card it is on until the owner answers or drops it; a card withdrawn
 # unanswered does not hold its calls back.
 _checkpoint_questions() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws box open answered input plan labs asks askrows rc=0
+  local wsdir="$1" product="$2" file="$3" ws box open input plan labs asks askrows rc=0
   # The ask path's reads (the title, first line, link and media a card needs) run on the EXPLANATION budget, not the
   # labelling deadline: a labelling step always uses up its 60 seconds on outcomes, and a card needs these parts to be filed.
   local _CK_DEADLINE="${_CK_EXPLAIN_UNTIL:-0}" _CK_LATE=""
@@ -1305,8 +1305,9 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   box="$(cmd_inbox path --workspace "$ws")" || return 1
   open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
-  answered="$([ -f "$box" ] && jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' "$box" | jq -sc . || echo '[]')"
-  input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --argjson answered "$answered" --arg since "$(_ck_since)" '
+  # The answered refs grow with the workspace's mailbox, so they reach jq as a file, never as one argument (128 KiB at most).
+  input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --arg since "$(_ck_since)" \
+    --slurpfile answered <([ -f "$box" ] && jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' "$box") '
     (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
     | (map(select(.kind == "label")) | reduce .[] as $l ({}; .[$l.id] = {label: $l.label, source: ($l.source // "owner")})) as $lab
     | ([.[] | select(.kind == "answer") | (.unclear // [])[]] | unique) as $unclear
@@ -1343,17 +1344,20 @@ _checkpoint_questions() { # <wsdir> <product> <file>
 # THE ASKS' ROWS, KEPT FOR THE RUN: a product's read and explained rows wait in the run's folder (cards.jsonl), and their
 # cards are filed by _checkpoint_file_cards after every workspace's asks. Filing makes no read and no model call, but it
 # takes time (the card's text, a decision write), and that time must not come out of the next product's explanation budget.
-# Each kept line carries how many cards each call was on when its asks were worked out (under the record's lock), so the
-# filing can tell a card another labelling step filed for the same call in between.
+# Each kept line carries how many cards each of its calls was on when its asks were worked out (under the record's lock), so
+# the filing can tell a card another labelling step filed for the same call in between.
 _checkpoint_keep_rows() { # <wsdir> <product> <file> <rows JSON>
   local seen
   [ "$(jq length <<<"$4")" -gt 0 ] || return 0
-  seen="$(_ck_card_counts "$3")" || return 1
+  seen="$(_ck_card_counts "$3" "$4")" || return 1
   jq -c --arg w "$1" --arg p "$2" --arg f "$3" --argjson seen "$seen" \
     '{wsdir: $w, product: $p, file: $f, seen: $seen, rows: .}' <<<"$4" >> "$_CK_RUN/cards.jsonl"
 }
-_ck_card_counts() { # <file> -> {call id: the cards it is on}
-  _checkpoint_all "$1" | jq -cs 'reduce (.[] | select(.kind == "card") | (.calls // [])[].id | tostring) as $i ({}; .[$i] += 1)'
+# The counts cover only the rows' own calls: a map of every carded call would grow with the record, past what one argument holds.
+_ck_card_counts() { # <file> <rows JSON> -> {call id: the cards it is on}, for the rows' calls
+  _checkpoint_all "$1" | jq -cs --argjson ids "$(jq -c 'map(.id | tostring)' <<<"$2")" '
+    reduce (.[] | select(.kind == "card") | (.calls // [])[].id | tostring | select(. as $i | $ids | index($i))) as $i
+      ({}; .[$i] += 1)'
 }
 # THE KEPT ROWS' CARDS (phase 2b of checkpoint_label_all): each kept product's rows are filed (_checkpoint_file_rows).
 _checkpoint_file_cards() {
@@ -1377,7 +1381,7 @@ _checkpoint_file_rows() { # <kept line JSON>
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  now="$(_ck_card_counts "$file")" || return 1
+  now="$(_ck_card_counts "$file" "$(jq -c .rows <<<"$1")")" || return 1
   mapfile -t rows < <(jq -c --argjson now "$now" '.seen as $s | .rows[] | select(($now[.id | tostring] // 0) <= ($s[.id | tostring] // 0))' <<<"$1")
   for row in "${rows[@]}"; do
     # A CARD IS FILED WITH ALL ITS PARTS (_checkpoint_fileable): a call without its link, its explanation or, for a PR that changes UI, its screenshots' answer waits, and is asked about again on a later run.

@@ -3660,6 +3660,24 @@ test_risk_asks_give_each_product_its_share_of_the_workspace_window() {
   rm -rf "$T"
 }
 
+# A LONG RECORD AND A LONG MAILBOX STILL GET A NEW CARD FILED: the record has 3000 earlier cards and the mailbox 8000
+# answered questions, more than one argument to jq can hold (128 KiB) when either is passed whole. The new call's card
+# is filed.
+test_risk_a_long_record_and_mailbox_still_file_a_new_card() {
+  _nd_ws
+  local f box
+  f="$T/.cel/checkpoint/lone.jsonl"; box="$(cmd_inbox path --workspace bundled)"
+  mkdir -p "$(dirname "$box")"
+  jq -nc 'range(3000) | {kind: "card", id: "old-\(.)", day: "2026-11-01", at: "2026-11-01T00:00:00Z", workspace: "bundled",
+    product: "lone", title: "Old card \(.)", why: "old", calls: [{id: "widget#\(100000 + .)@0123456789abcdef0123456789abcdef01234567"}]}' >> "$f"
+  jq -nc 'range(8000) | {kind: "resolution", ref: "1790000000000\(100000 + .)", answer: "land", at: "2026-11-01T00:00:00Z"}' >> "$box"
+  _fi_call "$f" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  assert_eq "$(jq -c 'select(.kind == "card" and .calls[0].id == "'"$(_nd_id 81)"'")' "$f" | wc -l)" 1 \
+    || { echo "the new call's card was not filed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # TWO LABELLING STEPS AT ONCE FILE ONE CARD FOR A CALL: a step works out its asks under the record's lock and files their
 # cards after every workspace's asks, under the lock again. Here the first step to reach its filing waits six seconds, so
 # the other works out its asks in between, finds no card yet, and files first; the waiting step then sees that card and
