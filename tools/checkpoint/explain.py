@@ -293,26 +293,27 @@ def parse(answer, row):
 
 
 def added_media(paths, pr_url, head):
-    """The screenshots and video a PR adds: each image or video file among the files it adds at its head, linked at
-    that head - GitHub's raw file (raw.githubusercontent.com, shown inline), or the forge's raw file at the commit
-    (shown inline on the PR's own forge). Nothing when the PR's address or its head is not known; at most MAX_MEDIA,
-    each path once."""
+    """The screenshots and video a PR adds: each image or video file among the files it adds at its head, linked to
+    the forge's own page for that file at that head (GitHub's blob, the forge's src at the commit), with the PR
+    address's own scheme (the box's Forgejo is plain http). Shown as links, not inline: a private repo's file needs
+    the owner's forge login, which a page on the dashboard cannot send for an image, while a click to the forge can.
+    Nothing when the PR's address or its head is not known; at most MAX_MEDIA, each path once."""
     url = urlsplit(pr_url or "")
     m = PR_PATH.match(url.path or "")
-    if url.scheme != "https" or not url.hostname or not m or not head:
+    if url.scheme not in ("https", "http") or not url.hostname or not m or not head:
         return []
-    host, owner, repo, at = url.hostname.lower(), m.group(1), m.group(2), quote(head, safe="")
+    base, owner, repo, at = url.scheme + "://" + url.netloc.lower(), m.group(1), m.group(2), quote(head, safe="")
     out, seen = [], set()
     for path in paths:
         if not isinstance(path, str) or path in seen or not (IMAGE_FILE.search(path) or VIDEO.search(path)):
             continue
         seen.add(path)
         file = quote(path, safe="/")
-        if host == "github.com":
-            link = "https://raw.githubusercontent.com/%s/%s/%s/%s" % (owner, repo, at, file)
+        if url.hostname.lower() == "github.com":
+            link = "%s/%s/%s/blob/%s/%s" % (base, owner, repo, at, file)
         else:
-            link = "https://%s/%s/%s/raw/commit/%s/%s" % (host, owner, repo, at, file)
-        out.append({"kind": "video" if VIDEO.search(path) else "image", "url": link, "inline": _inline(link, host)})
+            link = "%s/%s/%s/src/commit/%s/%s" % (base, owner, repo, at, file)
+        out.append({"kind": "video" if VIDEO.search(path) else "image", "url": link, "inline": False})
     return out[:MAX_MEDIA]
 
 

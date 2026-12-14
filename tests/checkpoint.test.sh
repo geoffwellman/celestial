@@ -3440,17 +3440,21 @@ test_risk_ui_pr_adding_an_image_shows_it_at_its_head_when_its_description_links_
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   d="$(_lb_decisions | jq -c '.[0]')"
   assert_contains "$(jq -r .happened <<<"$d")" "Screenshots and video in the PR:" || { echo "$d"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .happened <<<"$d")" "/widget/$head/docs/evidence/settings.png" || { echo "$d"; rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "/widget/blob/$head/docs/evidence/settings.png" || { echo "$d"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# THE LINKS OF A PR'S ADDED IMAGES AND VIDEO ARE AT ITS HEAD: GitHub's raw files, or the forge's raw file at the commit.
+# THE LINKS OF A PR'S ADDED IMAGES AND VIDEO ARE AT ITS HEAD, ON THE FORGE'S OWN FILE PAGE, AS LINKS: GitHub's blob, or the
+# forge's file at the commit, with the PR's own scheme (the box's Forgejo is http). Not inline: a private repo's file needs
+# the owner's forge login, which an image on the dashboard cannot send.
 test_risk_added_images_and_video_are_linked_at_the_head_on_github_and_forgejo() {
-  local gh fj
+  local gh fj fs
   gh="$(jq -nc '{paths: ["docs/evidence/shot.png", "src/app.ts", "docs/clip.mp4"], pr_url: "https://github.com/someone/widget/pull/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
-  assert_eq "$(jq -c '[.[] | .url]' <<<"$gh")" '["https://raw.githubusercontent.com/someone/widget/abc123/docs/evidence/shot.png","https://raw.githubusercontent.com/someone/widget/abc123/docs/clip.mp4"]' || { echo "$gh"; return 1; }
-  fj="$(jq -nc '{paths: ["docs/evidence/shot.png"], pr_url: "https://forge.example.invalid/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
-  assert_eq "$(jq -c '[.[] | {url, kind, inline}]' <<<"$fj")" '[{"url":"https://forge.example.invalid/someone/widget/raw/commit/abc123/docs/evidence/shot.png","kind":"image","inline":true}]' || { echo "$fj"; return 1; }
+  assert_eq "$(jq -c '[.[] | {url, inline}]' <<<"$gh")" '[{"url":"https://github.com/someone/widget/blob/abc123/docs/evidence/shot.png","inline":false},{"url":"https://github.com/someone/widget/blob/abc123/docs/clip.mp4","inline":false}]' || { echo "$gh"; return 1; }
+  fj="$(jq -nc '{paths: ["docs/evidence/shot.png"], pr_url: "http://forgejo.internal/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$(jq -c '[.[] | {url, kind, inline}]' <<<"$fj")" '[{"url":"http://forgejo.internal/someone/widget/src/commit/abc123/docs/evidence/shot.png","kind":"image","inline":false}]' || { echo "$fj"; return 1; }
+  fs="$(jq -nc '{paths: ["a.png"], pr_url: "ftp://forgejo.internal/someone/widget/pulls/91", head: "abc123"}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" added)" || { echo "explain.py added refused"; return 1; }
+  assert_eq "$fs" '[]' || { echo "a scheme that is not http(s) gave links: $fs"; return 1; }
 }
 
 # A PR that changes no UI shows no screenshots line, even when it adds an image.

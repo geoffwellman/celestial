@@ -148,7 +148,10 @@ happened, where that can say, and from you where it cannot.
 
    Screenshots and video are shown inline only when they come from GitHub's own
    attachments or image hosts, or from the forge the PR lives on; any other
-   address is a plain link and is not loaded.
+   address is a plain link and is not loaded. The image and video files a PR
+   adds are always links, to the forge's own page for the file at the judged
+   head: a private repo's file needs your forge login, which the dashboard
+   cannot send for an image.
 
    The old daily "Risk check review" cards are withdrawn once, by the
    steward's first labelling run after this release, with the reason given on
