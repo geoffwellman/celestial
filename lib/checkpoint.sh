@@ -842,8 +842,8 @@ _checkpoint_harvest() { # <wsdir> <file>
     else
       lab='{"labels":[],"skipped":[],"unclear":[],"unknown":[]}'
     fi
-    lines+="${lines:+$'\n'}$(jq -c --argjson c "$card" --argjson r "$res" --arg at "$now" --argjson o "$outs" '
-      ($c.calls | INDEX(.id)) as $calls
+    lines+="${lines:+$'\n'}$(jq -c --argjson c "$card" --argjson r "$res" --arg at "$now" --slurpfile o <(printf '%s\n' "$outs") '
+      $o[0] as $o | ($c.calls | INDEX(.id)) as $calls
       | ([$c.calls[] | select(($o[.id] // [.outcome, .happened]) != [.outcome, .happened]) | .id]) as $changed
       | .labels |= map(select(.id as $i | $changed | index($i) | not))
       | ((.labels[] | $calls[.id] as $x
