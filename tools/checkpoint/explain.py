@@ -7,7 +7,8 @@ this builds the prompt, reads the model's answer and finds the media.
 
   explain.py media  < [{number, body, url}, ...]  -> {"<number>": [{kind, url, inline}, ...]}
   explain.py prompt < {row, diff, truncated}      -> the prompt text
-  explain.py parse  < {answer, row}               -> {explanation, touches}; status 1 when the answer is unusable
+  explain.py parse  < {answer, row}               -> {explanation, touches, unplaced}; status 1 when the answer is unusable
+  explain.py card   < {row, touches}              -> {touches, unplaced}: a card's touches, worked out at render time
   explain.py added  < {paths, pr_url, head}       -> [{kind, url, inline}, ...]: the images and video a PR adds, at its head
 
 The prompt is tools/checkpoint/explain.txt, then the PR's own text and the check's
@@ -15,7 +16,7 @@ signals, then the diff. Secrets never go to the model: every span the checkpoint
 secret rules match is redacted from the prompt, and the contents of secret-named files
 are not sent at all. The answer is read defensively: it is redacted by the same rules,
 a touch of a kind it does not name is dropped, and every path a sensitive signal tripped
-on is in the touches whether the model named it or not.
+on is in the touches whether the model named it or not. A touch that names such a path, or is only a path, is dropped.
 The explanation is whole sentences about the change (_explanation): at most MAX_EXPLANATION characters, cut only at a sentence end.
 """
 
@@ -29,6 +30,8 @@ import checkpoint as C
 import labels as L
 
 KINDS = ("data", "settings", "money", "deploy")
+# A path several signals tripped on takes the kind of its strongest: money first, since it spends.
+KIND_RANK = ("money", "deploy", "data", "settings")
 # The signals a path of which an explanation must name: the families whose touches the card shows.
 SENSITIVE = ("money-", "privacy-", "access-", "data-", "msg-", "contract-", "ship-")
 # Files whose contents never go to the model: environment and secrets files (the checkpoint's
@@ -53,9 +56,17 @@ READING = re.compile(r"^(?:the diff (?:is|was|looks|seems|appears|reads|shows th
 FIRST_PERSON = re.compile(r"^I\s")
 SENTENCE_END = re.compile(r"(?<=[.?])\s+")
 LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
-# The model's additions are not touches when they are tests, fakes, fixtures or a PR's evidence (screenshots, video).
-NOT_A_TOUCH = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|fixtures?|evidence|screenshots?)/|\.(?:test|spec)\.[^/]*$"
-                         r"|fake|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+# Not touches: a path in tests, fakes, fixtures or a PR's evidence (screenshots, video) - a path a model's touch names,
+# or a place the diff shows a signal in. The signal still shows under "Where each signal tripped". Only paths are read
+# so: a sentence such as "replaces the fake payment gateway" is about the change, and stands.
+NOT_A_TOUCH = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|fixtures?|fakes?|evidence|screenshots?)/|\.(?:test|spec)\.[^/]*$"
+                         r"|(?:^|[/._-])(?:fakes?|fixtures?)(?=[/._-]|$)|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+# A word of a touch that is a path: a folder, or a file with a known file extension. A setting key such as
+# "expo.name" or "review.model" is not a path.
+PATH_WORD = re.compile(r"[/\\]|\.(?:json|jsonl|ya?ml|toml|lock|lockb|ini|cfg|conf|env|properties|plist|gradle|kts|tf|hcl|"
+                       r"tsx?|jsx?|mjs|cjs|mdx?|vue|svelte|dart|lua|proto|graphql|gql|py|sh|bash|rs|go|rb|php|java|kt|swift|"
+                       r"c|h|cpp|cs|sql|txt|html?|css|scss|xml|svg|png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+JOINING = frozenset(("a", "an", "and", "at", "file", "files", "in", "line", "lines", "of", "on", "or", "the", "to"))
 IMAGE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:pull|pulls)/[0-9]+")
 
@@ -202,42 +213,90 @@ def _named(case, e):
 
 
 def _forced(row):
-    """The touches every sensitive signal forces, whether the model names them or not: one for each path a floor
-    tripped on (its kind, the path and the case). A sensitive signal with no path of its own (a floor with no file,
-    or a T2 signal the record keeps no place for) is named with the matched text and place the diff shows for it when
-    it does; it is listed as no touch when its kind already has a tripped path, and when nothing is known of it.
-    Returns the touches and whether some sensitive signal has no known place."""
-    out, seen, unplaced = [], set(), False
-
-    def add(case, path, what):
-        if (case, path) in seen:
-            return
-        seen.add((case, path))
-        out.append({"kind": _kind_of(case), "what": what, "path": path})
-
-    def place(case):
-        found = _located(row, case)[:3]
-        for e in found:
-            add(case, _path_text(C._redact(e["file"])), _named(case, e))
-        return not found
-
+    """The touches the signals force, whether the model names them or not: one for each path a sensitive signal tripped
+    on, whatever else tripped on it. A signal's place is its floor's file evidence when the record keeps one, named
+    "path (family)" with every family on the path in one bracket; else the diff's read of its case (three places at
+    most), named with its match and line (_named). A path takes the kind of its strongest signal (KIND_RANK). A sensitive
+    signal with no known place is left out. Returns the touches, each with its path, and whether some sensitive signal
+    has no known place."""
     floors = [f for f in row.get("floors") or [] if isinstance(f, dict) and _sensitive(f.get("case"))]
-    for floor in floors:
-        case = floor.get("case")
-        for e in floor.get("evidence") or []:
-            if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file"):
-                p = _path_text(C._redact(e["file"]))
-                add(case, p, "%s (%s)" % (p, L._case_text(case)))
-    pathed = {t["kind"] for t in out}
-    floored = {f.get("case") for f in floors}
-    bare = [f.get("case") for f in floors
-            if not any(isinstance(e, dict) and e.get("file") for e in f.get("evidence") or [])]
-    bare += [c for c in list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or [])
-             if _sensitive(c) and c not in floored]
-    for case in bare:
-        if _kind_of(case) not in pathed:
-            unplaced = place(case) or unplaced
+    t2 = list(row.get("t2_cases") or (row.get("signals") or {}).get("t2_cases") or [])
+    cases = list(dict.fromkeys([f.get("case") for f in floors] + [c for c in t2 if _sensitive(c)]))
+    filed = {}
+    for f in floors:
+        files = [e for e in f.get("evidence") or []
+                 if isinstance(e, dict) and isinstance(e.get("file"), str) and e.get("file")]
+        filed.setdefault(f.get("case"), []).extend(files)
+    paths, unplaced = {}, False
+
+    def slot(e):
+        return paths.setdefault(_path_text(C._redact(e["file"])), {"kinds": [], "cases": [], "located": []})
+
+    for case in cases:
+        kind = _kind_of(case)
+        if filed.get(case):
+            for e in filed[case]:
+                p = slot(e)
+                p["kinds"].append(kind)
+                if case not in p["cases"]:
+                    p["cases"].append(case)
+            continue
+        located = _located(row, case)
+        found = [e for e in located if not NOT_A_TOUCH.search(e["file"])][:3]
+        unplaced = unplaced or not located
+        for e in found:
+            p = slot(e)
+            p["kinds"].append(kind)
+            p["located"].append(_named(case, e))
+    out = []
+    for path, p in paths.items():
+        parts = ["%s (%s)" % (path, "; ".join(L._case_text(c) for c in p["cases"]))] if p["cases"] else []
+        out.append({"kind": min(p["kinds"], key=KIND_RANK.index), "path": path,
+                    "what": "; ".join(parts + list(dict.fromkeys(p["located"])))})
     return out, unplaced
+
+
+def _only_path(what):
+    """Whether a touch's what is only paths and their line numbers: no word left that says what changed."""
+    words = [w.strip(".,;:()\"'") for w in what.split()]
+    return not any(w and not PATH_WORD.search(w) and not w.isdigit() and w.lower() not in JOINING for w in words)
+
+
+def _names(what, named):
+    """Whether a touch's what names one of the tripped paths, alone or inside its words. A path names a file whole:
+    "guide.ts" does not name "generate/guide.ts"."""
+    text = L._plain_words(what)
+    return any(n and re.search(r"(?<![\w/.-])%s(?![\w/-])" % re.escape(n), text) for n in named)
+
+
+def _names_a_test_path(what):
+    """Whether one of a touch's path words is in tests, fakes, fixtures or evidence (NOT_A_TOUCH)."""
+    return any(PATH_WORD.search(w) and NOT_A_TOUCH.search(w) for w in (w.strip(".,;:()\"'") for w in what.split()))
+
+
+def _model_touches(items, named):
+    """The model's touches that stand, in its order, at most MAX_MODEL_TOUCHES: a known kind and a what, redacted by the
+    secret rules and read as plain words; not one naming a path in tests, fakes, fixtures or evidence
+    (_names_a_test_path); not one naming a tripped path (_names); not one that is only a path (_only_path)."""
+    out = []
+    for t in items if isinstance(items, list) else []:
+        if len(out) == MAX_MODEL_TOUCHES:
+            break
+        if not (isinstance(t, dict) and t.get("kind") in KINDS and isinstance(t.get("what"), str)):
+            continue
+        what = L._clip(C._redact(t["what"]), 160)
+        if not what or _names_a_test_path(what) or _names(what, named) or _only_path(what):
+            continue
+        out.append({"kind": t["kind"], "what": what})
+    return out
+
+
+def _touches(row, model):
+    """A card's touches, or an answer's: the tripped paths' touches (_forced), then the model's that stand
+    (_model_touches), and whether some sensitive signal has no known place."""
+    forced, unplaced = _forced(row)
+    named = [L._plain_words(t["path"]) for t in forced]
+    return [{"kind": t["kind"], "what": t["what"]} for t in forced] + _model_touches(model, named), unplaced
 
 
 def _explanation(text):
@@ -263,10 +322,11 @@ def _explanation(text):
 
 def parse(answer, row):
     """The explanation and touches an answer gives, checked. The explanation is whole sentences about the change
-    (_explanation). Each touch is redacted by the secret rules, then read as plain words; a touch is kept only with a
-    known kind and a line of what, and not when it names a test, a fake, a fixture or evidence. The paths a sensitive
-    signal tripped on come first, always; then at most MAX_MODEL_TOUCHES the model adds, in its own order. "unplaced"
-    says a sensitive signal has no known place, so no touch is listed for it. None when the answer holds no explanation."""
+    (_explanation). The touches are _touches: the paths a sensitive signal tripped on come first, always (_forced), then at
+    most MAX_MODEL_TOUCHES the model adds, in its own order (_model_touches). A model touch is redacted by the secret rules
+    and read as plain words; it is kept only with a known kind and a what, and not when it names a test, a fake, a fixture
+    or evidence, names a tripped path, or is only a path. "unplaced" says a sensitive signal has no known place, so no
+    touch is listed for it. None when the answer holds no explanation."""
     text = _strip_fence(answer or "")
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
@@ -280,21 +340,16 @@ def parse(answer, row):
     explanation = _explanation(obj["explanation"])
     if not explanation:
         return None
-    forced, unplaced = _forced(row)
-    touches = [{"kind": t["kind"], "what": t["what"]} for t in forced]
-    named = [L._plain_words(t["path"]) for t in forced if t["path"]]
-    added = 0
-    for t in obj["touches"] if isinstance(obj.get("touches"), list) else []:
-        if added == MAX_MODEL_TOUCHES:
-            break
-        if not (isinstance(t, dict) and t.get("kind") in KINDS and isinstance(t.get("what"), str)):
-            continue
-        what = L._clip(C._redact(t["what"]), 160)
-        if not what or NOT_A_TOUCH.search(what) or any(n and n in what for n in named):
-            continue
-        touches.append({"kind": t["kind"], "what": what})
-        added += 1
+    touches, unplaced = _touches(row, obj.get("touches"))
     return {"explanation": explanation, "touches": touches, "unplaced": unplaced}
+
+
+def card(inp):
+    """A card's touches, worked out at render time from its record, with no model call: the row's tripped paths and the
+    stored answer's touches that stand under the current rules, so a record kept under an earlier rule reads as the rules
+    now say."""
+    touches, unplaced = _touches(inp["row"], inp.get("touches"))
+    return {"touches": touches, "unplaced": unplaced}
 
 
 def added_media(paths, pr_url, head):
@@ -326,9 +381,10 @@ def main(argv):
     ops = {"media": lambda d: {str(i["number"]): media(i.get("body"), i.get("url")) for i in d},
            "prompt": lambda d: prompt(d["row"], d.get("diff") or "", bool(d.get("truncated"))),
            "parse": lambda d: parse(d.get("answer") or "", d["row"]),
+           "card": lambda d: card(d),
            "added": lambda d: added_media(d.get("paths") or [], d.get("pr_url") or "", d.get("head") or "")}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: explain.py media|prompt|parse|added < input.json\n")
+        sys.stderr.write("usage: explain.py media|prompt|parse|card|added < input.json\n")
         return 2
     out = ops[argv[1]](json.load(sys.stdin))
     if out is None:
