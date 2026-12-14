@@ -3346,19 +3346,22 @@ diff --git a/keys/id_ed25519 b/keys/id_ed25519
 
 # A post signalled the moment its header file appears, in a TMPDIR of its own: prints "seen left", the file seen (1 or 0)
 # and the files left after the signal. With "pause", mktemp holds the caller just after making its file (the window a
-# loaded box gives). A post whose file never appears is not a pass: the callers assert it was seen.
+# loaded box gives). Only the post is watched: the pause and the watch both start once the libraries are sourced, so a
+# temporary file their loading makes (and removes) is neither paused nor taken for the header file. A post whose file
+# never appears is not a pass: the callers assert it was seen.
 _tr_signal_post() { # [pause]
   local T P pid seen=0 left
   T="$(mktemp -d)"; P="$T/tmp"
   mkdir -p "$P" "$T/bin"
   printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
   if [ "${1:-}" = pause ]; then
-    printf '#!/usr/bin/env bash\nf="$(%s "$@")" || exit 1\nprintf "%%s\\n" "$f"\nsleep 3\n' "$(command -v mktemp)" > "$T/bin/mktemp"
+    printf '#!/usr/bin/env bash\nf="$(%s "$@")" || exit 1\nprintf "%%s\\n" "$f"\n[ ! -e %q ] || sleep 3\n' \
+      "$(command -v mktemp)" "$T/sourced" > "$T/bin/mktemp"
     chmod +x "$T/bin/mktemp"
   fi
-  CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
+  CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" SIG_T="$T" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; : > "$SIG_T/sourced"; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
   pid=$!
-  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && { seen=1; break; }; sleep 0.05; done
+  for _ in $(seq 1 400); do [ -e "$T/sourced" ] && [ -n "$(ls -A "$P")" ] && { seen=1; break; }; sleep 0.05; done
   kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
   left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
   echo "$seen $left"
