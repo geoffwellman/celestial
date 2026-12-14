@@ -108,8 +108,8 @@ happened, where that can say, and from you where it cannot.
    answered or skipped is not asked again.
 
    Each question opens with the PR's link at the head the check judged (for a
-   GitHub pull request, its files at that head), then says what the PR did and
-   what changed, in a few plain sentences, and names each data, settings, money
+   GitHub pull request, its files at that head), then says what changed, in a few
+   plain sentences, and names each data, settings, money
    or deploy path it touches. A sensitive path the check tripped on is always
    named. The explanation is written by a model from the diff at that head, once
    per call and head, and kept in the record as a line of kind `explanation`. A
@@ -198,13 +198,18 @@ was last worked out, within the labelling's time. An answered question is never 
 
 A question is about one PR, so it can be judged from the decision alone:
 
-- **What the PR did**: its title and the first line of its description. For
-  a call recorded before this release they are read from the forge, one list
-  of the repo's recently changed PRs for each repo, and each kept as a line of
-  kind `title`, read once. When they cannot be read the question says so
-  ("its title could not be read from the forge"), and when they are not read
-  yet it says that too ("is read from the forge on a later run"); a PR with no
-  description says "The PR has no description."
+- **The title**: the PR's title. For a call recorded before this release it is
+  read from the forge, one list of the repo's recently changed PRs for each repo,
+  and kept as a line of kind `title`, read once, with the first line of its
+  description (the explanation's prompt reads that line; the question does not
+  show it). When the title cannot be read the question says so ("its title could
+  not be read from the forge"), and when it is not read yet it says that too ("is
+  read from the forge on a later run").
+- **What changed**: the explanation, in a few plain sentences, and the paths it
+  touches. While a call has no explanation, its question says "What it changed is
+  explained from its diff on a later run." in that place. The first line of a PR's
+  description is never shown on a question: a description that opens with a
+  heading, or is cut off mid-sentence, would show clipped.
 - **What the check said and what happened**: the call and its outcome, in a
   sentence, with why it is asked (a reverted or hot-fixed land, or a sensitive
   signal on a PR that merged unchanged).
@@ -223,8 +228,7 @@ A question is about one PR, so it can be judged from the decision alone:
 A title is shown as plain words, since whoever opens a PR writes it: control
 and invisible characters, markdown and HTML characters (`[ ] ( ) * _ < > ! @
 # | & ~`, backticks) and a URL's scheme are taken out, so it cannot draw a
-link, a mention or an image on the question. The first line of the
-description is shown the same way.
+link, a mention or an image on the question.
 
 A question reads like this (the fields are the decision's `happened` text):
 
@@ -235,7 +239,10 @@ widget#406 "Settings page gets a dark scheme". The check said block.
 
 It merged without changes.
 
-What the PR did: Adds a dark colour scheme to the settings page.
+What changed: Adds a dark colour scheme to the settings page.
+
+It touches:
+- money: src/billing/refund.ts (charging and refunds)
 
 Where each signal tripped:
 - src/billing/refund.ts line 41, matched "stripe" (charging and refunds)
@@ -245,8 +252,8 @@ It is asked about because a sensitive signal tripped the check and it merged unc
 ```
 
 Its options are the four buttons above. Each question shows the PR's head as
-well as its title; the first line of a PR with no description is simply not
-shown.
+well as its title. A question whose call has no explanation yet says so in the
+place of what changed, and it is filled in on a later run.
 
 
 ## The gate

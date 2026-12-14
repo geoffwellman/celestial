@@ -1,0 +1,2 @@
+### Changed
+- A risk check card says what its PR changed in the explanation's plain sentences, where it used to show the PR description's first line as "What the PR did". A first line could be cut off mid-sentence, or be only a heading such as "What this changes". A card whose explanation is not made yet says "What it changed is explained from its diff on a later run." in that place, and is filled in on a later run.

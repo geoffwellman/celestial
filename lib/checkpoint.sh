@@ -934,7 +934,7 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
   link="$(_checkpoint_link_of "$wsdir" "$row")"
   fields="$(jq -c --arg p "$product" --arg url "$link" '
     {call: (. + {t2_cases: (.signals.t2_cases // [])}), product: $p, url: $url, title: (.title // ""),
-     summary: (.summary // ""), why: .why, title_state: (.title_state // null), locations: (.locations // null),
+     why: .why, title_state: (.title_state // null), locations: (.locations // null),
      explanation: (.explanation // null), ui: (.facts.ui == true), media: (.media // null)}' <<<"$row" \
     | _ck_labels ask)" || return 1
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
