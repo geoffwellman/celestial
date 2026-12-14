@@ -738,11 +738,17 @@ _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
 }
 # THE BASE, FETCHED ONCE A RUN: to refs/cel/checkpoint/labels/<base>, unless _CK_FETCHED says this run has it. The revert and
 # hot-fix reads run in subshells, so a mark they set is lost; _checkpoint_outcomes fetches in its own shell first, and its
-# mark is what they inherit. Status as _ck_late: 2 when the fetch ran out of time.
+# mark is what they inherit. A fetch that fails is marked too, so the run's later reads fail at once (git cannot say)
+# instead of fetching again; one that ran out of time is not (status 2, and the caller stops asking).
 _ck_fetch_base() { # <repodir> <base>
-  [ -z "${_CK_FETCHED["$1 $2"]:-}" ] || return 0
-  _ck_git "$1" fetch -q --no-tags origin "+refs/heads/$2:refs/cel/checkpoint/labels/$2" 2>/dev/null || { _ck_late "$?"; return; }
-  _CK_FETCHED["$1 $2"]=1
+  local rc=0
+  case "${_CK_FETCHED["$1 $2"]:-}" in 1) return 0 ;; failed) return 1 ;; esac
+  _ck_git "$1" fetch -q --no-tags origin "+refs/heads/$2:refs/cel/checkpoint/labels/$2" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) _CK_FETCHED["$1 $2"]=1 ;;
+    124|137) return 2 ;;
+    *) _CK_FETCHED["$1 $2"]=failed; return 1 ;;
+  esac
 }
 # A read's status: 2 when `timeout` ended it (124, or 137 after its KILL), else 1.
 _ck_late() { case "$1" in 124|137) return 2 ;; *) return 1 ;; esac; }

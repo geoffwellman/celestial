@@ -1149,6 +1149,28 @@ test_label_outcomes_fetch_each_base_once_a_run() {
   rm -rf "$T"
 }
 
+# A BASE THAT CANNOT BE FETCHED IS TRIED ONCE A RUN: the same three merged calls, with the origin gone. The run tries the
+# fetch once, and each call records no outcome (git cannot say a revert is absent), none guessed from an older fetch.
+test_label_outcomes_try_a_failing_base_fetch_once_a_run() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  local W="$T/work" f="$T/.cel/checkpoint/bundle.jsonl" call n
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  call="$(head -n 1 "$f")"
+  for n in 8 9; do jq -c --argjson n "$n" '.pr = $n | .id = "widget#\($n)@" + .head' <<<"$call" >> "$f"; done
+  git -C "$W" checkout -q main && git -C "$W" merge -q --squash feature && git -C "$W" commit -qm "change (#7)"
+  git -C "$W" push -q "$T/origin.git" main
+  mv "$T/origin.git" "$T/gone.git"
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  eval "$(declare -f _ck_git | sed '1s/^_ck_git /_ck_real_git /')"
+  _ck_git() { [ "$2" != fetch ] || printf '%s\n' "$*" >> "$T/fetches"; _ck_real_git "$@"; }
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  assert_eq "$(_ck_records | jq -s 'map(select(.kind == "outcome")) | length')" 0 \
+    || { echo "an outcome was recorded with no fetch of main"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'refs/cel/checkpoint/labels/main' "$T/fetches")" 1 \
+    || { echo "the failing fetch was tried more than once: $(cat "$T/fetches")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A LATER HEAD LANDED: the call was on the first head; the PR merged at the
 # second. Ask.
 test_label_outcome_is_ask_when_a_later_head_landed() {
