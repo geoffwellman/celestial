@@ -2608,6 +2608,102 @@ test_risk_second_workspaces_blank_card_is_filled_when_the_first_labelling_takes_
   rm -rf "$T1" "$T2"
 }
 
+# THE CARD RENDERS OF A RUN, LOGGED: each render of an open card appends its PR to $T/renders.log and holds for _PA_DELAY
+# seconds first (0 unless a test sets it, to hold the fill-in's window). Installed once per test.
+_pa_watch_renders() {
+  local real
+  real="$(declare -f _checkpoint_card)"
+  eval "${real/_checkpoint_card/_checkpoint_card_plain}"
+  _checkpoint_card() { jq -r .pr <<<"$3" >> "$T/renders.log"; [ -z "${_PA_HOLD:-}" ] || sleep "$(( _CK_DEADLINE - EPOCHSECONDS + 1 ))"; _checkpoint_card_plain "$@"; }
+}
+# THE EXPLANATION A CARD IS MADE FROM CHANGES, so its fingerprint moves: <pr> <explanation>.
+_pa_reexplain() {
+  jq -c --argjson pr "$1" --arg t "$2" 'if .kind == "explanation" and .pr == $pr then .explanation = $t else . end' \
+    "$T/.cel/checkpoint/bundle.jsonl" > "$T/b.tmp" && mv -f -- "$T/b.tmp" "$T/.cel/checkpoint/bundle.jsonl"
+}
+# THE OWNER'S DECISION UPDATES WRITTEN SO FAR (one per card text that changed).
+_pa_updates() { jq -cR 'fromjson? | select(.kind == "update")' "$(cmd_inbox path --workspace bundled)" 2>/dev/null | wc -l; }
+
+# AN OPEN COMPLETE CARD WHOSE TEXT HAS MOVED IS REDRAWN IN THE FILL-IN WHEN THE LABELLING TAKES ALL ITS TIME: the card is
+# filed on a run with time; its explanation then changes (its fingerprint moves), and the next run's outcomes use the whole
+# labelling deadline, so only the fill-in can redraw it. The owner's card then says the new explanation.
+test_risk_moved_open_card_is_redrawn_in_the_fill_in_when_labelling_takes_all_its_time() {
+  _nd_ws
+  local floors updates
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  _pa_reexplain 87 "Adds a dark colour scheme to the settings page."
+  updates="$(_pa_updates)"
+  _checkpoint_outcomes() { while [ "$EPOCHSECONDS" -lt "$2" ]; do sleep 1; done; }
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 12))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "settings page" \
+    || { echo "the moved card was not redrawn: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_pa_updates)" $((updates + 1)) || { echo "the redraw wrote no decision update"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN OPEN CARD WHOSE FINGERPRINT HAS NOT MOVED IS NOT RENDERED AGAIN: after two runs with time (the card is filed and its
+# fingerprint kept), a third run renders nothing and writes no decision update.
+test_risk_open_card_whose_fingerprint_has_not_moved_is_not_rendered_again() {
+  _nd_ws
+  local floors box before
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  _pa_watch_renders
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  : > "$T/renders.log"
+  before="$(_pa_updates)"
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_eq "$(wc -l < "$T/renders.log")" 0 || { echo "an unchanged card was rendered: $(paste -sd, "$T/renders.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(_pa_updates)" "$before" || { echo "an unchanged card wrote a decision update"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE STALE CARDS THE FILL-IN LEAVES ARE REDRAWN FIRST ON THE NEXT RUN: three complete open cards whose text has moved, and a
+# fill-in with time for one render. The product's fill-in deadline is set as checkpoint_label_all sets it (_CK_DEADLINE), and each
+# render holds until that deadline (_PA_HOLD), so the first render takes the whole window. The card one run redraws is not the one
+# the next run reaches first: when it moves again, the next run redraws one of the other two.
+test_risk_stale_cards_the_fill_in_leaves_are_redrawn_first_on_the_next_run() {
+  _nd_ws
+  local floors pr first next file rows
+  local -a r1=() r2=()
+  file="$T/.cel/checkpoint/bundle.jsonl"
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  for pr in 87 88 89; do _rk_call "$pr" 2026-12-06T10:00:00Z block "$floors"; _nd_outcome "$pr" land "landed unchanged" true; done
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."},{"number":88,"title":"Gadget path","state":"OPEN","body":"Gadgets."},{"number":89,"title":"Dial path","state":"OPEN","body":"Dials."}]'
+  _nd_seed_explanations
+  _pa_watch_renders
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_eq "$(_bk_open | jq length)" 3 || { echo "the three cards were not filed"; rm -rf "$T"; return 1; }
+  for pr in 87 88 89; do _pa_reexplain "$pr" "Adds a dark colour scheme to the settings page."; done
+  _PA_HOLD=1
+  : > "$T/renders.log"
+  rows="$(_checkpoint_blank_rows "$T" bundle "$file")" || { rm -rf "$T"; return 1; }
+  _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + 6 )) _checkpoint_backfill "$T" bundle "$file" blanks "$rows" || true
+  mapfile -t r1 < "$T/renders.log"
+  assert_eq "${#r1[@]}" 1 || { echo "the first run's fill-in rendered: ${r1[*]:-nothing}"; rm -rf "$T"; return 1; }
+  first="${r1[0]}"
+  _pa_reexplain "$first" "Adds a dark colour scheme, a third wording."
+  : > "$T/renders.log"
+  rows="$(_checkpoint_blank_rows "$T" bundle "$file")" || { rm -rf "$T"; return 1; }
+  _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + 6 )) _checkpoint_backfill "$T" bundle "$file" blanks "$rows" || true
+  mapfile -t r2 < "$T/renders.log"
+  assert_eq "${#r2[@]}" 1 || { echo "the next run's fill-in rendered: ${r2[*]:-nothing}"; rm -rf "$T"; return 1; }
+  next="${r2[0]}"
+  [ "$next" != "$first" ] || { echo "the card redrawn last run was redrawn again before the others (PR $first)"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A PR OUTSIDE THE LIST READ GETS ITS TITLE AND FIRST LINE FROM ITS OWN VIEW: the forge's
 # list holds the newest PRs only, so an older PR a card is about can be missing from it. Its
 # own view is read (once, and kept), and the card says what the PR did, not "could not be read".

@@ -207,7 +207,8 @@ another's share:
   whose forge never answers takes only its share, and the next workspace's outcomes
   are still read in the same run. Each forge read and git call gets no more than the
   time left; the first one that runs out of time ends that workspace's labelling, and
-  the next run starts with the calls tried longest ago.
+  the next run starts with the calls tried longest ago. Within the time left, the
+  open questions whose text has moved are worked out again after the outcomes.
 - **Asks** run on the explanation budget. Each workspace gets its share of it, in
   turn, and within a workspace each product gets its fair share of what is left. The
   product that has waited longest for an explanation goes first, where "waited" is
@@ -215,13 +216,16 @@ another's share:
   whose fair share is under one model call's floor still gets that floor when the
   time allows, so the product first in that order always has a chance to be explained.
 - **Fill-in** runs after all workspaces are labelled, on the fill-in slice, product
-  by product in the same order of waiting. Each product with a blank card is read
-  once, and gets its share of what is left. It fills in up to five open questions a
-  run for each product that has a blank (the least recently tried first): a title,
-  first line or location that could not be read when a question was filed is read
-  now, and the question is updated in place. Every other open question is worked out
-  again only when what its text is made from has changed since it was last worked
-  out, within the labelling's time. An answered question is never touched.
+  by product in the same order of waiting. A product takes part when it has a blank
+  card, or an open question whose text has moved since it was last worked out, even
+  when labelling used all its time. Its blanks come first: up to five open questions
+  a run (the least recently tried first) get a title, first line or location that
+  could not be read when they were filed, and are updated in place. Then the open
+  questions whose text has moved are worked out again, least recently tried first,
+  for as long as the product's share lasts. A question the run does not reach keeps
+  its old fingerprint and is first in line on the next run. A question is worked out
+  at most once in a run, and one whose fingerprint has not moved is not worked out at
+  all. An answered question is never touched.
 
 A product whose open questions cannot be read is named in the log every run it
 happens. When it fails on two runs in a row, the steward raises it once to root (the

@@ -5,3 +5,4 @@
 - The decision mailbox's read error is reported as an error, not as "no decisions".
 - An unreadable decision mailbox is raised to the owner once for its workspace, not once for each product.
 - A workspace whose decision mailbox cannot be read sits the risk checkpoint's run out, so it no longer files the same risk card again every hour while it cannot see that card is open.
+- The risk checkpoint redraws an open card whose text has moved on the fill-in's time, even when the labelling step's time is used up by outcomes. A change to how cards are worked out (the rules, the explanation or the labels) now reaches the open cards that already exist, not only the blank ones. A card whose text has not moved is not redrawn (b134).
