@@ -1151,7 +1151,7 @@ _CK_EXPLAIN_PER_RUN=5
 _CK_EXPLAIN_MAX_DIFF=98304
 _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them>
   local mode="$4"
-  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt row blank seq newchk newrend lh
+  local wsdir="$1" product="$2" file="$3" ws open chk rows route salt row blank seq newchk newrend lh eh
   local rc=0 n=0 readj plainj i cid fp
   local -a reads=() plain=() readids=() rrows rfps prows pfps
   local -A rendered=() fresh=()
