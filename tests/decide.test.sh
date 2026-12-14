@@ -80,6 +80,30 @@ test_list_reads_past_other_mail_and_a_torn_line() {
   rm -rf "$T"
 }
 
+# A MAILBOX WITH NO DECISIONS IS NO DECISIONS, under errexit and pipefail too, whatever the call's shape; one that cannot
+# be read is an error (status 1) in every shape.
+test_open_json_reads_a_mailbox_with_no_decisions_as_none_under_errexit() {
+  _decide_fixture
+  local f out
+  f="$CEL_INBOX_DIR/alpha.jsonl"
+  printf '%s\n' '{"id":"1","ts":"2026-01-01T00:00:00Z","kind":"status","to":"owner","message":"hello"}' > "$f"
+  # Its own process: errexit is ignored in the suite's own test functions, so set -e there would prove nothing.
+  _oj() { # <set options> -> what the shapes print, then "done" when nothing stopped them
+    /bin/bash -c "set $1; source \"\$CEL_ROOT/lib/common.sh\"; source \"\$CEL_ROOT/lib/decide.sh\"
+      decide_open_json alpha \"$f\" | cat; decide_open_json alpha \"$f\"; x=\"\$(decide_open_json alpha \"$f\")\"; echo done" 2>/dev/null
+  }
+  assert_eq "$(_oj -euo\ pipefail)" "done" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_oj +e)" "done" || { rm -rf "$T"; return 1; }
+  chmod 200 "$f"
+  if [ -r "$f" ]; then chmod 600 "$f"; rm -rf "$T"; echo "the mailbox is still readable"; return 1; fi
+  /bin/bash -c "source \"\$CEL_ROOT/lib/common.sh\"; source \"\$CEL_ROOT/lib/decide.sh\"; decide_open_json alpha \"$f\"" >/dev/null 2>&1 \
+    && { chmod 600 "$f"; rm -rf "$T"; echo "an unreadable mailbox read as none without pipefail"; return 1; }
+  /bin/bash -c "set -o pipefail; source \"\$CEL_ROOT/lib/common.sh\"; source \"\$CEL_ROOT/lib/decide.sh\"; decide_open_json alpha \"$f\"" >/dev/null 2>&1 \
+    && { chmod 600 "$f"; rm -rf "$T"; echo "an unreadable mailbox read as none with pipefail"; return 1; }
+  chmod 600 "$f"
+  rm -rf "$T"
+}
+
 test_reasking_the_same_title_updates_rather_than_duplicates() {
   _decide_fixture
   local a b

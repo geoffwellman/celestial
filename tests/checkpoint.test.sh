@@ -3532,6 +3532,7 @@ test_risk_fill_in_names_a_failed_card_read_and_tells_the_owner_once_it_repeats()
   if [ -r "$f" ]; then chmod 600 "$f"; echo "the record is still readable"; rm -rf "$T"; return 1; fi
   out="$(checkpoint_label_tick "$T" 2>&1)" || true
   assert_contains "$out" "could not read bundle's open risk cards" || { echo "run 1 said nothing: $out"; chmod 600 "$f"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "could not work out again bundle's open risk cards" || { echo "the labelling said nothing: $out"; chmod 600 "$f"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c 'checkpoint-read-bundle' "$box" || true)" 0 || { echo "the owner heard it before it repeated"; chmod 600 "$f"; rm -rf "$T"; return 1; }
   out="$(checkpoint_label_tick "$T" 2>&1)" || true
   assert_contains "$out" "could not read bundle's open risk cards" || { echo "run 2 said nothing: $out"; chmod 600 "$f"; rm -rf "$T"; return 1; }
@@ -3557,7 +3558,53 @@ test_risk_fill_in_names_a_failed_decision_read() {
   if [ -r "$box" ]; then chmod 600 "$box"; echo "the mailbox is still readable"; rm -rf "$T"; return 1; fi
   out="$(checkpoint_label_tick "$T" 2>&1)" || true
   chmod 600 "$box"
-  assert_contains "$out" "could not read bundle's open risk cards" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "could not read the open decisions of bundled" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ONE UNREADABLE DECISION MAILBOX IS ONE OWNER ITEM FOR ITS WORKSPACE, NOT ONE PER PRODUCT: the cause is the mailbox's, so
+# the workspace's key carries it; a product whose own record reads fine raises nothing. The owner hears it once, on the second run.
+test_risk_fill_in_raises_one_mailbox_failure_per_workspace_not_per_product() {
+  _nd_ws
+  local box cards
+  box="$(cmd_inbox path --workspace bundled)"
+  _fi_call "$T/.cel/checkpoint/bundle.jsonl" 201 "Dark scheme" "Adds a scheme." "$(_fi_money)"
+  _fi_call "$T/.cel/checkpoint/lone.jsonl" 211 "Gadget" "Adds a gadget." "$(_fi_money)"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  cards="$(jq -c 'select(.kind == "decision")' "$box" | wc -l)"
+  chmod 200 "$box"
+  if [ -r "$box" ]; then chmod 600 "$box"; echo "the mailbox is still readable"; rm -rf "$T"; return 1; fi
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  chmod 600 "$box"
+  # A workspace whose mailbox cannot be read sits the run out: no asks, so no card filed again for a call it cannot see.
+  assert_eq "$(jq -c 'select(.kind == "decision")' "$box" | wc -l)" "$cards" || { echo "cards were filed while the mailbox could not be read"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'checkpoint-read-mailbox' "$box" || true)" 1 || { echo "the owner was not told once about the mailbox"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'checkpoint-read-bundle\|checkpoint-read-lone' "$box" || true)" 0 \
+    || { echo "a product raised its own item for the mailbox's failure"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RUN KILLED AT ITS DEADLINE LEAVES NOTHING IN TMPDIR: its folder lives under the state folder, and the next run empties it,
+# so a killed run never adds a folder to the temporary directory each hour.
+test_risk_killed_run_leaves_no_folder_in_tmp() {
+  _nd_ws
+  local tmpd="$T/tmp" pid leftover i
+  mkdir -p "$tmpd"
+  _fi_call "$T/.cel/checkpoint/bundle.jsonl" 201 "Dark scheme" "Adds a scheme." "$(_fi_money)"
+  _fi_slow_explainer 30
+  ( TMPDIR="$tmpd" checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 ) &
+  pid=$!
+  for i in $(seq 1 200); do grep -q -- '--request--' "$T/explain.log" 2>/dev/null && break; sleep 0.05; done
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  _nd_explainer
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  leftover="$(find "$tmpd" -mindepth 1 -maxdepth 1 | wc -l)"
+  assert_eq "$leftover" 0 || { echo "a killed run left $leftover folder(s) in TMPDIR"; rm -rf "$T"; return 1; }
+  # The killed run's own folder is swept by the next run, which removes its own when it ends.
+  leftover="$(find "${XDG_STATE_HOME:-$HOME/.local/state}/cel/checkpoint-run" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+  assert_eq "$leftover" 0 || { echo "the killed run's folder was not swept: $leftover left"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

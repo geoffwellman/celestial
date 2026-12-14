@@ -1352,12 +1352,42 @@ checkpoint_replay() { # <file> [--dry-run]
 # The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
 # already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
-  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows rc=0
+  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows ws rc=0
   local -a todo=() prot=()
   shift
   n=$#
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
-  _CK_RUN="$(mktemp -d)" || return 1
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  # THE RUN'S FOLDER (_CK_RUN): one per run, named by its process, under one fixed folder per user. A run removes its own
+  # when it ends, and sweeps any whose process is gone, so a run killed at its deadline leaves its folder only until the
+  # next run. No lock: a lock this shell held would pass to every process the run starts, and one that outlives the run
+  # (a detached git gc) would hold back the runs after it.
+  local runs="${XDG_STATE_HOME:-$HOME/.local/state}/cel/checkpoint-run" d
+  mkdir -p "$runs" || return 1
+  # A pid a finished run had can be in use again; its folder then waits until that process ends (a few empty files).
+  for d in "$runs"/*; do
+    [ -d "$d" ] && ! kill -0 "${d##*/}" 2>/dev/null && rm -rf -- "$d"
+  done
+  _CK_RUN="$runs/$BASHPID"
+  rm -rf -- "$_CK_RUN" && mkdir -- "$_CK_RUN" || return 1
+  # THE DECISIONS ARE READ ONCE PER WORKSPACE, BEFORE ANY PHASE: a workspace whose mailbox cannot be read sits the whole
+  # run out - its labels read the owner's answers, its asks would file again the cards it cannot see are open, and its
+  # fill-in reads its open cards. It is one owner item for the workspace, not one per product.
+  local -a ok=()
+  for wsdir in "$@"; do
+    ws="$(ws_name "$wsdir")"
+    if decide_open_json "$ws" >/dev/null; then
+      _checkpoint_readfail_note "$wsdir" mailbox 0 "the open decisions of $ws"
+      ok+=("$wsdir")
+    else
+      _checkpoint_readfail_note "$wsdir" mailbox 1 "the open decisions of $ws"
+      c_warn "cel checkpoint: could not read the open decisions of $ws - its calls wait for a later run"
+      rc=1
+    fi
+  done
+  set -- "${ok[@]}"
+  n=$#
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0
   lab=$(( deadline - share ))
@@ -1381,14 +1411,15 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   fill=$(( EPOCHSECONDS + share ))
   [ "$xend" -le "$fill" ] || fill="$xend"
   for wsdir in "$@"; do
+    ws="$(ws_name "$wsdir")"
     mapfile -t prot < <(_checkpoint_rotation "$wsdir")
     for line in "${prot[@]}"; do
       IFS=$'\t' read -r last p file <<<"$line"
       if rows="$(_checkpoint_blank_rows "$wsdir" "$p" "$file")"; then
-        _checkpoint_readfail_note "$wsdir" "$p" 0
+        _checkpoint_readfail_note "$wsdir" "$p" 0 "$p's open risk cards"
       else
-        _checkpoint_readfail_note "$wsdir" "$p" 1
-        c_warn "cel checkpoint: could not read $p's open risk cards in $(ws_name "$wsdir") - they wait for a later run"
+        _checkpoint_readfail_note "$wsdir" "$p" 1 "$p's open risk cards"
+        c_warn "cel checkpoint: could not read $p's open risk cards in $ws - they wait for a later run"
         rc=1
         continue
       fi
@@ -1438,25 +1469,26 @@ _ck_share() { # <seconds left> <products still to go> -> seconds
   low="$(_ck_min "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" "$left")"
   if [ "$fair" -ge "$low" ]; then echo "$fair"; else echo "$low"; fi
 }
-# A PRODUCT'S READ OF ITS OPEN CARDS, COUNTED RUN BY RUN (.cards-checked.json "readfail"): a read that fails on two runs in
-# a row tells the owner once, as the steward raises a fault (_steward_raise, to root); a read that works again clears it
-# (_steward_clear). Every failed read is named in the log by checkpoint_label_all.
-_checkpoint_readfail_note() { # <wsdir> <product> <failed: 1 or 0>
-  local wsdir="$1" product="$2" failed="$3" chk n new ws
+# A READ OF THE OPEN CARDS THAT FAILS, COUNTED RUN BY RUN (.cards-checked.json "readfail"), under the key of what failed: a
+# product, or the workspace's mailbox (one item for the workspace, not one per product). A failure on two runs in a row tells
+# the owner once, as the steward raises a fault (_steward_raise, to root); a read that works again clears it (_steward_clear).
+# Every failed read is named in the log by checkpoint_label_all.
+_checkpoint_readfail_note() { # <wsdir> <key: a product, or mailbox> <failed: 1 or 0> <what it is, for the owner>
+  local wsdir="$1" key="$2" failed="$3" what="$4" chk n new ws
   chk="$(_checkpoint_tried_read "$wsdir")"
-  n="$(jq -r --arg p "$product" '.readfail[$p] // 0' <<<"$chk")"
+  n="$(jq -r --arg k "$key" '.readfail[$k] // 0' <<<"$chk")"
   if [ "$failed" = 1 ]; then new=$(( n + 1 )); else new=0; fi
   if [ "$new" != "$n" ]; then
-    _checkpoint_tried_write "$wsdir" "$(jq -c --arg p "$product" --argjson n "$new" '.readfail = ((.readfail // {}) + {($p): $n})' <<<"$chk")" \
-      || c_warn "cel checkpoint: could not keep the count of $product's failed card reads"
+    _checkpoint_tried_write "$wsdir" "$(jq -c --arg k "$key" --argjson n "$new" '.readfail = ((.readfail // {}) + {($k): $n})' <<<"$chk")" \
+      || c_warn "cel checkpoint: could not keep the count of failed reads for $what"
   fi
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/steward-legacy.sh
   . "${BASH_SOURCE[0]%/*}/steward-legacy.sh"
   if [ "$failed" = 1 ] && [ "$new" = 2 ]; then
-    _steward_raise "$ws" "checkpoint-read-$product" blocked "The risk checkpoint could not read $product's open risk cards on two runs in a row (see the steward log). Their cards wait until it can."
+    _steward_raise "$ws" "checkpoint-read-$key" blocked "The risk checkpoint could not read $what on two runs in a row (see the steward log). It waits until it can."
   elif [ "$failed" = 0 ] && [ "$n" -gt 0 ]; then
-    _steward_clear "$ws" "checkpoint-read-$product" "the risk checkpoint reads $product's open risk cards again"
+    _steward_clear "$ws" "checkpoint-read-$key" "the risk checkpoint reads $what again"
   fi
 }
 
@@ -1478,7 +1510,7 @@ _checkpoint_label_ws() { # <wsdir> <deadline epoch>
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
   done
   for i in "${!files[@]}"; do
-    rows="$(_checkpoint_blank_rows "$wsdir" "${prods[$i]}" "${files[$i]}")" || { rc=1; continue; }
+    rows="$(_checkpoint_blank_rows "$wsdir" "${prods[$i]}" "${files[$i]}")" || { c_warn "cel checkpoint: could not work out again ${prods[$i]}'s open risk cards - their plain re-render waits for a later run"; rc=1; continue; }
     _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" plain "$rows" \
       || { c_warn "cel checkpoint: could not work out again ${prods[$i]}'s open risk cards"; rc=1; }
   done
