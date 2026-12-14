@@ -3344,35 +3344,35 @@ diff --git a/keys/id_ed25519 b/keys/id_ed25519
   assert_contains "$out" "(contents not sent)" || return 1
 }
 
-# A SIGNAL DURING THE POST LEAVES NO HEADER FILE: the key's 0600 file is removed on TERM too.
-test_risk_triage_post_removes_its_key_file_on_a_signal() {
-  local T P pid
+# A post signalled the moment its header file appears, in a TMPDIR of its own: prints "seen left", the file seen (1 or 0)
+# and the files left after the signal. With "pause", mktemp holds the caller just after making its file (the window a
+# loaded box gives). A post whose file never appears is not a pass: the callers assert it was seen.
+_tr_signal_post() { # [pause]
+  local T P pid seen=0 left
   T="$(mktemp -d)"; P="$T/tmp"
   mkdir -p "$P" "$T/bin"
   printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
+  if [ "${1:-}" = pause ]; then
+    printf '#!/usr/bin/env bash\nf="$(%s "$@")" || exit 1\nprintf "%%s\\n" "$f"\nsleep 3\n' "$(command -v mktemp)" > "$T/bin/mktemp"
+    chmod +x "$T/bin/mktemp"
+  fi
   CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
   pid=$!
-  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && break; sleep 0.05; done
+  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && { seen=1; break; }; sleep 0.05; done
   kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
-  local left; left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
-  assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
+  left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
+  echo "$seen $left"
+}
+
+# A SIGNAL DURING THE POST LEAVES NO HEADER FILE: the key's 0600 file is removed on TERM too.
+test_risk_triage_post_removes_its_key_file_on_a_signal() {
+  assert_eq "$(_tr_signal_post)" "1 0" || { echo "want: the header file seen, then none left"; return 1; }
 }
 
 # A SIGNAL THE MOMENT THE HEADER FILE APPEARS LEAVES NO KEY: the post knows the file's name and has set its traps before the
-# file exists. A mktemp that holds the post just after making its file (the window a loaded box gives) is never used.
+# file exists. A mktemp that holds the post just after making its file is never used.
 test_risk_triage_post_leaves_no_key_when_signalled_as_its_file_appears() {
-  local T P pid left
-  T="$(mktemp -d)"; P="$T/tmp"
-  mkdir -p "$P" "$T/bin"
-  printf '#!/usr/bin/env bash\nsleep 30\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
-  printf '#!/usr/bin/env bash\nf="$(%s "$@")" || exit 1\nprintf "%%s\\n" "$f"\nsleep 3\n' "$(command -v mktemp)" > "$T/bin/mktemp"
-  chmod +x "$T/bin/mktemp"
-  CEL_ROOT="$CEL_ROOT" TMPDIR="$P" PATH="$T/bin:$PATH" setsid /bin/bash -c 'source "$CEL_ROOT/lib/checkpoint.sh" >/dev/null 2>&1; _triage_bearer_post 10 https://example.invalid/x sk-test-key <<<"{}"' >/dev/null 2>&1 &
-  pid=$!
-  for _ in $(seq 1 200); do [ -n "$(ls -A "$P")" ] && break; sleep 0.05; done
-  kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
-  left="$(ls -A "$P" | wc -l)"; rm -rf "$T"
-  assert_eq "$left" 0 || { echo "a header file was left behind"; return 1; }
+  assert_eq "$(_tr_signal_post pause)" "1 0" || { echo "want: the header file seen, then none left"; return 1; }
 }
 
 # THE LABELLING STEP'S OUTCOMES DO NOT WAIT FOR ANOTHER WORKSPACE'S QUESTIONS: the first workspace asks about a UI
