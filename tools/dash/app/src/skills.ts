@@ -67,6 +67,10 @@ export interface SkillsFeed {
 
 export const kindOf = (s: Skill): Kind => ((KINDS as string[]).includes(s.kind) ? s.kind : "other")
 
+// The kind filter's choices: Installed is every kind but learned, the view the screen opens on; All is every skill.
+export type KindChoice = "installed" | "all" | Kind
+export const inKind = (s: Skill, choice: KindChoice): boolean => choice === "all" || (choice === "installed" ? kindOf(s) !== "learned" : kindOf(s) === choice)
+
 // Where a skill is loaded, as the filter names it: "box", "off", "workspace:<ws>"
 // or "product:<ws>/<product>". A workspace also takes the set skills it has on.
 export type Where = "all" | "box" | "off" | `workspace:${string}` | `product:${string}`

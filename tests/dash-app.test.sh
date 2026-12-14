@@ -138,7 +138,8 @@ test_dash_app_skills_list_fits_and_clamps_at_1365_1512_1920() {
   done
   local big="$T/big"
   cp -r "$CEL_ROOT/tests/fixtures/dash-v2" "$big"
-  jq '.skills = [.skills[0]] + [range(1; 1600) as $i | .skills[0] + {name: "skill-\($i)", path: "/x/skill-\($i)/SKILL.md"}]' "$big/skills.json" > "$big/skills.new" && mv "$big/skills.new" "$big/skills.json"
+  # the clones are installed (workspace) skills, as most of the real box is: the screen opens on Installed, so a page of rows draws
+  jq '.skills = [.skills[0]] + [range(1; 1600) as $i | .skills[0] + {name: "skill-\($i)", path: "/x/skill-\($i)/SKILL.md", kind: "workspace"}]' "$big/skills.json" > "$big/skills.new" && mv "$big/skills.new" "$big/skills.json"
   CONTRAST_ONLY=skills CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$big" "" > "$T/t.json"
   got="$(jq -c '[.views[] | select(.view == "skills") | ((.render.rowsAt - .render.feedAt) * 10 | round / 10)]' "$T/t.json")"
   echo "first rows drawn, 1,600-skill feed at 1512, [light, dark] ms: $got" >&2
