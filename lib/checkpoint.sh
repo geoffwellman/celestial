@@ -1189,7 +1189,7 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
   plainj="$(_checkpoint_explained "$wsdir" "$file" "$plainj" noexplain)"
   route="$(_decide_route "$ws" checkpoint owner)"
   read -r lh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/labels.py")
-  read -r eh _ < <(sha256sum "$CEL_ROOT/tools/checkpoint/explain.py")
+  read -r eh _ < <(cat "$CEL_ROOT/tools/checkpoint/explain.py" "$CEL_ROOT/tools/checkpoint/checkpoint.py" | sha256sum)
   salt="$product|$ws|$route|$lh|$eh"
   while IFS=$'\t' read -r cid fp; do rendered[$cid]=$fp; done \
     < <(jq -r '(.rendered // {}) | to_entries[] | "\(.key)\t\(.value)"' <<<"$chk")

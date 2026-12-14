@@ -56,11 +56,15 @@ READING = re.compile(r"^(?:the diff (?:is|was|looks|seems|appears|reads|shows th
 FIRST_PERSON = re.compile(r"^I\s")
 SENTENCE_END = re.compile(r"(?<=[.?])\s+")
 LEADING_YOUR = re.compile(r"^(your)(?=\s+(?:PR|change)\b)", re.IGNORECASE)
-# The model's additions are not touches when they are tests, fakes, fixtures or a PR's evidence (screenshots, video).
+# Not touches: tests, fakes, fixtures and a PR's evidence (screenshots, video) - a model's addition, or a place the diff
+# shows a signal in. The signal still shows under "Where each signal tripped".
 NOT_A_TOUCH = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|fixtures?|evidence|screenshots?)/|\.(?:test|spec)\.[^/]*$"
-                         r"|fake|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
-# A word of a touch that is a path (a folder, or a file with its extension), and the words that join a path to its line.
-PATH_WORD = re.compile(r"[/\\]|\.[A-Za-z0-9]{1,8}$")
+                         r"|fake|fixture|\.(?:png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
+# A word of a touch that is a path: a folder, or a file with a known file extension. A setting key such as
+# "expo.name" or "review.model" is not a path.
+PATH_WORD = re.compile(r"[/\\]|\.(?:json|jsonl|ya?ml|toml|lock|ini|cfg|conf|env|tsx?|jsx?|mjs|cjs|py|sh|bash|rs|go|rb|php|"
+                       r"java|kt|swift|c|h|cpp|cs|sql|md|txt|html?|css|scss|xml|svg|png|jpe?g|gif|webp|mp4|webm|mov)$",
+                       re.IGNORECASE)
 JOINING = frozenset(("a", "an", "and", "at", "file", "files", "in", "line", "lines", "of", "on", "or", "the", "to"))
 IMAGE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:pull|pulls)/[0-9]+")
@@ -236,8 +240,9 @@ def _forced(row):
                 if case not in p["cases"]:
                     p["cases"].append(case)
             continue
-        found = _located(row, case)[:3]
-        unplaced = unplaced or not found
+        located = _located(row, case)
+        found = [e for e in located if not NOT_A_TOUCH.search(e["file"])][:3]
+        unplaced = unplaced or not located
         for e in found:
             p = slot(e)
             p["kinds"].append(kind)

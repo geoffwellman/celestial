@@ -3760,6 +3760,25 @@ test_risk_model_touch_that_is_only_a_path_is_dropped() {
   assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["settings: src/config/settings.ts sets the timeout"]' || { echo "$out"; return 1; }
 }
 
+# A SETTING KEY IS NOT A PATH: "app.json expo.name" names a setting, and is kept; a word is a path only with a folder or
+# a known file extension.
+test_risk_model_touch_naming_a_setting_key_is_kept() {
+  local row ans out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[]}'
+  ans='{"explanation": "The change renames the app.", "touches": [{"kind": "settings", "what": "app.json expo.name"}, {"kind": "settings", "what": "workspace.yaml review.model"}, {"kind": "settings", "what": "app.json"}]}'
+  out="$(_ex_parse "$ans" "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["settings: app.json expo.name","settings: workspace.yaml review.model"]' || { echo "$out"; return 1; }
+}
+
+# A SIGNAL THE DIFF SHOWS ONLY IN A TEST OR FIXTURE IS NOT A TOUCH (it still shows where it tripped), and its signal is
+# not said to have no place.
+test_risk_a_signal_located_only_in_a_fixture_is_not_a_touch() {
+  local row out
+  row='{"repo":"widget","pr":7,"head":"abc","title":"t","summary":"s","floors":[],"t2_cases":["money-per-call"],"locations":{"state":"read","cases":{"money-per-call":[{"file":"src/auth/authz-fixture.ts","line":4,"match":"openrouter","what":"x"},{"file":"tests/guide.test.ts","line":9,"match":"OpenRouter","what":"x"}]},"ui_paths":[],"truncated":false}}'
+  out="$(_ex_parse '{"explanation": "The change adds roles.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
+  assert_eq "$(jq -c '[.touches, .unplaced]' <<<"$out")" '[[],false]' || { echo "$out"; return 1; }
+}
+
 # A PATH SEVERAL SIGNALS TRIP ON IS ONE TOUCH, OF ITS STRONGEST KIND (money over data), with every signal on its one line.
 test_risk_a_path_several_signals_trip_on_is_one_touch_of_its_strongest_kind() {
   local row out
