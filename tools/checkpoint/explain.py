@@ -67,6 +67,14 @@ PATH_WORD = re.compile(r"[/\\]|\.(?:json|jsonl|ya?ml|toml|lock|lockb|ini|cfg|con
                        r"tsx?|jsx?|mjs|cjs|mdx?|vue|svelte|dart|lua|proto|graphql|gql|py|sh|bash|rs|go|rb|php|java|kt|swift|"
                        r"c|h|cpp|cs|sql|txt|html?|css|scss|xml|svg|png|jpe?g|gif|webp|mp4|webm|mov)$", re.IGNORECASE)
 JOINING = frozenset(("a", "an", "and", "at", "file", "files", "in", "line", "lines", "of", "on", "or", "the", "to"))
+# A model touch is one short line, "file - why": the file whole, and the why cut at a clause boundary (", " "; " " - ") that
+# fits, else at a word, never ending on a joining word, with "…" only where something was cut. About TOUCH_LINE characters,
+# so a card's touches stay readable. A touch begins with a file only when its first word is a path (PATH_WORD).
+TOUCH_LINE = 100
+TOUCH_PATH = re.compile(r"^(\S+?)(?::\s+|\s+-\s+)(.+)$")
+CLAUSE_END = re.compile(r", | - |; ")
+TOUCH_JOIN_END = frozenset(("a", "an", "and", "as", "at", "but", "by", "each", "for", "from", "in", "into", "is", "it", "its",
+                            "of", "on", "or", "than", "that", "the", "their", "to", "which", "with"))
 IMAGE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:pull|pulls)/[0-9]+")
 
@@ -274,20 +282,49 @@ def _names_a_test_path(what):
     return any(PATH_WORD.search(w) and NOT_A_TOUCH.search(w) for w in (w.strip(".,;:()\"'") for w in what.split()))
 
 
+def _cut_why(text, room):
+    """The text as at most <room> characters: cut at the last clause boundary that fits, else at a word, and never ending
+    on a joining word. "…" is added only when something was cut."""
+    if len(text) <= room:
+        return text
+    limit = room - 1
+    cut = None
+    for m in CLAUSE_END.finditer(text):
+        if m.start() <= limit:
+            cut = m.start()
+    if cut is None:
+        space = text.rfind(" ", 0, limit + 1)
+        cut = space if space > 0 else limit
+    words = text[:cut].rstrip(" ,;:-").split(" ")
+    while len(words) > 1 and words[-1].lower().strip(".,;:") in TOUCH_JOIN_END:
+        words.pop()
+    return " ".join(words) + "…"
+
+
+def _touch_line(text):
+    """A model touch's what as one line: "file - why" when it begins with a file (the file whole, the why cut to fit),
+    else the text cut to fit."""
+    m = TOUCH_PATH.match(text)
+    if m and PATH_WORD.search(m.group(1)):
+        head = m.group(1) + " - "
+        return head + _cut_why(m.group(2).strip(), max(TOUCH_LINE - len(head), 24))
+    return _cut_why(text, TOUCH_LINE)
+
+
 def _model_touches(items, named):
     """The model's touches that stand, in its order, at most MAX_MODEL_TOUCHES: a known kind and a what, redacted by the
-    secret rules and read as plain words; not one naming a path in tests, fakes, fixtures or evidence
-    (_names_a_test_path); not one naming a tripped path (_names); not one that is only a path (_only_path)."""
+    secret rules and read as plain words, and shaped as one line (_touch_line); not one naming a path in tests, fakes,
+    fixtures or evidence (_names_a_test_path); not one naming a tripped path (_names); not one that is only a path (_only_path)."""
     out = []
     for t in items if isinstance(items, list) else []:
         if len(out) == MAX_MODEL_TOUCHES:
             break
         if not (isinstance(t, dict) and t.get("kind") in KINDS and isinstance(t.get("what"), str)):
             continue
-        what = L._clip(C._redact(t["what"]), 160)
+        what = L._plain_words(C._redact(t["what"]))
         if not what or _names_a_test_path(what) or _names(what, named) or _only_path(what):
             continue
-        out.append({"kind": t["kind"], "what": what})
+        out.append({"kind": t["kind"], "what": _touch_line(what)})
     return out
 
 

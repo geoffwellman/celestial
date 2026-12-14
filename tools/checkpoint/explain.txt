@@ -10,7 +10,7 @@ Describe only the change. Do not say what you read, how large or complete the di
 
 Reply with one JSON object and nothing else:
 {"explanation": "<3 to 5 plain sentences about the change, in the owner's words, with no code>",
- "touches": [{"kind": "data" | "settings" | "money" | "deploy", "what": "<one short line naming the file or setting and what changes in it, never the path alone>"}]}
+ "touches": [{"kind": "data" | "settings" | "money" | "deploy", "what": "<the file or setting, then ' - ' and what about it matters to the owner, in about 100 characters in all; a file whole, never the path alone>"}]}
 
 The kinds:
 - "data": stored data, personal data, data a job deletes, moves or exports.

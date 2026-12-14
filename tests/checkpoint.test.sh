@@ -2580,6 +2580,41 @@ test_risk_explanation_keeps_an_overlong_first_sentence_cut_and_a_sentence_about_
   assert_eq "$(jq -r .explanation <<<"$out")" "The diff adds a refunds table." || { echo "$out"; return 1; }
 }
 
+# A MODEL'S TOUCH IS ONE SHORT LINE, "file - why": the file whole, and the why cut at a clause or a word that fits, never
+# ending on a joining word. "file: why" is read as "file - why". A touch with no file, and one already short, is kept as it is.
+_pt_parse() { # <touch text> -> the touches an answer gives, as JSON
+  local answer
+  answer="$(jq -nc --arg w "$1" '{explanation: "The change adds a rate lookup.", touches: [{kind: "data", what: $w}]}')"
+  jq -nc --arg a "$answer" '{answer: $a, row: {floors: [], signals: {}}}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/explain.py" parse | jq -c .touches
+}
+_pt_check() { # <touch text> -> status 0 when it is one line of at most 101 characters, ending at a word, not on a joining word
+  local t="$1" last
+  [ "${#t}" -le 101 ] || { echo "longer than 101: $t"; return 1; }
+  case "$t" in *…) ;; *) return 0 ;; esac
+  last="${t%…}"; last="${last##* }"
+  case "$last" in and|or|the|of|to|with|each|a|an|in|on|at|by|for|from|that|which|its|is|are) echo "ends on a joining word: $t"; return 1 ;; esac
+  return 0
+}
+test_risk_model_touch_is_one_short_line_ending_at_a_clause() {
+  local long stored out t
+  long="rust/crates/cel-pipeline/src/run.rs: run show/list JSON now exports the run's event log bodies stripped , each step's takes, returns, rules and limits, and each step's output is kept whole, with its rules"
+  out="$(_pt_parse "$long")" || { echo "the answer was refused"; return 1; }
+  t="$(jq -r '.[0].what' <<<"$out")"
+  case "$t" in "rust/crates/cel-pipeline/src/run.rs - "*) ;; *) echo "not file - why: $t"; return 1 ;; esac
+  _pt_check "$t" || return 1
+  assert_eq "$(jq 'length' <<<"$out")" 1 || return 1
+  # The same touch as a stored explanation keeps (the card re-derives it at render time): a 160-character cut from before.
+  stored="rust/crates/cel-pipeline/src/run.rs: run show/list JSON now exports the run's event log bodies stripped , each step's takes, returns, rules and limits, and..."
+  out="$(jq -nc --arg w "$stored" '{row: {floors: [], signals: {}}, touches: [{kind: "data", what: $w}]}' | python3 "$CEL_ROOT/tools/checkpoint/explain.py" card | jq -c .touches)" || return 1
+  t="$(jq -r '.[0].what' <<<"$out")"
+  case "$t" in "rust/crates/cel-pipeline/src/run.rs - "*) ;; *) echo "stored touch not re-derived: $t"; return 1 ;; esac
+  _pt_check "$t" || return 1
+  # A touch with no file is kept as it is; a short file touch is read as file - why.
+  assert_eq "$(_pt_parse "the charge helper config" | jq -r '.[0].what')" "the charge helper config" || return 1
+  assert_eq "$(_pt_parse "src/billing/refund.ts: the fee cap" | jq -r '.[0].what')" "src/billing/refund.ts - the fee cap" || return 1
+}
+
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
 # WHOLE ALLOWANCE: the steward labels every workspace, then fills in the open cards' blanks
 # in the time labelling leaves, so one workspace's labelling cannot starve another's blanks.

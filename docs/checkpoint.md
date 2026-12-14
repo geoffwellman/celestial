@@ -115,7 +115,9 @@ happened, where that can say, and from you where it cannot.
    on the same line. Then at most five more the model adds, each one a real data,
    settings, money or deploy path (tests, fakes, fixtures and screenshots are not
    touches); a model touch that names a path the check tripped on, or says only a path,
-   is dropped. The explanation is whole sentences about the change, at most 900
+   is dropped. A model touch is one short line, "file - why" (about 100 characters): the
+   file whole, and the why cut at a clause or a word that fits, never ending on a joining
+   word. The explanation is whole sentences about the change, at most 900
    characters: a sentence that reads the diff itself is dropped, and a sentence
    is never cut. A sensitive path the check tripped on is always named; a
    sensitive signal with no file is named with its match and place when the
