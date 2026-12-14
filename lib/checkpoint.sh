@@ -443,10 +443,18 @@ _checkpoint_explain_call() { # <wsdir> <row JSON> <seconds left> -> the explanat
   jq -c --arg model "$model" '. + {model: $model}' <<<"$parsed"
 }
 
+# THE RUN'S COUNTS AND FLAGS (checkpoint_label_all), in a folder the run's phases share. Each phase runs a product in a
+# subshell, so a variable set there is gone when the subshell ends; a mark written to the folder is not. A mark is a
+# line in the file of its name, so a count is that file's lines.
+_checkpoint_run_count() { # <name> -> the marks the run has of that name
+  if [ -f "$_CK_RUN/$1" ]; then wc -l < "$_CK_RUN/$1"; else echo 0; fi
+}
+_checkpoint_run_has() { [ -f "$_CK_RUN/$1" ]; } # <name>
+_checkpoint_run_mark() { printf '%s\n' "$1" >> "$_CK_RUN/$1"; } # <name>: one more
 # The step says why a call's card could not be explained: once a run; the next run says it again if it still holds.
 _checkpoint_explain_failed() { # <why>
-  [ -z "${_CK_EXPLAIN_WARNED:-}" ] || return 0
-  _CK_EXPLAIN_WARNED=1
+  _checkpoint_run_has warned && return 0
+  _checkpoint_run_mark warned
   c_warn "cel checkpoint: $1 - the call waits, and is asked about again on a later run" >&2
 }
 
@@ -492,8 +500,8 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
     id="$(jq -r .id <<<"$row")"
     ex="$(jq -c --arg id "$id" '.[$id] // empty' <<<"$cached")"
     left=$(( ${_CK_EXPLAIN_UNTIL:-0} - EPOCHSECONDS )) now="$(_ck_now)"
-    if [ -z "$ex" ] && [ -z "$noexplain" ] && [ "${_CK_EXPLAIN_RUN:-0}" -lt "$_CK_EXPLAIN_PER_RUN" ] \
-       && [ -z "${_CK_EXPLAIN_DOWN:-}" ] && [ "$left" -ge "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" ] \
+    if [ -z "$ex" ] && [ -z "$noexplain" ] && [ "$(_checkpoint_run_count explain)" -lt "$_CK_EXPLAIN_PER_RUN" ] \
+       && ! _checkpoint_run_has down && [ "$left" -ge "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" ] \
        && ! _checkpoint_explain_backed_off "$fails" "$id" "$now"; then
       ex="$(_checkpoint_explain_call "$wsdir" "$row" "$left")"; rc=$?
       case "$rc" in
@@ -503,10 +511,10 @@ _checkpoint_explained() { # <wsdir> <file> <rows JSON> [noexplain] -> rows JSON,
         1) _checkpoint_explain_refused "$file" "$row" "$ex"; _checkpoint_explain_failed "no explanation could be made for $id: $ex"; ex=""
            fails="$(jq -c --arg id "$id" --argjson now "$now" '.[$id] = {n: ((.[$id].n // 0) + 1), last: $now}' <<<"$fails")" ;;
         2) _CK_LATE=1; _checkpoint_explain_failed "a git read ran out of time before $id was explained"; ex="" ;;
-        3) _CK_EXPLAIN_DOWN=1; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
+        3) _checkpoint_run_mark down; _checkpoint_explain_failed "no explanation could be made: the explanation model did not answer (or the box has no key)"; ex="" ;;
         4) _checkpoint_explain_failed "the explanation model ran out of time on $id - the other calls are still tried"; ex="" ;;
       esac
-      case "$rc" in 0|3|4) _CK_EXPLAIN_RUN=$(( ${_CK_EXPLAIN_RUN:-0} + 1 )) ;; esac
+      case "$rc" in 0|3|4) _checkpoint_run_mark explain ;; esac
     fi
     # A call whose tries are used up says so on its card: what it changed could not be explained (never a later run).
     gave=false
@@ -608,9 +616,9 @@ _ck_labels() { python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
 _ck_gate() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" "$@"; }
 declare -gA _CK_FETCHED=()
 
-_checkpoint_all() { # <file> -> every record, any kind, one compact line each
+_checkpoint_all() { # <file> -> every record, any kind, one compact line each; status 1 when the file cannot be read
   [ -f "$1" ] || return 0
-  jq -cR 'fromjson? | select(type == "object" and (.kind | type) == "string")' "$1" 2>/dev/null || true
+  jq -cR 'fromjson? | select(type == "object" and (.kind | type) == "string")' "$1" 2>/dev/null
 }
 
 # Appends lines under the file's lock, all of them or none. Inside
@@ -1084,31 +1092,33 @@ _checkpoint_render_card() { # <wsdir> <product> <ws> <open JSON> <row JSON>
 # reason each is asked (its card line's, else its call's, else the one its text already shows),
 # and blank: its PR's title, first line or signal locations are still unread. Nothing is read
 # from the forge or from git here.
-_checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON
-  local wsdir="$1" product="$2" file="$3" ws open chk rows titles locs gave dm
+_checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON; status 1 when a read fails (the mailbox or the record)
+  local wsdir="$1" product="$2" file="$3" ws dopen all open chk rows titles locs gave dm ex
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
+  dopen="$(decide_open_json "$ws")" || return 1
+  open="$(jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries' <<<"$dopen")" || return 1
+  all="$(_checkpoint_all "$file")" || return 1
   chk="$(_checkpoint_tried_read "$wsdir")"
-  rows="$(_checkpoint_all "$file" | jq -sc --argjson open "$open" --arg p "$product" --argjson k "$chk" '
+  rows="$(jq -sc --argjson open "$open" --arg p "$product" --argjson k "$chk" '
     (map(select(.kind == "call")) | INDEX(.id)) as $calls
     | [.[] | select(.kind == "card" and .product == $p and ($open[.id] != null)) | . as $card
         | ($calls[$card.calls[0].id] // null) as $c | select($c != null)
         | $c + {card_id: $card.id, card_at: $card.at, why: ($card.why // null), outcome: $card.calls[0].outcome,
                 happened: $card.calls[0].happened, shown: ($open[$card.id].happened // ""), tried: ($k.cards[$card.id] // 0)}]
-    | sort_by([.tried, .card_at])')"
-  rows="$(_checkpoint_facts "$rows")"
+    | sort_by([.tried, .card_at])' <<<"$all")" || return 1
+  rows="$(_checkpoint_facts "$rows")" || return 1
   # A card line with no reason (an older release's, or one whose call no longer gives one)
   # gets the reason its call gives, else the one its text already shows; a card that kept one keeps it.
-  rows="$(jq -c 'map(del(.shown) | .why = (.why // .facts.why))' <<<"$rows")"
-  titles="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
-  locs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "location")) | INDEX(.id)')"
-  ex="$(_checkpoint_explanations "$file")"
+  rows="$(jq -c 'map(del(.shown) | .why = (.why // .facts.why))' <<<"$rows")" || return 1
+  titles="$(jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))' <<<"$all")" || return 1
+  locs="$(jq -sc 'map(select(.kind == "location")) | INDEX(.id)' <<<"$all")" || return 1
+  ex="$(_checkpoint_explanations "$file")" || return 1
   # The calls whose tries are used up are not blank: no read will explain them any more.
-  gave="$(_checkpoint_all "$file" | jq -sc --argjson n "$_CK_EXPLAIN_TRIES" '
-    [.[] | select(.kind == "explain_failed")] | group_by(.id) | map(select(length >= $n) | {key: .[0].id, value: true}) | from_entries')"
-  dm="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)')"
+  gave="$(jq -sc --argjson n "$_CK_EXPLAIN_TRIES" '
+    [.[] | select(.kind == "explain_failed")] | group_by(.id) | map(select(length >= $n) | {key: .[0].id, value: true}) | from_entries' <<<"$all")" || return 1
+  dm="$(jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)' <<<"$all")" || return 1
   jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" --argjson g "$gave" --argjson d "$dm" '
     map((.repo + "#" + (.pr | tostring)) as $pk
       | . + {blank: ((($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
@@ -1133,7 +1143,7 @@ _CK_BACKFILL_CARDS=5
 # deadline), and the diff a prompt carries, in bytes: the rest is said cut.
 _CK_EXPLAIN_PER_RUN=5
 _CK_EXPLAIN_MAX_DIFF=98304
-_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks>
+_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them>
   local mode="$4"
   local wsdir="$1" product="$2" file="$3" ws open chk rows route salt row blank seq newchk newrend lh
   local rc=0 n=0 readj plainj i cid fp
@@ -1144,7 +1154,8 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks>
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
   chk="$(_checkpoint_tried_read "$wsdir")"
-  rows="$(_checkpoint_blank_rows "$wsdir" "$product" "$file")"
+  # The rows are read once, by the caller; only those whose card is still open are worked on here (under the lock).
+  rows="$(jq -c --argjson open "$open" '[.[] | select($open[.card_id] != null)]' <<<"$5")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     blank="$(jq -r .blank <<<"$row")"
@@ -1317,33 +1328,38 @@ checkpoint_replay() { # <file> [--dry-run]
     printf '%s\n' "$line" >> "$file" && printf '%s\n' "$line" )
 }
 
-# THE STEP'S LABELLING, ASKS AND FILL-IN, FOR EVERY WORKSPACE TOGETHER (the steward's tick), in three phases:
-#   1. LABELLING, to a deadline a third of the step's time before its end: every workspace's outcomes, labels,
-#      replay and plain re-render of its open cards (_checkpoint_label_ws). Every workspace's outcomes are read
-#      before any workspace asks, so no workspace's outcomes wait on another's questions.
+# THE STEP'S LABELLING, ASKS AND FILL-IN, FOR EVERY WORKSPACE TOGETHER (the steward's tick), in three phases. Each
+# workspace and each product gets its fair share of the time its phase has left (_ck_share).
+#   1. LABELLING, to a deadline a third of the step's time before its end: each workspace's outcomes, labels, replay and
+#      plain re-render of its open cards (_checkpoint_label_ws). The deadline is shared out by workspace, in turn: a
+#      workspace whose forge never answers takes only its share, and the next one's outcomes are still read this run.
 #   2. ASKS, on the explanation budget (CEL_CHECKPOINT_EXPLAIN_BUDGET seconds from the start of the step, default
-#      120): each workspace's questions - titles, links, media, signal locations and explanations, and the cards
-#      filed - in turn, each given its fair share of what is left (_checkpoint_asks_ws). A slow forge or git read
-#      here cannot cost any workspace its outcomes.
-#   3. FILL-IN: the open cards' blanks, product by product, on the fill-in slice (a third of the labelling time,
-#      taken after the asks), or to the end of the explanation budget when the asks left some of it unused: an open
-#      card filed before it had an explanation is blank, and its explanation needs a model call's floor of time. A
-#      product with no blank takes none, and the time is shared out among the products still to go, so one product
-#      cannot take all of it from another's blank.
+#      120): each workspace's share of it, in turn (_checkpoint_asks_ws), and within a workspace each product's share.
+#      A slow forge or git read here cannot cost any workspace its outcomes.
+#   3. FILL-IN: the open cards' blanks, product by product, on the fill-in slice (a third of the labelling time, taken
+#      after the asks), or to the end of the explanation budget when the asks left some of it unused. Each product is
+#      read once (_checkpoint_blank_rows), and the products with a blank are filled in the one waiting longest first,
+#      each given its share of what is left.
+# The explanations a run asks the model for are counted over the whole run, across these subshells (_CK_EXPLAIN_PER_RUN).
 # The worst case is the labelling time, then the explanation budget, then the fill-in slice, each plus the one read
 # already under way when its clock ends.
 checkpoint_label_all() { # <deadline epoch> <wsdir>...
-  local deadline="$1" share lab fill xb xend per left i n p file wsdir rc=0
-  local -a todo=() pl=()
+  local deadline="$1" share lab fill xb xend per i n p file wsdir line last rows rc=0
+  local -a todo=() prot=()
   shift
   n=$#
-  # The explanations a run asks the model for are counted over the whole run, not per workspace (_CK_EXPLAIN_PER_RUN).
-  _CK_EXPLAIN_RUN=0 _CK_EXPLAIN_DOWN="" _CK_EXPLAIN_WARNED=""
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
+  _CK_RUN="$(mktemp -d)" || return 1
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0
   lab=$(( deadline - share ))
-  for wsdir in "$@"; do _checkpoint_label_ws "$wsdir" "$lab" || rc=1; done
+  i=0
+  for wsdir in "$@"; do
+    per=$(( (lab - EPOCHSECONDS) / (n - i) ))
+    [ "$per" -gt 0 ] || per=0
+    _checkpoint_label_ws "$wsdir" "$(( EPOCHSECONDS + per ))" || rc=1
+    i=$(( i + 1 ))
+  done
   xb="${CEL_CHECKPOINT_EXPLAIN_BUDGET:-120}"; [[ "$xb" =~ ^[0-9]+$ ]] || xb=120
   xend=$(( EPOCHSECONDS + xb ))
   i=0
@@ -1356,25 +1372,31 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   done
   fill=$(( EPOCHSECONDS + share ))
   [ "$xend" -le "$fill" ] || fill="$xend"
-  _CK_EXPLAIN_UNTIL="$fill"
   for wsdir in "$@"; do
-    mapfile -t pl < <(_checkpoint_products "$wsdir")
-    for i in "${!pl[@]}"; do
-      p="${pl[i]%%$'\t'*}" file="${pl[i]#*$'\t'}"
-      if [ "$(_checkpoint_blank_rows "$wsdir" "$p" "$file" | jq '[.[] | select(.blank)] | length')" -gt 0 ]; then
-        todo+=("$wsdir"$'\t'"$p"$'\t'"$file")
+    mapfile -t prot < <(_checkpoint_rotation "$wsdir")
+    for line in "${prot[@]}"; do
+      IFS=$'\t' read -r last p file <<<"$line"
+      if rows="$(_checkpoint_blank_rows "$wsdir" "$p" "$file")"; then
+        _checkpoint_readfail_note "$wsdir" "$p" 0
+      else
+        _checkpoint_readfail_note "$wsdir" "$p" 1
+        c_warn "cel checkpoint: could not read $p's open risk cards in $(ws_name "$wsdir") - they wait for a later run"
+        rc=1
+        continue
       fi
+      [ "$(jq '[.[] | select(.blank)] | length' <<<"$rows")" -gt 0 ] || continue
+      todo+=("$last"$'\t'"$wsdir"$'\t'"$p"$'\t'"$file"$'\t'"$rows")
     done
   done
+  if [ "${#todo[@]}" -gt 0 ]; then mapfile -t todo < <(printf '%s\n' "${todo[@]}" | sort -s -t $'\t' -k1,1n); fi
   for i in "${!todo[@]}"; do
-    IFS=$'\t' read -r wsdir p file <<<"${todo[i]}"
-    left=$(( fill - EPOCHSECONDS ))
-    per=$(( left / (${#todo[@]} - i) ))
-    [ "$per" -gt 0 ] || per=0
-    _CK_LATE="" _CK_DEADLINE="$(( EPOCHSECONDS + per ))"
-    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks \
+    IFS=$'\t' read -r last wsdir p file rows <<<"${todo[i]}"
+    per="$(_ck_share $(( fill - EPOCHSECONDS )) $(( ${#todo[@]} - i )))"
+    _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + per )) _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + per ))
+    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks "$rows" \
       || { c_warn "cel checkpoint: could not fill in $p's open risk cards"; rc=1; }
   done
+  rm -rf -- "$_CK_RUN"; _CK_RUN=""
   return "$rc"
 }
 
@@ -1389,10 +1411,51 @@ _checkpoint_products() { # <wsdir>
   done < <(ws_product_names "$1")
 }
 
+# THE PRODUCTS OF A WORKSPACE IN TURN ORDER: "last<TAB>product<TAB>file" a line each, the product that has waited longest for
+# an explanation first. Its last is the epoch of its latest explanation or failed one (0 for none): a product whose calls
+# were not explained (a window too short, a refusal) stays first until one is, and ties keep the workspace's order.
+_checkpoint_rotation() { # <wsdir>
+  local p file
+  while IFS=$'\t' read -r p file; do
+    printf '%s\t%s\t%s\n' "$(_checkpoint_all "$file" | jq -s 'map(select(.kind == "explanation" or .kind == "explain_failed") | (.at | fromdateiso8601?) // 0) | max // 0')" "$p" "$file"
+  done < <(_checkpoint_products "$1") | sort -s -t $'\t' -k1,1n
+}
+# A PHASE'S SHARE FOR ONE PRODUCT (the explanation window, the fill-in): its fair part of the time left among the products
+# still to go, and at least one call's floor when the time allows, so the product first in line can make a call when its
+# fair part is less than that. The time it does not use goes on to the next product.
+_ck_share() { # <seconds left> <products still to go> -> seconds
+  local left="$1" n="$2" fair low
+  [ "$left" -gt 0 ] || { echo 0; return; }
+  fair=$(( left / n ))
+  low="$(_ck_min "${CEL_CHECKPOINT_EXPLAIN_FLOOR:-20}" "$left")"
+  if [ "$fair" -ge "$low" ]; then echo "$fair"; else echo "$low"; fi
+}
+# A PRODUCT'S READ OF ITS OPEN CARDS, COUNTED RUN BY RUN (.cards-checked.json "readfail"): a read that fails on two runs in
+# a row tells the owner once, as the steward raises a fault (_steward_raise, to root); a read that works again clears it
+# (_steward_clear). Every failed read is named in the log by checkpoint_label_all.
+_checkpoint_readfail_note() { # <wsdir> <product> <failed: 1 or 0>
+  local wsdir="$1" product="$2" failed="$3" chk n new ws
+  chk="$(_checkpoint_tried_read "$wsdir")"
+  n="$(jq -r --arg p "$product" '.readfail[$p] // 0' <<<"$chk")"
+  if [ "$failed" = 1 ]; then new=$(( n + 1 )); else new=0; fi
+  if [ "$new" != "$n" ]; then
+    _checkpoint_tried_write "$wsdir" "$(jq -c --arg p "$product" --argjson n "$new" '.readfail = ((.readfail // {}) + {($p): $n})' <<<"$chk")" \
+      || c_warn "cel checkpoint: could not keep the count of $product's failed card reads"
+  fi
+  ws="$(ws_name "$wsdir")"
+  # shellcheck source=lib/steward-legacy.sh
+  . "${BASH_SOURCE[0]%/*}/steward-legacy.sh"
+  if [ "$failed" = 1 ] && [ "$new" = 2 ]; then
+    _steward_raise "$ws" "checkpoint-read-$product" blocked "The risk checkpoint could not read $product's open risk cards on two runs in a row (see the steward log). Their cards wait until it can."
+  elif [ "$failed" = 0 ] && [ "$n" -gt 0 ]; then
+    _steward_clear "$ws" "checkpoint-read-$product" "the risk checkpoint reads $product's open risk cards again"
+  fi
+}
+
 # One workspace's LABELLING (phase 1 of checkpoint_label_all, to <deadline>): its outcomes, then each product's
 # harvested answers and replay, then the plain re-render of its open cards. Its questions are _checkpoint_asks_ws.
 _checkpoint_label_ws() { # <wsdir> <deadline epoch>
-  local wsdir="$1" p file i rc=0
+  local wsdir="$1" p file i rc=0 rows
   local -a files=() prods=() pl=()
   _CK_FETCHED=() _CK_DEADLINE="$2" _CK_LATE=""
   _checkpoint_withdraw_legacy "$wsdir" || { c_warn "cel checkpoint: could not withdraw the old daily risk cards"; rc=1; }
@@ -1407,7 +1470,8 @@ _checkpoint_label_ws() { # <wsdir> <deadline epoch>
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
   done
   for i in "${!files[@]}"; do
-    _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" plain \
+    rows="$(_checkpoint_blank_rows "$wsdir" "${prods[$i]}" "${files[$i]}")" || { rc=1; continue; }
+    _checkpoint_locked "${files[$i]}" _checkpoint_backfill "$wsdir" "${prods[$i]}" "${files[$i]}" plain "$rows" \
       || { c_warn "cel checkpoint: could not work out again ${prods[$i]}'s open risk cards"; rc=1; }
   done
   return "$rc"
@@ -1415,19 +1479,21 @@ _checkpoint_label_ws() { # <wsdir> <deadline epoch>
 
 # One workspace's ASKS (phase 2 of checkpoint_label_all): each product's questions - the labels its outcomes give,
 # the ask rows' titles, links, media, signal locations and explanations, and the cards filed. They read the forge
-# and git and call the explanation model, so they run on the explanation budget (_CK_EXPLAIN_UNTIL), never on the
-# labelling deadline.
+# and git and call the explanation model, so they run on the explanation budget, never on the labelling deadline.
+# THE WORKSPACE'S BUDGET IS SHARED OUT BY PRODUCT (_ck_share, against the workspace's end in _CK_EXPLAIN_UNTIL): the
+# product that has waited longest for an explanation goes first, and each product gets its fair part of what is left.
 _checkpoint_asks_ws() { # <wsdir>
-  local wsdir="$1" i rc=0
-  local -a files=() prods=() pl=()
+  local wsdir="$1" i n rc=0 p file ends="${_CK_EXPLAIN_UNTIL:-0}"
+  local -a order=()
+  local _CK_EXPLAIN_UNTIL
   _CK_FETCHED=()
-  mapfile -t pl < <(_checkpoint_products "$wsdir")
-  for i in "${!pl[@]}"; do
-    prods+=("${pl[i]%%$'\t'*}") files+=("${pl[i]#*$'\t'}")
-  done
-  for i in "${!files[@]}"; do
-    _checkpoint_locked "${files[$i]}" _checkpoint_questions "$wsdir" "${prods[$i]}" "${files[$i]}" \
-      || { c_warn "cel checkpoint: could not label or ask about ${prods[$i]}'s calls"; rc=1; }
+  mapfile -t order < <(_checkpoint_rotation "$wsdir")
+  n=${#order[@]}
+  for (( i = 0; i < n; i++ )); do
+    IFS=$'\t' read -r _ p file <<<"${order[i]}"
+    _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + $(_ck_share $(( ends - EPOCHSECONDS )) $(( n - i ))) ))
+    _checkpoint_locked "$file" _checkpoint_questions "$wsdir" "$p" "$file" \
+      || { c_warn "cel checkpoint: could not label or ask about $p's calls"; rc=1; }
   done
   return "$rc"
 }

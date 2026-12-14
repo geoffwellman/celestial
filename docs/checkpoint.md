@@ -141,7 +141,8 @@ happened, where that can say, and from you where it cannot.
    `checkpoint.explain_data_collection` may be `allow`. The explanation step has
    its own time (`CEL_CHECKPOINT_EXPLAIN_BUDGET`, default 120 seconds), apart from
    the labelling step's 60; no model call starts with less than 20 seconds left
-   (`CEL_CHECKPOINT_EXPLAIN_FLOOR`). A call whose explanation cannot be made is
+   (`CEL_CHECKPOINT_EXPLAIN_FLOOR`). A run makes at most five explanations, counted
+   across all products and workspaces. A call whose explanation cannot be made is
    recorded with its reason and asked again after six hours, at most three
    times. Once its three tries are used, its open card says that what it changed
    could not be explained from its diff, and nothing asks again.
@@ -192,19 +193,36 @@ before the last reset is marked so: the gate no longer counts it.
 
 The steward's labelling step runs every hour
 (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600). It has a time budget for
-all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds). Every
-workspace is labelled first, and labelling stops reading a third of the budget before
-its end; that third is kept for the fill-in below, which runs after all workspaces are
-labelled and takes time only for the products that have a blank card: the time left is
-shared out among those still to go, so unused time goes on to the next. Each forge read and git call gets no more than the time
-left, the first one that runs out of time ends the labelling, and the next run starts
-with the calls tried longest ago. It only reads the forge and git and writes the record
-and the questions: it never merges, closes or holds a PR. After the labelling, it
-fills in up to five open questions a run for each product that has a blank (the least
-recently tried first): a title, first line or location that could not be read when a
-question was filed is read now, and the question is updated in place. Every other open
-question is worked out again only when what its text is made from has changed since it
-was last worked out, within the labelling's time. An answered question is never touched.
+all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds). Its
+phases share that time fairly, each in turn, so one workspace or product cannot take
+another's share:
+
+- **Labelling** reads each workspace's outcomes in turn, each with its share of the
+  labelling time (a third of the budget is kept back for the fill-in). A workspace
+  whose forge never answers takes only its share, and the next workspace's outcomes
+  are still read in the same run. Each forge read and git call gets no more than the
+  time left; the first one that runs out of time ends that workspace's labelling, and
+  the next run starts with the calls tried longest ago.
+- **Asks** run on the explanation budget. Each workspace gets its share of it, in
+  turn, and within a workspace each product gets its fair share of what is left. The
+  product that has waited longest for an explanation goes first, where "waited" is
+  the time of its latest explanation (or failed one) in its own record. A product
+  whose fair share is under one model call's floor still gets that floor when the
+  time allows, so the product first in that order always has a chance to be explained.
+- **Fill-in** runs after all workspaces are labelled, on the fill-in slice, product
+  by product in the same order of waiting. Each product with a blank card is read
+  once, and gets its share of what is left. It fills in up to five open questions a
+  run for each product that has a blank (the least recently tried first): a title,
+  first line or location that could not be read when a question was filed is read
+  now, and the question is updated in place. Every other open question is worked out
+  again only when what its text is made from has changed since it was last worked
+  out, within the labelling's time. An answered question is never touched.
+
+A product whose open questions cannot be read is named in the log every run it
+happens. When it fails on two runs in a row, the steward raises it once to root (the
+owner hears it once, not on every run), and clears it when the read works again. The
+labelling step only reads the forge and git and writes the record and the questions:
+it never merges, closes or holds a PR.
 
 ### What the question says
 
