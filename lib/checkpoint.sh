@@ -1365,11 +1365,29 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   # (a detached git gc) would hold back the runs after it.
   local runs="${XDG_STATE_HOME:-$HOME/.local/state}/cel/checkpoint-run" d
   mkdir -p "$runs" || return 1
+  # A pid a finished run had can be in use again; its folder then waits until that process ends (a few empty files).
   for d in "$runs"/*; do
     [ -d "$d" ] && ! kill -0 "${d##*/}" 2>/dev/null && rm -rf -- "$d"
   done
   _CK_RUN="$runs/$BASHPID"
   rm -rf -- "$_CK_RUN" && mkdir -- "$_CK_RUN" || return 1
+  # THE DECISIONS ARE READ ONCE PER WORKSPACE, BEFORE ANY PHASE: a workspace whose mailbox cannot be read sits the whole
+  # run out - its labels read the owner's answers, its asks would file again the cards it cannot see are open, and its
+  # fill-in reads its open cards. It is one owner item for the workspace, not one per product.
+  local -a ok=()
+  for wsdir in "$@"; do
+    ws="$(ws_name "$wsdir")"
+    if decide_open_json "$ws" >/dev/null; then
+      _checkpoint_readfail_note "$wsdir" mailbox 0 "the open decisions of $ws"
+      ok+=("$wsdir")
+    else
+      _checkpoint_readfail_note "$wsdir" mailbox 1 "the open decisions of $ws"
+      c_warn "cel checkpoint: could not read the open decisions of $ws - its calls wait for a later run"
+      rc=1
+    fi
+  done
+  set -- "${ok[@]}"
+  n=$#
   share=$(( (deadline - EPOCHSECONDS) / 3 ))
   [ "$share" -gt 0 ] || share=0
   lab=$(( deadline - share ))
@@ -1394,14 +1412,6 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
   [ "$xend" -le "$fill" ] || fill="$xend"
   for wsdir in "$@"; do
     ws="$(ws_name "$wsdir")"
-    # The decisions are read once per workspace: an unreadable mailbox is one owner item for the workspace, not one per product.
-    if ! decide_open_json "$ws" >/dev/null; then
-      _checkpoint_readfail_note "$wsdir" mailbox 1 "the open decisions of $ws"
-      c_warn "cel checkpoint: could not read the open decisions of $ws - its open risk cards wait for a later run"
-      rc=1
-      continue
-    fi
-    _checkpoint_readfail_note "$wsdir" mailbox 0 "the open decisions of $ws"
     mapfile -t prot < <(_checkpoint_rotation "$wsdir")
     for line in "${prot[@]}"; do
       IFS=$'\t' read -r last p file <<<"$line"

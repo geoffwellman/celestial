@@ -3566,16 +3566,19 @@ test_risk_fill_in_names_a_failed_decision_read() {
 # the workspace's key carries it; a product whose own record reads fine raises nothing. The owner hears it once, on the second run.
 test_risk_fill_in_raises_one_mailbox_failure_per_workspace_not_per_product() {
   _nd_ws
-  local box
+  local box cards
   box="$(cmd_inbox path --workspace bundled)"
   _fi_call "$T/.cel/checkpoint/bundle.jsonl" 201 "Dark scheme" "Adds a scheme." "$(_fi_money)"
   _fi_call "$T/.cel/checkpoint/lone.jsonl" 211 "Gadget" "Adds a gadget." "$(_fi_money)"
   checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  cards="$(jq -c 'select(.kind == "decision")' "$box" | wc -l)"
   chmod 200 "$box"
   if [ -r "$box" ]; then chmod 600 "$box"; echo "the mailbox is still readable"; rm -rf "$T"; return 1; fi
   checkpoint_label_tick "$T" >/dev/null 2>&1 || true
   checkpoint_label_tick "$T" >/dev/null 2>&1 || true
   chmod 600 "$box"
+  # A workspace whose mailbox cannot be read sits the run out: no asks, so no card filed again for a call it cannot see.
+  assert_eq "$(jq -c 'select(.kind == "decision")' "$box" | wc -l)" "$cards" || { echo "cards were filed while the mailbox could not be read"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c 'checkpoint-read-mailbox' "$box" || true)" 1 || { echo "the owner was not told once about the mailbox"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c 'checkpoint-read-bundle\|checkpoint-read-lone' "$box" || true)" 0 \
     || { echo "a product raised its own item for the mailbox's failure"; rm -rf "$T"; return 1; }

@@ -4,3 +4,4 @@
 - A product's open cards that cannot be read are named in the steward's log on every run they fail, and the owner is told once when the read fails on two runs in a row, and told again when it is cleared. A failed read used to skip that product silently.
 - The decision mailbox's read error is reported as an error, not as "no decisions".
 - An unreadable decision mailbox is raised to the owner once for its workspace, not once for each product.
+- A workspace whose decision mailbox cannot be read sits the risk checkpoint's run out, so it no longer files the same risk card again every hour while it cannot see that card is open.

@@ -376,10 +376,10 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
   local f="${2:-}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
   [ -s "$f" ] || return 0
-  # The mailbox streams through grep into jq, never held whole. grep: 0 for lines, 1 for none (no decisions), 2 for a mailbox
-  # that cannot be read - an error, not no decisions, so the caller hears of it through PIPESTATUS[0] (below). jq sits in a
-  # group that always succeeds, so its status never hides grep's.
-  grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null \
+  # The mailbox streams through grep into jq, never held whole. grep: 0 for lines, 1 for none (no decisions, made 0 here),
+  # 2 for a mailbox that cannot be read - an error, not no decisions: status 1, under errexit and pipefail or not, and
+  # whatever the call's shape (bare, in a pipe, in $()). jq sits in a group that always succeeds.
+  { grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null || [ $? -eq 1 ]; } \
   | { jq -cnR --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
     [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
@@ -409,8 +409,8 @@ decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
                age_secs: (($now | tonumber) - (.ts | _epoch)),
                # since the asker last touched it: a re-ask is not stale
                idle_secs: (($now | tonumber) - ((.updated // .ts) | _epoch))} ]
-    | sort_by(.ts) | .[]' 2>/dev/null || true; }
-  [ "${PIPESTATUS[0]}" -le 1 ] || return 1
+    | sort_by(.ts) | .[]' 2>/dev/null || true; } || return 1
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
 }
 
 # Every registered workspace, plus any that holds a mailbox file but has not
