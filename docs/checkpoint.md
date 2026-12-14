@@ -225,9 +225,13 @@ another's share:
 
 A product whose open questions cannot be read is named in the log every run it
 happens. When it fails on two runs in a row, the steward raises it once to root (the
-owner hears it once, not on every run), and clears it when the read works again. The
-labelling step only reads the forge and git and writes the record and the questions:
-it never merges, closes or holds a PR.
+owner hears it once, not on every run), and clears it when the read works again. An
+unreadable decision mailbox is one such item for its whole workspace, not one for each
+product. The labelling step keeps its run's counts in a folder of its own under the cel
+state folder, named by its process; the next run removes the folder of any run that has
+ended, so a run killed at its deadline leaves nothing behind for long. The labelling step
+only reads the forge and git and writes the record and the questions: it never merges,
+closes or holds a PR.
 
 ### What the question says
 

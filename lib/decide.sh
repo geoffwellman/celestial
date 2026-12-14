@@ -374,13 +374,13 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 # Each line is parsed on its own: one torn line (a write cut short) is
 # skipped, never the whole workspace's questions with it.
 decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
-  local f="${2:-}" hits rc=0; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
+  local f="${2:-}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
   [ -s "$f" ] || return 0
-  # grep: 0 for lines, 1 for none (no decisions), 2 for a mailbox that cannot be read - an error, not no decisions
-  hits="$(grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null)" || rc=$?
-  [ "$rc" -le 1 ] || return 1
-  printf '%s\n' "$hits" \
-  | jq -cnR --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
+  # The mailbox streams through grep into jq, never held whole. grep: 0 for lines, 1 for none (no decisions), 2 for a mailbox
+  # that cannot be read - an error, not no decisions, so the caller hears of it through PIPESTATUS[0] (below). jq sits in a
+  # group that always succeeds, so its status never hides grep's.
+  grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null \
+  | { jq -cnR --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
     [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
@@ -409,7 +409,8 @@ decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
                age_secs: (($now | tonumber) - (.ts | _epoch)),
                # since the asker last touched it: a re-ask is not stale
                idle_secs: (($now | tonumber) - ((.updated // .ts) | _epoch))} ]
-    | sort_by(.ts) | .[]' 2>/dev/null || true
+    | sort_by(.ts) | .[]' 2>/dev/null || true; }
+  [ "${PIPESTATUS[0]}" -le 1 ] || return 1
 }
 
 # Every registered workspace, plus any that holds a mailbox file but has not
