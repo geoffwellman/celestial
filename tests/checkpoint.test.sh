@@ -2613,6 +2613,18 @@ test_risk_model_touch_is_one_short_line_ending_at_a_clause() {
   # A touch with no file is kept as it is; a short file touch is read as file - why.
   assert_eq "$(_pt_parse "the charge helper config" | jq -r '.[0].what')" "the charge helper config" || return 1
   assert_eq "$(_pt_parse "src/billing/refund.ts: the fee cap" | jq -r '.[0].what')" "src/billing/refund.ts - the fee cap" || return 1
+  # An early clause boundary does not throw the why away: the cut keeps most of the room.
+  t="$(_pt_parse "src/billing/price.ts - changes the price, which every customer on the annual plan pays when their renewal runs at month end and so on" | jq -r '.[0].what')"
+  [ "${#t}" -ge 70 ] || { echo "the why was thrown away at an early clause: $t"; return 1; }
+  _pt_check "$t" || return 1
+  # A setting key or an extensionless file is the head too, and keeps its why.
+  for long in "expo.name - the app name shown on the store page and on every user's home screen after the next store release goes out" \
+              "Dockerfile - installs the toolchain into the base image that every sandbox in every product starts from, which is large"; do
+    t="$(_pt_parse "$long" | jq -r '.[0].what')"
+    case "$t" in "${long%% - *} - "*) ;; *) echo "not head - why: $t"; return 1 ;; esac
+    [ "${#t}" -ge 70 ] || { echo "the why was thrown away: $t"; return 1; }
+    _pt_check "$t" || return 1
+  done
 }
 
 # THE SECOND WORKSPACE'S BLANK CARD IS FILLED WHEN THE FIRST WORKSPACE'S LABELLING TAKES ITS
@@ -2679,6 +2691,26 @@ test_risk_moved_open_card_is_redrawn_in_the_fill_in_when_labelling_takes_all_its
   assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "settings page" \
     || { echo "the moved card was not redrawn: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   assert_eq "$(_pa_updates)" $((updates + 1)) || { echo "the redraw wrote no decision update"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RUN WITH A GENEROUS DEADLINE REDRAWS A MOVED CARD, with no explanation budget at all: the labelling's own time (and the
+# fill-in slice taken from it) is what does it. Guards the step's deadline: a run that lost it had no time anywhere, and redrew
+# nothing.
+test_risk_moved_open_card_is_redrawn_on_the_labelling_time_alone() {
+  _nd_ws
+  local floors
+  floors="[$(_rk_floor money-charge ask src/billing/refund.ts 41 stripe)]"
+  _rk_call 87 2026-12-06T10:00:00Z block "$floors"; _nd_outcome 87 land "landed unchanged" true
+  _bk_gh_list '[{"number":87,"title":"Refund path","state":"OPEN","body":"Refunds."}]'
+  _nd_seed_explanations
+  checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "Adds a dark colour scheme." \
+    || { echo "the card was not filed"; rm -rf "$T"; return 1; }
+  _pa_reexplain 87 "Adds a dark colour scheme to the settings page."
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=0 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 60))" >/dev/null 2>&1 || true
+  assert_contains "$(_bk_card 'widget#87 ' | jq -r .happened)" "settings page" \
+    || { echo "a run with a 60 s deadline redrew nothing: $(_bk_card 'widget#87 ' | jq -r .happened)"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

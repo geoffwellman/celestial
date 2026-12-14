@@ -1035,8 +1035,8 @@ _checkpoint_card() { # <wsdir> <product> <row JSON> -> the decision's fields
   _checkpoint_dfields "$(ws_name "$wsdir")" "$fields"
 }
 
-# THE OPEN CARDS' ROTATION, beside the record (.cards-checked.json): seq, the number of runs that tried an open card (a
-# read or a redraw), and per card the run that last tried it.
+# THE OPEN CARDS' ROTATION, beside the record (.cards-checked.json): seq, a counter that goes up once for each pass that tried
+# an open card (a read or a redraw; a run can count twice), and per card the seq of the pass that last tried it.
 _checkpoint_tried_read() { # <wsdir> -> {seq, cards}
   local out
   out="$(jq -c 'select(type == "object" and (.cards | type) == "object")' "$(checkpoint_dir "$1")/.cards-checked.json" 2>/dev/null)" || out=""
@@ -1189,7 +1189,7 @@ _CK_BACKFILL_CARDS=5
 # deadline), and the diff a prompt carries, in bytes: the rest is said cut.
 _CK_EXPLAIN_PER_RUN=5
 _CK_EXPLAIN_MAX_DIFF=98304
-_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them>
+_checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, as _checkpoint_blank_rows gave them> [moved JSON]
   local mode="$4"
   local wsdir="$1" product="$2" file="$3" ws open chk rows row salt moved newchk newrend seq
   local rc=0 n=0 i cid fp readj
@@ -1231,10 +1231,14 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
     touched+=("$cid")
   done
   # The cards whose text has moved, each worked out again while the deadline lasts. Worked out after the reads, so they see
-  # what the reads wrote. A card the deadline does not reach keeps its fingerprint, so it is first in line on the next run.
+  # what the reads wrote; a product the fill-in took for its moved cards alone brings the set its planning worked out (the
+  # reads, of blanks only, cannot change it). A card the deadline does not reach keeps its fingerprint, so it is first in
+  # line on the next run.
   moved="[]"
   if [ "$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))" -gt 0 ]; then
-    moved="$(_checkpoint_moved "$wsdir" "$product" "$file" "$rows")" || { rc=1; moved="[]"; }
+    if [ -n "${6:-}" ]; then moved="$(jq -c --argjson open "$open" '[.[] | select($open[.row.card_id] != null)]' <<<"$6")"
+    else moved="$(_checkpoint_moved "$wsdir" "$product" "$file" "$rows")" || { rc=1; moved="[]"; }
+    fi
   fi
   mapfile -t mrows < <(jq -c '.[]' <<<"$moved")
   for row in "${mrows[@]}"; do
@@ -1459,21 +1463,24 @@ checkpoint_label_all() { # <deadline epoch> <wsdir>...
         continue
       fi
       # A product with a blank is filled in. One without joins the fill-in when a card's text has moved (_checkpoint_moved: the
-      # same rows, not read again, and no card a render of this run has tried).
+      # same rows, not read again, and no card a render of this run has tried), worked out only while the fill-in has time,
+      # and that set goes on to the fill-in so it is not worked out twice.
+      moved=""
       if [ "$(jq '[.[] | select(.blank)] | length' <<<"$rows")" -eq 0 ]; then
+        [ "$(( fill - EPOCHSECONDS ))" -gt 0 ] || continue
         moved="$(_checkpoint_moved "$wsdir" "$p" "$file" "$rows")" \
           || { c_warn "cel checkpoint: could not tell which of $p's open risk cards in $ws have changed"; rc=1; continue; }
         [ "$(jq length <<<"$moved")" -gt 0 ] || continue
       fi
-      todo+=("$last"$'\t'"$wsdir"$'\t'"$p"$'\t'"$file"$'\t'"$rows")
+      todo+=("$last"$'\t'"$wsdir"$'\t'"$p"$'\t'"$file"$'\t'"$rows"$'\t'"$moved")
     done
   done
   if [ "${#todo[@]}" -gt 0 ]; then mapfile -t todo < <(printf '%s\n' "${todo[@]}" | sort -s -t $'\t' -k1,1n); fi
   for i in "${!todo[@]}"; do
-    IFS=$'\t' read -r last wsdir p file rows <<<"${todo[i]}"
+    IFS=$'\t' read -r last wsdir p file rows moved <<<"${todo[i]}"
     per="$(_ck_share $(( fill - EPOCHSECONDS )) $(( ${#todo[@]} - i )))"
     _CK_LATE="" _CK_DEADLINE=$(( EPOCHSECONDS + per )) _CK_EXPLAIN_UNTIL=$(( EPOCHSECONDS + per ))
-    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks "$rows" \
+    _checkpoint_locked "$file" _checkpoint_backfill "$wsdir" "$p" "$file" blanks "$rows" "$moved" \
       || { c_warn "cel checkpoint: could not fill in $p's open risk cards"; rc=1; }
   done
   rm -rf -- "$_CK_RUN"; _CK_RUN=""

@@ -283,29 +283,35 @@ def _names_a_test_path(what):
 
 
 def _cut_why(text, room):
-    """The text as at most <room> characters: cut at the last clause boundary that fits, else at a word, and never ending
-    on a joining word. "…" is added only when something was cut."""
+    """The text as at most <room> characters: cut at the last clause boundary that fits in the second half of the room
+    (an earlier one would throw away the why the line is for), else at a word, and never ending on a joining word. "…" is
+    added only when something was cut."""
     if len(text) <= room:
         return text
     limit = room - 1
     cut = None
     for m in CLAUSE_END.finditer(text):
-        if m.start() <= limit:
+        if room // 2 <= m.start() <= limit:
             cut = m.start()
     if cut is None:
         space = text.rfind(" ", 0, limit + 1)
         cut = space if space > 0 else limit
     words = text[:cut].rstrip(" ,;:-").split(" ")
-    while len(words) > 1 and words[-1].lower().strip(".,;:") in TOUCH_JOIN_END:
-        words.pop()
-    return " ".join(words) + "…"
+    kept = list(words)
+    while len(kept) > 1 and kept[-1].lower().strip(".,;:") in TOUCH_JOIN_END:
+        kept.pop()
+    # A why that is only joining words ("for…") says nothing: keep the words as cut rather than strip down to one.
+    if len(kept) == 1 and kept[0].lower().strip(".,;:") in TOUCH_JOIN_END:
+        kept = words
+    return " ".join(kept) + "…"
 
 
 def _touch_line(text):
-    """A model touch's what as one line: "file - why" when it begins with a file (the file whole, the why cut to fit),
-    else the text cut to fit."""
+    """A model touch's what as one line: "file - why" when it begins with a file or a setting - one token, then ": " or
+    " - " (a path, an extensionless file such as Dockerfile, a key such as expo.name), the head whole and the why cut to
+    fit - else the text cut to fit."""
     m = TOUCH_PATH.match(text)
-    if m and PATH_WORD.search(m.group(1)):
+    if m:
         head = m.group(1) + " - "
         return head + _cut_why(m.group(2).strip(), max(TOUCH_LINE - len(head), 24))
     return _cut_why(text, TOUCH_LINE)
