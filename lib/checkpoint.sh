@@ -805,7 +805,7 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
         (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
         | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
         | {file: $f, call: ., prior: $o[.id]}'
-    done | jq -sc --argjson ck "$checked" 'sort_by([($ck[.call.id] // 0), .call.at]) | .[]')
+    done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") '$ck[0] as $ck | sort_by([($ck[.call.id] // 0), .call.at]) | .[]')
   for f in "${!add[@]}"; do _checkpoint_append "$f" "${add[$f]}" || rc=1; done
   local tmp; tmp="$(mktemp "$seen.XXXXXX" 2>/dev/null)" || return 1
   { printf '%s\n' "$checked" > "$tmp" && mv -f -- "$tmp" "$seen"; } || { rm -f -- "$tmp"; rc=1; }
@@ -879,7 +879,7 @@ _checkpoint_harvest() { # <wsdir> <file>
 _CK_TITLE_NEED='def need: ((.title_state // "") != "read" and (((.title // "") == "") or ((.summary // "") == "")))
   or ((.pr_url // "") == "") or (.facts.ui == true and (.media_state // "") != "read");'
 _CK_TITLE_APPLY='def complete: has("url") and has("media");
-  map(. as $r | ($t[$r.repo + "#" + ($r.pr | tostring)]) as $f
+  map(. as $r | ($t[0][$r.repo + "#" + ($r.pr | tostring)]) as $f
     | if $f == null then .
       else . + {title: (if (.title // "") == "" then $f.title else .title end),
                 summary: (if (.summary // "") == "" then $f.summary else .summary end)}
@@ -905,7 +905,7 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
   # record without the PR's address and media fills the title and first line only (_CK_TITLE_APPLY).
   known="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and (.v == 2 or (.summary // "") != ""))) | INDEX(.repo + "#" + (.pr | tostring))')"
   legacy="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "title" and .v != 2)) | INDEX(.repo + "#" + (.pr | tostring))')"
-  rows="$(jq -c --argjson t "$known" "$_CK_TITLE_APPLY" <<<"$rows")"
+  rows="$(jq -c --slurpfile t <(printf '%s\n' "$known") "$_CK_TITLE_APPLY" <<<"$rows")"
   if [ -z "$noread" ]; then
     while IFS=$'\t' read -r repo since; do
       [ -n "$repo" ] && [ -z "${_CK_LATE:-}" ] || break
@@ -942,7 +942,7 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
     _checkpoint_append "$file" "$lines" || lines=""
   fi
   tmap="$(jq -sc 'INDEX(.repo + "#" + (.pr | tostring))' <<<"$lines")"
-  rows="$(jq -c --argjson t "$tmap" "$_CK_TITLE_APPLY" <<<"$rows")"
+  rows="$(jq -c --slurpfile t <(printf '%s\n' "$tmap") "$_CK_TITLE_APPLY" <<<"$rows")"
   rows="$(jq -c --argjson att "$attempted" '
     map(. as $r | (($att | index($r.repo)) != null) as $tried
       | if (.title_state // "") == "" and (((.title // "") == "") or ((.summary // "") == "")) and $tried
@@ -952,8 +952,8 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON
   # A legacy title record (one a release before v 2 kept) still names its PR's title, and its first
   # line when it has one. A row that no read gave a title keeps the title it has, and is not marked
   # read: its first line stays unknown.
-  jq -c --argjson g "$legacy" '
-    map(. as $r | ($g[$r.repo + "#" + ($r.pr | tostring)]) as $l
+  jq -c --slurpfile g <(printf '%s\n' "$legacy") '
+    $g[0] as $g | map(. as $r | ($g[$r.repo + "#" + ($r.pr | tostring)]) as $l
       | if $l == null or (.title_state // "") == "read" then . else
           . + {title: (if (.title // "") == "" then ($l.title // "") else .title end),
                summary: (if (.summary // "") == "" then ($l.summary // "") else .summary end)} end)' <<<"$rows"
@@ -1148,8 +1148,8 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON; status 1 whe
   open="$(jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries' <<<"$dopen")" || return 1
   all="$(_checkpoint_all "$file")" || return 1
   chk="$(_checkpoint_tried_read "$wsdir")"
-  rows="$(jq -sc --argjson open "$open" --arg p "$product" --argjson k "$chk" '
-    (map(select(.kind == "call")) | INDEX(.id)) as $calls
+  rows="$(jq -sc --argjson open "$open" --arg p "$product" --slurpfile k <(printf '%s\n' "$chk") '
+    $k[0] as $k | (map(select(.kind == "call")) | INDEX(.id)) as $calls
     | [.[] | select(.kind == "card" and .product == $p and ($open[.id] != null)) | . as $card
         | ($calls[$card.calls[0].id] // null) as $c | select($c != null)
         | $c + {card_id: $card.id, card_at: $card.at, why: ($card.why // null), outcome: $card.calls[0].outcome,
@@ -1166,8 +1166,10 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON; status 1 whe
   gave="$(jq -sc --argjson n "$_CK_EXPLAIN_TRIES" '
     [.[] | select(.kind == "explain_failed")] | group_by(.id) | map(select(length >= $n) | {key: .[0].id, value: true}) | from_entries' <<<"$all")" || return 1
   dm="$(jq -sc 'map(select(.kind == "diffmedia")) | INDEX(.id)' <<<"$all")" || return 1
-  jq -c --argjson t "$titles" --argjson l "$locs" --argjson e "$ex" --argjson g "$gave" --argjson d "$dm" '
-    map((.repo + "#" + (.pr | tostring)) as $pk
+  jq -c --slurpfile t <(printf '%s\n' "$titles") --slurpfile l <(printf '%s\n' "$locs") --slurpfile e <(printf '%s\n' "$ex") \
+    --slurpfile g <(printf '%s\n' "$gave") --slurpfile d <(printf '%s\n' "$dm") '
+    $t[0] as $t | $l[0] as $l | $e[0] as $e | $g[0] as $g | $d[0] as $d
+    | map((.repo + "#" + (.pr | tostring)) as $pk
       | . + {blank: ((($t[$pk] == null) and (((.title // "") == "") or ((.summary // "") == "")))
                      or ((.facts.location == true) and ($l[.id] == null))
                      or (($e[.id] == null) and ($g[.id] != true))
