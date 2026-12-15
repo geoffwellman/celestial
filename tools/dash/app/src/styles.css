@@ -1305,11 +1305,11 @@ td.meta {
 
 :root {
   --ck-land: var(--ok);
-  --ck-land-bg: color-mix(in oklab, var(--ok) 18%, var(--ui-background));
+  --ck-land-bg: color-mix(in oklab, var(--ok) 12%, var(--ui-background));
   --ck-ask: var(--warn);
-  --ck-ask-bg: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
+  --ck-ask-bg: color-mix(in oklab, var(--warn) 12%, var(--ui-background));
   --ck-block: var(--bad);
-  --ck-block-bg: color-mix(in oklab, var(--bad) 18%, var(--ui-background));
+  --ck-block-bg: color-mix(in oklab, var(--bad) 12%, var(--ui-background));
 }
 
 .risk .banner {
