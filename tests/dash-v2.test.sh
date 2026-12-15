@@ -1370,7 +1370,7 @@ printf '%s\n' "\$*" >> "$T/approvals.log"
 [ -f "$T/approvals-slow" ] && sleep "\$(cat "$T/approvals-slow")"
 if [ -f "$T/approvals-fail" ]; then echo fail >> "$T/approvals.outcome"; exit 1; fi
 echo ok >> "$T/approvals.outcome"
-printf '[{"ref":"widget#9","approvals":1}]'
+printf '[{"ref":"widget#9","state":"approved","head":"%s"}]' "\$(cat "$T/approvals-head" 2>/dev/null || echo sha-pushed)"
 EOF
   chmod +x "$T/approvals"
 }
@@ -1468,3 +1468,59 @@ test_v2_backlog_saved_list_survives_a_restart_and_a_search_is_kept_per_query() {
   _v2_wait_for 40 _v2_backlog_saved || { echo "no saved backlog after the restart"; _v2_down; return 1; }
   _v2_down
 }
+
+# An approval is for one head: the PR's head comes from the forge list, the approval
+# from cel pr approvals, and a row for another head approves nothing.
+_v2_head_fixture() { # <head the approval is for>: the PR's head is sha-pushed
+  sed -i 's|"headRefName":"ABC-3-clash"|"headRefName":"ABC-3-clash","headRefOid":"sha-pushed"|' "$T/bin/gh"
+  printf '%s' "$1" > "$T/approvals-head"
+}
+_v2_review_of_9() { _v2_get "$(_v2_url 'home?ws=all')" | jq -r '.prs[] | select(.number == 9) | .review'; }
+_v2_review_is() { [ "$(_v2_review_of_9)" = "$1" ]; }
+_v2_ran() { _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; grep -q '^ok$' "$T/approvals.outcome" 2>/dev/null; }
+test_v2_an_approval_for_an_old_head_does_not_approve_the_pushed_pr() {
+  export CEL_DASH_APPROVALS_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; _v2_head_fixture sha-old
+  _v2_wait_for 40 _v2_ran || { echo "the approvals run never landed"; _v2_down; return 1; }
+  assert_eq "$(_v2_review_of_9)" "REVIEW_REQUIRED" || { _v2_down; return 1; }
+  _v2_down
+}
+test_v2_an_approval_for_the_current_head_approves_the_pr() {
+  export CEL_DASH_APPROVALS_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; _v2_head_fixture sha-pushed
+  _v2_wait_for 40 _v2_review_is APPROVED || { echo "the current head was not approved"; _v2_down; return 1; }
+  _v2_down
+}
+
+# The gateway goes down while the server runs: the last good pools stay, with their
+# time and cel's words, and a restart serves the same time - never the failure as fresh.
+_v2_gateway_failed() { _v2_get "$(_v2_url 'accounts')" | jq -e '.error != null' >/dev/null; }
+_v2_pools_as() { _v2_get "$(_v2_url 'accounts')" | jq -e --arg g "$1" '[(.pools // [])[].name] == ["work"] and .as_of == $g' >/dev/null; }
+test_v2_a_gateway_outage_while_the_server_runs_keeps_the_last_good_pools_and_their_time() {
+  export CEL_DASH_RUNS_TTL_MS=1
+  _v2_boot; _v2_pools_fixture
+  _v2_wait_for 40 _v2_pools_answer || { echo "no pools answer"; _v2_down; return 1; }
+  local good
+  touch "$T/pools-down"
+  _v2_wait_for 40 _v2_gateway_failed || { echo "the outage never showed"; _v2_down; return 1; }
+  # the outage has shown: no run succeeds now, so the last good time stays put
+  good="$(_v2_get "$(_v2_url 'accounts')" | jq -r '.as_of')"
+  assert_contains "$good" "T" || { _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'accounts')" | jq -c '[[(.pools // [])[].name], .as_of, (.unavailable | index("gateway") != null)]')" "[[\"work\"],\"$good\",true]" || { _v2_down; return 1; }
+  _v2_relaunch || { echo "relaunch failed"; return 1; }
+  _v2_wait_for 40 _v2_pools_as "$good" || { echo "a restart did not serve the last good time"; _v2_down; return 1; }
+  assert_eq "$(jq -c '(.v | has("error"))' "$T/state/dash-saved/accounts.gateway.json")" "false" || { _v2_down; return 1; }
+  _v2_down
+}
+
+# A saved backlog keeps its cap: older than the live stale limit, it is unavailable.
+test_v2_a_saved_backlog_older_than_the_stale_cap_is_unavailable() {
+  _v2_boot; _v2_backlog_fixture
+  local d="$T/state/dash-saved" at; at="$(_v2_ago 7200)"
+  mkdir -p "$d"
+  jq -n --arg at "$at" '{at: $at, v: {open: [{id: "b9", product: "widget", title: "old", status: "ready", rank: 1}], done: []}}' > "$d/backlog.alpha.json"
+  touch "$T/backlog-down"
+  _v2_wait_for 40 _v2_backlog_unavailable || { echo "an old saved list stayed stale"; _v2_down; return 1; }
+  _v2_down
+}
+_v2_backlog_unavailable() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("backlog:alpha") != null' >/dev/null; }

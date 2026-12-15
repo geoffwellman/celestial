@@ -151,21 +151,24 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const APPROVALS_TTL = () => Number(process.env.CEL_DASH_APPROVALS_TTL_MS) || 120000;
   const APPROVALS_RUN_MS = () => Number(process.env.CEL_DASH_APPROVALS_RUN_MS) || 600000;
   const keptOf = {};
-  const kept = (key, { ttlMs, backoffMs = 60000, fn, savedAs = null }) => {
-    const e = keptOf[key] || (keptOf[key] = { v: undefined, at: 0, p: null, retryAt: 0, loaded: false, fn });
+  // an approvals answer older than this is no answer: a failing source does not keep its rows for ever
+  const APPROVALS_MAX_MS = () => Number(process.env.CEL_DASH_APPROVALS_MAX_AGE_MS) || 900000;
+  const kept = (key, { ttlMs, backoffMs = 60000, fn, savedAs = null, fresh = false }) => {
+    const e = keptOf[key] || (keptOf[key] = { v: undefined, at: 0, p: null, retryAt: 0, loaded: false, fn, failing: false });
     e.fn = fn;
     if (!e.loaded && savedAs) {
       e.loaded = true;
       const s = saved.read(savedAs.kind, savedAs.key);
       if (s && e.v === undefined) { e.v = s.v; e.at = Date.parse(s.at); }
     }
-    if (!e.p && (e.v === undefined || Date.now() - e.at >= ttlMs) && Date.now() >= e.retryAt) {
+    // a fresh read (a write's own) starts now, even within a back-off
+    if (!e.p && (fresh || ((e.v === undefined || Date.now() - e.at >= ttlMs) && Date.now() >= e.retryAt))) {
       e.p = Promise.resolve().then(() => e.fn()).then((v) => {
-        if (v === undefined || v === null) { e.retryAt = Date.now() + backoffMs; return null; }
-        e.v = v; e.at = Date.now(); e.retryAt = 0;
+        if (v === undefined || v === null) { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }
+        e.v = v; e.at = Date.now(); e.retryAt = 0; e.failing = false;
         if (savedAs) saved.write(savedAs.kind, savedAs.key, v, e.at);
         return v;
-      }, () => { e.retryAt = Date.now() + backoffMs; return null; }).finally(() => { e.p = null; });
+      }, () => { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }).finally(() => { e.p = null; });
     }
     return e;
   };
@@ -302,7 +305,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
-  const OPEN_FIELDS = 'number,title,url,headRefName,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
+  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
   const openKey = (ws, r) => `prs:open:${ws.name}/${r.name}`;
   const openRead = async (ws, r) => forge.openPrs(ws, r, await accessOf(ws, r), OPEN_FIELDS);
   // Merged PRs are fetched BY DATE, not by count (forge.mjs). Every card the
@@ -672,9 +675,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         },
       });
       const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
-      note(`approvals:${ws.name}`, got);
-      if (k.v !== undefined) ats.push(k.at);
-      for (const a of (got && got.rows) || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
+      // unavailable while the last run failed, or the answer is too old: a served value never clears that
+      const current = !!got && !k.failing && Date.now() - k.at <= APPROVALS_MAX_MS();
+      note(`approvals:${ws.name}`, current ? got : null);
+      if (current) ats.push(k.at);
+      for (const a of (current && got.rows) || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
@@ -691,12 +696,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return { ...x, ...(pr ? { branch: pr.headRefName, title: pr.title } : {}) };
     });
     const prs = pulls.map((p) => {
-      const a = appr.get(`${p.ws}:${p.repo}#${p.number}`);
+      const a0 = appr.get(`${p.ws}:${p.repo}#${p.number}`);
+      // an answer for another head than the PR's own is no answer: the push is not reviewed
+      const moved = !!a0 && typeof a0.head === 'string' && typeof p.headRefOid === 'string' && a0.head !== p.headRefOid;
+      const a = moved ? null : a0;
       const solo = !!a && a.state !== 'n/a';
       const waiting = solo ? (a.reviewers || []).filter((r) => r.required && r.state !== 'approved').map((r) => r.alias) : [];
       return { ws: p.ws, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: p.headRefName,
         // approved only by land's rule; a change request the forge holds is still one
-        review: solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
+        review: moved ? 'REVIEW_REQUIRED' : solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
           : p.reviewDecision || 'REVIEW_REQUIRED',
         ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft };
     });
@@ -972,7 +980,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(backlogRead(ws), FAST_WAIT());
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
-        : c.saved ? 'stale' : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
+        : c.saved ? (now - c.good > BL_STALE() ? 'unavailable' : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
       const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
       const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [] };
       const list = [...read.open, ...read.done].filter(valid);
@@ -1392,7 +1400,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // read, kept 60 s). A source still reading is named in `loading`, one that
   // failed in `unavailable`, and cel's own words say why the gateway gave none.
   const accountsFeed = async () => {
-    const gk = kept('gateway-pools', { ttlMs: RUNS_TTL(), fn: gatewayStatus, savedAs: { kind: 'accounts', key: 'gateway' } });
+    const gk = kept('gateway-pools', { ttlMs: RUNS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' } });
     const [g, q] = await Promise.all([
       gk.v !== undefined ? { v: gk.v } : within(gk.p, FAST_WAIT()),
       within(quota(), FAST_WAIT()),
@@ -1403,13 +1411,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (q === null) loading.push('usage');
     const got = g && g.v ? g.v : null;
     if (g && !g.v) unavailable.push('gateway');
-    if (got && got.error) unavailable.push('gateway');
+    // the last run's words while it failed: the pools served are then the last good ones
+    if (gatewayWords) unavailable.push('gateway');
     const st = got && got.status ? got.status : null;
     const qv = q && q.v ? q.v : null;
     if (q && !q.v) unavailable.push('usage');
     const usage = qv && Array.isArray(qv.pools) ? { pools: qv.pools.filter(isObj).map(usagePool).filter((p) => p.name) } : null;
     if (st && st.set && qv && !usage) unavailable.push('usage');
-    const base = { at: new Date().toISOString(), loading, unavailable, error: got && got.error ? got.error : null, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null };
+    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null };
     if (!st) return { ...base, set: null, ok: null, applied: null, faults: [], warnings: [], default_pool: null, default_overflow: null,
       pools: [], accounts: [], workspaces: [] };
     return { ...base, ...st };
@@ -1419,6 +1428,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const WRITE_ANSWER = (v) => ({ ok: v.ok === true, saved: v.saved === true, applied: v.applied === true,
     faults: ckArr(v.faults).filter(isObj).map(FAULT), warnings: ckArr(v.warnings).filter(isObj).map(FAULT),
     changed: ckArr(v.changed).filter(isStr), refused: strOf(v.refused) });
+  // the gateway read as the feed keeps it: a failed read is no answer (kept never saves
+  // or serves it); its cel words are kept aside, as skillFail is
+  let gatewayWords = null;
+  const gatewayFetch = async () => {
+    const r = await gatewayStatus();
+    if (r.error) { gatewayWords = r.error; return null; }
+    gatewayWords = null;
+    return r;
+  };
+  // a write that changed the pools reads them again before it answers, so the next ask
+  // and a restart's saved copy show what it did (a failed reread keeps the last good)
+  const gatewayReread = async () => {
+    while (keptOf['gateway-pools'] && keptOf['gateway-pools'].p) await keptOf['gateway-pools'].p;
+    const gk = kept('gateway-pools', { ttlMs: RUNS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' }, fresh: true });
+    if (gk.p) await gk.p;
+  };
   const accountsSave = async (draft) => {
     const text = JSON.stringify(draft);
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
@@ -1427,7 +1452,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools set did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
-    delete flights['gateway-pools'];
+    await gatewayReread();
     if (!a.saved) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };
@@ -1437,7 +1462,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools --apply did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
-    delete flights['gateway-pools'];
+    await gatewayReread();
     if (!a.applied) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };

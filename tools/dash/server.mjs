@@ -573,7 +573,7 @@ const decideOne = async ({ id, action, value, option, label, outcome }) => {
       : byIndex ? ['decide', 'answer', key, '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
         : ['decide', 'answer', key, '--text', v, '--by', by];
   const r = await runSaid(join(CEL_ROOT, 'bin/cel'), args, 30000);
-  if (!r.ok) return { code: 409, error: r.said || 'not recorded: cel decide did not answer - nothing recorded; look again' };
+  if (!r.ok) return { code: 409, error: r.said || 'cel decide did not answer - the answer may or may not have been recorded; look again' };
   decisionAt.delete(key);
   dropServed(key);
   return { code: 200 };
