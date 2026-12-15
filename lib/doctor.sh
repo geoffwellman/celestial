@@ -1261,6 +1261,66 @@ _doctor_path_lookup() { # <bin> <PATH> -> the first executable of that name
   return 1
 }
 
+# DAYTONA'S TWO APIS (docs/sandboxes.md "Daytona"): which API each key in the
+# lifecycle unit's key file (or this shell's environment, which the runtime
+# reads first) reaches, where a new sandbox is made, and the live sandboxes
+# each API still holds - a v0 one stays on v0 until it ends, so its key is
+# needed until then. Read from the files alone: no call to Daytona, and never
+# a key's value.
+_doctor_daytona_keys() { # <sandbox dir>
+  local d="$1" kf="$1/keys/lifecycle.env" v0=0 v2=0 live0=0 live2=0 f src0 src2 url0 url2 new
+  if [ -e "$kf" ] && [ ! -r "$kf" ]; then
+    c_warn "daytona: $kf cannot be read - the daytona provider refuses until it can (no key is assumed)"
+    return 0
+  fi
+  # As systemd reads the unit's EnvironmentFile, and the runtime with it
+  # (daytona.rs key_in): the last line setting the key wins, one pair of
+  # quotes comes off, and an empty value leaves no key.
+  _dk_src() { # <var> -> where its key is, or nothing
+    local v
+    if [ -n "${!1:-}" ]; then printf 'the environment'; return 0; fi
+    [ -f "$kf" ] || return 0
+    v="$(grep -E "^[[:space:]]*$1=" "$kf" | tail -n 1 || true)"
+    [ -n "$v" ] || return 0
+    v="${v#*=}"
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+    esac
+    [ -z "$v" ] || printf '%s' "$kf"
+  }
+  src0="$(_dk_src DAYTONA_API_KEY)"; src2="$(_dk_src DAYTONA_V2_API_KEY)"
+  [ -z "$src0" ] || v0=1
+  [ -z "$src2" ] || v2=1
+  for f in "$d"/receipts/*.json; do
+    [ -f "$f" ] || continue
+    grep -q '"provider":"daytona"' "$f" || continue
+    ! grep -qE '"state":"(destroyed|failed)"' "$f" || continue
+    if grep -q '"api":"v2"' "$f"; then live2=$((live2 + 1)); else live0=$((live0 + 1)); fi
+  done
+  url0="${DAYTONA_API_URL:-https://app.daytona.io/api}"; url2="${DAYTONA_V2_API_URL:-https://api.daytona.com}"
+  if [ "$v0$v2" = 00 ]; then
+    c_ok "daytona: no key (DAYTONA_V2_API_KEY or DAYTONA_API_KEY in $kf) - the daytona provider is off"
+  fi
+  new=v0; [ "$v2" = 0 ] || new=v2
+  if [ "$v2" = 1 ]; then
+    c_ok "daytona key DAYTONA_V2_API_KEY ($src2) reaches Daytona v2 at $url2: new sandboxes are made there ($live2 live)"
+  fi
+  if [ "$v0" = 1 ] && [ "$new" = v0 ]; then
+    c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: new sandboxes are made there ($live0 live; DAYTONA_V2_API_KEY in $kf moves new ones to v2)"
+  elif [ "$v0" = 1 ]; then
+    c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: only the $live0 v0 sandboxes still live - keep it until they end"
+  fi
+  if [ "$v0" = 0 ] && [ "$live0" -gt 0 ]; then
+    c_warn "daytona: $live0 sandboxes live on Daytona v0 and no DAYTONA_API_KEY - they cannot be reached or reaped until it is back in $kf"
+  fi
+  if [ "$v2" = 0 ] && [ "$live2" -gt 0 ]; then
+    c_warn "daytona: $live2 sandboxes live on Daytona v2 and no DAYTONA_V2_API_KEY - they cannot be reached or reaped until it is back in $kf"
+  fi
+  return 0
+}
+
 # SANDBOXES (docs/sandboxes.md): both units (active, heartbeat age), live
 # sandboxes, month-to-date spend and keep-and-alert records. Read straight
 # from the files, so it works whether or not the runtime is built.
@@ -1306,6 +1366,7 @@ _doctor_sandbox_lines() {
   c_ok "sandboxes: $live live, USD ${usd:-0.00} spent in $month"
   alerts="$(grep -c . "$d/alerts.jsonl" 2>/dev/null || true)"
   [ "${alerts:-0}" -eq 0 ] || c_warn "sandbox alerts: ${alerts} kept-and-alerted records in $d/alerts.jsonl - inspect them"
+  _doctor_daytona_keys "$d"
   case "$(sandbox_image_state)" in
     current) c_ok "sandbox image: $SANDBOX_BASE_IMAGE present and current" ;;
     stale) c_warn "sandbox image: $SANDBOX_BASE_IMAGE built from an older Dockerfile - run: cel update (builds $SANDBOX_BASE_IMAGE)" ;;

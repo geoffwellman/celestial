@@ -6,11 +6,13 @@
 //! `destroy` is reachable only through [`Any::destroy`], which only the
 //! reaper calls (a cargo test holds that line).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::time::Duration;
 
-use crate::{bail, daytona::Daytona, docker::LocalDocker, fake::Fake, Error, Result};
+use crate::daytona::{Api, Daytona};
+use crate::receipt::Receipt;
+use crate::{bail, docker::LocalDocker, fake::Fake, Error, Result};
 
 /// What Celestial asks a provider to make.
 #[derive(Debug, Clone)]
@@ -25,10 +27,162 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     /// The receipt's lifetime and idle time: a remote provider sets its own
     /// limits a little past them, the backstop if this host is gone. A
-    /// lifetime of 0 asks for none (an agent sandbox, whose end is the
-    /// host's alone).
+    /// lifetime of 0 asks for none (on Daytona v2, which must have one, the
+    /// plan's cap).
     pub ttl_secs: u64,
     pub idle_secs: u64,
+    /// Its size, for a provider that sets one at create (Daytona v2); None
+    /// for one whose sandboxes have the size of the image they boot.
+    pub size: Option<Size>,
+    /// Its provider's own limits (idle and lifetime) stop it, its disk kept,
+    /// rather than destroying it: an agent sandbox's
+    /// ([`crate::agentlife::is_agent`]: purpose agent, with an agent named),
+    /// whose end is this host's to decide (Daytona v2). Any other sandbox
+    /// goes at them.
+    pub keep: bool,
+}
+
+/// A sandbox's size where its provider sets one at create (Daytona v2): its
+/// CPU limit in cores (one core is 2 vCPUs; the guarantee is the
+/// provider's own default, 1 core per 8 GiB of guaranteed memory and at
+/// least half a core), its memory guarantee and limit, and its disk, in MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Size {
+    pub cores: f64,
+    pub memory_mib: u64,
+    pub memory_max_mib: u64,
+    pub disk_mib: u64,
+}
+
+const GIB: u64 = 1024;
+
+/// The named sizes (a pipeline step's `runs_on.size`, `--size`): small is
+/// an agent's default, 2 cores, 2 GiB guaranteed, 8 GiB at most, 20 GiB of
+/// disk; each next one doubles it.
+pub const SIZES: &[(&str, Size)] = &[
+    (
+        "small",
+        Size {
+            cores: 2.0,
+            memory_mib: 2 * GIB,
+            memory_max_mib: 8 * GIB,
+            disk_mib: 20 * GIB,
+        },
+    ),
+    (
+        "medium",
+        Size {
+            cores: 4.0,
+            memory_mib: 4 * GIB,
+            memory_max_mib: 16 * GIB,
+            disk_mib: 40 * GIB,
+        },
+    ),
+    (
+        "large",
+        Size {
+            cores: 8.0,
+            memory_mib: 8 * GIB,
+            memory_max_mib: 32 * GIB,
+            disk_mib: 80 * GIB,
+        },
+    ),
+];
+
+impl Size {
+    /// A size from its words: a named size (`small`, `medium`, `large`)
+    /// and then, comma-separated, any of `cores=N`, `memory=GIB`,
+    /// `memory-max=GIB` and `disk=GIB`, each changing that part of it
+    /// (`medium,disk=60`). With no name first, the parts change `base`.
+    /// Refused: an unknown word, and a size Daytona v2 would refuse
+    /// (linux-sandboxes cpu-cores, memory and storage; limits.md, Starter):
+    /// cores a multiple of 0.5 from 0.5 to 64, a memory guarantee of at
+    /// least 0.5 GiB and a limit no lower than it and no higher than
+    /// 128 GiB, a disk of 10 to 512 GiB.
+    pub fn parse(spec: &str, base: Size) -> Result<Size> {
+        let mut s = base;
+        for (n, item) in spec.split(',').map(str::trim).enumerate() {
+            let Some((k, v)) = item.split_once('=') else {
+                match SIZES.iter().find(|(name, _)| *name == item) {
+                    Some((_, named)) if n == 0 => s = *named,
+                    Some(_) => bail!("size {spec:?}: a named size ({item}) comes first"),
+                    None => bail!(
+                        "size {spec:?}: {item:?} is not a size: small, medium or large, then cores=N, memory=GIB, memory-max=GIB or disk=GIB"
+                    ),
+                }
+                continue;
+            };
+            let x: f64 = v
+                .trim()
+                .parse()
+                .ok()
+                .filter(|x: &f64| x.is_finite() && *x > 0.0)
+                .ok_or_else(|| Error(format!("size {spec:?}: {k}={v} is not a positive number")))?;
+            let mib = (x * GIB as f64).round() as u64;
+            match k.trim() {
+                "cores" => s.cores = x,
+                "memory" => s.memory_mib = mib,
+                "memory-max" => s.memory_max_mib = mib,
+                "disk" => s.disk_mib = mib,
+                other => bail!(
+                    "size {spec:?}: {other:?} is not part of a size (cores, memory, memory-max, disk)"
+                ),
+            }
+        }
+        if s.memory_max_mib < s.memory_mib {
+            s.memory_max_mib = s.memory_mib;
+        }
+        s.check(spec)?;
+        Ok(s)
+    }
+
+    fn check(&self, spec: &str) -> Result<()> {
+        let gib = |m: u64| m as f64 / GIB as f64;
+        if !(0.5..=64.0).contains(&self.cores) || (self.cores * 2.0).fract() != 0.0 {
+            bail!(
+                "size {spec:?}: {} cores - Daytona takes a multiple of 0.5 from 0.5 to 64",
+                self.cores
+            );
+        }
+        if self.memory_mib < GIB / 2 || self.memory_max_mib > 128 * GIB {
+            bail!(
+                "size {spec:?}: {} GiB of memory guaranteed, {} at most - Daytona takes at least 0.5 GiB and at most 128",
+                gib(self.memory_mib),
+                gib(self.memory_max_mib)
+            );
+        }
+        if !(10 * GIB..=512 * GIB).contains(&self.disk_mib) {
+            bail!(
+                "size {spec:?}: {} GiB of disk - Daytona takes 10 to 512",
+                gib(self.disk_mib)
+            );
+        }
+        Ok(())
+    }
+
+    /// The box's size for a new sandbox when none is asked for:
+    /// `CEL_SANDBOX_DAYTONA_SIZE` (the same words as `--size`), else small.
+    pub fn box_default() -> Result<Size> {
+        let small = SIZES[0].1;
+        match std::env::var("CEL_SANDBOX_DAYTONA_SIZE") {
+            Ok(v) if !v.trim().is_empty() => {
+                Size::parse(&v, small).map_err(|e| Error(format!("CEL_SANDBOX_DAYTONA_SIZE: {e}")))
+            }
+            _ => Ok(small),
+        }
+    }
+
+    /// `2 cores, 2/8 GiB memory, 20 GiB disk`.
+    pub fn words(&self) -> String {
+        let gib = |m: u64| m as f64 / GIB as f64;
+        format!(
+            "{} cores, {}/{} GiB memory, {} GiB disk",
+            self.cores,
+            gib(self.memory_mib),
+            gib(self.memory_max_mib),
+            gib(self.disk_mib)
+        )
+    }
 }
 
 /// A byte link to a program running in a sandbox: its stdin (`write`), its
@@ -68,7 +222,8 @@ pub struct Info {
     pub owner: Option<String>,
     /// `running`, `stopped`, or the provider's own word.
     pub state: String,
-    /// When the provider itself will destroy it (unix seconds), if it will.
+    /// When the provider itself will end it (unix seconds), if it will:
+    /// destroy it, or (an agent's on Daytona v2) stop it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<u64>,
     /// The provider's own word for its state, where `state` folds several
@@ -80,6 +235,10 @@ pub struct Info {
     /// product's image is checked against it (docs/agent-images.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Stopped by its provider at its own lifetime timeout (Daytona v2: the
+    /// plan's longest run), a limit this host set - not the owner's stop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lifetime_stop: bool,
 }
 
 /// What a destroy came to.
@@ -158,6 +317,14 @@ pub trait Provider {
     async fn status(&self, pid: &str) -> Result<Info>;
     /// Every sandbox carrying a Celestial label.
     async fn list(&self) -> Result<Vec<Info>>;
+    /// A recorded sandbox `list` left out, read on its own where a listing
+    /// may leave one out (a search, briefly stale after a change: Daytona
+    /// v2): Some while the provider still has it, None once it says it is
+    /// gone (not found, or deleted); an error is neither. Where the listing
+    /// is whole, one it leaves out is gone: None, nothing asked.
+    async fn unlisted(&self, _pid: &str) -> Result<Option<Info>> {
+        Ok(None)
+    }
     async fn exec(
         &self,
         pid: &str,
@@ -270,6 +437,8 @@ macro_rules! each {
 }
 
 impl Any {
+    /// A provider for a new sandbox. On `daytona` that is Daytona v2 when
+    /// its key (`DAYTONA_V2_API_KEY`) is configured, else v0.
     pub fn open(name: &str) -> Result<Any> {
         match name {
             "fake" => Ok(Any::Fake(Fake::open()?)),
@@ -277,6 +446,38 @@ impl Any {
             "daytona" => Ok(Any::Daytona(Daytona::open()?)),
             _ => bail!("unknown provider {name:?} (known: {})", NAMES.join(", ")),
         }
+    }
+
+    /// The provider a receipt's sandbox was made by, and on `daytona` the
+    /// API that made it (`api` in the receipt; none is v0, the only one
+    /// before v2): every later operation on the sandbox goes there.
+    pub fn of(r: &Receipt) -> Result<Any> {
+        match r.provider.as_str() {
+            "daytona" => Ok(Any::Daytona(Daytona::open_api(Api::of(r)?)?)),
+            name => Any::open(name),
+        }
+    }
+
+    /// One provider as the reaper lists it: a name, and on `daytona` the API.
+    pub fn open_at(name: &str, api: &str) -> Result<Any> {
+        match name {
+            "daytona" => Ok(Any::Daytona(Daytona::open_api(Api::parse(api)?)?)),
+            name => Any::open(name),
+        }
+    }
+
+    /// The API this provider speaks, where it has more than one: `v0` or
+    /// `v2` for Daytona, "" for any other.
+    pub fn api(&self) -> &'static str {
+        match self {
+            Any::Daytona(d) => d.ver().label(),
+            _ => "",
+        }
+    }
+
+    /// Whether this provider sets a sandbox's size at create (`Spec::size`).
+    pub fn sized(&self) -> bool {
+        matches!(self, Any::Daytona(d) if d.ver() == Api::V2)
     }
 
     pub fn name(&self) -> &'static str {
@@ -296,6 +497,9 @@ impl Any {
     }
     pub async fn list(&self) -> Result<Vec<Info>> {
         each!(self, p => within(p.name(), "list", deadline(), p.list()).await)
+    }
+    pub async fn unlisted(&self, pid: &str) -> Result<Option<Info>> {
+        each!(self, p => within(p.name(), "status", deadline(), p.unlisted(pid)).await)
     }
     /// The command's own `timeout` plus the normal deadline for the round trips.
     pub async fn exec(
@@ -411,6 +615,53 @@ pub fn check_path(path: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A size is a named one, then any part changed; Daytona's bounds hold.
+    #[test]
+    fn a_size_is_a_name_then_parts_within_daytonas_bounds() {
+        let small = SIZES[0].1;
+        assert_eq!(Size::parse("small", small).unwrap(), small);
+        let m = Size::parse("medium,disk=60", small).unwrap();
+        assert_eq!((m.cores, m.memory_mib, m.disk_mib), (4.0, 4096, 60 * 1024));
+        let c = Size::parse("cores=3.5,memory=1.5,memory-max=4", small).unwrap();
+        assert_eq!(
+            (c.cores, c.memory_mib, c.memory_max_mib, c.disk_mib),
+            (3.5, 1536, 4096, 20 * 1024)
+        );
+        // A guarantee above the limit raises the limit to it.
+        let g = Size::parse("memory=12", small).unwrap();
+        assert_eq!(g.memory_max_mib, 12 * 1024);
+        for bad in [
+            "huge",
+            "disk=60,large",
+            "cores=0.3",
+            "cores=65",
+            "cores=x",
+            "memory=0.25",
+            "memory-max=200",
+            "disk=5",
+            "disk=600",
+            "gpus=1",
+        ] {
+            assert!(Size::parse(bad, small).is_err(), "{bad} was taken");
+        }
+        assert_eq!(small.words(), "2 cores, 2/8 GiB memory, 20 GiB disk");
+    }
+
+    /// A Daytona receipt's later calls go to the API that made it: one with
+    /// no `api` (made before v2) is v0, whatever key is configured now.
+    #[test]
+    fn a_receipt_names_the_daytona_api_its_sandbox_lives_in() {
+        let mut r = crate::receipt::tests::sample("sbx-1");
+        r.provider = "daytona".into();
+        assert_eq!(Api::of(&r).unwrap(), Api::V0);
+        r.api = Some("v2".into());
+        assert_eq!(Api::of(&r).unwrap(), Api::V2);
+        r.api = Some("v9".into());
+        assert!(Api::of(&r).is_err());
+    }
+
     /// The reaper is the only code that destroys a sandbox.
     #[test]
     fn only_the_reaper_calls_destroy() {

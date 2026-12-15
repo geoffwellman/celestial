@@ -1,6 +1,13 @@
-//! THE `daytona` PROVIDER: daytona.io's HTTPS API (docs/sandboxes.md
-//! "Daytona"), the platform API at `DAYTONA_API_URL` (default
-//! https://app.daytona.io/api) and each sandbox's toolbox API at
+//! THE `daytona` PROVIDER, in two APIs (docs/sandboxes.md "Daytona"). A new
+//! sandbox is made through Daytona v2 (api.daytona.com; [`v2`]) when its key,
+//! `DAYTONA_V2_API_KEY`, is configured, else through v0 (daytona.io), and its
+//! receipt records which (`api`); every later operation on it goes to that
+//! API ([`Api::of`]), so a v0 sandbox alive when v2's key arrives keeps
+//! working until it ends. The two share this file's HTTP (curl, the key on
+//! stdin), its deadlines, retries, ssh and running-time meter.
+//!
+//! V0 is daytona.io's HTTPS API: the platform API at `DAYTONA_API_URL`
+//! (default https://app.daytona.io/api) and each sandbox's toolbox API at
 //! `{toolboxProxyUrl}/{sandbox id}`. Endpoints, pinned from the published
 //! OpenAPI documents (https://www.daytona.io/docs/openapi.json and
 //! https://www.daytona.io/docs/toolbox-openapi.json, read 2026-12-03) and
@@ -74,8 +81,11 @@ use crate::provider::{
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
-/// `cel sandbox image push --provider daytona`: the agent snapshot.
+/// `cel sandbox image push --provider daytona`: the agent snapshot (v0), the
+/// agent image (v2).
 pub mod image;
+/// The v2 API's half of the adapter: api.daytona.com.
+mod v2;
 
 pub const API_URL: &str = "https://app.daytona.io/api";
 /// Published prices (https://www.daytona.io/pricing, read 2026-12-03), USD
@@ -142,49 +152,170 @@ impl std::fmt::Debug for Key {
 }
 
 pub struct Daytona {
+    ver: Api,
     api: String,
     key: Key,
-    /// The agent snapshot's size (`image push`): vCPUs and GiB of memory.
+    /// The agent snapshot's size (`image push`, v0): vCPUs and GiB of memory.
     vcpus: u64,
     memory_gib: u64,
     image: Option<String>,
     region: Option<String>,
 }
 
-/// The lifecycle unit's key file, where the owner puts `DAYTONA_API_KEY`.
+/// Which of Daytona's two APIs: v0 (daytona.io, `app.daytona.io/api`) or v2
+/// (`api.daytona.com`). Each has its own key, its own URL, its own agent
+/// image and its own region names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    V0,
+    V2,
+}
+
+impl Api {
+    pub const ALL: [Api; 2] = [Api::V0, Api::V2];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Api::V0 => "v0",
+            Api::V2 => "v2",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Api> {
+        match s {
+            "v0" => Ok(Api::V0),
+            "v2" => Ok(Api::V2),
+            _ => bail!("{s:?} is not a Daytona API (v0 or v2)"),
+        }
+    }
+
+    /// The API a receipt's sandbox was made through: its `api`, and v0 for
+    /// one recorded before there was a choice.
+    pub fn of(r: &crate::receipt::Receipt) -> Result<Api> {
+        r.api.as_deref().map_or(Ok(Api::V0), Api::parse)
+    }
+
+    /// Where the owner puts its key: a line of the lifecycle unit's key file.
+    pub fn key_var(self) -> &'static str {
+        match self {
+            Api::V0 => "DAYTONA_API_KEY",
+            Api::V2 => "DAYTONA_V2_API_KEY",
+        }
+    }
+
+    fn url_var(self) -> &'static str {
+        match self {
+            Api::V0 => "DAYTONA_API_URL",
+            Api::V2 => "DAYTONA_V2_API_URL",
+        }
+    }
+
+    fn default_url(self) -> &'static str {
+        match self {
+            Api::V0 => API_URL,
+            Api::V2 => v2::API_URL,
+        }
+    }
+
+    /// The image every new sandbox of this API boots, when set: a v0
+    /// snapshot, a v2 image (name or id).
+    pub fn image_var(self) -> &'static str {
+        match self {
+            Api::V0 => "CEL_SANDBOX_DAYTONA_IMAGE",
+            Api::V2 => "CEL_SANDBOX_DAYTONA_V2_IMAGE",
+        }
+    }
+
+    fn region_var(self) -> &'static str {
+        match self {
+            Api::V0 => "CEL_SANDBOX_DAYTONA_REGION",
+            Api::V2 => "CEL_SANDBOX_DAYTONA_V2_REGION",
+        }
+    }
+
+    /// Its base URL as this host would call it: the URL variable, else
+    /// Daytona's own.
+    pub fn url(self) -> String {
+        std::env::var(self.url_var())
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.default_url().into())
+            .trim_end_matches('/')
+            .to_string()
+    }
+}
+
+/// The lifecycle unit's key file, where the owner puts `DAYTONA_API_KEY`
+/// and `DAYTONA_V2_API_KEY`.
 pub fn key_file() -> PathBuf {
     paths::keys().join("lifecycle.env")
 }
 
-/// `DAYTONA_API_KEY` from the environment (the lifecycle unit's
-/// EnvironmentFile), else from that same file.
-fn find_key() -> Result<Option<String>> {
-    if let Some(k) = std::env::var("DAYTONA_API_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
-    {
+/// The API's key from the environment (the lifecycle unit's
+/// EnvironmentFile), else from that same file, read as systemd reads it for
+/// the unit: of the lines `VAR=value` (blanks around the value and one pair
+/// of quotes taken off), the last one wins - an empty last one leaves no key.
+/// `cel doctor` reads it the same way (lib/doctor.sh). A key file that
+/// exists but cannot be read is an error, never taken for no key.
+fn find_key(api: Api) -> Result<Option<String>> {
+    let var = api.key_var();
+    if let Some(k) = std::env::var(var).ok().filter(|k| !k.is_empty()) {
         return Ok(Some(k));
     }
     let text = match fs::read_to_string(key_file()) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => bail!("cannot read the lifecycle unit's key file: {}", e.kind()),
+        Err(e) => bail!(
+            "cannot read the lifecycle unit's key file {}: {}",
+            key_file().display(),
+            e.kind()
+        ),
     };
-    Ok(text.lines().find_map(|l| {
-        let v = l.trim().strip_prefix("DAYTONA_API_KEY=")?.trim();
-        let v = v
-            .strip_prefix('"')
-            .and_then(|x| x.strip_suffix('"'))
-            .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
-            .unwrap_or(v);
-        (!v.is_empty()).then(|| v.to_string())
-    }))
+    Ok(key_in(&text, var))
 }
 
-/// Whether a Daytona key is configured: the reaper looks at Daytona then,
-/// receipts or not, so a sandbox nobody recorded is still seen.
-pub fn configured() -> bool {
-    matches!(find_key(), Ok(Some(_)))
+/// `var`'s value in a key file's text: the last line that sets it wins.
+fn key_in(text: &str, var: &str) -> Option<String> {
+    let prefix = format!("{var}=");
+    let v = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(prefix.as_str()))
+        .next_back()?
+        .trim();
+    let v = v
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+        .unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Whether this API's key is configured; an error when the key file cannot
+/// be read.
+pub fn configured_api(api: Api) -> Result<bool> {
+    Ok(find_key(api)?.is_some())
+}
+
+/// Whether a Daytona key is configured, of either API: the reaper looks at
+/// each API that has one, receipts or not, so a sandbox nobody recorded is
+/// still seen.
+pub fn configured() -> Result<bool> {
+    for api in Api::ALL {
+        if configured_api(api)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The API a new sandbox is made through: v2 once its key is configured,
+/// else v0. An unreadable key file is an error, never taken for v0.
+pub fn new_api() -> Result<Api> {
+    Ok(if configured_api(Api::V2)? {
+        Api::V2
+    } else {
+        Api::V0
+    })
 }
 
 fn env_num<T: std::str::FromStr>(k: &str, d: T) -> T {
@@ -245,6 +376,7 @@ fn info_of(v: &Value) -> Info {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(String::from),
+        lifetime_stop: false,
     }
 }
 
@@ -357,7 +489,7 @@ fn ssh_args(
     known: &str,
     host: &str,
     port: u16,
-    token: &str,
+    user: &str,
     tty: bool,
     remote: String,
 ) -> Vec<String> {
@@ -383,7 +515,7 @@ fn ssh_args(
         "-p".to_string(),
         port.to_string(),
         if tty { "-t" } else { "-T" }.to_string(),
-        format!("{token}@{host}"),
+        format!("{user}@{host}"),
         "--".to_string(),
         remote,
     ]);
@@ -509,11 +641,22 @@ fn error_text(st: u16, b: &[u8]) -> String {
 }
 
 impl Daytona {
+    /// The adapter for a new sandbox: the API [`new_api`] names.
     pub fn open() -> Result<Daytona> {
-        let Some(key) = find_key()? else {
+        Daytona::open_api(new_api()?)
+    }
+
+    /// The adapter for one API, with that API's key, URL, image and region.
+    pub fn open_api(ver: Api) -> Result<Daytona> {
+        let var = ver.key_var();
+        let Some(key) = find_key(ver)? else {
             bail!(
-                "no DAYTONA_API_KEY: the owner puts it in {} (the lifecycle unit's key file)",
-                key_file().display()
+                "no {var}: the owner puts it in {} (the lifecycle unit's key file){}",
+                key_file().display(),
+                match ver {
+                    Api::V0 => "",
+                    Api::V2 => " - this sandbox was made through Daytona v2",
+                }
             );
         };
         // It goes into a curl config line between double quotes.
@@ -521,31 +664,32 @@ impl Daytona {
             .bytes()
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
         {
-            bail!("DAYTONA_API_KEY has characters an API key never has");
+            bail!("{var} has characters an API key never has");
         }
-        let api = std::env::var("DAYTONA_API_URL")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| API_URL.into())
-            .trim_end_matches('/')
-            .to_string();
+        let api = ver.url();
         if !boxconfig::secure_url(&api) {
-            bail!("DAYTONA_API_URL must be https (or http to this machine's loopback): {api}");
+            bail!(
+                "{} must be https (or http to this machine's loopback): {api}",
+                ver.url_var()
+            );
         }
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         Ok(Daytona {
+            ver,
             api,
             key: Key(key),
             vcpus: env_num("CEL_SANDBOX_DAYTONA_CORES", 2u64).max(1),
             memory_gib: env_num("CEL_SANDBOX_DAYTONA_MEMORY_MIB", 4096u64)
                 .div_ceil(1024)
                 .max(1),
-            image: std::env::var("CEL_SANDBOX_DAYTONA_IMAGE")
-                .ok()
-                .filter(|v| !v.is_empty()),
-            region: std::env::var("CEL_SANDBOX_DAYTONA_REGION")
-                .ok()
-                .filter(|v| !v.is_empty()),
+            image: var(ver.image_var()),
+            region: var(ver.region_var()),
         })
+    }
+
+    /// The API this adapter speaks.
+    pub fn ver(&self) -> Api {
+        self.ver
     }
 
     /// One curl run: the answer's status and body (at most `limit` bytes).
@@ -1116,21 +1260,39 @@ impl Daytona {
         })
     }
 
-    /// The running-time meter: what this sandbox has cost over all its runs.
-    /// daytona.io reports a sandbox's state but not when its runs began or
-    /// ended, so a run is timed from what Celestial sees: it starts when the
-    /// sandbox is first seen running (at its creation, or at the last
-    /// reading that saw it not running), and ends at the reading that sees it
-    /// stopped (at its `updatedAt`, the stop, when that falls inside the
-    /// run). Every gap between readings counts as running, so it errs high.
-    fn meter(&self, pid: &str, v: &Value, now: u64) -> Result<f64> {
-        let rate = usd_per_sec(v);
+    /// [`Daytona::meter`] read off a v0 sandbox: its size, its state, its
+    /// creation and its last update (the stop, when it is stopped).
+    fn meter_v0(&self, pid: &str, v: &Value, now: u64) -> Result<f64> {
+        let at = |k: &str| v[k].as_str().and_then(util::rfc3339);
         let running = !NOT_RUNNING.contains(&v["state"].as_str().unwrap_or_default());
-        let created = v["createdAt"]
-            .as_str()
-            .and_then(util::rfc3339)
-            .unwrap_or(now)
-            .min(now);
+        self.meter(
+            pid,
+            usd_per_sec(v),
+            running,
+            at("createdAt"),
+            at("updatedAt"),
+            now,
+        )
+    }
+
+    /// The running-time meter: what this sandbox has cost over all its runs,
+    /// at `rate` USD a second. Daytona reports a sandbox's state, but v0
+    /// not when its runs began or ended, so a run is timed from what
+    /// Celestial sees: it starts when the sandbox is first seen running (at
+    /// its creation, or at the last reading that saw it not running), and
+    /// ends at the reading that sees it stopped (at `ended`, the stop as
+    /// Daytona dates it, when that falls inside the run). Every gap between
+    /// readings counts as running, so it errs high.
+    fn meter(
+        &self,
+        pid: &str,
+        rate: f64,
+        running: bool,
+        created: Option<u64>,
+        ended: Option<u64>,
+        now: u64,
+    ) -> Result<f64> {
+        let created = created.unwrap_or(now).min(now);
         let dir = paths::meters();
         fs::create_dir_all(&dir)?;
         let name: String = pid
@@ -1162,11 +1324,7 @@ impl Daytona {
             banked + now.saturating_sub(s) as f64 * rate
         } else {
             if let Some(s) = run_start.take() {
-                let end = v["updatedAt"]
-                    .as_str()
-                    .and_then(util::rfc3339)
-                    .filter(|&e| e >= s && e <= now)
-                    .unwrap_or(now);
+                let end = ended.filter(|&e| e >= s && e <= now).unwrap_or(now);
                 banked += end.saturating_sub(s) as f64 * rate;
             }
             banked
@@ -1195,6 +1353,51 @@ impl Daytona {
             bail!("nothing to run");
         }
         let until = Instant::now() + deadline();
+        let (user, host, port) = match self.ver {
+            Api::V0 => self.v0_ssh_access(pid, until).await?,
+            Api::V2 => self.v2_ssh_access(pid, until).await?,
+        };
+        // Our own known_hosts, in a folder of the host's alone.
+        let dir = paths::root().join("ssh");
+        fs::create_dir_all(&dir)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let known = dir.join("known_hosts");
+        let known = known
+            .to_str()
+            .filter(|k| !k.bytes().any(|b| b.is_ascii_whitespace() || b == b'"'))
+            .ok_or_else(|| {
+                Error(format!(
+                    "{} cannot be an ssh option (spaces or quotes)",
+                    known.display()
+                ))
+            })?;
+        let ssh = std::env::var("CEL_SANDBOX_SSH")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "ssh".into());
+        let mut c = tokio::process::Command::new(&ssh);
+        c.args(ssh_args(
+            known,
+            &host,
+            port,
+            &user,
+            tty,
+            remote_command(argv, workdir),
+        ))
+        // No agent to offer keys from, and no provider key in its env.
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove(Api::V0.key_var())
+        .env_remove(Api::V2.key_var());
+        Ok((c, format!("{host}:{port}")))
+    }
+
+    /// v0's gateway: a token minted for this session (`POST
+    /// /sandbox/{id}/ssh-access`, one minute), the ssh user name, and the
+    /// gateway its `sshCommand` names.
+    async fn v0_ssh_access(&self, pid: &str, until: Instant) -> Result<(String, String, u16)> {
         let v = self.sandbox(pid, until).await?;
         let st = v["state"].as_str().unwrap_or_default();
         if st != "started" {
@@ -1222,40 +1425,7 @@ impl Daytona {
             bail!("daytona minted no usable SSH token for sandbox {pid}");
         }
         let (host, port) = ssh_target(a["sshCommand"].as_str().unwrap_or_default(), token)?;
-        // Our own known_hosts, in a folder of the host's alone.
-        let dir = paths::root().join("ssh");
-        fs::create_dir_all(&dir)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
-        let known = dir.join("known_hosts");
-        let known = known
-            .to_str()
-            .filter(|k| !k.bytes().any(|b| b.is_ascii_whitespace() || b == b'"'))
-            .ok_or_else(|| {
-                Error(format!(
-                    "{} cannot be an ssh option (spaces or quotes)",
-                    known.display()
-                ))
-            })?;
-        let ssh = std::env::var("CEL_SANDBOX_SSH")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "ssh".into());
-        let mut c = tokio::process::Command::new(&ssh);
-        c.args(ssh_args(
-            known,
-            &host,
-            port,
-            token,
-            tty,
-            remote_command(argv, workdir),
-        ))
-        // No agent to offer keys from, and no provider key in its env.
-        .env_remove("SSH_AUTH_SOCK")
-        .env_remove("DAYTONA_API_KEY");
-        Ok((c, format!("{host}:{port}")))
+        Ok((token.to_string(), host, port))
     }
 }
 
@@ -1277,6 +1447,9 @@ impl Provider for Daytona {
     }
 
     async fn create(&self, spec: &Spec) -> Result<String> {
+        if self.ver == Api::V2 {
+            return self.v2_create(spec).await;
+        }
         let t0 = Instant::now();
         let until = t0 + deadline();
         let idle = if spec.idle_secs > 0 {
@@ -1403,6 +1576,9 @@ impl Provider for Daytona {
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {
+        if self.ver == Api::V2 {
+            return self.v2_resolve(cel_id).await;
+        }
         let until = Instant::now() + deadline();
         let (st, b) = self
             .http(
@@ -1426,11 +1602,26 @@ impl Provider for Daytona {
     }
 
     async fn status(&self, pid: &str) -> Result<Info> {
+        if self.ver == Api::V2 {
+            return self.v2_status(pid).await;
+        }
         let v = self.sandbox(pid, Instant::now() + deadline()).await?;
         Ok(info_of(&v))
     }
 
+    /// v0 lists everything (`includeErroredDeleted`): one left out is gone.
+    /// v2 lists by search, which may be stale: read on its own.
+    async fn unlisted(&self, pid: &str) -> Result<Option<Info>> {
+        if self.ver == Api::V2 {
+            return self.v2_unlisted(pid).await;
+        }
+        Ok(None)
+    }
+
     async fn list(&self) -> Result<Vec<Info>> {
+        if self.ver == Api::V2 {
+            return self.v2_list().await;
+        }
         let until = Instant::now() + deadline();
         let mut out = Vec::new();
         let mut cursor = String::new();
@@ -1461,6 +1652,9 @@ impl Provider for Daytona {
         workdir: &str,
         timeout: Duration,
     ) -> Result<ExecOut> {
+        if self.ver == Api::V2 {
+            return self.v2_exec(pid, argv, workdir, timeout).await;
+        }
         check_path(workdir)?;
         if argv.is_empty() {
             bail!("nothing to run");
@@ -1482,6 +1676,9 @@ impl Provider for Daytona {
     }
 
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
+        if self.ver == Api::V2 {
+            return self.v2_put(pid, path, data, mode).await;
+        }
         check_path(path)?;
         let until = Instant::now() + deadline();
         let tb = self.toolbox(pid, until).await?;
@@ -1514,6 +1711,9 @@ impl Provider for Daytona {
     }
 
     async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        if self.ver == Api::V2 {
+            return self.v2_get(pid, path, max).await;
+        }
         check_path(path)?;
         let until = Instant::now() + deadline();
         let tb = self.toolbox(pid, until).await?;
@@ -1557,10 +1757,16 @@ impl Provider for Daytona {
     }
 
     async fn stop(&self, pid: &str) -> Result<()> {
+        if self.ver == Api::V2 {
+            return self.v2_stop(pid).await;
+        }
         self.change(pid, "stop", "stopped").await
     }
 
     async fn resume(&self, pid: &str) -> Result<()> {
+        if self.ver == Api::V2 {
+            return self.v2_resume(pid).await;
+        }
         self.change(pid, "start", "started").await
     }
 
@@ -1569,6 +1775,9 @@ impl Provider for Daytona {
     /// DELETE is asked again with pauses, for half the deadline, then
     /// Pending: the reaper asks again on a later pass.
     async fn destroy(&self, pid: &str) -> Result<Destroyed> {
+        if self.ver == Api::V2 {
+            return self.v2_destroy(pid).await;
+        }
         let until = Instant::now() + deadline() / 2;
         let path = format!("/sandbox/{}", q(pid));
         let mut pause = Duration::from_millis(500);
@@ -1602,9 +1811,12 @@ impl Provider for Daytona {
     }
 
     async fn cost(&self, pid: &str) -> Result<Cost> {
+        if self.ver == Api::V2 {
+            return self.v2_cost(pid).await;
+        }
         let v = self.sandbox(pid, Instant::now() + deadline()).await?;
         Ok(Cost {
-            usd: self.meter(pid, &v, util::now())?,
+            usd: self.meter_v0(pid, &v, util::now())?,
             usd_per_sec: usd_per_sec(&v),
         })
     }
@@ -1612,6 +1824,9 @@ impl Provider for Daytona {
     /// `POST /sandbox/{id}/last-activity`: daytona.io's auto-stop counts
     /// from the sandbox's last activity, which this sets to now.
     async fn refresh_activity(&self, pid: &str) -> Result<()> {
+        if self.ver == Api::V2 {
+            return self.v2_refresh_activity(pid).await;
+        }
         let path = format!("/sandbox/{}/last-activity", q(pid));
         self.api(
             "POST",
@@ -1627,6 +1842,9 @@ impl Provider for Daytona {
     /// `POST /sandbox/{id}/ttl/{minutes}`: its wall-clock TTL runs out at
     /// `at`, a minute from now at the soonest (whole minutes, rounded up).
     async fn set_end(&self, pid: &str, at: u64) -> Result<()> {
+        if self.ver == Api::V2 {
+            return self.v2_set_end(pid, at).await;
+        }
         let mins = minutes(at.saturating_sub(util::now())).max(1);
         let path = format!("/sandbox/{}/ttl/{mins}", q(pid));
         self.api(
@@ -1644,6 +1862,9 @@ impl Provider for Daytona {
     /// since `since`. A start at its dashboard is a user's with no API key;
     /// this host's own (and any agent's) carry the API key.
     async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {
+        if self.ver == Api::V2 {
+            return self.v2_last_start(pid, since).await;
+        }
         let until = Instant::now() + deadline();
         let v = self.sandbox(pid, until).await?;
         let Some(org) = v["organizationId"].as_str().filter(|o| !o.is_empty()) else {
@@ -1689,6 +1910,9 @@ fn fields(items: &[Value]) -> Vec<String> {
 /// label value, no environment). It makes, changes and spends nothing.
 pub async fn check() -> Result<Value> {
     let d = Daytona::open()?;
+    if d.ver == Api::V2 {
+        return v2::check(&d).await;
+    }
     let until = Instant::now() + deadline();
     let key = d
         .api("GET", "/api-keys/current", None, Retry::Safe, until)
@@ -1901,6 +2125,7 @@ mod tests {
 
     fn dt() -> Daytona {
         Daytona {
+            ver: Api::V0,
             api: API_URL.into(),
             key: Key("k".into()),
             vcpus: 1,
@@ -1920,18 +2145,18 @@ mod tests {
             "createdAt": "2026-12-01T00:00:00.000Z", "updatedAt": "2026-12-01T00:00:00.000Z"});
         let rate = usd_per_sec(&v);
         // First seen running: timed from its creation.
-        assert!((dt.meter("sbx_a", &v, t0 + 100).unwrap() - 100.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_a", &v, t0 + 100).unwrap() - 100.0 * rate).abs() < 1e-9);
         // Seen stopped later: the run ends at the stop (updatedAt).
         v["state"] = json!("stopped");
         v["updatedAt"] = json!("2026-12-01T00:05:00Z");
-        assert!((dt.meter("sbx_a", &v, t0 + 9_999).unwrap() - 300.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_a", &v, t0 + 9_999).unwrap() - 300.0 * rate).abs() < 1e-9);
         // Stopped and seen again: nothing more.
-        assert!((dt.meter("sbx_a", &v, t0 + 10_500).unwrap() - 300.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_a", &v, t0 + 10_500).unwrap() - 300.0 * rate).abs() < 1e-9);
         // Running again: timed from the last reading that saw it stopped.
         v["state"] = json!("started");
         v["updatedAt"] = json!("2026-12-01T03:00:00Z");
         assert!(
-            (dt.meter("sbx_a", &v, t0 + 10_600).unwrap() - (300.0 + 100.0) * rate).abs() < 1e-9
+            (dt.meter_v0("sbx_a", &v, t0 + 10_600).unwrap() - (300.0 + 100.0) * rate).abs() < 1e-9
         );
         fs::remove_dir_all(d).unwrap();
     }
@@ -1945,11 +2170,25 @@ mod tests {
         let mut v = json!({"cpu": 1, "memory": 1, "state": "starting",
             "createdAt": "2026-12-01T00:00:00Z"});
         let rate = usd_per_sec(&v);
-        assert!((dt.meter("sbx_b", &v, t0 + 60).unwrap() - 60.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_b", &v, t0 + 60).unwrap() - 60.0 * rate).abs() < 1e-9);
         v["state"] = json!("stopped");
         v["updatedAt"] = json!("garbage");
-        assert!((dt.meter("sbx_b", &v, t0 + 600).unwrap() - 600.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_b", &v, t0 + 600).unwrap() - 600.0 * rate).abs() < 1e-9);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    /// As systemd reads the unit's EnvironmentFile: the last line setting a
+    /// key wins, an empty last line leaves none, quotes come off.
+    #[test]
+    fn the_last_key_line_wins_as_for_the_unit() {
+        let t = "DAYTONA_API_KEY=old\nDAYTONA_V2_API_KEY=\"first\"\n# DAYTONA_V2_API_KEY=commented\nDAYTONA_V2_API_KEY='second'\n";
+        assert_eq!(key_in(t, "DAYTONA_V2_API_KEY").as_deref(), Some("second"));
+        assert_eq!(key_in(t, "DAYTONA_API_KEY").as_deref(), Some("old"));
+        assert_eq!(
+            key_in("DAYTONA_API_KEY=a\nDAYTONA_API_KEY=\n", "DAYTONA_API_KEY"),
+            None
+        );
+        assert_eq!(key_in("X=1\n", "DAYTONA_API_KEY"), None);
     }
 
     #[test]

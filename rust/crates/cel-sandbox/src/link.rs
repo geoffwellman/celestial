@@ -151,7 +151,7 @@ async fn ready(p: &Any, pid: &str) -> Result<()> {
 
 /// One link, from opening to its end; why it ended.
 async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!("sandbox {id} has no provider id yet");
     };
@@ -358,6 +358,8 @@ mod tests {
             workspace: "-".into(),
             provider: "fake".into(),
             provider_id: Some("fake-sbx-1-a".into()),
+            api: None,
+            size: None,
             purpose: "job".into(),
             requester: None,
             state: State::Running,

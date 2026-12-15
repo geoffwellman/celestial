@@ -1092,12 +1092,20 @@ pub fn owner_stopped(r: &Receipt) -> bool {
     r.life.stopped_by == "owner" || r.life.provider_stop.is_some()
 }
 
-/// How the owner resumes a sandbox of `provider` that he stopped: at
-/// Daytona's dashboard (the one authoritative way: agents hold its API
-/// key, never his login), else from his own terminal.
-pub fn owner_resume_how(id: &str, provider: &str) -> String {
-    let shell = format!("cel sandbox resume {id} --owner, from his own terminal");
-    if provider == "daytona" {
+/// Is a start at its provider's dashboard known for the owner's resume: a
+/// Daytona v0 sandbox's, whose audit log a project key reads. On Daytona v2
+/// it is not (its audit log is closed to the key Celestial holds), so the
+/// owner resumes from his own terminal there.
+pub fn dashboard_resumes(r: &Receipt) -> bool {
+    r.provider == "daytona" && r.api.as_deref().unwrap_or("v0") == "v0"
+}
+
+/// How the owner resumes sandbox `r` that he stopped: at Daytona v0's
+/// dashboard (agents hold its API key, never his login) or from his own
+/// terminal; elsewhere, Daytona v2 included, from his own terminal alone.
+pub fn owner_resume_how(r: &Receipt) -> String {
+    let shell = format!("cel sandbox resume {} --owner, from his own terminal", r.id);
+    if dashboard_resumes(r) {
         format!("press Start for it in the Daytona dashboard (or {shell})")
     } else {
         shell
@@ -1113,7 +1121,7 @@ pub fn owner_stop_text(r: &Receipt) -> String {
     };
     format!(
         "sandbox {id} was stopped by the owner ({how}): it stays stopped until the owner resumes it - {}",
-        owner_resume_how(id, &r.provider)
+        owner_resume_how(r)
     )
 }
 
@@ -1127,7 +1135,7 @@ pub fn provider_start_text(r: &Receipt) -> String {
         .provider_start
         .as_ref()
         .map_or(("its provider", ""), |s| (s.by.as_str(), s.why.as_str()));
-    let dashboard = if r.provider == "daytona" {
+    let dashboard = if dashboard_resumes(r) {
         "stop and start it again in the Daytona dashboard, or "
     } else {
         ""
@@ -1385,7 +1393,7 @@ pub async fn wake(id: &str, by: &str) -> Result<Receipt> {
     if r.caps.max_usd > 0.0 && crate::ledger::spent(id)? >= r.caps.max_usd {
         bail!("sandbox {id} is at its cap and stays stopped");
     }
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(&r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!("sandbox {id} has no provider id");
     };
@@ -1436,7 +1444,7 @@ fn tell_owner_stopped(r: &Receipt) {
     if r.life.stop_mail_told == stop {
         return;
     }
-    let how = if r.provider == "daytona" {
+    let how = if dashboard_resumes(r) {
         "resume it in the Daytona dashboard".to_string()
     } else {
         format!(
@@ -1774,6 +1782,25 @@ mod tests {
         assert!(!ready(&r), "already recorded");
     }
 
+    /// The dashboard is offered for a resume only on Daytona v0; a v2
+    /// sandbox's owner resumes from his own terminal, and local-docker's too.
+    #[test]
+    fn the_dashboard_is_named_only_for_a_v0_sandbox() {
+        let mut r = sample("sbx-d");
+        r.provider = "daytona".into();
+        r.api = None;
+        assert!(owner_resume_how(&r).contains("Daytona dashboard"));
+        r.api = Some("v0".into());
+        assert!(owner_resume_how(&r).contains("Daytona dashboard"));
+        r.api = Some("v2".into());
+        let how = owner_resume_how(&r);
+        assert!(!how.contains("dashboard"), "{how}");
+        assert!(how.contains("cel sandbox resume sbx-d --owner"), "{how}");
+        r.provider = "local-docker".into();
+        r.api = None;
+        assert!(!owner_resume_how(&r).contains("dashboard"));
+    }
+
     /// An owner's stop that lands after a caller looked (`cel box offload`'s
     /// check, a mail wake) is still his: resume reads the receipt again
     /// under its claim and refuses, the sandbox stays stopped at its
@@ -1800,6 +1827,8 @@ mod tests {
                 env: Vec::new(),
                 ttl_secs: 0,
                 idle_secs: 0,
+                size: None,
+                keep: true,
             }))
             .unwrap();
         rt.block_on(p.stop(&pid)).unwrap();

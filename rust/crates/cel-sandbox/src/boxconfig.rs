@@ -42,12 +42,18 @@ pub fn secure_url(u: &str) -> bool {
     }
 }
 
-/// The host of an http(s) URL, lowercased, without port; None if it has none.
+/// The host of an http(s) URL, lowercased, without port; None if it has
+/// none, or when its authority carries user information (`user@host`): curl
+/// would go to the host after the `@`, so `http://127.0.0.1@evil.example/`
+/// is never taken for loopback.
 pub fn url_host(u: &str) -> Option<String> {
     let rest = u
         .strip_prefix("https://")
         .or_else(|| u.strip_prefix("http://"))?;
     let auth = rest.split(['/', '?', '#']).next()?;
+    if auth.contains('@') {
+        return None;
+    }
     let host = if let Some(v6) = auth.strip_prefix('[') {
         v6.split(']').next()?
     } else {
@@ -107,5 +113,20 @@ mod tests {
         assert_eq!(lookup(t, "sandbox", "channel"), None);
         assert_eq!(lookup(t, "nope", "key"), None);
         assert_eq!(lookup("sandbox:\n  x: null\n", "sandbox", "x"), None);
+    }
+
+    /// curl goes to the host after `@`: such a URL is never loopback, so
+    /// never allowed over plain http.
+    #[test]
+    fn user_information_never_makes_a_url_loopback() {
+        assert!(secure_url("http://127.0.0.1:8080/api"));
+        assert!(secure_url("https://api.daytona.com"));
+        assert!(!secure_url(concat!(
+            "http://127.0.0.1:x",
+            "@evil.example/api"
+        )));
+        assert!(!secure_url("http://localhost@evil.example"));
+        assert!(!secure_url("http://evil.example"));
+        assert_eq!(url_host(concat!("https://u:p", "@api.daytona.com/x")), None);
     }
 }

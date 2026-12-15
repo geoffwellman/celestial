@@ -100,19 +100,39 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
-/// The providers a pass looks at: those named by a receipt, plus
-/// `local-docker` when its socket exists, `daytona` when its key is
-/// configured, and `fake` when it is configured.
-fn providers(receipts: &[Receipt]) -> BTreeSet<String> {
-    let mut s: BTreeSet<String> = receipts.iter().map(|r| r.provider.clone()).collect();
+/// Where a receipt's sandbox lives: its provider, and on `daytona` the API
+/// that made it (`v0` for a receipt from before there was a choice); ""
+/// for a provider with one API.
+fn place(r: &Receipt) -> (String, String) {
+    let api = match r.provider.as_str() {
+        "daytona" => r.api.clone().unwrap_or_else(|| "v0".into()),
+        _ => String::new(),
+    };
+    (r.provider.clone(), api)
+}
+
+/// The providers a pass looks at, each Daytona API apart: those a live
+/// receipt names (a destroyed one needs nothing more, so a Daytona API whose
+/// key was taken out once its last sandbox ended is not asked for), plus
+/// `local-docker` when its socket exists, each Daytona API whose key is
+/// configured - or whose key file cannot be read, so that is reported - and
+/// `fake` when it is configured.
+fn providers(receipts: &[Receipt]) -> BTreeSet<(String, String)> {
+    let mut s: BTreeSet<(String, String)> = receipts
+        .iter()
+        .filter(|r| r.state.live())
+        .map(place)
+        .collect();
     if crate::docker::socket_path().exists() {
-        s.insert("local-docker".into());
+        s.insert(("local-docker".into(), String::new()));
     }
-    if crate::daytona::configured() {
-        s.insert("daytona".into());
+    for api in crate::daytona::Api::ALL {
+        if !matches!(crate::daytona::configured_api(api), Ok(false)) {
+            s.insert(("daytona".into(), api.label().into()));
+        }
     }
     if std::env::var_os("CEL_SANDBOX_FAKE_DIR").is_some_and(|v| !v.is_empty()) {
-        s.insert("fake".into());
+        s.insert(("fake".into(), String::new()));
     }
     s
 }
@@ -142,8 +162,9 @@ pub async fn pass(opts: &Opts) -> Report {
         .collect();
     let now = util::now();
 
-    for name in providers(&receipts) {
-        let p = match Any::open(&name) {
+    for (name, api) in providers(&receipts) {
+        let at = (name.clone(), api.clone());
+        let p = match Any::open_at(&name, &api) {
             Ok(p) => p,
             Err(e) => {
                 rep.errors.push(e.0);
@@ -153,8 +174,13 @@ pub async fn pass(opts: &Opts) -> Report {
         let listing: Vec<Info> = match p.list().await {
             Ok(l) => l,
             Err(e) => {
+                let shown = if api.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} {api}")
+                };
                 rep.errors
-                    .push(format!("{e} - nothing on {name} was judged this pass"));
+                    .push(format!("{e} - nothing on {shown} was judged this pass"));
                 continue;
             }
         };
@@ -177,7 +203,7 @@ pub async fn pass(opts: &Opts) -> Report {
                 .cel_id
                 .as_deref()
                 .and_then(|c| receipt::load(c).ok())
-                .filter(|r| r.provider == name);
+                .filter(|r| place(r) == at);
             match rec {
                 Some(r) if r.state.live() => {}
                 // Still listed while the provider takes it down.
@@ -231,10 +257,7 @@ pub async fn pass(opts: &Opts) -> Report {
             }
         }
 
-        for r in receipts
-            .iter()
-            .filter(|r| r.provider == name && r.state.live())
-        {
+        for r in receipts.iter().filter(|r| place(r) == at && r.state.live()) {
             if let Err(e) = judge(&p, r, &listing, now, &mut rep).await {
                 rep.errors.push(format!("{}: {e}", r.id));
             }
@@ -284,10 +307,35 @@ fn pending(name: &str, r: &Receipt, i: &Info, now: u64, rep: &mut Report) {
 }
 
 async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Report) -> Result<()> {
-    let found = listing.iter().find(|i| {
+    let read;
+    let found = match listing.iter().find(|i| {
         r.provider_id.as_deref() == Some(i.provider_id.as_str())
             || i.cel_id.as_deref() == Some(r.id.as_str())
-    });
+    }) {
+        Some(i) => Some(i),
+        // Not listed: a listing that is a search (Daytona v2) may be briefly
+        // stale after a change, so a recorded sandbox is read on its own
+        // before it is taken for lost. One the provider still has is found,
+        // as the listing would have shown it; only its own word that it is
+        // gone makes it lost, and a read that fails leaves it as it is this
+        // pass.
+        None => {
+            read = match r.provider_id.as_deref() {
+                Some(pid) if r.state.live() => match p.unlisted(pid).await {
+                    Ok(i) => i,
+                    Err(e) => {
+                        rep.errors.push(format!(
+                            "{}: not in {}'s listing and not read on its own ({e}): left as it is this pass",
+                            r.id, r.provider
+                        ));
+                        return Ok(());
+                    }
+                },
+                _ => None,
+            };
+            read.as_ref()
+        }
+    };
     let agent = agentlife::is_agent(r);
 
     // An agent sandbox in use is never let run out mid-work, nor stopped by
@@ -427,7 +475,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         provider_start(p, r, &i.provider_id, now, rep).await?;
     }
     if r.state == State::Running && i.state == "stopped" {
-        if record_provider_stop(&r.id, &r.provider, now, true)?.is_some() {
+        if record_provider_stop(&r.id, &r.provider, i, now, true)?.is_some() {
             rep.provider_stopped.push(r.id.clone());
         }
         return Ok(());
@@ -514,21 +562,28 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 }
 
 /// The provider stopped sandbox `id` on its own while its receipt said
-/// running: the receipt says stopped, by whom and when (`life.provider_stop`).
-/// That is the owner's stop (his dashboard, or a limit he set): the relay and
-/// the model link leave it alone, and nothing resumes it - not mail, not an
-/// attach, not the lifecycle - until the owner does, from his own shell
-/// (agentlife::owner_stop_text). Only the call that finds it so
-/// records it - under the receipt's lock - and, when `tell`, tells root and
+/// running (`i`, its provider's view): the receipt says stopped, by whom and
+/// when. As a rule that is the owner's stop (his dashboard, or a limit he
+/// set, `life.provider_stop`): the relay and the model link leave it alone,
+/// and nothing resumes it - not mail, not an attach, not the lifecycle, not
+/// its launch line - until the owner does, from his own shell
+/// (agentlife::owner_stop_text). A stop at the provider's own lifetime
+/// timeout (`i.lifetime_stop`: Daytona v2's longest run, a limit this host
+/// set) is not his: it is recorded as that (`stopped_by` `lifetime`), and
+/// its launch line or a resume starts it again; it is no one's to act on,
+/// so no one is told. Only the call that finds it so records it - under the
+/// receipt's lock - and, for the owner's stop when `tell`, tells root and
 /// the sandbox's owner (when that is not the agent inside), once for this
 /// stop. The receipt as recorded, or None when it did not say running.
 pub fn record_provider_stop(
     id: &str,
     provider: &str,
+    i: &Info,
     now: u64,
     tell: bool,
 ) -> Result<Option<Receipt>> {
     let at = now.max(1);
+    let lifetime = i.lifetime_stop;
     let mut found = false;
     let x = receipt::update(id, |x| {
         if x.state != State::Running {
@@ -536,6 +591,21 @@ pub fn record_provider_stop(
         }
         found = true;
         x.state = State::Stopped;
+        x.life.stopped_at = at;
+        x.life.saved = Some(receipt::Saved {
+            at,
+            error: Some(format!(
+                "stopped by {provider} itself: nothing was saved before it stopped"
+            )),
+            ..receipt::Saved::default()
+        });
+        if lifetime {
+            x.note = Some(format!(
+                "stopped by {provider} at its own lifetime timeout (the plan's longest run), its disk kept: its launch line, or cel sandbox resume {id}, starts it again"
+            ));
+            x.life.stopped_by = LIFETIME_STOP.into();
+            return Ok(());
+        }
         x.note = Some(format!(
             "stopped by {provider} itself, not by this host, while its receipt said running: it stays stopped until the owner resumes it"
         ));
@@ -546,23 +616,15 @@ pub fn record_provider_stop(
         // The owner's stop, as one from his shell is; nothing could be
         // saved before it.
         x.life.stopped_by = "owner".into();
-        x.life.stopped_at = at;
-        x.life.saved = Some(receipt::Saved {
-            at,
-            error: Some(format!(
-                "stopped by {provider} itself: nothing was saved before it stopped"
-            )),
-            ..receipt::Saved::default()
-        });
         Ok(())
     })?;
     if !found {
         return Ok(None);
     }
     eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
-    if tell {
-        let msg = format!(
-            "sandbox {id} (owner {owner}, workspace {ws}{agent}) was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {how}",
+    if tell && !lifetime {
+        let who = format!(
+            "sandbox {id} (owner {owner}, workspace {ws}{agent})",
             owner = x.owner,
             ws = x.workspace,
             agent = x
@@ -570,7 +632,10 @@ pub fn record_provider_stop(
                 .as_deref()
                 .map(|a| format!(", agent {a}"))
                 .unwrap_or_default(),
-            how = agentlife::owner_stop_text(&x),
+        );
+        let msg = format!(
+            "{who} was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {}",
+            agentlife::owner_stop_text(&x),
         );
         let fp = format!("sandbox-provider-stopped-{id}-{at}");
         let mut to = vec!["root"];
@@ -585,6 +650,10 @@ pub fn record_provider_stop(
     }
     Ok(Some(x))
 }
+
+/// `life.stopped_by` of a sandbox its provider stopped at its own lifetime
+/// timeout: not the owner's stop.
+pub const LIFETIME_STOP: &str = "lifetime";
 
 /// How far before the stop a start in the audit log is still counted
 /// (seconds): the provider's clock and this host's may differ.
@@ -736,12 +805,12 @@ pub async fn check_stopped(r: &Receipt) -> bool {
     else {
         return false;
     };
-    let Ok(p) = Any::open(&r.provider) else {
+    let Ok(p) = Any::of(r) else {
         return false;
     };
     match p.status(pid).await {
         Ok(i) if i.state == "stopped" => {
-            match record_provider_stop(&r.id, &r.provider, util::now(), true) {
+            match record_provider_stop(&r.id, &r.provider, &i, util::now(), true) {
                 Ok(_) => true,
                 Err(e) => {
                     eprintln!("cel sandbox: {}: its stop could not be recorded: {e}", r.id);

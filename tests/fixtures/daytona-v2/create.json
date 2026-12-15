@@ -1,0 +1,13 @@
+{
+  "access_token": "pa$$word",
+  "access_token_expires_at": "2019-08-24T14:15:22Z",
+  "create_timeout_at": "2019-08-24T14:15:22Z",
+  "id": "string",
+  "image": null,
+  "lifecycle_policy": null,
+  "name": "string",
+  "reservation_id": "string",
+  "status": "string",
+  "toolbox_proxy_url": "string",
+  "wait_cap_seconds": 0
+}

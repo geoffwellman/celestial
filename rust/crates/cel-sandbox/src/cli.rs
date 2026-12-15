@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::provider::{Any, Spec};
+use crate::daytona::Api;
+use crate::provider::{Any, Size, Spec};
 use crate::receipt::{self, Caps, Receipt, State, Usage};
 use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 
@@ -227,7 +228,7 @@ fn to_json<T: serde::Serialize>(v: &T) -> Value {
 /// The receipt and its provider, ready for an operation on a live sandbox.
 fn open(id: &str) -> Result<(Receipt, Any, String)> {
     let r = receipt::load(id)?;
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(&r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!(
             "sandbox {id} is {} and has no provider id yet",
@@ -274,6 +275,11 @@ struct NewBox {
     agent: Option<String>,
     branch: Option<String>,
     host_repo: Option<String>,
+    /// The size asked for (`--size`), in its words.
+    size: Option<String>,
+    /// The Daytona API it is made through, when its caller decided one
+    /// (`image refresh`); else the one a new sandbox goes to.
+    api: Option<Api>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -345,6 +351,8 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
                     .to_string(),
             ),
         },
+        size: a.one("size").map(String::from),
+        api: None,
     })
 }
 
@@ -389,21 +397,45 @@ ws_sandbox_allows "$d" "$3""#;
     }
 }
 
-/// The snapshot a new sandbox boots. An agent or an offload run on Daytona
-/// boots the agent snapshot (`image push`: the one general image, which
-/// builds Celestial) unless `--image` names one, never the platform's
-/// default; a job keeps the default unless it names one.
-pub(crate) fn boot_image(
-    image: Option<String>,
-    provider: &str,
-    purpose: &str,
-) -> Result<Option<String>> {
-    match (image, provider, purpose) {
+/// The image a new sandbox boots. An agent or an offload run on Daytona
+/// boots the agent image (`image push`: the one general image, which
+/// builds Celestial) of the API it is made through, unless `--image` names
+/// one, never the platform's default; a job keeps the default unless it
+/// names one.
+pub(crate) fn boot_image(image: Option<String>, p: &Any, purpose: &str) -> Result<Option<String>> {
+    match (image, p.name(), purpose) {
         (None, "daytona", "agent" | crate::offload::PURPOSE) => {
-            crate::daytona::image::agent_image()
+            crate::daytona::image::agent_image(Api::parse(p.api())?)
         }
         (image, _, _) => Ok(image),
     }
+}
+
+/// The size a new sandbox is made at, where its provider sets one at create
+/// (Daytona v2): `--size` (a pipeline step's `runs_on.size` comes as one)
+/// over the box's default, else that default. Elsewhere a sandbox has the
+/// size of the image it boots: a size asked for is said not to apply, and
+/// none is recorded. Words that are not a size are refused everywhere.
+fn new_size(p: &Any, asked: Option<&str>) -> Result<Option<Size>> {
+    if !p.sized() && asked.is_none() {
+        return Ok(None);
+    }
+    let base = Size::box_default()?;
+    let size = asked.map(|w| Size::parse(w, base)).transpose()?;
+    if p.sized() {
+        return Ok(Some(size.unwrap_or(base)));
+    }
+    eprintln!(
+        "cel sandbox: size {} is not applied: a {}{} sandbox has the size of the image it boots (a size is set at create on Daytona v2)",
+        asked.unwrap_or_default(),
+        p.name(),
+        if p.api().is_empty() {
+            String::new()
+        } else {
+            format!(" {}", p.api())
+        }
+    );
+    Ok(None)
 }
 
 /// Records the receipt, THEN asks the provider. A create that failed - or
@@ -420,19 +452,27 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         bail!("--purpose is job or agent");
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
-    let p = Any::open(&nb.provider)?;
-    let image = boot_image(nb.image.clone(), &nb.provider, &nb.purpose)?;
+    let p = match nb.api {
+        Some(api) => Any::open_at(&nb.provider, api.label())?,
+        None => Any::open(&nb.provider)?,
+    };
+    let image = boot_image(nb.image.clone(), &p, &nb.purpose)?;
+    let size = new_size(&p, nb.size.as_deref())?;
     crate::spend::admit(&p, "create")?;
-    // The snapshot it boots, when one is named. An agent's or an offload
+    // The image it boots, when one is named. An agent's or an offload
     // run's that is not the installed recipe's is said, in one line.
     let daytona = nb.provider == "daytona";
     let booting = image.clone().or_else(|| {
-        std::env::var("CEL_SANDBOX_DAYTONA_IMAGE")
+        Api::parse(p.api())
             .ok()
+            .and_then(|a| std::env::var(a.image_var()).ok())
             .filter(|v| daytona && !v.is_empty())
     });
     if daytona && matches!(nb.purpose.as_str(), "agent" | crate::offload::PURPOSE) {
-        if let Some(line) = booting.as_deref().and_then(crate::daytona::image::behind) {
+        if let Some(line) = booting
+            .as_deref()
+            .and_then(|b| crate::daytona::image::behind(Api::parse(p.api()).ok()?, b))
+        {
             eprintln!("cel sandbox: {line}");
         }
     }
@@ -445,6 +485,8 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         workspace: nb.workspace.clone(),
         provider: nb.provider.clone(),
         provider_id: None,
+        api: Some(p.api().to_string()).filter(|a| !a.is_empty()),
+        size,
         purpose: nb.purpose,
         requester: nb.requester,
         state: State::Creating,
@@ -485,6 +527,8 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         // moves (an extension, `caps --ttl`, the reaper's pass).
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
+        size,
+        keep: crate::agentlife::is_agent(&r),
     };
     let made = async {
         let pid = p.create(&spec).await?;
@@ -527,6 +571,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
 /// minutes are the reaper's backstop.
 pub(crate) async fn make_probe(
     provider: &str,
+    api: Api,
     owner: &str,
     workspace: &str,
     image: &str,
@@ -545,6 +590,8 @@ pub(crate) async fn make_probe(
         agent: None,
         branch: None,
         host_repo: None,
+        size: None,
+        api: Some(api),
     })
     .await?;
     Ok((r, p))
@@ -575,6 +622,8 @@ pub(crate) async fn make_offload(
         agent: None,
         branch: None,
         host_repo: Some(repo.into()),
+        size: None,
+        api: None,
     })
     .await?;
     Ok((r, p))
@@ -598,6 +647,7 @@ async fn create(a: &Args) -> Out {
         "agent",
         "branch",
         "host-repo",
+        "size",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
     let (r, p, token) = make(nb).await?;
@@ -703,7 +753,7 @@ async fn terminfo(a: &Args) -> Out {
 async fn resolve(a: &Args) -> Out {
     a.only(&[])?;
     let r = receipt::load(a.id()?)?;
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(&r)?;
     let found = p.resolve(&r.id).await?;
     ok(json!({ "receipt": to_json(&r), "provider": found.map(|i| to_json(&i)) }))
 }
@@ -713,17 +763,21 @@ async fn status(a: &Args) -> Out {
     let r = receipt::load(a.id()?)?;
     // The provider's own word for its state, and for the image it runs
     // (what a step started from an image is checked against).
-    let (live, image) = match (&r.provider_id, r.state.live()) {
-        (Some(pid), true) => match Any::open(&r.provider)?.status(pid).await {
-            Ok(i) => (json!(i.state), json!(i.image)),
-            Err(e) => (json!(format!("unknown: {e}")), Value::Null),
+    let (live, image, lifetime_stop) = match (&r.provider_id, r.state.live()) {
+        (Some(pid), true) => match Any::of(&r)?.status(pid).await {
+            Ok(i) => (json!(i.state), json!(i.image), i.lifetime_stop),
+            Err(e) => (json!(format!("unknown: {e}")), Value::Null, false),
         },
-        _ => (Value::Null, Value::Null),
+        _ => (Value::Null, Value::Null, false),
     };
     let spent = ledger::spent(&r.id)?;
     let mut v = to_json(&r);
     v["provider_state"] = live;
     v["provider_image"] = image;
+    // Stopped at the provider's own lifetime timeout: not the owner's stop.
+    if lifetime_stop {
+        v["provider_lifetime_stop"] = json!(true);
+    }
     v["spent_usd"] = json!(spent);
     v["model_link"] = json!(crate::link::status(&r.id));
     // The last resume: the provider's part, and to the agent ready.
@@ -821,8 +875,12 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         bail!("--owner is the owner himself, from his own shell (a terminal, with no agent's marks): an agent or a unit cannot resume a sandbox for him");
     }
     let (r, p, pid) = open(a.id()?)?;
-    let r = if r.state == State::Running && p.status(&pid).await?.state == "stopped" {
-        reaper::record_provider_stop(&r.id, &r.provider, util::now(), false)?;
+    let seen = match r.state {
+        State::Running => Some(p.status(&pid).await?),
+        _ => None,
+    };
+    let r = if let Some(i) = seen.filter(|i| i.state == "stopped") {
+        reaper::record_provider_stop(&r.id, &r.provider, &i, util::now(), false)?;
         let r = receipt::load(&r.id)?;
         if stop {
             return ok(to_json(&r));
@@ -912,7 +970,7 @@ async fn stop_all(a: &Args) -> Out {
     let mut stopped = Vec::new();
     let mut failed: Vec<Value> = errs.into_iter().map(|e| json!(e.0)).collect();
     for r in rs.into_iter().filter(|r| r.state == State::Running) {
-        let (Ok(p), Some(pid)) = (Any::open(&r.provider), r.provider_id.clone()) else {
+        let (Ok(p), Some(pid)) = (Any::of(&r), r.provider_id.clone()) else {
             failed.push(json!(format!("{}: its provider cannot be reached", r.id)));
             continue;
         };
@@ -1169,7 +1227,7 @@ async fn caps(a: &Args) -> Out {
     })?;
     // The provider's own end of life moves with it (the reaper's pass would).
     if old_expires != r.expires_at {
-        if let (Ok(p), Some(pid)) = (Any::open(&r.provider), r.provider_id.as_deref()) {
+        if let (Ok(p), Some(pid)) = (Any::of(&r), r.provider_id.as_deref()) {
             let at = r
                 .expires_at
                 .max(now)
@@ -1520,6 +1578,7 @@ async fn dispatch(a: &Args) -> Out {
         "ttl",
         "max-usd",
         "image",
+        "size",
     ])?;
     let repo = PathBuf::from(a.need("repo")?);
     let to = a.need("to")?.to_string();

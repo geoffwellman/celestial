@@ -1,0 +1,27 @@
+{
+  "audit_logs": [
+    {
+      "action": "string",
+      "actor_created_by": "35765c86-3f6c-4c27-b840-a0903bbdedd6",
+      "actor_email": "string",
+      "actor_key_id": "b9a81dca-0dc5-41dd-a51c-3cd1a6ec03ff",
+      "actor_key_prefix": "string",
+      "actor_kind": "string",
+      "actor_partner": "string",
+      "actor_service_account_id": "f8d1a8f6-34ae-45b6-8962-16779520eaec",
+      "actor_user_id": "d6ed4497-4325-4995-9f49-e288b7192e46",
+      "created_at": "2019-08-24T14:15:22Z",
+      "error_message": "string",
+      "id": "497f6eca-6276-4993-bfeb-53cbbbba6f08",
+      "ip_address": "string",
+      "metadata": {},
+      "org_id": "a40f5d1f-d889-42e9-94ea-b9b33585fc6b",
+      "project_id": "405d8375-3514-403b-8c43-83ae74cfe0e9",
+      "status_code": 0,
+      "target_id": "string",
+      "target_type": "string",
+      "user_agent": "string"
+    }
+  ],
+  "next_cursor": "string"
+}

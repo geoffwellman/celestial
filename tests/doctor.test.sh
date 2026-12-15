@@ -665,6 +665,51 @@ test_doctor_sandbox_lines_survive_a_fresh_sandbox_dir() {
   assert_contains "$out" "after-sandboxes"
 }
 
+# Doctor says which Daytona API each key reaches and where a new sandbox is
+# made: v2 once its key is there, v0 kept for the v0 sandboxes still live -
+# and warns of live sandboxes whose API has no key. Never a key's value.
+test_doctor_says_which_daytona_api_each_key_reaches() {
+  local t out; t="$(mktemp -d)"
+  mkdir -p "$t/data/cel/sandbox/keys" "$t/data/cel/sandbox/receipts" "$t/bin"
+  printf '#!/bin/sh\necho inactive\n' >"$t/bin/systemctl"; chmod +x "$t/bin/systemctl"
+  _dk() { env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL XDG_DATA_HOME="$t/data" PATH="$t/bin:$PATH" \
+    bash -c 'set -euo pipefail; source "$CEL_ROOT/lib/doctor.sh"; _doctor_sandbox_lines' 2>&1; }
+  local kf="$t/data/cel/sandbox/keys/lifecycle.env"
+  printf '{"provider":"daytona","state":"running","id":"a"}\n' >"$t/data/cel/sandbox/receipts/a.json"
+  printf '{"provider":"daytona","api":"v2","state":"stopped","id":"b"}\n' >"$t/data/cel/sandbox/receipts/b.json"
+  printf '{"provider":"daytona","api":"v2","state":"destroyed","id":"c"}\n' >"$t/data/cel/sandbox/receipts/c.json"
+  # No key: the provider is off, and the live sandboxes cannot be reached.
+  out="$(_dk)"
+  assert_contains "$out" "daytona: no key (DAYTONA_V2_API_KEY or DAYTONA_API_KEY in $kf) - the daytona provider is off" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "1 sandboxes live on Daytona v0 and no DAYTONA_API_KEY" || { rm -rf "$t"; return 1; }
+  # v0 alone: new sandboxes go there.
+  printf 'DAYTONA_API_KEY=dtn_secret_v0\n' >"$kf"
+  out="$(_dk)"
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there (1 live" || { rm -rf "$t"; return 1; }
+  # Both: new ones on v2, v0 kept for the one still live there.
+  printf 'DAYTONA_API_KEY=dtn_secret_v0\nDAYTONA_V2_API_KEY="dtn_secret_v2"\n' >"$kf"
+  out="$(_dk)"
+  assert_contains "$out" "daytona key DAYTONA_V2_API_KEY ($kf) reaches Daytona v2 at https://api.daytona.com: new sandboxes are made there (1 live)" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: only the 1 v0 sandboxes still live - keep it until they end" || { rm -rf "$t"; return 1; }
+  case "$out" in *dtn_secret*|*"live on Daytona"*) echo "doctor printed a key or a false warning: $out"; rm -rf "$t"; return 1 ;; esac
+  # v2 alone: the v0 sandbox still live is warned of.
+  printf 'DAYTONA_V2_API_KEY=dtn_secret_v2\n' >"$kf"
+  out="$(_dk)"
+  assert_contains "$out" "1 sandboxes live on Daytona v0 and no DAYTONA_API_KEY" || { rm -rf "$t"; return 1; }
+  # The last line wins, as for the unit: a v2 key emptied below is no key.
+  printf "DAYTONA_V2_API_KEY='dtn_secret_v2'\nDAYTONA_API_KEY=dtn_secret_v0\nDAYTONA_V2_API_KEY=\n" >"$kf"
+  out="$(_dk)"
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "1 sandboxes live on Daytona v2 and no DAYTONA_V2_API_KEY" || { rm -rf "$t"; return 1; }
+  # A key file that cannot be read is said so, never taken for no key.
+  chmod 000 "$kf"
+  out="$(_dk)"
+  chmod 600 "$kf"
+  assert_contains "$out" "daytona: $kf cannot be read" || { rm -rf "$t"; return 1; }
+  case "$out" in *"daytona: no key"*) echo "an unreadable key file was taken for no key: $out"; rm -rf "$t"; return 1 ;; esac
+  rm -rf "$t"
+}
+
 # The old `worker_profiles:` key is still read, and doctor says to rename it.
 test_doctor_warns_while_worker_profiles_is_the_key() {
   local T; T="$(mktemp -d)"
