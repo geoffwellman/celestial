@@ -258,7 +258,7 @@ export function Product({ ws, home }: { ws: string; home: Home | null }) {
         </TabsList>
         <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} />}</TabsPanel>
         <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
-        <TabsPanel value="runs">{tab === "runs" && <Runs ws={row.ws} product={key} />}</TabsPanel>
+        <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="pulls">{tab === "pulls" && <PullRequests row={row} home={home} />}</TabsPanel>
         <TabsPanel value="agents">{tab === "agents" && <Agents row={row} home={home} />}</TabsPanel>
         <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
