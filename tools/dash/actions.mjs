@@ -5,7 +5,9 @@
 // the page sends each PR's workspace, repo and number from the approved list it
 // read. Each PR is one `cel pr land`, run after the one before, and cel decides
 // whether it lands - approval at its head and green checks - in its own words,
-// which come back for every PR.
+// which come back for every PR as it lands. The landing runs here, not in the
+// page's request: its state is kept on the server, so a dropped connection or a
+// closed dialog loses nothing, and there is one at a time.
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { underSuite } from '../under-suite.mjs';
@@ -17,16 +19,14 @@ const LAND_MS = 60 * 60 * 1000;
 // cel's words for one land. `cel pr land` says its result in one line - `✓ landed <repo>#<n> ...` when it
 // merged, `✗ cel pr land: ...` when it refused - but more follows it: after a landing, the reviewer's
 // retirement line; on a Forgejo repo over plain http, a `forge: token sent unencrypted ...` notice on every
-// call. So the result line is picked out by its shape, never taken as the last line.
+// call. So the result line is picked out by its shape, never taken as the last line; a landing with no such
+// line says nothing (the page says the PR landed itself).
 const clean = (text) => text.split('\n')
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
   .filter((l) => l && !/^forge: token sent unencrypted/.test(l));
 export const wordsOf = (out, errOut, ok) => {
   const lines = [...clean(out), ...clean(errOut)];
-  if (ok) {
-    const landed = lines.find((l) => /^(✓\s*)?landed \S+#\d+/.test(l));
-    return landed ? landed.replace(/^✓\s*/, '') : 'landed';
-  }
+  if (ok) return lines.find((l) => /^(✓\s*)?landed \S+#\d+/.test(l))?.replace(/^✓\s*/, '') ?? '';
   const refused = lines.find((l) => /^✗/.test(l)) ?? lines[lines.length - 1] ?? '';
   return refused.replace(/^✗\s*/, '').replace(/^cel pr [a-z-]+: /, '');
 };
@@ -94,23 +94,44 @@ export const agentMarkOf = (env) => {
 };
 
 export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
+  // THE ONE LANDING: the Land all running now, or the last one done, since this dashboard started -
+  // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused, said }] }. The POST
+  // that starts it answers at once; the page reads it with a GET while it runs and when reopened. A second
+  // Land all while one runs is refused, and the page joins the running one: never two landings at once.
+  let run = null;
+  const land = async (r) => {
+    // one at a time: each land merges onto the head the next one is judged against
+    for (const pr of r.prs) {
+      pr.state = 'landing';
+      const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
+      pr.state = got.ok ? 'landed' : 'refused';
+      pr.said = got.said;
+    }
+    r.finished = new Date().toISOString();
+    r.done = true;
+  };
+  const json = (res, code, body) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url, 'http://localhost');
-    if (req.method !== 'POST' || url.pathname !== '/api/actions/land-all') return false;
+    if (url.pathname !== '/api/actions/land-all') return false;
+    if (req.method === 'GET') { json(res, 200, { run }); return true; }
+    if (req.method !== 'POST') return false;
     const mark = agentMarkOf(env);
     if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}) - nothing landed`); return true; }
     let body;
     try { body = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return true; }
     const prs = parsePrs(body, workspaces());
     if (typeof prs === 'string') { res.writeHead(400, { 'content-type': 'text/plain' }).end(prs); return true; }
-    // one at a time: each land merges onto the head the next one is judged against
-    const results = [];
-    for (const pr of prs) {
-      const ref = `${pr.repo}#${pr.number}`;
-      const r = await runCelFn(bin, ['pr', 'land', ref, '--workspace', pr.ws], landMs);
-      results.push({ ws: pr.ws, ref, ok: r.ok, said: r.said });
+    // checked and claimed with no wait between, so two requests at once never both start one
+    if (run && !run.done) {
+      const settled = run.prs.filter((p) => p.state === 'landed' || p.state === 'refused').length;
+      res.writeHead(409, { 'content-type': 'text/plain' }).end(`a Land all approved is already landing (${settled} of ${run.prs.length} done, started ${run.started}) - it goes on, and nothing new started`);
+      return true;
     }
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ results }));
+    run = { started: new Date().toISOString(), finished: null, done: false,
+      prs: prs.map((pr) => ({ ws: pr.ws, ref: `${pr.repo}#${pr.number}`, state: 'waiting', said: '' })) };
+    json(res, 202, { run });
+    void land(run);
     return true;
   };
   return { handle };

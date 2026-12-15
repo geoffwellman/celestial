@@ -1,18 +1,28 @@
 import { Button } from "@ui-sdk/react/button"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/react/dialog"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { sendControl, type PullRequest } from "./api"
-import { plural } from "./format"
+import { clock, plural } from "./format"
 
-// What cel said about one PR the dialog sent to land: cel's words, as they came back.
+// One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words.
 interface Landing {
   ws: string
   ref: string
-  ok: boolean
+  state: "waiting" | "landing" | "landed" | "refused"
   said: string
 }
 
-type Phase = { kind: "ask" } | { kind: "landing" } | { kind: "done"; results: Landing[] } | { kind: "failed"; text: string }
+// The dashboard's one Land all, running or the last one done (tools/dash/actions.mjs). It lands on the server,
+// whatever becomes of the page that asked, so the dialog reads it there: while it runs, and when reopened.
+interface LandRun {
+  started: string
+  finished: string | null
+  done: boolean
+  prs: Landing[]
+}
+
+const LAND = "/api/actions/land-all"
+const POLL_MS = 1000
 
 // Why an approved PR is not offered: its checks are not green at its head.
 type NotGreen = Exclude<PullRequest["checks"], "green">
@@ -23,33 +33,105 @@ const HELD: Record<NotGreen, string> = {
   unknown: "its checks could not be read",
 }
 
-// Land all approved: the PRs the page showed as approved at their head with their checks green,
-// one `cel pr land` each, in turn. An approved PR whose checks are not green is named, with why,
-// and not sent. The dialog names them first and reports cel's words for each after.
+// A landed PR's line is cel's own, which names it ("landed widget#7 on alpha/widget ..."); a refusal is cel's words
+// after ours, since cel's ("#9 is not approved ...") does not name the repo.
+function lineOf(p: Landing) {
+  if (p.state === "landed") return p.said || `landed ${p.ref}`
+  if (p.state === "refused") return `${p.ref}: not landed${p.said ? ` - ${p.said}` : ""}`
+  if (p.state === "landing") return `${p.ref}: landing now`
+  return `${p.ref}: waiting its turn`
+}
+
+function Lines({ label, run }: { label: string; run: LandRun }) {
+  return (
+    <ul aria-label={label}>
+      {run.prs.map((p) => (
+        <li key={`${p.ws}/${p.ref}`}>{lineOf(p)}</li>
+      ))}
+    </ul>
+  )
+}
+
+// Land all approved: the PRs the page showed as approved at their head with their checks green, one `cel pr land`
+// each, in turn, on the server. An approved PR whose checks are not green is named, with why, and not sent. While
+// a Land all runs the dialog shows each PR's result as it comes, and offers no second one; reopened later it shows
+// what the last one landed and what it did not.
 export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[]; title?: string }) {
   const approved = prs.filter((p) => p.review === "APPROVED")
   const offered = approved.filter((p) => p.checks === "green")
   const held = approved.filter((p): p is PullRequest & { checks: NotGreen } => p.checks !== "green")
   const refs = offered.map((p) => `${p.repo}#${p.number}`)
-  const [phase, setPhase] = useState<Phase>({ kind: "ask" })
+  // the server's run: undefined until read, null when none ran since the dashboard started
+  const [run, setRun] = useState<LandRun | null | undefined>(undefined)
+  const [unread, setUnread] = useState<string | null>(null)
+  // this opening started or joined the run shown, so it shows that run alone
+  const [following, setFollowing] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  // bumped to read the run again at once (after a Land all starts or is refused for a running one)
+  const [reads, setReads] = useState(0)
+
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = async () => {
+      let again = true
+      try {
+        const response = await fetch(LAND, { headers: { accept: "application/json" } })
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+        const { run: next } = (await response.json()) as { run: LandRun | null }
+        if (!alive) return
+        setRun(next)
+        setUnread(null)
+        again = !!next && !next.done
+      } catch (error) {
+        if (!alive) return
+        setUnread(error instanceof Error ? error.message : String(error))
+      }
+      if (alive && again) timer = setTimeout(tick, POLL_MS)
+    }
+    void tick()
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [open, reads])
 
   const change = (next: boolean) => {
-    if (phase.kind === "landing") return
-    if (!next) setPhase({ kind: "ask" })
+    if (!next) {
+      setFollowing(false)
+      setFailed(null)
+    }
     onOpenChange(next)
   }
 
   const land = async () => {
-    setPhase({ kind: "landing" })
+    setSending(true)
     try {
-      const sent = await sendControl("/api/actions/land-all", JSON.stringify({ prs: offered.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) }))
-      if (!sent.ok) return setPhase({ kind: "failed", text: sent.text || String(sent.status) })
-      const body = JSON.parse(sent.text) as { results: Landing[] }
-      setPhase({ kind: "done", results: body.results })
+      const sent = await sendControl(LAND, JSON.stringify({ prs: offered.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) }))
+      if (sent.status === 409) {
+        setFollowing(true)
+        setReads((n) => n + 1)
+      } else if (!sent.ok) {
+        setFailed(sent.text || String(sent.status))
+      } else {
+        // the server's own answer to its own route: the run it started
+        const started = JSON.parse(sent.text) as { run: LandRun }
+        setRun(started.run)
+        setFollowing(true)
+        setReads((n) => n + 1)
+      }
     } catch (error) {
-      setPhase({ kind: "failed", text: error instanceof Error ? error.message : String(error) })
+      setFailed(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSending(false)
     }
   }
+
+  const running = !!run && !run.done
+  const shown = run && (running || following) ? run : null
+  const asking = !shown && !failed
 
   return (
     <Dialog open={open} onOpenChange={change}>
@@ -57,13 +139,16 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
       <DialogContent className="action-dialog">
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
-          {phase.kind === "done"
-            ? "What cel said for each PR:"
-            : offered.length
-              ? `This lands ${plural(offered.length, "PR")} one at a time, each one only if cel finds it approved at its head with its checks green: ${refs.join(", ")}.`
-              : "No PR is approved at its head with its checks green right now, so there is nothing to land."}
+          {running
+            ? `Landing one PR at a time, started ${clock(run.started)}. It goes on if you close this or the connection drops.`
+            : shown
+              ? "What cel said for each PR:"
+              : offered.length
+                ? `This lands ${plural(offered.length, "PR")} one at a time, each one only if cel finds it approved at its head with its checks green: ${refs.join(", ")}.`
+                : "No PR is approved at its head with its checks green right now, so there is nothing to land."}
         </DialogDescription>
-        {phase.kind === "ask" && held.length > 0 && (
+        {shown && <Lines label="Results" run={shown} />}
+        {asking && held.length > 0 && (
           <ul aria-label="Approved, not offered">
             {held.map((p) => (
               <li key={`${p.ws}/${p.repo}#${p.number}`}>
@@ -72,27 +157,34 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
             ))}
           </ul>
         )}
-        {phase.kind === "landing" && <p aria-live="polite">Landing, one PR at a time.</p>}
-        {phase.kind === "done" && (
-          <ul aria-label="Results">
-            {phase.results.map((r) => (
-              <li key={`${r.ws}/${r.ref}`}>
-                {r.ref}: {r.ok ? "Landed" : "Not landed"}{r.said ? ` - ${r.said}` : ""}
-              </li>
-            ))}
-          </ul>
+        {asking && run?.done && (
+          <>
+            <p>The last Land all, started {clock(run.started)}:</p>
+            <Lines label="The last Land all" run={run} />
+          </>
         )}
-        {phase.kind === "failed" && <p role="alert">Nothing was landed: {phase.text}</p>}
+        {unread && (
+          <p role="status">
+            The dashboard did not answer ({unread}). Trying again.
+          </p>
+        )}
+        {failed && <p role="alert">Nothing was landed: {failed}</p>}
         <div className="actions">
-          {phase.kind === "ask" && (
+          {asking ? (
             <>
               <Button onClick={() => change(false)}>Cancel</Button>
-              <Button className="primary" disabled={!offered.length} data-agent-confirm={`Lands ${plural(offered.length, "PR")} with cel pr land`} onClick={() => void land()}>
+              <Button
+                className="primary"
+                disabled={!offered.length || run === undefined || sending}
+                data-agent-confirm={`Lands ${plural(offered.length, "PR")} with cel pr land`}
+                onClick={() => void land()}
+              >
                 Land {plural(offered.length, "PR")}
               </Button>
             </>
+          ) : (
+            <Button onClick={() => change(false)}>Close</Button>
           )}
-          {(phase.kind === "done" || phase.kind === "failed") && <Button onClick={() => change(false)}>Close</Button>}
         </div>
       </DialogContent>
     </Dialog>
