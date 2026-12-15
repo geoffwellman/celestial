@@ -181,16 +181,100 @@ pub fn state_file(api: Api) -> PathBuf {
     })
 }
 
-/// `$CEL_ROOT/docker/sandbox-base/Dockerfile`, the agent image's recipe.
-fn dockerfile() -> Result<String> {
+/// `$CEL_ROOT`: the cel checkout the agent image's recipe is read from.
+fn cel_root() -> Result<PathBuf> {
     let Some(root) = std::env::var_os("CEL_ROOT") else {
         bail!(
             "cannot find the agent image's Dockerfile: CEL_ROOT is not set (run through bin/cel)"
         );
     };
-    let p = PathBuf::from(root).join("docker/sandbox-base/Dockerfile");
+    Ok(PathBuf::from(root))
+}
+
+/// `$CEL_ROOT/docker/sandbox-base/Dockerfile`, the agent image's recipe.
+fn dockerfile() -> Result<String> {
+    let p = cel_root()?.join("docker/sandbox-base/Dockerfile");
     let text = fs::read(&p).map_err(|e| Error(format!("{}: {e}", p.display())))?;
     String::from_utf8(text).map_err(|_| Error(format!("{} is not UTF-8 text", p.display())))
+}
+
+/// The installed recipe, read once for a build or a refresh: what is built
+/// and the record of what it was built from ([`remember`]) then come from the
+/// same reading, never from a checkout that moved while the build ran.
+struct Recipe {
+    /// The Dockerfile's text: the whole build.
+    text: String,
+    /// The snapshot's name, and the sha256 of the recipe the name carries.
+    name: String,
+    sha: String,
+    /// The cel checkout's HEAD the recipe is read at; None when it has none.
+    commit: Option<String>,
+    /// The hash of docker/sandbox-base's files (lib/pipeline.sh's setup_sha256).
+    setup: String,
+}
+
+impl Recipe {
+    fn read() -> Result<Recipe> {
+        let root = cel_root()?;
+        let text = dockerfile()?;
+        let sha = util::sha256_hex(text.as_bytes());
+        Ok(Recipe {
+            name: format!("{PREFIX}{sha}"),
+            sha,
+            text,
+            commit: crate::cli::git_out(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).ok(),
+            setup: setup_sha256(&root.join("docker/sandbox-base"))?,
+        })
+    }
+
+    /// A recipe with the given facts, for a test.
+    #[cfg(test)]
+    fn fixture(name: &str, sha: &str, commit: Option<&str>, setup: &str) -> Recipe {
+        Recipe {
+            text: String::new(),
+            name: name.into(),
+            sha: sha.into(),
+            commit: commit.map(String::from),
+            setup: setup.into(),
+        }
+    }
+}
+
+/// The setup hash of `dir` (docker/sandbox-base), as lib/pipeline.sh computes
+/// it: the sha256 of the lines `sha256sum` prints for the directory's regular
+/// files (`find . -type f`, sorted by name in the C locale), `<hash>  ./<path>`.
+fn setup_sha256(dir: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    collect_files(dir, ".", &mut files)?;
+    files.sort();
+    let mut lines = String::new();
+    for f in &files {
+        let bytes = fs::read(dir.join(f))?;
+        lines.push_str(&format!("{}  {f}\n", util::sha256_hex(&bytes)));
+    }
+    Ok(util::sha256_hex(lines.as_bytes()))
+}
+
+/// Every regular file under `dir/rel`, named `./rel/...` as `find` names them.
+/// A symlink is neither followed nor listed, as `find -type f` does not.
+fn collect_files(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+    for e in fs::read_dir(dir.join(rel))? {
+        let e = e?;
+        let Ok(name) = e.file_name().into_string() else {
+            bail!(
+                "{} holds a file whose name is not UTF-8 text",
+                dir.join(rel).display()
+            );
+        };
+        let path = format!("{rel}/{name}");
+        let ty = e.file_type()?;
+        if ty.is_dir() {
+            collect_files(dir, &path, out)?;
+        } else if ty.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// The image an agent or offload sandbox made through `api` boots when
@@ -202,31 +286,46 @@ pub fn agent_image(api: Api) -> Result<Option<String>> {
     if std::env::var(api.image_var()).is_ok_and(|v| !v.is_empty()) {
         return Ok(None);
     }
-    let what = match api {
-        Api::V0 => "snapshot",
-        Api::V2 => "image",
-    };
-    let f = state_file(api);
-    let text = match fs::read_to_string(&f) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "no agent {what} is registered with Daytona{}: run `cel sandbox image push --provider daytona` (or name one with --image)",
+    match read_default(api)? {
+        Some(v) => Ok(v["name"].as_str().map(String::from)),
+        None => bail!(
+            "no agent {} is registered with Daytona{}: run `cel sandbox image push --provider daytona` (or name one with --image)",
+            what(api),
             match api {
                 Api::V0 => "",
                 Api::V2 => " v2",
             }
         ),
+    }
+}
+
+/// What `api`'s image is called in a message: a snapshot on v0, an image on v2.
+fn what(api: Api) -> &'static str {
+    match api {
+        Api::V0 => "snapshot",
+        Api::V2 => "image",
+    }
+}
+
+/// `api`'s default ([`state_file`]): None when there is none; refused, naming
+/// the file, when it cannot be read, is not JSON or names no image.
+fn read_default(api: Api) -> Result<Option<Value>> {
+    let f = state_file(api);
+    let text = match fs::read_to_string(&f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!("cannot read {}: {e}", f.display()),
     };
     let v: Value = serde_json::from_str(&text)
         .map_err(|e| Error(format!("{} is not JSON: {e}", f.display())))?;
-    match v["name"].as_str().filter(|n| !n.is_empty()) {
-        Some(n) => Ok(Some(n.to_string())),
-        None => bail!(
-            "{} names no {what}: run `cel sandbox image push --provider daytona`",
-            f.display()
-        ),
+    if v["name"].as_str().unwrap_or_default().is_empty() {
+        bail!(
+            "{} names no {}: run `cel sandbox image push --provider daytona`",
+            f.display(),
+            what(api)
+        );
     }
+    Ok(Some(v))
 }
 
 /// Reads snapshot `key` (an id or a name): None when there is none.
@@ -246,29 +345,28 @@ async fn read(d: &Daytona, key: &str) -> Result<Option<Value>> {
 /// a later plain push promotes it, finding it built. One JSON object: name,
 /// id, sha256, reused, status, default (whether sandboxes now boot it).
 pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
-    push_on(&Daytona::open()?, wait, promote).await
+    let d = Daytona::open()?;
+    push_on(&d, &Recipe::read()?, wait, promote).await
 }
 
-/// [`push`] through `d`: the API a caller decided once (a refresh builds,
-/// tests and promotes on the one API it read its state from).
-async fn push_on(d: &Daytona, wait: Duration, promote: bool) -> Result<Value> {
-    let text = dockerfile()?;
-    if let Some(i) = host_copy(&text) {
+/// [`push`] through `d` of the recipe `r` (a refresh builds, tests and
+/// promotes on the one API and the one recipe it read at its start).
+async fn push_on(d: &Daytona, r: &Recipe, wait: Duration, promote: bool) -> Result<Value> {
+    let (name, sha) = (&r.name, &r.sha);
+    if let Some(i) = host_copy(&r.text) {
         bail!(
             "docker/sandbox-base/Dockerfile: `{i}` copies files from this host, and Daytona builds the Dockerfile's text alone: copy only from a build stage or an image (COPY --from=…), or install it in a RUN"
         );
     }
-    let sha = util::sha256_hex(text.as_bytes());
-    let name = format!("{PREFIX}{sha}");
     if d.ver == Api::V2 {
-        return push_v2(d, &text, &name, &sha, wait, promote).await;
+        return push_v2(d, r, wait, promote).await;
     }
-    let (mut snap, reused) = match read(d, &name).await? {
+    let (mut snap, reused) = match read(d, name).await? {
         Some(s) => (s, true),
         None => {
             let mut body = json!({
                 "name": name,
-                "buildInfo": { "dockerfileContent": text, "contextHashes": [] },
+                "buildInfo": { "dockerfileContent": r.text, "contextHashes": [] },
                 // Daytona builds a Dockerfile only for container sandboxes.
                 "sandboxClass": "container",
                 "cpu": d.vcpus,
@@ -288,7 +386,7 @@ async fn push_on(d: &Daytona, wait: Duration, promote: bool) -> Result<Value> {
             .await?;
             match st {
                 // Taken: by an earlier try of this push whose answer was lost.
-                409 => match read(d, &name).await? {
+                409 => match read(d, name).await? {
                     Some(s) => (s, true),
                     None => bail!("daytona says snapshot {name} exists, then has none"),
                 },
@@ -346,7 +444,7 @@ async fn push_on(d: &Daytona, wait: Duration, promote: bool) -> Result<Value> {
         };
     }
     if promote {
-        remember(Api::V0, &name, &id, &sha)?;
+        remember(Api::V0, r, &id)?;
     }
     Ok(json!({
         "api": Api::V0.label(),
@@ -372,14 +470,8 @@ async fn read_v2(d: &Daytona, key: &str) -> Result<Option<Value>> {
 /// [`push`] on Daytona v2: the image named `name` built from the
 /// Dockerfile's `text` (an inline build: it copies nothing from this host),
 /// or found built, and waited for until `ready`.
-async fn push_v2(
-    d: &Daytona,
-    text: &str,
-    name: &str,
-    sha: &str,
-    wait: Duration,
-    promote: bool,
-) -> Result<Value> {
+async fn push_v2(d: &Daytona, r: &Recipe, wait: Duration, promote: bool) -> Result<Value> {
+    let (name, text, sha) = (&r.name, &r.text, &r.sha);
     let (mut img, reused) = match read_v2(d, name).await? {
         Some(i) => (i, true),
         None => {
@@ -447,7 +539,7 @@ async fn push_v2(
         };
     }
     if promote {
-        remember(Api::V2, name, &id, sha)?;
+        remember(Api::V2, r, &id)?;
     }
     Ok(json!({
         "api": Api::V2.label(),
@@ -476,10 +568,16 @@ fn read_json(f: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(f).ok()?).ok()
 }
 
-/// Writes `api`'s [`state_file`]: this image is the default there from now
-/// on, and a failed try of an earlier recipe there is history.
-fn remember(api: Api, name: &str, id: &str, sha: &str) -> Result<()> {
-    let v = json!({"name": name, "id": id, "sha256": sha, "pushed_at": util::now()});
+/// Writes `api`'s [`state_file`] for the snapshot `r` built, under `id`: this
+/// image is the default there from now on, recorded with the commit and the
+/// setup hash it was built from (null where the checkout had no commit), and a
+/// failed try of an earlier recipe there is history.
+fn remember(api: Api, r: &Recipe, id: &str) -> Result<()> {
+    let v = json!({
+        "name": r.name, "id": id, "sha256": r.sha,
+        "commit": r.commit, "setup_sha256": r.setup,
+        "pushed_at": util::now(),
+    });
     write_json(&state_file(api), &v)?;
     let _ = fs::remove_file(failed_file(api));
     Ok(())
@@ -559,7 +657,10 @@ pub fn log_file() -> PathBuf {
 pub fn status() -> Result<Value> {
     let (name, sha) = recipe()?;
     let api = super::new_api()?;
-    let default = read_json(&state_file(api));
+    let (default, default_error) = match read_default(api) {
+        Ok(d) => (d, Value::Null),
+        Err(e) => (None, json!(e.0)),
+    };
     let current = default
         .as_ref()
         .is_some_and(|d| d["sha256"] == sha.as_str());
@@ -577,6 +678,7 @@ pub fn status() -> Result<Value> {
         "keys": keys,
         "recipe": { "name": name, "sha256": sha },
         "default": default,
+        "default_error": default_error,
         "current": current,
         "failed": failed,
         "log": log_file(),
@@ -605,7 +707,8 @@ pub struct Refresh<'a> {
 /// `active`), default, and for a snapshot tested: id, reused, tested (each
 /// program's version line), sandbox, usd (what the test cost), previous.
 pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
-    let (name, sha) = recipe()?;
+    let r = Recipe::read()?;
+    let (name, sha) = (&r.name, &r.sha);
     fs::create_dir_all(paths::root())?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -644,7 +747,7 @@ pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
         .as_ref()
         .and_then(|b| b["name"].as_str())
         .map(String::from);
-    match tested(o, api, &name, &sha).await {
+    match tested(o, api, &r).await {
         Ok(mut v) => {
             v["previous"] = json!(old);
             Ok(v)
@@ -675,7 +778,8 @@ pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
 
 /// The build, the test and the promotion of [`refresh`] on `api`: the
 /// image's JSON once it is the default, else why it is not.
-async fn tested(o: &Refresh<'_>, api: Api, name: &str, sha: &str) -> Result<Value> {
+async fn tested(o: &Refresh<'_>, api: Api, recipe: &Recipe) -> Result<Value> {
+    let (name, sha) = (&recipe.name, &recipe.sha);
     let d = Daytona::open_api(api)?;
     let (size, rate) = match api {
         Api::V0 => (
@@ -692,7 +796,7 @@ async fn tested(o: &Refresh<'_>, api: Api, name: &str, sha: &str) -> Result<Valu
         "cel sandbox image refresh: building {name} at Daytona {}, then testing it in one sandbox ({size}: USD {rate:.2} an hour at most for the minutes it runs, booked in the spend ledger)",
         api.label()
     );
-    let built = push_on(&d, o.wait, false).await?;
+    let built = push_on(&d, recipe, o.wait, false).await?;
     let id = built["id"].as_str().unwrap_or_default().to_string();
     let (r, p) = crate::cli::make_probe("daytona", api, "image-refresh", o.workspace, name)
         .await
@@ -751,7 +855,7 @@ async fn tested(o: &Refresh<'_>, api: Api, name: &str, sha: &str) -> Result<Valu
             }
         );
     }
-    remember(api, name, &id, sha)?;
+    remember(api, recipe, &id)?;
     eprintln!(
         "cel sandbox image refresh: {name} passed its test ({}) and is now the default for new agent and offload sandboxes; the test cost USD {usd:.4}",
         versions
@@ -778,6 +882,107 @@ mod tests {
     use super::*;
     use crate::receipt::tests::{tmp_home, ENV};
 
+    /// A recipe named `name` with sha256 `sha`, for the tests that are not
+    /// about what it was built from.
+    fn recipe_of(name: &str, sha: &str) -> Recipe {
+        Recipe::fixture(name, sha, None, &"9".repeat(64))
+    }
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// The default's record keeps the commit and setup hash its snapshot was
+    /// built from, for each API; a recipe read with no commit is recorded as
+    /// null, not as empty text.
+    #[test]
+    fn remember_records_the_commit_and_setup_the_default_was_built_from() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let setup = "7".repeat(64);
+        for api in Api::ALL {
+            let built = Recipe::fixture("cel-agent-abc", "abc", Some(COMMIT), &setup);
+            remember(api, &built, "img_1").unwrap();
+            let f = read_json(&state_file(api)).unwrap();
+            assert_eq!(
+                (f["commit"].as_str(), f["setup_sha256"].as_str()),
+                (Some(COMMIT), Some(setup.as_str()))
+            );
+            let none = Recipe::fixture("cel-agent-def", "def", None, &setup);
+            remember(api, &none, "img_2").unwrap();
+            assert_eq!(read_json(&state_file(api)).unwrap()["commit"], Value::Null);
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// `image status` shows the commit and setup hash of the default. A
+    /// default file that cannot be read is said by name, not read as none, so
+    /// a step is refused naming it and `cel update` can refresh it.
+    #[test]
+    fn status_shows_what_the_default_was_built_from_and_names_a_default_it_cannot_read() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let root = d.join("root");
+        fs::create_dir_all(root.join("docker/sandbox-base")).unwrap();
+        fs::write(
+            root.join("docker/sandbox-base/Dockerfile"),
+            "FROM scratch\n",
+        )
+        .unwrap();
+        let had = std::env::var_os("CEL_ROOT");
+        std::env::set_var("CEL_ROOT", &root);
+        for v in [
+            "CEL_SANDBOX_DAYTONA_IMAGE",
+            "CEL_SANDBOX_DAYTONA_V2_IMAGE",
+            "DAYTONA_API_KEY",
+            "DAYTONA_V2_API_KEY",
+            "DAYTONA_API_URL",
+            "DAYTONA_V2_API_URL",
+        ] {
+            std::env::remove_var(v);
+        }
+        let (want, sha) = recipe().unwrap();
+        let setup = "7".repeat(64);
+        let built = Recipe::fixture(&want, &sha, Some(COMMIT), &setup);
+        remember(Api::V0, &built, "img_1").unwrap();
+        let s = status().unwrap();
+        assert_eq!(s["default"]["commit"], COMMIT);
+        assert_eq!(s["default"]["setup_sha256"], setup.as_str());
+        assert_eq!(s["default_error"], Value::Null);
+        fs::write(state_file(Api::V0), "{\"name\": ").unwrap();
+        let s = status().unwrap();
+        let why = s["default_error"].as_str().unwrap_or_default().to_string();
+        assert_eq!(s["default"], Value::Null);
+        assert!(
+            why.contains(&state_file(Api::V0).display().to_string()) && why.contains("is not JSON"),
+            "{why}"
+        );
+        let e = agent_image(Api::V0).unwrap_err();
+        assert!(e.0.contains("is not JSON"), "{e:?}");
+        match had {
+            Some(v) => std::env::set_var("CEL_ROOT", v),
+            None => std::env::remove_var("CEL_ROOT"),
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The setup hash is the one lib/pipeline.sh computes over the same
+    /// directory: the sha256 of `sha256sum`'s lines for its regular files,
+    /// sorted by name, dot files and nested ones included.
+    #[test]
+    fn the_setup_hash_is_the_one_lib_pipeline_computes() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let dir = d.join("sandbox-base");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("Dockerfile"), "FROM scratch\n").unwrap();
+        fs::write(dir.join("sub/setup.sh"), "echo hi\n").unwrap();
+        fs::write(dir.join(".hidden"), "x\n").unwrap();
+        assert_eq!(
+            setup_sha256(&dir).unwrap(),
+            "e4ba85136fb032cc89b26489cbba886c892e7ada0ce0bd63b7e85334ad982ef0"
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn an_agent_image_is_the_env_one_else_the_pushed_one_else_refused() {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -788,7 +993,7 @@ mod tests {
             e.0.contains("cel sandbox image push --provider daytona"),
             "{e:?}"
         );
-        remember(Api::V0, "cel-agent-abc", "img_1", "abc").unwrap();
+        remember(Api::V0, &recipe_of("cel-agent-abc", "abc"), "img_1").unwrap();
         assert_eq!(
             agent_image(Api::V0).unwrap().as_deref(),
             Some("cel-agent-abc")
@@ -826,7 +1031,7 @@ mod tests {
             std::env::remove_var(v);
         }
         let (want, sha) = recipe().unwrap();
-        remember(Api::V0, "cel-agent-old", "snap_0", "old").unwrap();
+        remember(Api::V0, &recipe_of("cel-agent-old", "old"), "snap_0").unwrap();
         let e = agent_image(Api::V2).unwrap_err();
         assert!(
             e.0.contains("no agent image is registered with Daytona v2"),
@@ -838,7 +1043,7 @@ mod tests {
             "v0's variable named a v2 image"
         );
         std::env::remove_var("CEL_SANDBOX_DAYTONA_IMAGE");
-        remember(Api::V2, &want, "img_2", &sha).unwrap();
+        remember(Api::V2, &recipe_of(&want, &sha), "img_2").unwrap();
         assert_eq!(
             agent_image(Api::V2).unwrap().as_deref(),
             Some(want.as_str())
@@ -911,7 +1116,7 @@ mod tests {
         let s = status().unwrap();
         assert_eq!(s["current"], false);
         assert_eq!(s["default"], Value::Null);
-        remember(Api::V0, "cel-agent-old", "img_0", "old").unwrap();
+        remember(Api::V0, &recipe_of("cel-agent-old", "old"), "img_0").unwrap();
         write_json(
             &failed_file(Api::V0),
             &json!({"name": want, "sha256": sha, "why": "x", "at": 1}),
@@ -921,7 +1126,7 @@ mod tests {
         assert_eq!(s["current"], false);
         assert_eq!(s["default"]["name"], "cel-agent-old");
         assert_eq!(s["failed"]["why"], "x");
-        remember(Api::V0, &want, "img_1", &sha).unwrap();
+        remember(Api::V0, &recipe_of(&want, &sha), "img_1").unwrap();
         let s = status().unwrap();
         assert_eq!(s["current"], true);
         assert_eq!(s["failed"], Value::Null);

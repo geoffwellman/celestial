@@ -268,23 +268,38 @@ pipeline_image() { # <product> <variant>
 }
 
 # A STEP ON DAYTONA STARTS FROM ITS AGENT SNAPSHOT (docs/agent-images.md
-# "Steps start from it"): the one a plain agent sandbox there boots, as `cel
-# sandbox image push --provider daytona` registered it. One JSON object, as
-# pipeline_image's: tag (the snapshot's name), digest (the sha256 of the
-# recipe the name carries - Daytona reports a snapshot by its name alone),
-# repo and commit (the cel checkout the recipe is read from) and setup_sha256
-# (docker/sandbox-base's files, by name and content). Nothing when no
-# snapshot is registered.
+# "Steps start from it"): the default one there, as `cel sandbox image push`
+# or `refresh` made it. One JSON object, as pipeline_image's: tag (the
+# snapshot's name), digest (the sha256 of the recipe the name carries -
+# Daytona reports a snapshot by its name alone), repo and commit (the cel
+# checkout the recipe was read at), setup_sha256 (docker/sandbox-base's files,
+# by name and content) and api (v0, or v2 where the agent image is an image).
+# The commit and the hash are what the default was built from, as its state
+# file kept them. A default recorded before the state file kept them gets the
+# checkout's only while it is the installed recipe's (`current`); otherwise
+# they are null, which says unknown. Nothing when no snapshot is registered;
+# refused, naming its file, when the state file cannot be read.
 pipeline_daytona_image() {
-  local st name sha commit setup
+  local st err name sha api commit setup
   st="$("$CEL_ROOT/bin/cel" sandbox image status --provider daytona)" || return 1
+  err="$(jq -r '.default_error // empty' <<<"$st")"
+  if [ -n "$err" ]; then printf '%s\n' "$err" >&2; return 1; fi
   name="$(jq -r '.default.name // empty' <<<"$st")"
   sha="$(jq -r '.default.sha256 // empty' <<<"$st")"
   [ -n "$name" ] && [ -n "$sha" ] || return 0
-  commit="$(git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null)" || commit=""
-  setup="$(cd "$CEL_ROOT/docker/sandbox-base" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
-  jq -nc --arg t "$name" --arg d "sha256:$sha" --arg c "$commit" --arg s "$setup" \
-    '{tag: $t, digest: $d, repo: "celestial", commit: $c, setup_sha256: $s}'
+  api="$(jq -r '.api' <<<"$st")"
+  if jq -e '.default | has("commit") and has("setup_sha256")' <<<"$st" >/dev/null; then
+    commit="$(jq -r '.default.commit // empty' <<<"$st")"
+    setup="$(jq -r '.default.setup_sha256 // empty' <<<"$st")"
+  elif [ "$(jq -r '.current' <<<"$st")" = true ]; then
+    commit="$(git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null)" || commit=""
+    setup="$(cd "$CEL_ROOT/docker/sandbox-base" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
+  else
+    commit=""; setup=""
+  fi
+  jq -nc --arg t "$name" --arg d "sha256:$sha" --arg a "$api" --arg c "$commit" --arg s "$setup" \
+    '{tag: $t, digest: $d, repo: "celestial", commit: ($c | if . == "" then null else . end),
+      setup_sha256: ($s | if . == "" then null else . end), api: $a}'
 }
 
 # '...', for any sh (a sandbox's sh may be dash, which has no $'...').

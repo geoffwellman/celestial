@@ -1137,8 +1137,9 @@ fn widget_image() -> StepImage {
         tag: "cel/widget-code:1a2b3c4d-5e6f7a8b".into(),
         digest: format!("sha256:{}", "c".repeat(64)),
         repo: "widget".into(),
-        commit: format!("0f1e2d3c4b5a{}", "7".repeat(28)),
-        setup_sha256: "9".repeat(64),
+        commit: Some(format!("0f1e2d3c4b5a{}", "7".repeat(28))),
+        setup_sha256: Some("9".repeat(64)),
+        api: None,
     }
 }
 
@@ -1287,8 +1288,90 @@ fn daytona_snapshot() -> StepImage {
         tag: format!("cel-agent-{}", "d".repeat(64)),
         digest: format!("sha256:{}", "d".repeat(64)),
         repo: "celestial".into(),
-        commit: format!("5a4b3c2d1e0f{}", "6".repeat(28)),
-        setup_sha256: "8".repeat(64),
+        commit: Some(format!("5a4b3c2d1e0f{}", "6".repeat(28))),
+        setup_sha256: Some("8".repeat(64)),
+        api: Some("v0".into()),
+    }
+}
+
+/// Unknown is null: a record whose commit or setup hash is null reads back as
+/// unknown and round-trips. Empty text is refused in their place, and so is an
+/// API that is not Daytona's.
+#[test]
+fn an_image_record_says_unknown_as_null_and_refuses_empty_text_and_other_apis() {
+    let known = daytona_snapshot().to_json();
+    let mut unknown = known.clone();
+    unknown["commit"] = Value::Null;
+    unknown["setup_sha256"] = Value::Null;
+    let read = StepImage::from_json(&unknown).unwrap();
+    assert!(read.commit.is_none() && read.setup_sha256.is_none());
+    assert_eq!(read.to_json(), unknown);
+    let with = |k: &str, v: Value| {
+        let mut j = known.clone();
+        j[k] = v;
+        StepImage::from_json(&j)
+    };
+    assert_eq!(
+        with("commit", json!("")).unwrap_err(),
+        "has an empty commit: unknown is null"
+    );
+    assert_eq!(
+        with("setup_sha256", json!("")).unwrap_err(),
+        "has an empty setup_sha256: unknown is null"
+    );
+    assert_eq!(
+        with("api", json!("v9")).unwrap_err(),
+        "has api \"v9\", not v0 or v2"
+    );
+    // An image in this host's Docker has no api, and is read as having none.
+    let mut host = known;
+    host.as_object_mut().unwrap().remove("api");
+    assert_eq!(StepImage::from_json(&host).unwrap().api, None);
+}
+
+/// A Daytona step names the API its image is on (an image on v2, a snapshot
+/// on v0), and says a commit or setup hash its default does not record as not
+/// recorded, never as empty text.
+#[test]
+fn a_step_on_daytona_names_its_api_and_says_what_its_default_does_not_record() {
+    // (api, commit recorded, setup hash recorded, how the step line ends)
+    let cases = [
+        (
+            "v2",
+            false,
+            true,
+            "from Daytona's agent image cel-agent-DIGEST (dddddddddddd), its recipe's commit not recorded",
+        ),
+        (
+            "v0",
+            false,
+            false,
+            "from Daytona's agent snapshot cel-agent-DIGEST (dddddddddddd), its recipe's commit and setup not recorded",
+        ),
+        (
+            "v0",
+            true,
+            false,
+            "from Daytona's agent snapshot cel-agent-DIGEST (dddddddddddd), its recipe read at celestial 5a4b3c2d1e0f, its setup not recorded",
+        ),
+    ];
+    for (i, (api, commit, setup, line)) in cases.into_iter().enumerate() {
+        let ws = Ws::new(&format!("daytona-line-{i}"));
+        let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+        let mut img = daytona_snapshot();
+        img.api = Some(api.into());
+        if !commit {
+            img.commit = None;
+        }
+        if !setup {
+            img.setup_sha256 = None;
+        }
+        hands.daytona = Some(img);
+        hands.launch_holds = true;
+        let _ = new_run(&ws.0, &image_pipeline("daytona"), "x");
+        let did = pass(&ws.0, &mut cards, &mut hands, now);
+        let want = line.replace("DIGEST", &"d".repeat(64));
+        assert!(did.iter().any(|d| d.ends_with(&want)), "{did:?}");
     }
 }
 
@@ -1324,6 +1407,7 @@ fn a_step_on_daytona_starts_from_its_agent_snapshot_and_records_it() {
             "repo": "celestial",
             "commit": format!("5a4b3c2d1e0f{}", "6".repeat(28)),
             "setup_sha256": "8".repeat(64),
+            "api": "v0",
         })
     );
 }
