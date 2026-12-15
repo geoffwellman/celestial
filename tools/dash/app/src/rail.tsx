@@ -89,7 +89,8 @@ export function Rail({ ws, path, home, shell }: { ws: string; path: string; home
     { path: "/decisions", label: "Inbox", count: home?.needsYou?.total ?? null },
     { path: "/runs", label: "Runs", count: shell?.counts.runs ?? null },
     { path: "/backlog", label: "Backlog", count: shell?.counts.backlog ?? null },
-    { path: "/risk", label: "Risk", count: shell?.counts.risk ?? null },
+    // the risk checks waiting for his answer; none waiting shows no count
+    { path: "/risk", label: "Risk", count: shell?.counts.risk === 0 ? undefined : (shell?.counts.risk ?? null) },
     { path: "/talk", label: "Talk" },
   ]
   const here = [...pages, ...SETTINGS].find((p) => p.path === path) ?? pages[0]

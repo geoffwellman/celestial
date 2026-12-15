@@ -9,16 +9,18 @@ import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
+let shell = shellFeed()
 const asked: string[] = []
 
 beforeEach(() => {
   feed = home()
+  shell = shellFeed()
   asked.length = 0
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
-      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
@@ -250,4 +252,21 @@ test("a page picked from the search before it says how many it found announces n
   // the search says its count half a second after typing stops: by then it is closed and must say nothing
   await new Promise((resolve) => setTimeout(resolve, 800))
   expect([...document.querySelectorAll("[data-ui-sdk-announcer]")].map((r) => r.textContent).join("")).toBe("")
+})
+
+test("the rail's Risk shows how many risk checks wait for him, no count when none do, and ? when unread", async () => {
+  const risk = () => screen.getByRole("link", { name: /^Risk/ })
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 3 } })
+  const { unmount } = render(<App />)
+  await waitFor(() => expect(risk()).toHaveTextContent("Risk 3"))
+  unmount()
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 0 } })
+  const second = render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Runs/ })).toHaveTextContent("Runs 2"))
+  expect(risk().textContent?.trim()).toBe("Risk")
+  second.unmount()
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: null } })
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Runs/ })).toHaveTextContent("Runs 2"))
+  expect(risk()).toHaveTextContent("Risk ?")
 })

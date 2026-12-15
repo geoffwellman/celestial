@@ -16,7 +16,9 @@ const WAIT_MS = 1000
 // a field being typed in, a select's or combobox's open popup, or any open dialog keeps its letters
 const TYPING = "input, textarea, select, [contenteditable], [role=combobox], [data-slot=select-content], [data-slot=combobox-content]"
 export const keysAreTaken = (target: EventTarget | null) =>
-  !!(target as HTMLElement | null)?.closest?.(TYPING) || !!document.querySelector("[role=dialog], [role=alertdialog]")
+  !!(target as HTMLElement | null)?.closest?.(TYPING) ||
+  // an open one only: a popover kept in the page while closed (a run's "Open in") stays a hidden dialog
+  !!document.querySelector("[role=dialog]:not([hidden]), [role=alertdialog]:not([hidden])")
 
 export function useGoKeys(ws: string) {
   const armed = useRef(0)

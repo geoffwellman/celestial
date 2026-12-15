@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
@@ -476,4 +476,15 @@ test("a message the restarted dashboard refuses twice stays in the box, with the
   expect(within(panel).getByRole("textbox", { name: "Message to widget-orch" })).toHaveValue("Check the streaming path too")
   expect(document.body.textContent).not.toMatch(/CSRF|api\/session/)
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
+})
+
+test("j, k and the g keys work while a run whose agent has an Open in button is open", async () => {
+  await openRun()
+  await screen.findByRole("button", { name: "Open in Rex" })
+  const list = screen.getByRole("listbox", { name: "Runs" })
+  fireEvent.keyDown(document.body, { key: "j" })
+  await waitFor(() => expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("261208-091000-c3d4"))
+  fireEvent.keyDown(document.body, { key: "g" })
+  fireEvent.keyDown(document.body, { key: "b" })
+  await waitFor(() => expect(location.pathname).toBe("/backlog"))
 })

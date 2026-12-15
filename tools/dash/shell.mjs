@@ -1,9 +1,11 @@
 // The dashboard shell's reads: the rail's counts and the host card, one answer
-// for every screen. Each count is the count its screen shows, so the rail and
-// the screen agree: runs not done (Runs), backlog items not accepted, landed or
-// dropped (Backlog), and risk calls with no label yet (Risk). The counts come
-// from the v2 handler the pages already call, so they share its caches. A
-// source that cannot be read is null, never zero.
+// for every screen. Runs and Backlog count what their screens show: runs not
+// done, and backlog items not accepted, landed or dropped. Risk counts the risk
+// checks waiting for the owner's answer: the open decision cards the checkpoint
+// files for its labels (tools/checkpoint/labels.py, group key
+// checkpoint-labels:<product>). The counts come from the v2 handler the pages
+// already call, so they share its caches. A source that cannot be read is null,
+// never zero.
 import { cpus, hostname, homedir, loadavg } from 'node:os';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -73,18 +75,20 @@ export function createShell({ v2, now = () => new Date() }) {
   // make the count too low, so the count is null. Reviews that could not be read leave the backlog's items whole.
   const whole = (feed) => feed && ![...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
   const counts = async (ws) => {
-    const [runs, backlog, checkpoint] = await Promise.all([
+    const [runs, backlog, decisions] = await Promise.all([
       feedOf(v2, 'runs', ws),
       feedOf(v2, 'backlog', ws),
-      feedOf(v2, 'checkpoint', ws),
+      feedOf(v2, 'decisions', ws),
     ]);
     // what a feed is still reading: the rail asks again soon instead of showing it unknown for a whole poll
-    const loading = [runs, backlog, checkpoint].flatMap((f) => f?.loading ?? []);
+    const loading = [runs, backlog, decisions].flatMap((f) => f?.loading ?? []);
     return {
       counts: {
         runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : null,
         backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : null,
-        risk: whole(checkpoint) ? checkpoint.calls.filter((r) => r.kind === 'call' && !r.label).length : null,
+        risk: whole(decisions) && Array.isArray(decisions.items)
+          ? decisions.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
+          : null,
       },
       loading,
     };

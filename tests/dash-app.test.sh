@@ -577,30 +577,35 @@ SH
   _da_down
 }
 
-# The Risk count is the calls with no label yet, the ones the Risk screen's
-# Unlabelled filter lists; a product whose record cannot be read is null,
-# never 0.
-test_dash_app_shell_feed_risk_count_is_the_unlabelled_calls_and_null_when_unread() {
-  export CEL_DASH_FEED_TTL_MS=300
-  _da_boot
-  local out i d="$T/alpha/.cel/checkpoint" at
-  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
-  at="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ)"
-  call() { # <pr>
-    jq -nc --argjson pr "$1" --arg at "$at" --arg h "$(printf '%040d' "$1")" \
-      '{kind: "call", id: "widget#\($pr)@\($h)", at: $at, repo: "widget", pr: $pr, head: $h, call: "land", score: 10,
-        floors: [], points: [], process: [], reasons: [], rules: "r1", mode: "record", via: "land", by: "widget-orch"}'
-  }
-  mkdir -p "$d/widget.jsonl"
-  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
-  j() { printf '%s' "$out" | jq -r "$@"; }
-  ask
-  assert_eq "$(j '.counts.risk')" null || { echo "an unreadable record counted as $(j '.counts.risk')"; _da_down; return 1; }
-  rmdir "$d/widget.jsonl"
-  { call 1; jq -nc --arg h "$(printf '%040d' 1)" '{kind: "label", id: "widget#1@\($h)", label: "land", by: "geoff"}'; call 2; call 3; } > "$d/widget.jsonl"
-  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.risk')" != null ] && break; done
-  assert_eq "$(j '.counts.risk')" 2 || { echo "$out"; _da_down; return 1; }
-  _da_down
+# The Risk count is the risk checks waiting for the owner's answer: the open
+# decision cards the checkpoint files for its labels (group key
+# checkpoint-labels:<product>, tools/checkpoint/labels.py), from the decisions
+# feed the Inbox reads. Any other card is not one, and an unread feed is null.
+# tools/dash/shell.mjs is asked as the server asks it, with the v2 handler's
+# decisions answer in hand (the feed's own read through cel is
+# tests/dash-decide.test.sh's).
+test_dash_app_shell_feed_risk_count_is_the_risk_checks_waiting_for_an_answer() {
+  local out
+  out="$(node --input-type=module -e "
+    import { createShell } from '$CEL_ROOT/tools/dash/shell.mjs';
+    const card = (id, group_key) => ({ id, kind: 'decision', workspace: 'alpha', title: id, ...(group_key ? { group_key } : {}) });
+    const feeds = {
+      read: { items: [card('a', 'checkpoint-labels:widget'), card('b', 'checkpoint-labels:gadget'), card('c'), card('d', 'release-train')], loading: [], unavailable: [] },
+      unread: { items: null, loading: [], unavailable: ['decisions'] },
+    };
+    const counts = [];
+    for (const name of ['read', 'unread']) {
+      const v2 = async (req, res) => {
+        const body = req.url.startsWith('/api/v2/decisions') ? feeds[name] : { runs: [], items: [], loading: [], unavailable: [] };
+        res.writeHead(200).end(JSON.stringify(body));
+      };
+      let text = '';
+      await createShell({ v2 }).handle({ method: 'GET', url: '/api/v2/shell?ws=alpha' }, { writeHead() { return this; }, end(t) { text = t; return this; } });
+      counts.push(JSON.parse(text).counts.risk);
+    }
+    console.log(JSON.stringify(counts));
+  " 2>&1)"
+  assert_eq "$out" "[2,null]"
 }
 
 # THE RUNS SCREEN'S FEEDS, on runs made through the real `cel pipeline`
