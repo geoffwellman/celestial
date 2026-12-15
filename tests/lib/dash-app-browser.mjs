@@ -52,8 +52,9 @@ const main = async () => {
       await sleep(200);
     };
     const focused = () => ev(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'body';
+      const shown = (el) => { if (!el) return ''; const c = el.cloneNode(true); for (const h of c.querySelectorAll('[aria-hidden=true]')) h.remove(); return c.textContent.trim(); };
       const by = a.getAttribute('aria-labelledby'); const lab = by && document.getElementById(by);
-      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || (() => { const f = a.firstElementChild?.cloneNode(true); if (!f) return ''; for (const h of f.querySelectorAll('[aria-hidden=true]')) h.remove(); return f.textContent.trim(); })();
+      const name = a.getAttribute('aria-label') || shown(lab) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || shown(a.firstElementChild);
       return (a.getAttribute('role') || a.tagName.toLowerCase()) + ' ' + name; })()`);
     const step = async (k, mods = 0) => { await key(k, mods); out.walk.push(`${mods ? 'Shift+' : ''}${k} -> ${await focused()} @ ${await ev('location.pathname + location.search')}`); };
     // `full` takes the whole page, not just the window
