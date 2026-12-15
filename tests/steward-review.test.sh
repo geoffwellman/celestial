@@ -302,6 +302,20 @@ test_a_decision_holds_a_pr_by_repo_identity_from_any_workspace() {
   sp_teardown
 }
 
+# A card the owner put off (cel decide defer) still holds its PR: it is his, only later.
+test_a_deferred_decision_still_holds_its_pr() {
+  _decision_pr_box || { sp_teardown; return 1; }
+  { _decision_card alpha d1 '[{"ref":"widget#7"}]'
+    jq -nc '{id: "d1-defer", ts: "2020-01-01T00:01:00+00:00", kind: "defer", ref: "d1", by: "owner", to: "owner", via: "cli",
+      message: "deferred by owner: tomorrow", until_kind: "time", until: "2999-01-01T00:00:00Z", until_epoch: 32472144000, back: "tomorrow"}'
+  } > "$(cmd_inbox path --workspace alpha)"
+  _rv >/dev/null 2>&1
+  local mail; mail="$(_rv_mail)"
+  assert_eq "$(printf '%s\n' "$mail" | grep -c "PR #7 " || true)" "0" || { echo "a deferred card's PR was nudged: $mail"; sp_teardown; return 1; }
+  assert_contains "$mail" "PR #8 on widget has FAILING checks" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # --- a repo a lane owns ----------------------------------------------------------
 # slots belongs to lane ui: while the lane runs, every one of its PR nudges
 # goes to the lane; the other repos' stay the product agent's.

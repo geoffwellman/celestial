@@ -333,7 +333,8 @@ test_agents_do_not_answer_or_drop_owner_questions() {
   for role in solo orchestrator root; do
     for c in 'cel decide answer 1791100000000000001 1' 'cel decide drop 1791100000000000001 --why moot' \
              'cel decide answer 1791100000000000001 --text yes --by sam' 'sleep 1; cel decide drop 1 --why x' \
-             $'true\ncel decide answer 1 1'; do
+             $'true\ncel decide answer 1 1' 'cel decide defer 1791100000000000001 --until 2h' \
+             'cel decide defer 1 2 --until landed:widget#7' 'cel decide return 1791100000000000001'; do
       case "$(guard_classify "$role" "$c")" in "deny an agent does not answer or drop an owner question"*) ;;
         *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
     done
@@ -347,6 +348,12 @@ test_agents_do_not_answer_or_drop_owner_questions() {
   case "$(CEL_ROLE=lead guard_classify orchestrator 'cel decide drop 1 --why x')" in "deny an agent does not answer"*) ;;
     *) echo "a lead dropped"; rm -rf "$T"; return 1;; esac
   assert_eq "$(guard_classify core 'cel decide answer 1 1')" allow || { rm -rf "$T"; return 1; }
+  # core relays the owner's defer as it relays his answer, on a plain line only
+  assert_eq "$(guard_classify core 'cel decide defer 1 --until 2h')" allow || { rm -rf "$T"; return 1; }
+  case "$(guard_classify core 'nohup cel decide defer 1 --until 2h &')" in deny*) ;; *) echo "core deferred wrapped"; rm -rf "$T"; return 1;; esac
+  assert_eq "$(guard_classify core 'cel decide return 1')" allow || { rm -rf "$T"; return 1; }
+  # the steward's pass is not a person's return
+  case "$(guard_classify solo 'cel decide return-due')" in "deny an agent does not answer"*) echo "return-due read as a return"; rm -rf "$T"; return 1;; esac
   # core files a to-do for the owner as it files a question (cel decide refuses it the answer)
   assert_eq "$(guard_classify core 'cel decide todo --title t --happened h')" allow || { rm -rf "$T"; return 1; }
   assert_eq "$(guard_classify other 'cel decide answer 1 1')" allow || { rm -rf "$T"; return 1; }

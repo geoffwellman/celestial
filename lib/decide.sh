@@ -507,6 +507,7 @@ cmd_decide() {
     list)    _decide_list "$@" ;;
     answer)  _decide_answer "$@" ;;
     defer)   _decide_defer "$@" ;;
+    return)  _decide_return "$@" ;;
     return-due) _decide_return_due "$@" ;;
     drop)    _decide_drop "$@" ;;
     withdraw) _decide_withdraw "$@" ;;
@@ -631,6 +632,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       resolve a question that no longer matters; the asker is told why. Who
       may drop it is who may answer it. Several ids: each on its own line,
       one refusal does not stop the others, exit 1 if any failed.
+  cel decide return <id>... [--why <text>] [--by who]
+      bring a deferred card back to the queue now, as the steward's tick
+      would at its time; its asker is told who brought it back. Who may is
+      who may defer; a card already in the queue is refused.
   cel decide defer <id>... --until <when> [--why <text>] [--by who]
       put a card off. <when> is later (3 hours), tomorrow (09:00 next day,
       the box's own time), next-week (Monday 09:00), an ISO time
@@ -1131,7 +1136,8 @@ _decide_batch() { # <verb> <function of one id> <id>...
   local verb="$1" fn="$2" id out r line bad=0 n=0; shift 2
   for id in "$@"; do
     n=$((n + 1))
-    out="$( ( "$fn" "$id" ) 2>&1 )"; r=$?
+    # read as a condition, so a caller's set -e never ends the batch at the first refusal
+    if out="$( ( "$fn" "$id" ) 2>&1 )"; then r=0; else r=$?; fi
     line="$(printf '%s\n' "$out" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]*(✓|✗|!)[[:space:]]*//' | awk 'NF' | tail -n1)"
     line="${line#cel decide $verb: }"; line="${line#cel decide answer: }"
     if [ "$r" -eq 0 ]; then
@@ -1349,16 +1355,48 @@ _decide_return_due() {
   return 0
 }
 
-_decide_return_locked() { # <ws> <id> <defer record id> <reason>
-  local ws="$1" id="$2" did="$3" reason="$4" cur asker title
+# A PERSON BRINGS ONE BACK EARLY (cel decide return <id>...): as the steward's
+# pass does, but now, and said to be his. Who may is who may defer.
+_decide_return() {
+  local ids=() why="" by=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why) why="${2:-}"; shift 2 || true ;;
+      --by) by="${2:-}"; shift 2 || true ;;
+      -*) die "cel decide return: unknown argument '$1'" ;;
+      *) ids+=("$1"); shift ;;
+    esac
+  done
+  [ "${#ids[@]}" -ge 1 ] || die "usage: cel decide return <id>... [--why <text>] [--by who]"
+  case "$why" in *$'\n'*) die "cel decide return: --why is one line" ;; esac
+  _DR_WHY="$why" _DR_BY="$by"
+  if [ "${#ids[@]}" -eq 1 ]; then _decide_return_one "${ids[0]}"; else _decide_batch return _decide_return_one "${ids[@]}"; fi
+}
+
+_decide_return_one() { # <id>, with _DR_WHY _DR_BY set
+  local id="$1" by rec ws reason
+  rec="$(_decide_find "$id")"
+  [ -n "$rec" ] || die "cel decide return: no open owner decision with id $id"
+  [ "$(jq -r '.deferred == true' <<< "$rec")" = true ] || die "cel decide return: $id is not deferred - it is already in the queue"
+  by="$(_decide_by return "$rec" "$_DR_BY")" || { printf '%s\n' "$by"; exit 1; }
+  _decide_via return >/dev/null || exit 1
+  ws="$(jq -r .workspace <<< "$rec")"
+  reason="brought back by $by${_DR_WHY:+: $_DR_WHY}"
+  _decide_locked "$ws" _decide_return_locked "$ws" "$id" "$(jq -r .deferred_id <<< "$rec")" "$reason" "$by" \
+    || die "cel decide return: $id was answered, dropped or deferred again meanwhile - nothing changed"
+  c_ok "$id is back in the queue; told $(jq -r .asker <<< "$rec") in $ws" >&2
+}
+
+_decide_return_locked() { # <ws> <id> <defer record id> <reason> [by, the steward when not given]
+  local ws="$1" id="$2" did="$3" reason="$4" by="${5:-steward}" cur asker title
   # still deferred NOW, by the same defer: an answer or a newer defer got here first
   cur="$(_DECIDE_DEFERRED=only decide_open_json "$ws" | jq -c --arg id "$id" --arg d "$did" 'select(.id == $id and .deferred_id == $d)' 2>/dev/null | sed -n 1p)"
   [ -n "$cur" ] || return 1
   asker="$(jq -r .asker <<< "$cur")"; title="$(jq -r .title <<< "$cur")"
-  _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" --arg why "$reason" \
-    '{id: $id, ts: $ts, kind: "return", ref: $ref, by: "steward", to: "owner", reason: $why, message: ("back in the queue: " + $why)}')" || return 1
+  _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" --arg why "$reason" --arg by "$by" \
+    '{id: $id, ts: $ts, kind: "return", ref: $ref, by: $by, to: "owner", reason: $why, message: ("back in the queue: " + $why)}')" || return 1
   cmd_inbox send "$asker" "BACK \"$title\" (decision $id): it is back in the owner's queue as a new card - $reason. Nothing to do unless it changes." \
-    --from steward --workspace "$ws" --kind status >/dev/null 2>&1 \
+    --from "$by" --workspace "$ws" --kind status >/dev/null 2>&1 \
     || c_warn "returned $id but could not mail $asker in $ws" >&2
 }
 
