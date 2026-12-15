@@ -51,11 +51,12 @@ seconds: past it, A2A marks a task failed with "did not reply in time", and Herm
 Both reads are read-only, over ssh. A call cut short before any reply is listed by `cel hermes
 list` as sending.
 
-The key is on the message's second line, after the title. The title is at most 120 characters (`--title`;
+The key is on the message's second line, after the title. Hermes's audit summary keeps the first 500
+characters of the message (code points, not bytes: `summary[:500]` in `audit()`, in its A2A plugin's
+`security.py`; Hermes said so when asked on 2026-12-15). The title is at most 120 characters (`--title`;
 a derived one at most 80) and the alias at most 64, so the key ends within character 59 + alias + title of
-the message: at most 243 characters with the longest of each. Hermes's audit summary length is not recorded
-in this repo or readable from the box by these tools, so whether the key survives in that summary is
-unconfirmed: confirm the length on the Hermes box before relying on the lookup for a long title.
+the message: at most 243 characters with the longest of each, inside those 500. If Hermes's cut ever
+shrinks below that, `send` and `get` stop finding a slow task by its key.
 
 ## Checking back
 
