@@ -288,7 +288,10 @@ struct Fake {
 }
 
 impl Hands for Fake {
-    fn bring_out(&mut self, _: &cel_pipeline::steps::BringOut) -> Result<cel_pipeline::steps::BroughtOut, String> {
+    fn bring_out(
+        &mut self,
+        _: &cel_pipeline::steps::BringOut,
+    ) -> Result<cel_pipeline::steps::BroughtOut, String> {
         Err("no sandbox here".into())
     }
     fn launch(&mut self, _: &Launch) -> Result<(), String> {

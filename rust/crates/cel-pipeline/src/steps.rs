@@ -2120,19 +2120,34 @@ fn bring_out_step(
             )));
         }
     }
-    let takes = takes(st, i).map_err(|e| refuse(e))?;
+    let takes = takes(st, i).map_err(&refuse)?;
     let allow: Vec<String> = takes
         .get("owned_files")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
     if allow.is_empty() {
         return Err(refuse(
             "no allow-list: its takes name no owned_files, so the paths its change may touch are not named".into(),
         ));
     }
-    let task = takes.get("task").and_then(Value::as_str).unwrap_or_default();
-    let title: String = task.lines().next().unwrap_or_default().trim().chars().take(72).collect();
+    let task = takes
+        .get("task")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let title: String = task
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(72)
+        .collect();
     let title = if title.is_empty() {
         format!("{} run {}", st.product, st.id)
     } else {
@@ -2154,12 +2169,15 @@ fn bring_out_step(
             agent: k.agent.clone(),
             repo: repo.clone(),
             branch: branch.clone(),
-            base: takes.get("base_ref").and_then(Value::as_str).map(String::from),
+            base: takes
+                .get("base_ref")
+                .and_then(Value::as_str)
+                .map(String::from),
             title,
             body,
             allow,
         })
-        .map_err(|e| refuse(e))?;
+        .map_err(refuse)?;
     h.insert("pr".into(), Value::String(out.pr));
     if p.returns.iter().any(|f| f.name == "branch") {
         h.insert("branch".into(), Value::String(branch));

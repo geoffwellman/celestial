@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{end, tick, Answer, CardAsk, Cards};
 use cel_pipeline::steps::{
-    handover_key, lane, round_dir, BringOut, BroughtOut, Hands, KeyAt, Launch, Mail,
-    Place, Shutdown, Spawn, Spent, StepKey,
+    handover_key, lane, round_dir, BringOut, BroughtOut, Hands, KeyAt, Launch, Mail, Place,
+    Shutdown, Spawn, Spent, StepKey,
 };
 use cel_pipeline::{Event, Position, Run, StepImage, StepStatus};
 use serde_json::{json, Map, Value};
@@ -2670,7 +2670,11 @@ fn a_sandboxed_step_that_returns_no_pr_brings_no_branch_out() {
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let run = sandboxed_run(&ws.0, true, json!({"summary": "text"}));
     pass(&ws.0, &mut cards, &mut hands, now);
-    hand_implement_over(&mut hands, &run, &json!({"summary": "Checked the dashboard"}));
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"summary": "Checked the dashboard"}),
+    );
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(did[0], "implement returned its fields", "{did:?}");
     assert!(hands.brought_out.is_empty(), "a branch was brought out");
