@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { CheckpointFeed, Reset } from "../checkpoint"
+import type { CallRecord, CheckpointFeed, Reset } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
 import { checkpointCalls, checkpointFeed, checkpointProduct, decisionsFeed, home, shellFeed } from "./fixture"
 
@@ -319,7 +319,7 @@ test("a product whose record couldn't be read stays in the picker, marked, and s
   history.replaceState(null, "", "/risk")
   render(<App />)
   expect(await screen.findByText(/No calls recorded for gadget yet/)).toBeInTheDocument()
-  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha/widget's checkpoint record.")
+  expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain("Couldn't read alpha/widget's checkpoint record.")
   await user.click(screen.getByRole("combobox", { name: "Product" }))
   await user.click(await screen.findByRole("option", { name: "widget (alpha), couldn't read" }))
   expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
@@ -435,21 +435,25 @@ test("each call's row and detail keep the values the table and drawer asserted",
 const needs = () => screen.getByRole("region", { name: "Calls that need you" })
 const need = (ref: string) => within(needs()).getByRole("listitem", { name: ref })
 
-test("below the rings, only the calls that need you, each with the card's content and the file that set it off", async () => {
+test("below the rings, every product's calls that need you, each with the card's content and the file that set it off", async () => {
   cards = decisionsFeed({
     items: [
       riskCard("9001", "widget#32", {
         prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", media: [{ kind: "image", url: "https://example.invalid/shots/deploy.png", inline: true }, { kind: "link", url: "https://example.invalid/log.txt" }] }],
       }),
       riskCard("9002", "widget#33"),
-      // another asker's card, and another product's risk card, are not the checkpoint's calls on this product
+      // another asker's card is not the checkpoint's; another product's risk card is, whichever product the page shows
       { id: "9003", workspace: "alpha", title: "Pick a release name", asker: "gadget-orch", age_secs: 60, options: [{ label: "A" }] },
       riskCard("9004", "gadget#1", { workspace: "beta", group_key: "checkpoint-labels:gadget" }),
     ],
   })
   await open()
   const section = await screen.findByRole("region", { name: "Calls that need you" })
-  expect(within(section).getAllByRole("listitem").flatMap((l) => l.getAttribute("aria-label") ?? [])).toEqual(["widget#32", "widget#33"])
+  expect(within(section).getAllByRole("listitem").flatMap((l) => l.getAttribute("aria-label") ?? [])).toEqual(["widget#32", "widget#33", "gadget#1"])
+  // the rail's count counts these same cards, so none hides behind the product picker; each says its product
+  expect(need("gadget#1")).toHaveTextContent("gadget (beta)")
+  expect(need("gadget#1")).toHaveTextContent("call not in the record")
+  expect(need("widget#32")).toHaveTextContent("widget (alpha)")
   const a = need("widget#32")
   expect(within(a).getByRole("link", { name: "widget#32" })).toHaveAttribute("href", "https://example.invalid/pr/32")
   expect(a).toHaveTextContent("The checker called widget#32; it merged without anyone looking.")
@@ -461,6 +465,23 @@ test("below the rings, only the calls that need you, each with the card's conten
   const order = [screen.getByRole("region", { name: "Gate progress" }), section, calls()].map((e) => e)
   expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test("a card is about the call at the head its title names, not a newer call on the same PR", async () => {
+  const base = checkpointFeed()
+  // a newer call on widget#32 (land, another head) came after the card asking about the block at dddddddddddd
+  const newer = { ...(base.calls.find((r) => r.kind === "call" && r.pr === 32) as CallRecord), head: "f".repeat(40), id: "widget#32@f", call: "land" as const, at: "2026-12-05T09:00:00.000Z" }
+  feed = checkpointFeed({ calls: [newer, ...base.calls] })
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32", { title: `Risk check: widget#32 at ${"d".repeat(12)}` })] })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  expect(need("widget#32")).toHaveTextContent("called block")
+  expect(within(need("widget#32")).getByRole("button", { name: "Should have stopped it" })).toBeDisabled()
+})
+
+test("each ring is described by its note", async () => {
+  await open()
+  expect(screen.getByRole("meter", { name: "Calls made" })).toHaveAccessibleDescription("Calls that matched what you did, since the last reset.")
 })
 
 test("each answer says what it teaches and is recorded as the call's label through the card's own option", async () => {

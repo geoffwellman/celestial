@@ -1,11 +1,12 @@
 import { Button } from "@ui-sdk/react/button"
 import { useState } from "react"
-import type { Call, CallRecord, ProductRecord, Row } from "./checkpoint"
+import type { Call, CallRecord, Row } from "./checkpoint"
 import { send, useDecisions, type Decision } from "./decisions"
 import { age } from "./format"
 
-// THE CALLS THAT NEED YOU (the Risk page): each open risk-check question of this product - the owner's decision cards
-// the checkpoint files (asker `checkpoint`, group `checkpoint-labels:<product>`, lib/checkpoint.sh), one PR a question.
+// THE CALLS THAT NEED YOU (the Risk page): every open risk-check question in the workspace filter, whatever product
+// the page shows - the owner's decision cards the checkpoint files (asker `checkpoint`, group
+// `checkpoint-labels:<product>`, lib/checkpoint.sh), one PR a question; the rail's Risk count counts the same cards.
 // The card's own content is shown (the PR, its pictures, what happened); the file that set the call off is the call
 // record's own evidence. Answering one sends the PR's own option of the card - the same answer `cel decide answer`
 // takes - and the checkpoint reads it back as that call's label (labels.py answer), recorded with who gave it.
@@ -39,12 +40,15 @@ function answersFor(call: Call | null): Answer[] {
   ]
 }
 
-const isRisk = (d: Decision, p: ProductRecord) =>
-  d.asker === "checkpoint" && d.workspace === p.ws && d.group_key === `checkpoint-labels:${p.product}`
+const GROUP = "checkpoint-labels:"
+const isRisk = (d: Decision) => d.asker === "checkpoint" && (d.group_key ?? "").startsWith(GROUP)
+// the head the card judged: its title says it ("Risk check: widget#12 at 0123456789ab")
+const headOf = (d: Decision) => / at ([0-9a-f]{7,40})$/.exec(d.title)?.[1] ?? null
 
 interface Item {
   key: string
   d: Decision
+  product: string
   ref: string
   url?: string
   media: { kind: "image" | "video" | "link"; url: string; inline?: boolean }[]
@@ -67,25 +71,32 @@ function setOff(row: CallRecord | null) {
   return top ? { file: "", what: top.detail || top.signal, why: top.signal } : null
 }
 
-export function NeedsYou({ ws, product, rows }: { ws: string; product: ProductRecord; rows: Row[] }) {
+export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
   const feed = useDecisions(ws)
   const [closed, setClosed] = useState<Record<string, true>>({})
   const [said, setSaid] = useState("")
   const [errors, setErrors] = useState<Record<string, string>>({})
   const calls = rows.filter((r): r is CallRecord => r.kind === "call")
   const items: Item[] = (feed.data?.items ?? [])
-    .filter((d) => isRisk(d, product) && !closed[d.id])
+    .filter((d) => isRisk(d) && !closed[d.id])
     .flatMap((d) =>
-      (d.prs ?? []).slice(0, 1).map((p) => ({
-        key: `${d.id}|${p.ref}`,
-        d,
-        ref: p.ref,
-        url: p.url,
-        media: p.media ?? [],
-        // the call it asks about: that PR's latest call
-        row: calls.find((r) => `${r.repo}#${r.pr}` === p.ref) ?? null,
-      })),
+      (d.prs ?? []).slice(0, 1).map((p) => {
+        const product = (d.group_key ?? "").slice(GROUP.length)
+        const mine = calls.filter((r) => r.ws === d.workspace && r.product === product && `${r.repo}#${r.pr}` === p.ref)
+        const head = headOf(d)
+        return {
+          key: `${d.id}|${p.ref}`,
+          d,
+          product,
+          ref: p.ref,
+          url: p.url,
+          media: p.media ?? [],
+          // the call it asks about: the one at the head its card names, else that PR's latest call
+          row: (head ? mine.find((r) => r.head.startsWith(head)) : mine[0]) ?? null,
+        }
+      }),
     )
+  const several = new Set(items.map((it) => `${it.d.workspace}/${it.product}`)).size > 1
   const read = feed.data?.items
 
   const answer = async (it: Item, a: Answer) => {
@@ -139,7 +150,7 @@ export function NeedsYou({ ws, product, rows }: { ws: string; product: ProductRe
                   )}
                   <span className="meta">
                     {" "}
-                    {it.row ? `called ${it.row.call}` : "call not in the record"} · asked {age(it.d.age_secs)}
+                    {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
                 {(it.d.happened || it.d.context) && <p className="ck-explain">{it.d.happened || it.d.context}</p>}

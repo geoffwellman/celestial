@@ -7,7 +7,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useState } from "react"
+import { useId, useState } from "react"
 import {
   filterRows,
   productKey,
@@ -254,19 +254,25 @@ function Details({ row }: { row: Row | undefined }) {
 }
 
 // A progress ring: an SDK Meter (so it is a meter to a screen reader, with its value and its limit), its root drawn as a
-// ring by the page's CSS from --meter-value, the number in the middle. Where the gate is: how far, of how many.
+// ring by the page's CSS from --meter-value, the number in the middle. Where the gate is: how far, of how many. Its note
+// sits beside it and describes it: a meter's own children are presentational, so a note inside would never be read.
 function Ring({ label, value, need, note }: { label: string; value: number; need: number; note: string }) {
+  const id = useId()
   return (
-    <Meter className="ring" value={Math.min(value, need)} max={need} getValueLabel={() => `${value} of ${need}`}>
-      <MeterLabel>{label}</MeterLabel>
-      <MeterValue>
-        <b>{value}</b> of {need}
-      </MeterValue>
-      <MeterTrack>
-        <MeterIndicator />
-      </MeterTrack>
-      <p className="meta ring-note">{note}</p>
-    </Meter>
+    <div className="ring-wrap">
+      <Meter className="ring" value={Math.min(value, need)} max={need} getValueLabel={() => `${value} of ${need}`} aria-describedby={id}>
+        <MeterLabel>{label}</MeterLabel>
+        <MeterValue>
+          <b>{value}</b> of {need}
+        </MeterValue>
+        <MeterTrack>
+          <MeterIndicator />
+        </MeterTrack>
+      </Meter>
+      <p id={id} className="meta ring-note">
+        {note}
+      </p>
+    </div>
   )
 }
 
@@ -533,32 +539,46 @@ export function Risk({ ws }: { ws: string }) {
 
   const body = () => {
     if (!data) return <p className="empty">{feed.error ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "Reading the checkpoint's calls."}</p>
+    // the calls that need you are every product's in the filter, whichever product is picked
+    const needs = <NeedsYou ws={ws} rows={data.calls} />
     if (!product)
       return (
-        <p className="empty">
-          {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
-        </p>
+        <>
+          <p className="empty">
+            {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
+          </p>
+          {needs}
+        </>
       )
-    if (product.unavailable) return <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+    if (product.unavailable)
+      return (
+        <>
+          <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+          {needs}
+        </>
+      )
     const older = product.older_calls
       ? ` Not shown: ${plural(product.older_calls, "older call")}, made more than ${product.window_days} days ago, which count for nothing.`
       : ""
     if (!rows.length)
       return (
-        <p className="empty">
-          {product.older_calls ? (
-            `No calls for ${product.product} in the last ${product.window_days} days.${older}`
-          ) : (
-            <>
-              No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
-            </>
-          )}
-        </p>
+        <>
+          <p className="empty">
+            {product.older_calls ? (
+              `No calls for ${product.product} in the last ${product.window_days} days.${older}`
+            ) : (
+              <>
+                No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+              </>
+            )}
+          </p>
+          {needs}
+        </>
       )
     return (
       <>
         <Gate p={product} />
-        <NeedsYou ws={ws} product={product} rows={rows} />
+        {needs}
         <section className="panel" aria-labelledby="ck-calls-h">
           <header>
             <h2 id="ck-calls-h">Calls</h2>

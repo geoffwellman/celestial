@@ -3084,8 +3084,13 @@ td.meta {
   font-size: 1.25rem;
   color: var(--ui-foreground, inherit);
 }
-.ring .ring-note {
-  order: 3;
+.ring-wrap {
+  display: grid;
+  justify-items: center;
+  gap: calc(var(--ui-spacing) * 1.5);
+}
+.ring-wrap .ring-note {
+  margin: 0;
   text-align: center;
 }
 .ck-needs-list {
