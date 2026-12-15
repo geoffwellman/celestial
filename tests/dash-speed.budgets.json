@@ -1,0 +1,15 @@
+{
+  "screen": { "first_ms": 1000, "complete_ms": 3000 },
+  "nav": { "first_ms": 1000, "complete_ms": 3000 },
+  "first-open": { "first_ms": 1000, "complete_ms": 1000 },
+  "button": { "visible_ms": 200, "confirmed_ms": 3000 },
+  "known_gaps": {
+    "pipelines.start-run": "the fixture has no pipeline file, so the run form is not drawn: not measured yet",
+    "runs.open-run": "the fixture has no run, so no run row can be opened: not measured yet",
+    "runs.step-tab": "the fixture has no run, so no step tab exists: not measured yet",
+    "risk.show-more": "the fixture has no checkpoint calls beyond the first page: not measured yet",
+    "risk.open-call": "the fixture has no checkpoint call row to open: not measured yet",
+    "accounts.apply": "the fixture's pools never change, so Apply is never enabled: not measured yet"
+  },
+  "overrides": {}
+}

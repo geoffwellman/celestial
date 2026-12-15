@@ -142,6 +142,53 @@ jobs:
       # regression shards as tests/http-server.test.sh: their servers bind
       # port 0, a seam honoured only under tests/run.sh (tools/under-suite.mjs).
 
+  # THE DASHBOARD'S SPEED BUDGETS (b108): every screen cold, every navigation and button warm, in a real
+  # browser against a scratch dashboard with fixture reads (tests/dash-speed.test.sh, named-only: left out of
+  # the shards). It fails when a screen or button is over its budget (tests/dash-speed.budgets.json) or a
+  # button is never pressed. Its own job, not a required check: a red run is a regression of the dashboard's
+  # speed to look at, and the table is in the log. Desktop width here; the phone width is measured by hand.
+  speed:
+    name: Dashboard speed budgets
+    if: github.event_name != 'schedule'
+    needs: [runtime]
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.21.0
+      - name: Install test prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq yq
+          git config --global user.name 'Example Test Author'
+          git config --global user.email 'tests@example.invalid'
+          git config --global init.defaultBranch main
+      # The runtime the suite's cel decisions run on, as the shards install it (tests/run.sh takes the
+      # box's installed runtime when `current` names this commit).
+      - name: Fetch the runtime built for this commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime
+          path: ${{ runner.temp }}/runtime
+      - name: Install it as this commit's runtime
+        run: |
+          bin="${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin"
+          head="$(git rev-parse HEAD)"
+          mkdir -p "$bin/$head"
+          install -m 0755 "$RUNNER_TEMP"/runtime/cel "$RUNNER_TEMP"/runtime/cel-watchdog "$RUNNER_TEMP"/runtime/cel-agent "$bin/$head/"
+          ln -sfn "$head" "$bin/current"
+      - name: Run the speed budgets (desktop; cold screens, warm navigation and buttons)
+        env:
+          CEL_TEST_TIMEOUT: 3300
+          SPEED_WIDTHS: desktop
+        run: bash tests/run.sh dash-speed.test.sh
+
   shard:
     name: Regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
     needs: [plan, runtime]

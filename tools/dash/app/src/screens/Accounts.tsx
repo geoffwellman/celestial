@@ -4,6 +4,7 @@ import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useState } from "react"
+import { hhmm } from "../format"
 import {
   addPool,
   applyPools,
@@ -245,6 +246,7 @@ export function Accounts() {
         <p>
           The Claude and ChatGPT accounts on this box, the pools they are grouped into, and which pool each workspace's agents bill.
           {feed && ` Updated ${clock(feed.at)}.`}
+          {feed?.as_of && Date.now() - Date.parse(feed.as_of) > 120000 ? ` The pools are as of ${hhmm(feed.as_of)}, from the last good read.` : ""}
         </p>
       </header>
       <div role="status" className="notice">

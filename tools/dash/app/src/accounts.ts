@@ -73,6 +73,8 @@ export interface PoolUsage {
 
 export interface AccountsFeed {
   at: string
+  // when the pools were last read well (null: never); the server keeps the last good read across a restart
+  as_of?: string | null
   error: string | null
   loading: string[]
   unavailable: string[]

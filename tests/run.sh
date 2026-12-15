@@ -244,6 +244,7 @@ http-server.test.mjs   run by http-server.test.sh, and by the CI dashboard job
 docker-keep.smoke.sh   opt-in, by hand: a real docker daemon (see its header)
 live/                  opt-in, by hand: live providers
 manual/                by hand (docs/sandboxes.md)
+dash-speed.budgets.json  read by tests/dash-speed.test.sh (named-only, its own CI job: ci.yml speed)
 '
 _suite_not_sharded() { # <path under tests/> -> 0 when _SUITE_NOT_SHARDED names it or a folder it is in
   local p rest
@@ -311,7 +312,12 @@ _suite_using() { # <path> - the basenames that reach it: its own, then every hel
 }
 
 FILES=()
-for f in "$CEL_ROOT"/tests/*.test.sh; do [ -f "$f" ] && FILES+=("$f"); done
+# a file whose header says `# named-only:` (a measurement with its own job and time limit) runs only when
+# named; the full run and the shards leave it out
+for f in "$CEL_ROOT"/tests/*.test.sh; do
+  [ -f "$f" ] || continue
+  if [ -n "$FILE_FILTER" ] || ! grep -q '^# named-only:' "$f"; then FILES+=("$f"); fi
+done
 if [ "$SHARD_N" -gt 0 ]; then
   _suite_part=" $(_suite_shard_of "$SHARD_N" "${FILES[@]##*/}" | awk -F'\t' -v i="$SHARD_I" '$1 == i { printf "%s ", $2 }')"
   _suite_kept=()

@@ -23,6 +23,7 @@
 // run inherits another's state; the browser profile is new for each width.
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { findChrome, launchChrome } from './dash-browser.mjs';
 
 const LIVE_PORT = 7770;
@@ -38,15 +39,17 @@ const ACTION_CAP_MS = 20000;
 export const SCREENS = {
   '/': { name: 'Factory', first: "!!document.querySelector('section[aria-labelledby=products-h] tbody tr')" },
   '/pipelines': { name: 'Pipelines', first: "!!document.querySelector('section[aria-labelledby=pipe-step-h]')" },
-  '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]')" },
+  '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]') || /No runs yet|No product here has a pipeline yet/.test(document.querySelector('#main')?.innerText || '')" },
   '/decisions': { name: 'Decisions', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
-  '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]')" },
+  '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]') || /No product here has a backlog yet/.test(document.querySelector('#main')?.innerText || '')" },
   '/risk': { name: 'Risk checkpoint', first: "!!document.querySelector('table[aria-labelledby=ck-calls-h] tbody tr') || /Couldn't read|No calls|nothing to show/i.test(document.querySelector('#main')?.innerText || '')" },
   '/accounts': { name: 'Accounts', first: "!!document.querySelector('section[aria-label^=\"Pool \"]')" },
   '/skills': { name: 'Skills', first: "/installed skills/.test(document.querySelector('section[aria-label=\"Skills list\"]')?.innerText || '')" },
   '/talk': { name: 'Talk', first: "/USD/.test(document.querySelector('section[aria-labelledby=tk-budget-h]')?.innerText || '')" },
 };
 const NAV = ['Pipelines', 'Runs', 'Decisions', 'Backlog', 'Risk checkpoint', 'Accounts', 'Skills', 'Talk'];
+// the rail's own words for a screen's link (rail.tsx): Decisions is "Inbox", Risk checkpoint is "Risk"
+const NAV_LINK = { Decisions: 'Inbox', 'Risk checkpoint': 'Risk' };
 
 // Runs in every page before its own script: wraps fetch (the page's requests,
 // timed), keeps the last DOM change, and holds the helpers the actions use.
@@ -235,7 +238,7 @@ const measureNav = async (b, label) => {
   await loadScreen(b, '/');
   const route = Object.keys(SCREENS).find((r) => SCREENS[r].name === label);
   const first = SCREENS[route].first;
-  const t = await b.evaluate(`(() => { const el = [...document.querySelectorAll('nav a')].find((a) => a.textContent.trim().startsWith(${JSON.stringify(label)})); if (!el) return null; window.__t0 = performance.now(); el.click(); return window.__t0; })()`);
+  const t = await b.evaluate(`(() => { const el = [...document.querySelectorAll('nav a')].find((a) => a.textContent.trim().startsWith(${JSON.stringify(NAV_LINK[label] ?? label)})); if (!el) return null; window.__t0 = performance.now(); el.click(); return window.__t0; })()`);
   if (t === null) return { error: 'no link' };
   await b.evaluate(SETTLE(first));
   let r = null;
@@ -286,7 +289,7 @@ const measureAction = async (b, action) => {
   return { pressed: true, visible_ms: visible, shown_ms: shown, request, confirmed_ms: ends.length ? Math.max(...ends) : null };
 };
 
-export const run = async (base, { reps = 3, widths = ['desktop', 'phone'], only = ['screens', 'nav', 'buttons'], ids = null } = {}) => {
+export const run = async (base, { reps = 3, widths = ['desktop', 'phone'], only = ['screens', 'nav', 'buttons'], ids = null, restart = null } = {}) => {
   const port = Number(new URL(base).port);
   if (port === LIVE_PORT) throw new Error(`refusing to measure port ${LIVE_PORT}: that is the owner's live dashboard`);
   const out = { base, started: new Date().toISOString(), reps, runs: [] };
@@ -300,8 +303,10 @@ export const run = async (base, { reps = 3, widths = ['desktop', 'phone'], only 
       for (let rep = 1; rep <= reps; rep++) {
         if (only.includes('screens')) {
           for (const route of Object.keys(SCREENS)) {
+            // a cold screen: the server is started again before it, so the first ask after a start is what is timed
+            if (restart) restart();
             const r = await loadScreen(b, route);
-            out.runs.push({ kind: 'screen', id: SCREENS[route].name, route, width, rep, load: loadavg(), ...r });
+            out.runs.push({ kind: 'screen', id: SCREENS[route].name, route, width, rep, cold: !!restart, load: loadavg(), ...r });
           }
         }
         if (only.includes('nav')) {
@@ -325,6 +330,39 @@ export const run = async (base, { reps = 3, widths = ['desktop', 'phone'], only 
   return out;
 };
 
+// THE FIRST OPEN AFTER AN INSTALL: a server running `newRoot`'s build starts from the
+// copies a server running `oldRoot`'s build saved (another build). The time from the
+// navigation until Home's four counts all show, with the box at its usual load: nothing
+// is quieted for this row. Each repetition restarts the old build, opens Home once (its
+// answer is saved), restarts the new build and times the next open.
+const COUNTS_SHOWN = `(() => { const v = [...document.querySelectorAll('section[aria-label=Summary] .big')].map((e) => e.textContent.trim()); return v.length === 4 && v.every((x) => x !== '' && x !== '…' && x !== '?'); })()`;
+export const firstOpen = async (base, { reps = 3, serve, oldRoot, newRoot }) => {
+  if (!serve || !oldRoot || !newRoot) throw new Error('first-open needs --serve SCRIPT, --from OLD_CHECKOUT and --root NEW_CHECKOUT');
+  if (Number(new URL(base).port) === LIVE_PORT) throw new Error(`refusing to measure port ${LIVE_PORT}: that is the owner's live dashboard`);
+  const restartTo = (root) => execFileSync(serve, ['restart', root], { stdio: ['ignore', 'ignore', 'inherit'], timeout: 180000 });
+  const b = await openBrowser('desktop');
+  b.base = base;
+  const runs = [];
+  try {
+    for (let rep = 1; rep <= reps; rep++) {
+      restartTo(oldRoot);
+      await loadScreen(b, '/');
+      restartTo(newRoot);
+      const t0 = Date.now();
+      await navigate(b, `${base}/`);
+      let ms = null;
+      while (Date.now() - t0 < SCREEN_CAP_MS) {
+        if (await b.evaluate(COUNTS_SHOWN).catch(() => false)) { ms = Date.now() - t0; break; }
+        await sleep(25);
+      }
+      runs.push({ kind: 'first-open', id: 'Home counts', width: 'desktop', rep, first_ms: ms, complete_ms: ms, from: oldRoot, root: newRoot, load: loadavg() });
+    }
+  } finally {
+    b.cleanup();
+  }
+  return runs;
+};
+
 // The table: per measure and width, the median over the reps (and the largest).
 export const table = (out) => {
   const rows = new Map();
@@ -334,7 +372,7 @@ export const table = (out) => {
     const row = rows.get(key);
     const w = (row.by[r.width] ||= { first: [], complete: [], visible: [], confirmed: [], n: 0, errors: 0 });
     w.n++;
-    if (r.kind === 'screen' || r.kind === 'nav') {
+    if (r.kind === 'screen' || r.kind === 'nav' || r.kind === 'first-open') {
       w.first.push(r.first_ms); w.complete.push(r.complete_ms);
     } else if (r.pressed === false || r.error) {
       w.errors++;
@@ -350,37 +388,47 @@ export const table = (out) => {
   const lines = ['| measure | width | n | first / visible | complete / confirmed |', '|---|---|---|---|---|'];
   for (const row of rows.values()) {
     for (const [width, w] of Object.entries(row.by)) {
-      const a = row.kind === 'screen' || row.kind === 'nav' ? cell(w.first, SCREEN_CAP_MS) : cell(w.visible, ACTION_CAP_MS, 'no change');
-      const b = row.kind === 'screen' || row.kind === 'nav' ? cell(w.complete, SCREEN_CAP_MS) : cell(w.confirmed, ACTION_CAP_MS, 'not confirmed');
+      const a = row.kind === 'screen' || row.kind === 'nav' || row.kind === 'first-open' ? cell(w.first, SCREEN_CAP_MS) : cell(w.visible, ACTION_CAP_MS, 'no change');
+      const b = row.kind === 'screen' || row.kind === 'nav' || row.kind === 'first-open' ? cell(w.complete, SCREEN_CAP_MS) : cell(w.confirmed, ACTION_CAP_MS, 'not confirmed');
       lines.push(`| ${row.kind} ${row.id} | ${width} | ${w.n}${w.errors ? ` (${w.errors} not pressed)` : ''} | ${a} | ${b} |`);
     }
   }
   return lines.join('\n');
 };
 
-// The budgets a run is held to, from its repetitions: the median of each measure
-// in ms (a screen or a navigation by when its data is complete, a button by when
-// its answer is confirmed), against budget[kind], or budget.overrides[id] where
-// one is set. A button pressed in no repetition is a gap in coverage, and fails.
+// The budgets a run is held to, from its repetitions: the median of each measure in ms, against
+// budget[kind][field] (or budget.overrides[id][field] where one is set). A screen, a navigation or a
+// first open is held twice: first_ms, its main content on the screen (a2: within a second), and
+// complete_ms, the rest filled in. A button is held twice: visible_ms, its effect on the screen (a3:
+// within 200 ms), and confirmed_ms, its answer (within 3 seconds). A button pressed in no repetition is
+// a gap in coverage, and fails.
+const FIELDS = {
+  screen: ['first_ms', 'complete_ms'],
+  nav: ['first_ms', 'complete_ms'],
+  'first-open': ['first_ms', 'complete_ms'],
+  button: ['visible_ms', 'confirmed_ms'],
+};
 export const breaches = (out, budget) => {
   const groups = new Map();
   for (const r of out.runs) {
     const key = `${r.kind} ${r.id} ${r.width}`;
-    const g = groups.get(key) || { r, vals: [], pressed: 0 };
-    if (r.kind === 'button') { if (r.pressed) g.pressed++; if (r.confirmed_ms != null) g.vals.push(r.confirmed_ms); }
-    else if (r.complete_ms != null) g.vals.push(r.complete_ms);
+    const g = groups.get(key) || { r, pressed: 0, vals: Object.fromEntries(FIELDS[r.kind].map((f) => [f, []])) };
+    if (r.kind === 'button' && r.pressed) g.pressed++;
+    for (const f of FIELDS[r.kind]) if (r[f] != null) g.vals[f].push(r[f]);
     groups.set(key, g);
   }
   const bad = [];
   for (const [key, g] of groups) {
-    const field = g.r.kind === 'button' ? 'confirmed_ms' : 'complete_ms';
-    if (g.r.kind === 'button' && g.pressed === 0) { bad.push(`${key}: not pressed in any run`); continue; }
-    const limit = budget.overrides?.[g.r.id]?.[field] ?? budget[g.r.kind]?.[field];
-    if (limit == null) continue;
-    if (!g.vals.length) { bad.push(`${key}: no timing`); continue; }
-    const s = [...g.vals].sort((a, b) => a - b);
-    const m = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
-    if (m > limit) bad.push(`${key}: median ${Math.round(m)} ms, budget ${limit} ms`);
+    if (g.r.kind === 'button' && g.pressed === 0) { if (!budget.known_gaps?.[g.r.id]) bad.push(`${key}: not pressed in any run`); continue; }
+    for (const field of FIELDS[g.r.kind]) {
+      const limit = budget.overrides?.[g.r.id]?.[field] ?? budget[g.r.kind]?.[field];
+      if (limit == null) continue;
+      const xs = g.vals[field];
+      if (!xs.length) { bad.push(`${key} ${field}: no timing`); continue; }
+      const s = [...xs].sort((a, b) => a - b);
+      const m = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+      if (m > limit) bad.push(`${key} ${field}: median ${Math.round(m)} ms, budget ${limit} ms`);
+    }
   }
   return bad;
 };
@@ -388,14 +436,20 @@ export const breaches = (out, budget) => {
 const main = async () => {
   const args = process.argv.slice(2);
   const base = args.find((a) => /^https?:\/\//.test(a));
-  if (!base) throw new Error('usage: node tests/lib/dash-speed.mjs <base-url> [--reps N] [--widths desktop,phone] [--only screens,nav,buttons] [--json FILE] [--budget FILE]');
+  if (!base) throw new Error('usage: node tests/lib/dash-speed.mjs <base-url> [--reps N] [--widths desktop,phone] [--only screens,nav,buttons,first-open] [--serve SCRIPT --root CHECKOUT] [--from OLD_CHECKOUT] [--json FILE] [--budget FILE]');
   const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
-  const out = await run(base, {
-    reps: Number(opt('reps', 3)),
-    widths: opt('widths', 'desktop,phone').split(','),
-    only: opt('only', 'screens,nav,buttons').split(','),
-    ids: opt('ids', null)?.split(',') ?? null,
-  });
+  const reps = Number(opt('reps', 3));
+  const widths = opt('widths', 'desktop,phone').split(',');
+  const only = opt('only', 'screens,nav,buttons').split(',');
+  const ids = opt('ids', null)?.split(',') ?? null;
+  const serve = opt('serve', null);
+  // --serve: each cold screen starts the server again on --root first
+  const restart = serve ? () => execFileSync(serve, ['restart', opt('root', '')], { stdio: ['ignore', 'ignore', 'inherit'], timeout: 180000 }) : null;
+  const out = { base, started: new Date().toISOString(), reps, runs: [] };
+  if (only.includes('first-open')) out.runs.push(...await firstOpen(base, { reps, serve, oldRoot: opt('from', null), newRoot: opt('root', null) }));
+  const rest = only.filter((x) => x !== 'first-open');
+  if (rest.length) out.runs.push(...(await run(base, { reps, widths, only: rest, ids, restart })).runs);
+  out.finished = new Date().toISOString();
   const file = opt('json', null);
   if (file) writeFileSync(file, JSON.stringify(out, null, 1));
   console.log(table(out));
