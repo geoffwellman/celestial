@@ -184,9 +184,8 @@ pipeline_bring_out() { # <ws> <product> <agent> <repo|""> <branch> <base|""> <ti
     || { echo "its bundle could not be made in sandbox $id: $(jq -r '.stderr // ""' <<<"$out" 2>/dev/null | tr '\n' ' ')"; return 1; }
   for g in "${allow[@]}"; do aa+=(--allow "$g"); done
   e="$(mktemp)"
-  out="$("$CEL_ROOT/bin/cel" sandbox collect "$id" --repo "$dir" --branch "$branch" --base "$base_origin" "${aa[@]}" \
-    --pr --forge-repo "$rname" --title "$title" --body-file "$body" --pr-base "$base_branch" \
-    --workspace "$(ws_name "$ws")" 2>"$e")" \
+  out="$(cd "$dir" && "$CEL_ROOT/bin/cel" sandbox collect "$id" --repo "$dir" --branch "$branch" --base "$base_origin" "${aa[@]}" \
+    --pr --forge-repo "$rname" --title "$title" --body-file "$body" --pr-base "$base_branch" 2>"$e")" \
     || { why="$(tr '\n' ' ' <"$e")"; rm -f "$e"; echo "${why% }"; return 1; }
   rm -f "$e"
   num="$(jq -r '.pr.number // empty' <<<"$out")"
