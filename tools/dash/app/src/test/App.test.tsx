@@ -54,7 +54,7 @@ test("home draws products, agents, PRs, needs-you and usage from the feed", asyn
   expect(widget).toHaveTextContent("2 open, 1 approved, 1 changes")
   const gadget = rowOf(products, "gadget")
   expect(gadget).toHaveTextContent("none")
-  expect(gadget).toHaveTextContent("?")
+  expect(gadget).toHaveTextContent("…")
 
   const summary = screen.getByRole("region", { name: "Summary" })
   expect(summary).toHaveTextContent("Needs you31 urgent, across 2 workspaces")
@@ -80,9 +80,31 @@ test("a source still loading or unavailable is said, never drawn as none", async
   const status = screen.getByRole("status")
   expect(status).toHaveTextContent("Still reading open PRs.")
   expect(status).toHaveTextContent("Unavailable: usage, open PRs of gadget.")
-  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("Open PRs?Reading the PR lists")
+  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("Open PRs…Reading the PR lists...")
   expect(screen.getByRole("region", { name: "Open PRs" })).toHaveTextContent("Reading the PR lists.")
   expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("cel quota could not be read.")
+})
+
+test("decisions still being read say so; 'could not be read' only once a read has failed", async () => {
+  feed = home({ needsYou: null, loading: ["decisions"], unavailable: [] })
+  await ready()
+  const needs = screen.getByRole("region", { name: "Summary" })
+  expect(needs).toHaveTextContent("Reading decisions...")
+  expect(needs).not.toHaveTextContent("could not be read")
+  expect(big("Needs you")).toBe("…")
+})
+
+test("a count still being read keeps the last known number with the time it was read, never '?'", async () => {
+  feed = home({
+    needsYou: { total: 3, urgent: 1, by: [{ ws: "alpha", n: 3, urgent: 1 }], as_of: "2026-12-08T10:00:00.000Z", last_known: true },
+    loading: ["decisions"],
+    unavailable: [],
+  })
+  await ready()
+  const summary = screen.getByRole("region", { name: "Summary" })
+  expect(big("Needs you")).toBe("3")
+  expect(summary).toHaveTextContent(/as of \d\d:\d\d; reading again\./)
+  expect(summary).not.toHaveTextContent("?")
 })
 
 // A source still loading or unavailable is unknown everywhere it shows: never
@@ -107,14 +129,14 @@ test.each([
     })),
   } as Partial<Home>)
   await ready()
-  expect(big(tile)).toBe("?")
+  expect(big(tile)).toBe("…")
   const products = screen.getByRole("region", { name: "Products" })
   const widget = rowOf(products, "widget")
   expect(calm(widget.textContent!), widget.textContent!).toEqual([])
   if ("agents" in over) {
     const [agent, count] = [...rowOf(products, "gadget").querySelectorAll("td")]
     expect(agent).toHaveTextContent("unknown")
-    expect(count).toHaveTextContent("?")
+    expect(count).toHaveTextContent("…")
     expect(within(widget).getByText("unknown")).toHaveAttribute("data-status", "unknown")
     expect(screen.getByRole("region", { name: "Running now" })).toHaveTextContent("could not be read")
     expect(calm(screen.getByRole("region", { name: "Running now" }).textContent!)).toEqual([])

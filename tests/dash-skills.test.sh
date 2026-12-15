@@ -207,20 +207,19 @@ test_every_skills_post_needs_the_csrf_token() {
   _sk_down
 }
 
-# A saved copy of the skills feed as the dashboard writes it: the build it came from (_sk_ver),
-# when it was read, and the feed. One skill named $2 stands in for the list.
-_sk_ver() { printf '%s+%s#2' "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" "$(git -C "$CEL_ROOT" rev-parse HEAD)"; }
-_sk_saved_copy() { # <cel version> <skill name>
-  jq -nc --arg v "$1" --arg n "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
-    '{cel_version: $v, read_at: $at, feed: {skills: [{name: $n, description: "A saved skill.", kind: "learned", scope: "box", path: ("/x/" + $n), editable: true, deletable: true, scopable: true, loaded_by: ["every omp agent"], workspaces: [], changed_at: null, learned: null, set: null}], sets: [], error: null}}'
+# A saved copy of the skills feed as the dashboard writes it: its feed's shape (2, the one this
+# build reads), the build that wrote it (for the record), when it was read, and the feed. One skill
+# named $1 stands in for the list; $2 overrides the shape and $3 the build.
+_sk_saved_copy() {
+  jq -nc --arg n "$1" --argjson s "${2:-2}" --arg b "${3:-}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
+    '{shape: $s, built_by: $b, read_at: $at, feed: {skills: [{name: $n, description: "A saved skill.", kind: "learned", scope: "box", path: ("/x/" + $n), editable: true, deletable: true, scopable: true, loaded_by: ["every omp agent"], workspaces: [], changed_at: null, learned: null, set: null}], sets: [], error: null}}'
 }
 
 # A start with a saved copy listens at once and serves that copy at once, with its read
 # time, while a slow cel reads the list in the background.
 test_a_start_with_a_saved_copy_listens_and_answers_at_once_with_a_slow_cel() {
-  local ver saved t0 ms tt
-  ver="$(_sk_ver)"
-  saved="$(_sk_saved_copy "$ver" saved-one)"
+  local saved t0 ms tt
+  saved="$(_sk_saved_copy saved-one)"
   t0="$(date +%s%N)"
   SK_SAVED="$saved" SK_SLOW=3 _sk_boot
   ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -234,9 +233,8 @@ test_a_start_with_a_saved_copy_listens_and_answers_at_once_with_a_slow_cel() {
 # The background read replaces the saved copy: the first ask answers the saved list,
 # and a later ask shows the list cel reads.
 test_the_background_read_replaces_a_saved_copy_and_a_later_ask_shows_it() {
-  local ver saved i feed
-  ver="$(_sk_ver)"
-  saved="$(_sk_saved_copy "$ver" saved-one)"
+  local saved i feed
+  saved="$(_sk_saved_copy saved-one)"
   SK_SAVED="$saved" SK_SLOW=2 _sk_boot
   feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
   assert_eq "$(jq -r '.skills | map(.name) | join(",")' <<<"$feed")" "saved-one" || return 1
@@ -266,9 +264,8 @@ test_a_corrupt_saved_copy_is_not_served_and_the_start_still_listens_at_once() {
 # A saved copy keeps the workspace list it was read with: while the registry is still
 # answering, the first ask shows that list and names no loading workspace.
 test_a_saved_copy_serves_its_workspace_list_while_the_registry_is_slow() {
-  local ver saved feed tt
-  ver="$(_sk_ver)"
-  saved="$(_sk_saved_copy "$ver" saved-one | jq -c '.feed.workspaces = [{name: "alpha", products: ["widget"]}]')"
+  local saved feed tt
+  saved="$(_sk_saved_copy saved-one | jq -c '.feed.workspaces = [{name: "alpha", products: ["widget"]}]')"
   SK_SAVED="$saved" SK_YQ_SLOW=4 _sk_boot
   tt="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
   awk -v t="$tt" 'BEGIN { exit !(t < 0.5) }' || { echo "the first ask took ${tt}s with a saved copy (it waits on the registry)"; return 1; }
@@ -278,14 +275,39 @@ test_a_saved_copy_serves_its_workspace_list_while_the_registry_is_slow() {
   _sk_down
 }
 
-# A copy another build wrote is not served: a copy keyed by the release tag alone (the same
-# for every build on main) waits for the read, as a start with no copy does.
-test_a_saved_copy_from_another_build_is_not_served() {
+# A copy another build wrote is served at this feed's shape: a copy is keyed on what it
+# holds, not on the build that wrote it (the build is recorded, never checked).
+test_a_saved_copy_from_another_build_at_this_shape_is_served() {
+  local saved tt
+  saved="$(_sk_saved_copy saved-one 2 "0.0.1+0123456789abcdef0123456789abcdef01234567")"
+  SK_SAVED="$saved" SK_SLOW=3 _sk_boot
+  tt="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$tt" 'BEGIN { exit !(t < 1) }' || { echo "the first open took ${tt}s with a copy from another build"; return 1; }
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "saved-one" || return 1
+  _sk_down
+}
+
+# A copy of an older feed shape is not served, whatever build wrote it: that feed is read
+# fresh, so the first ask waits for cel as a start with no copy does.
+test_a_saved_copy_of_an_older_feed_shape_is_read_fresh() {
   local saved
-  saved="$(_sk_saved_copy "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" saved-one)"
+  saved="$(_sk_saved_copy saved-one 1 "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")")"
   SK_SAVED="$saved" SK_SLOW=3 _sk_boot
   curl -s -m 20 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
-  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "" || { echo "a copy from another build was served"; return 1; }
+  assert_eq "$(jq -r '.skills | length' "$T/body")" "0" || { echo "a copy of an older feed shape was served"; return 1; }
+  jq -e '.loading | index("skills") != null' "$T/body" >/dev/null || { echo "the first ask did not wait for the read of a changed shape"; return 1; }
+  _sk_down
+}
+
+# A copy written before shapes were recorded carries its shape in its tag (`<version>+<sha>#2`)
+# and is served at shape 2 - the copy the box already holds is not thrown away by the upgrade.
+test_a_copy_written_before_shapes_is_read_at_the_shape_its_tag_names() {
+  local saved tt
+  saved="$(_sk_saved_copy saved-one | jq -c 'del(.shape) | .cel_version = "0.0.1+0123456789abcdef0123456789abcdef01234567#2"')"
+  SK_SAVED="$saved" SK_SLOW=3 _sk_boot
+  tt="$(curl -s -m 20 -o "$T/body" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+  awk -v t="$tt" 'BEGIN { exit !(t < 1) }' || { echo "the first open took ${tt}s with a copy from the old tag"; return 1; }
+  assert_eq "$(jq -r '.skills | map(.name) | join(",")' "$T/body")" "saved-one" || return 1
   _sk_down
 }
 

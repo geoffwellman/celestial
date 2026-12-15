@@ -6,6 +6,9 @@ export interface ShellData {
   at: string
   ws: string
   counts: { runs: number | null; backlog: number | null; risk: number | null }
+  // when each count was read (null: never), and whether this answer read it (false: the last good one, kept)
+  counts_as_of: { runs: string | null; backlog: string | null; risk: string | null }
+  counts_fresh: { runs: boolean; backlog: boolean; risk: boolean }
   // the feeds still being read; while any is, the rail asks again soon
   loading: string[]
   box: {

@@ -37,6 +37,8 @@ type View = "list" | "board"
 
 // What a person has started on one card, kept by the card's key so a feed
 // refresh, a re-ask or a look at another card never loses it.
+// cel must confirm an answer within this, or the card comes back as it was and says so
+const UNDO_AFTER_MS = 3000
 interface Draft {
   // the option picked, with the label it had then: a re-ask that moves or
   // drops it makes the pick stale, and a stale pick sends nothing
@@ -455,9 +457,10 @@ export function Decisions({ ws }: { ws: string }) {
     setDrafts((all) => ({ ...all, [key]: next }))
   }
 
-  // The card moves on at once and the answer is sent behind it: cel takes
-  // seconds on a busy box. One the server refuses comes back, selected, with
-  // the reason and the words typed on it; what was sent stays closed.
+  // The card moves on at once and the answer is sent behind it: cel takes seconds on a busy box. cel
+  // must confirm within UNDO_AFTER_MS, or the card comes back as it was and says so; the list is read
+  // again, which shows whether cel took it. One the server refuses comes back, selected, with cel's
+  // words typed on it; what was sent stays closed.
   const answer = async (entry: Entry, bodies: Answer[], verb: string) => {
     const after = visible[index + 1] ?? visible[index - 1]
     const draft = drafts[entry.key]
@@ -466,12 +469,29 @@ export function Decisions({ ws }: { ws: string }) {
     setDrafts(({ [entry.key]: _, ...rest }) => rest)
     setSelected(after && after.key !== entry.key ? after.key : null)
     setSaid(`${verb}: ${entry.lead.title}`)
+    let undone = false
+    const timer = window.setTimeout(() => {
+      undone = true
+      setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !ids.includes(id))) as Record<string, true>)
+      setDrafts((all) => ({ ...all, [entry.key]: draft }))
+      setSelected(entry.key)
+      setSaid(`Not confirmed: ${entry.lead.title}. cel did not answer within ${UNDO_AFTER_MS / 1000} seconds, so the card is back; the list is read again.`)
+      feed.refresh()
+    }, UNDO_AFTER_MS)
     const sent: string[] = []
     let failed = ""
     for (const body of bodies) {
       const r = await send(body)
       if (r.ok) sent.push(body.id)
       else if (!failed) failed = r.text
+    }
+    window.clearTimeout(timer)
+    if (undone) {
+      // cel answered after the card came back: its refusal is said on the card, its answer in the line
+      if (failed) setDrafts((all) => ({ ...all, [entry.key]: { ...draft, error: failed } }))
+      else setSaid(`Answered after all: ${entry.lead.title}`)
+      feed.refresh()
+      return
     }
     if (failed) {
       const note = sent.length ? `${sent.length} of ${bodies.length} sent; the rest: ${failed}` : failed

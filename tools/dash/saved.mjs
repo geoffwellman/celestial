@@ -29,17 +29,28 @@ import { randomBytes } from 'node:crypto';
 // a ws filter or workspace name as a file name, or nothing at all
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// THE SHAPE OF EACH KIND'S COPY. A copy is served only while its kind's shape is
+// this build's: bump one kind's shape when that feed's saved value stops reading the
+// way it did, and only that feed's copies are read fresh. No build is keyed: a copy
+// another build wrote at the same shape is served (a file with no shape is 1).
+export const SHAPE = { snapshot: 1, state: 1, backlog: 1, approvals: 1, accounts: 1, home: 1, shell: 1 };
+
 export const createSaved = (dir) => {
   const last = new Map();
   const file = (kind, key) => (KEY.test(String(key || '')) ? join(dir, `${kind}.${key}.json`) : null);
-  // { at, failed, v } as last written, or null (none, unreadable, or not ours)
-  const read = (kind, key) => {
+  // { at, failed, shape, v } as last written, or null (none, unreadable, or not ours)
+  const raw = (kind, key) => {
     const f = file(kind, key);
     if (!f) return null;
     try {
       const d = JSON.parse(readFileSync(f, 'utf8'));
       return d && typeof d.at === 'string' && !Number.isNaN(Date.parse(d.at)) && d.v && typeof d.v === 'object' ? d : null;
     } catch { return null; }
+  };
+  // the copy when its shape is this kind's shape (see SHAPE), else null
+  const read = (kind, key) => {
+    const d = raw(kind, key);
+    return d && (d.shape ?? 1) === SHAPE[kind] ? d : null;
   };
   // A warm answer is rewritten at most once per CEL_DASH_SAVE_EVERY_MS
   // (default a minute) - the restart it is for loses at most that much; the
@@ -50,7 +61,7 @@ export const createSaved = (dir) => {
   const known = new Map();
   const failedUnder = (kind, key) => {
     const id = `${kind}.${key}`;
-    if (!known.has(id)) { const d = read(kind, key); known.set(id, d ? new Set(Array.isArray(d.failed) ? d.failed : []) : null); }
+    if (!known.has(id)) { const d = raw(kind, key); known.set(id, d ? new Set(Array.isArray(d.failed) ? d.failed : []) : null); }
     return known.get(id);
   };
   // per file, when each read now failing was first seen failing by this process
@@ -74,7 +85,7 @@ export const createSaved = (dir) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       chmodSync(dir, 0o700);
       fd = openSync(tmp, 'wx', 0o600);
-      writeSync(fd, JSON.stringify({ at: new Date(at).toISOString(), failed, v }));
+      writeSync(fd, JSON.stringify({ at: new Date(at).toISOString(), failed, shape: SHAPE[kind], v }));
       fsyncSync(fd);
       closeSync(fd); fd = null;
       renameSync(tmp, f);

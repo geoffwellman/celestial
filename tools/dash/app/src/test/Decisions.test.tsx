@@ -507,6 +507,21 @@ test("a server that does not answer the post is a failure too", async () => {
   expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: connection refused")
 })
 
+test("an answer cel does not confirm within 3 seconds comes back as it was, and says so", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  await open()
+  const title = within(card()).getByRole("heading", { level: 2 }).textContent!
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}))
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(entries()).not.toContain(title)
+  await act(() => vi.advanceTimersByTimeAsync(3100))
+  expect(entries()).toContain(title)
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent(title)
+  expect(screen.getByText(/^Not confirmed: /)).toBeInTheDocument()
+  expect(screen.queryByText(/^Answered:/)).toBeNull()
+})
+
 test("answering moves on at once, before the server has answered", async () => {
   const user = userEvent.setup()
   await open()

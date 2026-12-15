@@ -70,10 +70,17 @@ function spendThisMonth(now) {
 
 // `v2` is the v2 handler (v2.mjs `handle`); the shell asks it for the same
 // feeds the pages ask for, in process.
-export function createShell({ v2, now = () => new Date() }) {
+export function createShell({ v2, saved = null, now = () => new Date() }) {
   // A count only from a feed that read everything it covers: a workspace it is still reading or could not read would
   // make the count too low, so the count is null. Reviews that could not be read leave the backlog's items whole.
   const whole = (feed) => feed && ![...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
+  // The last good count per workspace and kind, with the time it was read: a count still being read
+  // (or failed) shows that, never a gap. Kept across a restart (saved.mjs, kind 'shell').
+  const kept = new Map();
+  const keptOf = (ws) => {
+    if (!kept.has(ws)) kept.set(ws, saved?.read('shell', ws)?.v ?? {});
+    return kept.get(ws);
+  };
   const counts = async (ws) => {
     const [runs, backlog, decisions] = await Promise.all([
       feedOf(v2, 'runs', ws),
@@ -82,14 +89,24 @@ export function createShell({ v2, now = () => new Date() }) {
     ]);
     // what a feed is still reading: the rail asks again soon instead of showing it unknown for a whole poll
     const loading = [runs, backlog, decisions].flatMap((f) => f?.loading ?? []);
+    const got = {
+      runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : undefined,
+      backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : undefined,
+      risk: whole(decisions) && Array.isArray(decisions.items)
+        ? decisions.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
+        : undefined,
+    };
+    const mem = keptOf(ws);
+    const at = now();
+    const readNow = Object.keys(got).filter((k) => got[k] !== undefined);
+    for (const k of readNow) mem[k] = { v: got[k], at: at.toISOString() };
+    if (readNow.length) saved?.write('shell', ws, mem, at.getTime(), { failed: Object.keys(got).filter((k) => got[k] === undefined) });
+    const pick = (k) => mem[k]?.v ?? null;
     return {
-      counts: {
-        runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : null,
-        backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : null,
-        risk: whole(decisions) && Array.isArray(decisions.items)
-          ? decisions.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
-          : null,
-      },
+      counts: { runs: pick('runs'), backlog: pick('backlog'), risk: pick('risk') },
+      // when each count was read, and whether this answer read it (false: the last good one, kept)
+      counts_as_of: { runs: mem.runs?.at ?? null, backlog: mem.backlog?.at ?? null, risk: mem.risk?.at ?? null },
+      counts_fresh: { runs: got.runs !== undefined, backlog: got.backlog !== undefined, risk: got.risk !== undefined },
       loading,
     };
   };

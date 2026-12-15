@@ -679,7 +679,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
       const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
       note(`approvals:${ws.name}`, young && !k.failing ? got : null);
-      if (!young || k.failing) out.unavailable = true;
+      if (!young || k.failing) (out.unavailableWs ||= []).push(ws.name);
       if (!young) return;
       ats.push(k.at);
       for (const a of got.rows || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
@@ -735,6 +735,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { const j = JSON.parse(out || ''); return j && Array.isArray(j.workspaces) ? j : null; } catch { return null; }
   });
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
+  // the decisions as the last read that answered had them, with that read's time (home's needsYou)
+  let needsLast = null;
   const home = async (wss, all) => {
     const wait = FAST_WAIT();
     const loading = []; const unavailable = [];
@@ -747,10 +749,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const k = wsKey(wss);
     const prsP = slow(`home:open:${k}`, 60000, () => open(wss));
     const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
-    const [id, doc, needs, pulls, use, appr] = await Promise.all([
-      read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', decisions()),
-      read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
+    const dec = decisionsFeed(wss, true);
+    const [id, doc, pulls, use, appr, decs] = await Promise.all([
+      read('agents', identities(wss)), read('fleet', boxFleet()),
+      read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP), dec,
     ]);
+    // a read still going names itself in `loading`; one that failed in `unavailable`. Either way the
+    // count keeps the last one that answered (needsLast), never a gap
+    const needs = decs.items;
+    if (decs.loading.length) loading.push('decisions');
+    if (decs.unavailable.length) unavailable.push('decisions');
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
     // with why when no declared account can read it
     const reasons = {};
@@ -760,7 +768,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
     if (use && failing.has('quota')) unavailable.push('usage');
-    if (appr && appr.unavailable) unavailable.push('approvals');
+    for (const w of (appr && appr.unavailableWs) || []) unavailable.push(`approvals:${w}`);
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
@@ -809,16 +817,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
     }
     // a routine notice (P3's noise class, `routine: true`) never counts as needing you
-    const open_ = (needs || []).filter((d) => d && !d.routine && (all || wss.some((w) => w.name === d.workspace)));
+    if (needs) needsLast = { at: Date.now(), list: needs.filter((d) => d && !d.routine).map((d) => ({ ws: d.workspace || '?', urgent: !!d.urgent })) };
+    const open_ = needsLast ? needsLast.list.filter((d) => all || wss.some((w) => w.name === d.ws)) : [];
     const byWs = new Map();
-    for (const d of open_) { const k = d.workspace || '?'; const e = byWs.get(k) || { ws: k, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(k, e); }
+    for (const d of open_) { const e = byWs.get(d.ws) || { ws: d.ws, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(d.ws, e); }
     const box = doc && doc.box ? { host: hostname(), total_mb: doc.box.total_mb ?? null, used_pct: doc.box.used_pct ?? null,
       agents_rss_mb: doc.box.agents_rss_mb ?? null } : { host: hostname() };
     return {
       at: new Date().toISOString(), workspaces: wss.map((w) => w.name), registry: (await workspaces()).map((w) => w.name),
       products, agents: agentsOut,
       prs: f.prs.map((p) => ({ ...p, product: (products.find((x) => x.ws === p.ws && x.repos.includes(p.repo)) || {}).name || null })),
-      needsYou: needs ? { total: open_.length, urgent: open_.filter((d) => d.urgent).length, by: [...byWs.values()] } : null,
+      needsYou: needsLast ? { total: open_.length, urgent: open_.filter((d) => d.urgent).length, by: [...byWs.values()],
+        as_of: new Date(needsLast.at).toISOString(), last_known: !needs } : null,
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances, reading: use.reading } : null,
@@ -2119,7 +2129,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'fleet': return feed(key, () => fleet(wss), peek);
       // Not a `feed`: home names its own failed and pending reads, so one gh
       // failure elsewhere must not hold its next answer back as degraded.
-      case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
+      case 'home': {
+        // Home's answer is kept: a cold start serves the last good one saved for this scope (saved.mjs,
+        // shape SHAPE.home) marked stale with its time, while the build runs behind it
+        const scopeKey = filterOf(raw);
+        const hk = `homefeed:${key}`;
+        const saveHome = (h) => saved.write('home', scopeKey, h, Date.parse(h.at), { failed: [...h.loading, ...h.unavailable] });
+        if (flights[hk] === undefined || flights[hk].v === undefined) {
+          const s = saved.read('home', scopeKey);
+          if (s) { slow(hk, 3000, () => home(wss, q.has('all'))).then((h) => { if (h) saveHome(h); }); return { v: { ...s.v, stale: true, as_of: s.at }, at: Date.parse(s.at) }; }
+        }
+        const v = await slow(hk, 3000, () => home(wss, q.has('all')));
+        if (v) saveHome(v);
+        return v && { v, at: Date.parse(v.at) };
+      }
       // fresh each ask: the server's reader keeps it warm, and an answer drops it
       case 'decisions': return { v: await decisionsFeed(wss, filterOf(raw) === 'all'), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
@@ -2334,41 +2357,43 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const skillsFresh = () => { slow('skills', 0, skillsRead); return flights.skills.p || Promise.resolve(flights.skills.v); };
   const SKILLS_WRITE_WAIT = () => Number(process.env.CEL_DASH_SKILLS_WRITE_WAIT_MS) || 10000;
   // THE SAVED COPY: the last good read, written atomically and private (0600) under the
-  // dashboard's state dir with the cel version it came from and when it was read. A copy
-  // from another cel version, or whose body does not read, is ignored and never served.
+  // dashboard's state dir with its feed's shape and when it was read. A copy whose shape is
+  // not this build's SKILLS_COPY_SHAPE, or whose body does not read, is ignored and never served.
+  // No build is keyed: a copy another build wrote at this shape is served.
   const SKILLS_COPY = join(STATE_DIR, 'dash-skills-feed.json');
   // the workspaces and their products as the last read saw them: served at start, so the first ask does not wait on the registry
   let copyPlaces = null;
   const placeOf = (w) => ({ name: w.name, products: w.products.map((p) => p.name) });
-  // a copy names the build it came from (the tag alone is the same across main's builds) and
-  // the feed's shape, so a copy another build wrote is never served
+  // the feed's shape: bump it when the skills feed stops reading the way it did, and only then is
+  // the copy read fresh (a copy with no `shape` is the old tag's `#N`, or shape 1)
   const SKILLS_COPY_SHAPE = 2;
+  // who wrote a copy, for the record: a copy is never refused for its build
   const celBuild = (() => {
     let tag = '';
     try { tag = readFileSync(join(CEL_ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
     let sha = '';
     try { sha = execFileSync('git', ['-C', CEL_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
-    return tag && /^[0-9a-f]{40}$/.test(sha) ? `${tag}+${sha}#${SKILLS_COPY_SHAPE}` : '';
+    return tag && /^[0-9a-f]{40}$/.test(sha) ? `${tag}+${sha}` : '';
   })();
-  const celVersion = () => celBuild;
   const saveSkillsFeed = (feed, places) => {
     const at = new Date().toISOString();
     if (places) copyPlaces = places;
     const tmp = `${SKILLS_COPY}.${process.pid}.tmp`;
     try {
       mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-      writeFileSync(tmp, JSON.stringify({ cel_version: celVersion(), read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ shape: SKILLS_COPY_SHAPE, built_by: celBuild, read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
       renameSync(tmp, SKILLS_COPY);
     } catch {
       try { rmSync(tmp, { force: true }); } catch { /* nothing to remove */ }
     }
   };
   const loadSkillsCopy = () => {
-    const version = celVersion();
     let v;
     try { v = JSON.parse(readFileSync(SKILLS_COPY, 'utf8')); } catch { return null; }
     const feed = isObj(v) ? v.feed : null;
-    if (!version || !isObj(v) || v.cel_version !== version || typeof v.read_at !== 'string'
+    // an old copy names its shape in its tag (`<version>+<sha>#N`); with neither it is shape 1
+    const shape = Number.isInteger(v?.shape) ? v.shape : Number(String(v?.cel_version ?? '').match(/#(\d+)$/)?.[1]) || 1;
+    if (!isObj(v) || shape !== SKILLS_COPY_SHAPE || typeof v.read_at !== 'string'
       || !Number.isFinite(Date.parse(v.read_at)) || !isObj(feed) || !Array.isArray(feed.skills) || !Array.isArray(feed.sets)) return null;
     const places = Array.isArray(feed.workspaces) && feed.workspaces.every((w) => isObj(w) && typeof w.name === 'string'
       && Array.isArray(w.products) && w.products.every((p) => typeof p === 'string')) ? feed.workspaces : null;

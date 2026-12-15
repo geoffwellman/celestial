@@ -21,6 +21,12 @@ export function clock(at: string | null | undefined) {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 }
 
+// the time of day to the minute, as an age is said: "as of 14:02"
+export function hhmm(at: string | null | undefined) {
+  if (!at) return ""
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+}
+
 export const LONG_LIVED = new Set(["product agent", "workspace agent", "lane"])
 
 // The time left until an instant, as cel quota words it: `in 2h 14m`.

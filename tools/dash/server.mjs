@@ -476,6 +476,8 @@ const readDecisions = async () => {
   return list;
 };
 const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
+// warmed at boot, so the first ask after a start is not the first read of the decision list
+setTimeout(() => { decisions().catch(() => {}); }, 0).unref();
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {
@@ -696,7 +698,7 @@ const logReq = (req, code) => {
 // the v2 page's feeds and its one named-action door
 const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
-const shell = createShell({ v2: v2.handle });
+const shell = createShell({ v2: v2.handle, saved });
 
 // Talk (talk.mjs): a voice talk with a product's lead, or with core. The
 // provider key stays in this process's environment; the browser only ever

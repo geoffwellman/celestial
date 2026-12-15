@@ -1384,7 +1384,7 @@ _v2_has_as_of() { local v; v="$(_v2_as_of)"; [ -n "$v" ] && [ "$v" != null ]; }
 # names approvals unavailable; each home here is computed after the failure.
 _v2_approvals_held() { # [as_of]: held - unavailable named, #9 still APPROVED, and that as_of (or any)
   _v2_get "$(_v2_url 'home?ws=all')" | jq -e --arg g "${1:-}" \
-    '(.unavailable | index("approvals") != null) and .approvals_as_of != null and ($g == "" or .approvals_as_of == $g) and ([.prs[] | select(.number == 9) | .review] == ["APPROVED"])' >/dev/null
+    '(.unavailable | index("approvals:alpha") != null) and .approvals_as_of != null and ($g == "" or .approvals_as_of == $g) and ([.prs[] | select(.number == 9) | .review] == ["APPROVED"])' >/dev/null
 }
 _v2_oks() { local n; n="$(grep -c '^ok$' "$T/approvals.outcome" 2>/dev/null)"; echo "${n:-0}"; }
 test_v2_approvals_a_failed_run_keeps_the_last_good_answer_with_its_time() {
@@ -1410,7 +1410,7 @@ test_v2_approvals_a_failed_run_keeps_the_last_good_answer_with_its_time() {
 # Past their age limit the rows are no answer: none is used, and the home still names approvals unavailable.
 _v2_approvals_aged() {
   _v2_get "$(_v2_url 'home?ws=all')" | jq -e \
-    '(.unavailable | index("approvals") != null) and .approvals_as_of == null and ([.prs[] | select(.number == 9) | .review] != ["APPROVED"])' >/dev/null
+    '(.unavailable | index("approvals:alpha") != null) and .approvals_as_of == null and ([.prs[] | select(.number == 9) | .review] != ["APPROVED"])' >/dev/null
 }
 test_v2_approvals_older_than_their_limit_are_dropped_and_named_unavailable() {
   export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1 CEL_DASH_APPROVALS_MAX_AGE_MS=3000
@@ -1548,3 +1548,38 @@ test_v2_a_saved_backlog_older_than_the_stale_cap_is_unavailable() {
   _v2_down
 }
 _v2_backlog_unavailable() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("backlog:alpha") != null' >/dev/null; }
+
+# A restart's first ask for Home serves the answer saved before it, marked stale with the time it
+# was read, while the build runs behind it: the counts show at once, not after every read.
+_v2_restart_keeping_saved() { # <keep dir>: stop the server, keep its saved answers, start it again on the same state
+  cp -r "$T/state/dash-saved" "$1/"
+  _v2_down
+  _v2_boot
+  mkdir -p "$T/state/dash-saved" && cp -r "$1/dash-saved/." "$T/state/dash-saved/"
+}
+test_v2_home_restart_serves_the_saved_answer_marked_stale_with_its_time() {
+  _v2_boot
+  local keep body; keep="$(mktemp -d)"
+  _v2_get "$(_v2_url 'home?ws=alpha')" >/dev/null || { _v2_down; rm -rf "$keep"; return 1; }
+  [ -s "$T/state/dash-saved/home.alpha.json" ] || { echo "the first home answer was not saved"; _v2_down; rm -rf "$keep"; return 1; }
+  _v2_restart_keeping_saved "$keep"
+  body="$(_v2_get "$(_v2_url 'home?ws=alpha')")"
+  printf '%s' "$body" | jq -e '.stale == true and (.as_of | length > 0) and (.agents | type == "array")' >/dev/null \
+    || { echo "a restart's first home ask was not the saved answer marked stale: $(printf '%s' "$body" | head -c 300)"; _v2_down; rm -rf "$keep"; return 1; }
+  _v2_down; rm -rf "$keep"
+}
+
+# The rail's counts keep the last good value and when it was read: with the backlog down after a
+# restart, the shell still shows the backlog count from before, with its time, not a gap.
+_v2_shell_backlog_known() { _v2_get "$(_v2_url 'shell?ws=alpha')" | jq -e '.counts.backlog != null' >/dev/null; }
+test_v2_shell_counts_survive_a_restart_with_their_time() {
+  _v2_boot; _v2_backlog_fixture
+  local keep body; keep="$(mktemp -d)"
+  _v2_wait_for 40 _v2_shell_backlog_known || { echo "the shell never counted the backlog"; _v2_down; rm -rf "$keep"; return 1; }
+  _v2_restart_keeping_saved "$keep"
+  _v2_backlog_fixture; touch "$T/backlog-down"
+  body="$(_v2_get "$(_v2_url 'shell?ws=alpha')")"
+  printf '%s' "$body" | jq -e '.counts.backlog != null and (.counts_as_of.backlog | length > 0) and .counts_fresh.backlog == false' >/dev/null \
+    || { echo "the backlog count was a gap after the restart: $(printf '%s' "$body" | head -c 300)"; _v2_down; rm -rf "$keep"; return 1; }
+  _v2_down; rm -rf "$keep"
+}

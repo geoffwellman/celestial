@@ -143,18 +143,24 @@ export interface Usage {
 
 export interface Home {
   at: string
+  // a saved answer from before a restart: `as_of` is when it was read, and the build runs behind it
+  stale?: boolean
+  as_of?: string
   workspaces: string[]
   registry: string[]
   products: Product[]
   agents: Agent[]
   prs: PullRequest[]
-  needsYou: { total: number; urgent: number; by: { ws: string; n: number; urgent: number }[] } | null
+  // the last decisions read that answered, with its time when it is not this build's (last_known)
+  needsYou: { total: number; urgent: number; by: { ws: string; n: number; urgent: number }[]; as_of?: string; last_known?: boolean } | null
   usage: Usage | null
   box: { host: string; total_mb?: number | null; used_pct?: number | null; agents_rss_mb?: number | null }
   loading: string[]
+  // named per source; a PR list or approvals read of one workspace is "approvals:<ws>", "prs:<repo>"
   unavailable: string[]
   // why, for an unavailable source no declared account can read
   reasons?: Record<string, string>
+  approvals_as_of?: string | null
 }
 
 const REFRESH_MS = 8000
@@ -182,7 +188,7 @@ export function useHome(ws: string): Feed {
         })
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
         const data = (await response.json()) as Home
-        if (data.loading.length || data.usage?.reading?.refreshing) next = LOADING_REFRESH_MS
+        if (data.loading.length || data.stale || data.usage?.reading?.refreshing) next = LOADING_REFRESH_MS
         if (alive) setState({ data, error: null, ws })
       } catch (error) {
         if (!alive || controller.signal.aborted) return

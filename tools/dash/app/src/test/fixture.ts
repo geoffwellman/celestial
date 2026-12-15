@@ -682,6 +682,8 @@ export const shellFeed = (over: Partial<ShellData> = {}): ShellData => ({
   at: "2026-12-08T10:00:00.000Z",
   ws: "all",
   counts: { runs: 2, backlog: 4, risk: 3 },
+  counts_as_of: { runs: "2026-12-08T10:00:00.000Z", backlog: "2026-12-08T10:00:00.000Z", risk: "2026-12-08T10:00:00.000Z" },
+  counts_fresh: { runs: true, backlog: true, risk: true },
   loading: [],
   box: { host: "box-1", load: 1.2, cores: 8, ram_pct: 43, sandboxes: 1, spend_usd: 4.1 },
   ...over,

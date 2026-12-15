@@ -7,7 +7,7 @@ import {
 } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import type { Agent, Feed, Home as HomeData, Product, PullRequest, UsageAccount, UsageReading } from "../api"
-import { LONG_LIVED, ago, age, clock, plural, resetAt, timeLeft } from "../format"
+import { LONG_LIVED, ago, age, clock, hhmm, plural, resetAt, timeLeft } from "../format"
 import { Link, hrefFor } from "../router"
 
 const SOURCE: Record<string, string> = {
@@ -18,7 +18,7 @@ const SOURCE: Record<string, string> = {
   approvals: "review approvals",
   usage: "usage",
 }
-const sourceName = (s: string) => (s.startsWith("prs:") ? `open PRs of ${s.slice(4)}` : SOURCE[s] ?? s)
+const sourceName = (s: string) => (s.startsWith("prs:") ? `open PRs of ${s.slice(4)}` : s.startsWith("approvals:") ? `review approvals of ${s.slice(10)}` : SOURCE[s] ?? s)
 
 const REVIEW: Record<string, string> = {
   APPROVED: "approved",
@@ -35,6 +35,12 @@ const unreadRepos = (d: HomeData, repos: string[]) =>
 const prGaps = (d: HomeData) =>
   pending(d, "prs") ? ["every repo"] : [...d.loading, ...d.unavailable].filter((n) => n.startsWith("prs:")).map((n) => n.slice(4))
 const reading = (d: HomeData, name: string) => d.loading.includes(name)
+// The server's approvals answer is fresh for two minutes; older than that it says its time
+const APPROVALS_FRESH_MS = 120000
+const approvalsAsOf = (d: HomeData) =>
+  d.approvals_as_of && (d.stale || Date.now() - Date.parse(d.approvals_as_of) > APPROVALS_FRESH_MS)
+    ? ` Review approvals as of ${hhmm(d.approvals_as_of)}.`
+    : ""
 
 function Status({ status }: { status: string }) {
   return (
@@ -50,6 +56,7 @@ function Notice({ feed }: { feed: Feed }) {
   const d = feed.data
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
+  if (d?.stale && d.as_of) lines.push(`Showing what was saved at ${hhmm(d.as_of)}; reading again.`)
   if (d?.loading.length) lines.push(`Still reading ${d.loading.map(sourceName).join(", ")}.`)
   if (d?.unavailable.length) {
     const plain = d.unavailable.filter((s) => !d.reasons?.[s])
@@ -76,50 +83,59 @@ function Stats({ d, ws }: { d: HomeData; ws: string }) {
   const prsKnown = !pending(d, "prs")
   const prsGaps = prsKnown ? prGaps(d) : []
   const u = d.usage
+  // a saved answer carries its time on every count; a count read again since shows what it reads
+  const saved = d.stale && d.as_of ? ` as of ${hhmm(d.as_of)}.` : ""
+  const needs = d.needsYou
+  // the last known count keeps the time it was read; a count from a saved answer keeps its own
+  const needsNote = needs?.as_of && (d.stale || needs.last_known)
+    ? ` as of ${hhmm(needs.as_of)}${needs.last_known ? "; reading again" : ""}.`
+    : ""
   return (
     <section className="stats" aria-label="Summary">
       <div className="stat">
         <h2>Needs you</h2>
-        <p className="big">{d.needsYou ? d.needsYou.total : "?"}</p>
+        <p className="big">{needs ? needs.total : "…"}</p>
         <p>
-          {d.needsYou
-            ? d.needsYou.total
-              ? `${d.needsYou.urgent ? `${d.needsYou.urgent} urgent, ` : ""}across ${plural(d.needsYou.by.length, "workspace")}`
-              : "Nothing is waiting on you"
-            : "Decisions could not be read"}
+          {needs
+            ? `${needs.total
+              ? `${needs.urgent ? `${needs.urgent} urgent, ` : ""}across ${plural(needs.by.length, "workspace")}`
+              : "Nothing is waiting on you"}${needsNote}`
+            : reading(d, "decisions")
+              ? "Reading decisions..."
+              : "Decisions could not be read"}
         </p>
         <Button render={<Link href={hrefFor("/decisions", ws)} />}>See what needs you</Button>
       </div>
       <div className="stat">
         <h2>Agents running</h2>
-        <p className="big">{roster ? d.agents.length : "?"}</p>
+        <p className="big">{roster ? d.agents.length : "…"}</p>
         <p>
           {roster
-            ? `${working} working${blocked ? `, ${blocked} blocked` : ""}. ${long} long-lived, ${d.agents.length - long} short-lived`
+            ? `${working} working${blocked ? `, ${blocked} blocked` : ""}. ${long} long-lived, ${d.agents.length - long} short-lived${saved}`
             : reading(d, "agents")
-              ? "Reading the agent roster"
+              ? "Reading the agent roster..."
               : "The agent roster could not be read"}
         </p>
       </div>
       <div className="stat">
         <h2>Open PRs</h2>
-        <p className="big">{!prsKnown ? "?" : prsGaps.length ? (d.prs.length ? `${d.prs.length}+` : "?") : d.prs.length}</p>
+        <p className="big">{!prsKnown ? "…" : prsGaps.length ? (d.prs.length ? `${d.prs.length}+` : "…") : d.prs.length}</p>
         <p>
           {!prsKnown
             ? reading(d, "prs")
-              ? "Reading the PR lists"
+              ? "Reading the PR lists..."
               : "The PR lists could not be read"
-            : `${approved} approved, ${changes} with changes requested${conflicting ? `, ${conflicting} conflicting` : ""}${prsGaps.length ? `. Unknown for ${prsGaps.join(", ")}` : ""}`}
+            : `${approved} approved, ${changes} with changes requested${conflicting ? `, ${conflicting} conflicting` : ""}${prsGaps.length ? `. Unknown for ${prsGaps.join(", ")}` : ""}${saved}${approvalsAsOf(d)}`}
         </p>
       </div>
       <div className="stat">
         <h2>Usage</h2>
-        <p className="big">{u ? u.summary.at_risk.length : "?"}</p>
+        <p className="big">{u ? u.summary.at_risk.length : "…"}</p>
         <p>
           {u
-            ? `${u.summary.at_risk.length === 1 ? "window" : "windows"} at risk. Orchestrators on ${u.summary.orch.serving} of ${plural(u.summary.orch.of, "Claude account")}`
+            ? `${u.summary.at_risk.length === 1 ? "window" : "windows"} at risk. Orchestrators on ${u.summary.orch.serving} of ${plural(u.summary.orch.of, "Claude account")}${saved}`
             : d.loading.includes("usage")
-              ? "Reading cel quota"
+              ? "Reading cel quota..."
               : "cel quota could not be read"}
         </p>
       </div>
@@ -184,7 +200,7 @@ function Products({ d }: { d: HomeData }) {
                     )}
                   </td>
                   <td>
-                    {roster ? p.agents.total : "?"}
+                    {roster ? p.agents.total : "…"}
                     {roster && p.agents.working > 0 && <span className="meta">{p.agents.working} working</span>}
                   </td>
                   <td>
@@ -197,7 +213,7 @@ function Products({ d }: { d: HomeData }) {
                         ? `${p.prs.open} open${p.prs.approved ? `, ${p.prs.approved} approved` : ""}${p.prs.changes ? `, ${p.prs.changes} changes` : ""}`
                         : "none"}
                   </td>
-                  <td className="num">{p.worktrees ?? "?"}</td>
+                  <td className="num">{p.worktrees ?? "…"}</td>
                 </tr>
               )
             })}
@@ -395,7 +411,7 @@ function Prs({ d }: { d: HomeData }) {
     <section className="panel" aria-labelledby="prs-h">
       <header>
         <h2 id="prs-h">Open PRs</h2>
-        <p>Approved means approved by the rule that lands it</p>
+        <p>Approved means approved by the rule that lands it{approvalsAsOf(d)}</p>
       </header>
       {gaps.length > 0 && (
         <p className="empty">
