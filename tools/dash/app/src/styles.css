@@ -1668,6 +1668,16 @@ td.meta {
   font-size: 0.8125rem;
 }
 
+.shared-agent,
+.shared-agent > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.shared-agent .stop-note {
+  overflow-wrap: anywhere;
+}
+
 .shared-agent td .meta {
   white-space: normal;
 }
