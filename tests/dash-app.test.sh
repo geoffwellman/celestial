@@ -130,6 +130,22 @@ test_dash_app_contrast_recovers_after_two_lost_keys() {
   _da_down
 }
 
+# With no key reaching the page, every view of the walk is either refused (keyboard mode not set) or
+# measured in keyboard mode with no focus failures. Run over every view, so a screen whose probe is a
+# text field, or any other control, cannot report focus failures that are the page's modality.
+test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/n.json"
+  assert_eq "$(jq -c .errors "$T/n.json")" "[]" || { _da_down; return 1; }
+  local bad
+  bad="$(jq -c '[.views[] | select(.error != "keyboard mode not set")
+    | select((.error != null) or ((.focus.n // 0) == 0) or (((.focus.fails // []) | length) > 0)) | "\(.view) \(.scheme)"]' "$T/n.json")"
+  assert_eq "$(jq -c '(.views | length) > 0' "$T/n.json")" "true" || { _da_down; return 1; }
+  assert_eq "$bad" "[]" || { echo "views that are neither refused nor clean: $bad"; _da_down; return 1; }
+  _da_down
+}
+
 # When no key reaches the page through three presses, the walk refuses each view with
 # "keyboard mode not set": it never reports those focus reads as focus failures.
 test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {

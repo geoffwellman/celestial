@@ -171,8 +171,8 @@ const main = async () => {
         }
         // the focus reads need keyboard-focus modality: presses Tab until a script focus in the view matches :focus-visible, or the view is refused
         dropped = 0;
-        const presses = await keyboardMode(ev, tab, { scope: v.scope });
-        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
+        const { presses, probe } = await keyboardMode(ev, tab, { scope: v.scope });
+        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, probe, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
         else out.views.push({ view: v.view, scheme, error: 'keyboard mode not set' });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');
