@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { sendControl } from "./api"
 
 export const STATUSES = ["proposed", "ready", "building", "built", "accepted", "rejected", "landed", "dropped"] as const
 export type Status = (typeof STATUSES)[number]
@@ -55,6 +56,8 @@ export interface BacklogProduct {
   // the time of the last good read, while a refresh after it fails
   as_of: string | null
   done: number
+  // the done items that moved to the archive
+  archived?: number
 }
 
 export interface BacklogFeed {
@@ -72,12 +75,15 @@ const LOADING_REFRESH_MS = 2000
 export interface BacklogState {
   data: BacklogFeed | null
   error: string | null
+  // ask again at once, after a change
+  refresh: () => void
 }
 
 // One poll per workspace filter. While a workspace's backlog is still being
 // read the server says so in `loading`, and the next ask comes sooner.
 export function useBacklog(ws: string): BacklogState {
-  const [state, setState] = useState<BacklogState & { ws: string }>({ data: null, error: null, ws })
+  const [state, setState] = useState<Pick<BacklogState, "data" | "error"> & { ws: string }>({ data: null, error: null, ws })
+  const [ask, setAsk] = useState(0)
   useEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -105,8 +111,47 @@ export function useBacklog(ws: string): BacklogState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws])
-  return state.ws === ws ? { data: state.data, error: state.error } : { data: null, error: null }
+  }, [ws, ask])
+  const refresh = useCallback(() => setAsk((n) => n + 1), [])
+  return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
+}
+
+// What the owner can do to an item from the screen: rank it, sign its criteria off, drop it. Each is one
+// `cel backlog` verb (POST /api/v2/backlog/act), and cel says who may: a refusal comes back in its words.
+export type BacklogAct =
+  | { action: "rank"; rank: number }
+  | { action: "ready" }
+  | { action: "drop"; why: string }
+
+export async function actOn(item: Pick<Item, "ws" | "product" | "id">, act: BacklogAct): Promise<{ ok: boolean; text: string }> {
+  try {
+    const sent = await sendControl("/api/v2/backlog/act", JSON.stringify({ ws: item.ws, product: item.product, id: item.id, ...act }))
+    return { ok: sent.ok, text: sent.text || `${sent.status}` }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// What happened to an item, in the order work goes, from the record the item keeps: when it was written, signed off, taken,
+// reviewed, judged and last changed. (A backlog item holds no event log of its own, so this is what its fields say.)
+export interface Happening {
+  at: string | null
+  text: string
+}
+export function historyOf(item: Item): Happening[] {
+  const out: Happening[] = []
+  if (item.created_at) out.push({ at: item.created_at, text: "Written" })
+  if (item.ready) out.push({ at: item.ready.at, text: `Criteria signed off by ${item.ready.by ?? "?"}` })
+  if (item.builder) out.push({ at: null, text: `Taken by ${item.builder}` })
+  for (const pr of item.prs) {
+    out.push({ at: null, text: `Built by ${pr.repo}#${pr.number}` })
+    if (pr.review) out.push({ at: pr.review.at, text: `${pr.repo}#${pr.number}: review ${pr.review.verdict} by ${pr.review.by ?? "?"}` })
+  }
+  if (item.verdict) out.push({ at: item.verdict.at, text: `Judged ${item.verdict.result} by ${item.verdict.by ?? "?"}${item.verdict.note ? `: ${item.verdict.note}` : ""}` })
+  if (item.status === "dropped") out.push({ at: item.updated_at, text: "Dropped" })
+  else if (item.updated_at && item.updated_at !== item.created_at) out.push({ at: item.updated_at, text: `Last changed (${item.status})` })
+  if (item.archived) out.push({ at: null, text: "Moved to the archive" })
+  return out
 }
 
 export const productKey = (p: { ws: string; name?: string; product?: string }) => `${p.ws}/${p.name ?? p.product}`

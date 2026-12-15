@@ -1,6 +1,10 @@
+import { Button } from "@ui-sdk/react/button"
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
+import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
-import { DONE_STATUSES, STATUSES, itemKey, productKey, useBacklog, useBacklogSearch, type Item, type LinkedPr } from "../backlog"
+import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, productKey, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr } from "../backlog"
 import { clock } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
@@ -41,12 +45,35 @@ function ReviewNote({ pr, unknown }: { pr: LinkedPr; unknown: boolean }) {
 
 function PrRef({ pr }: { pr: LinkedPr }) {
   const name = `${pr.repo}#${pr.number}`
-  return pr.url ? <a href={pr.url}>{name}</a> : <span>{name}</span>
+  return pr.url ? (
+    <a href={pr.url} target="_blank" rel="noreferrer">
+      {name}
+    </a>
+  ) : (
+    <span>{name}</span>
+  )
 }
 
-function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }) {
+// an item's open states: what the lead seat can still rank, sign off or drop
+const WORKING = ["proposed", "ready", "building", "built", "accepted", "rejected"]
+const ago = (at: string | null) => (at ? day(at) : "")
+
+interface Doing {
+  // sends one change; the screen says what came of it
+  act: (item: Item, act: BacklogAct, said: string) => Promise<void>
+  error: string
+}
+
+function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; unknown: boolean; doing: Doing; rankMax: number }) {
+  const [dropping, setDropping] = useState(false)
+  const [why, setWhy] = useState("")
   if (!item) return <p className="empty">Pick an item in the list to see its why, criteria and verdict.</p>
   const v = item.verdict
+  // the criteria are met when the lead accepted the item (or it landed): no criterion has a result of its own
+  const met = item.verdict?.result === "accepted" || item.status === "landed"
+  const live = WORKING.includes(item.status) && !item.archived
+  const ranked = live && item.rank !== null
+  const reason = why.trim()
   return (
     <>
       <h2 className="bl-title-h">
@@ -65,8 +92,13 @@ function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }
           {item.acceptance.length ? (
             <ol className="bl-criteria">
               {item.acceptance.map((a, i) => (
-                <li key={a.id ?? i}>
-                  {a.text}
+                <li key={a.id ?? i} data-met={met || undefined}>
+                  <label data-slot="label">
+                    <Checkbox checked={met} readOnly aria-label={`${a.id ?? `Criterion ${i + 1}`}: ${met ? "met" : "not judged yet"}`}>
+                      <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                    </Checkbox>
+                    <span>{a.text}</span>
+                  </label>
                   <span className="meta"> Evidence: {a.evidence ?? "not named"}</span>
                 </li>
               ))}
@@ -75,6 +107,7 @@ function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }
             <p className="meta">No acceptance criteria yet.</p>
           )}
           <p className="meta">
+            {met ? "Ticked: the lead accepted it. " : "Ticked when the lead accepts it. "}
             {item.ready ? `Signed off by ${item.ready.by ?? "?"} on ${day(item.ready.at)}.` : "Not signed off yet."}
           </p>
         </section>
@@ -124,9 +157,67 @@ function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }
             <p className="meta">The lead has not judged it yet.</p>
           )}
         </section>
+        <section aria-labelledby="bl-history-h">
+          <h3 id="bl-history-h">History</h3>
+          <ol className="bl-history">
+            {historyOf(item).map((h, i) => (
+              <li key={i}>
+                {h.text}
+                {h.at && <span className="meta"> · {ago(h.at)}</span>}
+              </li>
+            ))}
+          </ol>
+        </section>
       </div>
+      <section className="bl-act" aria-label="Change this item">
+        {doing.error && (
+          <p className="error" role="alert">
+            Not done: {doing.error}
+          </p>
+        )}
+        <div className="actions">
+          <Button
+            disabled={item.status !== "proposed" || item.acceptance.length === 0}
+            data-agent-confirm={`Signs off ${item.id}'s criteria, as you`}
+            onClick={() => void doing.act(item, { action: "ready" }, `Signed off ${item.id}`)}
+          >
+            Sign off
+          </Button>
+          <Button disabled={!ranked || (item.rank ?? 0) <= 1} aria-keyshortcuts="Alt+ArrowUp" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 2) - 1 }, `Moved ${item.id} up`)}>
+            Move up
+          </Button>
+          <Button disabled={!ranked || (item.rank ?? 0) >= rankMax} aria-keyshortcuts="Alt+ArrowDown" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 0) + 1 }, `Moved ${item.id} down`)}>
+            Move down
+          </Button>
+          <Button disabled={!live} aria-expanded={dropping} onClick={() => setDropping(!dropping)}>
+            Drop
+          </Button>
+        </div>
+        {dropping && (
+          <div className="words">
+            <Field>
+              <FieldLabel>Why it is not being built</FieldLabel>
+              <Textarea autoFocus autoResize rows={2} value={why} onValueChange={(value) => setWhy(value)} />
+            </Field>
+            <div className="actions">
+              <Button
+                disabled={!reason || reason.includes("\n")}
+                data-agent-confirm={`Drops ${item.id}: ${reason}`}
+                onClick={async () => {
+                  await doing.act(item, { action: "drop", why: reason }, `Dropped ${item.id}`)
+                  setDropping(false)
+                  setWhy("")
+                }}
+              >
+                Drop it
+              </Button>
+              <Button onClick={() => setDropping(false)}>Close</Button>
+            </div>
+          </div>
+        )}
+      </section>
       <p className="meta bl-readonly">
-        Read only: changes go through {item.product}'s lead (<code>cel backlog</code>).
+        Ranking, signing off and dropping are the lead seat's: you, or whoever holds product-lead for {item.product}. <code>cel backlog</code> refuses anyone else.
       </p>
     </>
   )
@@ -143,6 +234,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [picked, setPicked] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const [words, setWords] = useState("")
+  const [error, setError] = useState("")
+  const [said, setSaid] = useState("")
   const search = useBacklogSearch(ws, words)
 
   const data = feed.data
@@ -152,17 +245,49 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     ...products.map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` })),
   ]
   const doneCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + p.done, 0)
+  const archivedCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + (p.archived ?? 0), 0)
   const statusChoices = [
     { value: "open", label: "Open items" },
     { value: "done", label: `Done items (${doneCount})` },
+    { value: "archived", label: `Archived items (${archivedCount})` },
     ...STATUSES.map((s) => ({ value: s, label: s })),
   ]
+  // the archive is apart from the working list: Open and Done show what is in it, Archived what moved out
   const statusOk = (i: Item) =>
-    status === "open" ? !DONE_STATUSES.includes(i.status) : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status
+    status === "archived"
+      ? i.archived === true
+      : i.archived !== true &&
+        (status === "open" ? !DONE_STATUSES.includes(i.status) : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status)
   const inStatus = (i: Item) => statusOk(i) && (product === "all" || productKey(i) === product)
   const searching = words.trim() !== ""
   const list = searching ? (search.data?.items ?? []) : (data?.items ?? []).filter(inStatus)
   const current = list.find((i) => itemKey(i) === (picked ?? asked)) ?? list[0] ?? null
+
+  // One change at a time, sent as cel backlog would: the screen shows what came of it, and a refusal in cel's words
+  const act = async (item: Item, change: BacklogAct, did: string) => {
+    setError("")
+    const r = await actOn(item, change)
+    if (r.ok) {
+      setSaid(did)
+      setPicked(itemKey(item))
+    } else {
+      setSaid("")
+      setError(r.text)
+    }
+    feed.refresh()
+  }
+  // the item's rank can move as far as its product's last ranked item
+  const rankMax = (i: Item) =>
+    Math.max(0, ...(data?.items ?? []).filter((x) => x.ws === i.ws && x.product === i.product && !x.archived && x.rank !== null).map((x) => x.rank ?? 0))
+  // Alt and the arrows rank the selected item up or down, from the list
+  const rankKey = (event: React.KeyboardEvent) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || !current || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return
+    if ((event.target as HTMLElement).closest("textarea, input, select")) return
+    event.preventDefault()
+    const to = (current.rank ?? 0) + (event.key === "ArrowUp" ? -1 : 1)
+    if (current.rank === null || current.archived || !WORKING.includes(current.status) || to < 1 || to > rankMax(current)) return
+    void act(current, { action: "rank", rank: to }, `Moved ${current.id} ${event.key === "ArrowUp" ? "up" : "down"}`)
+  }
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
@@ -224,9 +349,13 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
             label={searching ? `Search: ${words.trim()}` : "Backlog items"}
             rows={rows}
             value={current ? itemKey(current) : null}
-            onValueChange={setPicked}
+            onValueChange={(value) => {
+              setPicked(value)
+              setError("")
+              setSaid("")
+            }}
             detailLabel="Selected item"
-            detail={<Details item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} />}
+            detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error }} rankMax={current ? rankMax(current) : 0} />}
           />
         )}
       </>
@@ -234,12 +363,12 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   }
 
   return (
-    <div className="screen backlog">
+    <div className="screen backlog" onKeyDown={rankKey}>
       {!onlyProduct && (
         <header className="screen-head">
           <h1 tabIndex={-1}>Backlog</h1>
           <p>
-            Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, and the lead's verdict.
+            Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, the lead's verdict and what has happened to it.
             {data && ` Updated ${clock(data.at)}.`}
           </p>
         </header>
@@ -286,13 +415,14 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           </SelectContent>
         </Select>
         <p className="banner">
-          <b>Read only.</b> Nothing on this page changes a backlog: each product's lead ranks, signs off and judges with <code>cel backlog</code>.
+          <b>Alt and the up and down arrows rank the selected item.</b> Ranking, signing off and dropping go through <code>cel backlog</code>, which refuses anyone who is not the product's lead or an owner. Judging stays the lead's.
         </p>
       </div>
       <div role="status" className="notice">
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
+        {said && <p>{said}</p>}
       </div>
       <form
         role="search"

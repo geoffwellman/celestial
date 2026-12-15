@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
@@ -11,16 +11,24 @@ const agent = createAgent({ allow: () => true })
 let feed: BacklogFeed | Error | "hang" = backlogFeed()
 const asked: string[] = []
 const posted: string[] = []
+const acts: Record<string, unknown>[] = []
+let reply = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
 
 beforeEach(() => {
   feed = backlogFeed()
   asked.length = 0
   posted.length = 0
+  acts.length = 0
+  reply = { status: 200, text: "ok" }
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (init?.method === "POST" && url === "/api/v2/backlog/act") {
+        acts.push(JSON.parse(String(init.body)))
+        return new Response(reply.text, { status: reply.status })
+      }
       if (init?.method && init.method !== "GET") {
         posted.push(url)
         throw new Error(`the backlog screen sent ${init.method} to ${url}`)
@@ -53,7 +61,7 @@ test("each product's items in rank order, the first selected, with its status, b
   await open()
   expect(asked).toContain("/api/v2/backlog?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Backlog")
-  expect(screen.getByText(/Nothing on this page changes a backlog/)).toHaveTextContent("Read only.")
+  expect(screen.getByText(/refuses anyone who is not the product's lead or an owner/)).toHaveTextContent("Alt and the up and down arrows rank the selected item.")
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
   expect(parts("Sign-in remembers the last workspace")).toEqual(["widget (alpha) · rank 1", "Sign-in remembers the last workspace", "b1 · building · no verdict yet"])
   expect(parts("Dark mode for the settings page")).toEqual(["widget (alpha) · rank 3", "Dark mode for the settings page", "b3 · proposed · no verdict yet"])
@@ -61,7 +69,7 @@ test("each product's items in rank order, the first selected, with its status, b
   expect(rowOf("Sign-in remembers the last workspace")).toHaveAttribute("aria-selected", "true")
   expect(detail()).toHaveTextContent("b1 · Sign-in remembers the last workspace")
   expect(detail()).toHaveTextContent("widget (alpha) · building · rank 1 · builder widget-orch")
-  expect(screen.getByRole("link", { name: "widget#41" })).toHaveAttribute("href", "https://forge.example/widget/pull/41")
+  expect(within(detail()).getByRole("link", { name: "widget#41" })).toHaveAttribute("href", "https://forge.example/widget/pull/41")
   expect(detail()).toHaveTextContent("widget#41 approved @ aaaaaaa")
   expect(detail()).toHaveTextContent("widget#42 no review recorded")
   expect(detail()).toHaveTextContent("review-security: changes @ ccccccc")
@@ -99,14 +107,15 @@ test("the selected item's why, criteria with evidence, linked PRs and verdict sh
   await user.click(rowOf("Sign-in remembers the last workspace"))
   expect(within(detail()).getByRole("region", { name: "Why" })).toHaveTextContent("Problem: every sign-in lands on the default workspace.")
   const criteria = within(detail()).getByRole("region", { name: "Criteria" })
-  expect([...criteria.querySelectorAll("li")].map((l) => l.textContent)).toEqual([
+  expect([...criteria.querySelectorAll("li")].map((l) => l.textContent?.replace("✓", ""))).toEqual([
     "Signing in opens the last workspace Evidence: unit test",
     "A removed workspace falls back to the default Evidence: screenshot",
   ])
   expect(criteria).toHaveTextContent("Signed off by widget-lead")
   expect(within(detail()).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 approved @ aaaaaaa by widget-pr-41-review")
   expect(within(detail()).getByRole("region", { name: "Verdict" })).toHaveTextContent("The lead has not judged it yet.")
-  expect(within(detail()).queryAllByRole("button")).toEqual([])
+  // nothing was sent by looking
+  expect(acts).toEqual([])
 
   await user.click(screen.getByRole("combobox", { name: "Status" }))
   await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
@@ -119,17 +128,14 @@ test("the selected item's why, criteria with evidence, linked PRs and verdict sh
   expect(posted).toEqual([])
 })
 
-test("read only: the list has no buttons, and nothing is ever sent", async () => {
+test("the list itself has no buttons, and looking at items sends nothing", async () => {
   const user = userEvent.setup()
   await open()
-  const main = screen.getByRole("main")
-  const fields = [...main.querySelectorAll("form, input:not([aria-hidden]), textarea:not([aria-hidden])")]
-  expect(fields.map((f) => f.tagName)).toEqual(["FORM", "INPUT"])
-  expect(fields[0]).toHaveAttribute("role", "search")
-  expect(within(main).queryAllByRole("button")).toEqual([])
+  expect(within(list()).queryAllByRole("button")).toEqual([])
   await user.click(rowOf("Offline queue for uploads"))
   expect(detail()).toHaveTextContent("b1 · Offline queue for uploads")
   expect(posted).toEqual([])
+  expect(acts).toEqual([])
 })
 
 test("reviews that couldn't be read say review unknown on every PR, never no review recorded", async () => {
@@ -271,4 +277,138 @@ test("search finds an archived item by its words and says where it is", async ()
   expect(asked).toContain("/api/v2/backlog/search?ws=all&q=magic")
   const result = screen.getByRole("option", { name: /Magic link sign-in/ })
   expect([...result.querySelectorAll(".meta, b")].map((e) => e.textContent)).toEqual(["widget (alpha) · rank 2", "Magic link sign-in", "b9 · dropped · no verdict yet · archived"])
+})
+
+// --- acting on an item (b127) ---------------------------------------------------------------------------------------
+
+const change = () => within(detail()).getByRole("region", { name: "Change this item" })
+const on = (name: string) => within(change()).getByRole("button", { name })
+
+test("criteria are ticked once the lead accepted the item, with their evidence; until then they are not", async () => {
+  const user = userEvent.setup()
+  await open()
+  const criteria = () => within(detail()).getByRole("region", { name: "Criteria" })
+  expect(within(criteria()).getByRole("checkbox", { name: "a1: not judged yet" })).not.toBeChecked()
+  expect(criteria()).toHaveTextContent("Ticked when the lead accepts it.")
+  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
+  await user.click(rowOf("Export the report as CSV"))
+  expect(within(criteria()).getByRole("checkbox", { name: "a1: met" })).toBeChecked()
+  expect(criteria()).toHaveTextContent("The report downloads as CSV Evidence: test")
+  expect(criteria()).toHaveTextContent("Ticked: the lead accepted it.")
+})
+
+test("the item's history says when it was written, signed off, reviewed and judged", async () => {
+  await open()
+  const history = within(detail()).getByRole("region", { name: "History" })
+  const lines = within(history).getAllByRole("listitem").map((l) => l.textContent)
+  expect(lines[0]).toMatch(/^Written/)
+  expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/^Criteria signed off by widget-lead · /), "Taken by widget-orch", "Built by widget#41", expect.stringMatching(/^widget#41: review approved by widget-pr-41-review · /)]))
+})
+
+test("Open, Done and Archived are three lists; the archive is apart from the working list", async () => {
+  const user = userEvent.setup()
+  const items = backlogFeed().items
+  feed = backlogFeed({
+    items: [...items, { ...items[2], id: "b9", title: "Old idea that was dropped", rank: null, status: "dropped", archived: true }],
+    products: [
+      { ws: "alpha", name: "widget", state: "read", as_of: null, done: 1, archived: 1 },
+      { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0, archived: 0 },
+    ],
+  })
+  await open()
+  expect(titles()).not.toContain("Old idea that was dropped")
+  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  expect(await screen.findByRole("option", { name: "Archived items (1)" })).toBeInTheDocument()
+  await user.click(screen.getByRole("option", { name: "Archived items (1)" }))
+  expect(titles()).toEqual(["Old idea that was dropped"])
+  expect(within(detail()).getByRole("region", { name: "History" })).toHaveTextContent("Moved to the archive")
+  // an archived item is not changed from here
+  for (const name of ["Sign off", "Move up", "Move down", "Drop"]) expect(on(name)).toBeDisabled()
+  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
+  expect(titles()).toEqual(["Export the report as CSV"])
+})
+
+test("Sign off sends the item's own verb and says what was done; only a proposed item with criteria has it", async () => {
+  const user = userEvent.setup()
+  const items = backlogFeed().items
+  feed = backlogFeed({ items: [...items.slice(0, 2), { ...items[2], acceptance: [{ id: "a1", text: "It is dark", evidence: null }] }, items[3]] })
+  await open()
+  expect(on("Sign off")).toBeDisabled() // b1 is building
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Sign off"))
+  await waitFor(() => expect(acts).toHaveLength(1))
+  expect(acts[0]).toEqual({ ws: "alpha", product: "widget", id: "b3", action: "ready" })
+  expect(await screen.findByText("Signed off b3")).toBeInTheDocument()
+  expect(asked.filter((u) => u.startsWith("/api/v2/backlog?")).length).toBeGreaterThan(1)
+  // no criteria, nothing to sign off
+  cleanup()
+  feed = backlogFeed()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  expect(on("Sign off")).toBeDisabled()
+})
+
+test("rank moves by the buttons and by Alt with the arrows, one place at a time, and never past either end", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(on("Move up")).toBeDisabled() // rank 1
+  await user.click(on("Move down"))
+  await waitFor(() => expect(acts).toHaveLength(1))
+  expect(acts[0]).toEqual({ ws: "alpha", product: "widget", id: "b1", action: "rank", rank: 2 })
+  await user.click(rowOf("Dark mode for the settings page"))
+  expect(on("Move down")).toBeDisabled() // the last rank, 3
+  await user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+  expect(acts).toHaveLength(1)
+  await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+  await waitFor(() => expect(acts).toHaveLength(2))
+  expect(acts[1]).toEqual({ ws: "alpha", product: "widget", id: "b3", action: "rank", rank: 2 })
+  expect(await screen.findByText("Moved b3 up")).toBeInTheDocument()
+})
+
+test("Drop asks why and sends it", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Drop"))
+  const send = within(change()).getByRole("button", { name: "Drop it" })
+  expect(send).toBeDisabled()
+  await user.type(within(change()).getByRole("textbox", { name: "Why it is not being built" }), "the design changed")
+  await user.click(send)
+  await waitFor(() => expect(acts).toHaveLength(1))
+  expect(acts[0]).toEqual({ ws: "alpha", product: "widget", id: "b3", action: "drop", why: "the design changed" })
+  expect(await screen.findByText("Dropped b3")).toBeInTheDocument()
+})
+
+test("a person who may not change a backlog is refused in cel's words, and the screen says nothing was done", async () => {
+  const user = userEvent.setup()
+  reply = { status: 403, text: "only widget's lead seat (widget-lead, or a person holding product-lead for widget, or an owner) does this - jo holds neither product-lead for widget nor owner" }
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Move up"))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not done: only widget's lead seat")
+  expect(screen.getByRole("alert")).toHaveTextContent("jo holds neither product-lead for widget nor owner")
+  expect(screen.queryByText("Moved b3 up")).toBeNull()
+  // choosing another item clears it
+  await user.click(rowOf("Sign-in remembers the last workspace"))
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("an item's PRs open from the screen, each in a new tab", async () => {
+  await open()
+  const link = within(within(detail()).getByRole("region", { name: "Linked PRs" })).getByRole("link", { name: "widget#41" })
+  expect(link).toHaveAttribute("href", "https://forge.example/widget/pull/41")
+  expect(link).toHaveAttribute("target", "_blank")
+})
+
+test("the product page's Backlog tab can act too", async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=backlog")
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Backlog items" })
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Move up"))
+  await waitFor(() => expect(acts).toHaveLength(1))
+  expect(acts[0]).toMatchObject({ id: "b3", action: "rank", rank: 2 })
 })

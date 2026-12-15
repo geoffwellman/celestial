@@ -188,7 +188,7 @@ const main = async () => {
     bl.detail = await ev(`${itemDetail}.querySelector('h2').textContent`);
     bl.detailFocus = await ev(`${itemDetail}.contains(document.activeElement)`);
     bl.detailButtons = await ev(`[...${itemDetail}.querySelectorAll('button')].map((b) => b.textContent)`);
-    bl.criteria = await ev(`[...${itemDetail}.querySelectorAll('.bl-criteria li')].map((l) => l.textContent)`);
+    bl.criteria = await ev(`[...${itemDetail}.querySelectorAll('.bl-criteria li')].map((l) => l.textContent.replace('✓', ''))`);
     await schemes('backlog-detail');
     await key('Escape');
     await sleep(300);

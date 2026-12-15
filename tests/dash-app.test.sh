@@ -314,10 +314,10 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # and Escape back to its row
   assert_eq "$(j .backlog.loaded)" "true"
   assert_eq "$(j -c .backlog.items)" '["widget (alpha) · rank 1 Sign-in remembers the last workspace","widget (alpha) · rank 3 Dark mode for the settings page","widget (alpha) · rank 4 Retire the legacy importer","gadget (alpha) · rank 1 Offline queue for uploads"]'
-  assert_contains "$(j .backlog.banner)" "Read only. Nothing on this page changes a backlog"
+  assert_contains "$(j .backlog.banner)" "Alt and the up and down arrows rank the selected item."
   assert_eq "$(j .backlog.detail)" "b1 · Sign-in remembers the last workspace"
   assert_eq "$(j .backlog.detailFocus)" "true"
-  assert_eq "$(j -c .backlog.detailButtons)" '[]'
+  assert_eq "$(j -c .backlog.detailButtons)" '["Sign off","Move up","Move down","Drop"]'
   assert_eq "$(j -c .backlog.criteria)" '["Signing in opens the last workspace Evidence: unit test","A removed workspace falls back to the default Evidence: screenshot"]'
   assert_eq "$(j .backlog.afterEscape)" "option Sign-in remembers the last workspace true"
   # the runs screen at 1280x800: the Shared agents panel above the list, every run's row whole, nothing scrolled
