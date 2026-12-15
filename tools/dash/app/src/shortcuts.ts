@@ -6,6 +6,7 @@ import { RISK_CHECKS, hrefFor, navigate } from "./router"
 export const GO_KEYS: Record<string, { path: string; open?: Record<string, string> }> = {
   h: { path: "/" },
   i: { path: "/decisions" },
+  a: { path: "/activity" },
   r: { path: "/runs" },
   b: { path: "/backlog" },
   k: RISK_CHECKS,

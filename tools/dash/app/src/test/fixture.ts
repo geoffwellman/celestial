@@ -6,7 +6,7 @@ import type { Decision, DecisionsFeed } from "../decisions"
 import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
 import type { Pane, Run, RunRow, RunsFeed, SharedAgent, SharedFeed, Step } from "../runs"
 import type { ShellData } from "../shell"
-import type { SinceFeed } from "../since"
+import type { NewsFeed } from "../activity"
 import docs from "../../../../../docs/pipelines.md?raw"
 
 export const home = (over: Partial<Home> = {}): Home => ({
@@ -689,13 +689,20 @@ export const shellFeed = (over: Partial<ShellData> = {}): ShellData => ({
   ...over,
 })
 
-// What /api/v2/since gives: the items newer than this browser's last look, newest first
-export const sinceFeed = (over: Partial<SinceFeed> = {}): SinceFeed => ({
-  at: "2026-12-05T08:00:00.000Z",
-  counts: { merged: 1, decisions_closed: 0, decisions_new: 1, incidents: 0, stuck: 1 },
+// What /api/v2/news gives: the rows newest first, two of them after this browser's last look
+export const newsFeed = (over: Partial<NewsFeed> = {}): NewsFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  seen: "2026-12-05T08:00:00.000Z",
+  new: 2,
   items: [
-    { ts: "2026-12-05T09:30:00.000Z", ws: "alpha", kind: "merge", text: "widget#6 merged: Add the export", url: "https://example.invalid/pr/6" },
-    { ts: "2026-12-05T09:00:00.000Z", ws: "alpha", kind: "decision", sub: "new", text: "decision asked: Pick a release name" },
+    { ts: "2026-12-05T09:30:00.000Z", ws: "alpha", kind: "landed", text: "widget#6 merged: Add the export", url: "https://example.invalid/pr/6", repo: "widget", number: 6 },
+    { ts: "2026-12-05T09:00:00.000Z", ws: "alpha", kind: "ask", text: "decision asked: Pick a release name", card: "1002" },
+    { ts: "2026-12-05T07:00:00.000Z", ws: "alpha", kind: "added", text: "Item added: b2 Export the report as CSV", product: "widget", item: "b2" },
+    { ts: "2026-12-05T06:00:00.000Z", ws: "alpha", kind: "built", text: "widget run finished", product: "widget", run: "261208-080000-e5f6" },
+    { ts: "2026-12-05T05:00:00.000Z", ws: "beta", kind: "incident", text: "gadget-orch is blocked" },
+    { ts: "2026-12-05T04:00:00.000Z", ws: "alpha", kind: "notice", text: "widget#30 landed", card: "1005" },
   ],
+  loading: [],
+  unavailable: [],
   ...over,
 })

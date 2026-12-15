@@ -75,7 +75,8 @@ const LAND_ALL_OPEN = `(async () => { const wait = (f) => new Promise((r) => { c
   option.click(); })()`;
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
-  { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li')` },
+  { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li') && document.querySelector('section[aria-labelledby=home-since-h] li')` },
+  { view: 'activity', path: '/activity', ready: `document.querySelector('.act-list .act-row')` },
   { view: 'decisions', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')` },
   { view: 'decisions-board', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`, opened: `document.querySelector('.board .column')` },

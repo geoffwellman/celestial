@@ -1,0 +1,15 @@
+{
+  "at": "2026-12-12T10:00:00.000Z",
+  "seen": "2026-12-12T08:00:00.000Z",
+  "new": 3,
+  "items": [
+    { "ts": "2026-12-12T09:40:00.000Z", "ws": "alpha", "kind": "landed", "text": "widget#6 merged: Add the export", "url": "https://example.invalid/pr/6", "repo": "widget", "number": 6 },
+    { "ts": "2026-12-12T09:00:00.000Z", "ws": "alpha", "kind": "ask", "text": "decision asked: widget#31: migration renames a column", "card": "1759800000000000101" },
+    { "ts": "2026-12-12T08:30:00.000Z", "ws": "alpha", "kind": "added", "text": "Item added: b2 Export the report as CSV", "product": "widget", "item": "b2" },
+    { "ts": "2026-12-12T07:00:00.000Z", "ws": "alpha", "kind": "built", "text": "widget run finished", "product": "widget", "run": "261208-080000-e5f6" },
+    { "ts": "2026-12-12T06:00:00.000Z", "ws": "bundle", "kind": "incident", "text": "gadget-orch is blocked" },
+    { "ts": "2026-12-12T05:00:00.000Z", "ws": "alpha", "kind": "notice", "text": "widget#30 landed", "card": "1759800000000000107" }
+  ],
+  "loading": [],
+  "unavailable": []
+}

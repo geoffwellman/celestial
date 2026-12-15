@@ -68,7 +68,11 @@ function inPage({ scope, text, nonText }) {
     }
     return c;
   };
-  const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  // the centre of its first box: a link that wraps onto two lines has nothing of its own at its bounding box's centre
+  const center = (el) => {
+    const r = [...el.getClientRects()].find((q) => q.width > 1 && q.height > 1) ?? el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
   // drawn, and on the page: a skip link parked above it until focused is not
   const seen = (el) => {
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || el.closest('.vh, [hidden]')) return false;

@@ -1,0 +1,101 @@
+import { useSyncExternalStore } from "react"
+import { sendControl, type Product } from "./api"
+import { productKey } from "./backlog"
+import { hrefFor, PRODUCT_PATH } from "./router"
+import { usePoll } from "./runs"
+
+// GET /api/v2/news?ws= (tools/dash/v2.mjs `news`): what happened, newest first. A row says what it is
+// about: a PR (`repo`, `number`, `url`), a backlog item (`product`, `item`), a run (`product`, `run`) or a
+// decision card (`card`). `seen` is when this browser last looked.
+export interface NewsRow {
+  ts: string
+  ws: string
+  kind: "landed" | "built" | "added" | "incident" | "notice" | "ask"
+  text: string
+  url?: string
+  repo?: string
+  number?: number
+  product?: string
+  item?: string
+  run?: string
+  card?: string
+}
+
+export interface NewsFeed {
+  at: string
+  seen: string
+  new: number
+  items: NewsRow[]
+  loading: string[]
+  unavailable: string[]
+}
+
+export const useNews = (ws: string) => usePoll<NewsFeed>(`/api/v2/news?${new URLSearchParams({ ws })}`, 4000)
+
+export const KINDS = [
+  { value: "all", label: "Everything" },
+  { value: "landed", label: "Landed" },
+  { value: "built", label: "Built" },
+  { value: "added", label: "Items added" },
+  { value: "incident", label: "Incidents" },
+  { value: "notice", label: "Notices" },
+  { value: "ask", label: "Asks" },
+] as const
+export const KIND_LABEL: Record<string, string> = { landed: "landed", built: "built", added: "item added", incident: "incident", notice: "notice", ask: "ask" }
+
+// The time the owner pressed Mark as seen on this page, until the feed says it itself: the page and the
+// rail's count answer the press at once. One value for the whole app.
+let marked: string | null = null
+const listeners = new Set<() => void>()
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => {
+    listeners.delete(l)
+  }
+}
+export const useMarked = () => useSyncExternalStore(subscribe, () => marked)
+export const resetMarked = () => {
+  marked = null
+}
+
+export async function markSeen(): Promise<boolean> {
+  try {
+    const sent = await sendControl("/api/v2/seen")
+    if (!sent.ok) return false
+    marked = new Date().toISOString()
+    for (const l of listeners) l()
+    return true
+  } catch {
+    return false
+  }
+}
+
+// The rows, the time looked last (the later of the feed's and the press) and the ones after it.
+export function newsOf(data: NewsFeed | null, mark: string | null) {
+  const items = Array.isArray(data?.items) ? data.items : []
+  const seen = data ? (mark && mark > data.seen ? mark : data.seen) : null
+  const fresh = seen ? items.filter((i) => i.ts > seen) : []
+  return { items, seen, fresh }
+}
+
+// The product a row is about: its own, or the one that declares its repo.
+export function productOf(row: NewsRow, products: Product[]): string | null {
+  if (row.product) return `${row.ws}/${row.product}`
+  if (row.repo) {
+    const p = products.find((x) => x.ws === row.ws && x.repos.includes(row.repo!))
+    if (p) return productKey(p)
+  }
+  return null
+}
+
+// Where a row opens: its PR, its item, its run or its card.
+export function hrefOfRow(row: NewsRow, ws: string, products: Product[]): { href: string; external: boolean } | null {
+  if (row.url) return { href: row.url, external: true }
+  if (row.item && row.product) return { href: hrefFor("/backlog", ws, { item: `${row.ws}/${row.product}/${row.item}` }), external: false }
+  if (row.run && row.product) return { href: hrefFor("/runs", ws, { run: `${row.ws}/${row.product}/${row.run}` }), external: false }
+  if (row.card) return { href: hrefFor("/decisions", ws, { card: row.card }), external: false }
+  const product = productOf(row, products)
+  if (row.repo && product) return { href: hrefFor(PRODUCT_PATH, ws, { product, tab: "pulls" }), external: false }
+  if (row.kind === "incident" || row.kind === "ask") return { href: hrefFor("/decisions", ws), external: false }
+  return null
+}

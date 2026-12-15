@@ -95,7 +95,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
       [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
-      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s"; _da_down; return 1; }
+      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s unseen: $(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s) | .unseen' "$T/c.json")"; _da_down; return 1; }
       [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
     done
   done
@@ -273,11 +273,12 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
   assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
-  assert_eq "$(j -c '.walk[0:10]')" "$(jq -nc '[
+  assert_eq "$(j -c '.walk[0:11]')" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",
     "Tab -> a Home @ /",
     "ArrowDown -> a Inbox @ /",
+    "ArrowDown -> a Activity @ /",
     "ArrowDown -> a Runs @ /",
     "ArrowDown -> a Backlog @ /",
     "Enter -> h1 Backlog @ /backlog",
@@ -286,8 +287,8 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "Enter -> combobox Workspace @ /?ws=alpha"
   ]')"
   # on Home, Tab from the heading reaches the first card's link to the Inbox
-  assert_contains "$(j '.walk[10]')" "Tab -> a All "
-  assert_contains "$(j '.walk[10]')" " in Inbox @ /?ws=alpha"
+  assert_contains "$(j '.walk[11]')" "Tab -> a All "
+  assert_contains "$(j '.walk[11]')" " in Inbox @ /?ws=alpha"
   # the decisions screen: the waiting list in answering order, the card with
   # its recommendation checked, j to move, Enter into the choice, the board
   assert_eq "$(j .decisions.loaded)" "true"
