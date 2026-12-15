@@ -566,7 +566,10 @@ impl Daytona {
                     tokio::time::sleep(pause).await;
                     pause = (pause * 2).min(Duration::from_secs(4));
                 }
-                _ => bail!("daytona toolbox POST /processes:kill: {}", error_text(st, &b)),
+                _ => bail!(
+                    "daytona toolbox POST /processes:kill: {}",
+                    error_text(st, &b)
+                ),
             }
         }
     }
@@ -779,7 +782,11 @@ impl Daytona {
                 return Ok(None);
             }
             if !(200..300).contains(&st) {
-                bail!("daytona GET {}: {}", super::shown(&path), error_text(st, &b));
+                bail!(
+                    "daytona GET {}: {}",
+                    super::shown(&path),
+                    error_text(st, &b)
+                );
             }
             let page: Value = serde_json::from_slice(&b)?;
             out.extend(page["sandboxes"].as_array().into_iter().flatten().cloned());

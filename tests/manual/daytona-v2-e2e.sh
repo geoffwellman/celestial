@@ -131,6 +131,9 @@ out="$(cel sandbox collect "$id" --repo "$tmp/repo" --branch e2e --base main --a
 step "5. job ran, branch e2e saved here: $(jq -r '.files | join(",")' <<<"$out")"
 
 # --- 6. the lifetime timeout survives a stop -------------------------------
+# This is a job sandbox (on_timeout delete), so it shows v2 keeps timeout_at on
+# a stop, not yet that it does so for an agent sandbox (on_timeout stop), the
+# one the lifetime-stop rule reads, and its lifetime_stop check cannot fail here.
 before="$(cel sandbox resolve "$id" | jq -r '.provider.ends_at // empty')"
 [ -n "$before" ] || die "v2 gave the running sandbox no lifetime timeout (timeout_at)"
 cel sandbox stop "$id" >/dev/null || die "stop failed"

@@ -121,7 +121,10 @@ mod tests {
     fn user_information_never_makes_a_url_loopback() {
         assert!(secure_url("http://127.0.0.1:8080/api"));
         assert!(secure_url("https://api.daytona.com"));
-        assert!(!secure_url(concat!("http://127.0.0.1:x", "@evil.example/api")));
+        assert!(!secure_url(concat!(
+            "http://127.0.0.1:x",
+            "@evil.example/api"
+        )));
         assert!(!secure_url("http://localhost@evil.example"));
         assert!(!secure_url("http://evil.example"));
         assert_eq!(url_host(concat!("https://u:p", "@api.daytona.com/x")), None);

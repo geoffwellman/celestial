@@ -2184,7 +2184,10 @@ mod tests {
         let t = "DAYTONA_API_KEY=old\nDAYTONA_V2_API_KEY=\"first\"\n# DAYTONA_V2_API_KEY=commented\nDAYTONA_V2_API_KEY='second'\n";
         assert_eq!(key_in(t, "DAYTONA_V2_API_KEY").as_deref(), Some("second"));
         assert_eq!(key_in(t, "DAYTONA_API_KEY").as_deref(), Some("old"));
-        assert_eq!(key_in("DAYTONA_API_KEY=a\nDAYTONA_API_KEY=\n", "DAYTONA_API_KEY"), None);
+        assert_eq!(
+            key_in("DAYTONA_API_KEY=a\nDAYTONA_API_KEY=\n", "DAYTONA_API_KEY"),
+            None
+        );
         assert_eq!(key_in("X=1\n", "DAYTONA_API_KEY"), None);
     }
 
