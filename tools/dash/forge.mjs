@@ -63,16 +63,23 @@ export const createForge = ({ CEL_ROOT, cel }) => {
 
   // How one repo is read, from one shell of its own (so a slow workspace
   // never holds another repo up): { user: the workspace's github.user or
-  // '', forge: 'github' | 'forgejo' | null when the plane cannot place it },
+  // '', forge: 'github' | 'forgejo' | null when the plane cannot place it,
+  // web: the repo's web address (https://host/owner/repo) or null },
   // or null when the shell did not answer.
   const access = async (ws, r) => {
     const a = await exec('bash', ['-c', '. "$0/lib/workspace.sh" && printf "%s\\t" "$(ws_github_user "$1")"'
-      + ' && forge_repo "$1" "$2" "$1/repos/$2" 2>/dev/null | jq -r .provider 2>/dev/null; true',
+      + ' && forge_repo "$1" "$2" "$1/repos/$2" 2>/dev/null | jq -r "[.provider, .web_url] | @tsv" 2>/dev/null; true',
     CEL_ROOT, ws.path, r.name], 20000);
     if (!a.ok) return null;
-    const [user, p] = a.out.replace(/\s+$/, '').split('\t');
-    return { user: user || '', forge: p === 'github' || p === 'forgejo' ? p : null };
+    const [user, p, web] = a.out.replace(/\s+$/, '').split('\t');
+    return { user: user || '', forge: p === 'github' || p === 'forgejo' ? p : null, web: web || null };
   };
+
+  // A linked PR's own address, for a PR cel gave no url: GitHub's pull page or
+  // Forgejo's pulls page under the repo's web address. `how` is access()'s
+  // answer for the repo; null when that is unknown.
+  const prWebUrl = (how, number) => (how && how.forge && how.web
+    ? `${how.web}/${how.forge === 'forgejo' ? 'pulls' : 'pull'}/${number}` : null);
 
   // Forgejo's normalised record (lib/forge.sh fj_pr) in the shape gh gives
   const MERGEABLE = { conflicting: 'CONFLICTING', clean: 'MERGEABLE', behind: 'MERGEABLE' };
@@ -135,5 +142,5 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     return { rows: [...seen.values()] };
   };
 
-  return { access, openPrs, mergedPrs };
+  return { access, prWebUrl, openPrs, mergedPrs };
 };

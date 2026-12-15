@@ -25,9 +25,10 @@ _db_boot() { # [people yaml]
   # the people come after the items: with people: declared, a login with no me: is not the owner
   printf '%s' "${1:-}" >> "$T/alpha/workspace.yaml"
   trap '_db_down' EXIT
-  _dash_launch "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
-    "$T/bin:$PATH" || return 1
+  # the dashboard's role: none (the owner's) unless a test names an agent's for its launch only; seeding above is the owner's
+  local cfg="{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}"
+  if [ -n "${DB_DASH_ROLE:-}" ]; then CEL_ROLE="$DB_DASH_ROLE" CEL_PRODUCT=shop _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH"
+  else _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH"; fi || return 1
   local i; for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
   done
@@ -111,5 +112,17 @@ test_dash_backlog_is_refused_for_a_person_without_product_lead() {
   out="$(_db_post '{"ws":"alpha","product":"shop","id":"b2","action":"ready"}' -H "x-cel-csrf: $TOKEN")"
   assert_eq "$out" "ok 200" || { echo "$out"; _db_down; return 1; }
   assert_eq "$(_db_item b2 | jq -r .ready.by)" "sam (owner)" || { _db_down; return 1; }
+  _db_down
+}
+
+# A dashboard a product's lead agent started changes no backlog: cel would take that agent's writes, so the dashboard
+# refuses them as Land all approved is refused there, the item untouched.
+test_dash_backlog_act_is_refused_from_an_agent_dashboard() {
+  DB_DASH_ROLE=lead _db_boot || return 1
+  local out
+  out="$(_db_post '{"ws":"alpha","product":"shop","id":"b1","action":"rank","rank":2}' -H "x-cel-csrf: $TOKEN")"
+  assert_contains "$out" "403" || { echo "$out"; _db_down; return 1; }
+  assert_contains "$out" "a backlog change is the owner's, and this dashboard is an agent's (CEL_ROLE=lead) - nothing changed" || { echo "$out"; _db_down; return 1; }
+  assert_eq "$(unset CEL_ROLE; _db_item b1 | jq -r '[.status, .rank] | join(" ")')" "proposed 1" || { _db_down; return 1; }
   _db_down
 }
