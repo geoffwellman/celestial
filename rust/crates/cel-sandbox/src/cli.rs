@@ -1793,14 +1793,19 @@ fn open_pr_on(repo: &Path, a: &Args, branch: &str) -> Result<Option<Value>> {
         branch,
         "--json",
     ]);
-    if let Some(w) = a.one("workspace") {
+        if let Some(w) = a.one("workspace") {
         cmd.args(["--workspace", w]);
     }
     let o = cmd.output()?;
     if !o.status.success() {
         bail!(
-            "cel pr list could not list the open PRs of {branch}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
+            "cel pr list could not list the open PRs of {branch} ({}): {}{}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim(),
+            match String::from_utf8_lossy(&o.stdout).trim() {
+                "" => String::new(),
+                out => format!(" {out}"),
+            }
         );
     }
     let list: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim())

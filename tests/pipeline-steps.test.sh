@@ -116,6 +116,7 @@ test_pipeline_steps_an_agent_a_script_and_a_decision_run_through_the_tick() {
   _ps_run "$(cat <<'YAML'
 pipeline: widget
 version: 1
+input: { request: text, task: text, base_ref: ref, owned_files: "glob[]" }
 limits: { budget_usd: 5, active_time: 2h }
 steps:
   - id: build
@@ -161,7 +162,7 @@ _ps_forge_stub || { _ps_down; return 1; }
   assert_contains "$out" "widget run $_PS_ID: build: its agent $agent is up in a fake sandbox, given its step key and mailed its task" || { _ps_down; return 1; }
   sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
   [ -n "$sbx" ] || { echo "no sandbox for $agent"; "$CEL_ROOT/bin/cel" sandbox list; _ps_down; return 1; }
-  assert_eq "$("$CEL_ROOT/bin/cel" sandbox resolve "$sbx" | jq -r .branch)" "pipeline/$_PS_ID" || { _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox resolve "$sbx" | jq -r .receipt.branch)" "pipeline/$_PS_ID" || { _ps_down; return 1; }
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _ps_down; return 1; }
   # it holds no key of the steward's: none of its files, nor its runtime's
   # environment, has one; it reaches models only through its capped token
@@ -200,7 +201,7 @@ _ps_forge_stub || { _ps_down; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _ps_down; return 1; }
   _ps_secrets_clean
   assert_contains "$out" "build: ignored mail $(_ps_mail "select(.fp == \"$fp\") | .id" alpha | jq -r '.[0]') from $agent: its condition key does not carry the step's key" || { echo "$out"; _ps_down; return 1; }
-  assert_contains "$out" "build returned its fields" || { _ps_down; return 1; }
+  assert_contains "$out" "build returned its fields" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "started check (round 1): its command runs" || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.pr')" '["widget#12"]' || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.head')" "[\"$tip\"]" || { _ps_down; return 1; }
@@ -350,7 +351,7 @@ test_pipeline_steps_a_sandboxed_step_whose_bring_out_collect_refuses_fails_in_it
     && git -C "$PS_ROOT/cel/work" -c user.name=t -c user.email=t@example.com commit -qm two || { _ps_down; return 1; }
   _ps_hand_over "{\"pr\": \"widget#99\", \"summary\": \"Add the widget\"}" || { _ps_down; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
-  assert_contains "$out" "implement failed: its branch could not be brought out: refused: paths outside the allowed set (widget.txt): other.txt" \
+  assert_contains "$out" "implement failed: its branch could not be brought out: cel sandbox collect: refused: paths outside the allowed set (widget.txt): other.txt" \
     || { echo "$out"; _ps_down; return 1; }
   _ps_failed_and_kept || { _ps_down; return 1; }
   _ps_down
