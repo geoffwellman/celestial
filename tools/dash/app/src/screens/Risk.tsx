@@ -7,7 +7,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useState } from "react"
+import { useId, useState } from "react"
 import {
   filterRows,
   productKey,
@@ -21,6 +21,7 @@ import {
   type Row,
 } from "../checkpoint"
 import { clock, plural } from "../format"
+import { NeedsYou } from "../riskCalls"
 
 // The record page (factory plan 3.8). Every number here is the feed's, which
 // is tools/checkpoint/gate.py's - the same as `cel checkpoint gate` prints:
@@ -29,8 +30,8 @@ import { clock, plural } from "../format"
 const CALLS: Call[] = ["land", "ask", "block"]
 const DID: Record<Call, string> = { land: "landed", ask: "asked", block: "blocked" }
 const RESULT: Record<Result, string> = { match: "match", cautious: "cautious miss", unsafe: "unsafe miss · reset", other: "other miss" }
+const LABEL_NOTE = "The calls that need you are answered in the list above the calls. A label for any other call is not given from here."
 const T0 = "backups, secrets, personal data, legal"
-const LABEL_NOTE = "Labelling from the dashboard comes with the checkpoint's labelling card (factory plan P8); this page only reads."
 // rows drawn at once: a record of a thousand calls draws its newest first
 const PAGE = 100
 
@@ -252,21 +253,36 @@ function Details({ row }: { row: Row | undefined }) {
   )
 }
 
+// A progress ring: an SDK Meter (so it is a meter to a screen reader, with its value and its limit), its root drawn as a
+// ring by the page's CSS from --meter-value, the number in the middle. Where the gate is: how far, of how many. Its note
+// sits beside it and describes it: a meter's own children are presentational, so a note inside would never be read.
+function Ring({ label, value, need, note }: { label: string; value: number; need: number; note: string }) {
+  const id = useId()
+  return (
+    <div className="ring-wrap">
+      <Meter className="ring" value={Math.min(value, need)} max={need} getValueLabel={() => `${value} of ${need}`} aria-describedby={id}>
+        <MeterLabel>{label}</MeterLabel>
+        <MeterValue>
+          <b>{value}</b> of {need}
+        </MeterValue>
+        <MeterTrack>
+          <MeterIndicator />
+        </MeterTrack>
+      </Meter>
+      <p id={id} className="meta ring-note">
+        {note}
+      </p>
+    </div>
+  )
+}
+
 function Gate({ p }: { p: ProductRecord }) {
   const g = p.gate
   const need = p.needs
   return (
     <section className="ck-gate" aria-label="Gate progress">
       <div className="panel ck-card">
-        <Meter value={g.matches} max={need.matches} getValueLabel={(v) => `${v} of ${need.matches}`}>
-          <MeterLabel>Matches since last reset</MeterLabel>
-          <MeterValue>
-            {g.matches} of {need.matches}
-          </MeterValue>
-          <MeterTrack>
-            <MeterIndicator />
-          </MeterTrack>
-        </Meter>
+        <Ring label="Calls made" value={g.matches} need={need.matches} note="Calls that matched what you did, since the last reset." />
         <p className="meta">
           {p.reset
             ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
@@ -286,32 +302,18 @@ function Gate({ p }: { p: ProductRecord }) {
         </dl>
       </div>
       <div className="panel ck-card">
-        <Meter value={g.score_decided_caught} max={need.score_decided_caught} getValueLabel={(v) => `${v} of ${need.score_decided_caught}`}>
-          <MeterLabel>Risky, no floor fired: caught by the score</MeterLabel>
-          <MeterValue>
-            {g.score_decided_caught} of {need.score_decided_caught}
-          </MeterValue>
-          <MeterTrack>
-            <MeterIndicator />
-          </MeterTrack>
-        </Meter>
-        <Meter value={g.correct_blocks} max={need.correct_blocks} getValueLabel={(v) => `${v} of ${need.correct_blocks}`}>
-          <MeterLabel>Correct blocks</MeterLabel>
-          <MeterValue>
-            {g.correct_blocks} of {need.correct_blocks}
-          </MeterValue>
-          <MeterTrack>
-            <MeterIndicator />
-          </MeterTrack>
-        </Meter>
+        <Ring label="Risky PRs caught" value={g.score_decided_caught} need={need.score_decided_caught} note="Risky PRs the score caught, where no hard floor fired." />
         <p className="meta">
           Floor-caught risky PRs: {g.floor_caught} (reported, not counted: a floor catches them by construction).
         </p>
+      </div>
+      <div className="panel ck-card">
+        <Ring label="Correct blocks" value={g.correct_blocks} need={need.correct_blocks} note="Blocks you said were right." />
         <p className="meta">
           Risky catches and correct blocks come from your answers only: an outcome cannot show a block was right.
         </p>
       </div>
-      <div className="panel ck-card">
+      <div className="panel ck-card ck-wide">
         <dl className="ck-facts">
           <div>
             <dt>Unsafe misses, last {p.window_days} days</dt>
@@ -341,21 +343,13 @@ function Gate({ p }: { p: ProductRecord }) {
           </div>
           <div>
             <dt>Unlabelled</dt>
-            <dd>
-              {p.unlabelled}{" "}
-              <Button disabled aria-describedby="ck-label-note-gate">
-                Label now
-              </Button>
-            </dd>
+            <dd>{p.unlabelled}</dd>
           </div>
           <div>
             <dt>Gate</dt>
             <dd>{g.met ? "met" : "not met"}</dd>
           </div>
         </dl>
-        <p id="ck-label-note-gate" className="meta">
-          {LABEL_NOTE}
-        </p>
       </div>
     </section>
   )
@@ -545,31 +539,46 @@ export function Risk({ ws }: { ws: string }) {
 
   const body = () => {
     if (!data) return <p className="empty">{feed.error ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "Reading the checkpoint's calls."}</p>
+    // the calls that need you are every product's in the filter, whichever product is picked
+    const needs = <NeedsYou ws={ws} rows={data.calls} />
     if (!product)
       return (
-        <p className="empty">
-          {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
-        </p>
+        <>
+          <p className="empty">
+            {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
+          </p>
+          {needs}
+        </>
       )
-    if (product.unavailable) return <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+    if (product.unavailable)
+      return (
+        <>
+          <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+          {needs}
+        </>
+      )
     const older = product.older_calls
       ? ` Not shown: ${plural(product.older_calls, "older call")}, made more than ${product.window_days} days ago, which count for nothing.`
       : ""
     if (!rows.length)
       return (
-        <p className="empty">
-          {product.older_calls ? (
-            `No calls for ${product.product} in the last ${product.window_days} days.${older}`
-          ) : (
-            <>
-              No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
-            </>
-          )}
-        </p>
+        <>
+          <p className="empty">
+            {product.older_calls ? (
+              `No calls for ${product.product} in the last ${product.window_days} days.${older}`
+            ) : (
+              <>
+                No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+              </>
+            )}
+          </p>
+          {needs}
+        </>
       )
     return (
       <>
         <Gate p={product} />
+        {needs}
         <section className="panel" aria-labelledby="ck-calls-h">
           <header>
             <h2 id="ck-calls-h">Calls</h2>

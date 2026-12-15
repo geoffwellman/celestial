@@ -114,7 +114,7 @@ export function Rail({
   const { query } = useLocation()
   const products = home?.products ?? []
   const openProduct = products.find((p) => productKey(p) === query.get("product")) ?? null
-  const risk = path === RISK_CHECKS.path && query.get("group") === RISK_CHECKS.open.group
+  const risk = path === RISK_CHECKS.path
   const pages: Page[] = [
     { label: "Home", href: hrefFor("/", ws), current: path === "/" },
     { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null },
