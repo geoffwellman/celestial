@@ -88,9 +88,10 @@ const main = async () => {
         sessions: (await served()).length, talks: v.talks.length, lines: v.talks[0].lines, audio: v.talks[0].audio, connections: v.talks[0].connections,
       };
     };
-    const go = async (label) => {
-      await click(nav(label));
-      if (!(await until(`document.querySelector('#main h1') && document.querySelector('#main h1').textContent === ${JSON.stringify(label)}`))) throw new Error(`the ${label} screen never showed`);
+    // the rail's link (Inbox opens the Decisions screen), then the screen's heading
+    const go = async (link, heading = link) => {
+      await click(nav(link));
+      if (!(await until(`document.querySelector('#main h1') && document.querySelector('#main h1').textContent === ${JSON.stringify(heading)}`))) throw new Error(`the ${heading} screen never showed`);
       // long enough for the voice to say more and the microphone to send more
       await sleep(700);
       out.screens.push(await look());
@@ -114,9 +115,9 @@ const main = async () => {
     out.micLive = await ev('window.__mic()');
     await go('Backlog');
     await shot('talk-control-backlog.png');
-    await go('Decisions');
+    await go('Inbox', 'Decisions');
     await shot('talk-control-decisions.png');
-    await go('Factory');
+    await go('Home');
     await travel('history.back()', '/decisions');
     await travel('history.back()', '/backlog');
     await travel('history.forward()', '/decisions');
