@@ -17,8 +17,8 @@ export const SCREENS = [
 export const PRODUCT_PATH = "/product"
 const PRODUCT_PREFIX = `${PRODUCT_PATH}/`
 
-// The rail's Risk count opens the Inbox with only the risk-check cards in it, until /risk lists the owner's calls.
-export const RISK_CHECKS = { path: "/decisions", open: { group: "checkpoint-labels" } } as const
+// The rail's Risk count opens the Risk page, which lists the calls waiting for the owner.
+export const RISK_CHECKS = { path: "/risk", open: {} } as const
 
 export type ScreenPath = (typeof SCREENS)[number]["path"]
 

@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { accountsFeed, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
+import { accountsFeed, checkpointFeed, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
@@ -33,7 +33,7 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
       if (feed instanceof Error) throw feed
-      const body = String(url).startsWith("/api/v2/decisions") ? decisions : feed
+      const body = String(url).startsWith("/api/v2/decisions") ? decisions : String(url).startsWith("/api/v2/checkpoint") ? checkpointFeed() : feed
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     })
   )
@@ -316,13 +316,13 @@ test("a count read from a last good answer shows its age in the rail, and a coun
   expect(screen.getByRole("link", { name: /^Risk/ })).toHaveTextContent("Risk ?")
 })
 
-test("the rail's Risk opens the Inbox with only the risk checks, and the Inbox is then not the page shown", async () => {
+test("the rail's Risk opens the Risk page, which lists the calls waiting for him, and the Inbox is then not the page shown", async () => {
   const user = userEvent.setup()
   shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 3 } })
   await ready()
   await user.click(screen.getByRole("link", { name: /^Risk/ }))
-  expect(location.pathname + location.search).toBe("/decisions?group=checkpoint-labels")
+  expect(location.pathname + location.search).toBe("/risk")
   expect(screen.getByRole("link", { name: /^Risk/ })).toHaveAttribute("aria-current", "page")
   expect(screen.getByRole("link", { name: /^Inbox/ })).not.toHaveAttribute("aria-current")
-  expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Risk checkpoint")
 })

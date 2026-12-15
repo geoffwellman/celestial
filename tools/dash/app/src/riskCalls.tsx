@@ -1,0 +1,206 @@
+import { Button } from "@ui-sdk/react/button"
+import { useState } from "react"
+import type { Call, CallRecord, ProductRecord, Row } from "./checkpoint"
+import { send, useDecisions, type Decision } from "./decisions"
+import { age } from "./format"
+
+// THE CALLS THAT NEED YOU (the Risk page): each open risk-check question of this product - the owner's decision cards
+// the checkpoint files (asker `checkpoint`, group `checkpoint-labels:<product>`, lib/checkpoint.sh), one PR a question.
+// The card's own content is shown (the PR, its pictures, what happened); the file that set the call off is the call
+// record's own evidence. Answering one sends the PR's own option of the card - the same answer `cel decide answer`
+// takes - and the checkpoint reads it back as that call's label (labels.py answer), recorded with who gave it.
+
+// what an option of a PR's question says for each label (tools/checkpoint/labels.py OPTIONS)
+const OPTION: Record<Call, string> = {
+  land: "Land - it was fine",
+  ask: "Ask - a person should look first",
+  block: "Block - it should not have merged",
+}
+const DO: Record<Call, string> = { land: "land", ask: "ask a person about", block: "block" }
+
+interface Answer {
+  name: string
+  // the label the answer gives the call
+  label: Call
+  teaches: string
+}
+
+// "The call was right" gives the call's own label; "Too cautious" says it could have landed; "Should have stopped it"
+// says it should have been blocked. Each says what the checker learns from it.
+function answersFor(call: Call | null): Answer[] {
+  return [
+    {
+      name: "The call was right",
+      label: call ?? "land",
+      teaches: call ? `The checker learns it was right to ${DO[call]} PRs like this one, and keeps doing it.` : "",
+    },
+    { name: "Too cautious", label: "land", teaches: "The checker learns a PR like this one may merge without anyone looking." },
+    { name: "Should have stopped it", label: "block", teaches: "The checker learns a PR like this one should have been stopped." },
+  ]
+}
+
+const isRisk = (d: Decision, p: ProductRecord) =>
+  d.asker === "checkpoint" && d.workspace === p.ws && d.group_key === `checkpoint-labels:${p.product}`
+
+interface Item {
+  key: string
+  d: Decision
+  ref: string
+  url?: string
+  media: { kind: "image" | "video" | "link"; url: string; inline?: boolean }[]
+  row: CallRecord | null
+}
+
+// The option of that decision that gives <label> to this PR: its own ("widget#12: Land - it was fine"), or the same words
+const optionFor = (d: Decision, ref: string, label: Call) => {
+  const want = OPTION[label].toLowerCase()
+  const at = d.options.findIndex((o) => o.label.toLowerCase() === `${ref}: ${want}`.toLowerCase() || o.label.toLowerCase() === want)
+  return at < 0 ? null : { n: at + 1, label: d.options[at].label }
+}
+
+// the file the call's evidence names, with what it was about, and the hard floors that fired
+function setOff(row: CallRecord | null) {
+  if (!row) return null
+  const files = row.evidence.floors.flatMap((f) => (f.evidence ?? []).map((e) => ({ ...e, why: f.title || f.case })))
+  if (files.length) return files[0]
+  const top = row.evidence.points[0]
+  return top ? { file: "", what: top.detail || top.signal, why: top.signal } : null
+}
+
+export function NeedsYou({ ws, product, rows }: { ws: string; product: ProductRecord; rows: Row[] }) {
+  const feed = useDecisions(ws)
+  const [closed, setClosed] = useState<Record<string, true>>({})
+  const [said, setSaid] = useState("")
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const calls = rows.filter((r): r is CallRecord => r.kind === "call")
+  const items: Item[] = (feed.data?.items ?? [])
+    .filter((d) => isRisk(d, product) && !closed[d.id])
+    .flatMap((d) =>
+      (d.prs ?? []).slice(0, 1).map((p) => ({
+        key: `${d.id}|${p.ref}`,
+        d,
+        ref: p.ref,
+        url: p.url,
+        media: p.media ?? [],
+        // the call it asks about: that PR's latest call
+        row: calls.find((r) => `${r.repo}#${r.pr}` === p.ref) ?? null,
+      })),
+    )
+  const read = feed.data?.items
+
+  const answer = async (it: Item, a: Answer) => {
+    const o = optionFor(it.d, it.ref, a.label)
+    if (!o) return
+    setClosed((c) => ({ ...c, [it.d.id]: true }))
+    setErrors(({ [it.key]: _, ...rest }) => rest)
+    setSaid(`Answered ${it.ref}: ${a.name}`)
+    const r = await send({ id: it.d.id, action: "answer", option: o.n, label: o.label })
+    if (!r.ok) {
+      setClosed(({ [it.d.id]: _, ...rest }) => rest)
+      setErrors((e) => ({ ...e, [it.key]: r.text }))
+      setSaid(`Not sent: ${it.ref}`)
+    }
+    feed.refresh()
+  }
+
+  return (
+    <section className="panel ck-needs" aria-labelledby="ck-needs-h">
+      <header>
+        <h2 id="ck-needs-h">Calls that need you</h2>
+        <p>
+          Only the calls the checkpoint wants you to judge. Each answer is recorded as that call's label.
+        </p>
+      </header>
+      <div role="status" className="notice">
+        {feed.error && <p>The dashboard server did not answer ({feed.error}). Trying again.</p>}
+        {said && <p>{said}</p>}
+      </div>
+      {!feed.data ? (
+        <p className="empty">Reading the calls that need you.</p>
+      ) : !read ? (
+        <p className="empty">The calls that need you could not be read, so they are unknown.</p>
+      ) : items.length === 0 ? (
+        <p className="empty">No call needs you right now.</p>
+      ) : (
+        <ul className="ck-needs-list">
+          {items.map((it) => {
+            const set = setOff(it.row)
+            const answers = answersFor(it.row?.call ?? null)
+            const locked = it.d.answerable === false
+            return (
+              <li key={it.key} className="ck-need" aria-label={it.ref}>
+                <h3>
+                  {it.url ? (
+                    <a href={it.url} target="_blank" rel="noreferrer">
+                      {it.ref}
+                    </a>
+                  ) : (
+                    it.ref
+                  )}
+                  <span className="meta">
+                    {" "}
+                    {it.row ? `called ${it.row.call}` : "call not in the record"} · asked {age(it.d.age_secs)}
+                  </span>
+                </h3>
+                {(it.d.happened || it.d.context) && <p className="ck-explain">{it.d.happened || it.d.context}</p>}
+                {set && (
+                  <p className="ck-setoff">
+                    <b>What set it off:</b> {set.file ? <code>{set.file}</code> : null}
+                    {set.file ? " - " : ""}
+                    {set.what}
+                  </p>
+                )}
+                {!set && it.row && <p className="ck-setoff meta">No single file set this call off.</p>}
+                {it.media.length > 0 && (
+                  <ul className="media">
+                    {it.media.map((m) => (
+                      <li key={m.url}>
+                        {m.inline && m.kind === "image" && (
+                          <img src={m.url} alt={`Screenshot from ${it.ref}`} loading="lazy" referrerPolicy="no-referrer" className="shot" />
+                        )}
+                        {m.inline && m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
+                        <a href={m.url} target="_blank" rel="noreferrer">
+                          {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {locked && <p className="locked">Only the people it is routed to, or an owner, can answer this one.</p>}
+                {errors[it.key] && (
+                  <p className="error" role="alert">
+                    Not sent: {errors[it.key]}
+                  </p>
+                )}
+                <div className="ck-answers" role="group" aria-label={`Answer ${it.ref}`}>
+                  {answers.map((a, i) => {
+                    const o = optionFor(it.d, it.ref, a.label)
+                    // "too cautious" of a landed call, or "should have stopped it" of a blocked one, says nothing
+                    const sensible = !(it.row && ((i === 1 && it.row.call === "land") || (i === 2 && it.row.call === "block")))
+                    const usable = !!o && sensible && !locked && (i > 0 || !!it.row)
+                    const id = `${it.key}-${i}`
+                    return (
+                      <div key={a.name} className="ck-answer">
+                        <Button
+                          disabled={!usable}
+                          aria-describedby={id}
+                          data-agent-confirm={`Records "${a.name}" for ${it.ref}: label ${a.label}`}
+                          onClick={() => void answer(it, a)}
+                        >
+                          {a.name}
+                        </Button>
+                        <p id={id} className="meta">
+                          {a.teaches || "Its call is not in the record, so this cannot say what it was."}
+                        </p>
+                      </div>
+                    )
+                  })}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}

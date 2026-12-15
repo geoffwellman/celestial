@@ -1,25 +1,53 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { CheckpointFeed, Reset } from "../checkpoint"
-import { checkpointCalls, checkpointFeed, checkpointProduct, home, shellFeed } from "./fixture"
+import type { Decision, DecisionsFeed } from "../decisions"
+import { checkpointCalls, checkpointFeed, checkpointProduct, decisionsFeed, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
 let feed: CheckpointFeed | Error | "hang" = checkpointFeed()
 const asked: string[] = []
+const posts: Record<string, unknown>[] = []
+let reply = { status: 200, text: "ok" }
+
+// The checkpoint's open questions, one PR each (lib/checkpoint.sh): the options are the PR's own
+const optionsOf = (ref: string) =>
+  ["Land - it was fine", "Ask - a person should look first", "Block - it should not have merged", "Skip this PR"].map((l) => ({ label: `${ref}: ${l}` }))
+const riskCard = (id: string, ref: string, over: Partial<Decision> = {}): Decision => ({
+  id,
+  workspace: "alpha",
+  title: `Risk check review: ${ref}`,
+  asker: "checkpoint",
+  age_secs: 7200,
+  group_key: "checkpoint-labels:widget",
+  prs: [{ ref, url: `https://example.invalid/pr/${ref.split("#")[1]}` }],
+  happened: `The checker called ${ref}; it merged without anyone looking.`,
+  options: optionsOf(ref),
+  ...over,
+})
+let cards: DecisionsFeed = decisionsFeed({ items: [] })
 
 beforeEach(() => {
   feed = checkpointFeed()
   asked.length = 0
+  posts.length = 0
+  reply = { status: 200, text: "ok" }
+  cards = decisionsFeed({ items: [] })
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
-      if (init?.method === "POST") throw new Error(`the risk screen posted to ${url}`)
+      if (init?.method === "POST") {
+        if (url !== "/api/decide") throw new Error(`the risk screen posted to ${url}`)
+        posts.push(JSON.parse(String(init.body)))
+        return new Response(reply.text, { status: reply.status })
+      }
       asked.push(url)
+      if (url.startsWith("/api/v2/decisions")) return Response.json(cards)
       if (url.startsWith("/api/v2/checkpoint")) {
         if (feed === "hang") return new Promise<Response>(() => {})
         if (feed instanceof Error) throw feed
@@ -47,18 +75,23 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(screen.getByText(/These calls change nothing/)).toHaveTextContent("Record-only.")
   expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
 
-  const matches = screen.getByRole("meter", { name: "Matches since last reset" })
+  // three rings toward landing low-risk PRs itself: calls made, risky PRs caught, correct blocks - against 50, 29 and 5
+  const matches = screen.getByRole("meter", { name: "Calls made" })
   expect(matches).toHaveAttribute("aria-valuenow", "2")
   expect(matches).toHaveAttribute("aria-valuemax", "50")
-  expect(screen.getByRole("meter", { name: "Risky, no floor fired: caught by the score" })).toHaveAttribute("aria-valuemax", "29")
-  expect(screen.getByRole("meter", { name: "Correct blocks" })).toHaveAttribute("aria-valuenow", "1")
+  expect(matches).toHaveClass("ring")
+  expect(matches).toHaveTextContent("2 of 50")
+  expect(screen.getByRole("meter", { name: "Risky PRs caught" })).toHaveAttribute("aria-valuemax", "29")
+  const blocks = screen.getByRole("meter", { name: "Correct blocks" })
+  expect(blocks).toHaveAttribute("aria-valuenow", "1")
+  expect(blocks).toHaveAttribute("aria-valuemax", "5")
+  expect(screen.getAllByRole("meter")).toHaveLength(3)
   const gate = screen.getByRole("region", { name: "Gate progress" })
   expect(gate).toHaveTextContent("it called land on widget#29, you said ask (an unsafe miss)")
   expect(gate).toHaveTextContent("Floor-caught risky PRs: 1 (reported, not counted")
   expect(gate).toHaveTextContent("Cautious misses in the last 501 (limit 5)")
   expect(gate).toHaveTextContent("Unlabelled1")
   expect(gate).toHaveTextContent("Gatenot met")
-  expect(within(gate).getByRole("button", { name: "Label now" })).toBeDisabled()
 
   expect(prs()).toEqual(["widget#33", "widget#32", "widget#31", "widget#30", "widget#29", "widget#34"])
   expect(rowOf("widget#32")).toHaveTextContent("block")
@@ -226,7 +259,7 @@ test("the selected call's floors, evidence, signals and outcome show beside the 
   for (const name of ["I'd land", "I'd ask", "I'd block"]) {
     const b = within(detail()).getByRole("button", { name })
     expect(b).toBeDisabled()
-    expect(b).toHaveAccessibleDescription(/comes with the checkpoint's labelling card/)
+    expect(b).toHaveAccessibleDescription(/is not given from here/)
   }
 
   await user.click(rowOf("widget#33"))
@@ -315,7 +348,7 @@ test("an agent finds every control by name, filters and opens a call; nothing it
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Show calls", "Matches since last reset", "Label now", "Calls"]) {
+  for (const label of ["Product", "Show calls", "Calls made", "Risky PRs caught", "Correct blocks", "Calls"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   const list = components.find((e) => e.label === "Calls")!
@@ -395,4 +428,96 @@ test("each call's row and detail keep the values the table and drawer asserted",
   expect(heading()).toBe("widget#34 · no call")
   expect(head()).toBe("fffffff")
   expect(detail()).toHaveTextContent("The land step ran out of its 60s budget, so no call was made on this head.")
+})
+
+// --- the calls that need you (b125) ---------------------------------------------------------------------------------
+
+const needs = () => screen.getByRole("region", { name: "Calls that need you" })
+const need = (ref: string) => within(needs()).getByRole("listitem", { name: ref })
+
+test("below the rings, only the calls that need you, each with the card's content and the file that set it off", async () => {
+  cards = decisionsFeed({
+    items: [
+      riskCard("9001", "widget#32", {
+        prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", media: [{ kind: "image", url: "https://example.invalid/shots/deploy.png", inline: true }, { kind: "link", url: "https://example.invalid/log.txt" }] }],
+      }),
+      riskCard("9002", "widget#33"),
+      // another asker's card, and another product's risk card, are not the checkpoint's calls on this product
+      { id: "9003", workspace: "alpha", title: "Pick a release name", asker: "gadget-orch", age_secs: 60, options: [{ label: "A" }] },
+      riskCard("9004", "gadget#1", { workspace: "beta", group_key: "checkpoint-labels:gadget" }),
+    ],
+  })
+  await open()
+  const section = await screen.findByRole("region", { name: "Calls that need you" })
+  expect(within(section).getAllByRole("listitem").flatMap((l) => l.getAttribute("aria-label") ?? [])).toEqual(["widget#32", "widget#33"])
+  const a = need("widget#32")
+  expect(within(a).getByRole("link", { name: "widget#32" })).toHaveAttribute("href", "https://example.invalid/pr/32")
+  expect(a).toHaveTextContent("The checker called widget#32; it merged without anyone looking.")
+  expect(a).toHaveTextContent("What set it off: .github/workflows/deploy.yml - a CI workflow")
+  expect(within(a).getByRole("img", { name: "Screenshot from widget#32" })).toHaveAttribute("src", "https://example.invalid/shots/deploy.png")
+  expect(within(a).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://example.invalid/log.txt")
+  expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")
+  // the rings come first, then these, then the calls
+  const order = [screen.getByRole("region", { name: "Gate progress" }), section, calls()].map((e) => e)
+  expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test("each answer says what it teaches and is recorded as the call's label through the card's own option", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32"), riskCard("9002", "widget#33")] })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  const block = need("widget#32") // the checkpoint called block
+  const right = within(block).getByRole("button", { name: "The call was right" })
+  expect(right).toHaveAccessibleDescription(/learns it was right to block PRs like this one/)
+  expect(within(block).getByRole("button", { name: "Too cautious" })).toHaveAccessibleDescription(/may merge without anyone looking/)
+  // a call that already blocked cannot be said to have needed stopping
+  expect(within(block).getByRole("button", { name: "Should have stopped it" })).toBeDisabled()
+  await user.click(right)
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 3, label: "widget#32: Block - it should not have merged" })
+  expect(screen.queryByRole("listitem", { name: "widget#32" })).toBeNull()
+  expect(screen.getByText("Answered widget#32: The call was right")).toBeInTheDocument()
+
+  const ask = need("widget#33") // the checkpoint called ask
+  await user.click(within(ask).getByRole("button", { name: "Too cautious" }))
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]).toEqual({ id: "9002", action: "answer", option: 1, label: "widget#33: Land - it was fine" })
+})
+
+test("Should have stopped it labels block; a refused answer brings the call back with the reason", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9002", "widget#33")] })
+  reply = { status: 409, text: "9002 was already answered or dropped" }
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  await user.click(within(need("widget#33")).getByRole("button", { name: "Should have stopped it" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toMatchObject({ id: "9002", option: 3 })
+  expect(await screen.findByText("Not sent: 9002 was already answered or dropped")).toBeInTheDocument()
+  expect(need("widget#33")).toBeInTheDocument()
+})
+
+test("a call that cannot be answered is not offered: a card with no such option, or one this login may not answer", async () => {
+  cards = decisionsFeed({
+    items: [
+      riskCard("9001", "widget#33", { options: [{ label: "Yes, all fine" }, { label: "Skip this card" }] }),
+      riskCard("9002", "widget#32", { answerable: false }),
+    ],
+  })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  for (const b of within(need("widget#33")).getAllByRole("button")) expect(b).toBeDisabled()
+  for (const b of within(need("widget#32")).getAllByRole("button")) expect(b).toBeDisabled()
+  expect(need("widget#32")).toHaveTextContent("Only the people it is routed to, or an owner, can answer this one.")
+})
+
+test("no call needing you says so, and an unreadable list is unknown, never none", async () => {
+  await open()
+  expect(await screen.findByText("No call needs you right now.")).toBeInTheDocument()
+  cleanup()
+  cards = decisionsFeed({ items: null, unavailable: ["decisions"] })
+  await open()
+  expect(await screen.findByText("The calls that need you could not be read, so they are unknown.")).toBeInTheDocument()
 })

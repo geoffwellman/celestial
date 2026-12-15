@@ -304,7 +304,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # detail with its labelling buttons drawn disabled, and Escape back to its row
   assert_eq "$(j .risk.loaded)" "true"
   assert_eq "$(j -c .risk.calls)" '["widget#433","widget#431","widget#432","widget#429","widget#430","widget#427","widget#428","widget#425","widget#426","widget#423","widget#424","widget#421","widget#422","widget#388"]'
-  assert_eq "$(j -c .risk.meters)" '["Matches since last reset 9","Risky, no floor fired: caught by the score 2","Correct blocks 1"]'
+  assert_eq "$(j -c .risk.meters)" '["Calls made 9","Risky PRs caught 2","Correct blocks 1"]'
   assert_contains "$(j .risk.banner)" "Record-only. These calls change nothing"
   assert_eq "$(j .risk.detail)" "widget#421 · called ask (8)"
   assert_eq "$(j .risk.detailFocus)" "true"
