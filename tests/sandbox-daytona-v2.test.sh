@@ -362,3 +362,23 @@ test_v2_image_refresh_builds_tests_and_only_then_makes_it_the_default() {
   [ ! -e "$SB/daytona-agent-image.json" ] || { echo "v0's default was written"; return 1; }
   rm -rf "$T"
 }
+
+# The live proof (tests/manual/daytona-v2-e2e.sh) refuses before anything is
+# made: without the v2 key (a sandbox would go to v0), and without a model
+# for its call through the relay.
+test_v2_the_live_proof_refuses_without_the_v2_key_or_a_model() {
+  _d2 v0 || return 1
+  local rc out
+  rc=0; out="$(/bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" --model m 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "no DAYTONA_V2_API_KEY" || return 1
+  _v2key
+  rc=0; out="$(E2E_MODEL='' /bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "name the model" || return 1
+  rc=0; out="$(/bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" --model m --max-usd 0.01 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "over --max-usd 0.01" || return 1
+  assert_eq "$(_c0 '.method == "POST"')/$(_c2 '.method == "POST"')" 0/0 || { echo "the refused proof made something"; return 1; }
+  rm -rf "$T"
+}
