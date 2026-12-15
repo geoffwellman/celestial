@@ -373,6 +373,24 @@ test("a stopped agent says when the owner stopped it, his note, and that it wait
   expect(within(agentBox).queryByRole("button", { name: /stop|start/i })).toBeNull()
 })
 
+test("a stopped agent's long unbroken note is shown in full in its own element that wraps inside the box", async () => {
+  const note = `waiting-on-/home/geoff/ws/plane/.cel/solo/celestial/${"x".repeat(240)}/box-maintenance`
+  shared = sharedFeed({
+    agents: [
+      sharedAgent({
+        state: `stopped by the owner at 2026-12-08T09:45:00+00:00 ("${note}")`,
+        stopped: { at: "2026-12-08T09:45:00+00:00", note },
+        jobs: [],
+      }),
+    ],
+  })
+  await openList()
+  const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
+  const shown = within(agentBox).getByText(`("${note}")`)
+  expect(shown.closest(".status")).toBeNull()
+  expect(shown).toHaveStyle({ overflowWrap: "anywhere" })
+})
+
 test("a read that failed is said in cel's words beside the runs; a workspace it could not read is named; none declared is one quiet line", async () => {
   const bad = "the box's shared agents file (/box/.local/share/cel/shared/agents.yaml) agents.qa.focus: \"tablet\" is not a QA focus pack - see cel shared validate"
   shared = sharedFeed({ agents: [], error: bad })

@@ -625,8 +625,15 @@ function SharedAgentBox({ a, ws }: { a: SharedAgent; ws: string }) {
         <p>
           <span className="status" data-status="waiting">
             stopped by the owner at {clock(a.stopped.at)}
-            {a.stopped.note && ` ("${a.stopped.note}")`}
           </span>
+          {a.stopped.note && (
+            <>
+              {" "}
+              <span className="stop-note" style={{ overflowWrap: "anywhere" }}>
+                ("{a.stopped.note}")
+              </span>
+            </>
+          )}
           <span className="meta">
             It takes no job from any product until you start it again: <code>cel shared start {a.name}</code>
           </span>
