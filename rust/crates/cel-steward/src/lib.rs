@@ -282,6 +282,10 @@ pub const STEPS: &[Step] = {
             .beside(),
         // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
         n("mail_sweep", Native::MailSweep).uses(&[Config, Roster], &[Shell, State, Mail]),
+        // DEFERRED OWNER CARDS (cel decide defer): each one whose time has come, or
+        // whose PR has landed or closed, goes back to the queue as new, and its
+        // asker is told (lib/decide.sh _decide_return_due)
+        b("decide_return", "_steward_decide_return").uses(&[Config, Forge], &[Shell, Mail]),
         // page feedback whose publishing pane is gone queues here
         n("page_feedback", Native::PageFeedback).uses(&[Servers], &[Shell]),
         // the risk checkpoint's labels: outcomes, the owner's answers, and once a
