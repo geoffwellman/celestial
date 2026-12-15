@@ -282,6 +282,25 @@ test_steward_orchestrator_alert_waits_while_an_owner_card_covers_it() {
   sp_teardown
 }
 
+# A CARD HE PUT OFF STILL COVERS IT. The owner deferring the card (cel decide
+# defer, until a time) chose to look later; the steward does not raise the
+# alert it would raise with no card while it waits.
+test_steward_orchestrator_alert_waits_while_a_deferred_owner_card_covers_it() {
+  _ob_box || { sp_teardown; return 1; }
+  touch "$SP_FX/launch-fails"
+  _card 1700000000000000001 "Restore Bundle solo agent through the gateway" ""
+  printf '{"id":"1700000000000000008","ts":"2026-11-01T01:00:00+00:00","kind":"defer","ref":"1700000000000000001","by":"owner","to":"owner","via":"cli","message":"deferred by owner: tomorrow","until_kind":"time","until":"2099-01-01T09:00:00+00:00","until_epoch":4070941200,"back":"tomorrow"}\n' \
+    >> "$CEL_INBOX_DIR/alpha.jsonl"
+  local out; out="$(_ob orchestrators 2>/dev/null)"
+  assert_contains "$out" "1700000000000000001" || { sp_teardown; return 1; }
+  assert_eq "$(_open)" "" || { sp_teardown; return 1; }
+  _answer 1700000000000000001
+  _window_passed
+  _ob orchestrators >/dev/null 2>&1
+  assert_contains "$(_open)" "bundle-orch will not start" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # A card covers the agent it names as a name of its own, or the product's own
 # agent; a card about another agent of the product, a longer-named agent or
 # something else covers neither. Two auto products, so every card is also
