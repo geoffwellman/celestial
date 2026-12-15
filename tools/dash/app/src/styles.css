@@ -3398,3 +3398,14 @@ main a:hover {
   border-top: 0;
   padding-top: 0;
 }
+
+/* Phone width: the top bar wraps, the Give work bar takes its own full row, and the page never runs sideways */
+@media (max-width: 720px) {
+  .top {
+    flex-wrap: wrap;
+  }
+  .give {
+    flex: 1 0 100%;
+    order: 3;
+  }
+}
