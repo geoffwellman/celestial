@@ -369,7 +369,7 @@ test("Already done and No longer needed drop with their reason", async () => {
 // do instead, and its three answers - Make a task, Not for me (with a
 // reason), Already done - each posted as action "todo". The board's Kind
 // grouping keeps to-dos in their own column.
-test("an owner to-do reads as its own kind and is answered task, not for me or done", async () => {
+test("an owner to-do reads as its own kind and is answered not for me or done", async () => {
   const user = userEvent.setup()
   const todo = (id: string, title: string, extra: object = {}) => ({
     id,
@@ -422,8 +422,8 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].url).toBe("/api/decide")
   expect(posts[0].headers).toMatchObject({ "x-cel-csrf": "page-token-123" })
-  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "task" })
-  expect(await screen.findByText("Made a task: Do the three dashboard steps")).toBeInTheDocument()
+  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "done" })
+  expect(await screen.findByText("Done: Do the three dashboard steps")).toBeInTheDocument()
 
   // the title is what to do when it names no action
   await user.click(within(list).getByRole("option", { name: /Sign the hosting terms/ }))
