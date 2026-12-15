@@ -1793,7 +1793,7 @@ fn open_pr_on(repo: &Path, a: &Args, branch: &str) -> Result<Option<Value>> {
         branch,
         "--json",
     ]);
-        if let Some(w) = a.one("workspace") {
+    if let Some(w) = a.one("workspace") {
         cmd.args(["--workspace", w]);
     }
     let o = cmd.output()?;
