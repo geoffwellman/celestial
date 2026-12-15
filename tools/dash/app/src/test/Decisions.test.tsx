@@ -390,10 +390,10 @@ test("Already done and No longer needed drop with their reason", async () => {
 })
 
 // An OWNER TO-DO (cel decide todo) is its own kind: no choice in it, what to
-// do instead, and its two answers - Not for me (with a reason) and Already done - each posted as action "todo".
-// Make a task is not an answer here: giving work is Give work's. The board's Kind
+// do instead, and its three answers - Make a task, Not for me (with a
+// reason), Already done - each posted as action "todo". The board's Kind
 // grouping keeps to-dos in their own column.
-test("an owner to-do reads as its own kind and is answered not for me or done", async () => {
+test("an owner to-do reads as its own kind and is answered task, not for me or done", async () => {
   const user = userEvent.setup()
   const todo = (id: string, title: string, extra: object = {}) => ({
     id,
@@ -434,17 +434,16 @@ test("an owner to-do reads as its own kind and is answered not for me or done", 
   for (const name of ["Choose this", "In my own words", "No longer needed"]) {
     expect(within(c).queryByRole("button", { name })).not.toBeInTheDocument()
   }
-  for (const name of ["Not for me", "Already done"]) {
+  for (const name of ["Make a task", "Not for me", "Already done"]) {
     expect(within(c).getByRole("button", { name })).toBeEnabled()
   }
-  expect(within(c).queryByRole("button", { name: "Make a task" })).not.toBeInTheDocument()
 
-  await user.click(within(c).getByRole("button", { name: "Already done" }))
+  await user.click(within(c).getByRole("button", { name: "Make a task" }))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].url).toBe("/api/decide")
   expect(posts[0].headers).toMatchObject({ "x-cel-csrf": "page-token-123" })
-  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "done" })
-  expect(await screen.findByText("Done: Do the three dashboard steps")).toBeInTheDocument()
+  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "task" })
+  expect(await screen.findByText("Made a task: Do the three dashboard steps")).toBeInTheDocument()
 
   // the title is what to do when it names no action
   await user.click(within(list).getByRole("option", { name: /Sign the hosting terms/ }))

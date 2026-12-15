@@ -247,6 +247,14 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
             </p>
           )}
           <div className="actions">
+            <Button
+              className="primary"
+              disabled={blocked}
+              data-agent-confirm={`Records that you made it a task of yours; ${d.asker ?? "the asker"} is told`}
+              onClick={() => todo("task", "Made a task")}
+            >
+              Make a task
+            </Button>
             <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open })}>
               Not for me
             </Button>

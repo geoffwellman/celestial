@@ -66,7 +66,7 @@ test("confirming lands the PRs the page showed, one call for the list, and repor
     csrf: "page-token-123",
     body: { prs: [{ ws: "alpha", repo: "widget", number: 7 }] },
   })
-  expect(await within(dialog()).findByRole("list", { name: "Results" })).toHaveTextContent("widget#7: merged")
+  expect(await within(dialog()).findByRole("list", { name: "Results" })).toHaveTextContent("widget#7: Landed - merged")
   expect(within(dialog()).getByRole("button", { name: "Close" })).toBeInTheDocument()
 })
 
@@ -77,7 +77,7 @@ test("a PR cel refuses to land says cel's words, not a word of ours", async () =
   await screen.findByRole("region", { name: "Products" })
   await openFromPalette(user, "Land all approved")
   await user.click(within(await screen.findByRole("dialog", { name: "Land all approved" })).getByRole("button", { name: "Land 1 PR" }))
-  expect(await within(dialog()).findByText("widget#7: widget#7 is not approved at its head (ledger verdict=none)")).toBeInTheDocument()
+  expect(await within(dialog()).findByText("widget#7: Not landed - widget#7 is not approved at its head (ledger verdict=none)")).toBeInTheDocument()
 })
 
 test("with no PR approved at its head there is nothing to land, and the confirm is off", async () => {

@@ -56,7 +56,7 @@ export function LandAll({ open, onOpenChange, prs }: { open: boolean; onOpenChan
           <ul aria-label="Results">
             {phase.results.map((r) => (
               <li key={`${r.ws}/${r.ref}`}>
-                {r.ref}: {r.said || (r.ok ? "landed" : "not landed")}
+                {r.ref}: {r.ok ? "Landed" : "Not landed"}{r.said ? ` - ${r.said}` : ""}
               </li>
             ))}
           </ul>

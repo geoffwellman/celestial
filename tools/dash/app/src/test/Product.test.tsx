@@ -172,3 +172,17 @@ test("the rail's product opens its page, and the search reaches a product's page
   await waitFor(() => expect(location.search).toBe("?product=beta%2Fgadget"))
   await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^gadget$/))
 })
+
+test("the workspace filter keeps a product's page and its tab, and the title and focus follow the product shown", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget", "pulls")
+  await waitFor(() => expect(document.title).toBe("widget - Celestial"))
+  await user.click(screen.getByRole("combobox", { name: "Workspace" }))
+  await user.click(await screen.findByRole("option", { name: "alpha" }))
+  await waitFor(() => expect(location.search).toBe("?ws=alpha&product=alpha%2Fwidget&tab=pulls"))
+  expect(location.pathname).toBe("/product")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
+  await openFromPalette(user, "gadget (beta)")
+  await waitFor(() => expect(document.title).toBe("gadget - Celestial"))
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus())
+})

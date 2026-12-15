@@ -95,15 +95,19 @@ function Shell() {
   useGoKeys(ws)
   const openProduct = feed.data?.products.find((p) => productKey(p) === query.get("product")) ?? null
 
+  const productParam = query.get("product")
+  const title = path === "/" ? "Celestial" : `${productPage ? (openProduct?.name ?? "Product") : screen.label} - Celestial`
   useEffect(() => {
-    const label = productPage ? (openProduct?.name ?? "Product") : screen.label
-    document.title = path === "/" ? "Celestial" : `${label} - Celestial`
+    document.title = title
+  }, [title])
+  // focus moves to the new page's heading when the page changes, and from one product's page to another's
+  useEffect(() => {
     if (!moved.current) {
       moved.current = true
       return
     }
     main.current?.querySelector<HTMLElement>("h1")?.focus()
-  }, [path])
+  }, [path, productParam])
 
   const registry = feed.data?.registry ?? (ws === "all" ? [] : [ws])
   const workspaces = [{ value: "all", label: "All workspaces" }, ...registry.map((n) => ({ value: n, label: n }))]
@@ -128,7 +132,10 @@ function Shell() {
               items={workspaces}
               value={ws}
               onValueChange={(value) => {
-                if (value) navigate(hrefFor(screen.path, value))
+                if (!value) return
+                // on a product's page the filter keeps that page (its key names the product's own workspace)
+                const tab = query.get("tab")
+                navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
               }}
             >
               <SelectLabel>Workspace</SelectLabel>

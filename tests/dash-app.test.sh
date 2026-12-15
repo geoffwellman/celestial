@@ -966,12 +966,21 @@ test_dash_app_land_all_is_csrf_guarded_owner_only_and_lands_through_cel() {
   export CEL_REGISTRY="$T/registry.yaml"
   trap '_da_down' EXIT
   local log="$T/landed.log" body tok i
-  # the dashboard sends all of its cel calls through this stand-in: only a land is recorded and answered; every other call is the real cel's
+  # the dashboard sends all of its cel calls through this stand-in: only a land is recorded and answered, in the
+  # shape `cel pr land` really has - its result line, then the reviewer's retirement line after a landing, and on
+  # a Forgejo repo over plain http a token notice on stderr on every call; widget#9 is refused. Every other call is
+  # the real cel's.
   cat >"$T/cel-standin" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = pr ] && [ "\$2" = land ]; then
   echo "\$*" >>"$log"
-  echo "landed \$3 at its approved head"
+  echo "forge: token sent unencrypted to forgejo.internal - plain http is declared for this repo" >&2
+  if [ "\$3" = 'widget#9' ]; then
+    echo "  ✗ cel pr land: #9 is not approved (review decision=none, recorded verdict=changes)" >&2
+    exit 1
+  fi
+  echo "  ✓ landed \$3 on sample/widget (approved via verdict by widget-pr-review)"
+  echo "  ✓ retired the Rex reviewer for \$3 (pane 3); native evidence and checkout kept"
   exit 0
 fi
 exec "$CEL_ROOT/bin/cel" "\$@"
@@ -988,7 +997,7 @@ EOF
   [ ! -e "$log" ] || { echo "a PR landed without the token"; _da_down; return 1; }
   # the owner's dashboard: each PR once, in turn, through cel pr land, with cel's words for each
   assert_eq "$(_da_land_post "$body" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
-  assert_eq "$(jq -c '.results | map([.ref, .ok, .said])' "$T/body")" '[["widget#7",true,"landed widget#7 at its approved head"],["widget#9",true,"landed widget#9 at its approved head"]]' || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '.results | map([.ref, .ok, .said])' "$T/body")" '[["widget#7",true,"landed widget#7 on sample/widget (approved via verdict by widget-pr-review)"],["widget#9",false,"#9 is not approved (review decision=none, recorded verdict=changes)"]]' || { cat "$T/body"; _da_down; return 1; }
   assert_eq "$(cat "$log")" "$(printf 'pr land widget#7 --workspace sample\npr land widget#9 --workspace sample')" || { _da_down; return 1; }
   # a PR in a workspace the box does not know is refused before any land
   assert_eq "$(_da_land_post '{"prs":[{"ws":"nowhere","repo":"widget","number":3}]}' "$tok")" 400 || { _da_down; return 1; }

@@ -12,17 +12,26 @@ const NAME = /^[A-Za-z0-9._-]{1,80}$/;
 const PRS_MAX = 50;
 const LAND_MS = 60 * 60 * 1000;
 
-// cel's words: the last line of its output, colour and marks off, its verb's prefix off
-const wordsOf = (text) => {
-  const lines = text.split('\n')
-    .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*✗\s*/, '').trim())
-    .filter(Boolean);
-  return lines.length ? lines[lines.length - 1].replace(/^cel pr [a-z-]+: /, '') : '';
+// cel's words for one land. `cel pr land` says its result in one line - `✓ landed <repo>#<n> ...` when it
+// merged, `✗ cel pr land: ...` when it refused - but more follows it: after a landing, the reviewer's
+// retirement line; on a Forgejo repo over plain http, a `forge: token sent unencrypted ...` notice on every
+// call. So the result line is picked out by its shape, never taken as the last line.
+const clean = (text) => text.split('\n')
+  .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
+  .filter((l) => l && !/^forge: token sent unencrypted/.test(l));
+export const wordsOf = (out, errOut, ok) => {
+  const lines = [...clean(out), ...clean(errOut)];
+  if (ok) {
+    const landed = lines.find((l) => /^(✓\s*)?landed \S+#\d+/.test(l));
+    return landed ? landed.replace(/^✓\s*/, '') : 'landed';
+  }
+  const refused = lines.find((l) => /^✗/.test(l)) ?? lines[lines.length - 1] ?? '';
+  return refused.replace(/^✗\s*/, '').replace(/^cel pr [a-z-]+: /, '');
 };
 
 const runCel = (bin, args, timeout) => new Promise((resolve) => {
   execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
-    resolve({ ok: !err, said: wordsOf(`${out}\n${errOut}`) });
+    resolve({ ok: !err, said: wordsOf(out, errOut, !err) });
   });
 });
 
