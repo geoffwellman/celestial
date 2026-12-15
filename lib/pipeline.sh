@@ -118,9 +118,10 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbo
 # kept with its work, and nothing but the owner destroys it. Every refusal says
 # which sandbox that is, and the owner's two ways out: bring it out by hand with
 # cel sandbox collect, or throw its work away with cel sandbox destroy --discard.
-_pipeline_bo_kept() { # <id> <branch> [<checkout>] [<base commit>] [<forge repo>]
-  printf 'sandbox %s is kept with its work: to bring it out by hand, cel sandbox collect %s --repo %s --branch %s --base %s --allow <glob>... --pr --forge-repo %s --title <title>; to throw its work away, cel sandbox destroy %s --discard' \
-    "$1" "$1" "${3:-<checkout>}" "$2" "${4:-<base commit>}" "${5:-<forge repo>}" "$1"
+_pipeline_bo_kept() { # <id> <branch> [<checkout>] [<base commit>] [<forge repo>] [<base branch>]
+  # --pr-base names the branch the PR goes into: without it collect would take --base, a commit, as the PR's base
+  printf 'sandbox %s is kept with its work: to bring it out by hand, cel sandbox collect %s --repo %s --branch %s --base %s --allow <glob>... --pr --forge-repo %s --pr-base %s --title <title>; to throw its work away, cel sandbox destroy %s --discard' \
+    "$1" "$1" "${3:-<checkout>}" "$2" "${4:-<base commit>}" "${5:-<forge repo>}" "${6:-<base branch>}" "$1"
 }
 
 # A SANDBOXED STEP'S RUN BRANCH, BROUGHT OUT (docs/pipelines.md "Taking a
@@ -153,7 +154,7 @@ pipeline_bring_out() { # <ws> <product> <agent> <repo|""> <branch> <base|""> <ti
   rname="${dir##*/}"
   if [ -z "$base" ]; then
     base="$(repo_default_ref "$dir")" \
-      || { echo "$rname has no default branch on its origin, and the run names no base; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname")"; return 1; }
+      || { echo "$rname has no default branch on its origin, and the run names no base; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname" "$base_branch")"; return 1; }
   fi
   base_branch="${base#origin/}"
   base_origin="origin/$base_branch"
@@ -161,8 +162,8 @@ pipeline_bring_out() { # <ws> <product> <agent> <repo|""> <branch> <base|""> <ti
   # (_run_sandbox_up): origin/<base> moving on, a fetch of the repo, never changes
   # it. No record is a refusal, never a guess from origin/<base>.
   base_commit="$(git -C "$dir" rev-parse --verify -q "refs/cel-sandbox/bases/$branch^{commit}")" \
-    || { echo "$rname keeps no record of the base commit $branch was cut from, so it is not guessed from $base_origin; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname")"; return 1; }
-  kept="$(_pipeline_bo_kept "$id" "$branch" "$dir" "$base_commit" "$rname")"
+    || { echo "$rname keeps no record of the base commit $branch was cut from, so it is not guessed from $base_origin; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname" "$base_branch")"; return 1; }
+  kept="$(_pipeline_bo_kept "$id" "$branch" "$dir" "$base_commit" "$rname" "$base_branch")"
   [ "${#allow[@]}" -gt 0 ] \
     || { echo "no allow-list: its takes name no owned_files, so the paths its change may touch are not named; $kept"; return 1; }
   st="$("$CEL_ROOT/bin/cel" sandbox status "$id")" || { echo "sandbox $id could not be read; $kept"; return 1; }

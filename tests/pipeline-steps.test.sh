@@ -368,6 +368,7 @@ test_pipeline_steps_a_sandboxed_step_whose_bring_out_collect_refuses_fails_in_it
 _ps_kept_pointers() { # <refusal> <sandbox id>
   assert_contains "$1" "sandbox $2 is kept with its work" || return 1
   assert_contains "$1" "cel sandbox collect $2 --repo " || return 1
+  assert_contains "$1" " --pr-base main " || return 1
   assert_contains "$1" "cel sandbox destroy $2 --discard" || return 1
 }
 
