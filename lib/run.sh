@@ -1281,6 +1281,19 @@ any other \`$1-*\` lane are peers working in the same repos.
 EOF
 }
 
+# WHAT A RUN'S SANDBOXED LANE IS TOLD (docs/pipelines.md "Where a step runs"):
+# it has no push and no forge, and its work leaves its sandbox only as commits
+# on the run's branch, which the engine brings out when the step hands over.
+# It overrides the ship steps of the solo role, which are a builder's on this
+# host.
+_run_sandbox_lane_brief() { # <run's branch>
+  cat <<EOF
+
+## Your sandbox
+You run in a sandbox, not on this host, for one pipeline step of the owner's run: you have no push and no forge, and no host key or token. Your work leaves the sandbox only as commits on your run's branch \`$1\`, checked out in \`/cel/work\` (the product's repo, at its base). Commit there. Do not push, do not open a PR and do not land: the steps 4 to 6 of "How work ships" above do not apply to you. When your work is committed, hand over the step's fields; the engine brings \`$1\` out of your sandbox and opens or updates its PR.
+EOF
+}
+
 # A FRESH CLAUDE LANE GETS A FIRST TURN. Claude's mail arrives through its
 # UserPromptSubmit hook (tools/hooks/inbox-drain.sh), which runs only when a
 # turn is submitted, so a brief sent before the lane started would sit unread.
@@ -2231,7 +2244,7 @@ _run_sandbox_base() { # <repo folder> <base_ref|""> -> "<branch> <origin ref>"
 _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" repo_dir="$5" base_ref="$6" rt="$7" env_role="$8" models="$9" tokens="${10}" requests="${11}" ttl="${12}"
   shift 12
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp base branch ref sha a want have agent_bin host_repo cont="" st why
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp base branch work ref sha a want have agent_bin host_repo cont="" st why
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
@@ -2396,10 +2409,22 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
   # and resume").
   base="$(_run_sandbox_base "$repo_dir" "$base_ref")" || _run_sandbox_fail "cel agent start --sandbox: $base"
   branch="${base%% *}" ref="${base#* }"
+  # THE SANDBOX'S BRANCH (docs/pipelines.md "Where a step runs"): a run's
+  # sandbox is on the run's branch, never the base's. A later round starts
+  # from that branch where origin has it, so its work continues and its PR is
+  # updated; else from the base. Without --sandbox-branch it is the base.
+  work="${sandbox_branch:-$branch}"
+  # A run's branch that origin does not have yet is cut from the base here (cut_from_base, recorded below); one origin has is continued from there.
+  cut_from_base=""
+  if [ -n "${sandbox_branch:-}" ] && git -C "$repo_dir" rev-parse --verify -q "refs/remotes/origin/$sandbox_branch^{commit}" >/dev/null; then
+    ref="origin/$sandbox_branch"
+  elif [ -n "${sandbox_branch:-}" ]; then
+    cut_from_base=1
+  fi
   host_repo="$(git -C "$repo_dir" rev-parse --show-toplevel)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
-    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"} \
+    --branch "$work" ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"} \
     ${sandbox_size:+--size "$sandbox_size"})" \
     || _run_sandbox_fail "cel agent start --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
@@ -2412,17 +2437,25 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
     st="$("$cel" sandbox status "$id")" || _gone "cel agent start --sandbox: refused - sandbox $id could not be read to check its image"
     why="$(_run_sandbox_image_mismatch "$st")" && _gone "cel agent start --sandbox: refused - $why"
   fi
-  # The checkout: the product's repo at its base, as a git bundle of that one
-  # ref. The sandbox holds it as its origin, and checks out the base branch at
-  # its commit.
+  # The checkout: the start ref as a git bundle, with the base branch too (a
+  # later round of a run starts from its own branch, and the bundle's checks
+  # read the base). The sandbox gets both as origin/<name> and checks out its
+  # work branch at the start commit: the run's branch, else the base branch.
   sha="$(git -C "$repo_dir" rev-parse --verify -q "$ref^{commit}")" || _gone "cel agent start --sandbox: $ref has no commit in $repo_dir"
-  git -C "$repo_dir" bundle create -q "$tmp/checkout.bundle" "refs/remotes/$ref" \
+  local -a refs=("refs/remotes/$ref")
+  [ "$ref" = "origin/$branch" ] || refs+=("refs/remotes/origin/$branch")
+  git -C "$repo_dir" bundle create -q "$tmp/checkout.bundle" "${refs[@]}" \
     || _gone "cel agent start --sandbox: git bundle of $ref in $repo_dir failed"
   "$cel" sandbox put "$id" "$tmp/checkout.bundle" /cel/in/checkout.bundle >/dev/null \
     || _gone "cel agent start --sandbox: the checkout could not be put in"
   "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
-    'git init -q work && git -C work remote add origin "$PWD/in/checkout.bundle" && git -C work fetch -q origin "+refs/remotes/origin/$1:refs/remotes/origin/$1" && git -C work checkout -q -B "$1" "$2"' \
-    sh "$branch" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not start in the sandbox"
+    'git init -q work && git -C work remote add origin "$PWD/in/checkout.bundle" && git -C work fetch -q origin "+refs/remotes/origin/*:refs/remotes/origin/*" && git -C work checkout -q -B "$1" "$2"' \
+    sh "$work" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not start in the sandbox"
+  # THE RUN'S BASE, PINNED (lib/pipeline.sh pipeline_bring_out): the commit a run's branch is cut from is recorded under the branch, so its bring-out collects against that commit however far origin/<base> has moved on. Only a branch cut here records it; a later round starts from the branch's own origin and keeps the record.
+  if [ -n "$cut_from_base" ]; then
+    git -C "$repo_dir" update-ref "refs/cel-sandbox/bases/$work" "$sha" \
+      || _gone "cel agent start --sandbox: the base of $work could not be recorded in $repo_dir"
+  fi
   _launch _gone "$@"
   printf '%s' "$id"
 )
@@ -2455,6 +2488,7 @@ _run_rex_relaunch() {
   # the same checkout (_run_sandbox_repo refuses a product of several without).
   [ -z "${sandbox:-}" ] || [ -z "${repo:-}" ] || line+=(--repo "$repo")
   [ -z "${sandbox:-}" ] || [ -z "${base_ref:-}" ] || line+=(--base-ref "$base_ref")
+  [ -z "${sandbox:-}" ] || [ -z "${sandbox_branch:-}" ] || line+=(--sandbox-branch "$sandbox_branch")
   # Not `jq --args`: jq still parses a `--model` after it as its own option.
   printf '%s\0' "${line[@]}" | jq -Rsc 'split("\u0000") | .[:-1]'
 }
@@ -3793,7 +3827,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image="" sandbox_size="" base_ref=""
+  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image="" sandbox_size="" base_ref="" sandbox_branch=""
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -3850,6 +3884,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --sandbox-image) sandbox_image="$2"; shift 2 ;;
       --sandbox-size) sandbox_size="$2"; shift 2 ;;
       --base-ref) base_ref="$2"; shift 2 ;;
+      --sandbox-branch) sandbox_branch="$2"; shift 2 ;;
       --focus)   [ "$review_kind" != qa ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
       --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
@@ -3917,6 +3952,12 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # else starts from one.
   [ -z "$base_ref" ] || [ -n "$sandbox" ] \
     || die "cel agent start: --base-ref goes with --sandbox (the sandbox's checkout starts from that branch of the repo's origin)"
+  # --sandbox-branch is the branch the sandbox's work is on (a pipeline run's):
+  # it goes with --sandbox, and must be a branch name.
+  [ -z "$sandbox_branch" ] || [ -n "$sandbox" ] \
+    || die "cel agent start: --sandbox-branch goes with --sandbox (the sandbox's work is on that branch)"
+  [ -z "$sandbox_branch" ] || git check-ref-format --branch "$sandbox_branch" >/dev/null 2>&1 \
+    || die "cel agent start --sandbox: --sandbox-branch '$sandbox_branch' is not a branch name"
 
   # Core resolves NO workspace - see _run_core. It has to return before the
   # resolution below, which would otherwise die for want of one.
@@ -4645,6 +4686,8 @@ $(_run_lead_brief "$wsdir" "$product")"
   local agent_name; agent_name="$(_run_agent_name "$alias_name")"
   [ -z "$lane" ] || RUN_BODY="$RUN_BODY
 $(_run_lane_brief "$product" "$lane" "$agent_name")"
+  [ -z "$lane" ] || [ -z "${sandbox_branch:-}" ] || RUN_BODY="$RUN_BODY
+$(_run_sandbox_lane_brief "$sandbox_branch")"
   # The facts about THIS pull request ride with the role body rather than
   # waiting for an orchestrator to type them.
   if [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ] && [ -n "$review_job" ]; then

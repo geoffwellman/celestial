@@ -18,11 +18,14 @@ use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{end, tick, Answer, CardAsk, Cards};
 use cel_pipeline::steps::{
-    handover_key, lane, round_dir, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent,
-    StepKey,
+    handover_key, lane, round_dir, BringOut, BroughtOut, Hands, KeyAt, Launch, Mail, Place,
+    Shutdown, Spawn, Spent, StepKey,
 };
 use cel_pipeline::{Event, Position, Run, StepImage, StepStatus};
 use serde_json::{json, Map, Value};
+
+/// The commit a sandboxed step's branch is brought out at, in these tests.
+const BROUGHT_HEAD: &str = "4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182";
 
 struct Ws(PathBuf);
 
@@ -146,6 +149,10 @@ struct Fake {
     /// The image records asked for, and whether reading them fails.
     images_asked: Vec<(String, String)>,
     images_fail: bool,
+    /// The branches brought out of sandboxes, and what bringing one out
+    /// answers (by default the PR `widget#12` at [`BROUGHT_HEAD`]).
+    brought_out: Vec<BringOut>,
+    bring_out_answer: Option<Result<BroughtOut, String>>,
 }
 
 /// What was started detached into `dir` - a launch, a shutdown - ended
@@ -255,6 +262,15 @@ impl Hands for Fake {
         std::fs::write(s.dir.join("pid"), format!("{}\n", std::process::id())).unwrap();
         self.spawned.push(s.clone());
         Ok(())
+    }
+    fn bring_out(&mut self, b: &BringOut) -> Result<BroughtOut, String> {
+        self.brought_out.push(b.clone());
+        self.bring_out_answer.clone().unwrap_or_else(|| {
+            Ok(BroughtOut {
+                pr: "widget#12".into(),
+                head: BROUGHT_HEAD.into(),
+            })
+        })
     }
     fn touches(
         &mut self,
@@ -2033,6 +2049,7 @@ fn a_one_time_agent_is_shut_down_when_its_round_ends_and_a_long_lived_one_never(
             agent: builder.clone(),
             dir: round_dir(&run, "build", 1).join("end"),
             unit: hands.shut[0].unit.clone(),
+            keep_sandbox: false,
         }]
     );
     assert!(
@@ -2473,4 +2490,192 @@ fn a_step_whose_shared_agent_the_box_does_not_declare_queues_nothing_and_its_run
     );
     assert!(pass(&ws.0, &mut cards, &mut hands, now + 60).is_empty());
     assert_eq!((cards.asked.len(), hands.launched.len()), (1, 0));
+}
+
+/// A run of one sandboxed implement step: its intake named the task, the
+/// base the run starts from and - when `owned` - the files the change may
+/// touch. The step takes those and returns `returns`.
+fn sandboxed_run(ws: &Path, owned: bool, returns: Value) -> Run {
+    let mut input = json!({"task": "text", "base_ref": "ref"});
+    let mut takes = json!({"task": "text", "base_ref": "ref"});
+    let mut given = json!({"task": "Add a widget", "base_ref": "main"});
+    if owned {
+        input["owned_files"] = json!("glob[]");
+        takes["owned_files"] = json!("glob[]");
+        given["owned_files"] = json!(["src/widget/**"]);
+    }
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "input": input,
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "one-time", "profile": "opus",
+             "runs_on": {"sandbox": "daytona", "image": "code"},
+             "takes": takes, "returns": returns}
+        ]
+    });
+    Run::create(ws, &p, "owner", obj(given), "owner").unwrap()
+}
+
+fn implement_returns() -> Value {
+    json!({"pr": "pr", "branch": "ref", "head": "sha", "summary": "text"})
+}
+
+/// Hands implement's round 1 over from its agent, which is `lane`'s agent.
+fn hand_implement_over(hands: &mut Fake, run: &Run, handed: &Value) -> String {
+    let agent = format!("widget-{}", lane(run.id(), "implement", 1));
+    hands.hand_over(run, "implement", 1, &agent, &handed.to_string());
+    agent
+}
+
+#[test]
+fn a_sandboxed_step_is_launched_on_its_runs_branch_from_the_base_its_run_names() {
+    let ws = Ws::new("run-branch");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let l = &hands.launched[0];
+    assert_eq!(
+        l.sandbox_branch.as_deref(),
+        Some("pipeline/".to_string() + run.id()).as_deref()
+    );
+    assert_eq!(l.base_ref.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_sandboxed_step_that_hands_over_has_its_branch_brought_out_and_its_pr_is_the_engines() {
+    let ws = Ws::new("bring-out");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let branch = format!("pipeline/{}", run.id());
+    let agent = hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"pr": "widget#99", "branch": branch, "head": "1".repeat(40), "summary": "Add the widget"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(did[0], "implement returned its fields", "{did:?}");
+    // the PR is the one the engine brought out, not the agent's
+    let ret = lines(&run)
+        .into_iter()
+        .find(|l| l["event"] == "step_returned")
+        .unwrap();
+    assert_eq!(ret["handover"]["pr"], "widget#12");
+    assert_eq!(ret["handover"]["head"], BROUGHT_HEAD);
+    assert_eq!(ret["handover"]["branch"], branch.as_str());
+    assert_eq!(hands.brought_out.len(), 1);
+    let b = &hands.brought_out[0];
+    assert_eq!(b.branch, branch);
+    assert_eq!(b.agent, agent);
+    assert_eq!(b.base.as_deref(), Some("main"));
+    assert_eq!(b.allow, ["src/widget/**"]);
+    assert_eq!(b.title, "Add a widget");
+    assert!(std::fs::read_to_string(&b.body)
+        .unwrap()
+        .contains("Add the widget"));
+}
+
+#[test]
+fn a_sandboxed_handover_naming_another_branch_fails_as_the_wrong_branch_and_brings_nothing_out() {
+    let ws = Ws::new("wrong-branch");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"pr": "widget#99", "branch": "main", "head": "1".repeat(40), "summary": "x"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    let branch = format!("pipeline/{}", run.id());
+    assert_eq!(
+        did[0],
+        format!("implement failed: its branch could not be brought out: wrong branch: its handover names main, but the run's branch is {branch}")
+    );
+    assert!(hands.brought_out.is_empty(), "a branch was brought out");
+}
+
+#[test]
+fn a_branch_with_no_commits_fails_the_step_naming_it_and_keeps_its_sandbox() {
+    let ws = Ws::new("no-commits");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.bring_out_answer = Some(Err(
+        "no commits: pipeline/x has none beyond origin/main in sandbox sbx-1".into(),
+    ));
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"pr": "widget#99", "branch": format!("pipeline/{}", run.id()), "head": "1".repeat(40), "summary": "x"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did[0],
+        "implement failed: its branch could not be brought out: no commits: pipeline/x has none beyond origin/main in sandbox sbx-1"
+    );
+    assert_eq!(run.state().unwrap().at, Position::Park);
+    // its sandbox is kept, not destroyed with its agent: the work stays in it
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(hands.shut.len(), 1);
+    assert!(hands.shut[0].keep_sandbox, "the sandbox would be destroyed");
+}
+
+#[test]
+fn a_bring_out_that_collect_refuses_fails_the_step_in_its_words_and_keeps_its_sandbox() {
+    let ws = Ws::new("refused");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.bring_out_answer = Some(Err(
+        "refused: paths outside the allowed set (src/widget/**): docs/a.md (not allowed)".into(),
+    ));
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"pr": "widget#99", "branch": format!("pipeline/{}", run.id()), "head": "1".repeat(40), "summary": "x"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did[0],
+        "implement failed: its branch could not be brought out: refused: paths outside the allowed set (src/widget/**): docs/a.md (not allowed)"
+    );
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.shut[0].keep_sandbox, "the sandbox would be destroyed");
+}
+
+#[test]
+fn a_sandboxed_step_whose_run_names_no_owned_files_brings_nothing_out_and_says_so() {
+    let ws = Ws::new("no-allow");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, false, implement_returns());
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"pr": "widget#99", "branch": format!("pipeline/{}", run.id()), "head": "1".repeat(40), "summary": "x"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did[0],
+        "implement failed: its branch could not be brought out: no allow-list: its takes name no owned_files, so the paths its change may touch are not named"
+    );
+    assert!(hands.brought_out.is_empty(), "a branch was brought out");
+}
+
+#[test]
+fn a_sandboxed_step_that_returns_no_pr_brings_no_branch_out() {
+    let ws = Ws::new("no-pr");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = sandboxed_run(&ws.0, true, json!({"summary": "text"}));
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hand_implement_over(
+        &mut hands,
+        &run,
+        &json!({"summary": "Checked the dashboard"}),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(did[0], "implement returned its fields", "{did:?}");
+    assert!(hands.brought_out.is_empty(), "a branch was brought out");
 }

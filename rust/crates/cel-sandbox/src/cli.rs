@@ -1777,6 +1777,42 @@ async fn collect(a: &Args) -> Out {
     ok(v)
 }
 
+/// The PR open on `branch` in the forge repo, as `cel pr list --head` says
+/// it - the first, when there is one. A listing that fails is said, never
+/// taken for "none open".
+fn open_pr_on(repo: &Path, a: &Args, branch: &str) -> Result<Option<Value>> {
+    let root = std::env::var_os("CEL_ROOT")
+        .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
+    let mut cmd = std::process::Command::new(PathBuf::from(root).join("bin/cel"));
+    cmd.current_dir(repo).args([
+        "pr",
+        "list",
+        a.need("forge-repo")?,
+        "open",
+        "--head",
+        branch,
+        "--json",
+    ]);
+    if let Some(w) = a.one("workspace") {
+        cmd.args(["--workspace", w]);
+    }
+    let o = cmd.output()?;
+    if !o.status.success() {
+        bail!(
+            "cel pr list could not list the open PRs of {branch} ({}): {}{}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim(),
+            match String::from_utf8_lossy(&o.stdout).trim() {
+                "" => String::new(),
+                out => format!(" {out}"),
+            }
+        );
+    }
+    let list: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim())
+        .map_err(|e| Error::new(format!("cel pr list did not answer JSON: {e}")))?;
+    Ok(list.as_array().and_then(|prs| prs.first().cloned()))
+}
+
 /// After the checks: the branch pushed and its PR opened, both with the
 /// host's own credentials and tools (git, `cel pr open`); nothing of
 /// the sandbox's is used. The forge's answer.
@@ -1790,6 +1826,11 @@ fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result
         repo,
         &["push", "--quiet", remote, &format!("{head}:{head}")],
     )?;
+    // A PR already open on this branch (a later round of the same run) is
+    // the answer: the push above is its update, and never a second PR.
+    if let Some(open) = open_pr_on(repo, a, &acc.branch)? {
+        return Ok(open);
+    }
     // The base as it was named (`main`, `origin/main`), not the commit it
     // resolved to: the PR targets a branch.
     let named = a.need("base")?;

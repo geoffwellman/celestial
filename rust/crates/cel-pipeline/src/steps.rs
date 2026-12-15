@@ -162,6 +162,12 @@ pub trait Hands {
     /// stays. It writes its pid, its output and, when it ends, its exit
     /// code into `e.dir`.
     fn end_job(&mut self, e: &JobEnd) -> Result<(), String>;
+    /// Brings a sandboxed step's run branch out of its agent's sandbox: the
+    /// bundle of that branch, checked against the allow-list and the base,
+    /// pushed, and its PR opened or updated (`cel sandbox collect --pr`), so
+    /// a later round updates the same PR. Bounded; a refusal says why, in
+    /// cel's words.
+    fn bring_out(&mut self, b: &BringOut) -> Result<BroughtOut, String>;
 }
 
 /// Whose step key: round `round` of step `step` of run `run`, its agent
@@ -219,6 +225,35 @@ pub struct Launch {
     /// as its intake handed it over, else the repo's default branch. Only
     /// a sandboxed step's; none on this host.
     pub base_ref: Option<String>,
+    /// The run's branch a sandboxed step's sandbox is launched on, with the
+    /// base it starts from; none on this host ([`run_branch`]).
+    pub sandbox_branch: Option<String>,
+}
+
+/// A sandboxed step's run branch, to bring out of its agent's sandbox
+/// ([`Hands::bring_out`]): from `base` (the run's base, else the repo's
+/// default), with the PR's `title` and `body` (a file), and the `allow`
+/// paths the change may touch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BringOut {
+    pub product: String,
+    /// The step's agent, whose sandbox the branch is in.
+    pub agent: String,
+    /// The product's repo the sandbox works in; none when the product has one.
+    pub repo: Option<String>,
+    pub branch: String,
+    pub base: Option<String>,
+    pub title: String,
+    pub body: PathBuf,
+    pub allow: Vec<String>,
+}
+
+/// What bringing a branch out came to: the PR it is on (`<repo>#<n>`), and
+/// the commit it was brought out at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BroughtOut {
+    pub pr: String,
+    pub head: String,
 }
 
 /// The provider whose sandboxes are containers of this host's Docker, where
@@ -245,6 +280,9 @@ pub struct Shutdown {
     pub dir: PathBuf,
     /// A name for its shutdown alone (its user unit's).
     pub unit: String,
+    /// Whether its sandbox is kept, with its work, rather than destroyed:
+    /// its step's branch could not be brought out.
+    pub keep_sandbox: bool,
 }
 
 /// A shared agent's job to shut down: job `seq` of agent `name` for
@@ -329,6 +367,13 @@ pub const END: &str = "end";
 const AT: &str = "at";
 const END_TRIES: &str = "tries";
 const END_READ: &str = "read";
+/// In a one-time sandboxed step's round folder: the mark that its branch
+/// could not be brought out, so its sandbox is kept with its work when its
+/// agent is shut down, not destroyed.
+const KEPT_MARK: &str = "kept";
+/// In a sandboxed step's round folder: the body of the PR its branch is
+/// brought out for.
+const PR_BODY: &str = "pr-body.md";
 /// How long after it was asked for a launch can still be running: it may
 /// take [`START_GRACE_SECS`] to start, is stopped at [`LAUNCH_SECS`], and
 /// killed 10 seconds on when it has not ended. Past this, a pid in its
@@ -350,6 +395,15 @@ const JOB_MARK: &str = "job";
 /// The folder of round `round` of step `step` of `run`.
 pub fn round_dir(run: &Run, step: &str, round: u32) -> PathBuf {
     run.dir().join("steps").join(format!("{step}.{round}"))
+}
+
+/// The branch a run's sandboxed steps work on: the one their sandboxes are
+/// launched on, and whose PR is opened ([`bring_out_step`]). One per run,
+/// named from the run's id, which is fixed when the run is created - so
+/// every round of every sandboxed step of a run commits to the same branch,
+/// and a later round updates its PR, never a second one.
+pub fn run_branch(run_id: &str) -> String {
+    format!("pipeline/{run_id}")
 }
 
 /// The condition key a step's handover mail carries, before its step key
@@ -782,6 +836,7 @@ fn sweep_round(
                     agent: agent.clone(),
                     dir: end.clone(),
                     unit,
+                    keep_sandbox: dir.join(KEPT_MARK).exists(),
                 }),
                 dir.join(LAUNCH),
                 format!("its agent {agent}"),
@@ -1119,7 +1174,10 @@ fn task(
         }
     ) {
         t += &match &p.runs_on {
-            RunsOn::Sandbox { .. } => "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and your sandbox is destroyed once its work is saved to the host. Commit and push what the next step needs before you hand over.".to_string(),
+            RunsOn::Sandbox { .. } => format!(
+                "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down. You have no push and no forge: your work leaves your sandbox only as commits on your run's branch {}, in /cel/work. Commit all of it there before you hand over; the engine brings that branch out and opens its PR.",
+                run_branch(&st.id)
+            ),
             RunsOn::Host => format!(
                 "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and the folder you started in goes, with every git worktree in it. So make the worktrees you work in under that folder (git -C <repo> worktree add \"$PWD/<name>\" ...). Commits on a branch stay in the repo; what you leave uncommitted in a worktree is kept there as a commit under refs/cel-step/{}-{}/. Any other file in that folder, in no git worktree, is deleted and kept nowhere. Commit and push what the next step needs before you hand over.",
                 st.product,
@@ -1271,6 +1329,7 @@ fn start(
                 unit: format!("{}-launch", unit(&st.product, &st.id, &id, round)),
                 repo: repo.clone(),
                 base_ref,
+                sandbox_branch: k.sandbox.as_ref().map(|_| run_branch(&st.id)),
             };
             if let Err(e) = hands.launch(&l) {
                 // nothing of it was started: there is no agent to shut down
@@ -2018,6 +2077,117 @@ fn object(text: &str, what: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Whether a one-time step in a sandbox hands its branch out: it returns a
+/// `pr`, which the engine makes by bringing its run's branch out of the
+/// sandbox ([`bring_out_step`]).
+fn brings_out(p: &Step) -> bool {
+    matches!(p.runs_on, RunsOn::Sandbox { .. })
+        && p.returns
+            .iter()
+            .any(|f| matches!(&f.ty, Ty::Named(n) if n == "pr"))
+}
+
+/// Brings a sandboxed step's run branch out of its agent's sandbox, for the
+/// handover `h` (docs/pipelines.md "Taking a step's handover in"): the
+/// handover names that branch or none; the allow-list is the `owned_files`
+/// the step takes (what the product's intake declared the change may
+/// touch); the PR's title is the task's first line and its body says which
+/// run and what the step summarised. `h` gets the PR the engine made as its
+/// `pr`, and the commit brought out as its `head` and `branch` where the
+/// step returns them. Any refusal fails the step with its reason, and keeps
+/// the sandbox with its work ([`KEPT_MARK`]).
+fn bring_out_step(
+    st: &RunState,
+    i: usize,
+    dir: &Path,
+    k: &StepKey,
+    h: &mut Map<String, Value>,
+    hands: &mut dyn Hands,
+) -> Result<(), String> {
+    let p = &st.pipeline.steps[i];
+    let Kind::Agent { repo, .. } = &p.kind else {
+        return Ok(());
+    };
+    let branch = run_branch(&st.id);
+    let refuse = |why: String| {
+        let _ = fs::write(dir.join(KEPT_MARK), "");
+        format!("its branch could not be brought out: {why}")
+    };
+    if let Some(named) = h.get("branch").and_then(Value::as_str) {
+        if named != branch {
+            return Err(refuse(format!(
+                "wrong branch: its handover names {named}, but the run's branch is {branch}"
+            )));
+        }
+    }
+    let takes = takes(st, i).map_err(&refuse)?;
+    let allow: Vec<String> = takes
+        .get("owned_files")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    if allow.is_empty() {
+        return Err(refuse(
+            "no allow-list: its takes name no owned_files, so the paths its change may touch are not named".into(),
+        ));
+    }
+    let task = takes
+        .get("task")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let title: String = task
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(72)
+        .collect();
+    let title = if title.is_empty() {
+        format!("{} run {}", st.product, st.id)
+    } else {
+        title
+    };
+    let body = dir.join(PR_BODY);
+    let summary = h.get("summary").and_then(Value::as_str).unwrap_or_default();
+    fs::write(
+        &body,
+        format!(
+            "Run {} of {}: step {} (round {}).\n\n{summary}\n",
+            st.id, st.product, p.id, k.round
+        ),
+    )
+    .map_err(|e| refuse(format!("its PR's body could not be written: {e}")))?;
+    let out = hands
+        .bring_out(&BringOut {
+            product: st.product.clone(),
+            agent: k.agent.clone(),
+            repo: repo.clone(),
+            branch: branch.clone(),
+            base: takes
+                .get("base_ref")
+                .and_then(Value::as_str)
+                .map(String::from),
+            title,
+            body,
+            allow,
+        })
+        .map_err(refuse)?;
+    h.insert("pr".into(), Value::String(out.pr));
+    if p.returns.iter().any(|f| f.name == "branch") {
+        h.insert("branch".into(), Value::String(branch));
+    }
+    if p.returns.iter().any(|f| f.name == "head") {
+        h.insert("head".into(), Value::String(out.head));
+    }
+    Ok(())
+}
+
 /// The step's end, from what it handed over: returned when that is every
 /// field it declares, each of its type, and no other; failed otherwise,
 /// the reason naming each field that is missing or wrong.
@@ -2399,6 +2569,19 @@ fn collect(
                     },
                 },
             };
+            let mut handed = text.and_then(|t| object(&t, &format!("{agent}'s handover")));
+            // A sandboxed step that returns a PR hands its run's branch out of
+            // its sandbox first: the PR it returns is the one that brings it out.
+            if one_time && brings_out(p) {
+                if let Ok(h) = handed.as_mut() {
+                    if hands.out_of_time() {
+                        return Vec::new();
+                    }
+                    if let Err(why) = bring_out_step(st, i, &dir, &k, h, hands) {
+                        handed = Err(why);
+                    }
+                }
+            }
             if one_time && p.spends() {
                 match spent_cost(hands, &id, Spent::Owner(agent.clone()), said) {
                     Ok(c) => out.extend(c),
@@ -2406,11 +2589,7 @@ fn collect(
                 }
             }
             *ended_key = Some(k);
-            end(
-                st,
-                i,
-                text.and_then(|t| object(&t, &format!("{agent}'s handover"))),
-            )
+            end(st, i, handed)
         }
         Kind::Script { .. } | Kind::Decision(Decision::Checkpoint { .. }) => {
             let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);

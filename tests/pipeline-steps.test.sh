@@ -16,12 +16,14 @@ _PS_ID=261208-100000-a1b2
 
 # A run of the pipeline in $1 (YAML), created now, in the workspace at $2 ->
 # R, its folder.
-_ps_run() { # <pipeline.yaml> <ws>
+_ps_run() { # <pipeline.yaml> <ws> [input JSON: the run's input, request by default]
+  local input='{"request": "Add a widget"}'
+  [ -z "${3:-}" ] || input="$3"
   R="$2/.cel/runs/widget/$_PS_ID"
   mkdir -p "$R" "$2/.cel/pipelines" || return 1
   printf '%s\n' "$1" >"$2/.cel/pipelines/widget.yaml"
-  jq -cn --argjson p "$(yq -c . "$2/.cel/pipelines/widget.yaml")" --arg at "$(date -Is)" \
-    '{seq: 1, at: $at, by: "owner", event: "run_created", pipeline: $p, start: "owner", input: {request: "Add a widget"}}' \
+  jq -cn --argjson p "$(yq -c . "$2/.cel/pipelines/widget.yaml")" --argjson i "$input" --arg at "$(date -Is)" \
+    '{seq: 1, at: $at, by: "owner", event: "run_created", pipeline: $p, start: "owner", input: $i}' \
     >"$R/events.jsonl"
 }
 _ps_tick() { (cd "$WS" && "$CEL_ROOT/bin/cel" pipeline tick); }
@@ -60,7 +62,7 @@ _ps_down() {
   local p rc=0
   rm -f "$RT/hold-launch"
   for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do _srun_end "$p" || rc=1; done
-  unset FAKE_REX_DIR CEL_ORCH_SESSIONS
+  unset FAKE_REX_DIR CEL_ORCH_SESSIONS CEL_FORGE_GH
   _srun_down && return "$rc"
 }
 
@@ -91,12 +93,30 @@ _ps_session_noted() { # <its folder> <session>
 _ps_secrets() { export GH_TOKEN=cel-test-host-gh-secret OMP_GATEWAY_TOKEN=cel-test-host-gateway-secret CEL_TEST_STEWARD_ONLY=cel-test-host-steward; }
 _ps_secrets_clean() { unset GH_TOKEN OMP_GATEWAY_TOKEN CEL_TEST_STEWARD_ONLY; }
 
+# THE FORGE OF A RUN'S PR, stood in: gh, recorded in $RT/forge. Its PR is
+# number 12 (the fixture's), listed on its branch once it is opened.
+_ps_forge_stub() {
+  mkdir -p "$RT/forge" || return 1
+  cat >"$RT/forge/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$RT/forge/gh.log"
+case "\$1 \$2" in
+  "pr create") touch "$RT/forge/opened"; echo "https://github.com/acme/widget/pull/12" ;;
+  "pr view") cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json" ;;
+  "pr list") if [ -e "$RT/forge/opened" ]; then printf '[%s]\n' "\$(cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json")"; else echo '[]'; fi ;;
+  *) echo "unexpected gh call: \$*" >&2; exit 9 ;;
+esac
+SH
+  chmod +x "$RT/forge/gh" && export CEL_FORGE_GH="$RT/forge/gh"
+}
+
 test_pipeline_steps_an_agent_a_script_and_a_decision_run_through_the_tick() {
   _ps_setup claude || return 1
   printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
   _ps_run "$(cat <<'YAML'
 pipeline: widget
 version: 1
+input: { request: text, task: text, base_ref: ref, owned_files: "glob[]" }
 limits: { budget_usd: 5, active_time: 2h }
 steps:
   - id: build
@@ -104,8 +124,8 @@ steps:
     lifespan: one-time
     profile: sbx
     runs_on: { sandbox: fake }
-    takes: { request: text }
-    returns: { pr: pr }
+    takes: { request: text, task: text, base_ref: ref, owned_files: "glob[]" }
+    returns: { pr: pr, branch: ref, head: sha, summary: text }
   - id: check
     kind: script
     run: 'env | cut -d= -f1 | sort > "${CEL_HANDOVER%/*}/env-names"; printf "{\"report\": \"%s checked\"}" {pr} > "$CEL_HANDOVER"'
@@ -124,7 +144,8 @@ steps:
     next:
       - { if: answer=hold, to: park }
 YAML
-)" "$WS" || { _ps_down; return 1; }
+)" "$WS" '{"request": "Add a widget", "task": "Add a widget", "base_ref": "main", "owned_files": ["widget.txt"]}' || { _ps_down; return 1; }
+_ps_forge_stub || { _ps_down; return 1; }
   local out agent=widget-a1b2-build-r1 id sbx root key keyfile fp="pipeline:widget:$_PS_ID:build:1" tip
   local ldir="$R/steps/build.1/launch" edir="$R/steps/build.1/end"
 
@@ -141,6 +162,7 @@ YAML
   assert_contains "$out" "widget run $_PS_ID: build: its agent $agent is up in a fake sandbox, given its step key and mailed its task" || { _ps_down; return 1; }
   sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
   [ -n "$sbx" ] || { echo "no sandbox for $agent"; "$CEL_ROOT/bin/cel" sandbox list; _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox resolve "$sbx" | jq -r .receipt.branch)" "pipeline/$_PS_ID" || { _ps_down; return 1; }
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _ps_down; return 1; }
   # it holds no key of the steward's: none of its files, nor its runtime's
   # environment, has one; it reaches models only through its capped token
@@ -161,27 +183,31 @@ YAML
   ! grep -qF "$key" "$CEL_INBOX_DIR/alpha.jsonl" "$R/events.jsonl" || { echo "the step key was mailed or logged"; _ps_down; return 1; }
   assert_contains "$(_ps_mail "select(.to == \"$agent\") | .message" alpha)" "--fp \\\"$fp:\$(cat /cel/state/step-key.build.1)\\\"" || { _ps_down; return 1; }
 
-  # what it leaves in its sandbox: a commit on a branch of its own, on the
-  # checkout the sandbox was given (its work folder, the product's repo at base)
-  git -C "$root/cel/work" checkout -q -b feature \
-    && printf 'two\n' >"$root/cel/work/f" && git -C "$root/cel/work" add f \
+  # what it leaves in its sandbox: a commit on the run's branch, which the
+  # sandbox was launched on (its work folder, the product's repo at base)
+  assert_eq "$(git -C "$root/cel/work" rev-parse --abbrev-ref HEAD)" "pipeline/$_PS_ID" || { _ps_down; return 1; }
+  printf 'two\n' >"$root/cel/work/widget.txt" && git -C "$root/cel/work" add widget.txt \
     && git -C "$root/cel/work" -c user.name=t -c user.email=t@example.com commit -qm two || { _ps_down; return 1; }
-  tip="$(git -C "$root/cel/work" rev-parse feature)"
+  tip="$(git -C "$root/cel/work" rev-parse HEAD)"
 
   # a forger hands over first, as the agent, with the step's condition key
   # but not its step key; then the agent hands over (its relay brings its
   # mail up as itself), its key after the condition key: the agent's is taken
   (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#666"}' --from "$agent" --fp "$fp") >/dev/null 2>&1 \
     || { _ps_down; return 1; }
-  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#7"}' --from "$agent" --fp "$fp:$key") >/dev/null 2>&1 \
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#99", "summary": "Add the widget"}' --from "$agent" --fp "$fp:$key") >/dev/null 2>&1 \
     || { _ps_down; return 1; }
   _ps_secrets
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _ps_down; return 1; }
   _ps_secrets_clean
   assert_contains "$out" "build: ignored mail $(_ps_mail "select(.fp == \"$fp\") | .id" alpha | jq -r '.[0]') from $agent: its condition key does not carry the step's key" || { echo "$out"; _ps_down; return 1; }
-  assert_contains "$out" "build returned its fields" || { _ps_down; return 1; }
+  assert_contains "$out" "build returned its fields" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "started check (round 1): its command runs" || { _ps_down; return 1; }
-  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.pr')" '["widget#7"]' || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.pr')" '["widget#12"]' || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.head')" "[\"$tip\"]" || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.branch')" "[\"pipeline/$_PS_ID\"]" || { _ps_down; return 1; }
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/heads/pipeline/$_PS_ID" >/dev/null \
+    || { echo "a local ref of the brought-out branch was left in the repo"; _ps_down; return 1; }
   [ ! -e "$keyfile" ] || { echo "the step key outlived its step"; _ps_down; return 1; }
 
   # its step has ended, so its agent is shut down, detached as it was
@@ -191,7 +217,7 @@ YAML
   _ps_wait "$edir/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
   assert_eq "$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$sbx" '.[] | select(.id == $i) | .state')" destroyed || { _ps_down; return 1; }
-  assert_eq "$(git -C "$WS/repos/widget" rev-parse -q --verify "refs/cel-sandbox/$sbx/heads/feature")" "$tip" \
+  assert_eq "$(git -C "$WS/repos/widget" rev-parse -q --verify "refs/cel-sandbox/$sbx/heads/pipeline/$_PS_ID")" "$tip" \
     || { echo "its sandbox went without its work saved"; _ps_down; return 1; }
   [ ! -e "$CEL_REX_STATE/$agent.json" ] || { echo "its session's record is still there"; _ps_down; return 1; }
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
@@ -203,7 +229,7 @@ YAML
   assert_contains "$out" "check returned its fields" || { echo "$out"; cat "$R/steps/check.1/stderr"; _ps_down; return 1; }
   grep -qx CHECK_LEVEL "$R/steps/check.1/env-names" || { cat "$R/steps/check.1/env-names"; _ps_down; return 1; }
   assert_eq "$(grep -vxE 'CEL_HANDOVER|CHECK_LEVEL|HOME|OLDPWD|PATH|PWD|SHLVL|_' "$R/steps/check.1/env-names")" "" || { _ps_down; return 1; }
-  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "check") | .handover')" '[{"report":"widget#7 checked"}]' || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "check") | .handover')" '[{"report":"widget#12 checked"}]' || { _ps_down; return 1; }
 
   # the decision: one card, the step's, which only a person's answer moves
   assert_contains "$out" "started ship (round 1): a decision for the owner" || { _ps_down; return 1; }
@@ -214,6 +240,294 @@ YAML
   assert_contains "$out" "the owner answered card $id \"ship\": ship returned it" || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "ship") | [.by, .handover.answer]')" '[["owner","ship"]]' || { _ps_down; return 1; }
   assert_eq "$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$_PS_ID" --json | jq -r .status)" done || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A ONE-STEP RUN OF A SANDBOXED IMPLEMENT: its input is the task, the base
+# and the files it may change (its intake's owned files).
+_ps_implement_pipeline() {
+  cat <<'YAML'
+pipeline: widget
+version: 1
+start: [owner]
+input: { task: text, base_ref: ref, owned_files: "glob[]" }
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: implement
+    kind: agent
+    lifespan: one-time
+    profile: sbx
+    runs_on: { sandbox: fake }
+    takes: { task: text, base_ref: ref, owned_files: "glob[]" }
+    returns: { pr: pr, branch: ref, head: sha, summary: text }
+YAML
+}
+
+# THE RUN UP TO ITS AGENT'S HANDOVER: the implement step's agent is up in its
+# fake sandbox, which is on the run's branch, and its task is mailed. Sets
+# PS_AGENT, PS_SBX and PS_ROOT (the sandbox's root).
+_ps_implement_up() {
+  local out ldir="$R/steps/implement.1/launch"
+  PS_AGENT="widget-a1b2-implement-r1"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "started implement (round 1): its agent $PS_AGENT is starting in a fake sandbox" || return 1
+  _ps_wait "$ldir/exit" || return 1
+  assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "implement: its agent $PS_AGENT is up in a fake sandbox, given its step key and mailed its task" || return 1
+  PS_SBX="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$PS_AGENT" '.[] | select(.owner == $a) | .id')"
+  [ -n "$PS_SBX" ] || { echo "no sandbox for $PS_AGENT"; return 1; }
+  PS_ROOT="$RT/fake/fake-$PS_SBX/root"
+  assert_eq "$(git -C "$PS_ROOT/cel/work" rev-parse --abbrev-ref HEAD)" "pipeline/$_PS_ID" || return 1
+}
+
+# THE AGENT HANDS ITS IMPLEMENT STEP OVER with the JSON $1, under the step's
+# condition key and its own step key (as the agent's own mail carries them).
+_ps_hand_over() { # <handover JSON>
+  local key fp="pipeline:widget:$_PS_ID:implement:1"
+  key="$(cat "$XDG_DATA_HOME/cel/step-keys/alpha/widget/$_PS_ID/implement.1" 2>/dev/null)"
+  [ "${#key}" = 32 ] || { echo "no step key kept for implement"; return 1; }
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch "$1" --from "$PS_AGENT" --fp "$fp:$key") >/dev/null 2>&1
+}
+
+# THE STEP HAS FAILED AND ITS AGENT IS SHUT DOWN, KEEPING ITS SANDBOX: the
+# sandbox is not destroyed - its work stays in it, to be saved when it idles -
+# and no PR was opened for the branch.
+_ps_failed_and_kept() {
+  local edir="$R/steps/implement.1/end" st
+  _ps_tick >/dev/null 2>&1
+  _ps_wait "$edir/exit" || return 1
+  assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; return 1; }
+  st="$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$PS_SBX" '.[] | select(.id == $i) | .state')"
+  [ -n "$st" ] && [ "$st" != destroyed ] || { echo "its sandbox $PS_SBX went ($st) with its work"; return 1; }
+  [ ! -e "$RT/forge/opened" ] || { echo "a PR was opened for a branch that was not brought out"; return 1; }
+}
+
+# A sandboxed implement step whose agent makes NO commit on the run's branch:
+# its branch cannot be brought out, the step fails naming the branch, and its
+# sandbox is kept.
+test_pipeline_steps_a_sandboxed_step_with_no_commits_fails_naming_its_branch_and_keeps_its_sandbox() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$(_ps_implement_pipeline)" "$WS" '{"task": "Add a widget", "base_ref": "main", "owned_files": ["widget.txt"]}' || { _ps_down; return 1; }
+  _ps_forge_stub || { _ps_down; return 1; }
+  _ps_implement_up || { _ps_down; return 1; }
+  _ps_hand_over '{"pr": "widget#99", "summary": "Nothing to add"}' || { _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "implement failed: its branch could not be brought out: no commits: pipeline/$_PS_ID has none beyond origin/main in sandbox $PS_SBX" \
+    || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  _ps_failed_and_kept || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A sandboxed implement step whose work is on ANOTHER branch of the sandbox:
+# the run's branch has none, so the step fails naming the branch the work is
+# on, and its sandbox is kept.
+test_pipeline_steps_a_sandboxed_step_whose_work_is_on_another_branch_fails_naming_both() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$(_ps_implement_pipeline)" "$WS" '{"task": "Add a widget", "base_ref": "main", "owned_files": ["widget.txt"]}' || { _ps_down; return 1; }
+  _ps_forge_stub || { _ps_down; return 1; }
+  _ps_implement_up || { _ps_down; return 1; }
+  git -C "$PS_ROOT/cel/work" checkout -q -b feature \
+    && printf 'two\n' >"$PS_ROOT/cel/work/widget.txt" && git -C "$PS_ROOT/cel/work" add widget.txt \
+    && git -C "$PS_ROOT/cel/work" -c user.name=t -c user.email=t@example.com commit -qm two || { _ps_down; return 1; }
+  _ps_hand_over "{\"pr\": \"widget#99\", \"branch\": \"pipeline/$_PS_ID\", \"summary\": \"Add the widget\"}" || { _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "implement failed: its branch could not be brought out: wrong branch: sandbox $PS_SBX's work is on feature, not pipeline/$_PS_ID, the run's branch" \
+    || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  _ps_failed_and_kept || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A sandboxed implement step whose commit touches a file its run did not
+# allow: cel sandbox collect refuses it in its own words, the step fails with
+# them, and its sandbox is kept.
+test_pipeline_steps_a_sandboxed_step_whose_bring_out_collect_refuses_fails_in_its_words() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_run "$(_ps_implement_pipeline)" "$WS" '{"task": "Add a widget", "base_ref": "main", "owned_files": ["widget.txt"]}' || { _ps_down; return 1; }
+  _ps_forge_stub || { _ps_down; return 1; }
+  _ps_implement_up || { _ps_down; return 1; }
+  printf 'two\n' >"$PS_ROOT/cel/work/other.txt" && git -C "$PS_ROOT/cel/work" add other.txt \
+    && git -C "$PS_ROOT/cel/work" -c user.name=t -c user.email=t@example.com commit -qm two || { _ps_down; return 1; }
+  _ps_hand_over "{\"pr\": \"widget#99\", \"summary\": \"Add the widget\"}" || { _ps_down; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "implement failed: its branch could not be brought out: cel sandbox collect: refused: paths outside the allowed set (widget.txt): other.txt" \
+    || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  _ps_failed_and_kept || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A BRING-OUT REFUSAL NAMES ITS KEPT SANDBOX, AND THE OWNER'S TWO WAYS OUT OF
+# IT: cel sandbox collect brings it out by hand, cel sandbox destroy --discard
+# throws its work away. Nothing else destroys a kept sandbox.
+_ps_kept_pointers() { # <refusal> <sandbox id>
+  assert_contains "$1" "sandbox $2 is kept with its work" || return 1
+  assert_contains "$1" "cel sandbox collect $2 --repo " || return 1
+  assert_contains "$1" " --pr-base main " || return 1
+  assert_contains "$1" "cel sandbox destroy $2 --discard" || return 1
+}
+
+# origin/main moves on, as a fetch of the product's repo sees it (a land, a
+# reviewer's fetch): a commit of its own pushed to the origin, fetched here.
+_ps_main_moves() {
+  local m="$RT/main-mover"
+  rm -rf "$m" && git clone -q -b main "$RT/origin/widget.git" "$m" \
+    && git -C "$m" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 'main moves on' \
+    && git -C "$m" push -q origin main \
+    && git -C "$WS/repos/widget" fetch -q origin
+}
+
+# THE ENGINE'S OWN LAUNCH OF A ROUND of the run's branch (pipeline_launch: cel
+# agent start in a fake sandbox, on the run's branch, cut from origin/main) ->
+# PS_AGENT, PS_SBX and PS_ROOT (the sandbox's root).
+_ps_launch_round() { # <lane>
+  local out
+  PS_AGENT="widget-$1"
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$WS" widget "$1" sbx fake \
+    --repo widget --base-ref main --sandbox-branch "pipeline/$_PS_ID")" || { echo "$out"; return 1; }
+  PS_SBX="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$PS_AGENT" '.[] | select(.owner == $a) | .id')"
+  [ -n "$PS_SBX" ] || { echo "no sandbox for $PS_AGENT: $out"; return 1; }
+  PS_ROOT="$RT/fake/fake-$PS_SBX/root"
+  assert_eq "$(git -C "$PS_ROOT/cel/work" rev-parse --abbrev-ref HEAD)" "pipeline/$_PS_ID" || return 1
+}
+
+# THE SANDBOX'S WORK: a commit of its own on the run's branch, in its work folder.
+_ps_sandbox_commit() { # <file> <subject>
+  printf '%s\n' "$2" >"$PS_ROOT/cel/work/$1" && git -C "$PS_ROOT/cel/work" add "$1" \
+    && git -C "$PS_ROOT/cel/work" -c user.name=t -c user.email=t@example.com commit -qm "$2"
+}
+
+# THE ENGINE'S BRING-OUT of the run's branch from agent $1's sandbox, with the
+# implement step's owned file: pipeline_bring_out's answer, or its refusal.
+_ps_bring_out() { # <agent>
+  local body="$RT/body.md"
+  printf 'Add the widget\n' >"$body"
+  (cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_bring_out "$WS" widget "$1" "" "pipeline/$_PS_ID" main "Add the widget" "$body" widget.txt)
+}
+
+# ROUND 1 OF THE RUN, BROUGHT OUT, AND ITS SANDBOX DESTROYED as its step's
+# shutdown destroys it (saving its work to the host first): the run's branch is
+# on origin, and no sandbox of its first round is left.
+_ps_round_one() {
+  local out
+  _ps_launch_round a1b2-implement-r1 || return 1
+  _ps_sandbox_commit widget.txt two || return 1
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || return 1
+  "$CEL_ROOT/bin/cel" sandbox destroy "$PS_SBX" >/dev/null || return 1
+}
+
+# THE BASE MOVES ON WHILE THE STEP WORKS: origin/main is no longer the commit
+# the run's branch was cut from, and the bring-out brings the branch out all the
+# same, against the commit it was cut from.
+test_pipeline_steps_a_bring_out_still_brings_out_after_origin_main_moves_on() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  _ps_main_moves || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || { _ps_down; return 1; }
+  assert_eq "$(jq -r .head <<<"$out")" "$(git -C "$PS_ROOT/cel/work" rev-parse HEAD)" || { _ps_down; return 1; }
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/heads/pipeline/$_PS_ID" >/dev/null \
+    || { echo "a local ref of the brought-out branch was left in the repo"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A LATER ROUND IS BROUGHT OUT AFTER ORIGIN/MAIN MOVED ON BETWEEN THE ROUNDS: it
+# starts from the run's branch on origin, which was cut from the base before
+# main moved, and its bring-out collects against that base, not origin/main.
+test_pipeline_steps_a_later_round_is_brought_out_after_origin_main_moves_on_between_rounds() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_round_one || { _ps_down; return 1; }
+  _ps_main_moves || { _ps_down; return 1; }
+  _ps_launch_round a1b2-implement-r2 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt three || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r2)" || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || { _ps_down; return 1; }
+  assert_eq "$(jq -r .head <<<"$out")" "$(git -C "$PS_ROOT/cel/work" rev-parse HEAD)" || { _ps_down; return 1; }
+  assert_eq "$(git -C "$RT/origin/widget.git" rev-parse "refs/heads/pipeline/$_PS_ID")" "$(jq -r .head <<<"$out")" || { _ps_down; return 1; }
+  assert_eq "$(grep -c '^pr create ' "$RT/forge/gh.log")" 1 || { echo "a second PR was opened"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A LATER ROUND THAT COMMITTED NOTHING HAS NO COMMITS: the commits its branch
+# already has on origin are the round's start, not its work, so it is refused
+# beyond origin/<branch>, and its sandbox is kept.
+test_pipeline_steps_a_later_round_that_committed_nothing_fails_with_no_commits_beyond_its_start() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_round_one || { _ps_down; return 1; }
+  _ps_launch_round a1b2-implement-r2 || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r2)" && { echo "a round that committed nothing was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "no commits: pipeline/$_PS_ID has none beyond origin/pipeline/$_PS_ID in sandbox $PS_SBX" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  assert_eq "$(grep -c '^pr create ' "$RT/forge/gh.log")" 1 || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A RUN'S BRANCH WITH NO BASE ON RECORD IS REFUSED, NOT GUESSED: its base is the
+# commit its sandbox was made from, recorded then. origin/main is not put in its
+# place, and the refusal names its sandbox.
+test_pipeline_steps_a_branch_with_no_base_on_record_is_refused_and_its_sandbox_named() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  git -C "$WS/repos/widget" update-ref -d "refs/cel-sandbox/bases/pipeline/$_PS_ID"
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/cel-sandbox/bases/pipeline/$_PS_ID" >/dev/null \
+    || { echo "the base on record was not removed"; _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" && { echo "a branch with no base on record was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "keeps no record of the base commit pipeline/$_PS_ID was cut from" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  [ ! -e "$RT/forge/opened" ] || { echo "a PR was opened for a branch with no base on record"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A REFUSAL WITH NO ALLOW-LIST NAMES ITS SANDBOX TOO, AND HOW TO BRING IT OUT:
+# the step takes no owned_files, so no path of its branch may be brought out.
+test_pipeline_steps_a_bring_out_with_no_allow_list_names_its_sandbox() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_bring_out "$WS" widget widget-a1b2-implement-r1 "" "pipeline/$_PS_ID" main "Add the widget" "$RT/body.md")" \
+    && { echo "a branch with no allow-list was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "no allow-list: its takes name no owned_files" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A STEP WHOSE BRANCH COULD NOT BE BROUGHT OUT SHUTS ITS AGENT DOWN AND KEEPS ITS
+# SANDBOX: the shutdown says so, with the sandbox's id, and nothing says it is gone.
+test_pipeline_steps_a_shut_down_agent_whose_sandbox_is_kept_names_it() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  local out rc=0 st
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_agent "$WS" widget a1b2-implement-r1 --keep-sandbox 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "widget-a1b2-implement-r1 is shut down" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "its sandbox $PS_SBX is kept with its work" || { echo "$out"; _ps_down; return 1; }
+  case "$out" in *"no session, sandbox"*) echo "a kept sandbox is said to be gone: $out"; _ps_down; return 1 ;; esac
+  st="$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$PS_SBX" '.[] | select(.id == $i) | .state')"
+  [ -n "$st" ] && [ "$st" != destroyed ] || { echo "its sandbox $PS_SBX went ($st)"; _ps_down; return 1; }
   _ps_down
 }
 
@@ -1207,7 +1521,7 @@ YAML
   _ps_wait "$ldir/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
   root="$RT/fake/fake-$sbx/root/cel"
-  assert_eq "$(git -C "$root/work" branch --show-current)" feature || { echo "its checkout is on $(git -C "$root/work" branch --show-current)"; _ps_down; return 1; }
+  assert_eq "$(git -C "$root/work" branch --show-current)" "pipeline/$_PS_ID" || { echo "its checkout is on $(git -C "$root/work" branch --show-current)"; _ps_down; return 1; }
   assert_eq "$(cat "$root/work/FEATURE")" feature || { _ps_down; return 1; }
   [ ! -e "$root/work/README" ] || { echo "widget's files went in"; _ps_down; return 1; }
   _ps_down
