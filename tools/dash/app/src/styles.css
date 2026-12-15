@@ -595,16 +595,21 @@ table {
 
 th,
 td {
-  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 4);
+  padding: 8px;
   border-bottom: 1px solid var(--ui-border);
   text-align: start;
   vertical-align: top;
   font-weight: 400;
 }
 
+th {
+  padding-block: 6px;
+}
+
 thead th {
   color: var(--ui-muted-foreground);
   font-size: 0.75rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -1298,12 +1303,12 @@ td.meta {
 }
 
 :root {
-  --ck-land: light-dark(oklch(0.42 0.12 150), oklch(0.82 0.13 150));
-  --ck-land-bg: light-dark(oklch(0.95 0.05 150), oklch(0.3 0.06 150));
-  --ck-ask: light-dark(oklch(0.45 0.11 70), oklch(0.85 0.13 80));
-  --ck-ask-bg: light-dark(oklch(0.96 0.06 90), oklch(0.32 0.06 80));
-  --ck-block: light-dark(oklch(0.48 0.17 25), oklch(0.8 0.12 25));
-  --ck-block-bg: light-dark(oklch(0.95 0.04 25), oklch(0.32 0.07 25));
+  --ck-land: var(--ok);
+  --ck-land-bg: color-mix(in oklab, var(--ok) 18%, var(--ui-background));
+  --ck-ask: var(--warn);
+  --ck-ask-bg: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
+  --ck-block: var(--bad);
+  --ck-block-bg: color-mix(in oklab, var(--bad) 18%, var(--ui-background));
 }
 
 .risk .banner {
@@ -1715,9 +1720,9 @@ td.meta {
 /* the Runs screen: the run list, and one run's step strip beside its
    agent terminal (the factory mock's run frame) */
 :root {
-  --done: light-dark(oklch(0.52 0.13 150), oklch(0.75 0.13 150));
-  --term-bg: oklch(0.17 0 0);
-  --term-fg: oklch(0.9 0 0);
+  --done: var(--ok);
+  --term-bg: #07080b;
+  --term-fg: #b9c0ca;
 }
 
 .runs .status[data-status="running"]::before,
@@ -3098,6 +3103,20 @@ td.meta {
 
 .product-tabs [data-slot="tabs-tab"] {
   flex: none;
+  padding-inline: 12px;
+  color: var(--ui-muted-foreground);
+}
+
+.product-tabs [data-slot="tabs-tab"][data-selected] {
+  color: var(--ui-foreground);
+}
+
+main a {
+  text-decoration: none;
+}
+
+main a:hover {
+  text-decoration: underline;
 }
 
 .screen.product {
@@ -3187,18 +3206,29 @@ td.meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: calc(var(--ui-spacing) * 3);
-  padding: calc(var(--ui-spacing) * 2) 0;
+  gap: 12px;
+  padding: 8px 0;
   border-bottom: 1px solid var(--ui-border);
 }
 
-.act-row .tag {
-  min-width: 5.5rem;
-  text-align: center;
+.act-row > time {
+  order: -1;
+  flex: none;
+  width: 4rem;
+  margin: 0;
 }
 
-.act-row time {
+.act-row > :not(time):not(.tag) {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-row > .tag {
+  order: 2;
+  min-width: 5.5rem;
   margin-inline-start: auto;
+  text-align: center;
 }
 
 .act-marker {
@@ -3324,4 +3354,46 @@ td.meta {
 }
 .decisions .defer {
   margin-top: 0.5rem;
+}
+
+/* Product overview: four cards in a row, as in the mock; a card's heading is the mock's small bold label */
+.screen.product .grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.screen.product .grid > .card h2 {
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+.screen.product .grid > .card > .row,
+.screen.product .grid > .card > p {
+  font-size: 0.8125rem;
+}
+@media (max-width: 1100px) {
+  .screen.product .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .screen.product .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.screen.product .grid > .card ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.screen.product .grid > .card li {
+  padding: 7px 0;
+  border-top: 1px solid var(--ui-border);
+  overflow-wrap: anywhere;
+}
+.screen.product .grid > .card li:first-child {
+  border-top: 0;
+  padding-top: 0;
 }
