@@ -104,6 +104,21 @@ _run_role_file() { # <wsdir> <tag> [product]
   fi
 }
 
+# A PRODUCT LISTS A REPO (a launch's check). A product that lists no repos owns the repo of
+# its name, as ws_product_repos reads it - the rule an implicit product has for its own repo.
+_run_product_lists_repo() { # <wsdir> <product> <repo> -> 0 when <product> lists <repo>
+  grep -qxF -- "$3" <<< "$(ws_product_repos "$1" "$2")"
+}
+# THE PRODUCT OF A REPO WHEN --product NAMES NONE (a launch, and the repo reviewer's ask): the
+# declared product that lists it. Else the product of its name (ws_product_of_repo), which is
+# the repo's only if that product lists the repo: an undeclared repo is its own implicit product,
+# and a declared product that lists other repos does not own a repo of its name. Nothing otherwise.
+_run_repo_product() { # <wsdir> <repo> -> the product, or nothing
+  local p; p="$(ws_product_of_repo "$1" "$2")"
+  if _run_product_lists_repo "$1" "$p" "$2"; then printf '%s' "$p"; fi
+  return 0
+}
+
 # KEEP THE MODEL THE LAUNCH NAMED: omp prewalk would swap to the box's `smol`
 # model after the first write, and the session's model provenance would lie.
 # Every omp launch goes through here; prepends --no-prewalk to AGENT_ARGS.
@@ -1025,7 +1040,7 @@ EOF
 # or is reused, as before. A dry run asks the forge nothing.
 _run_repo_review_ask() { # <wsdir> <repo> <pr> <dry-run 0|1>
   local wsdir="$1" repo="$2" pr="$3" dry="$4" product out rc=0 view head base title author="" roster
-  product="$(ws_product_of_repo "$wsdir" "$repo")"
+  product="$(_run_repo_product "$wsdir" "$repo")"
   [ -n "$product" ] && [ -f "$wsdir/.cel/pipelines/$product.yaml" ] || return 3
   out="$(cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline review "$product" "$repo#$pr" --dry-run 2>&1)" || rc=$?
   case "$rc" in
@@ -3963,13 +3978,21 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   [ "$role" = "orchestrator" ] || [ "$role" = lead ] || [ -n "$repo" ] || [ "$role" = member ] \
     || die "cel agent start: --repo is required for $role (--product names a product, which has no checkout of its own)"
   # THE LAUNCH'S PRODUCT, decided here for every kind of launch: its skills view
-  # (_run_workspace_skills) and its role file follow it. --product names it; else
-  # the product its --repo is in. A reviewer is always its repo's product, whatever
-  # --product says, and a team member has its product from its row (above). A
-  # repo no product declares names itself here (ws_product_of_repo); that product
-  # is undeclared, so the launch's skills and role file are the workspace's own.
+  # (_run_workspace_skills) and its role file follow it. --product names it, and must
+  # list --repo when both are given: a declared product's skills must not reach another
+  # repo's checkout, so a mismatch is refused before anything starts. Without --product
+  # it is the repo's (_run_repo_product). A reviewer is always its repo's product, whatever
+  # --product says, and a team member has its product from its row (above).
+  if [ -n "$product" ] && [ -n "$repo" ] && [ "$role" != reviewer ] \
+    && ws_product_declared "$wsdir" "$product" && ! _run_product_lists_repo "$wsdir" "$product" "$repo"; then
+    die "cel agent start: $repo is not one of $product's repos ($(ws_product_repos "$wsdir" "$product" | paste -sd, - | sed 's/,/, /g')) - nothing started"
+  fi
   if [ -n "$repo" ] && { [ "$role" = reviewer ] || [ -z "$product" ]; }; then
-    product="$(ws_product_of_repo "$wsdir" "$repo")"
+    product="$(_run_repo_product "$wsdir" "$repo")"
+  fi
+  # An orchestrator or a lead is a product's agent, and a repo in no product has none.
+  if [ -n "$repo" ] && [ -z "$product" ] && { [ "$role" = orchestrator ] || [ "$role" = lead ]; }; then
+    die "cel agent start $role: $repo is in no product - no declared product lists it, and its name is another product's; name the product with --product - nothing started"
   fi
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
@@ -4073,7 +4096,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
       local rproduct job_key review_author=""
-      rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
+      rproduct="$product"
       [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
       alias_name="$rproduct/job-$review_job"
       [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
@@ -4142,7 +4165,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
-      sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
+      sproduct="$product"
       [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
       sdecl="$(_run_shared_decl "$review_shared")" || die "cel agent start reviewer --shared: $sdecl - nothing started"
       IFS=$'\t' read -r skind sfocus sabout <<<"$sdecl"
@@ -4871,9 +4894,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   local _REX_PRODUCT="" _REX_TEAM=""
   if [ "$session_backend" = rex ]; then
     case "$role" in
-      orchestrator|lead) _REX_PRODUCT="$product" ;;
-      reviewer) _REX_PRODUCT="$(ws_product_of_repo "$wsdir" "$repo")" ;;
-      member) _REX_TEAM="$team"; _REX_PRODUCT="${product:-$(ws_product_of_repo "$wsdir" "$repo")}" ;;
+      orchestrator|lead|reviewer) _REX_PRODUCT="$product" ;;
+      member) _REX_TEAM="$team"; _REX_PRODUCT="$product" ;;
     esac
   fi
   # The terminal host is independent of runtime/profile/model. Existing

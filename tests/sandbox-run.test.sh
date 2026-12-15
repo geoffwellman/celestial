@@ -538,7 +538,7 @@ YAML
   assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made for a product with no repo named"; _srun_down; return 1; }
   rc=0; out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --repo nope --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { echo "$out"; _srun_down; return 1; }
-  assert_contains "$out" "nope is not a repo of duo" || { _srun_down; return 1; }
+  assert_contains "$out" "nope is not one of duo's repos (widget, gizmo)" || { _srun_down; return 1; }
   assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
   out="$(cd "$RT/ws" && cmd_run solo --product duo --lane build --repo gizmo --sandbox fake --sandbox-models m1 2>&1)" \
     || { echo "$out"; _srun_down; return 1; }

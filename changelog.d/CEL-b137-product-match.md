@@ -1,0 +1,2 @@
+### Fixed
+- A launch's product is a declared product that lists its repo, never a repo's name. `--product` given with a `--repo` that product does not list is refused, naming the product's repos, and nothing starts; this covers a direct launch, an orchestrator and a lead, so a product's skills no longer reach another repo's checkout. A repo that no product lists but is named like a declared product gets the workspace's skills alone, not that product's, and an orchestrator or lead cannot be started for it.
