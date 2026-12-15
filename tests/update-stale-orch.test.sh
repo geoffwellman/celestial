@@ -275,6 +275,139 @@ test_doctor_fails_a_stripped_orchestrator_and_names_the_command() {
   orch_stub_teardown
 }
 
+# AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents", "Mail"): its Rex window
+# runs `cel sandbox attach`, so its host argv carries no inbox hook - by
+# design, host hooks never go into a sandbox. The stand-in is a solo lane, in
+# the roster through its Rex receipt (a live process of the test's own, as a
+# real one is), and herdr has nothing. That receipt names
+# sandbox sbx-1-abc, whose receipt names it back; the receipt holds what the
+# lifecycle unit's relay brought up (its last pass, the in-sandbox inbox
+# wake, the runtime's last turn report) and the relay's cursor says when it
+# last carried mail down. Healthy as made: relay 20s ago, wake watching 30s
+# ago, mail carried 30 minutes ago and a turn reported after it.
+_sbx_lane() {
+  orch_stub_setup omp
+  local cwd="$T/ws/.cel/solo/widget/lane-night" pid="$$" start n d="$XDG_DATA_HOME/cel/sandbox"
+  n="$(date +%s)"; start="$(_rex_pid_start "$pid")"
+  export CEL_REX_STATE="$T/rex"
+  mkdir -p "$cwd" "$CEL_REX_STATE" "$d/receipts" "$d/relay" "$PROC/$pid"
+  printf '{"result":{"agents":[]}}\n' > "$T/roster.json"
+  printf '%s (cel) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %s\n' "$pid" "$start" > "$PROC/$pid/stat"
+  ln -sfn "$cwd" "$PROC/$pid/cwd"
+  printf '%s\0' "$XDG_DATA_HOME/cel/bin/current/cel" sandbox attach sbx-1-abc > "$PROC/$pid/cmdline"
+  jq -n --arg c "$cwd" --argjson p "$pid" --arg s "$start" --arg ws "$T/ws" '{name: "widget-night", agent: "pi", backend: "rex",
+      pane_id: "rex/s1/b1", rex_session: "s1", rex_block: "b1", cwd: $c, pid: $p, pid_start: $s, sandbox: "sbx-1-abc",
+      agent_status: "idle", workspace: $ws, role: "solo",
+      relaunch: ["agent", "start", "solo", "--product", "widget", "--lane", "night", "--workspace", "alpha", "--profile", "pi-x",
+        "--sandbox", "daytona", "--sandbox-models", "m1", "--sandbox-max-tokens", "2000000", "--sandbox-ttl", "1440"]}' \
+    > "$CEL_REX_STATE/widget-night.json"
+  chmod 600 "$CEL_REX_STATE/widget-night.json"
+  jq -n --argjson n "$n" '{schema: 1, id: "sbx-1-abc", owner: "widget-night", workspace: "alpha", provider: "daytona",
+      purpose: "agent", agent: "widget-night", state: "running", caps: {models: ["m1"]},
+      created_at: ($n - 7200), updated_at: ($n - 20), last_active_at: ($n - 60), expires_at: ($n + 80000),
+      relayed_at: ($n - 20), wake: {state: "watching", ts: 1, seen_at: ($n - 30)},
+      session: {agent_status: "idle", ts: ($n - 1700)}, life: {history: [{at: ($n - 7200), state: "running"}]}}' \
+    > "$d/receipts/sbx-1-abc.json"
+  printf '{"down":"%s000000000"}\n' "$((n - 1800))" > "$d/relay/sbx-1-abc.json"
+}
+_sbx_set() { # <jq filter, $n is now>
+  local f="$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json"
+  jq --argjson n "$(date +%s)" "$1" "$f" > "$f.new" && mv "$f.new" "$f"
+}
+_sbx_down() { unset CEL_REX_STATE; orch_stub_teardown; }
+_sbx_doctor() { _SBX_RC=0; _SBX_OUT="$(doctor_inbox_hook_lines)" || _SBX_RC=$?; }
+_sbx_never() { # <text>: doctor did not say it
+  ! printf '%s' "$_SBX_OUT" | grep -qF -- "$1" || { printf 'doctor said "%s":\n%s\n' "$1" "$_SBX_OUT"; return 1; }
+}
+
+test_doctor_judges_a_sandboxed_lane_by_its_own_mail_path_not_a_host_hook() {
+  source "$CEL_ROOT/lib/doctor.sh"
+  _sbx_lane
+  assert_contains "$(run_stripped_orchestrators)" "widget-night	alpha	widget	rex/s1/b1	idle	sandbox-ok	" || { _sbx_down; return 1; }
+  _sbx_doctor
+  assert_eq "$_SBX_RC" 0 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "widget-night (alpha) runs in sandbox sbx-1-abc" || { _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "its own mail path is healthy - its mail relay passed " || { _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "s ago, its inbox wake is watching, and no mail to it has sat unread" || { _sbx_down; return 1; }
+  # never the host verdicts, and never a restart for a healthy one
+  _sbx_never "without its inbox hook" && _sbx_never "no live inbox watcher" && _sbx_never "restart" || { _sbx_down; return 1; }
+  _sbx_down
+}
+
+test_doctor_names_the_broken_part_of_a_sandboxed_lanes_mail_path() {
+  source "$CEL_ROOT/lib/doctor.sh"
+  _sbx_lane
+  # the relay: mail does not get in, and the unit that carries it is named
+  _sbx_set '.relayed_at = $n - 900'; _sbx_doctor
+  assert_eq "$_SBX_RC" 1 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "widget-night (alpha) runs in sandbox sbx-1-abc and mail does not reach it: its mail relay last passed 15 minutes ago" || { _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "systemctl --user status cel-sandbox-lifecycle" || { _sbx_down; return 1; }
+  _sbx_never "restart" || { _sbx_down; return 1; }
+  _sbx_set 'del(.relayed_at)'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "mail does not reach it: its mail relay has never passed" || { _sbx_down; return 1; }
+  # the in-sandbox hooks: never written, deaf, or silent - with the fix that
+  # starts only the runtime again in the same sandbox, the caps its own
+  _sbx_set '.relayed_at = $n - 20 | del(.wake)'; _sbx_doctor
+  assert_eq "$_SBX_RC" 1 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "runs in sandbox sbx-1-abc and mail does not wake it: no in-sandbox inbox wake has reported, so cel-agent's in-sandbox hooks are not written or not loaded" || { _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "close its Rex window (that only detaches; the sandbox keeps running with its files), then run: cel agent start solo --product widget --lane night --workspace alpha --profile pi-x --sandbox daytona --sandbox-models m1 --restart" || { _sbx_down; return 1; }
+  _sbx_never "--sandbox-ttl" && _sbx_never "2000000" || { _sbx_down; return 1; }
+  _sbx_set '.wake = {state: "deaf", ts: 1, seen_at: ($n - 30)}'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "mail does not wake it: its inbox wake says deaf" || { _sbx_down; return 1; }
+  _sbx_set '.wake = {state: "watching", ts: 1, seen_at: ($n - 1200)}'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "mail does not wake it: its inbox wake has not reported for 20 minutes" || { _sbx_down; return 1; }
+  # its mail read: carried down 30 minutes ago, and the runtime idle since
+  # before it (or never a turn at all) - said, and no restart offered
+  _sbx_set '.wake.seen_at = $n - 30 | .session = {agent_status: "idle", ts: ($n - 3600)}'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "widget-night (alpha) runs in sandbox sbx-1-abc and has not read its mail: mail carried to it 30 minutes ago is unread: its runtime has sat idle since before it came" || { _sbx_down; return 1; }
+  _sbx_never "restart" || { _sbx_down; return 1; }
+  _sbx_set 'del(.session)'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "mail carried to it 30 minutes ago is unread: its runtime has reported no turn" || { _sbx_down; return 1; }
+  # a turn under way takes its mail in at its end; mail under 10 minutes old
+  # is not late yet: both healthy
+  _sbx_set '.session = {agent_status: "working", ts: ($n - 3600)}'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "its own mail path is healthy" || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  _sbx_set '.session = {agent_status: "idle", ts: ($n - 3600)}'
+  printf '{"down":"%s000000000"}\n' "$(( $(date +%s) - 300 ))" > "$XDG_DATA_HOME/cel/sandbox/relay/sbx-1-abc.json"; _sbx_doctor
+  assert_contains "$_SBX_OUT" "its own mail path is healthy" || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  _sbx_down
+}
+
+# Stopped is not deaf (idle-stopped, or stopped by its owner, whose stop is
+# final), and a sandbox just started is not judged on reports its new runtime
+# has had no time to make: none is offered a restart.
+test_doctor_never_calls_a_stopped_or_starting_sandboxed_lane_deaf() {
+  source "$CEL_ROOT/lib/doctor.sh"
+  _sbx_lane
+  _sbx_set '.state = "stopped" | del(.wake) | .relayed_at = $n - 3600'; _sbx_doctor
+  assert_eq "$_SBX_RC" 0 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "widget-night (alpha) runs in sandbox sbx-1-abc: it is stopped, and mail to it starts it again" || { _sbx_down; return 1; }
+  _sbx_never "restart" && _sbx_never "without its inbox hook" || { _sbx_down; return 1; }
+  _sbx_set '.life.stopped_by = "owner"'; _sbx_doctor
+  assert_eq "$_SBX_RC" 0 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "runs in sandbox sbx-1-abc: it was stopped by its owner and stays stopped until he resumes it" || { _sbx_down; return 1; }
+  _sbx_never "restart" || { _sbx_down; return 1; }
+  _sbx_set '.state = "running" | del(.life.stopped_by) | .life.history += [{at: ($n - 60), state: "running"}]'; _sbx_doctor
+  assert_eq "$_SBX_RC" 0 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "runs in sandbox sbx-1-abc: it started" || { _sbx_down; return 1; }
+  _sbx_never "restart" || { _sbx_down; return 1; }
+  _sbx_down
+}
+
+# Only its own live sandbox makes an agent a sandboxed one: a receipt naming
+# another agent, or a sandbox that is gone, leaves the host check as it was.
+test_a_sandbox_that_is_not_the_agents_own_leaves_the_host_check() {
+  source "$CEL_ROOT/lib/doctor.sh"
+  _sbx_lane
+  _sbx_set '.agent = "someone-else"'; _sbx_doctor
+  assert_eq "$_SBX_RC" 1 || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  assert_contains "$_SBX_OUT" "widget-night (alpha) is running without its inbox hook" || { _sbx_down; return 1; }
+  _sbx_never "runs in sandbox" || { _sbx_down; return 1; }
+  _sbx_set '.agent = "widget-night" | .state = "destroyed"'
+  assert_contains "$(run_stripped_orchestrators)" "widget-night	alpha	widget	rex/s1/b1	idle	stripped	cel agent start solo --product widget --lane night --workspace alpha --restart	night" || { _sbx_down; return 1; }
+  _sbx_down
+}
+
 # The pane's orchestrator is the omp nearest the shell, not the NEWEST omp
 # under it, which may be one the orchestrator spawned itself; taking that one
 # would call a full launch line stale, missing every item.
