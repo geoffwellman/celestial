@@ -1,6 +1,7 @@
 // The dashboard's writes that act on several PRs at once: Land all approved.
 // It sits behind the same Host and CSRF guard as the decision writes (server.mjs
-// runs security.allow before any route), and it lands only what the page showed:
+// runs security.allow before any route) and the same owner check: a dashboard an
+// agent started lands nothing (agentMarkOf, below). It lands only what the page showed:
 // the page sends each PR's workspace, repo and number from the approved list it
 // read. Each PR is one `cel pr land`, run after the one before, and cel decides
 // whether it lands - approval at its head and green checks - in its own words,
@@ -48,10 +49,19 @@ const parsePrs = (body, known) => {
 };
 
 // `bin` is cel (bin/cel under the plane); `workspaces` lists the known workspace names.
-export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAND_MS }) {
+// The owner's act only: a dashboard an agent started carries that agent's launch
+// marks, and it is refused here as `cel decide` refuses the same process. The marks
+// are the ones cel_agent_marked reads (lib/identity.sh), read from this process's
+// environment, which a dashboard started by an agent inherits.
+const AGENT_MARKS = ['CEL_ROLE', 'CEL_ROLE_FILE', 'CEL_INBOX_ME'];
+export const agentMarkOf = (env) => AGENT_MARKS.find((k) => env[k]) ?? null;
+
+export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method !== 'POST' || url.pathname !== '/api/actions/land-all') return false;
+    const mark = agentMarkOf(env);
+    if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}=${env[mark]}) - nothing landed`); return true; }
     let body;
     try { body = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return true; }
     const prs = parsePrs(body, workspaces());
