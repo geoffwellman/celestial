@@ -69,10 +69,10 @@ const main = async () => {
     };
 
     await send('Page.navigate', { url: base + '/' });
-    out.loaded = await until(`document.querySelector('section[aria-labelledby=products-h] tbody tr')`);
+    out.loaded = await until(`document.querySelector('section[aria-labelledby=home-needs-h] li')`);
     out.title = await ev('document.title');
-    out.products = await ev(`[...document.querySelectorAll('section[aria-labelledby=products-h] tbody th .name')].map((e) => e.textContent)`);
-    out.summary = await ev(`document.querySelector('section[aria-label=Summary]').innerText.replace(/\\s+/g, ' ')`);
+    out.cards = await ev(`[...document.querySelectorAll('.home-card h2')].map((e) => e.textContent)`);
+    out.table = await ev(`document.querySelectorAll('main table').length`);
     out.current = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
     out.inboxCount = await ev(`[...document.querySelectorAll('[aria-label=Screens] a')].find((a) => a.textContent.startsWith('Inbox')).querySelector('.count').textContent`);
     for (const scheme of ['light', 'dark']) {
@@ -95,7 +95,7 @@ const main = async () => {
     out.backlogCurrent = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
     // g then h jumps home, focus on its heading
     await key('g'); await step('h');
-    await until(`document.querySelector('section[aria-labelledby=running-h] tbody tr')`);
+    await until(`document.querySelector('section[aria-labelledby=home-needs-h] li')`);
     // the workspace picker from the keyboard keeps focus where it was
     await ev(`document.querySelector('header.top [role=combobox]').focus()`);
     await step('Enter');
@@ -115,9 +115,6 @@ const main = async () => {
     out.paletteClosed = await until(`!document.querySelector('.palette input')`);
     await ev(`document.querySelector('h1').focus()`);
     await step('Tab');
-    await step('Tab');
-    await step('ArrowRight');
-    out.longLived = await ev(`[...document.querySelectorAll('section[aria-labelledby=running-h] tbody th')].map((e) => e.title)`);
     // the decisions screen on the fixture feed: the list, the selected card,
     // j and Enter from the keyboard, the board, both schemes
     await send('Page.navigate', { url: base + '/decisions' });

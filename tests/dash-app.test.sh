@@ -261,9 +261,9 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .loaded)" "true"
   assert_eq "$(j -c .errors)" "[]"
   assert_eq "$(j .title)" "Celestial"
-  assert_eq "$(j -c .products)" '["widget","gadget"]'
-  assert_contains "$(j .summary)" "Needs you 3 1 urgent, across 2 workspaces"
-  assert_contains "$(j .summary)" "Open PRs 2 1 approved, 1 with changes requested, 1 conflicting"
+  # Home is cards, and only ones with something in them: the asks, the approved PR, the stuck one; no PR table
+  assert_eq "$(j -c '.cards[0:3]')" '["Needs you","Ready to land","Stuck"]'
+  assert_eq "$(j .table)" "0"
   # the rail: Home current, the Inbox count from the decisions waiting, the other counts from the shell feed
   assert_eq "$(j .current)" "Home"
   assert_eq "$(j .inboxCount)" "3"
@@ -273,7 +273,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
   assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
-  assert_eq "$(j -c .walk)" "$(jq -nc '[
+  assert_eq "$(j -c '.walk[0:10]')" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",
     "Tab -> a Home @ /",
@@ -283,12 +283,11 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "Enter -> h1 Backlog @ /backlog",
     "h -> h1 Home @ /",
     "Enter -> option All workspaces @ /",
-    "Enter -> combobox Workspace @ /?ws=alpha",
-    "Tab -> a See what needs you @ /?ws=alpha",
-    "Tab -> radio All agents @ /?ws=alpha",
-    "ArrowRight -> radio Long-lived @ /?ws=alpha"
+    "Enter -> combobox Workspace @ /?ws=alpha"
   ]')"
-  assert_eq "$(j -c .longLived)" '["widget-orch","widget-docs"]'
+  # on Home, Tab from the heading reaches the first card's link to the Inbox
+  assert_contains "$(j '.walk[10]')" "Tab -> a All "
+  assert_contains "$(j '.walk[10]')" " in Inbox @ /?ws=alpha"
   # the decisions screen: the waiting list in answering order, the card with
   # its recommendation checked, j to move, Enter into the choice, the board
   assert_eq "$(j .decisions.loaded)" "true"

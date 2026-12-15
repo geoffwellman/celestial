@@ -5,7 +5,8 @@ The factory screens of `cel dash`, in React on UI SDK (`@ui-sdk/core` and
 serves the build in `dist/` at `/` and at each screen's path (`/pipelines`, `/accounts`,
 `/runs`, `/decisions`, `/backlog`, `/risk`); the classic page stays at `/classic` for one
 release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
-`/api/v2/home`, Decisions `/api/v2/decisions` (every open record of `cel decide
+`/api/v2/home` (Home itself draws only cards with something in them, from that feed and
+the Decisions, Runs, Accounts, shell and since feeds), Decisions `/api/v2/decisions` (every open record of `cel decide
 list --json`, routine notices included for the screen to keep apart, and owner
 to-dos, `todo: true`, shown as their own kind), Risk
 checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl` as

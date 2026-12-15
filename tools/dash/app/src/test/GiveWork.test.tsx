@@ -41,7 +41,7 @@ const ask = () => within(box()).getByRole("textbox", { name: "What you want buil
 test("Give work sits on every screen and its destinations are core and each product with a valid pipeline", async () => {
   const user = userEvent.setup()
   render(<App />)
-  await screen.findByRole("region", { name: "Products" })
+  await screen.findByRole("region", { name: "Products in the rail" })
   await user.click(within(box()).getByRole("combobox", { name: "Where it goes" }))
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent)
   expect(options).toEqual(["Core routes it", "widget pipeline"])

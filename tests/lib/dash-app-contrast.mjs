@@ -75,7 +75,7 @@ const LAND_ALL_OPEN = `(async () => { const wait = (f) => new Promise((r) => { c
   option.click(); })()`;
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
-  { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')` },
+  { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li')` },
   { view: 'decisions', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')` },
   { view: 'decisions-board', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`, opened: `document.querySelector('.board .column')` },
@@ -105,7 +105,7 @@ const VIEWS = [
   { view: 'give-open', path: '/', ready: `document.querySelector('section[aria-label="Give work"] [role=combobox]')`,
     open: `document.querySelector('section[aria-label="Give work"] [role=combobox]').click()`, opened: `document.querySelector('[role=listbox] [role=option]')` },
   // Land all approved: the palette finds it by its words, and its confirm dialog is open (never confirmed)
-  { view: 'land-all', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')`,
+  { view: 'land-all', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li')`,
     open: LAND_ALL_OPEN, opened: `document.querySelector('.action-dialog')`, scope: '.action-dialog' },
   { view: 'accounts', path: '/accounts', ready: `document.querySelector('.ac-pool')` },
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
