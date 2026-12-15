@@ -115,6 +115,8 @@ export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell
   if (since.error) unknown.push("What happened since you last looked could not be read.")
   const settled =
     !!d && !d.loading.length && !!decisions.data && !decisions.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!since.data
+  // quiet is a claim about everything: only once every feed answered and nothing was unreadable
+  const quiet = settled && !unknown.length && !d?.unavailable.length
 
   const cards = {
     needs: asks.length > 0,
@@ -144,7 +146,13 @@ export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell
       {d ? (
         <>
           {!any && (
-            <p className="empty">{settled ? "Nothing needs you, nothing is stuck or at risk, and nothing is running." : "Reading the box."}</p>
+            <p className="empty">
+              {quiet
+                ? "Nothing needs you, nothing is stuck or at risk, and nothing is running."
+                : settled
+                  ? "Nothing to show from what could be read; what could not be read is named above."
+                  : "Reading the box."}
+            </p>
           )}
           <div className="grid home-cards">
             {cards.needs && (

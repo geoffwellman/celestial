@@ -120,6 +120,22 @@ test("a card with nothing in it is not shown, and a quiet box says so only once 
   expect(await screen.findByText("Nothing needs you, nothing is stuck or at risk, and nothing is running.", undefined, { timeout: 3000 })).toBeInTheDocument()
 })
 
+test.each([
+  { name: "the PR lists", over: { unavailable: ["prs"] }, items: [] as unknown[] | null },
+  { name: "the agent roster", over: { unavailable: ["agents"] }, items: [] as unknown[] | null },
+  { name: "one repo's PRs", over: { unavailable: ["prs:widget"] }, items: [] as unknown[] | null },
+  { name: "the decisions list", over: {}, items: null },
+])("$name unavailable on an otherwise empty box reads as unknown, never calm", async ({ over, items }) => {
+  feed = home({ prs: [], agents: [], usage: null, needsYou: { total: 0, urgent: 0, by: [] }, ...over } as Partial<Home>)
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  since = sinceFeed({ items: [] })
+  decisions = decisionsFeed({ items: items as never })
+  runs = runsFeed({ runs: [] })
+  render(<App />)
+  expect(await screen.findByText("Nothing to show from what could be read; what could not be read is named above.", undefined, { timeout: 3000 })).toBeInTheDocument()
+  expect(screen.queryByText(/Nothing needs you, nothing is stuck/)).toBeNull()
+})
+
 test("Land all opens the dialog for the approved PRs, and Land for the one", async () => {
   const user = userEvent.setup()
   await ready()
