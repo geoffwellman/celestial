@@ -190,8 +190,9 @@ test_v2_news_lists_what_happened_newest_first_and_counts_what_is_new() {
   assert_eq "$(printf '%s' "$n" | jq -c '[.items[].kind] | unique')" '["added","ask","incident","landed"]'
   assert_eq "$(printf '%s' "$n" | jq -c '[.items[].ts] == ([.items[].ts] | sort | reverse)')" "true"
   assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "added") | [.product, .item]')" '["widget","b1"]'
-  assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "landed") | [.repo, .number]')" '["widget",6]'
-  assert_eq "$(printf '%s' "$n" | jq '.new == (.items | length)')" "true"
+  # every merge is listed, newest first; only what happened after the mark counts as new: #6 merged 25 h ago
+  assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "landed") | [.repo, .number]')" "$(printf '%s\n%s' '["widget",7]' '["widget",6]')"
+  assert_eq "$(printf '%s' "$n" | jq -c '.seen as $s | [.new > 0, .new == ([.items[] | select(.ts > $s)] | length), [.items[] | select(.number == 6) | .ts > $s]]')" '[true,true,[false]]'
   # a browser that looked a minute ago has only the newest row left to see
   assert_eq "$(_v2_get "$(_v2_url "news?ws=alpha&at=$(_v2_ago 60)")" | jq '.new')" "0"
   _v2_down

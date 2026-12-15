@@ -95,7 +95,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
       [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
-      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s"; _da_down; return 1; }
+      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s unseen: $(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s) | .unseen' "$T/c.json")"; _da_down; return 1; }
       [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
     done
   done
