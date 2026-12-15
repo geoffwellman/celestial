@@ -71,13 +71,23 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_down
 }
 
+# THE FULL VIEW PASS (dash-app-contrast.mjs over all 25 views, both schemes), in two halves: one node run each, merged into
+# one output. A whole pass runs past the suite's per-test wall limit under load, and every view is still measured.
+_da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
+  local out="$1" a b; shift
+  a="home,decisions,decisions-board,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
+  b="accounts,accounts-apply,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
+  env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
+  env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
+  jq -s '{views: (map(.views) | add), errors: (map(.errors) | add)}' "$out.1" "$out.2" > "$out"
+}
 # Every screen, and each with its board, drawer, run or tab open, in light and
 # dark, as painted in a real browser: text 4.5:1, control edges, focus
 # indicators, state fills and graphics 3:1 (tests/lib/dash-contrast.mjs).
 test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
+  _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
   for v in home decisions decisions-board backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
@@ -136,7 +146,7 @@ test_dash_app_contrast_recovers_after_two_lost_keys() {
 test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/n.json"
+  _da_contrast_pass "$T/n.json" CONTRAST_DROP_KEYS=3
   assert_eq "$(jq -c .errors "$T/n.json")" "[]" || { _da_down; return 1; }
   local bad
   bad="$(jq -c '[.views[] | select(.error != "keyboard mode not set")
@@ -262,7 +272,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .backlogCurrent)" "Backlog 4"
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
-  assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Start a run"],"",true]'
+  assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
   assert_eq "$(j -c .walk)" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",

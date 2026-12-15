@@ -1,18 +1,1 @@
-{
-  "at": "2026-12-08T10:00:00.000Z",
-  "ws": "all",
-  "counts": {
-    "runs": 3,
-    "backlog": 4,
-    "risk": 2
-  },
-  "box": {
-    "host": "box",
-    "load": 1.5,
-    "cores": 8,
-    "ram_pct": 42,
-    "sandboxes": 1,
-    "spend_usd": 3.2
-  },
-  "loading": []
-}
+{"at":"2026-12-08T10:00:00.000Z","ws":"all","counts":{"runs":3,"backlog":4,"risk":2},"box":{"host":"box","load":1.5,"cores":8,"ram_pct":42,"sandboxes":1,"spend_usd":3.2},"loading":[],"ages":{"runs":null,"backlog":null,"risk":null}}
