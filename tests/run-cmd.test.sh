@@ -4550,6 +4550,8 @@ test_skills_view_a_direct_launch_of_a_repo_is_its_products_view() {
   local out
   out="$(_skv_run direct-repo)" || { echo "$out"; _ws_gateway_clean; return 1; }
   _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  # and its role file is the product's direct role file
+  assert_contains "$out" "$T/.cel/products/bundle/role-direct.md" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
 # A direct launch in a solo product's repo (its agent's pane beside the solo agent)
@@ -4616,6 +4618,7 @@ test_skills_view_a_launch_with_no_known_product_keeps_the_workspace_set() {
   local out
   out="$(cd "$T" && cmd_run --repo nosuch --dry-run 2>&1)" || { echo "$out"; _ws_gateway_clean; return 1; }
   _skv_only "$out" "$T/.cel/skills" || { _ws_gateway_clean; return 1; }
+  assert_contains "$out" "$T/.cel/role-direct.md" || { _ws_gateway_clean; return 1; }
   out="$(cd "$T" && cmd_run --product nosuch --repo widget --dry-run 2>&1)" || { echo "$out"; _ws_gateway_clean; return 1; }
   _skv_only "$out" "$T/.cel/skills" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean

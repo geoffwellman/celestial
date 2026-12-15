@@ -3966,7 +3966,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # (_run_workspace_skills) and its role file follow it. --product names it; else
   # the product its --repo is in. A reviewer is always its repo's product, whatever
   # --product says, and a team member has its product from its row (above). A
-  # launch that names neither keeps none, so it gets the workspace's own set.
+  # repo no product declares names itself here (ws_product_of_repo); that product
+  # is undeclared, so the launch's skills and role file are the workspace's own.
   if [ -n "$repo" ] && { [ "$role" = reviewer ] || [ -z "$product" ]; }; then
     product="$(ws_product_of_repo "$wsdir" "$repo")"
   fi
