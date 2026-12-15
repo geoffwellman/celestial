@@ -116,9 +116,14 @@ skills are linked disabled and a launch enables its own by name, so no codex age
 of another workspace or product is enabled. A runtime that cannot scope a launch's
 skills refuses the launch, as before. Box skills are read by omp from its own
 managed folder, so no launch names them.
-A launch's product is the one `--product` names, else the one its `--repo` is in: a
-direct launch of a product's repo is one of that product's agents. A launch that names
-a repo or a product the workspace does not declare gets the workspace's set alone.
+A launch's product is the one `--product` names, else the declared product that lists its
+`--repo`: a direct launch of a product's repo is one of that product's agents. A `--product`
+given with a `--repo` it does not list is refused, and nothing starts. A repo that no declared
+product lists is its own product, unless a declared product of its name does not list it: then
+the repo is in no product, its launch gets the workspace's set alone, and an orchestrator or
+lead for it is refused. A product that lists no `repos:` owns the repo of its name. A reviewer
+is always its repo's product. A launch that names a repo or a product the workspace does not
+declare gets the workspace's set alone.
 
 ## Vendored skills
 

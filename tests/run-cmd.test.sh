@@ -4472,6 +4472,12 @@ _skv_skill() { # <folder> <name>
   mkdir -p "$1"
   printf -- '---\nname: %s\ndescription: %s skill.\n---\nbody\n' "$2" "$2" > "$1/SKILL.md"
 }
+
+# An undeclared repo, added to the products workspace's repos, with its checkout.
+_skv_repo() { # <name>
+  sed -i "s/^repos:\$/repos:\n  - name: $1\n    url: git@github.com:someone\/$1.git\n    prefix: UN\n    gate: bun test/" "$T/workspace.yaml"
+  mkdir -p "$T/repos/$1"
+}
 _skv_products() { # the products workspace in $T, its skills and their views
   cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T/"
   mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone"
@@ -4526,6 +4532,15 @@ _skv_kind() { # <kind>
     reviewer-shared)    cmd_run reviewer --repo widget --pr 12 --shared reviewer --session-backend rex --dry-run ;;
     reviewer-shared-qa) cmd_run reviewer --repo widget --pr 12 --shared qa --qa browser --session-backend rex --dry-run ;;
     member)             cmd_run member --team login --member "$ALIAS" --dry-run ;;
+    direct-mismatch)        cmd_run --product bundle --repo lone --dry-run ;;
+    orchestrator-mismatch)  cmd_run orchestrator --product bundle --repo lone --dry-run ;;
+    lead-mismatch)          cmd_run lead --product bundle --repo lone --dry-run ;;
+    direct-matching)        cmd_run --product bundle --repo gadget --dry-run ;;
+    orchestrator-matching)  cmd_run orchestrator --product bundle --repo gadget --dry-run ;;
+    direct-same-name)       cmd_run --repo bundle --dry-run ;;
+    reviewer-same-name)     cmd_run reviewer --repo bundle --pr 12 --dry-run ;;
+    orchestrator-same-name) cmd_run orchestrator --repo bundle --dry-run ;;
+    direct-alpha)           cmd_run --repo alpha --dry-run ;;
   esac
 }
 _skv_run() { ( cd "$T" && _skv_kind "$1" ) 2>&1; } # <kind> -> its dry run; its status is the launch's
@@ -4623,6 +4638,89 @@ test_skills_view_a_launch_with_no_known_product_keeps_the_workspace_set() {
   _skv_only "$out" "$T/.cel/skills" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
+# --product names a product, and a --repo that product does not list is refused before
+# anything starts: the product's skills would reach that repo's checkout. The refusal
+# names the product's repos. A reviewer is its repo's product whatever --product says,
+# so it is not refused here.
+test_skills_view_a_product_refuses_a_repo_it_does_not_list() {
+  _skv_fixture
+  local k out
+  for k in direct-mismatch orchestrator-mismatch lead-mismatch; do
+    out="$(_skv_run "$k")" && { echo "$k launched under bundle: $out"; _ws_gateway_clean; return 1; }
+    assert_contains "$out" "lone is not one of bundle's repos (widget, gadget)" \
+      || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+  done
+  # The same refusal for a real launch, which must start nothing: no agent, no pane.
+  local log="$T/herdr.log"
+  : > "$log"
+  herdr() { printf '%s\n' "$*" >> "$log"; case "$1 $2" in "agent list") printf '{"result":{"agents":[]}}' ;; *) : ;; esac; }
+  out="$(cd "$T" && _cmd_run_in_subshell --product bundle --repo lone 2>&1)" \
+    && { echo "a real direct launch under bundle started: $out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "lone is not one of bundle's repos (widget, gadget)" \
+    || { _ws_gateway_clean; return 1; }
+  grep -Eq '^(agent|tab|pane) ' "$log" \
+    && { echo "a refused launch reached herdr: $(cat "$log")"; _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# An undeclared repo named like a declared product, which that product does not list, is
+# in no product: its direct launch and its reviewer get the workspace's set alone (not
+# bundle's), and an orchestrator, which has no product to be the agent of, is refused.
+test_skills_view_an_unlisted_repo_named_like_a_product_is_in_no_product() {
+  _skv_fixture; _skv_repo bundle
+  local out
+  out="$(_skv_run direct-same-name)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/skills" || { echo "direct"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "$T/.cel/role-direct.md" || { _ws_gateway_clean; return 1; }
+  out="$(_skv_run reviewer-same-name)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/skills" || { echo "reviewer"; _ws_gateway_clean; return 1; }
+  out="$(_skv_run orchestrator-same-name)" && { echo "an orchestrator for bundle's name launched: $out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "bundle is in no product" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# A matching --product and --repo still launches with the product's view.
+test_skills_view_a_matching_product_and_repo_keeps_the_products_view() {
+  _skv_fixture; _skv_solo
+  local k out
+  for k in direct-matching orchestrator-matching; do
+    out="$(_skv_run "$k")" || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+    _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { echo "$k"; _ws_gateway_clean; return 1; }
+  done
+  _ws_gateway_clean
+}
+# A repo no declared product lists is its own implicit product: its launch names that
+# product's view (lone's own skill). Unchanged by the product rules.
+test_skills_view_an_unlisted_repo_is_its_own_implicit_product() {
+  _skv_fixture
+  local out
+  out="$(_skv_run direct-lone)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/lone/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# A workspace with no products: each repo is its own implicit product with no skills of
+# its own, so its launch names the workspace's set. Unchanged by the product rules.
+test_skills_view_a_workspace_with_no_declared_products_names_its_own_set() {
+  _ws
+  _skv_skill "$T/skills/ws-shared" ws-shared
+  ws_link_vendored_skills "$T" >/dev/null 2>&1
+  local out
+  out="$(cd "$T" && cmd_run --repo widget --dry-run 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "$T/.cel/skills" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "$T/.cel/role-direct.md" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A declared product that lists no repos owns the repo named after it (ws_product_repos):
+# that is its own repo, so its launch names its view. The line the same-name rule keeps.
+test_skills_view_a_product_that_lists_no_repos_owns_the_repo_named_after_it() {
+  _skv_fixture; _skv_repo alpha
+  sed -i 's/^products:$/products:\n  - name: alpha/' "$T/workspace.yaml"
+  _skv_skill "$T/.cel/products/alpha/skills/alpha-only" alpha-only
+  ws_link_vendored_skills "$T" >/dev/null 2>&1
+  local out
+  out="$(_skv_run direct-alpha)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "$T/.cel/products/alpha/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+
 # The Skills screen's Loaded by (cel skills list --json) against the launch dry runs,
 # for every kind of launch and every skill: a view carries a skill exactly when Loaded
 # by claims the launch. A product's skill is loaded by its product's agents (every kind
