@@ -1,12 +1,64 @@
 @layer ui-sdk;
 @import "@ui-sdk/core/web.css";
 
+/* THE THEME: the mock's palette, type and spacing on UI SDK's tokens. Dark is the default; a light scheme
+   (prefers-color-scheme: light) keeps the same layout in a palette that passes the same contrast checks. */
 :root {
-  --working: light-dark(oklch(0.5 0.16 252), oklch(0.72 0.14 252));
-  --blocked: light-dark(oklch(0.55 0.13 70), oklch(0.8 0.14 80));
-  --down: var(--ui-destructive);
+  color-scheme: dark;
+  --ui-background: #0f1115;
+  --ui-foreground: #e6e8eb;
+  --ui-muted: #1e232b;
+  --ui-muted-foreground: #8b93a0;
+  --ui-border: #2a3039;
+  --ui-input: #6b7480;
+  --ui-primary: #7c9cff;
+  --ui-primary-foreground: #0b0d12;
+  --ui-destructive: #ef6b6b;
+  --ui-ring: #7c9cff;
+  --ui-ring-border: #8b93a0;
+  --ui-radius: 8px;
+  --ui-spacing: 0.25rem;
+  --ui-font-size: 14px;
+  --ui-line-height: 1.45;
+  --ui-font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --rail: #14171d;
+  --panel: #181c23;
+  --panel2: #1e232b;
+  --accent: #7c9cff;
+  --ok: #4fbf8a;
+  --warn: #e3b341;
+  --bad: #ef6b6b;
+  --info: #5fb8d9;
+  --working: var(--ok);
+  --blocked: var(--warn);
+  --down: var(--bad);
   --idle: var(--ui-muted-foreground);
-  --side: 13rem;
+  --side: 14.5rem;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --ui-background: #f6f7f9;
+    --ui-foreground: #14171d;
+    --ui-muted: #e9ecf1;
+    --ui-muted-foreground: #566070;
+    --ui-border: #d5dae2;
+    --ui-input: #7a8494;
+    --ui-primary: #2f55d4;
+    --ui-primary-foreground: #ffffff;
+    --ui-destructive: #b42a2a;
+    --ui-ring: #2f55d4;
+    --ui-ring-border: #566070;
+    --rail: #eceef2;
+    --panel: #ffffff;
+    --panel2: #f0f2f5;
+    --accent: #2f55d4;
+    --ok: #17784a;
+    --warn: #7a5a00;
+    --bad: #b42a2a;
+    --info: #186a85;
+  }
 }
 
 * {
@@ -76,8 +128,8 @@ a {
 .top {
   display: flex;
   align-items: center;
-  gap: calc(var(--ui-spacing) * 3);
-  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 4);
+  gap: 10px;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--ui-border);
 }
 
@@ -93,15 +145,92 @@ a {
 }
 
 .top .update {
-  padding: 2px 8px;
-  border: 1px solid var(--blocked);
-  color: var(--ui-foreground);
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
+  color: var(--warn);
+  font-size: 0.75rem;
 }
 
 .top .build {
   color: var(--ui-muted-foreground);
   font-family: var(--ui-font-mono);
   font-size: 0.75rem;
+}
+
+/* Give work: the one composer in the top bar, a single rounded bar as in the mock */
+.give {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+}
+
+.give-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.give-title {
+  color: var(--ui-muted-foreground);
+  white-space: nowrap;
+}
+
+.give-form [data-slot="input"] {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+}
+
+.give-form [data-slot="select-trigger"] {
+  min-width: 0;
+  height: auto;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  color: var(--ui-muted-foreground);
+  white-space: nowrap;
+}
+
+.give > .meta:not(:empty) {
+  position: absolute;
+  top: 100%;
+  inset-inline-start: 0;
+  z-index: 6;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: var(--ui-radius);
+  background: var(--panel);
+  color: var(--ui-foreground);
+}
+
+/* Buttons: the mock's raised button with an edge that turns accent on hover; a .primary button is the accent solid */
+[data-slot="button"] {
+  height: 1.75rem;
+  padding-inline: 10px;
+  border-radius: var(--ui-radius);
+  background: var(--ui-muted);
+  font-weight: 500;
+}
+
+[data-slot="button"]:hover:not([data-disabled]) {
+  border-color: var(--accent);
+}
+
+[data-slot="button"].primary,
+[data-slot="button"][data-variant="solid"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ui-primary-foreground);
+  font-weight: 600;
 }
 
 .body {
@@ -150,8 +279,9 @@ a {
 .rail {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--ui-spacing) * 2);
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 2);
+  gap: 4px;
+  padding: 12px 10px;
+  background: var(--rail);
   border-inline-end: 1px solid var(--ui-border);
   min-width: 0;
 }
@@ -159,18 +289,19 @@ a {
 .rail .brand {
   display: flex;
   align-items: center;
-  gap: calc(var(--ui-spacing) * 2);
-  padding: 0 calc(var(--ui-spacing) * 2);
+  gap: 8px;
+  padding: 4px 8px 10px;
   font-size: 1rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 
 .rail .brand i {
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.625rem;
+  height: 0.625rem;
   border-radius: 50%;
-  background: var(--working);
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
 }
 
 .rail .search {
@@ -178,9 +309,10 @@ a {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 4px calc(var(--ui-spacing) * 2);
+  padding: 6px 8px;
   border: 1px solid var(--ui-input);
-  background: transparent;
+  border-radius: var(--ui-radius);
+  background: var(--panel);
   color: var(--ui-muted-foreground);
   font: inherit;
   text-align: start;
@@ -216,38 +348,42 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   width: 100%;
   height: auto;
-  padding: 6px calc(var(--ui-spacing) * 2);
-  margin-inline-end: -1px;
+  padding: 6px 8px;
   border: 0;
-  border-inline-end: 2px solid transparent;
+  border-radius: var(--ui-radius);
   background: transparent;
-  color: var(--ui-muted-foreground);
+  color: color-mix(in oklab, var(--ui-foreground) 80%, var(--ui-background));
   font-weight: 400;
   text-decoration: none;
 }
 
 .rail .navlink:hover {
   color: var(--ui-foreground);
-  background: var(--ui-muted);
+  background: var(--panel);
 }
 
 .rail .navlink[data-current] {
-  border-inline-end-color: var(--ui-foreground);
   background: var(--ui-muted);
   color: var(--ui-foreground);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .rail .count {
   min-width: 1.25rem;
-  padding: 0 4px;
-  border: 1px solid var(--ui-foreground);
+  padding: 0 6px;
+  border-radius: 10px;
   text-align: center;
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  color: var(--ui-foreground);
+  color: var(--ui-muted-foreground);
+}
+
+.rail .count.hot {
+  background: var(--bad);
+  color: var(--ui-background);
 }
 
 .rail-products h2,
@@ -270,11 +406,10 @@ a {
 .rail .prod {
   display: flex;
   align-items: center;
-  gap: calc(var(--ui-spacing) * 2);
-  padding: 4px calc(var(--ui-spacing) * 2);
-  margin-inline-end: -1px;
-  border-inline-end: 2px solid transparent;
-  color: var(--ui-foreground);
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--ui-radius);
+  color: color-mix(in oklab, var(--ui-foreground) 80%, var(--ui-background));
   text-decoration: none;
 }
 
@@ -282,11 +417,9 @@ a {
   background: var(--ui-muted);
 }
 
-/* the open product's page, marked as the rail marks the current page: the bar is what tells it apart */
 .rail .prod[aria-current="page"] {
-  border-inline-end-color: var(--ui-foreground);
   background: var(--ui-muted);
-  font-weight: 600;
+  color: var(--ui-foreground);
 }
 
 .rail .prod .name {
@@ -320,9 +453,10 @@ a {
 }
 
 .host {
-  margin: calc(var(--ui-spacing) * 5) calc(var(--ui-spacing) * 4) 0;
-  padding: calc(var(--ui-spacing) * 3);
+  margin: auto 0 0;
+  padding: 8px;
   border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
   color: var(--ui-muted-foreground);
   font-size: 0.75rem;
 }
@@ -427,7 +561,9 @@ h1:focus-visible {
 }
 
 .panel {
+  background: var(--panel);
   border: 1px solid var(--ui-border);
+  border-radius: 10px;
   min-width: 0;
   overflow-x: auto;
 }
@@ -815,9 +951,11 @@ td.meta {
 .card {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--ui-spacing) * 4);
-  padding: calc(var(--ui-spacing) * 5);
-  border: 1px solid var(--ui-foreground);
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
   min-width: 0;
 }
 
@@ -839,7 +977,7 @@ td.meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: calc(var(--ui-spacing) * 2);
+  gap: 8px;
   color: var(--ui-muted-foreground);
   font-size: 0.75rem;
 }
@@ -854,16 +992,18 @@ td.meta {
 }
 
 .tag {
-  padding: 0 6px;
-  border: 1px solid var(--ui-input);
-  color: var(--ui-foreground);
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--panel2);
+  color: var(--ui-muted-foreground);
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
 .tag[data-urgency="urgent"],
 .tag[data-urgency="blocks"] {
-  border-color: var(--down);
-  color: var(--down);
+  background: color-mix(in oklab, var(--bad) 22%, var(--ui-background));
+  color: var(--bad);
 }
 
 /* an owner to-do: his to do, no choice in it */
@@ -2967,7 +3107,7 @@ td.meta {
 /* Home: only the cards that have something in them */
 .home-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
   gap: calc(var(--ui-spacing) * 4);
   align-items: start;
 }
@@ -2975,13 +3115,13 @@ td.meta {
 .home-card .card-head h2 {
   margin: 0;
   color: var(--ui-foreground);
-  font-size: 1rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
 }
 
 .home-card .rows {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--ui-spacing) * 3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2989,10 +3129,38 @@ td.meta {
 
 .home-card .rows > li {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: calc(var(--ui-spacing) * 2);
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--ui-border);
+}
+
+.home-card .rows > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.home-card .rows > li > :first-child:not([data-slot="button"]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-card .rows > li > .meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-card .rows .meta {
+  display: inline;
+  margin-inline-start: 6px;
 }
 
 .home-card .urgent {

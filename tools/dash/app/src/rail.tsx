@@ -22,6 +22,7 @@ interface Page {
   current: boolean
   count?: number | null
   age?: number | null
+  hot?: boolean
 }
 
 // Skills and Accounts are the Settings group until its own screen exists.
@@ -43,7 +44,7 @@ function Pages({ label, pages, done }: { label: string; pages: Page[]; done: () 
             >
               {p.label}{" "}
               {p.count !== undefined && (
-                <span className="count">
+                <span className={p.hot ? "count hot" : "count"}>
                   {p.count ?? "?"}
                   {p.age != null && ` · ${ageShort(p.age)}`}
                 </span>
@@ -117,7 +118,7 @@ export function Rail({
   const risk = path === RISK_CHECKS.path
   const pages: Page[] = [
     { label: "Home", href: hrefFor("/", ws), current: path === "/" },
-    { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null },
+    { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null, hot: (home?.needsYou?.total ?? 0) > 0 },
     { label: "Activity", href: hrefFor("/activity", ws), current: path === "/activity", count: unseen === 0 ? undefined : unseen },
     { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
     { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },

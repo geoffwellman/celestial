@@ -155,7 +155,7 @@ function Shell() {
                 ))}
               </SelectContent>
             </Select>
-            <span className="spacer" />
+            <GiveWork ws={ws} input={give} />
             {update && <span className="update">{update}</span>}
             {build && (
               <span className="build" title="The plane build this dashboard runs">
@@ -165,7 +165,6 @@ function Shell() {
             <Button render={<a href="/classic" />}>Classic dashboard</Button>
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />
-          <GiveWork ws={ws} input={give} />
           <main id="main" ref={main}>
             {path === "/pipelines" ? (
               <PipelinesRedirect ws={ws} />
