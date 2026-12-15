@@ -15,7 +15,7 @@ import { useMemo, useState } from "react"
 import type { Home } from "./api"
 import type { BacklogFeed } from "./backlog"
 import { DONE_STATUSES, itemKey } from "./backlog"
-import { SCREENS, hrefFor, navigate } from "./router"
+import { PRODUCT_PATH, SCREENS, hrefFor, navigate } from "./router"
 import { usePoll } from "./runs"
 
 // words a screen answers to besides its name, so the rail's and the palette's names meet
@@ -44,17 +44,18 @@ export function rank(closed: ReadonlySet<string>) {
 
 // Runs the palette's value for the page it is in: `page:<path>`, `product:<ws>/<name>`,
 // `item:<ws>/<product>/<id>`, `pr:<url>`, `agent:<ws>/<name>`, `action:<name>`.
-function run(value: string, ws: string) {
+function run(value: string, ws: string, onAction: (action: "give" | "land") => void) {
   const cut = value.indexOf(":")
   const kind = value.slice(0, cut)
   const rest = value.slice(cut + 1)
   const slash = rest.indexOf("/")
   if (kind === "page") navigate(hrefFor(rest, ws))
-  else if (kind === "product") navigate(hrefFor("/", rest.slice(0, slash)))
+  else if (kind === "product") navigate(hrefFor(PRODUCT_PATH, ws, { product: rest }))
   else if (kind === "item") navigate(hrefFor("/backlog", rest.slice(0, slash), { item: rest }))
   else if (kind === "agent") navigate(hrefFor("/", rest.slice(0, slash)))
   else if (kind === "pr") window.open(rest, "_blank", "noopener")
-  else if (kind === "action" && rest === "start") navigate(hrefFor("/pipelines", ws))
+  else if (kind === "action" && rest === "give") onAction("give")
+  else if (kind === "action" && rest === "land") onAction("land")
   else if (kind === "action" && rest === "talk") navigate(hrefFor("/talk", ws))
 }
 
@@ -81,7 +82,7 @@ function Commands({ items }: { items: CommandData }) {
 // Search and actions, opened with ⌘K from the rail's search field. Pages,
 // products, PRs and agents come from the home feed the page already reads;
 // backlog items are read when the palette opens.
-export function Palette({ ws, home }: { ws: string; home: Home | null }) {
+export function Palette({ ws, home, onAction }: { ws: string; home: Home | null; onAction: (action: "give" | "land") => void }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   // Closing empties the search first and closes a moment later, so the list draws once with no search
@@ -121,7 +122,8 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
       keywords: [a.product ?? a.ws, a.role, a.status],
     }))
     const actions = [
-      { value: "action:start", label: "Start a run", keywords: ["run", "pipeline", "start"] },
+      { value: "action:give", label: "Give work", keywords: ["give", "work", "start", "run", "task", "pipeline"] },
+      { value: "action:land", label: "Land all approved", keywords: ["land", "merge", "approved", "pr"] },
       { value: "action:talk", label: "Talk to an agent", keywords: ["talk", "voice", "agent"] },
     ]
     return [
@@ -150,7 +152,7 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
           onQueryChange={setQuery}
           onAction={(value) => {
             close()
-            run(value, ws)
+            run(value, ws, onAction)
           }}
         >
           <CommandInput aria-label="Search pages, products, items, PRs and agents" placeholder="Go to, search, or do…" />

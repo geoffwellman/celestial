@@ -311,26 +311,26 @@ test("a talk goes on while he moves between screens, back and forward: one grant
   await live(user)
   act(() => events!.heard("owner", "Said on the Talk screen."))
 
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   // the voice still talks and the microphone still listens
   act(() => {
-    events!.heard("model", "Heard on the Pipelines screen.")
+    events!.heard("model", "Heard on the Backlog screen.")
     micChunk!(new Int16Array([3, 4]).buffer)
   })
   expect(sent.length).toBe(1)
 
   await goTo(user, "Runs")
   act(() => events!.heard("owner", "Said on the Runs screen."))
-  await traverse(() => history.back(), "/pipelines")
+  await traverse(() => history.back(), "/backlog")
   await traverse(() => history.back(), "/talk")
-  await traverse(() => history.forward(), "/pipelines")
+  await traverse(() => history.forward(), "/backlog")
   act(() => events!.heard("model", "Heard after going back and forward."))
   await traverse(() => history.back(), "/talk")
 
   await screen.findByRole("region", { name: "Transcript" })
   expect(said()).toEqual([
     "You Said on the Talk screen.",
-    "Lead's voice Heard on the Pipelines screen.",
+    "Lead's voice Heard on the Backlog screen.",
     "You Said on the Runs screen.",
     "Lead's voice Heard after going back and forward.",
   ])
@@ -351,7 +351,7 @@ test("the session control is on every screen while a talk is open: who it is wit
   await live(user)
   expect(within(screen.getByRole("region", { name: "Talk session" })).getByRole("status")).toHaveTextContent("Listening: talking with widget-lead's voice")
 
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   const bar = screen.getByRole("region", { name: "Talk session" })
   expect(bar).toHaveTextContent("Talk with widget-lead")
   expect(bar).toHaveTextContent("Microphone on")
@@ -505,7 +505,7 @@ test("what the agent says into a live talk is put to its voice once, in order, o
   toolDrafts = handedOff
   await handOff()
   expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("Sent to core during the talk.")
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   session = openTalk([])
   await look()
   expect([reads, spoke]).toEqual([1, []])
@@ -581,7 +581,7 @@ test("what is put to the voice never enters the transcript the page keeps and se
   act(() => events!.resumable("handle-1"))
   const carried = (url: string) => posts.findLast((p) => p.url === url)!.body
   // on another screen its started line, a holding line and an answer that holds a yes are put to the voice
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   const yes: News = { ...answer, text: "Yes, go ahead, send it.", say: 'NOTICE core has answered: "Yes, go ahead, send it."' }
   session = openTalk([working, holding, yes], { to: "lead" })
   await look()
@@ -844,7 +844,7 @@ test("a talk that runs out of time while he is on another screen says so there u
   const user = userEvent.setup()
   await live(user)
   act(() => events!.heard("owner", "Still talking."))
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   const at = later.mock.calls.findIndex(([, ms]) => ms === 600000)
   expect(at).toBeGreaterThanOrEqual(0)
   await act(async () => (later.mock.calls[at][0] as () => void)())
@@ -945,7 +945,7 @@ test("a talk granted for a voice this build cannot open is ended at once, with t
 test("an agent can find the session control on another screen and end the talk", async () => {
   const user = userEvent.setup()
   await live(user)
-  await goTo(user, "Pipelines")
+  await goTo(user, "Backlog")
   const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
   for (const label of ["Open Talk", "End talk with widget-lead"]) expect(labels).toContain(label)
   const result = await agent.act({ steps: [{ ref: "End talk with widget-lead", action: "press" }] })

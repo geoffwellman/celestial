@@ -1,0 +1,152 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, expect, test, vi } from "vitest"
+import type { Home } from "../api"
+import { App } from "../App"
+import { backlogFeed, decisionsFeed, home, pipeline, pipelineFile, pipelinesFeed, runsFeed, shellFeed } from "./fixture"
+import { openFromPalette } from "./palette-open"
+
+let feed: Home = home()
+const asked: string[] = []
+
+const gadgetFile = () =>
+  pipelineFile({
+    ws: "beta",
+    product: "gadget",
+    file: "/ws/beta/.cel/pipelines/gadget.yaml",
+    text: null,
+    valid: false,
+    pipeline: null,
+    problems: [{ field: "(file)", reason: "does not exist: a product without a pipeline file has no pipeline" }],
+    example: { text: "pipeline: celestial\nversion: 1\n", pipeline: pipeline({ product: "celestial" }) },
+  })
+
+beforeEach(() => {
+  feed = home()
+  asked.length = 0
+  history.replaceState(null, "", "/")
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const u = String(url)
+      if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (u.startsWith("/api/v2/accounts") || u.startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
+      asked.push(u)
+      if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
+      if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
+      if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
+      if (u.startsWith("/api/v2/pipeline?")) return Response.json(u.includes("product=gadget") ? gadgetFile() : pipelineFile())
+      if (u.startsWith("/api/v2/runs?")) return Response.json(runsFeed())
+      return Response.json(feed)
+    })
+  )
+})
+
+const openProduct = async (product: string, tab?: string) => {
+  history.replaceState(null, "", `/product?product=${encodeURIComponent(product)}${tab ? `&tab=${tab}` : ""}`)
+  render(<App />)
+  return screen.findByRole("heading", { level: 1 })
+}
+
+test("a product's page opens on Overview: what waits on the owner, building now and ready to land, for that product only", async () => {
+  await openProduct("alpha/widget")
+  expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+  const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
+  expect(within(needs).getByRole("link", { name: "widget#31: migration renames a column" })).toBeInTheDocument()
+  expect(within(needs).queryByText("Pick a release name")).toBeNull()
+  expect(await screen.findByText(/Sign-in remembers the last workspace/)).toBeInTheDocument()
+  expect(screen.getByRole("heading", { name: "Ready to land" }).closest("section")).toHaveTextContent("widget#7 Add the widget")
+})
+
+test("the Overview of a product with nothing building says so, and shows the other product's asks only on its own page", async () => {
+  await openProduct("beta/gadget")
+  const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
+  expect(await within(needs).findByRole("link", { name: "Pick a release name" })).toBeInTheDocument()
+  expect(within(needs).queryByText("widget#31: migration renames a column")).toBeNull()
+  expect(screen.getByRole("heading", { name: "Building now" }).closest("section")).toHaveTextContent("No item of gadget's backlog is building.")
+  expect(screen.getByRole("heading", { name: "Ready to land" }).closest("section")).toHaveTextContent("No PR of gadget is approved at its head.")
+})
+
+test("the Backlog tab lists only this product's items, with no product picker", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  await user.click(screen.getByRole("tab", { name: "Backlog" }))
+  expect(location.search).toBe("?product=alpha%2Fwidget&tab=backlog")
+  expect(await screen.findByText("Sign-in remembers the last workspace")).toBeInTheDocument()
+  expect(screen.queryByText("Offline queue for uploads")).toBeNull()
+  expect(screen.queryByRole("combobox", { name: "Product" })).toBeNull()
+})
+
+test("the Runs tab shows this product's runs and asks for its own workspace's", async () => {
+  await openProduct("alpha/widget", "runs")
+  expect(await screen.findByRole("option", { name: /261208-091000-c3d4/ })).toBeInTheDocument()
+  expect(asked).toContain("/api/v2/runs?ws=alpha")
+  expect(screen.queryByRole("region", { name: "Shared agents" })).toBeNull()
+})
+
+test("the Runs tab of a product with no run says so, and shows no run of another product", async () => {
+  await openProduct("beta/gadget", "runs")
+  expect(await screen.findByText(/No runs yet\./)).toBeInTheDocument()
+  expect(screen.queryByRole("option", { name: /261208-091000-c3d4/ })).toBeNull()
+})
+
+test("the Pull requests tab lists this product's PRs with their review", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  await user.click(screen.getByRole("tab", { name: "Pull requests" }))
+  const table = await screen.findByRole("table", { name: "Pull requests" })
+  expect(within(table).getByRole("row", { name: /widget#7/ })).toHaveTextContent("approved")
+  expect(within(table).getByRole("row", { name: /widget#8/ })).toHaveTextContent("changes requested")
+})
+
+test("the Pull requests tab of a product with no open PR says so", async () => {
+  const user = userEvent.setup()
+  await openProduct("beta/gadget")
+  await user.click(screen.getByRole("tab", { name: "Pull requests" }))
+  expect(await screen.findByText("No open PRs for gadget.")).toBeInTheDocument()
+})
+
+test("the Agents tab lists this product's agents only", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  await user.click(screen.getByRole("tab", { name: "Agents" }))
+  const table = await screen.findByRole("table", { name: "Agents" })
+  expect(within(table).getByRole("rowheader", { name: "widget-orch" })).toBeInTheDocument()
+  expect(within(table).queryByRole("rowheader", { name: /gadget/ })).toBeNull()
+})
+
+test("the Pipeline tab is the product's own pipeline, and a product with no file says so with the example", async () => {
+  await openProduct("alpha/widget", "pipeline")
+  expect(await screen.findByRole("listbox", { name: /^Steps of widget's pipeline/ })).toBeInTheDocument()
+  expect(screen.queryByRole("combobox", { name: "Product" })).toBeNull()
+  history.replaceState(null, "", "/product?product=beta%2Fgadget&tab=pipeline")
+  window.dispatchEvent(new PopStateEvent("popstate"))
+  expect(await screen.findByRole("region", { name: "gadget has no pipeline file yet" })).toBeInTheDocument()
+})
+
+test("the Settings tab shows what the app reads of the product and says it cannot change it yet", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  await user.click(screen.getByRole("tab", { name: "Settings" }))
+  expect(await screen.findByText("solo", { selector: "dd" })).toBeInTheDocument()
+  expect(screen.getByText("widget", { selector: "dd" })).toBeInTheDocument()
+  expect(screen.getByText(/cannot change them yet/)).toBeInTheDocument()
+})
+
+test("a product not on this box says so plainly", async () => {
+  await openProduct("alpha/nothing")
+  expect(await screen.findByText("No product alpha/nothing on this box.")).toBeInTheDocument()
+})
+
+test("the rail's product opens its page, and the search reaches a product's page too", async () => {
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole("region", { name: "Products" })
+  await user.click(within(screen.getByRole("region", { name: "Products in the rail" })).getByRole("link", { name: /widget/ }))
+  expect(location.pathname).toBe("/product")
+  expect(location.search).toBe("?product=alpha%2Fwidget")
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
+  await openFromPalette(user, "gadget (beta)")
+  await waitFor(() => expect(location.search).toBe("?product=beta%2Fgadget"))
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^gadget$/))
+})

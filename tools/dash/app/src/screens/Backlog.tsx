@@ -134,10 +134,11 @@ function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }
 
 // The backlog as one list of items, each product's in rank order, with the
 // selected item's details on the right. `?item=` opens one item.
-export function Backlog({ ws }: { ws: string }) {
+export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: string }) {
   const feed = useBacklog(ws)
   const asked = useLocation().query.get("item")
-  const [product, setProduct] = useState("all")
+  const [chosen, setChosen] = useState("all")
+  const product = onlyProduct ?? chosen
   const [status, setStatus] = useState("open")
   const [picked, setPicked] = useState<string | null>(null)
   const [query, setQuery] = useState("")
@@ -234,33 +235,37 @@ export function Backlog({ ws }: { ws: string }) {
 
   return (
     <div className="screen backlog">
-      <header className="screen-head">
-        <h1 tabIndex={-1}>Backlog</h1>
-        <p>
-          Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, and the lead's verdict.
-          {data && ` Updated ${clock(data.at)}.`}
-        </p>
-      </header>
+      {!onlyProduct && (
+        <header className="screen-head">
+          <h1 tabIndex={-1}>Backlog</h1>
+          <p>
+            Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, and the lead's verdict.
+            {data && ` Updated ${clock(data.at)}.`}
+          </p>
+        </header>
+      )}
       <div className="toolbar">
-        <Select
-          items={productChoices}
-          value={product}
-          onValueChange={(value) => {
-            if (value) setProduct(value)
-          }}
-        >
-          <SelectLabel>Product</SelectLabel>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {productChoices.map((c) => (
-              <SelectItem key={c.value} value={c.value}>
-                {c.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {!onlyProduct && (
+          <Select
+            items={productChoices}
+            value={product}
+            onValueChange={(value) => {
+              if (value) setChosen(value)
+            }}
+          >
+            <SelectLabel>Product</SelectLabel>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {productChoices.map((c) => (
+                <SelectItem key={c.value} value={c.value}>
+                  {c.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <Select
           items={statusChoices}
           value={status}

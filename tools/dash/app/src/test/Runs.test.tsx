@@ -78,8 +78,9 @@ test("the list shows each product's runs as the feed orders them, live first, an
     ["261208-091000-c3d4 · Add a dark mode", "widget (alpha) · waiting on you · $1.12", "waiting on the owner's decision card 1765001"],
     ["261208-080000-e5f6 · Rename the settings page", "widget (alpha) · done · $1.12", "done"],
   ])
-  expect(screen.getByText(/gadget \(beta\) has no pipeline file/)).toHaveTextContent("A pipeline is written on the Pipelines screen.")
-  expect(screen.getByRole("link", { name: "Pipelines screen" })).toHaveAttribute("href", "/pipelines")
+  const none = screen.getByText((_, el) => el?.tagName === "P" && /gadget \(beta\) has no pipeline file/.test(el.textContent ?? ""))
+  expect(none).toHaveTextContent("A pipeline is written on its product's Pipeline tab.")
+  expect(screen.getByRole("link", { name: "gadget (beta)" })).toHaveAttribute("href", "/product?product=beta%2Fgadget&tab=pipeline")
   expect(screen.getByText(/Live runs first/)).toHaveTextContent("then each product's 20 latest finished ones.")
 })
 
@@ -89,7 +90,7 @@ test("with no runs it says so and how runs start, never an empty page; reading a
   render(<App />)
   expect(await screen.findByText(/No runs yet\./)).toHaveTextContent("the steward's run engine (cel pipeline tick) moves it")
   expect(screen.queryByRole("listbox", { name: "Runs" })).toBeNull()
-  expect(screen.getByText(/gadget \(beta\) has no pipeline file/)).toBeInTheDocument()
+  expect(screen.getByText((_, el) => el?.tagName === "P" && /gadget \(beta\) has no pipeline file/.test(el.textContent ?? ""))).toBeInTheDocument()
 })
 
 test("a workspace with no product reads as such, a feed still reading or failing says so", async () => {
@@ -246,7 +247,7 @@ test("a waiting or parked run gives the engine's reason and links its card; one 
   const banner = await screen.findByRole("region", { name: "Waiting on your decision" })
   expect(banner).toHaveTextContent("review's rule next[1] (scope_drift!=none) sent it to ask")
   expect(within(banner).getByRole("link", { name: "Open its decision card" })).toHaveAttribute("href", "/decisions?ws=alpha&card=1765001")
-  expect(screen.queryByRole("textbox")).toBeNull()
+  expect(screen.queryAllByRole("textbox")).toEqual([screen.getByRole("textbox", { name: "What you want built or fixed" })])
 })
 
 test("a parked run at a limit names the limit; with no card filed yet the banner says so", async () => {

@@ -390,10 +390,10 @@ test("Already done and No longer needed drop with their reason", async () => {
 })
 
 // An OWNER TO-DO (cel decide todo) is its own kind: no choice in it, what to
-// do instead, and its three answers - Make a task, Not for me (with a
-// reason), Already done - each posted as action "todo". The board's Kind
+// do instead, and its two answers - Not for me (with a reason) and Already done - each posted as action "todo".
+// Make a task is not an answer here: giving work is Give work's. The board's Kind
 // grouping keeps to-dos in their own column.
-test("an owner to-do reads as its own kind and is answered task, not for me or done", async () => {
+test("an owner to-do reads as its own kind and is answered not for me or done", async () => {
   const user = userEvent.setup()
   const todo = (id: string, title: string, extra: object = {}) => ({
     id,
@@ -434,16 +434,17 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
   for (const name of ["Choose this", "In my own words", "No longer needed"]) {
     expect(within(c).queryByRole("button", { name })).not.toBeInTheDocument()
   }
-  for (const name of ["Make a task", "Not for me", "Already done"]) {
+  for (const name of ["Not for me", "Already done"]) {
     expect(within(c).getByRole("button", { name })).toBeEnabled()
   }
+  expect(within(c).queryByRole("button", { name: "Make a task" })).not.toBeInTheDocument()
 
-  await user.click(within(c).getByRole("button", { name: "Make a task" }))
+  await user.click(within(c).getByRole("button", { name: "Already done" }))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].url).toBe("/api/decide")
   expect(posts[0].headers).toMatchObject({ "x-cel-csrf": "page-token-123" })
-  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "task" })
-  expect(await screen.findByText("Made a task: Do the three dashboard steps")).toBeInTheDocument()
+  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "done" })
+  expect(await screen.findByText("Done: Do the three dashboard steps")).toBeInTheDocument()
 
   // the title is what to do when it names no action
   await user.click(within(list).getByRole("option", { name: /Sign the hosting terms/ }))
@@ -461,6 +462,30 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
   await waitFor(() => expect(posts).toHaveLength(3))
   expect(posts[2].body).toEqual({ id: "5003", action: "todo", outcome: "done" })
   expect(entries()).toEqual(["Pick a release name"])
+})
+
+// The rail's Risk count opens the Inbox with only the risk-check cards (group key checkpoint-labels:<product>), and says so.
+test("the Inbox opened by the rail's Risk shows only the risk-check cards, and says how to see every decision", async () => {
+  feed = decisionsFeed({
+    items: [
+      ...decisionList(),
+      {
+        id: "1101",
+        workspace: "alpha",
+        title: "Checkpoint: label the change as risk",
+        asker: "checkpoint",
+        age_secs: 60,
+        group_key: "checkpoint-labels:widget",
+        options: [{ label: "Ship it" }],
+        recommended: 1,
+        choice: "Ship it?",
+      },
+    ],
+  })
+  await open("/decisions?group=checkpoint-labels")
+  expect(entries()).toEqual(["Checkpoint: label the change as risk"])
+  expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "Show every decision" })).toHaveAttribute("href", "/decisions")
 })
 
 test("the board's Kind grouping puts to-dos in their own column", async () => {

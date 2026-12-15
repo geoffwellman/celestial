@@ -1,22 +1,18 @@
 import { Button } from "@ui-sdk/react/button"
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field"
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
-import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { useEffect, useId, useRef, useState, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useListKeys } from "../listDetail"
 import { clock, plural } from "../format"
-import { Link, hrefFor, navigate, useLocation } from "../router"
 import {
   isFile,
   lineOf,
-  parsePipelineKey,
   pipelineKey,
   placeOf,
   productsOf,
   sendDraft,
-  startRun,
   usePipelineFile,
   usePipelines,
   whereOf,
@@ -27,7 +23,7 @@ import {
   type PipelineStep,
   type Problem,
 } from "../pipelines"
-import { SHARED, runKey, sharedOwner, useShared, type RunsProduct, type SharedAgent } from "../runs"
+import { SHARED, sharedOwner, useShared, type RunsProduct, type SharedAgent } from "../runs"
 import { PipelineCanvas } from "./PipelineCanvas"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -250,63 +246,12 @@ function Problems({ list, file, onCanvas = 0 }: { list: Problem[]; file: string;
   )
 }
 
-// The owner's ask made a run, beside a pipeline whose saved start names
-// owner: the server runs `cel pipeline run start`, which refuses an agent.
-// The steward's next pass starts the run's first step.
-function StartRun({ row, p, ws }: { row: RunsProduct; p: Pipeline; ws: string }) {
-  const h = useId()
-  const [text, setText] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [said, setSaid] = useState<ReactNode>(null)
-  const first = p.steps[0]
-  return (
-    <section className="pipe-start" aria-labelledby={h}>
-      <h2 id={h}>Start a run</h2>
-      <form
-        onSubmit={async (event) => {
-          event.preventDefault()
-          const words = text.trim()
-          if (!words || busy) return
-          setBusy(true)
-          const r = await startRun(row.ws, row.name, words)
-          setBusy(false)
-          if (r.ok) {
-            setText("")
-            setSaid(
-              <>
-                Started run <Link href={hrefFor("/runs", ws, { run: runKey({ ws: r.run.ws, product: r.run.product, id: r.run.id }) })}>{r.run.id}</Link>
-                {r.run.at ? ` at ${r.run.at}` : ""}: the steward's next pass starts it.
-              </>
-            )
-          } else setSaid(`Not started: ${r.text}`)
-        }}
-      >
-        <Field>
-          <FieldLabel>Your ask of {row.name}'s pipeline</FieldLabel>
-          <Textarea value={text} rows={2} onValueChange={setText} placeholder="What the run is to do, in your words" />
-          <FieldDescription>
-            The run starts at {first ? (first.name ?? first.id) : "the first step"} on the steward's next pass, held to the saved pipeline's budget, active time and
-            risk checkpoint like any run.
-          </FieldDescription>
-        </Field>
-        <Button type="submit" disabled={busy || !text.trim()} data-agent-confirm={`Starts a run of ${row.name}'s pipeline from your ask`}>
-          Start run
-        </Button>
-      </form>
-      <p role="status" className="meta">
-        {said}
-      </p>
-    </section>
-  )
-}
-
 const CHECK_MS = 600
 
 // One product's pipeline: the file as cel reads it, a draft beside it, and
 // cel's word on the draft. The draft is checked as it is edited; Save sends
 // it to `cel pipeline save`, which checks it again and refuses an agent.
-// Start run is there while the saved file's start names owner.
-function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string }) {
+function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [checked, setChecked] = useState<{ text: string; c: Checked } | null>(null)
   const [justSaved, setJustSaved] = useState<{ text: string; c: Checked } | null>(null)
@@ -376,8 +321,6 @@ function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string 
   // the canvas draws the draft, else the saved file, else (no file) the example; cel's read of it when it has one
   const drawn = draft === null && f.text === null ? (exampleText ?? "") : text
   const read = draft !== null ? (now?.pipeline ?? null) : (saved?.c.pipeline ?? f.pipeline ?? (f.text === null ? (f.example?.pipeline ?? null) : null))
-  // the saved file as cel read it: Start run is there while its start names owner
-  const owners = saved?.c.pipeline ?? f.pipeline
 
   return (
     <>
@@ -403,7 +346,6 @@ function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string 
         {said && <p>{said}</p>}
         {draft !== null && base.current !== f.text && <p>The saved file changed since you started editing: Save would replace it.</p>}
       </div>
-      {owners?.start.includes("owner") && <StartRun row={row} p={owners} ws={ws} />}
       {f.text === null && draft === null && (
         <section className="pipe-empty" aria-labelledby="pipe-empty-h">
           <h2 id="pipe-empty-h">{row.name} has no pipeline file yet</h2>
@@ -488,50 +430,21 @@ function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string 
   )
 }
 
-export function Pipelines({ ws }: { ws: string }) {
-  const { query } = useLocation()
+// One product's pipeline, on the product page's Pipeline tab: the file as cel reads it, a draft beside it, and
+// cel's word on the draft. Starting a run from an ask is Give work's, not this panel's.
+export function PipelinePanel({ ws, product }: { ws: string; product: string }) {
   const feed = usePipelines(ws)
-  const products = productsOf(feed.data)
-  const want = parsePipelineKey(query.get("pipeline"))
-  const row = (want && products.find((p) => p.ws === want.ws && p.name === want.name)) ?? products.find((p) => p.pipeline !== "none") ?? products[0] ?? null
+  const row = productsOf(feed.data).find((p) => p.name === product) ?? null
   const file = usePipelineFile(row?.ws ?? null, row?.name ?? null)
   const f = isFile(file.data) ? file.data : null
-  const items = products.map((p) => ({ value: pipelineKey(p), label: ws === "all" ? `${p.name} (${p.ws})` : p.name }))
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   for (const u of feed.data?.unavailable ?? []) lines.push(`Couldn't read ${u.replace(/^pipelines:/, "")}'s pipeline files, so its products are unknown.`)
-  if (file.error) lines.push(`${row?.name}'s pipeline file could not be read (${file.error}).`)
+  if (file.error) lines.push(`${product}'s pipeline file could not be read (${file.error}).`)
 
   return (
-    <div className="screen pipelines">
-      <header className="screen-head pipe-head">
-        <div>
-          <h1 tabIndex={-1}>{row ? `${row.name} pipeline` : "Pipelines"}</h1>
-          <p>Steps run in order. Fixed rules move work between steps; the product agent handles only what no rule covers.</p>
-        </div>
-        {items.length > 0 && (
-          <Select
-            items={items}
-            value={row ? pipelineKey(row) : null}
-            onValueChange={(v) => {
-              if (v) navigate(hrefFor("/pipelines", ws, { pipeline: v }))
-            }}
-          >
-            <SelectLabel className="vh">Product</SelectLabel>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {items.map((i) => (
-                <SelectItem key={i.value} value={i.value}>
-                  {i.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </header>
+    <div className="pipe-panel">
       {lines.length > 0 && (
         <div role="status" className="notice">
           {lines.map((l) => (
@@ -540,9 +453,9 @@ export function Pipelines({ ws }: { ws: string }) {
         </div>
       )}
       {!feed.data && !feed.error && <p className="empty">Reading pipelines.</p>}
-      {feed.data && !products.length && !feed.data.loading.length && <p className="empty">No product here: a pipeline is a product's.</p>}
+      {feed.data && !row && !feed.data.loading.length && <p className="empty">No pipeline for {product} here.</p>}
       {row && !f && !file.error && <p className="empty">Reading {row.name}'s pipeline file.</p>}
-      {row && f && <Editor key={pipelineKey(row)} row={row} f={f} ws={ws} />}
+      {row && f && <Editor key={pipelineKey(row)} row={row} f={f} />}
     </div>
   )
 }

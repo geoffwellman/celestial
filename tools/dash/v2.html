@@ -7,7 +7,7 @@
 </head><body class="v2">
 <div class="top">
  <span class="brand">✦ celestial <b id="wsname"></b></span>
- <select class="pill" id="wsf" title="Workspace filter - drives every card, the composer and the palette"><option value="all">All workspaces</option></select>
+<select class="pill" id="wsf" title="Workspace filter - drives every card and the palette"><option value="all">All workspaces</option></select>
  <button class="pill" id="nyjump" title="Needs you">Needs you <span class="badge" id="nyc" title="loading">…</span></button>
  <span class="spacer"></span>
  <span class="sub" id="stalenote" hidden title="drawn from what the dashboard saved before it restarted; the live reads are on their way"></span><span class="sub" id="updated"></span><span class="sub" id="build" title="the plane build this dashboard is running">__CEL_BUILD__</span><!--UPDATE-CHIP-->
@@ -20,17 +20,6 @@
  <div class="tag" id="tagline"></div>
 </div>
 
-<div class="composer">
- <div class="ctabs"><span class="on" data-k="task">Give work</span><span data-k="ask">Ask a question</span></div>
- <div class="to" id="to"></div>
- <textarea id="task" placeholder="Tell an orchestrator what you want - it writes the spec, picks the worker and reports back…"></textarea>
- <div class="crow">
-  <label class="sub urg"><input type="checkbox" id="curg"> urgent</label>
-  <span class="sub" id="chint">→ goes to the orchestrator's inbox; it decides how to do it</span>
-  <button class="go" id="go">Send ↑</button>
- </div>
- <div id="thread"></div>
-</div>
 
 <div class="room" id="room">
  <div class="rhead"><a class="pill" href="#" id="rback" title="back to the grid (Esc)">← grid</a><span class="dot idle" id="rdot"></span><b id="rname"></b><span class="sub" id="rstat"></span></div>

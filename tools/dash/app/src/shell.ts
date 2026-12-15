@@ -1,11 +1,13 @@
 import { usePoll } from "./runs"
 
 // GET /api/v2/shell?ws=: the rail's counts and the host card (tools/dash/shell.mjs).
-// A count is null when its screen's source could not be read: shown as unknown.
+// A count is null when its screen's source could not be read: shown as unknown. A count
+// read from a last good answer comes with the age of that answer, in seconds.
 export interface ShellData {
   at: string
   ws: string
   counts: { runs: number | null; backlog: number | null; risk: number | null }
+  ages: { runs: number | null; backlog: number | null; risk: number | null }
   // the feeds still being read; while any is, the rail asks again soon
   loading: string[]
   box: {

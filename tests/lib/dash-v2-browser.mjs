@@ -106,15 +106,15 @@ const main = async () => {
       // every card's body, and the ws tags it shows, before and after "bundle"
       const snap = `(function(){var o={};document.querySelectorAll('#grid .w').forEach(function(c){
         o[c.dataset.id]={html:c.innerHTML,ws:[].slice.call(c.querySelectorAll('[data-ws]')).map(function(e){return e.dataset.ws})}});
-        o._composer=[].slice.call(document.querySelectorAll('#to .chip[data-ws]')).map(function(e){return e.dataset.ws});return o})()`;
+        return o})()`;
       const before = await evaluate(snap);
       await evaluate(`(function(){var s=document.getElementById('wsf');s.value='bundle';s.dispatchEvent(new Event('change',{bubbles:true}));return 1})()`);
       await sleep(1500);
       const after = await evaluate(snap);
-      out.cards = Object.keys(before).filter((k) => k !== '_composer').length;
-      out.unchanged = Object.keys(before).filter((k) => k !== '_composer' && before[k].html === (after[k] || {}).html);
+      out.cards = Object.keys(before).length;
+      out.unchanged = Object.keys(before).filter((k) => before[k].html === (after[k] || {}).html);
       out.alphaAfter = Object.keys(after).filter((k) => (after[k].ws || after[k]).some((w) => w === 'alpha'));
-      out.alphaBefore = Object.keys(before).filter((k) => k !== '_composer' && before[k].ws.includes('alpha')).length;
+      out.alphaBefore = Object.keys(before).filter((k) => before[k].ws.includes('alpha')).length;
       out.feedsAskedForBundle = sent.filter((s) => /^\/api\/v2\//.test(s.path) && /ws=bundle/.test(s.query || '')).length;
       // the palette respects the filter too
       await key('k', 2);
@@ -191,44 +191,26 @@ const main = async () => {
       out.decides = posts('/api/decide').map((s) => s.body);
     }
 
-    if (scenario === 'composer') {
-      await evaluate(`document.querySelector('#to .chip[data-o="bundle-orch"]').click()`);
-      await evaluate(`(function(){var t=document.getElementById('task');t.value='add a gadget beta toggle';t.dispatchEvent(new Event('input'));return 1})()`);
-      await evaluate(`document.getElementById('go').click()`);
-      await until(`document.querySelector('#thread .sentmsg')`, 5000);
-      await evaluate(`document.querySelector('#to .chip[data-o="celestial-orch"]').click()`);
-      await evaluate(`(function(){var t=document.getElementById('task');t.value='where is the widget release?';t.dispatchEvent(new Event('input'));
-        document.querySelector('.ctabs [data-k=ask]').click();return 1})()`);
-      await evaluate(`document.getElementById('go').click()`);
-      await sleep(800);
-      out.acts = posts('/api/v2/act').map((s) => s.body);
-      out.anyLabel = await evaluate(`document.querySelector('#to .chip[data-o="celestial-orch"]').textContent`);
-      out.thread = await evaluate(`document.getElementById('thread').textContent`);
-    }
-
     if (scenario === 'refresh') {
-      // what an owner leaves half-done: typed composer text, an open drawer
-      // with a typed message, an open decision with typed free text, an armed
-      // button - then two refreshes
+      // what an owner leaves half-done: an open drawer with a typed message,
+      // an open decision with typed free text, an armed button - then two refreshes
       await evaluate(`(function(){
-        var t=document.getElementById('task');t.focus();t.value='half a thought';t.setSelectionRange(4,4);
         var c=document.querySelector('#needsyou .nycard[data-id="1759800000000000003"]');
         c.querySelector('details.other').open=true;
         var f=c.querySelector('.free');f.value='keep it as is';
         c.querySelector('button.accept').click();
         document.querySelector('#grid .w[data-id=working] [data-agent]').click();
-        document.getElementById('dmsg').value='status please';
-        t.focus();t.setSelectionRange(4,4);return 1})()`);
+        var m=document.getElementById('dmsg');m.value='status please';m.focus();m.setSelectionRange(4,4);return 1})()`);
       const u0 = await evaluate(`document.getElementById('updated').textContent`);
       await evaluate(`window.v2refresh(true)`);
       await evaluate(`window.v2refresh(true)`);
       out.refreshed = (await evaluate(`document.getElementById('updated').textContent`)) !== u0 || (await evaluate('window.V2REFRESHES')) >= 3;
       out.state = await evaluate(`(function(){
-        var c=document.querySelector('#needsyou .nycard[data-id="1759800000000000003"]'),t=document.getElementById('task');
-        return {task:t.value,focused:document.activeElement===t,caret:t.selectionStart,
+        var c=document.querySelector('#needsyou .nycard[data-id="1759800000000000003"]'),m=document.getElementById('dmsg');
+        return {focused:document.activeElement===m,caret:m.selectionStart,
           other:!!(c&&c.querySelector('details.other').open),
           free:c?c.querySelector('.free').value:null,armed:!!(c&&c.querySelector('button.accept.armed')),
-          drawer:document.getElementById('drawer').classList.contains('open'),dmsg:document.getElementById('dmsg').value}})()`);
+          drawer:document.getElementById('drawer').classList.contains('open'),dmsg:m.value}})()`);
     }
 
     if (scenario === 'palette') {

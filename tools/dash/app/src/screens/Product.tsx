@@ -1,0 +1,228 @@
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
+import type { Home, Product as ProductRow } from "../api"
+import { productKey, useBacklog, type Item } from "../backlog"
+import { useDecisions, type Decision } from "../decisions"
+import { plural } from "../format"
+import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
+import { Backlog } from "./Backlog"
+import { PipelinePanel } from "./Pipelines"
+import { Runs } from "./Runs"
+
+const TABS = [
+  { value: "overview", label: "Overview" },
+  { value: "backlog", label: "Backlog" },
+  { value: "runs", label: "Runs" },
+  { value: "pulls", label: "Pull requests" },
+  { value: "agents", label: "Agents" },
+  { value: "pipeline", label: "Pipeline" },
+  { value: "settings", label: "Settings" },
+] as const
+type Tab = (typeof TABS)[number]["value"]
+
+const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested" }
+
+// What waits on the owner for this product: its routed cards, and the asks its lead and orchestrator filed.
+function Overview({ row, home }: { row: ProductRow; home: Home }) {
+  const decisions = useDecisions(row.ws)
+  const backlog = useBacklog(row.ws)
+  const key = productKey(row)
+  const waiting = decisions.data?.items?.filter((d: Decision) => !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
+  const building = backlog.data?.items?.filter((i: Item) => productKey(i) === key && i.status === "building")
+  const landable = home.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.review === "APPROVED")
+  return (
+    <div className="grid">
+      <section className="card" aria-labelledby="product-needs-h">
+        <h2 id="product-needs-h">Needs you</h2>
+        {waiting ? (
+          waiting.length ? (
+            <ul>
+              {waiting.map((d) => (
+                <li key={d.id}>
+                  <Link href={hrefFor("/decisions", row.ws, { card: d.id })}>{d.title}</Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="meta">Nothing is waiting on you for {row.name}.</p>
+          )
+        ) : (
+          <p className="meta">{decisions.data?.loading.length ? "Reading decisions." : "Decisions could not be read, so what waits on you is unknown."}</p>
+        )}
+      </section>
+      <section className="card" aria-labelledby="product-building-h">
+        <h2 id="product-building-h">Building now</h2>
+        {building ? (
+          building.length ? (
+            <ul>
+              {building.map((i) => (
+                <li key={i.id}>
+                  {i.id} {i.title}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="meta">No item of {row.name}'s backlog is building.</p>
+          )
+        ) : (
+          <p className="meta">{backlog.data?.loading.length ? "Reading the backlog." : "The backlog could not be read, so what is building is unknown."}</p>
+        )}
+      </section>
+      <section className="card" aria-labelledby="product-land-h">
+        <h2 id="product-land-h">Ready to land</h2>
+        {landable.length ? (
+          <ul>
+            {landable.map((p) => (
+              <li key={p.url}>
+                {p.repo}#{p.number} {p.title}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="meta">No PR of {row.name} is approved at its head. Land all approved is in the search.</p>
+        )}
+      </section>
+      <section className="card" aria-labelledby="product-agents-h">
+        <h2 id="product-agents-h">Agents</h2>
+        <p>
+          {plural(row.agents.total, "agent")}, {row.agents.working} working, {row.agents.blocked} blocked.
+        </p>
+      </section>
+    </div>
+  )
+}
+
+function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
+  const prs = home.prs.filter((p) => p.ws === row.ws && p.product === row.name)
+  const partial = home.unavailable.some((u) => u === "prs" || u.startsWith("prs:"))
+  return (
+    <>
+      {partial && <p role="status" className="notice">Some PR lists could not be read, so this product's PRs may be incomplete.</p>}
+      {prs.length ? (
+        <table aria-label="Pull requests">
+          <thead>
+            <tr>
+              <th scope="col">PR</th>
+              <th scope="col">Title</th>
+              <th scope="col">Review</th>
+              <th scope="col">Merge</th>
+            </tr>
+          </thead>
+          <tbody>
+            {prs.map((p) => (
+              <tr key={p.url}>
+                <th scope="row">
+                  <a href={p.url} target="_blank" rel="noreferrer">
+                    {p.repo}#{p.number}
+                  </a>
+                  {p.draft && <span className="meta"> draft</span>}
+                </th>
+                <td>{p.title}</td>
+                <td>{REVIEW[p.review] ?? "not approved"}</td>
+                <td>{p.mergeable.toLowerCase()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        !partial && <p className="empty">No open PRs for {row.name}.</p>
+      )}
+    </>
+  )
+}
+
+function Agents({ row, home }: { row: ProductRow; home: Home }) {
+  const agents = home.agents.filter((a) => a.ws === row.ws && a.product === row.name)
+  const unread = home.unavailable.includes("agents")
+  if (unread) return <p className="empty">The agent roster could not be read, so this product's agents are unknown.</p>
+  return agents.length ? (
+    <table aria-label="Agents">
+      <thead>
+        <tr>
+          <th scope="col">Agent</th>
+          <th scope="col">Role</th>
+          <th scope="col">State</th>
+          <th scope="col">Model</th>
+        </tr>
+      </thead>
+      <tbody>
+        {agents.map((a) => (
+          <tr key={`${a.ws}/${a.name}`}>
+            <th scope="row">{a.name}</th>
+            <td>{a.role}</td>
+            <td>{a.status}</td>
+            <td>{a.model ?? a.runtime ?? "-"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  ) : (
+    <p className="empty">No agents for {row.name} right now.</p>
+  )
+}
+
+// What the app reads of the product's settings. It cannot change them yet.
+function Settings({ row }: { row: ProductRow }) {
+  return (
+    <>
+      <dl className="kv">
+        <dt>Mode</dt>
+        <dd>{row.mode}</dd>
+        <dt>Workspace</dt>
+        <dd>{row.ws}</dd>
+        <dt>Repos</dt>
+        <dd>{row.repos.length ? row.repos.join(", ") : "none declared"}</dd>
+        <dt>Product agent</dt>
+        <dd>{row.agent ? `${row.agent.name}, ${row.agent.status}${row.agent.model ? `, ${row.agent.model}` : ""}` : "none running"}</dd>
+        <dt>Lanes</dt>
+        <dd>{row.lanes.length ? row.lanes.map((l) => `${l.name} (${l.status})`).join(", ") : "none"}</dd>
+      </dl>
+      <p className="meta">The app reads these from the workspace. It cannot change them yet.</p>
+    </>
+  )
+}
+
+// A product's page: its tabs, each showing only that product's data. The tab is in the URL.
+export function Product({ ws, home }: { ws: string; home: Home | null }) {
+  const { query } = useLocation()
+  const key = query.get("product") ?? ""
+  const tab: Tab = TABS.find((t) => t.value === query.get("tab"))?.value ?? "overview"
+  if (!home) return <div className="screen product"><p className="empty">Reading the product.</p></div>
+  const row = home.products.find((p) => productKey(p) === key) ?? null
+  if (!row) {
+    return (
+      <div className="screen product">
+        <h1 tabIndex={-1}>Product</h1>
+        <p className="empty">No product {key || "given"} on this box.</p>
+      </div>
+    )
+  }
+  return (
+    <div className="screen product">
+      <header className="screen-head">
+        <div className="muted">Product · {row.ws} workspace</div>
+        <h1 tabIndex={-1}>{row.name}</h1>
+      </header>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          if (next) navigate(hrefFor(PRODUCT_PATH, ws, { product: key, tab: next }))
+        }}
+      >
+        <TabsList aria-label="Product views">
+          {TABS.map((t) => (
+            <TabsTab key={t.value} value={t.value}>
+              {t.label}
+            </TabsTab>
+          ))}
+        </TabsList>
+        <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
+        <TabsPanel value="runs">{tab === "runs" && <Runs ws={row.ws} product={key} />}</TabsPanel>
+        <TabsPanel value="pulls">{tab === "pulls" && <PullRequests row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="agents">{tab === "agents" && <Agents row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
+        <TabsPanel value="settings">{tab === "settings" && <Settings row={row} />}</TabsPanel>
+      </Tabs>
+    </div>
+  )
+}
