@@ -2948,3 +2948,18 @@ td.meta {
     max-height: none;
   }
 }
+
+/* A product's tab row scrolls on its own when it is wider than the page (a phone), so the page never runs sideways */
+.product-tabs[data-slot="tabs-list"] {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.product-tabs [data-slot="tabs-tab"] {
+  flex: none;
+}
+
+.screen.product {
+  min-width: 0;
+}

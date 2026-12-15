@@ -1,4 +1,5 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
+import { useEffect } from "react"
 import type { Home, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
 import { useDecisions, type Decision } from "../decisions"
@@ -195,13 +196,35 @@ export function Product({ ws, home }: { ws: string; home: Home | null }) {
   const { query } = useLocation()
   const key = query.get("product") ?? ""
   const tab: Tab = TABS.find((t) => t.value === query.get("tab"))?.value ?? "overview"
+  // a bare name (`/product/celestial`) is the product of that name, when only one workspace has one
+  const named = home && key && !key.includes("/") ? home.products.filter((p) => p.name === key) : []
+  const only = named.length === 1 ? productKey(named[0]) : null
+  const tabParam = query.get("tab")
+  useEffect(() => {
+    if (only) navigate(hrefFor(PRODUCT_PATH, ws, { product: only, ...(tabParam ? { tab: tabParam } : {}) }), true)
+  }, [only, ws, tabParam])
   if (!home) return <div className="screen product"><p className="empty">Reading the product.</p></div>
   const row = home.products.find((p) => productKey(p) === key) ?? null
   if (!row) {
     return (
       <div className="screen product">
         <h1 tabIndex={-1}>Product</h1>
-        <p className="empty">No product {key || "given"} on this box.</p>
+        {only ? (
+          <p className="empty">Opening {key}.</p>
+        ) : named.length > 1 ? (
+          <>
+            <p className="empty">More than one workspace has a product called {key}:</p>
+            <ul>
+              {named.map((p) => (
+                <li key={productKey(p)}>
+                  <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(p) })}>{p.name} ({p.ws})</Link>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="empty">No product {key || "given"} on this box.</p>
+        )}
       </div>
     )
   }
@@ -217,7 +240,7 @@ export function Product({ ws, home }: { ws: string; home: Home | null }) {
           if (next) navigate(hrefFor(PRODUCT_PATH, ws, { product: key, tab: next }))
         }}
       >
-        <TabsList aria-label="Product views">
+        <TabsList aria-label="Product views" className="product-tabs">
           {TABS.map((t) => (
             <TabsTab key={t.value} value={t.value}>
               {t.label}

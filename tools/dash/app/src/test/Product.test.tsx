@@ -186,3 +186,36 @@ test("the workspace filter keeps a product's page and its tab, and the title and
   await waitFor(() => expect(document.title).toBe("gadget - Celestial"))
   await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus())
 })
+
+test("a product's page opens by its path, /product/<ws>/<name> or /product/<name>, as by its ?product= address", async () => {
+  history.replaceState(null, "", "/product/alpha/widget")
+  const { unmount } = render(<App />)
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
+  unmount()
+  // a bare name: the one product of that name, its address made whole
+  history.replaceState(null, "", "/product/gadget?tab=pulls")
+  render(<App />)
+  await waitFor(() => expect(location.search).toBe("?product=beta%2Fgadget&tab=pulls"))
+  expect(location.pathname).toBe("/product")
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/^gadget$/)
+  expect(screen.getByRole("tab", { name: "Pull requests" })).toHaveAttribute("aria-selected", "true")
+})
+
+test("a bare name that two workspaces share lists both to pick from, and an unknown one says so", async () => {
+  feed = home({ products: [...home().products, { ...home().products[0], ws: "beta" }] })
+  history.replaceState(null, "", "/product/widget")
+  const { unmount } = render(<App />)
+  expect(await screen.findByText("More than one workspace has a product called widget:")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "widget (alpha)" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget")
+  expect(screen.getByRole("link", { name: "widget (beta)" })).toHaveAttribute("href", "/product?product=beta%2Fwidget")
+  expect(location.pathname).toBe("/product/widget")
+  unmount()
+  history.replaceState(null, "", "/product/nothing")
+  const second = render(<App />)
+  expect(await screen.findByText("No product nothing on this box.")).toBeInTheDocument()
+  second.unmount()
+  // a malformed escape in the path names no product, and the app still draws
+  history.replaceState(null, "", "/product/%E0%A4%A")
+  render(<App />)
+  expect(await screen.findByText("No product given on this box.")).toBeInTheDocument()
+})

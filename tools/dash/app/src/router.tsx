@@ -12,8 +12,9 @@ export const SCREENS = [
 ] as const
 
 // A product's page: `?product=<ws>/<name>&tab=<tab>` (the tabs are its Overview, Backlog, Runs, Pull requests, Agents,
-// Pipeline and Settings).
+// Pipeline and Settings). `/product/<ws>/<name>` and `/product/<name>` are read as that address too.
 export const PRODUCT_PATH = "/product"
+const PRODUCT_PREFIX = `${PRODUCT_PATH}/`
 
 // The rail's Risk count opens the Inbox with only the risk-check cards in it, until /risk lists the owner's calls.
 export const RISK_CHECKS = { path: "/decisions", open: { group: "checkpoint-labels" } } as const
@@ -33,7 +34,19 @@ const subscribe = (listener: () => void) => {
   }
 }
 
-const here = () => location.pathname + location.search
+// where the page is; a product's path form read as its `?product=` form
+const here = () => {
+  if (!location.pathname.startsWith(PRODUCT_PREFIX)) return location.pathname + location.search
+  let named = ""
+  try {
+    named = decodeURIComponent(location.pathname.slice(PRODUCT_PREFIX.length)).replace(/\/+$/, "")
+  } catch {
+    // a malformed escape names no product; the page says no product was given
+  }
+  const q = new URLSearchParams(location.search)
+  if (named) q.set("product", named)
+  return `${PRODUCT_PATH}?${q}`
+}
 
 export function useLocation() {
   const at = useSyncExternalStore(subscribe, here)
