@@ -521,6 +521,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
         size,
+        keep: r.purpose == "agent",
     };
     let made = async {
         let pid = p.create(&spec).await?;

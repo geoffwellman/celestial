@@ -34,6 +34,10 @@ pub struct Spec {
     /// Its size, for a provider that sets one at create (Daytona v2); None
     /// for one whose sandboxes have the size of the image they boot.
     pub size: Option<Size>,
+    /// Its provider's own end of life stops it, its disk kept, rather than
+    /// destroying it: an agent's, whose end is this host's to decide (Daytona
+    /// v2, whose lifetime timeout cannot be turned off).
+    pub keep: bool,
 }
 
 /// A sandbox's size where its provider sets one at create (Daytona v2): its
@@ -216,7 +220,8 @@ pub struct Info {
     pub owner: Option<String>,
     /// `running`, `stopped`, or the provider's own word.
     pub state: String,
-    /// When the provider itself will destroy it (unix seconds), if it will.
+    /// When the provider itself will end it (unix seconds), if it will:
+    /// destroy it, or (an agent's on Daytona v2) stop it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<u64>,
     /// The provider's own word for its state, where `state` folds several

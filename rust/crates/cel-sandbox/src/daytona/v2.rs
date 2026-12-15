@@ -21,7 +21,7 @@
 //! | destroy | `DELETE /sandboxes/{id}` |
 //! | cost    | `GET /sandboxes/{id}`: its size limits times running time at the published prices |
 //! | refresh_activity | `POST /sandboxes/{id}/reset-idle-timer` |
-//! | set_end | `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seconds`, `on_timeout: delete`) |
+//! | set_end | `PATCH /sandboxes/{id}/lifecycle-policy` (`timeout_seconds` alone: the action its create gave it stays) |
 //! | last_start | `GET /api-keys/current` (its organization), then `GET /orgs/{org}/audit-logs?target_type=sandbox&target_id=…&action=start&start_at=…&limit=200` (read-only; Enterprise plans only, an error elsewhere) |
 //! | attach, link | `GET /sandboxes/{id}` (its region's SSH gateway), `POST /sandboxes/{id}/access-token` (operation `ssh`, no ports, 60 s), then the system ssh as `<id>#<token>` |
 //!
@@ -30,8 +30,9 @@
 //! made `persistent` (only a persistent sandbox can stop and start again
 //! with its disk) at the size the receipt asks for ([`Size`]), and given
 //! Daytona's own limits as the backstop if this host is gone: stopped after
-//! its idle time (2 hours when it has none) plus 10 minutes, deleted 10
-//! minutes past the receipt's end. v2's lifetime timeout counts the running
+//! its idle time (2 hours when it has none) plus 10 minutes, and 10 minutes
+//! past the receipt's end deleted - or, an agent's, stopped with its disk
+//! kept, its end being this host's to decide. v2's lifetime timeout counts the running
 //! time from each start and cannot be turned off, and a plan caps it (24
 //! hours on Starter, [`SESSION_MAX`]), so a sandbox with no end, or one far
 //! off, is given the cap, and the reaper moves it on while this host runs.
@@ -94,8 +95,8 @@ fn info_of(v: &Value) -> Info {
         } else {
             state_word(st)
         },
-        // Its lifetime timeout, when that deletes it.
-        ends_at: (policy["on_timeout"] == "delete")
+        // Its lifetime timeout, whether that deletes or stops it.
+        ends_at: (!policy["on_timeout"].is_null())
             .then(|| policy["timeout_at"].as_str().and_then(util::rfc3339))
             .flatten(),
         native: Some(st.to_string()).filter(|s| !s.is_empty()),
@@ -150,9 +151,9 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
             "idle_expiry_seconds": idle + BACKSTOP_MARGIN,
             "on_idle_timeout": "stop",
             "timeout_seconds": lifetime(spec.ttl_secs),
-            // An agent's (no end) is stopped, its disk kept; one with an end
-            // goes then.
-            "on_timeout": if spec.ttl_secs > 0 { "delete" } else { "stop" },
+            // An agent's (no end, or one this host decides) is stopped, its
+            // disk kept; any other sandbox with an end goes then.
+            "on_timeout": if spec.ttl_secs > 0 && !spec.keep { "delete" } else { "stop" },
             "wake_on_request": false,
         },
         // Daytona deletes one not running by then; the reaper's own wait is
@@ -881,15 +882,16 @@ impl Daytona {
         .map(|_| ())
     }
 
-    /// Its lifetime timeout, from now (a new value restarts the countdown),
-    /// deleting it then: at `at`, a minute from now at the soonest and the
-    /// plan's cap at the latest.
+    /// Its lifetime timeout, from now (a new value restarts the countdown):
+    /// at `at`, a minute from now at the soonest and the plan's cap at the
+    /// latest. Only the time: the action its create gave it (delete, or stop
+    /// for an agent's) stays, as an update leaves what it omits.
     pub(super) async fn v2_set_end(&self, pid: &str, at: u64) -> Result<()> {
         let secs = at.saturating_sub(util::now()).clamp(60, SESSION_MAX);
         self.api(
             "PATCH",
             &format!("/sandboxes/{}/lifecycle-policy", q(pid)),
-            Some(&json!({"timeout_seconds": secs, "on_timeout": "delete"})),
+            Some(&json!({ "timeout_seconds": secs })),
             Retry::Safe,
             Instant::now() + deadline(),
         )
@@ -981,6 +983,7 @@ mod tests {
             ttl_secs: ttl,
             idle_secs: idle,
             size: None,
+            keep: false,
         }
     }
 
@@ -1007,8 +1010,13 @@ mod tests {
         assert_eq!(p["wake_on_request"], false);
         assert_eq!(b["labels"]["cel.managed"], "celestial");
         assert_eq!(b["env"]["CEL_INBOX_ME"], "widget");
-        // An agent's: no end of its own, so the plan's cap, and stopped
-        // then (its disk kept), never deleted for it; idle 2 h + 10 min.
+        // An agent's: stopped at its end (its disk kept), never deleted for
+        // it, whatever its life; with none, the plan's cap; idle 2 h + 10 min.
+        let mut agent = spec(3600, 0);
+        agent.keep = true;
+        let k = create_body(&agent, &small, None, None);
+        assert_eq!(k["lifecycle_policy"]["timeout_seconds"], 4200);
+        assert_eq!(k["lifecycle_policy"]["on_timeout"], "stop");
         let a = create_body(&spec(0, 0), &small, None, Some("us-east-ash-1"));
         assert_eq!(a["lifecycle_policy"]["timeout_seconds"], SESSION_MAX);
         assert_eq!(a["lifecycle_policy"]["on_timeout"], "stop");
@@ -1020,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn statuses_read_as_celestial_states_and_only_a_deleting_end_is_an_end() {
+    fn statuses_read_as_celestial_states_and_the_lifetime_timeout_is_its_end() {
         for (st, want) in [
             ("running", "running"),
             ("queued", "starting"),
@@ -1044,7 +1052,9 @@ mod tests {
         assert_eq!(i.image.as_deref(), Some("cel-agent-abc"));
         let stops = json!({"id": "x", "status": "running",
             "lifecycle_policy": {"on_timeout": "stop", "timeout_at": at}});
-        assert_eq!(info_of(&stops).ends_at, None);
+        assert_eq!(info_of(&stops).ends_at, util::rfc3339(at));
+        let none = json!({"id": "x", "status": "running", "lifecycle_policy": null});
+        assert_eq!(info_of(&none).ends_at, None);
     }
 
     #[test]

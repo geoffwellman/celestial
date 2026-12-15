@@ -1801,6 +1801,7 @@ mod tests {
                 ttl_secs: 0,
                 idle_secs: 0,
                 size: None,
+                keep: true,
             }))
             .unwrap();
         rt.block_on(p.stop(&pid)).unwrap();
