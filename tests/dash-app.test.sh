@@ -1015,6 +1015,77 @@ EOF
   _da_down
 }
 
+# AN AGENT'S DASHBOARD IS KNOWN BY ITS LAUNCH, by the rule `cel decide` and cel_agent_marked apply (lib/identity.sh):
+# CEL_ROLE or CEL_ROLE_FILE in the dashboard's own environment, else any of CEL_ROLE, CEL_ROLE_FILE, CEL_INBOX_ME in a
+# process above it. So an agent that sheds its own marks before starting one is still refused, and the owner who names
+# his reader with CEL_INBOX_ME is not. Under the suite the ancestry is a launch fixture (CEL_PROC_DIR), entered at the
+# dashboard's real parent.
+_da_proc_entry() { # <proc dir> <pid> <its parent's pid> <environ entry>...
+  local dir="$1/$2" ppid="$3"; shift 3
+  mkdir -p "$dir"
+  printf '%s\0' "$@" >"$dir/environ"
+  printf '%s (bash) S %s %s %s 0 -1\n' "$(basename "$dir")" "$ppid" "$ppid" "$ppid" >"$dir/stat"
+}
+_da_parent_of() { # <pid> -> its parent's pid
+  local st; read -r st <"/proc/$1/stat"; st="${st##*) }"; st="${st#* }"; printf '%s' "${st%% *}"
+}
+_da_land_dash() { # <log>: the sample dashboard with the stand-in cel; DASH_PORT, DASH_PID, and its token in $tok
+  CEL_DASH_CEL="$T/cel-standin" _dash_launch "$1" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  local i; for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+}
+test_dash_app_land_all_refuses_an_agents_dashboard_by_its_launch_and_admits_the_owners_named_reader() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local log="$T/landed.log" P="$T/proc" body tok ppid
+  cat >"$T/cel-standin" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = pr ] && [ "\$2" = land ]; then
+  echo "\$*" >>"$log"
+  echo "  ✓ landed \$3 on sample/widget (approved via verdict by widget-pr-review)"
+  exit 0
+fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$T/cel-standin"
+  body='{"prs":[{"ws":"sample","repo":"widget","number":7}]}'
+  # the owner's dashboard naming his reader: CEL_INBOX_ME in its own environment, nothing above it marked - it lands
+  CEL_INBOX_ME=owner CEL_PROC_DIR="$P" _da_land_dash "$T/owner-dash.log" || { _da_down; return 1; }
+  ppid="$(_da_parent_of "$DASH_PID")"
+  _da_proc_entry "$P" "$ppid" 1 HOME=/home/owner SHELL=/bin/zsh
+  assert_eq "$(_da_land_post "$body" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(cat "$log" 2>/dev/null)" "pr land widget#7 --workspace sample" || { _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # an agent that shed its own marks before starting the dashboard: its launch, the parent, carries CEL_ROLE
+  rm -rf "$P" "$log"
+  CEL_PROC_DIR="$P" _da_land_dash "$T/shed-dash.log" || { _da_down; return 1; }
+  ppid="$(_da_parent_of "$DASH_PID")"
+  _da_proc_entry "$P" "$ppid" 1 CEL_ROLE=solo CEL_PRODUCT=widget
+  assert_eq "$(_da_land_post "$body" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "land all approved is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing landed" || { _da_down; return 1; }
+  [ ! -e "$log" ] || { echo "a dashboard under an agent's launch landed a PR"; _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # the mark two processes up, past an unmarked shell: CEL_INBOX_ME on a launch above is a mark
+  rm -rf "$P"
+  CEL_PROC_DIR="$P" _da_land_dash "$T/deep-dash.log" || { _da_down; return 1; }
+  ppid="$(_da_parent_of "$DASH_PID")"
+  _da_proc_entry "$P" "$ppid" 4242 HOME=/home/owner
+  _da_proc_entry "$P" 4242 1 CEL_INBOX_ME=widget-orch
+  assert_eq "$(_da_land_post "$body" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "this dashboard is an agent's (CEL_INBOX_ME=widget-orch) - nothing landed" || { _da_down; return 1; }
+  [ ! -e "$log" ] || { echo "a dashboard under an agent's launch landed a PR"; _da_down; return 1; }
+  _da_down
+}
+
 # THE ACCOUNTS SCREEN'S FEED, SAVE AND APPLY, through the real server and a
 # stand-in cel (tests/lib/accounts-cel-standin.mjs) that answers the gateway
 # verbs from one state file under the test's HOME. The feed passes on only the

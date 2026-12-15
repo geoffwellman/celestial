@@ -16,8 +16,8 @@
     {"name": "widget-pr-8-review", "ws": "alpha", "product": "widget", "role": "reviewer", "status": "blocked", "runtime": "pi", "backend": "rex", "repo": "widget", "pr": 8, "title": "gadget fix"}
   ],
   "prs": [
-    {"ws": "alpha", "repo": "widget", "number": 7, "title": "add widget", "url": "https://example.invalid/pr/7", "branch": "ABC-1-widget", "review": "APPROVED", "mergeable": "MERGEABLE", "draft": false, "product": "widget"},
-    {"ws": "alpha", "repo": "widget", "number": 8, "title": "gadget fix", "url": "https://example.invalid/pr/8", "branch": "ABC-2-gadget", "review": "CHANGES_REQUESTED", "mergeable": "CONFLICTING", "draft": false, "waiting": ["widget-pr-8-review"], "product": "widget"}
+    {"ws": "alpha", "repo": "widget", "number": 7, "title": "add widget", "url": "https://example.invalid/pr/7", "branch": "ABC-1-widget", "review": "APPROVED", "mergeable": "MERGEABLE", "draft": false, "checks": "green", "product": "widget"},
+    {"ws": "alpha", "repo": "widget", "number": 8, "title": "gadget fix", "url": "https://example.invalid/pr/8", "branch": "ABC-2-gadget", "review": "CHANGES_REQUESTED", "mergeable": "CONFLICTING", "draft": false, "checks": "failing", "waiting": ["widget-pr-8-review"], "product": "widget"}
   ],
   "needsYou": {"total": 3, "urgent": 1, "by": [{"ws": "alpha", "n": 2, "urgent": 1}, {"ws": "bundle", "n": 1, "urgent": 0}]},
   "usage": {

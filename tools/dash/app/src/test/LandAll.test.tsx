@@ -10,7 +10,8 @@ let feed: Home = home()
 let landed: { status: number; text: string } = { status: 200, text: "" }
 const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
 
-const changes: PullRequest = { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, product: "widget" }
+const changes: PullRequest = { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, checks: "green", product: "widget" }
+const approvedWith = (number: number, checks: PullRequest["checks"]): PullRequest => ({ ws: "alpha", repo: "widget", number, title: `Change ${number}`, url: `https://example.invalid/pr/${number}`, branch: `ABC-${number}-z`, review: "APPROVED", mergeable: "MERGEABLE", draft: false, checks, product: "widget" })
 
 beforeAll(() => {
   document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
@@ -87,7 +88,34 @@ test("with no PR approved at its head there is nothing to land, and the confirm 
   await screen.findByRole("region", { name: "Products in the rail" })
   await openFromPalette(user, "Land all approved")
   const d = await screen.findByRole("dialog", { name: "Land all approved" })
-  expect(d).toHaveTextContent("No PR is approved at its head right now, so there is nothing to land.")
+  expect(d).toHaveTextContent("No PR is approved at its head with its checks green right now, so there is nothing to land.")
+  expect(within(d).getByRole("button", { name: "Land 0 PRs" })).toBeDisabled()
+  expect(posts).toHaveLength(0)
+})
+
+test("an approved PR whose checks are red or still running is not offered: the dialog says which and why, and lands only the green one", async () => {
+  const user = userEvent.setup()
+  feed = home({ prs: [...home().prs, approvedWith(11, "failing"), approvedWith(12, "pending")] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products" })
+  await openFromPalette(user, "Land all approved")
+  const d = await screen.findByRole("dialog", { name: "Land all approved" })
+  expect(d).toHaveTextContent("This lands 1 PR one at a time")
+  const held = within(d).getByRole("list", { name: "Approved, not offered" })
+  expect([...held.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["widget#11: its checks failed", "widget#12: its checks are still running"])
+  await user.click(within(d).getByRole("button", { name: "Land 1 PR" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ prs: [{ ws: "alpha", repo: "widget", number: 7 }] })
+})
+
+test("an approved PR with red checks alone leaves nothing to land", async () => {
+  const user = userEvent.setup()
+  feed = home({ prs: [approvedWith(11, "failing"), changes] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products" })
+  await openFromPalette(user, "Land all approved")
+  const d = await screen.findByRole("dialog", { name: "Land all approved" })
+  expect(d).toHaveTextContent("No PR is approved at its head with its checks green right now, so there is nothing to land.")
   expect(within(d).getByRole("button", { name: "Land 0 PRs" })).toBeDisabled()
   expect(posts).toHaveLength(0)
 })

@@ -15,7 +15,7 @@ import { connect } from 'node:net';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
-import { createForge } from './forge.mjs';
+import { checksOf, createForge } from './forge.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -709,7 +709,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         // approved only by land's rule; a change request the forge holds is still one
         review: moved ? 'REVIEW_REQUIRED' : solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
           : p.reviewDecision || 'REVIEW_REQUIRED',
-        ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft };
+        ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft,
+        // the checks at the PR's head in one word (forge.mjs checksOf): Land all offers only a green one
+        checks: checksOf(p.statusCheckRollup) };
     });
     return { orchestrators, reviewers, prs };
   };

@@ -14,11 +14,23 @@ interface Landing {
 
 type Phase = { kind: "ask" } | { kind: "landing" } | { kind: "done"; results: Landing[] } | { kind: "failed"; text: string }
 
-// Land all approved: the PRs the page showed as approved at their head, one `cel pr land`
-// each, in turn. The dialog names them first and reports cel's words for each after.
+// Why an approved PR is not offered: its checks are not green at its head.
+type NotGreen = Exclude<PullRequest["checks"], "green">
+const HELD: Record<NotGreen, string> = {
+  failing: "its checks failed",
+  pending: "its checks are still running",
+  none: "it has no checks to be green",
+  unknown: "its checks could not be read",
+}
+
+// Land all approved: the PRs the page showed as approved at their head with their checks green,
+// one `cel pr land` each, in turn. An approved PR whose checks are not green is named, with why,
+// and not sent. The dialog names them first and reports cel's words for each after.
 export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[]; title?: string }) {
   const approved = prs.filter((p) => p.review === "APPROVED")
-  const refs = approved.map((p) => `${p.repo}#${p.number}`)
+  const offered = approved.filter((p) => p.checks === "green")
+  const held = approved.filter((p): p is PullRequest & { checks: NotGreen } => p.checks !== "green")
+  const refs = offered.map((p) => `${p.repo}#${p.number}`)
   const [phase, setPhase] = useState<Phase>({ kind: "ask" })
 
   const change = (next: boolean) => {
@@ -30,7 +42,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
   const land = async () => {
     setPhase({ kind: "landing" })
     try {
-      const sent = await sendControl("/api/actions/land-all", JSON.stringify({ prs: approved.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) }))
+      const sent = await sendControl("/api/actions/land-all", JSON.stringify({ prs: offered.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) }))
       if (!sent.ok) return setPhase({ kind: "failed", text: sent.text || String(sent.status) })
       const body = JSON.parse(sent.text) as { results: Landing[] }
       setPhase({ kind: "done", results: body.results })
@@ -47,10 +59,19 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
         <DialogDescription>
           {phase.kind === "done"
             ? "What cel said for each PR:"
-            : approved.length
-              ? `This lands ${plural(approved.length, "PR")} one at a time, each one only if cel finds it approved at its head with its checks green: ${refs.join(", ")}.`
-              : "No PR is approved at its head right now, so there is nothing to land."}
+            : offered.length
+              ? `This lands ${plural(offered.length, "PR")} one at a time, each one only if cel finds it approved at its head with its checks green: ${refs.join(", ")}.`
+              : "No PR is approved at its head with its checks green right now, so there is nothing to land."}
         </DialogDescription>
+        {phase.kind === "ask" && held.length > 0 && (
+          <ul aria-label="Approved, not offered">
+            {held.map((p) => (
+              <li key={`${p.ws}/${p.repo}#${p.number}`}>
+                {p.repo}#{p.number}: {HELD[p.checks]}
+              </li>
+            ))}
+          </ul>
+        )}
         {phase.kind === "landing" && <p aria-live="polite">Landing, one PR at a time.</p>}
         {phase.kind === "done" && (
           <ul aria-label="Results">
@@ -66,8 +87,8 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
           {phase.kind === "ask" && (
             <>
               <Button onClick={() => change(false)}>Cancel</Button>
-              <Button className="primary" disabled={!approved.length} data-agent-confirm={`Lands ${plural(approved.length, "PR")} with cel pr land`} onClick={() => void land()}>
-                Land {plural(approved.length, "PR")}
+              <Button className="primary" disabled={!offered.length} data-agent-confirm={`Lands ${plural(offered.length, "PR")} with cel pr land`} onClick={() => void land()}>
+                Land {plural(offered.length, "PR")}
               </Button>
             </>
           )}

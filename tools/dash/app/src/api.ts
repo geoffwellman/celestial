@@ -94,6 +94,8 @@ export interface PullRequest {
   review: string
   mergeable: string
   draft: boolean
+  // the checks at its head in one word (the server's forge.mjs checksOf); unknown when they could not be read
+  checks: "green" | "failing" | "pending" | "none" | "unknown"
   waiting?: string[]
   product: string | null
 }

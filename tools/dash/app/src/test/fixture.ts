@@ -43,8 +43,8 @@ export const home = (over: Partial<Home> = {}): Home => ({
     { name: "widget-pr-8-review", ws: "alpha", product: "widget", role: "reviewer", status: "blocked", runtime: "pi", backend: "rex", repo: "widget", pr: 8, title: "Fix the gadget" },
   ],
   prs: [
-    { ws: "alpha", repo: "widget", number: 7, title: "Add the widget", url: "https://example.invalid/pr/7", branch: "ABC-1-x", review: "APPROVED", mergeable: "MERGEABLE", draft: false, product: "widget" },
-    { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, waiting: ["widget-pr-8-review"], product: "widget" },
+    { ws: "alpha", repo: "widget", number: 7, title: "Add the widget", url: "https://example.invalid/pr/7", branch: "ABC-1-x", review: "APPROVED", mergeable: "MERGEABLE", draft: false, checks: "green", product: "widget" },
+    { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, checks: "failing", waiting: ["widget-pr-8-review"], product: "widget" },
   ],
   needsYou: { total: 3, urgent: 1, by: [{ ws: "alpha", n: 2, urgent: 1 }, { ws: "beta", n: 1, urgent: 0 }] },
   usage: {

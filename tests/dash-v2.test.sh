@@ -22,7 +22,7 @@ _v2_boot() {
 printf '%s\n' "\$*" >> "$T/gh.log"
 case "\$*" in
   *--state\ merged*) printf '[{"number":7,"title":"add widget","url":"https://example.invalid/pr/7","headRefName":"ABC-1-widget","createdAt":"$c1","mergedAt":"$m1"},{"number":6,"title":"gadget fix","url":"https://example.invalid/pr/6","headRefName":"ABC-2-gadget","createdAt":"$c2","mergedAt":"$m2"}]' ;;
-  *--state\ open*) printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"ABC-3-clash","mergeable":"CONFLICTING","reviewDecision":"","updatedAt":"$m1"},{"number":10,"title":"redo","url":"https://example.invalid/pr/10","headRefName":"ABC-4-redo","mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","updatedAt":"$m1"}]' ;;
+  *--state\ open*) printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"ABC-3-clash","mergeable":"CONFLICTING","reviewDecision":"","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"FAILURE"}]},{"number":10,"title":"redo","url":"https://example.invalid/pr/10","headRefName":"ABC-4-redo","mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"SUCCESS"}]}]' ;;
   *) printf '[]' ;;
 esac
 EOF
@@ -469,6 +469,8 @@ test_v2_home_joins_products_agents_prs_needs_and_usage() {
   assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | {name, product, role, status, runtime, since}]')" \
     "$(jq -nc --arg s "$(date -u -d @1795000000 +%Y-%m-%dT%H:%M:%S.000Z)" '[{name:"widget-orch",product:"widget",role:"product agent",status:"working",runtime:"omp",since:$s}]')"
   assert_eq "$(printf '%s' "$h" | jq -r '[.prs[] | .repo + "#" + (.number|tostring) + ":" + .product] | sort | join(",")')" "widget#10:widget,widget#9:widget"
+  # each PR's checks at its head, from its rollup: what Land all offers by (only a green one)
+  assert_eq "$(printf '%s' "$h" | jq -c '[.prs[] | [.number, .checks]] | sort')" '[[9,"failing"],[10,"green"]]'
   assert_eq "$(printf '%s' "$h" | jq -c '.needsYou | {total, urgent}')" '{"total":0,"urgent":0}'
   assert_eq "$(printf '%s' "$h" | jq -r '.usage.groups[0].accounts[0].who + " " + (.usage.groups[0].accounts[0].windows[0].used_pct|tostring)')" "alpha@example.invalid 40"
   assert_eq "$(printf '%s' "$h" | jq -c '.box | {total_mb, used_pct, agents_rss_mb}')" '{"total_mb":8192,"used_pct":40,"agents_rss_mb":1024}'

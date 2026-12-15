@@ -7,6 +7,8 @@
 // whether it lands - approval at its head and green checks - in its own words,
 // which come back for every PR.
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { underSuite } from '../under-suite.mjs';
 
 const NAME = /^[A-Za-z0-9._-]{1,80}$/;
 const PRS_MAX = 50;
@@ -58,19 +60,45 @@ const parsePrs = (body, known) => {
 };
 
 // `bin` is cel (bin/cel under the plane); `workspaces` lists the known workspace names.
-// The owner's act only: a dashboard an agent started carries that agent's launch
-// marks, and it is refused here as `cel decide` refuses the same process. The marks
-// are the ones cel_agent_marked reads (lib/identity.sh), read from this process's
-// environment, which a dashboard started by an agent inherits.
-const AGENT_MARKS = ['CEL_ROLE', 'CEL_ROLE_FILE', 'CEL_INBOX_ME'];
-export const agentMarkOf = (env) => AGENT_MARKS.find((k) => env[k]) ?? null;
+// The owner's act only: a dashboard an agent started is refused here as `cel decide`
+// refuses the same process, by cel_agent_marked's rule (lib/identity.sh), ported:
+// CEL_ROLE or CEL_ROLE_FILE in this process's own environment, else any mark
+// `cel agent start` puts in a launch's environment - CEL_ROLE, CEL_ROLE_FILE,
+// CEL_INBOX_ME - on a process above it, whose environment was fixed at its exec, so
+// an agent that sheds its own marks before starting the dashboard is still its
+// launch's. CEL_INBOX_ME in the dashboard's own environment alone is no mark: it is
+// how a person names the reader he is. Ported rather than called: a bash child's walk
+// starts at its parent, this dashboard, whose own CEL_INBOX_ME it would count.
+// Under this checkout's suite only a launch fixture (CEL_PROC_DIR) is walked, as there.
+// THE LIMIT, the bash function's: a process that sheds every mark and detaches from
+// its launch (a double fork, systemd-run --user) looks like a person.
+const LAUNCH_MARK = /^(CEL_ROLE|CEL_ROLE_FILE|CEL_INBOX_ME)=./s;
+export const agentMarkOf = (env) => {
+  for (const k of ['CEL_ROLE', 'CEL_ROLE_FILE']) if (env[k]) return `${k}=${env[k]}`;
+  let proc = '/proc';
+  if (underSuite()) {
+    if (!env.CEL_PROC_DIR) return null;
+    proc = env.CEL_PROC_DIR;
+  }
+  let pid = process.ppid;
+  for (let n = 0; Number.isSafeInteger(pid) && pid > 1 && n < 64; n++) {
+    let environ = '';
+    try { environ = readFileSync(`${proc}/${pid}/environ`, 'utf8'); } catch { /* unreadable: no marks to read, go on up */ }
+    const mark = environ.split('\0').find((e) => LAUNCH_MARK.test(e));
+    if (mark) return mark;
+    let stat;
+    try { stat = readFileSync(`${proc}/${pid}/stat`, 'utf8'); } catch { break; }
+    pid = Number(stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[1]);
+  }
+  return null;
+};
 
 export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method !== 'POST' || url.pathname !== '/api/actions/land-all') return false;
     const mark = agentMarkOf(env);
-    if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}=${env[mark]}) - nothing landed`); return true; }
+    if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}) - nothing landed`); return true; }
     let body;
     try { body = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return true; }
     const prs = parsePrs(body, workspaces());
