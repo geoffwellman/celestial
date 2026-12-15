@@ -206,6 +206,8 @@ _ps_forge_stub || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.pr')" '["widget#12"]' || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.head')" "[\"$tip\"]" || { _ps_down; return 1; }
   assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.branch')" "[\"pipeline/$_PS_ID\"]" || { _ps_down; return 1; }
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/heads/pipeline/$_PS_ID" >/dev/null \
+    || { echo "a local ref of the brought-out branch was left in the repo"; _ps_down; return 1; }
   [ ! -e "$keyfile" ] || { echo "the step key outlived its step"; _ps_down; return 1; }
 
   # its step has ended, so its agent is shut down, detached as it was
@@ -314,6 +316,7 @@ test_pipeline_steps_a_sandboxed_step_with_no_commits_fails_naming_its_branch_and
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "implement failed: its branch could not be brought out: no commits: pipeline/$_PS_ID has none beyond origin/main in sandbox $PS_SBX" \
     || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
   _ps_failed_and_kept || { _ps_down; return 1; }
   _ps_down
 }
@@ -334,6 +337,7 @@ test_pipeline_steps_a_sandboxed_step_whose_work_is_on_another_branch_fails_namin
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "implement failed: its branch could not be brought out: wrong branch: sandbox $PS_SBX's work is on feature, not pipeline/$_PS_ID, the run's branch" \
     || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
   _ps_failed_and_kept || { _ps_down; return 1; }
   _ps_down
 }
@@ -353,7 +357,176 @@ test_pipeline_steps_a_sandboxed_step_whose_bring_out_collect_refuses_fails_in_it
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "implement failed: its branch could not be brought out: cel sandbox collect: refused: paths outside the allowed set (widget.txt): other.txt" \
     || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
   _ps_failed_and_kept || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A BRING-OUT REFUSAL NAMES ITS KEPT SANDBOX, AND THE OWNER'S TWO WAYS OUT OF
+# IT: cel sandbox collect brings it out by hand, cel sandbox destroy --discard
+# throws its work away. Nothing else destroys a kept sandbox.
+_ps_kept_pointers() { # <refusal> <sandbox id>
+  assert_contains "$1" "sandbox $2 is kept with its work" || return 1
+  assert_contains "$1" "cel sandbox collect $2 --repo " || return 1
+  assert_contains "$1" "cel sandbox destroy $2 --discard" || return 1
+}
+
+# origin/main moves on, as a fetch of the product's repo sees it (a land, a
+# reviewer's fetch): a commit of its own pushed to the origin, fetched here.
+_ps_main_moves() {
+  local m="$RT/main-mover"
+  rm -rf "$m" && git clone -q -b main "$RT/origin/widget.git" "$m" \
+    && git -C "$m" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m 'main moves on' \
+    && git -C "$m" push -q origin main \
+    && git -C "$WS/repos/widget" fetch -q origin
+}
+
+# THE ENGINE'S OWN LAUNCH OF A ROUND of the run's branch (pipeline_launch: cel
+# agent start in a fake sandbox, on the run's branch, cut from origin/main) ->
+# PS_AGENT, PS_SBX and PS_ROOT (the sandbox's root).
+_ps_launch_round() { # <lane>
+  local out
+  PS_AGENT="widget-$1"
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$WS" widget "$1" sbx fake \
+    --repo widget --base-ref main --sandbox-branch "pipeline/$_PS_ID")" || { echo "$out"; return 1; }
+  PS_SBX="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$PS_AGENT" '.[] | select(.owner == $a) | .id')"
+  [ -n "$PS_SBX" ] || { echo "no sandbox for $PS_AGENT: $out"; return 1; }
+  PS_ROOT="$RT/fake/fake-$PS_SBX/root"
+  assert_eq "$(git -C "$PS_ROOT/cel/work" rev-parse --abbrev-ref HEAD)" "pipeline/$_PS_ID" || return 1
+}
+
+# THE SANDBOX'S WORK: a commit of its own on the run's branch, in its work folder.
+_ps_sandbox_commit() { # <file> <subject>
+  printf '%s\n' "$2" >"$PS_ROOT/cel/work/$1" && git -C "$PS_ROOT/cel/work" add "$1" \
+    && git -C "$PS_ROOT/cel/work" -c user.name=t -c user.email=t@example.com commit -qm "$2"
+}
+
+# THE ENGINE'S BRING-OUT of the run's branch from agent $1's sandbox, with the
+# implement step's owned file: pipeline_bring_out's answer, or its refusal.
+_ps_bring_out() { # <agent>
+  local body="$RT/body.md"
+  printf 'Add the widget\n' >"$body"
+  (cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_bring_out "$WS" widget "$1" "" "pipeline/$_PS_ID" main "Add the widget" "$body" widget.txt)
+}
+
+# ROUND 1 OF THE RUN, BROUGHT OUT, AND ITS SANDBOX DESTROYED as its step's
+# shutdown destroys it (saving its work to the host first): the run's branch is
+# on origin, and no sandbox of its first round is left.
+_ps_round_one() {
+  local out
+  _ps_launch_round a1b2-implement-r1 || return 1
+  _ps_sandbox_commit widget.txt two || return 1
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || return 1
+  "$CEL_ROOT/bin/cel" sandbox destroy "$PS_SBX" >/dev/null || return 1
+}
+
+# THE BASE MOVES ON WHILE THE STEP WORKS: origin/main is no longer the commit
+# the run's branch was cut from, and the bring-out brings the branch out all the
+# same, against the commit it was cut from.
+test_pipeline_steps_a_bring_out_still_brings_out_after_origin_main_moves_on() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  _ps_main_moves || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || { _ps_down; return 1; }
+  assert_eq "$(jq -r .head <<<"$out")" "$(git -C "$PS_ROOT/cel/work" rev-parse HEAD)" || { _ps_down; return 1; }
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/heads/pipeline/$_PS_ID" >/dev/null \
+    || { echo "a local ref of the brought-out branch was left in the repo"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A LATER ROUND IS BROUGHT OUT AFTER ORIGIN/MAIN MOVED ON BETWEEN THE ROUNDS: it
+# starts from the run's branch on origin, which was cut from the base before
+# main moved, and its bring-out collects against that base, not origin/main.
+test_pipeline_steps_a_later_round_is_brought_out_after_origin_main_moves_on_between_rounds() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_round_one || { _ps_down; return 1; }
+  _ps_main_moves || { _ps_down; return 1; }
+  _ps_launch_round a1b2-implement-r2 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt three || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r2)" || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(jq -r .pr <<<"$out")" widget#12 || { _ps_down; return 1; }
+  assert_eq "$(jq -r .head <<<"$out")" "$(git -C "$PS_ROOT/cel/work" rev-parse HEAD)" || { _ps_down; return 1; }
+  assert_eq "$(git -C "$RT/origin/widget.git" rev-parse "refs/heads/pipeline/$_PS_ID")" "$(jq -r .head <<<"$out")" || { _ps_down; return 1; }
+  assert_eq "$(grep -c '^pr create ' "$RT/forge/gh.log")" 1 || { echo "a second PR was opened"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A LATER ROUND THAT COMMITTED NOTHING HAS NO COMMITS: the commits its branch
+# already has on origin are the round's start, not its work, so it is refused
+# beyond origin/<branch>, and its sandbox is kept.
+test_pipeline_steps_a_later_round_that_committed_nothing_fails_with_no_commits_beyond_its_start() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_round_one || { _ps_down; return 1; }
+  _ps_launch_round a1b2-implement-r2 || { _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r2)" && { echo "a round that committed nothing was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "no commits: pipeline/$_PS_ID has none beyond origin/pipeline/$_PS_ID in sandbox $PS_SBX" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  assert_eq "$(grep -c '^pr create ' "$RT/forge/gh.log")" 1 || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A RUN'S BRANCH WITH NO BASE ON RECORD IS REFUSED, NOT GUESSED: its base is the
+# commit its sandbox was made from, recorded then. origin/main is not put in its
+# place, and the refusal names its sandbox.
+test_pipeline_steps_a_branch_with_no_base_on_record_is_refused_and_its_sandbox_named() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  git -C "$WS/repos/widget" update-ref -d "refs/cel-sandbox/bases/pipeline/$_PS_ID"
+  ! git -C "$WS/repos/widget" rev-parse -q --verify "refs/cel-sandbox/bases/pipeline/$_PS_ID" >/dev/null \
+    || { echo "the base on record was not removed"; _ps_down; return 1; }
+  out="$(_ps_bring_out widget-a1b2-implement-r1)" && { echo "a branch with no base on record was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "keeps no record of the base commit pipeline/$_PS_ID was cut from" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  [ ! -e "$RT/forge/opened" ] || { echo "a PR was opened for a branch with no base on record"; _ps_down; return 1; }
+  _ps_down
+}
+
+# A REFUSAL WITH NO ALLOW-LIST NAMES ITS SANDBOX TOO, AND HOW TO BRING IT OUT:
+# the step takes no owned_files, so no path of its branch may be brought out.
+test_pipeline_steps_a_bring_out_with_no_allow_list_names_its_sandbox() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_forge_stub || { _ps_down; return 1; }
+  local out
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  _ps_sandbox_commit widget.txt two || { _ps_down; return 1; }
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_bring_out "$WS" widget widget-a1b2-implement-r1 "" "pipeline/$_PS_ID" main "Add the widget" "$RT/body.md")" \
+    && { echo "a branch with no allow-list was brought out: $out"; _ps_down; return 1; }
+  assert_contains "$out" "no allow-list: its takes name no owned_files" || { echo "$out"; _ps_down; return 1; }
+  _ps_kept_pointers "$out" "$PS_SBX" || { _ps_down; return 1; }
+  _ps_down
+}
+
+# A STEP WHOSE BRANCH COULD NOT BE BROUGHT OUT SHUTS ITS AGENT DOWN AND KEEPS ITS
+# SANDBOX: the shutdown says so, with the sandbox's id, and nothing says it is gone.
+test_pipeline_steps_a_shut_down_agent_whose_sandbox_is_kept_names_it() {
+  _ps_setup claude || return 1
+  printf 'profiles:\n  sbx: { runtime: claude, model: m1 }\n' >>"$WS/workspace.yaml"
+  _ps_launch_round a1b2-implement-r1 || { _ps_down; return 1; }
+  local out rc=0 st
+  out="$(cd "$WS" && . "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_agent "$WS" widget a1b2-implement-r1 --keep-sandbox 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "widget-a1b2-implement-r1 is shut down" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "its sandbox $PS_SBX is kept with its work" || { echo "$out"; _ps_down; return 1; }
+  case "$out" in *"no session, sandbox"*) echo "a kept sandbox is said to be gone: $out"; _ps_down; return 1 ;; esac
+  st="$("$CEL_ROOT/bin/cel" sandbox list --all | jq -r --arg i "$PS_SBX" '.[] | select(.id == $i) | .state')"
+  [ -n "$st" ] && [ "$st" != destroyed ] || { echo "its sandbox $PS_SBX went ($st)"; _ps_down; return 1; }
   _ps_down
 }
 
