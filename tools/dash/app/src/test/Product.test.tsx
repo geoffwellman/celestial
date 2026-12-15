@@ -130,7 +130,7 @@ test("the Settings tab shows what the app reads of the product and says it canno
   await user.click(screen.getByRole("tab", { name: "Settings" }))
   expect(await screen.findByText("solo", { selector: "dd" })).toBeInTheDocument()
   expect(screen.getByText("widget", { selector: "dd" })).toBeInTheDocument()
-  expect(screen.getByText(/cannot change them yet/)).toBeInTheDocument()
+  expect(screen.getByText("This product's own settings, as the app reads them from the workspace. It cannot change them yet.")).toBeInTheDocument()
 })
 
 test("a product not on this box says so plainly", async () => {

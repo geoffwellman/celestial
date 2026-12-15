@@ -164,6 +164,7 @@ function Agents({ row, home }: { row: ProductRow; home: Home }) {
 function Settings({ row }: { row: ProductRow }) {
   return (
     <>
+      <p className="meta">This product's own settings, as the app reads them from the workspace. It cannot change them yet.</p>
       <dl className="kv">
         <dt>Mode</dt>
         <dd>{row.mode}</dd>
@@ -176,7 +177,6 @@ function Settings({ row }: { row: ProductRow }) {
         <dt>Lanes</dt>
         <dd>{row.lanes.length ? row.lanes.map((l) => `${l.name} (${l.status})`).join(", ") : "none"}</dd>
       </dl>
-      <p className="meta">The app reads these from the workspace. It cannot change them yet.</p>
     </>
   )
 }
