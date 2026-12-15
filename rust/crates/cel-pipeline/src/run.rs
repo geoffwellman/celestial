@@ -256,33 +256,43 @@ pub enum Event {
 /// tag and digest, the repo and commit its lockfiles were read at, and the
 /// sha256 of the setup scripts every image is built with. Its sandbox is
 /// made from that digest, and refused when its provider says it runs
-/// another.
+/// another. A snapshot or image on Daytona has the same fields, and `api`
+/// names the Daytona API it is on (`v0`, `v2`).
+///
+/// Where the commit or the setup hash is not known it is null (None), never
+/// empty text: null is how unknown is said, so an empty one is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepImage {
     pub tag: String,
     pub digest: String,
     pub repo: String,
-    pub commit: String,
-    pub setup_sha256: String,
+    /// The commit its recipe was read at; None when it is not known.
+    pub commit: Option<String>,
+    /// The hash of its setup files; None when it is not known.
+    pub setup_sha256: Option<String>,
+    /// The Daytona API its snapshot or image is on; None for an image in this
+    /// host's Docker.
+    pub api: Option<String>,
 }
 
 impl StepImage {
     pub fn to_json(&self) -> Value {
+        let known = |t: &Option<String>| t.clone().map_or(Value::Null, Value::String);
         let mut m = Map::new();
-        for (k, v) in [
-            ("tag", &self.tag),
-            ("digest", &self.digest),
-            ("repo", &self.repo),
-            ("commit", &self.commit),
-            ("setup_sha256", &self.setup_sha256),
-        ] {
-            m.insert(k.to_string(), Value::String(v.clone()));
+        m.insert("tag".into(), Value::String(self.tag.clone()));
+        m.insert("digest".into(), Value::String(self.digest.clone()));
+        m.insert("repo".into(), Value::String(self.repo.clone()));
+        m.insert("commit".into(), known(&self.commit));
+        m.insert("setup_sha256".into(), known(&self.setup_sha256));
+        if let Some(a) = &self.api {
+            m.insert("api".into(), Value::String(a.clone()));
         }
         Value::Object(m)
     }
 
-    /// Its JSON: an object of those five fields, each text, its tag not
-    /// empty and its digest an image id (`sha256:` and 64 hex digits), the
+    /// Its JSON: `tag`, `digest` and `repo` as text; `commit` and
+    /// `setup_sha256` as text or null; `api` where it is Daytona's. Its tag is
+    /// not empty and its digest an image id (`sha256:` and 64 hex digits), the
     /// only form a sandbox is made from.
     pub fn from_json(v: &Value) -> Result<StepImage, String> {
         let s = |k: &str| -> Result<String, String> {
@@ -291,12 +301,26 @@ impl StepImage {
                 _ => Err(format!("has no {k} as text")),
             }
         };
+        let known = |k: &str| -> Result<Option<String>, String> {
+            match v.get(k) {
+                Some(Value::Null) => Ok(None),
+                Some(Value::String(t)) if !t.is_empty() => Ok(Some(t.clone())),
+                Some(Value::String(_)) => Err(format!("has an empty {k}: unknown is null")),
+                _ => Err(format!("has no {k} as text or null")),
+            }
+        };
+        let api = match v.get("api") {
+            None => None,
+            Some(Value::String(a)) if a == "v0" || a == "v2" => Some(a.clone()),
+            Some(a) => return Err(format!("has api {a}, not v0 or v2")),
+        };
         let i = StepImage {
             tag: s("tag")?,
             digest: s("digest")?,
             repo: s("repo")?,
-            commit: s("commit")?,
-            setup_sha256: s("setup_sha256")?,
+            commit: known("commit")?,
+            setup_sha256: known("setup_sha256")?,
+            api,
         };
         if i.tag.is_empty() {
             return Err("names no tag".into());

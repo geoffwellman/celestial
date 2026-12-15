@@ -1295,7 +1295,7 @@ fn start(
                             img.tag,
                             short_digest(&img.digest),
                             img.repo,
-                            img.commit.get(..12).unwrap_or(&img.commit)
+                            short_commit(img.commit.as_deref().unwrap_or("unrecorded"))
                         );
                         (Some(img), from)
                     }
@@ -1309,12 +1309,12 @@ fn start(
                 RunsOn::Sandbox { provider, .. } if provider == DAYTONA => {
                     match hands.daytona_image() {
                         Ok(Some(img)) => {
+                            let what = if img.api.as_deref() == Some("v2") { "image" } else { "snapshot" };
                             let from = format!(
-                                " from Daytona's agent snapshot {} ({}), its recipe read at {} {}",
+                                " from Daytona's agent {what} {} ({}), {}",
                                 img.tag,
                                 short_digest(&img.digest),
-                                img.repo,
-                                img.commit.get(..12).unwrap_or(&img.commit)
+                                recipe_read(&img)
                             );
                             (Some(img), from)
                         }
@@ -2514,6 +2514,27 @@ fn launch_secs(ldir: &Path) -> Option<f64> {
 fn short_digest(d: &str) -> &str {
     let h = d.strip_prefix("sha256:").unwrap_or(d);
     h.get(..12).unwrap_or(h)
+}
+
+/// A commit as it is said: its first 12 hex digits.
+fn short_commit(c: &str) -> &str {
+    c.get(..12).unwrap_or(c)
+}
+
+/// What a Daytona step's image says of its recipe: the commit it was read at,
+/// and which of the commit and setup hash are not recorded (an image made
+/// before cel recorded them).
+fn recipe_read(img: &StepImage) -> String {
+    match (img.commit.as_deref(), img.setup_sha256.is_some()) {
+        (Some(c), true) => format!("its recipe read at {} {}", img.repo, short_commit(c)),
+        (Some(c), false) => format!(
+            "its recipe read at {} {}, its setup not recorded",
+            img.repo,
+            short_commit(c)
+        ),
+        (None, true) => "its recipe's commit not recorded".into(),
+        (None, false) => "its recipe's commit and setup not recorded".into(),
+    }
 }
 
 /// A running step: taken in when it has ended.
