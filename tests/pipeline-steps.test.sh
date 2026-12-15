@@ -227,7 +227,7 @@ _ps_forge_stub || { _ps_down; return 1; }
   assert_contains "$out" "check returned its fields" || { echo "$out"; cat "$R/steps/check.1/stderr"; _ps_down; return 1; }
   grep -qx CHECK_LEVEL "$R/steps/check.1/env-names" || { cat "$R/steps/check.1/env-names"; _ps_down; return 1; }
   assert_eq "$(grep -vxE 'CEL_HANDOVER|CHECK_LEVEL|HOME|OLDPWD|PATH|PWD|SHLVL|_' "$R/steps/check.1/env-names")" "" || { _ps_down; return 1; }
-  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "check") | .handover')" '[{"report":"widget#7 checked"}]' || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "check") | .handover')" '[{"report":"widget#12 checked"}]' || { _ps_down; return 1; }
 
   # the decision: one card, the step's, which only a person's answer moves
   assert_contains "$out" "started ship (round 1): a decision for the owner" || { _ps_down; return 1; }
