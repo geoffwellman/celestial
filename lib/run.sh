@@ -5344,14 +5344,17 @@ run_stale_orchestrators() {
 # herdr relaunches an orchestrator as a bare `omp --resume=<file>` after a
 # server restart - no hooks, no CEL_ env - so this uses the pane-shell walk
 # above, which needs neither.
-# Every live orchestrator and solo lane whose runtime takes an inbox hook, and
-# whether it can hear its mail. One row each:
-#   name<TAB>workspace<TAB>product<TAB>pane<TAB>status<TAB>ok|stripped|deaf|unknown<TAB>restart-command<TAB>lane
+# Every live orchestrator and solo lane whose runtime takes an inbox hook, or
+# that runs in a sandbox, and whether it can hear its mail. One row each:
+#   name<TAB>workspace<TAB>product<TAB>pane<TAB>status<TAB>state<TAB>command<TAB>lane<TAB>sandbox<TAB>why
+# On the host, state is ok|stripped|deaf|unknown and command its restart.
 # stripped: the observable argv lacks the hook. deaf: the hook is in argv but
 # no `cel inbox watch --parent <pid>` child is alive (run_evidence_deaf) - the
-# watcher died and the session never brought it back. lane is `-` for the
-# product's main agent. A process that cannot be found yields no row: no
-# evidence is not a fault.
+# watcher died and the session never brought it back. sandbox and why are `-`.
+# In a sandbox, state is sandbox-<verdict> (_run_sandbox_mail), command the
+# fix that starts only its runtime again there, sandbox its id and why what
+# the verdict rests on. lane is `-` for the product's main agent. A process
+# that cannot be found yields no row: no evidence is not a fault.
 run_stripped_orchestrators() {
   local roster ws wsdir p name cwd live lane lname lpane lstatus rt lcwd
   have jq || return 0
@@ -5394,16 +5397,111 @@ _run_inbox_row() { # ws wsdir product lane|- name cwd lname lpane lstatus runtim
   local ws="$1" wsdir="$2" p="$3" lane="$4" name="$5" cwd="$6" lname="$7" lpane="$8" lstatus="$9"
   local rt="${10}" lcwd="${11}" cmd="${12}" hookfile state
   [ -z "$lcwd" ] || cwd="$lcwd"
+  [ "$lname" != "-" ] || lname="$name"
+  if [[ "$lpane" = rex/* ]] && _run_sandbox_of "$lname"; then
+    _run_sandbox_mail "$cmd" || return 0
+    printf '%s\t%s\t%s\t%s\t%s\tsandbox-%s\t%s\t%s\t%s\t%s\n' "$lname" "$ws" "$p" "$lpane" "$lstatus" \
+      "$_RUN_SBX_VERDICT" "$_RUN_SBX_FIX" "$lane" "$_RUN_SBX_ID" "$_RUN_SBX_WHY"
+    return 0
+  fi
   { [ -n "$rt" ] && [ "$rt" != - ]; } || rt="$(ws_runtime "$wsdir" orchestrator)"
   hookfile="$(agent_inbox_hook "$rt" file 2>/dev/null)" || hookfile=""
   [ -n "$hookfile" ] || return 0   # Claude uses launch-time UserPromptSubmit/Stop hooks, not this extension file
   _run_pane_pid "$lpane" "$cwd" "$rt" || return 0
-  [ "$lname" != "-" ] || lname="$name"
   run_runtime_evidence "$rt" "$lname" "$lpane" "$cwd" "$_RUN_PID"
   state="$RUN_EVIDENCE_INBOX"
   # Only an argv-proven hook can be deaf; a bare Pi's ok IS its watcher.
   if [ "$state" = ok ] && [ "$RUN_EVIDENCE_ARGV" = observable ] && run_evidence_deaf "$_RUN_PID"; then
     state=deaf
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$lname" "$ws" "$p" "$lpane" "$lstatus" "$state" "$cmd" "$lane"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\n' "$lname" "$ws" "$p" "$lpane" "$lstatus" "$state" "$cmd" "$lane"
+}
+
+# AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents"): its Rex window runs
+# `cel sandbox attach`, and host hooks never go into a sandbox, so its host
+# argv carries none and proves nothing. It is known as the steward knows it
+# (rust/crates/cel-steward/src/steps/hooks.rs, sandbox_of): its Rex receipt
+# names a sandbox whose own receipt is live (running or stopped), of purpose
+# agent, and names this agent. Anything unreadable proves nothing, and the
+# host check stands.
+_run_sandbox_of() { # <agent name> -> _RUN_SBX_ID _RUN_SBX_REX _RUN_SBX_DIR; 1 when it is not in one
+  local id
+  _RUN_SBX_ID=""; _RUN_SBX_REX="$(_rex_file "$1")"
+  _RUN_SBX_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox"
+  [ -n "$1" ] && [[ "$1" != */* ]] || return 1
+  id="$(jq -r 'select(type == "object") | .sandbox | strings' "$_RUN_SBX_REX" 2>/dev/null)" || return 1
+  [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  jq -e --arg id "$id" --arg n "$1" 'type == "object" and .id == $id and .purpose == "agent" and .agent == $n
+    and (.state == "running" or .state == "stopped")' "$_RUN_SBX_DIR/receipts/$id.json" >/dev/null 2>&1 || return 1
+  _RUN_SBX_ID="$id"
+}
+
+# ITS MAIL PATH, read on the host alone: the sandbox's receipt, where the
+# lifecycle unit's relay brings up what the sandbox says, and the relay's
+# cursor. No provider call and no `cel sandbox exec`, which would count as use
+# and hold off its idle stop. The first broken part, in the mail's own order,
+# is the verdict:
+#   relay  the mail relay passes (`relayed_at` within 3 minutes): mail gets in.
+#   hooks  cel-agent's in-sandbox hooks are written and loaded: their inbox
+#          wake has said `watching` within 10 minutes (`wake`): mail wakes it.
+#   mail   it reads its mail: the newest mail the relay carried down to it (its
+#          cursor, this host's clock) is under 10 minutes old, or its runtime
+#          has reported a turn since it came (`session`, the sandbox's clock,
+#          given a minute's slack), or is in one (it takes mail in at its end).
+# ok when none is broken. Not judged: a stopped sandbox (mail waits; after its
+# owner's stop, until he resumes it), one started under 3 minutes ago (its new
+# runtime has not reported yet), and one started at its provider outside
+# Celestial (its agent is not started; root is told).
+# -> _RUN_SBX_VERDICT ok|stopped|starting|foreign|relay|hooks|mail, _RUN_SBX_WHY,
+#    _RUN_SBX_FIX: the steward's fix - its Rex relaunch line with --restart,
+#    less what a sandbox takes only when it is made, else the host line with
+#    the sandbox's provider and models.
+_run_sandbox_mail() { # <host restart command>; reads _run_sandbox_of's answer
+  local down now
+  local -a out=()
+  down="$(jq -r '.down | strings' "$_RUN_SBX_DIR/relay/$_RUN_SBX_ID.json" 2>/dev/null)" || down=""
+  printf -v now '%(%s)T' -1
+  mapfile -d '' -t out < <(jq -j --slurpfile rex "$_RUN_SBX_REX" --arg host "$1" --arg down "$down" \
+    --argjson now "$now" "$REX_RELAUNCH_JQ"'
+    def num: if type == "number" then . elif type == "string" then (tonumber? // 0) else 0 end;
+    def ago: if . < 120 then "\(.)s" else "\(. / 60 | floor) minutes" end;
+    def word: if test("^[A-Za-z0-9._/,:=@+-]+$") then . else @sh end;
+    ($rex[0].relaunch // null) as $line
+    | (.life // {}) as $life
+    | (if ($line | type) == "array" and ($line | length) > 0 and ($line | all(type == "string")) then
+         "cel " + ($line | relaunch_words
+           | reduce .[] as $w ({out: [], skip: false};
+               if .skip then .skip = false
+               elif ($w | IN("--sandbox-max-tokens", "--sandbox-max-requests", "--sandbox-ttl")) then .skip = true
+               else .out += [$w | word] end)
+           | .out | join(" ")) + " --restart"
+       else "\($host) --sandbox \(.provider // "" | word) --sandbox-models \([.caps.models[]? | strings] | join(",") | word)" end) as $fix
+    | ([$life.history[]? | select(.state == "running") | .at | num] | max // 0) as $since
+    | (.relayed_at | num) as $relayed
+    | (if .wake | type == "object" then .wake else null end) as $wake
+    | (if .session | type == "object" then .session else null end) as $turn
+    | (if $down | test("^[0-9]{10,30}$") then $down[:-9] | tonumber else 0 end) as $mail
+    | (if .state == "stopped" then
+         ["stopped", if $life.stopped_by == "owner" then "it was stopped by its owner and stays stopped until he resumes it"
+           elif ($life.retired_at | num) > 0 or ($life.destroy_pending_at | num) > 0 then "it is stopped and kept, and mail does not start it again (root was told)"
+           else "it is stopped, and mail to it starts it again" end]
+       elif ($life.provider_start | type) == "object" then
+         ["foreign", "it was started at its provider outside Celestial, so its agent was not started (root was told)"]
+       elif $since > 0 and $now - $since < 180 then
+         ["starting", "it started \($now - $since | ago) ago; its mail path is judged once it has run 3 minutes"]
+       elif $relayed <= 0 then ["relay", "its mail relay has never passed"]
+       elif $now - $relayed > 180 then ["relay", "its mail relay last passed \($now - $relayed | ago) ago"]
+       elif $wake == null then ["hooks", "no in-sandbox inbox wake has reported, so cel-agent'"'"'s in-sandbox hooks are not written or not loaded"]
+       elif $wake.state != "watching" then ["hooks", "its inbox wake says \($wake.state // "nothing")"]
+       elif $now - ($wake.seen_at | num) > 600 then ["hooks", "its inbox wake has not reported for \(($now - ($wake.seen_at | num)) / 60 | floor) minutes"]
+       elif $mail > (.created_at | num) and $now - $mail > 600
+         and ($turn == null or ($turn.agent_status == "idle" and ($turn.ts | num) + 60 < $mail)) then
+         ["mail", "mail carried to it \($now - $mail | ago) ago is unread: "
+           + if $turn == null then "its runtime has reported no turn" else "its runtime has sat idle since before it came" end]
+       else
+         ["ok", "its mail relay passed \($now - $relayed | ago) ago, its inbox wake is watching, and no mail to it has sat unread"]
+       end) as [$verdict, $why]
+    | $verdict, "\u0000", $why, "\u0000", $fix, "\u0000"' "$_RUN_SBX_DIR/receipts/$_RUN_SBX_ID.json" 2>/dev/null)
+  [ "${#out[@]}" = 3 ] || return 1
+  _RUN_SBX_VERDICT="${out[0]}"; _RUN_SBX_WHY="${out[1]}"; _RUN_SBX_FIX="${out[2]}"
 }
