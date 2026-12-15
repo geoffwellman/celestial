@@ -179,7 +179,7 @@ test_a_token_file_reached_by_a_glob_a_pattern_a_link_or_a_relative_path_is_refus
     'cat ~/.config/*/hermes-a2?.token' \
     'cat ~/.config/alpha-orch/*.token' \
     'cat ~/.config/alpha-orch/*' \
-    'cat peer' 'cat ./peer' "cat $T/ws/peer" \
+    'cat peer' 'cat ./peer' "cat $T/ws/peer" 'cat <peer' 'cat 0<./peer' 'tr a b <peer' \
     'cat folder/*' 'tail -n 1 folder/h*' || rc=1
   for role in core orchestrator other; do
     _gh_refused "$role" 'cat ~/.config/alpha-orch/*' || rc=1

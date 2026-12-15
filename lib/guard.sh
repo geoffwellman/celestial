@@ -951,7 +951,9 @@ _guard_hermes_glob() { # <folder> <glob word> -> 0 when a file it matches on dis
   _guard_extglob_word "$_GHW"; w="${_GXW//[\\\'\"]/}"
   case "$w" in /*) ;; *) w="${1%/}/$w" ;; esac
   # a glob names the token only if its last part can be the token's name, and it matches only under
-  # a folder that is there: either check failing, it is judged without a listing
+  # a folder that is there: either check failing, it is judged without a listing. So a glob shaped
+  # like another name that matches a link to the token is not followed (docs/hermes.md says so):
+  # making that link names the token, which is refused, and listing every glob would cost each command
   base="${w##*/}"
   _guard_ext_match hermes-a2a.token "$base" || return 1
   _guard_glob_prefix "$w"; head="${_GGP%/*}"; [ -n "$head" ] || head=/
@@ -975,6 +977,8 @@ _guard_cmd_names_hermes_token() { # <command> -> 0 when a word of it points at a
     # shellcheck disable=SC2206 # word splitting is the point; globbing is off
     t=(${_GW_SEG[i]})
     for w in "${t[@]}"; do
+      # a redirect written against its file (<peer, 2>>log) points at the file after it
+      if [[ "$w" =~ ^[0-9]*(\<\>|\<|\>\>|\>|\&\>\>|\&\>)(.+)$ ]]; then w="${BASH_REMATCH[2]}"; fi
       [ -n "$w" ] && [[ "$w" != -* ]] || continue
       for d in "${ds[@]}"; do
         if [[ "$w" == *[*?[]* || "$w" == *$'\005'* ]]; then

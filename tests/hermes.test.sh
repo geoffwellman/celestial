@@ -226,6 +226,19 @@ test_the_token_is_the_callers_own_from_its_identity() {
   _hf_done
 }
 
+# A carriage return or a tab inside the token would cut curl's header there and send no body: refused,
+# naming the file, and nothing goes to Hermes.
+test_a_token_with_a_control_character_inside_is_refused_and_nothing_is_sent() {
+  _hf || { _hf_done; return 1; }
+  _hf_token beta-orch "ab"$'\r'"cd"
+  _as beta-orch; _cel_refused send --brief-file "$BRIEF"
+  assert_eq "$RC" 1 || { _hf_done; return 1; }
+  assert_contains "$OUT" "control character" || { echo "$OUT"; _hf_done; return 1; }
+  assert_contains "$OUT" "beta-orch/hermes-a2a.token" || { echo "$OUT"; _hf_done; return 1; }
+  assert_eq "$(_calls)" 0 || { _hf_done; return 1; }
+  _hf_done
+}
+
 test_an_agent_cannot_speak_as_another_alias_than_its_launch() {
   _hf || { _hf_done; return 1; }
   _hf_token beta-orch "tok-beta-$RANDOM$RANDOM"

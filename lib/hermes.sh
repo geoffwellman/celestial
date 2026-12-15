@@ -96,6 +96,8 @@ _hermes_load_token() { # <alias> <what> -> _HERMES_TOK, the caller's own token; 
   { [ -r "$f" ] && { IFS= read -r tok || [ -n "$tok" ]; } < "$f"; } 2>/dev/null || true
   tok="${tok%$'\r'}"; tok="${tok#"${tok%%[![:space:]]*}"}"; tok="${tok%"${tok##*[![:space:]]}"}"
   [ -n "$tok" ] || die "$2: no Hermes token for $1 - the owner writes it to $f (one line, mode 0600). Nothing sent."
+  # curl ends a config line at a carriage return, so one inside the token would cut the header and send no body
+  case "$tok" in *[[:cntrl:]]*) die "$2: the Hermes token for $1 has a control character inside it (a carriage return or a tab) - the owner rewrites $f as one plain line. Nothing sent." ;; esac
   _HERMES_TOK="$tok"
 }
 
