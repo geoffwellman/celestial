@@ -1,0 +1,2 @@
+### Changed
+- Pi extensions pinned at their current releases (`tools/pi/extensions.txt`): pi-background-tasks 2.6.10, pi-subagents 0.90.0, @plannotator/pi-extension 0.29.33, @juicesharp/rpiv-todo 2.16.0, @narumitw/pi-statusline 0.51.9 and @gotgenes/pi-anthropic-auth 3.9.0 (a major: it needs pi 0.86 or later, and keeps Anthropic sign-in where pi stores it). `cel update` raises an older install to these pins and never lowers a newer one.
