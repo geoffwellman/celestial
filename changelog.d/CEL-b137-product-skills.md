@@ -1,0 +1,2 @@
+### Fixed
+- A skill turned on for a product now reaches a direct launch of one of its repos (`cel agent start --repo`, with no role), as it already reached the product's orchestrator, lead, lanes, reviewers and team members. The Skills screen's "loaded by" for a product's skills is now true for those launches too. A launch that names a repo or product the workspace does not declare still gets the workspace's skills only.

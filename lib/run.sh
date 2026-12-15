@@ -3962,6 +3962,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # --product is an orchestrator's flag; every other role works in a checkout.
   [ "$role" = "orchestrator" ] || [ "$role" = lead ] || [ -n "$repo" ] || [ "$role" = member ] \
     || die "cel agent start: --repo is required for $role (--product names a product, which has no checkout of its own)"
+  # THE LAUNCH'S PRODUCT, decided here for every kind of launch: its skills view
+  # (_run_workspace_skills) and its role file follow it. --product names it; else
+  # the product its --repo is in. A reviewer is always its repo's product, whatever
+  # --product says, and a team member has its product from its row (above). A
+  # launch that names neither keeps none, so it gets the workspace's own set.
+  if [ -n "$repo" ] && { [ "$role" = reviewer ] || [ -z "$product" ]; }; then
+    product="$(ws_product_of_repo "$wsdir" "$repo")"
+  fi
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
   local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode=""
@@ -3976,7 +3984,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     orchestrator)
       # --repo still works and means "the product this repo belongs to", so a
       # member repo never opens an orchestrator of its own.
-      [ -n "$product" ] || product="$(ws_product_of_repo "$wsdir" "$repo")"
       bind="$product"
       alias_name="$product/orch"
       cwd="$(ws_product_dir "$wsdir" "$product")"
@@ -4020,7 +4027,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # a directory of its own under the product's .cel/products/<p>/, never
       # in a checkout. --repo means the product the repo is in, as for the
       # product's agent.
-      [ -n "$product" ] || product="$(ws_product_of_repo "$wsdir" "$repo")"
       grep -qxF -- "$product" <<< "$(ws_product_names "$wsdir")" \
         || die "cel agent start lead: '$product' is not a product of workspace '$(ws_name "$wsdir")'"
       bind="$product"
@@ -4068,7 +4074,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local rproduct job_key review_author=""
       rproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
-      product="$rproduct"
       alias_name="$rproduct/job-$review_job"
       [ "$(_run_agent_name "$alias_name")" = "$rproduct-job-$review_job" ] \
         || die "cel agent start reviewer --job: its agent would be cut to $(_run_agent_name "$alias_name") (a name is at most 32 characters) - give the job a shorter id"
@@ -4138,7 +4143,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
       sproduct="$(ws_product_of_repo "$wsdir" "$repo")"
       [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
-      product="$sproduct"
       sdecl="$(_run_shared_decl "$review_shared")" || die "cel agent start reviewer --shared: $sdecl - nothing started"
       IFS=$'\t' read -r skind sfocus sabout <<<"$sdecl"
       [ "$sfocus" != - ] || sfocus=""
@@ -4209,7 +4213,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       ;;
     reviewer)
       [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
-      product="$(ws_product_of_repo "$wsdir" "$repo")"
       # AN EXTRA REVIEWER (--focus) or QA AGENT (--qa) is one of the packs
       # there are for its kind, under a name no other reviewer of the PR
       # answers to.

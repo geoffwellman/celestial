@@ -851,6 +851,11 @@ _ws_gateway_clean() {
 
 _reviewer_gateway_fixture() {
   _ws_gateway
+  _reviewer_gateway_stub
+}
+# THE GATEWAY A REVIEWER'S, A MEMBER'S OR A LEAD'S LAUNCH READS: its stub, key and
+# account, in the current gateway state ($GWT, from _gw_state).
+_reviewer_gateway_stub() {
   cat >"$GWT/gwstub" <<'EOS'
 #!/usr/bin/env bash
 case "$1" in
@@ -4456,5 +4461,205 @@ test_a_reviewer_launches_with_its_products_skills_view_not_another_products() {
   if [[ "$out_l" == *"$view"* ]]; then
     echo "a reviewer of lone's repo got bundle's skills view"; _ws_gateway_clean; return 1
   fi
+  _ws_gateway_clean
+}
+
+# --- a launch's skills view is its product's, whichever kind of launch -------------
+# The products workspace (bundle: widget and gadget; lone, an implicit product of its
+# own), a skill of bundle's, one of lone's and one of the workspace's, with every view
+# linked as ws sync links them. A launch's dry run names the view it gets.
+_skv_skill() { # <folder> <name>
+  mkdir -p "$1"
+  printf -- '---\nname: %s\ndescription: %s skill.\n---\nbody\n' "$2" "$2" > "$1/SKILL.md"
+}
+_skv_products() { # the products workspace in $T, its skills and their views
+  cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T/"
+  mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone"
+  printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
+  _skv_skill "$T/.cel/products/bundle/skills/bundle-only" bundle-only
+  _skv_skill "$T/.cel/products/lone/skills/lone-only" lone-only
+  _skv_skill "$T/skills/ws-shared" ws-shared
+  ws_link_vendored_skills "$T" >/dev/null 2>&1
+}
+_skv_fixture() { _reviewer_gateway_fixture; _skv_products; }
+_skv_solo() { # bundle in solo mode: its solo agent, its lanes, and its direct panes
+  source "$CEL_ROOT/lib/mode.sh"
+  ( cd "$T" && cmd_mode bundle solo --no-restart ) >/dev/null 2>&1
+}
+_skv_lead() { # bundle has a lead
+  sed -i 's/^    orchestrator: auto$/    orchestrator: auto\n    lead: true/' "$T/workspace.yaml"
+  printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
+}
+# The records the repo reviewer's job and the shared agents' jobs launch: widget's PR 12
+# at one head, for bundle.
+_skv_records() {
+  local k="widget#12@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" d="$T/.cel/recurring/bundle/review"
+  _shared_box
+  _shared_launching "$T" bundle "$k" 3 reviewer
+  _shared_launching "$T" bundle "$k" 4 qa
+  mkdir -p "$d"
+  jq -cn --arg k "$k" '{event:"queued", key:$k, what:"w", at:"2026-12-09T10:00:00Z"}' >> "$d/events.jsonl"
+  jq -cn --arg k "$k" '{event:"launching", key:$k, seq:1, what:"w", at:"2026-12-09T10:00:01Z"}' >> "$d/events.jsonl"
+}
+# A team member of bundle: a reader on widget, its row, scope packet and launch token,
+# made by the team fixture and moved to bundle.
+_skv_member() {
+  _team_fixture qa
+  _gw_state
+  _reviewer_gateway_stub
+  _skv_products
+  jq '.product = "bundle"' "$TD/team.json" > "$TD/team.json.tmp" && mv "$TD/team.json.tmp" "$TD/team.json"
+}
+# One kind of launch's dry run, as the launch line it names.
+_skv_kind() { # <kind>
+  case "$1" in
+    direct-repo)        cmd_run --repo widget --dry-run ;;
+    direct-gadget)      cmd_run --repo gadget --dry-run ;;
+    direct-lone)        cmd_run --repo lone --dry-run ;;
+    orchestrator)       cmd_run orchestrator --product bundle --dry-run ;;
+    lead)               cmd_run lead --product bundle --dry-run ;;
+    lane)               cmd_run solo --product bundle --lane web --dry-run ;;
+    reviewer)           cmd_run reviewer --repo widget --pr 12 --dry-run ;;
+    reviewer-qa)        cmd_run reviewer --repo widget --pr 12 --qa browser --dry-run ;;
+    reviewer-focus)     cmd_run reviewer --repo widget --pr 12 --focus security --dry-run ;;
+    reviewer-job)       cmd_run reviewer --repo widget --pr 12 --job review --dry-run ;;
+    reviewer-shared)    cmd_run reviewer --repo widget --pr 12 --shared reviewer --session-backend rex --dry-run ;;
+    reviewer-shared-qa) cmd_run reviewer --repo widget --pr 12 --shared qa --qa browser --session-backend rex --dry-run ;;
+    member)             cmd_run member --team login --member "$ALIAS" --dry-run ;;
+  esac
+}
+_skv_run() { ( cd "$T" && _skv_kind "$1" ) 2>&1; } # <kind> -> its dry run; its status is the launch's
+# The launch names <view> as its one skills view: no other view the workspace has (its
+# products', the workspace's) appears in its dry run.
+_skv_only() { # <dry run> <view> -> 0 when <view> is the only skills view it names
+  local v
+  for v in "$T/.cel/products/bundle/launch-skills" "$T/.cel/products/lone/launch-skills" "$T/.cel/skills"; do
+    if [ "$v" = "$2" ]; then
+      [[ "$1" == *"$v"* ]] || { echo "names no skills view $v"; return 1; }
+    elif [[ "$1" == *"$v"* ]]; then
+      echo "names $v, not $2"; return 1
+    fi
+  done
+  return 0
+}
+
+# A direct launch of a product's repo is one of its product's agents: its dry run
+# names the product's view. On main it named the workspace's view.
+test_skills_view_a_direct_launch_of_a_repo_is_its_products_view() {
+  _skv_fixture
+  local out
+  out="$(_skv_run direct-repo)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# A direct launch in a solo product's repo (its agent's pane beside the solo agent)
+# names the product's view too.
+test_skills_view_a_direct_launch_in_a_solo_product_is_its_products_view() {
+  _skv_fixture; _skv_solo
+  local out
+  out="$(_skv_run direct-gadget)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+test_skills_view_the_solo_agent_and_its_lane_are_their_products_view() {
+  _skv_fixture; _skv_solo
+  local k out
+  for k in orchestrator lane; do
+    out="$(_skv_run "$k")" || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+    _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { echo "$k"; _ws_gateway_clean; return 1; }
+  done
+  _ws_gateway_clean
+}
+test_skills_view_a_products_lead_is_its_products_view() {
+  _skv_fixture; _skv_solo; _skv_lead
+  local out
+  out="$(_skv_run lead)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+test_skills_view_a_pr_reviewer_qa_agent_and_extra_reviewer_are_their_products_view() {
+  _skv_fixture
+  local k out
+  for k in reviewer reviewer-qa reviewer-focus; do
+    out="$(_skv_run "$k")" || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+    _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { echo "$k"; _ws_gateway_clean; return 1; }
+  done
+  _ws_gateway_clean
+}
+test_skills_view_a_repo_reviewer_job_is_its_products_view() {
+  _skv_fixture; _skv_records
+  local out
+  out="$(_skv_run reviewer-job)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+test_skills_view_a_shared_agents_job_and_its_qa_job_are_their_products_view() {
+  _skv_fixture; _skv_records
+  local k out
+  for k in reviewer-shared reviewer-shared-qa; do
+    out="$(_skv_run "$k")" || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+    _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { echo "$k"; _ws_gateway_clean; return 1; }
+  done
+  _ws_gateway_clean
+}
+test_skills_view_a_team_member_is_its_products_view() {
+  _skv_member
+  local out
+  out="$(_skv_run member)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# A launch that names a repo or a product the workspace does not have keeps the
+# workspace's own set (fail closed): it names the workspace's view and no product's.
+test_skills_view_a_launch_with_no_known_product_keeps_the_workspace_set() {
+  _skv_fixture
+  local out
+  out="$(cd "$T" && cmd_run --repo nosuch --dry-run 2>&1)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/skills" || { _ws_gateway_clean; return 1; }
+  out="$(cd "$T" && cmd_run --product nosuch --repo widget --dry-run 2>&1)" || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/skills" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+# The Skills screen's Loaded by (cel skills list --json) against the launch dry runs,
+# for every kind of launch and every skill: a view carries a skill exactly when Loaded
+# by claims the launch. A product's skill is loaded by its product's agents (every kind
+# of launch of that product, and no other's); a workspace's skill by the workspace's
+# agents (a product's agents carry the workspace's skills too).
+test_skills_loaded_by_matches_the_launch_dry_runs() {
+  _skv_member; _skv_solo; _skv_lead; _skv_records
+  export CEL_REGISTRY="$T/registry.yaml" CEL_MANIFEST="$CEL_ROOT/agents.yaml" CEL_MANIFEST_CACHE="$T/cache"
+  printf 'workspaces:\n  bundled: {path: "%s"}\n' "$T" > "$CEL_REGISTRY"
+  local rows k out prod view s carried loaded claimed fails=""
+  rows="$( cd "$T" && "$CEL_ROOT/bin/cel" skills list --json 2>&1 )" || { echo "$rows"; _ws_gateway_clean; return 1; }
+  assert_eq "$(jq -c '.[] | select(.name == "bundle-only") | .loaded_by' <<<"$rows")" '["bundle'"'"'s agents"]' || { _ws_gateway_clean; return 1; }
+  assert_eq "$(jq -c '.[] | select(.name == "lone-only") | .loaded_by' <<<"$rows")" '["lone'"'"'s agents"]' || { _ws_gateway_clean; return 1; }
+  assert_eq "$(jq -c '.[] | select(.name == "ws-shared") | .loaded_by' <<<"$rows")" '["agents in bundled"]' || { _ws_gateway_clean; return 1; }
+  for k in direct-repo direct-gadget direct-lone orchestrator lead lane reviewer reviewer-qa reviewer-focus reviewer-job reviewer-shared reviewer-shared-qa member; do
+    prod=bundle; [ "$k" != direct-lone ] || prod=lone
+    out="$(_skv_run "$k")" || { echo "$k: $out"; _ws_gateway_clean; return 1; }
+    view=""
+    case "$out" in
+      *"$T/.cel/products/$prod/launch-skills"*) view="$T/.cel/products/$prod/launch-skills" ;;
+      *"$T/.cel/skills"*) view="$T/.cel/skills" ;;
+    esac
+    for s in bundle-only lone-only ws-shared; do
+      carried=no; [ -z "$view" ] || [ ! -f "$view/skills/$s/SKILL.md" ] || carried=yes
+      loaded="$(jq -r --arg s "$s" '.[] | select(.name == $s) | .loaded_by | join(", ")' <<<"$rows")"
+      claimed=no
+      case ", $loaded, " in *", ${prod}'s agents, "*|*", agents in bundled, "*) claimed=yes ;; esac
+      [ "$carried" = "$claimed" ] || fails+="$k: $s is carried=$carried, Loaded by says [$loaded]"$'\n'
+    done
+  done
+  if [ -n "$fails" ]; then printf '%s' "$fails"; _ws_gateway_clean; return 1; fi
+  _ws_gateway_clean
+}
+# A one-time step's agent (pipeline_launch: a lane of its product's solo agent, which
+# the step's run starts) names its product's view.
+test_skills_view_a_one_time_steps_solo_worker_is_its_products_view() {
+  _skv_fixture; _skv_solo
+  local out
+  out="$( . "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$T" bundle step "" "" --dry-run 2>&1 )" \
+    || { echo "$out"; _ws_gateway_clean; return 1; }
+  _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }

@@ -65,7 +65,9 @@ Where a skill lives, its scope, is one copy, and a move relocates the folder:
 - `box`: `~/.omp/agent/managed-skills/<name>`, loaded by every omp agent.
 - `workspace:<ws>`: `<ws>/skills/<name>`, loaded by that workspace's agents.
 - `product:<ws>/<product>`: `<ws>/.cel/products/<product>/skills/<name>`, loaded by
-  that product's agents: its orchestrator, lead, lanes, reviewers and team members.
+  that product's agents: its orchestrator, lead, lanes, reviewers (a PR's, its QA
+  agents, its repo reviewer's jobs and its shared agents' jobs), team members and
+  direct launches of its repos.
 - `off`: `~/.local/share/cel/skills/off/<name>`, kept and loaded by no agent.
 
 Learned and workspace skills are the owner's: `edit`, `rm` (to trash) and `scope`
@@ -114,6 +116,9 @@ skills are linked disabled and a launch enables its own by name, so no codex age
 of another workspace or product is enabled. A runtime that cannot scope a launch's
 skills refuses the launch, as before. Box skills are read by omp from its own
 managed folder, so no launch names them.
+A launch's product is the one `--product` names, else the one its `--repo` is in: a
+direct launch of a product's repo is one of that product's agents. A launch that names
+a repo or a product the workspace does not declare gets the workspace's set alone.
 
 ## Vendored skills
 
