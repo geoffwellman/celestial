@@ -23,8 +23,8 @@ use crate::recurring::{AgentNow, Head, JobAgent, JobStart, Jobs, Review, Reviewe
 use crate::run::StepImage;
 use crate::shared::Declared;
 use crate::steps::{
-    lane, Hands, JobEnd, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
-    SHUTDOWN_SECS,
+    lane, BringOut, BroughtOut, Hands, JobEnd, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent,
+    StepKey, LAUNCH_SECS, SHUTDOWN_SECS,
 };
 
 /// How long putting a step key into a sandbox may take.
@@ -34,6 +34,10 @@ const KEY_SECS: u64 = 60;
 /// never past what is left of it. A listing slower than that says nothing
 /// this tick, and is read again on the next.
 pub const GONE_SECS: u64 = 5;
+/// How long bringing a sandboxed step's branch out may take: its bundle is
+/// read out of the sandbox, checked, pushed, and its PR opened or updated.
+/// Past it the bring-out is stopped, and the step fails keeping its sandbox.
+const BRING_OUT_SECS: u64 = 300;
 
 /// The hands of the workspace at `ws`. Make one per tick: the mailbox's
 /// handovers are read on the first [`Hands::handovers`] and kept.
@@ -136,6 +140,9 @@ impl Hands for Host {
         if let Some(b) = &l.base_ref {
             args.extend(["--base-ref", b.as_str()]);
         }
+        if let Some(b) = &l.sandbox_branch {
+            args.extend(["--sandbox-branch", b.as_str()]);
+        }
         self.lib(READ_SECS, "pipeline_detach", &args).map(|_| ())
     }
 
@@ -178,20 +185,41 @@ impl Hands for Host {
 
     fn shut_down(&mut self, s: &Shutdown) -> Result<(), String> {
         let (ws, dir) = (self.ws.display().to_string(), s.dir.display().to_string());
-        self.lib(
-            READ_SECS,
-            "pipeline_detach",
-            &[
-                &s.unit,
-                &dir,
-                &ws,
-                "end",
-                &SHUTDOWN_SECS.to_string(),
-                &s.product,
-                &s.lane,
-            ],
-        )
-        .map(|_| ())
+        let secs = SHUTDOWN_SECS.to_string();
+        let mut args: Vec<&str> = vec![&s.unit, &dir, &ws, "end", &secs, &s.product, &s.lane];
+        if s.keep_sandbox {
+            args.push("--keep-sandbox");
+        }
+        self.lib(READ_SECS, "pipeline_detach", &args).map(|_| ())
+    }
+
+    fn bring_out(&mut self, b: &BringOut) -> Result<BroughtOut, String> {
+        let ws = self.ws.display().to_string();
+        let body = b.body.display().to_string();
+        let mut args: Vec<&str> = vec![
+            &ws,
+            &b.product,
+            &b.agent,
+            b.repo.as_deref().unwrap_or(""),
+            &b.branch,
+            b.base.as_deref().unwrap_or(""),
+            &b.title,
+            &body,
+        ];
+        args.extend(b.allow.iter().map(String::as_str));
+        let out = self.lib(BRING_OUT_SECS, "pipeline_bring_out", &args)?;
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("its answer does not parse: {e}"))?;
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(String::from)
+                .ok_or_else(|| format!("its answer names no {k}"))
+        };
+        Ok(BroughtOut {
+            pr: field("pr")?,
+            head: field("head")?,
+        })
     }
 
     fn stop(&mut self, unit: &str, dir: &Path) -> Result<(), String> {
