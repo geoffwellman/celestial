@@ -1,11 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import { ago, clock } from "../format"
 import type { Pane, Run, RunsFeed, SharedFeed, Step } from "../runs"
-import { decisionsFeed, home, pane, run, runSteps, runsFeed, sharedAgent, sharedFeed } from "./fixture"
+import { decisionsFeed, home, pane, run, runSteps, runsFeed, shellFeed, sharedAgent, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: JSON.parse(String(init.body)) })
         return new Response(JSON.stringify({ to: "widget-orch", id: "1765100" }))
@@ -55,7 +56,7 @@ const RUN = "/runs?run=alpha%2Fwidget%2F261208-090000-a1b2"
 const openList = async () => {
   history.replaceState(null, "", "/runs")
   render(<App />)
-  return screen.findByRole("table", { name: "Runs" })
+  return screen.findByRole("listbox", { name: "Runs" })
 }
 const openRun = async (path = RUN) => {
   history.replaceState(null, "", path)
@@ -68,11 +69,14 @@ test("the list shows each product's runs as the feed orders them, live first, an
   const table = await openList()
   expect(asked).toContain("/api/v2/runs?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Runs")
-  const rows = within(table).getAllByRole("row").slice(1)
-  expect(rows.map((r) => [...r.querySelectorAll("th, td")].slice(0, 4).map((c) => c.textContent))).toEqual([
-    ["261208-090000-a1b2 · Export the report as CSV", "widget (alpha)", "running", "running, review is running (round 2)"],
-    ["261208-091000-c3d4 · Add a dark mode", "widget (alpha)", "waiting on you", "waiting on the owner's decision card 1765001"],
-    ["261208-080000-e5f6 · Rename the settings page", "widget (alpha)", "done", "done"],
+  // each row as drawn: the run and its ask, then product, state and cost, when it started and last moved, then what it is doing
+  const lines = within(table).getAllByRole("option").map((o) => [...o.querySelectorAll("b, .meta")].map((e) => e.textContent))
+  for (const row of lines) expect(row[2]).toMatch(/^started .+ ago · updated (.+ ago|just now)$/)
+  const rows = lines.map((row) => row.filter((_, i) => i !== 2))
+  expect(rows).toEqual([
+    ["261208-090000-a1b2 · Export the report as CSV", "widget (alpha) · running · $1.12", "running, review is running (round 2)"],
+    ["261208-091000-c3d4 · Add a dark mode", "widget (alpha) · waiting on you · $1.12", "waiting on the owner's decision card 1765001"],
+    ["261208-080000-e5f6 · Rename the settings page", "widget (alpha) · done · $1.12", "done"],
   ])
   expect(screen.getByText(/gadget \(beta\) has no pipeline file/)).toHaveTextContent("A pipeline is written on the Pipelines screen.")
   expect(screen.getByRole("link", { name: "Pipelines screen" })).toHaveAttribute("href", "/pipelines")
@@ -84,7 +88,7 @@ test("with no runs it says so and how runs start, never an empty page; reading a
   history.replaceState(null, "", "/runs")
   render(<App />)
   expect(await screen.findByText(/No runs yet\./)).toHaveTextContent("the steward's run engine (cel pipeline tick) moves it")
-  expect(screen.queryByRole("table", { name: "Runs" })).toBeNull()
+  expect(screen.queryByRole("listbox", { name: "Runs" })).toBeNull()
   expect(screen.getByText(/gadget \(beta\) has no pipeline file/)).toBeInTheDocument()
 })
 
@@ -111,11 +115,12 @@ test("a workspace with no product reads as such, a feed still reading or failing
 test("a run's step strip: each step's state, lifespan, owner, round and cost, in pipeline order, its back-edges marked", async () => {
   const user = userEvent.setup()
   await openList()
-  await user.click(screen.getByRole("link", { name: "261208-090000-a1b2 · Export the report as CSV" }))
+  await user.click(screen.getByRole("option", { name: /261208-090000-a1b2/ }))
   await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
   expect(location.pathname + location.search).toBe(RUN)
-  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus())
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Run 261208-090000-a1b2 · Export the report as CSV")
+  const heading = screen.getByRole("heading", { level: 1, name: /^Run 261208-090000-a1b2/ })
+  await waitFor(() => expect(heading).toHaveFocus())
+  expect(heading).toHaveTextContent("Run 261208-090000-a1b2 · Export the report as CSV")
   expect(asked).toContain("/api/v2/run?ws=alpha&product=widget&id=261208-090000-a1b2")
   expect(tabs().map((t) => t.textContent)).toEqual([
     "donelong-livedIntakewidget product agentround 1 · 2 min · $0.00",
@@ -126,7 +131,7 @@ test("a run's step strip: each step's state, lifespan, owner, round and cost, in
     "nextcommandLandcel pr land {pr}not started",
   ])
   expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Review")
-  expect(screen.getByText("running, review is running (round 2)")).toBeInTheDocument()
+  expect(within(screen.getByRole("region", { name: "Selected run" })).getByText("running, review is running (round 2)")).toBeInTheDocument()
 })
 
 test("the selected step's details: handover in and out as typed fields, verdicts, timing, limits, its rules; the run's timeline names each rule", async () => {
@@ -159,7 +164,7 @@ test("the selected step's details: handover in and out as typed fields, verdicts
   expect(panel).toHaveTextContent("Back-edges with no limit of their own: 0 of 3.")
 })
 
-test("the arrow keys move along the strip, the panel follows, and All runs goes back with focus on the heading", async () => {
+test("the arrow keys move along the strip, the panel follows, and the open run stays selected in the list", async () => {
   const user = userEvent.setup()
   await openRun()
   screen.getByRole("tab", { selected: true }).focus()
@@ -172,15 +177,11 @@ test("the arrow keys move along the strip, the panel follows, and All runs goes 
   expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Implement")
   expect(screen.getByRole("tabpanel")).toHaveTextContent("Implement · done")
   const handle = screen.getByRole("separator", { name: "Resize terminal" })
-  expect(handle).toHaveAttribute("aria-valuenow", "46")
+  expect(handle).toHaveAttribute("aria-valuenow", "60")
   handle.focus()
-  await user.keyboard("{ArrowRight}")
-  expect(Number(handle.getAttribute("aria-valuenow"))).toBeGreaterThan(46)
-  await user.click(screen.getByRole("link", { name: "All runs" }))
-  await screen.findByRole("table", { name: "Runs" })
-  await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus())
-  history.back()
-  await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
+  await user.keyboard("{ArrowDown}")
+  expect(Number(handle.getAttribute("aria-valuenow"))).toBeGreaterThan(60)
+  expect(within(screen.getByRole("listbox", { name: "Runs" })).getByRole("option", { selected: true })).toHaveTextContent("261208-090000-a1b2")
 })
 
 test("a live step's box mails the step's agent through the run record, never an address; a finished step's agent has no box", async () => {
@@ -265,10 +266,11 @@ test("a status change is announced once", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   try {
     await openRun()
-    expect(screen.getAllByRole("status")[0]).not.toHaveTextContent(/is now/)
+    const said = () => screen.queryAllByRole("status").map((s) => s.textContent ?? "").filter((t) => t.includes("is now"))
+    expect(said()).toEqual([])
     one = run({ status: "waiting", at: null, card: "1765001" })
     await vi.advanceTimersByTimeAsync(8100)
-    await waitFor(() => expect(screen.getAllByRole("status")[0]).toHaveTextContent("Run 261208-090000-a1b2 is now waiting."))
+    await waitFor(() => expect(said()).toEqual(["Run 261208-090000-a1b2 is now waiting."]))
   } finally {
     vi.useRealTimers()
   }
@@ -286,7 +288,9 @@ test("an agent finds every control by name, opens a run, moves along its strip, 
   await openList()
   let components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
-  let result = await agent.act({ steps: [{ ref: "261208-090000-a1b2", action: "press" }] })
+  const runs = components.find((e) => e.label === "Runs")!
+  const pick = runs.items!.find((i) => i.label.includes("261208-090000-a1b2"))!
+  let result = await agent.act({ steps: [{ ref: "Runs", action: "setValue", args: [pick.value] }] })
   expect(result.ok, result.error?.message).toBe(true)
   await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
   components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
@@ -375,7 +379,7 @@ test("a read that failed is said in cel's words beside the runs; a workspace it 
   history.replaceState(null, "", "/runs")
   const a = render(<App />)
   expect(await within(await panel()).findByText(`Could not read the shared agents: ${bad}`)).toBeInTheDocument()
-  expect(screen.getByRole("table", { name: "Runs" })).toBeInTheDocument()
+  expect(screen.getByRole("listbox", { name: "Runs" })).toBeInTheDocument()
   a.unmount()
   shared = new Error("connection refused")
   const b = render(<App />)
@@ -456,6 +460,7 @@ test("a message the restarted dashboard refuses twice stays in the box, with the
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (url === "/api/session") return Response.json({ csrfToken: "token-after-restart" })
       if (init?.method === "POST") {
         refused.push(url)
@@ -471,4 +476,15 @@ test("a message the restarted dashboard refuses twice stays in the box, with the
   expect(within(panel).getByRole("textbox", { name: "Message to widget-orch" })).toHaveValue("Check the streaming path too")
   expect(document.body.textContent).not.toMatch(/CSRF|api\/session/)
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
+})
+
+test("j, k and the g keys work while a run whose agent has an Open in button is open", async () => {
+  await openRun()
+  await screen.findByRole("button", { name: "Open in Rex" })
+  const list = screen.getByRole("listbox", { name: "Runs" })
+  fireEvent.keyDown(document.body, { key: "j" })
+  await waitFor(() => expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("261208-091000-c3d4"))
+  fireEvent.keyDown(document.body, { key: "g" })
+  fireEvent.keyDown(document.body, { key: "b" })
+  await waitFor(() => expect(location.pathname).toBe("/backlog"))
 })

@@ -8,7 +8,7 @@
 # so its talks are test talks: kept on the dashboard's side, never mailed.
 source "$CEL_ROOT/tests/lib/talk-fixture.sh"
 
-# One talk across the Backlog, Decisions and Factory screens, back and
+# One talk across the Backlog, Decisions and Home screens, back and
 # forward, and a cut connection: one session on the server, one voice talk
 # that keeps talking and listening, one transcript with every line in order.
 # The session control is on each screen with its state and End. End, pressed
@@ -38,7 +38,7 @@ test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_b
   # one voice talk on its one connection, talking (its lines) and listening
   # (the audio it was sent) more at every step
   assert_eq "$(j -c '[.screens[0:3][] | .path]')" '["/backlog","/decisions","/"]'
-  assert_eq "$(j -c '[.screens[0:3][] | .h1]')" '["Backlog","Decisions","Factory"]'
+  assert_eq "$(j -c '[.screens[0:3][] | .h1]')" '["Backlog","Decisions","Home"]'
   assert_eq "$(j .afterHistory.path)" "/decisions"
   assert_eq "$(j -c '[.started, .screens[0:3][], .afterHistory] | map([.sessions, .talks, .connections]) | unique')" '[[1,1,1]]'
   assert_eq "$(j -c '[.started, .screens[0:3][], .afterHistory] | [map(.lines), map(.audio)] | map(. as $a | [range(1; length) | $a[.] > $a[. - 1]] | all)')" '[true,true]'

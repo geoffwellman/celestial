@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home, Usage, UsageAccount, UsageReading, UsageWindow } from "../api"
 import { App } from "../App"
-import { decisionsFeed, home } from "./fixture"
+import { decisionsFeed, home, shellFeed } from "./fixture"
 
 let feed: Home = home()
 
@@ -12,6 +12,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       const body = String(url).startsWith("/api/v2/decisions") ? decisionsFeed() : feed
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     }),

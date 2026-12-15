@@ -4,19 +4,25 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { decisionsFeed, home } from "./fixture"
+import { accountsFeed, decisionsFeed, home, shellFeed } from "./fixture"
+import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
+let shell = shellFeed()
 const asked: string[] = []
 
 beforeEach(() => {
   feed = home()
+  shell = shellFeed()
   asked.length = 0
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
+      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+      if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
       if (feed instanceof Error) throw feed
       const body = String(url).startsWith("/api/v2/decisions") ? decisionsFeed() : feed
@@ -61,9 +67,9 @@ test("home draws products, agents, PRs, needs-you and usage from the feed", asyn
   expect(screen.getByRole("meter", { name: "one@example.invalid Week" })).toHaveAttribute("aria-valuenow", "80")
   expect(screen.getByText("on pace for 130% before it resets")).toBeInTheDocument()
   expect(screen.getByRole("region", { name: "This box" })).toHaveTextContent("box-1")
-  expect(screen.getByRole("link", { name: "Decisions" })).toHaveAccessibleDescription("3 decisions need you")
-  expect(screen.getByRole("link", { name: "Factory" })).toHaveAttribute("aria-current", "page")
-  expect(screen.getByRole("link", { name: "Decisions" })).not.toHaveAttribute("aria-current")
+  expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("3")
+  expect(screen.getByRole("link", { name: /^Home/ })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("link", { name: /^Inbox/ })).not.toHaveAttribute("aria-current")
   expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
 })
@@ -143,23 +149,12 @@ test("an agent can find every control by name and use them", async () => {
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of [
-    "Workspace",
-    "Screens",
-    "Factory",
-    "Pipelines",
-    "Runs",
-    "Decisions",
-    "Risk checkpoint",
-    "Accounts",
-    "Talk",
-    "Classic dashboard",
-    "See what needs you",
-    "Show agents",
-    "one@example.invalid Week",
-  ]) {
+  for (const label of ["Workspace", "Screens", "Home", "Talk", "Classic dashboard", "See what needs you", "Show agents", "one@example.invalid Week"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
+  // Rail links with a count carry it in their name ("Runs 2")
+  for (const page of ["Runs", "Backlog", "Risk"])
+    expect(labels.some((l) => l?.startsWith(`${page} `)), `${page} is missing from the snapshot`).toBe(true)
 
   const show = components.find((entry) => entry.label === "Show agents")!
   const short = show.items!.find((item) => item.label === "Short-lived")!
@@ -174,55 +169,36 @@ test("an agent can find every control by name and use them", async () => {
   expect(location.search).toBe("?ws=beta")
   await waitFor(() => expect(asked.at(-1)).toBe("/api/v2/home?ws=beta"))
 
-  result = await agent.act({ steps: [{ ref: "Pipelines", action: "press" }] })
+  result = await agent.act({ steps: [{ ref: "Inbox", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(location.pathname + location.search).toBe("/pipelines?ws=beta")
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
-
-  result = await agent.act({ steps: [{ ref: "Decisions", action: "press" }] })
-  expect(result.ok, result.error?.message).toBe(true)
+  expect(location.pathname + location.search).toBe("/decisions?ws=beta")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Decisions")
   expect(await screen.findByRole("listbox", { name: "Waiting on you" })).toBeInTheDocument()
   expect(asked).toContain("/api/v2/decisions?ws=beta")
 })
 
-test("the keyboard reaches every control, moves through the screens and lands focus on each heading", async () => {
+test("the keyboard reaches the rail and the header, moves the rail with arrows, and lands focus on each heading", async () => {
   const user = userEvent.setup()
   await ready()
 
   await user.tab()
   expect(screen.getByRole("link", { name: "Skip to content" })).toHaveFocus()
   await user.tab()
-  const workspace = screen.getByRole("combobox", { name: "Workspace" })
-  expect(workspace).toHaveFocus()
-
-  await user.keyboard("{Enter}")
-  const list = await screen.findByRole("listbox")
-  expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["All workspaces", "alpha", "beta"])
-  await user.keyboard("{ArrowDown}{Enter}")
-  expect(location.search).toBe("?ws=alpha")
-  await waitFor(() => expect(workspace).toHaveFocus())
-
+  expect(screen.getByRole("button", { name: /Search or do/ })).toHaveFocus()
   await user.tab()
-  expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveFocus()
-  await user.tab()
-  expect(screen.getByRole("link", { name: "Factory" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: /^Home/ })).toHaveFocus()
   await user.keyboard("{ArrowDown}")
-  expect(screen.getByRole("link", { name: "Pipelines" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveFocus()
   await user.keyboard("{ArrowDown}{ArrowDown}")
-  expect(screen.getByRole("link", { name: "Decisions" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: /^Backlog/ })).toHaveFocus()
   await user.keyboard("{Enter}")
-  expect(location.pathname + location.search).toBe("/decisions?ws=alpha")
+  expect(location.pathname).toBe("/backlog")
   const heading = screen.getByRole("heading", { level: 1 })
-  expect(heading).toHaveTextContent("Decisions")
+  expect(heading).toHaveTextContent("Backlog")
   expect(heading).toHaveFocus()
-  expect(screen.getByRole("link", { name: "Decisions" })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("link", { name: /^Backlog/ })).toHaveAttribute("aria-current", "page")
 
-  await user.keyboard("{Shift>}{Tab}{/Shift}")
-  expect(screen.getByRole("link", { name: "Talk" })).toHaveFocus()
-  await user.keyboard("{Home}")
-  expect(screen.getByRole("link", { name: "Factory" })).toHaveFocus()
-  await user.keyboard("{Enter}")
+  await user.keyboard("gh")
   expect(location.pathname).toBe("/")
   await screen.findByRole("region", { name: "Products" })
   expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
@@ -237,4 +213,60 @@ test("the keyboard reaches every control, moves through the screens and lands fo
   expect(runningNames()).toEqual(["widget-orch", "widget-docs"])
   await user.keyboard("{ArrowRight}")
   expect(runningNames()).toEqual(["widget-pr-8-review"])
+})
+
+test("the workspace picker works from the keyboard and keeps focus", async () => {
+  const user = userEvent.setup()
+  await ready()
+  const workspace = screen.getByRole("combobox", { name: "Workspace" })
+  workspace.focus()
+  await user.keyboard("{Enter}")
+  const list = await screen.findByRole("listbox")
+  expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["All workspaces", "alpha", "beta"])
+  await user.keyboard("{ArrowDown}{Enter}")
+  expect(location.search).toBe("?ws=alpha")
+  await waitFor(() => expect(workspace).toHaveFocus())
+})
+
+test("Skills, Accounts and Pipelines stay in the rail's Settings group; g then s opens Skills; the search reaches them too", async () => {
+  const user = userEvent.setup()
+  await ready()
+  const settings = screen.getByRole("navigation", { name: "Settings" })
+  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Skills", "Accounts", "Pipelines"])
+  await user.click(within(settings).getByRole("link", { name: "Accounts" }))
+  expect(location.pathname).toBe("/accounts")
+  expect(within(settings).getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
+  screen.getByRole("heading", { level: 1 }).focus()
+  await user.keyboard("gs")
+  expect(location.pathname).toBe("/skills")
+  await openFromPalette(user, "Pipelines")
+  expect(location.pathname).toBe("/pipelines")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
+})
+
+test("a page picked from the search before it says how many it found announces nothing on the page it opens", async () => {
+  const user = userEvent.setup()
+  await ready()
+  await openFromPalette(user, "Pipelines")
+  expect(location.pathname).toBe("/pipelines")
+  // the search says its count half a second after typing stops: by then it is closed and must say nothing
+  await new Promise((resolve) => setTimeout(resolve, 800))
+  expect([...document.querySelectorAll("[data-ui-sdk-announcer]")].map((r) => r.textContent).join("")).toBe("")
+})
+
+test("the rail's Risk shows how many risk checks wait for him, no count when none do, and ? when unread", async () => {
+  const risk = () => screen.getByRole("link", { name: /^Risk/ })
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 3 } })
+  const { unmount } = render(<App />)
+  await waitFor(() => expect(risk()).toHaveTextContent("Risk 3"))
+  unmount()
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 0 } })
+  const second = render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Runs/ })).toHaveTextContent("Runs 2"))
+  expect(risk().textContent?.trim()).toBe("Risk")
+  second.unmount()
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: null } })
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Runs/ })).toHaveTextContent("Runs 2"))
+  expect(risk()).toHaveTextContent("Risk ?")
 })

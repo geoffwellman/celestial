@@ -10,6 +10,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
+import { useListKeys } from "../listDetail"
 import {
   GROUPINGS,
   choiceOf,
@@ -408,7 +409,6 @@ export function Decisions({ ws }: { ws: string }) {
   const known = useRef(new Map<string, Entry>())
   const card = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null)
-  const refocus = useRef(false)
 
   const items = feed.data?.items ?? null
   const live = (items ?? []).filter((d) => !closed[d.id])
@@ -448,28 +448,7 @@ export function Decisions({ ws }: { ws: string }) {
     setSelected(visible[to].key)
   }
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "j" && event.key !== "k") return
-      if (event.altKey || event.ctrlKey || event.metaKey || view !== "list") return
-      const target = event.target as HTMLElement | null
-      if (target?.closest("input, textarea, select, [contenteditable], [role=combobox], [data-slot=select-content]")) return
-      if (!root.current?.contains(target) && target !== document.body) return
-      // ahead of the list's own typeahead, which would read the letter as a title
-      event.preventDefault()
-      event.stopPropagation()
-      refocus.current = !!target?.closest("[role=listbox]")
-      move(event.key === "j" ? 1 : -1, false)
-    }
-    window.addEventListener("keydown", onKey, true)
-    return () => window.removeEventListener("keydown", onKey, true)
-  })
-
-  useEffect(() => {
-    if (!refocus.current) return
-    refocus.current = false
-    root.current?.querySelector<HTMLElement>("[role=option][aria-selected=true]")?.focus()
-  }, [current?.key])
+  useListKeys({ root, values: view === "list" ? visible.map((e) => e.key) : [], value: current?.key ?? null, select: setSelected })
 
   const edit = (key: string) => (next: Draft) => {
     setSelected(key)

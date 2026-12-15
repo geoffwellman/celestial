@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { DecisionsFeed } from "../decisions"
-import { decisionList, decisionsFeed, home } from "./fixture"
+import { decisionList, decisionsFeed, home, shellFeed } from "./fixture"
 
 let approve = false
 const agent = createAgent({ allow: (step) => !step.confirm || approve })
@@ -28,6 +28,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posts.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) })
         return new Response(reply.text, { status: reply.status })

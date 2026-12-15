@@ -453,7 +453,7 @@ export function Home({ feed, ws }: { feed: Feed; ws: string }) {
   return (
     <div className="screen home">
       <header className="screen-head">
-        <h1 tabIndex={-1}>Factory</h1>
+        <h1 tabIndex={-1}>Home</h1>
         <p>
           Every product, the agents running for it, its open PRs and what needs you.
           {d && ` Updated ${clock(d.at)}.`}

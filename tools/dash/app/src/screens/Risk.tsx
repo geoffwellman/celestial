@@ -1,14 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
-import {
-  Drawer,
-  DrawerBackdrop,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle,
-  DrawerTrigger,
-  createDrawerController,
-} from "@ui-sdk/react/drawer"
+import { ListDetail, type Row as ListRow } from "../listDetail"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import {
   SegmentedControl,
@@ -115,22 +106,16 @@ const SIGNALS: [string, string][] = [
 ]
 
 function Details({ row }: { row: Row | undefined }) {
-  if (!row)
-    return (
-      <>
-        <DrawerTitle>Call details</DrawerTitle>
-        <DrawerDescription>Pick a call in the list to see its floors, signals and evidence.</DrawerDescription>
-      </>
-    )
+  if (!row) return <p className="empty">Pick a call in the list to see its floors, signals and evidence.</p>
   if (row.kind === "timeout")
     return (
       <>
-        <DrawerTitle>
+        <h2 className="ck-detail-h">
           {row.repo}#{row.pr} · no call
-        </DrawerTitle>
-        <DrawerDescription>
+        </h2>
+        <p className="meta">
           Head <code>{short(row.head)}</code> · {when(row.at)}
-        </DrawerDescription>
+        </p>
         <p>
           The {row.via ?? "land"} step ran out of its {row.budget_seconds ?? "?"}s budget, so no call was made on this head. <code>cel checkpoint record {row.repo}#{row.pr}</code> calls it while the PR is open.
         </p>
@@ -142,13 +127,13 @@ function Details({ row }: { row: Row | undefined }) {
   const mode = r.made.mode ?? "record"
   return (
     <>
-      <DrawerTitle>
+      <h2 className="ck-detail-h">
         {r.repo}#{r.pr} · called {r.call} ({r.score ?? "?"})
-      </DrawerTitle>
-      <DrawerDescription>
+      </h2>
+      <p className="meta">
         Head <code>{short(r.head)}</code> · rules {r.rules ?? "?"} · recorded {when(r.at)} · {mode === "record" ? "record-only" : mode} · via {r.made.via ?? "?"}
         {r.made.by ? ` by ${r.made.by}` : ""}
-      </DrawerDescription>
+      </p>
       <div className="ck-scroll">
         <section aria-labelledby="ck-floors-h">
           <h3 id="ck-floors-h">Hard floors</h3>
@@ -519,7 +504,7 @@ export function Risk({ ws }: { ws: string }) {
   const [pick, setPick] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>("all")
   const [more, setMore] = useState({ at: "", n: PAGE })
-  const [drawer] = useState(() => createDrawerController<string>())
+  const [call, setCall] = useState<string | null>(null)
 
   const data = feed.data
   const products = data?.products ?? []
@@ -531,6 +516,24 @@ export function Risk({ ws }: { ws: string }) {
   const view = `${key}|${filter}`
   const limit = more.at === view ? more.n : PAGE
   const drawn = shown.slice(0, limit)
+  const listRows: ListRow[] = drawn.map((r) => ({
+    value: r.id,
+    label: `${r.repo}#${r.pr}`,
+    content: (
+      <>
+        <b>
+          {r.repo}#{r.pr}
+        </b>
+        <span className="meta">
+          {when(r.at)} · {r.kind === "call" ? <Tag call={r.call} /> : "timed out"}
+        </span>
+        <span className="meta">
+          <Outcome r={r} />
+        </span>
+      </>
+    ),
+  }))
+  const chosen = drawn.find((r) => r.id === call) ?? drawn[0]
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
@@ -583,46 +586,14 @@ export function Risk({ ws }: { ws: string }) {
             </SegmentedControl>
           </header>
           {shown.length ? (
-            <table className="ck-calls" aria-labelledby="ck-calls-h">
-              <thead>
-                <tr>
-                  <th scope="col">PR</th>
-                  <th scope="col">Head</th>
-                  <th scope="col">Called</th>
-                  <th scope="col" className="num">
-                    Score
-                  </th>
-                  <th scope="col">Floors hit</th>
-                  <th scope="col">You did</th>
-                  <th scope="col">Result</th>
-                </tr>
-              </thead>
-              <tbody>
-                {drawn.map((r) => (
-                  <tr key={r.id}>
-                    <th scope="row">
-                      <DrawerTrigger controller={drawer} payload={r.id} className="ck-open">
-                        {r.repo}#{r.pr}
-                      </DrawerTrigger>
-                      <span className="meta">{day(r.at)}</span>
-                    </th>
-                    <td>
-                      <code>{short(r.head)}</code>
-                    </td>
-                    <td>{r.kind === "call" ? <Tag call={r.call} /> : <span className="meta">timed out</span>}</td>
-                    <td className="num">{r.kind === "call" ? r.score ?? "?" : "-"}</td>
-                    <td className="ck-reason">
-                      {r.kind === "call" ? (r.floors.length ? r.floors.join(", ") : "none") : "-"}
-                      {r.kind === "call" && r.evidence.reasons[0] && !r.floors.length && <span className="meta">{r.evidence.reasons[0]}</span>}
-                    </td>
-                    <td>{r.kind === "call" ? didText(r) : "-"}</td>
-                    <td>
-                      <Outcome r={r} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ListDetail
+              label="Calls"
+              rows={listRows}
+              value={chosen ? chosen.id : null}
+              onValueChange={setCall}
+              detailLabel="Selected call"
+              detail={<Details row={chosen} />}
+            />
           ) : (
             <p className="empty">None of {product.product}'s calls matches this filter.</p>
           )}
@@ -690,17 +661,6 @@ export function Risk({ ws }: { ws: string }) {
         ))}
       </div>
       {body()}
-      <Drawer controller={drawer} side="end">
-        <DrawerBackdrop />
-        <DrawerContent<string> className="ck-drawer" keepMounted>
-          {(state) => (
-            <>
-              <Details row={rows.find((r) => r.id === state.payload)} />
-              <DrawerClose className="ck-close">Close</DrawerClose>
-            </>
-          )}
-        </DrawerContent>
-      </Drawer>
     </div>
   )
 }

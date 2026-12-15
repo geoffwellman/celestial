@@ -10,7 +10,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ago, clock, plural } from "../format"
 import { Link, hrefFor, navigate, useLocation } from "../router"
 import {
-  LIVE,
   SHARED,
   askOf,
   mail,
@@ -28,6 +27,8 @@ import {
   type SharedAgent,
   type Step,
 } from "../runs"
+import { ListDetail } from "../listDetail"
+import { WIDE, useMedia } from "../media"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
 
@@ -448,13 +449,29 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
   )
 }
 
-function RunView({ r, ws }: { r: RunRef; ws: string }) {
+// "3 min ago", "just now", or "" for a time that cannot be read: how long since a run started or last moved
+const since = (at: string) => {
+  const a = ago(at)
+  return !a || a === "just now" ? a : `${a} ago`
+}
+
+function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: boolean }) {
   const feed = useRun(r)
   const run = feed.data
   const [selected, setSelected] = useState<string | null>(null)
   const [announce, setAnnounce] = useState("")
+  // beside the list the run has room for its terminal at the side only on a wide screen; below that it sits under the step
+  const wide = useMedia(WIDE)
   const seen = useRef<string | null>(null)
   const shared = useShared(!!run?.steps.some((s) => s.owner?.startsWith(SHARED)))
+  // a run picked from the list takes focus to its heading once loaded; a run opened by its link does not
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!run || !focusOnLoad || focused.current) return
+    focused.current = true
+    headingRef.current?.focus()
+  }, [run, focusOnLoad])
   useEffect(() => {
     if (!run) return
     if (seen.current && seen.current !== run.status) setAnnounce(`Run ${run.id} is now ${run.status}.`)
@@ -462,7 +479,7 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
   }, [run?.status, run?.id, run])
 
   const heading = (
-    <h1 tabIndex={-1}>
+    <h1 tabIndex={-1} ref={headingRef}>
       Run {r.id}
       {run && askOf(run.input) && ` · ${askOf(run.input)}`}
     </h1>
@@ -550,8 +567,8 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
         </p>
         {run.steps.map((s) => (
           <TabsPanel key={s.id} value={s.id} className="run-panel">
-            <Resizable className="run-split">
-              <ResizablePanel defaultSize={46} minSize={25} className="run-left">
+            <Resizable className="run-split" orientation={wide ? "horizontal" : "vertical"} data-wide={wide || undefined}>
+              <ResizablePanel defaultSize={wide ? 46 : 60} minSize={25} className="run-left">
                 <StepDetails s={s} queued={run.at === s.id ? run.queued_said : null} />
                 <Separator />
                 <Timeline run={run} />
@@ -758,7 +775,8 @@ function SharedAgents({ ws }: { ws: string }) {
   )
 }
 
-function RunList({ ws }: { ws: string }) {
+function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
+  const picked = useRef(false)
   const feed = useRuns(ws)
   const data = feed.data
   const lines: string[] = []
@@ -796,43 +814,41 @@ function RunList({ ws }: { ws: string }) {
             </p>
           ))}
         {!empty && (
-          <table aria-label="Runs">
-            <thead>
-              <tr>
-                <th scope="col">Run</th>
-                <th scope="col">Product</th>
-                <th scope="col">Status</th>
-                <th scope="col">Where it is</th>
-                <th scope="col" className="num">
-                  Cost
-                </th>
-                <th scope="col">Started</th>
-                <th scope="col">Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.runs.map((r: RunRow) => (
-                <tr key={runKey(r)} data-live={LIVE(r.status) || undefined}>
-                  <th scope="row">
-                    <Button className="run-link" render={<Link href={hrefFor("/runs", ws, { run: runKey(r) })} />}>
-                      {r.id}
-                      {askOf(r.input) && ` · ${askOf(r.input)}`}
-                    </Button>
-                  </th>
-                  <td>{ws === "all" ? `${r.product} (${r.ws})` : r.product}</td>
-                  <td>
-                    <span className="status" data-status={r.status}>
-                      {STATUS_WORD[r.status] ?? r.status}
-                    </span>
-                  </td>
-                  <td className="meta">{r.said}</td>
-                  <td className="num">{usd(r.cost_usd)}</td>
-                  <td className="meta when">{ago(r.created_at)}</td>
-                  <td className="meta when">{ago(r.updated_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ListDetail
+            label="Runs"
+            rows={data.runs.map((run: RunRow) => ({
+              value: runKey(run),
+              label: run.id,
+              content: (
+                <>
+                  <b>
+                    {run.id}
+                    {askOf(run.input) && ` · ${askOf(run.input)}`}
+                  </b>
+                  <span className="meta">
+                    {ws === "all" ? `${run.product} (${run.ws})` : run.product} · {STATUS_WORD[run.status] ?? run.status} · {usd(run.cost_usd)}
+                  </span>
+                  <span className="meta">
+                    {[run.created_at && since(run.created_at) && `started ${since(run.created_at)}`, run.updated_at && since(run.updated_at) && `updated ${since(run.updated_at)}`].filter(Boolean).join(" · ")}
+                  </span>
+                  <span className="meta">{run.said}</span>
+                </>
+              ),
+            }))}
+            value={r ? runKey(r) : null}
+            onValueChange={(key) => {
+              picked.current = true
+              navigate(hrefFor("/runs", ws, { run: key }), true)
+            }}
+            detailLabel="Selected run"
+            detail={
+              r ? (
+                <RunView key={runKey(r)} r={r} ws={ws} focusOnLoad={picked.current} />
+              ) : (
+                <p className="empty">Pick a run in the list to see its steps, its terminal and what it cost.</p>
+              )
+            }
+          />
         )}
         {!empty && <p className="meta">Live runs first, then each product's {data.latest} latest finished ones.</p>}
       </>
@@ -863,21 +879,9 @@ function RunList({ ws }: { ws: string }) {
 export function Runs({ ws }: { ws: string }) {
   const { query } = useLocation()
   const r = parseRunKey(query.get("run"))
-  const key = r ? runKey(r) : ""
-  const root = useRef<HTMLDivElement>(null)
-  const moved = useRef(false)
-  // the list and a run share a path, so the shell does not move focus
-  // between them: this does, as it does between screens
-  useEffect(() => {
-    if (!moved.current) {
-      moved.current = true
-      return
-    }
-    root.current?.querySelector<HTMLElement>("h1")?.focus()
-  }, [key])
   const bad = !!query.get("run") && !r
   useEffect(() => {
     if (bad) navigate(hrefFor("/runs", ws), true)
   }, [bad, ws])
-  return <div ref={root}>{r ? <RunView key={key} r={r} ws={ws} /> : <RunList ws={ws} />}</div>
+  return <RunList ws={ws} r={r} />
 }

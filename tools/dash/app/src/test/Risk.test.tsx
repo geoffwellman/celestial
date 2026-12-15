@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { CheckpointFeed, Reset } from "../checkpoint"
-import { checkpointCalls, checkpointFeed, checkpointProduct, home } from "./fixture"
+import { checkpointCalls, checkpointFeed, checkpointProduct, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
@@ -17,6 +17,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") throw new Error(`the risk screen posted to ${url}`)
       asked.push(url)
       if (url.startsWith("/api/v2/checkpoint")) {
@@ -32,10 +33,12 @@ beforeEach(() => {
 const open = async (path = "/risk") => {
   history.replaceState(null, "", path)
   render(<App />)
-  return screen.findByRole("table", { name: "Calls" })
+  return screen.findByRole("listbox", { name: "Calls" })
 }
-const prs = () => [...screen.getByRole("table", { name: "Calls" }).querySelectorAll("tbody th button")].map((b) => b.textContent)
-const rowOf = (pr: string) => screen.getByRole("button", { name: pr }).closest("tr")!
+const calls = () => screen.getByRole("listbox", { name: "Calls" })
+const prs = () => within(calls()).getAllByRole("option").map((o) => o.querySelector("b")!.textContent)
+const rowOf = (pr: string) => within(calls()).getByRole("option", { name: new RegExp(`^${pr}`) })
+const detail = () => screen.getByRole("region", { name: "Selected call" })
 
 test("the record reads as the mock: record-only, gate progress, calls, calls against outcomes", async () => {
   await open()
@@ -58,12 +61,12 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(within(gate).getByRole("button", { name: "Label now" })).toBeDisabled()
 
   expect(prs()).toEqual(["widget#33", "widget#32", "widget#31", "widget#30", "widget#29", "widget#34"])
-  const cells = (pr: string) => [...rowOf(pr).querySelectorAll("td")].map((c) => c.textContent)
-  expect(cells("widget#32")).toEqual(["ddddddd", "block", "15", "ship-infra, checks-red", "blocked", "match"])
-  expect(cells("widget#33")).toEqual(["eeeeeee", "ask", "25", "none+15 t2-cases (access-deps)", "landed unchanged (not labelled)", "unlabelled"])
-  expect(cells("widget#29")[5]).toBe("unsafe miss · reset")
-  expect(cells("widget#31")[5]).toBe("cautious miss")
-  expect(cells("widget#34")).toEqual(["fffffff", "timed out", "-", "-", "-", "no call"])
+  expect(rowOf("widget#32")).toHaveTextContent("block")
+  expect(rowOf("widget#32")).toHaveTextContent("match")
+  expect(rowOf("widget#33")).toHaveTextContent("unlabelled")
+  expect(rowOf("widget#29")).toHaveTextContent("unsafe miss · reset")
+  expect(rowOf("widget#31")).toHaveTextContent("cautious miss")
+  expect(rowOf("widget#34")).toHaveTextContent("timed out")
 
   const against = screen.getByRole("table", { name: "Calls against what you did" })
   const row = (name: string) => [...within(against).getByRole("rowheader", { name }).closest("tr")!.querySelectorAll("td")].map((c) => c.textContent)
@@ -205,54 +208,48 @@ test("a filter nothing matches says so", async () => {
   expect(screen.getByText("None of widget's calls matches this filter.")).toBeInTheDocument()
 })
 
-test("the drawer shows a call's floors, evidence, signals and outcome, and labels nothing", async () => {
+test("the selected call's floors, evidence, signals and outcome show beside the list, and labels nothing", async () => {
   const user = userEvent.setup()
   await open()
-  const trigger = screen.getByRole("button", { name: "widget#32" })
-  await user.click(trigger)
-  const drawer = await screen.findByRole("dialog", { name: "widget#32 · called block (15)" })
-  expect(drawer).toHaveAccessibleDescription(/Head ddddddd · rules r1 · recorded .* · record-only · via land by widget-orch/)
-  const floors = within(drawer).getByRole("region", { name: "Hard floors" })
+  await user.click(rowOf("widget#32"))
+  expect(detail()).toHaveTextContent("widget#32 · called block (15)")
+  expect(detail()).toHaveTextContent(/Head ddddddd · rules r1 · recorded .* · record-only · via land by widget-orch/)
+  const floors = within(detail()).getByRole("region", { name: "Hard floors" })
   expect(floors).toHaveTextContent("ask ship-infra CI, deploy, infrastructure")
   expect(floors).toHaveTextContent(".github/workflows/deploy.yml: a CI workflow")
   expect(floors).toHaveTextContent("block checks-red a check failed at this head")
-  const signals = within(drawer).getByRole("region", { name: "Signals" })
+  const signals = within(detail()).getByRole("region", { name: "Signals" })
   expect(within(signals).getByRole("rowheader", { name: "Changed lines (lockfiles, generated files left out)" }).nextElementSibling).toHaveTextContent("40")
   expect(within(signals).getByRole("rowheader", { name: "Coverage of changed lines" }).nextElementSibling).toHaveTextContent("not read yet")
   expect(signals).toHaveTextContent("checks green, approval approved, QA none")
-  expect(drawer).toHaveTextContent("You didblockedResultMatch: counted")
+  expect(detail()).toHaveTextContent("You didblockedResultMatch: counted")
   for (const name of ["I'd land", "I'd ask", "I'd block"]) {
-    const b = within(drawer).getByRole("button", { name })
+    const b = within(detail()).getByRole("button", { name })
     expect(b).toBeDisabled()
     expect(b).toHaveAccessibleDescription(/comes with the checkpoint's labelling card/)
   }
-  await user.keyboard("{Escape}")
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  expect(trigger).toHaveFocus()
 
-  await user.click(screen.getByRole("button", { name: "widget#33" }))
-  const next = await screen.findByRole("dialog", { name: "widget#33 · called ask (25)" })
-  expect(within(next).getByRole("region", { name: "Hard floors" })).toHaveTextContent("No floor fired")
-  expect(within(next).getByRole("region", { name: "Points" })).toHaveTextContent("t2-cases" + "access-deps" + "+15")
-  expect(next).toHaveTextContent("You didlanded unchanged (not labelled)ResultUnlabelled: not counted")
-  await user.click(within(next).getByRole("button", { name: "Close" }))
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await user.click(rowOf("widget#33"))
+  expect(detail()).toHaveTextContent("widget#33 · called ask (25)")
+  expect(within(detail()).getByRole("region", { name: "Hard floors" })).toHaveTextContent("No floor fired")
+  expect(within(detail()).getByRole("region", { name: "Points" })).toHaveTextContent("t2-cases" + "access-deps" + "+15")
+  expect(detail()).toHaveTextContent("You didlanded unchanged (not labelled)ResultUnlabelled: not counted")
 
-  await user.click(screen.getByRole("button", { name: "widget#34" }))
-  const timeout = await screen.findByRole("dialog", { name: "widget#34 · no call" })
-  expect(timeout).toHaveTextContent("The land step ran out of its 60s budget, so no call was made on this head.")
+  await user.click(rowOf("widget#34"))
+  expect(detail()).toHaveTextContent("widget#34 · no call")
+  expect(detail()).toHaveTextContent("The land step ran out of its 60s budget, so no call was made on this head.")
 })
 
-test("the keyboard opens a call from its row and Escape brings focus back", async () => {
+test("J and K move the selection, and the detail follows the selected call", async () => {
   const user = userEvent.setup()
   await open()
-  const trigger = screen.getByRole("button", { name: "widget#30" })
-  trigger.focus()
-  await user.keyboard("{Enter}")
-  const drawer = await screen.findByRole("dialog", { name: "widget#30 · called land (8)" })
-  await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true))
-  await user.keyboard("{Escape}")
-  await waitFor(() => expect(trigger).toHaveFocus())
+  await user.click(rowOf("widget#30"))
+  expect(detail()).toHaveTextContent("widget#30 · called land (8)")
+  await user.keyboard("j")
+  expect(detail()).toHaveTextContent("widget#29 · called land (17)")
+  expect(rowOf("widget#29")).toHaveAttribute("aria-selected", "true")
+  await user.keyboard("k{k}")
+  expect(detail()).toHaveTextContent("widget#31 · called ask (41)")
 })
 
 test("reading, not answering and unreadable each say so, never an empty record", async () => {
@@ -294,7 +291,7 @@ test("a product whose record couldn't be read stays in the picker, marked, and s
   await user.click(await screen.findByRole("option", { name: "widget (alpha), couldn't read" }))
   expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
-  expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
+  expect(screen.queryByRole("listbox", { name: "Calls" })).toBeNull()
   expect(screen.queryByText(/\b0 of (50|29|5)\b/)).toBeNull()
 })
 
@@ -318,21 +315,22 @@ test("an agent finds every control by name, filters and opens a call; nothing it
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Show calls", "Matches since last reset", "Label now", "Call details"]) {
+  for (const label of ["Product", "Show calls", "Matches since last reset", "Label now", "Calls"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
-  expect(components.find((e) => e.label === "Call details")!.buttons).toEqual(prs())
+  const list = components.find((e) => e.label === "Calls")!
+  expect(list.items).toHaveLength(prs().length)
+  for (const pr of prs()) expect(list.items!.some((i) => i.label.includes(pr)), `${pr} is not offered`).toBe(true)
   let result = await agent.act({ steps: [{ ref: "Show calls", action: "setValue", args: ["misses"] }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(prs()).toEqual(["widget#31", "widget#29"])
-  result = await agent.act({ steps: [{ ref: "Call details", action: "press", args: ["widget#29"] }] })
+  const pick = list.items!.find((i) => i.label.includes("widget#29"))!
+  result = await agent.act({ steps: [{ ref: list.ref, action: "setValue", args: [pick.value] }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(await screen.findByRole("dialog", { name: "widget#29 · called land (17)" })).toHaveTextContent("You didasked: missing tests")
-  result = await agent.act({ steps: [{ ref: "widget#29 · called land (17)", action: "press", args: ["I'd land"] }] })
+  expect(detail()).toHaveTextContent("widget#29 · called land (17)")
+  expect(detail()).toHaveTextContent("You didasked: missing tests")
+  result = await agent.act({ steps: [{ ref: "I'd land", action: "press" }] })
   expect(result.ok).toBe(false)
-  result = await agent.act({ steps: [{ ref: "widget#29 · called land (17)", action: "press", args: ["Close"] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 })
 
 test("outcome labels and your answers are counted and shown apart", async () => {
@@ -350,13 +348,51 @@ test("outcome labels and your answers are counted and shown apart", async () => 
   expect(gate).toHaveTextContent("From your answers1")
   expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only)")
   expect(gate).toHaveTextContent("Risky catches and correct blocks come from your answers only")
-  await userEvent.click(screen.getByRole("button", { name: "widget#30" }))
-  const drawer = await screen.findByRole("dialog", { name: "widget#30 · called land (8)" })
-  expect(drawer).toHaveTextContent("What happenedlanded")
-  expect(drawer).toHaveTextContent("Label fromits outcome, not your answer: it counts toward matches only")
-  await userEvent.keyboard("{Escape}")
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  await userEvent.click(screen.getByRole("button", { name: "widget#32" }))
-  const owned = await screen.findByRole("dialog", { name: "widget#32 · called block (15)" })
-  expect(owned).toHaveTextContent("Label fromyour answer")
+  await userEvent.click(rowOf("widget#30"))
+  expect(detail()).toHaveTextContent("widget#30 · called land (8)")
+  expect(detail()).toHaveTextContent("What happenedlanded")
+  expect(detail()).toHaveTextContent("Label fromits outcome, not your answer: it counts toward matches only")
+  await userEvent.click(rowOf("widget#32"))
+  expect(detail()).toHaveTextContent("widget#32 · called block (15)")
+  expect(detail()).toHaveTextContent("Label fromyour answer")
+})
+
+test("each call's row and detail keep the values the table and drawer asserted", async () => {
+  const user = userEvent.setup()
+  await open()
+  const heading = () => within(detail()).getByRole("heading", { level: 2 }).textContent
+  const head = () => within(detail()).getByText(/^[0-9a-f]{7}$/, { selector: "code" }).textContent
+  const floors = () => within(detail()).getByRole("region", { name: "Hard floors" })
+  const meta = (pr: string) => [...rowOf(pr).querySelectorAll(".meta")].map((m) => m.textContent)
+
+  await user.click(rowOf("widget#32"))
+  expect(meta("widget#32")[0]).toMatch(/ · block$/)
+  expect(meta("widget#32")[1]).toBe("match")
+  expect(heading()).toBe("widget#32 · called block (15)")
+  expect(head()).toBe("ddddddd")
+  expect([...floors().querySelectorAll("li > b")].map((b) => b.textContent).join(", ")).toBe("ship-infra, checks-red")
+  expect(detail()).toHaveTextContent("You didblockedResultMatch: counted")
+
+  await user.click(rowOf("widget#33"))
+  expect(meta("widget#33")[0]).toMatch(/ · ask$/)
+  expect(meta("widget#33")[1]).toBe("unlabelled")
+  expect(heading()).toBe("widget#33 · called ask (25)")
+  expect(head()).toBe("eeeeeee")
+  expect(floors()).toHaveTextContent("No floor fired")
+  expect(within(detail()).getByRole("region", { name: "Points" })).toHaveTextContent("t2-casesaccess-deps+15")
+  expect(detail()).toHaveTextContent("You didlanded unchanged (not labelled)ResultUnlabelled: not counted")
+
+  await user.click(rowOf("widget#29"))
+  expect(heading()).toBe("widget#29 · called land (17)")
+  expect(meta("widget#29")[1]).toBe("unsafe miss · reset")
+
+  await user.click(rowOf("widget#31"))
+  expect(meta("widget#31")[1]).toBe("cautious miss")
+
+  await user.click(rowOf("widget#34"))
+  expect(meta("widget#34")[0]).toMatch(/ · timed out$/)
+  expect(meta("widget#34")[1]).toBe("no call")
+  expect(heading()).toBe("widget#34 · no call")
+  expect(head()).toBe("fffffff")
+  expect(detail()).toHaveTextContent("The land step ran out of its 60s budget, so no call was made on this head.")
 })

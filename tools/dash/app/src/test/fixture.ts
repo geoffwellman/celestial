@@ -5,6 +5,7 @@ import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from ".
 import type { Decision, DecisionsFeed } from "../decisions"
 import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
 import type { Pane, Run, RunRow, RunsFeed, SharedAgent, SharedFeed, Step } from "../runs"
+import type { ShellData } from "../shell"
 import docs from "../../../../../docs/pipelines.md?raw"
 
 export const home = (over: Partial<Home> = {}): Home => ({
@@ -674,5 +675,14 @@ export const accountsFeed = (over: Partial<AccountsFeed> = {}): AccountsFeed => 
       },
     ],
   },
+  ...over,
+})
+
+export const shellFeed = (over: Partial<ShellData> = {}): ShellData => ({
+  at: "2026-12-08T10:00:00.000Z",
+  ws: "all",
+  counts: { runs: 2, backlog: 4, risk: 3 },
+  loading: [],
+  box: { host: "box-1", load: 1.2, cores: 8, ram_pct: 43, sandboxes: 1, spend_usd: 4.1 },
   ...over,
 })

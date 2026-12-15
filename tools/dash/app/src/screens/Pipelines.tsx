@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
+import { useListKeys } from "../listDetail"
 import { clock, plural } from "../format"
 import { Link, hrefFor, navigate, useLocation } from "../router"
 import {
@@ -164,9 +165,11 @@ function Limits({ p }: { p: Pipeline }) {
 function Steps({ p, label }: { p: Pipeline; label: string }) {
   const [selected, setSelected] = useState<string | null>(p.steps[0]?.id ?? null)
   const s = p.steps.find((x) => x.id === selected) ?? p.steps[0]
+  const grid = useRef<HTMLDivElement>(null)
+  useListKeys({ root: grid, values: p.steps.map((x) => x.id), value: s?.id ?? null, select: setSelected })
   const shared = useShared(p.steps.some((x) => x.owner?.startsWith(SHARED))).data?.agents ?? []
   return (
-    <div className="pipe-grid">
+    <div className="pipe-grid" ref={grid}>
       <div className="pipe-left">
         <Listbox aria-label={label} className="pipe-steps" value={s?.id ?? null} onValueChange={(v) => v && setSelected(v)}>
           {p.steps.map((x, i) => (
