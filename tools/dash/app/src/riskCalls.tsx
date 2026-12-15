@@ -63,13 +63,16 @@ const optionFor = (d: Decision, ref: string, label: Call) => {
   return at < 0 ? null : { n: at + 1, label: d.options[at].label }
 }
 
-// the file the call's evidence names, with what it was about, and the hard floors that fired
+// What set the call off: the first hard floor that names a file - its rule's name, the file and what was in it - and the
+// names of the other floors that fired; with no floor, the score's top point (its detail says what it found).
 function setOff(row: CallRecord | null) {
   if (!row) return null
-  const files = row.evidence.floors.flatMap((f) => (f.evidence ?? []).map((e) => ({ ...e, why: f.title || f.case })))
-  if (files.length) return files[0]
+  const floors = row.evidence.floors
+  const named = floors.find((f) => f.evidence?.length)
+  const others = floors.filter((f) => f !== named).map((f) => f.title || f.case)
+  if (named) return { ...named.evidence![0], why: named.title || named.case, others }
   const top = row.evidence.points[0]
-  return top ? { file: "", what: top.detail || top.signal, why: top.signal } : null
+  return top ? { file: "", what: top.detail || top.signal, why: "", others } : null
 }
 
 export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
@@ -161,9 +164,11 @@ export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
                 )}
                 {set && (
                   <p className="ck-setoff">
-                    <b>What set it off:</b> {set.file ? <code>{set.file}</code> : null}
+                    <b>What set it off:</b> {set.why ? `${set.why} - ` : ""}
+                    {set.file ? <code>{set.file}</code> : null}
                     {set.file ? " - " : ""}
                     {set.what}
+                    {set.others.length > 0 && <span className="meta"> Also fired: {set.others.join("; ")}.</span>}
                   </p>
                 )}
                 {!set && it.row && <p className="ck-setoff meta">No single file set this call off.</p>}

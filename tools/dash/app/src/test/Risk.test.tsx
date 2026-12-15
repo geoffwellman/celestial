@@ -75,8 +75,8 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(screen.getByText(/These calls change nothing/)).toHaveTextContent("Record-only.")
   expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
 
-  // three rings toward landing low-risk PRs itself: calls made, risky PRs caught, correct blocks - against 50, 29 and 5
-  const matches = screen.getByRole("meter", { name: "Calls made" })
+  // three rings toward landing low-risk PRs itself: matching calls, risky PRs caught, correct blocks - against 50, 29 and 5
+  const matches = screen.getByRole("meter", { name: "Matching calls" })
   expect(matches).toHaveAttribute("aria-valuenow", "2")
   expect(matches).toHaveAttribute("aria-valuemax", "50")
   expect(matches).toHaveClass("ring")
@@ -348,7 +348,7 @@ test("an agent finds every control by name, filters and opens a call; nothing it
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Show calls", "Calls made", "Risky PRs caught", "Correct blocks", "Calls"]) {
+  for (const label of ["Product", "Show calls", "Matching calls", "Risky PRs caught", "Correct blocks", "Calls"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   const list = components.find((e) => e.label === "Calls")!
@@ -457,7 +457,7 @@ test("below the rings, every product's calls that need you, each with the card's
   const a = need("widget#32")
   expect(within(a).getByRole("link", { name: "widget#32" })).toHaveAttribute("href", "https://example.invalid/pr/32")
   expect(a).toHaveTextContent("The checker called widget#32; it merged without anyone looking.")
-  expect(a).toHaveTextContent("What set it off: .github/workflows/deploy.yml - a CI workflow")
+  expect(a).toHaveTextContent("What set it off: CI, deploy, infrastructure - .github/workflows/deploy.yml - a CI workflow Also fired: a check failed at this head.")
   expect(within(a).getByRole("img", { name: "Screenshot from widget#32" })).toHaveAttribute("src", "https://example.invalid/shots/deploy.png")
   expect(within(a).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://example.invalid/log.txt")
   expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")
@@ -479,9 +479,9 @@ test("a card is about the call at the head its title names, not a newer call on 
   expect(within(need("widget#32")).getByRole("button", { name: "Should have stopped it" })).toBeDisabled()
 })
 
-test("each ring is described by its note, and Calls made says when an outcome counts", async () => {
+test("each ring is described by its note, and Matching calls says when an outcome counts", async () => {
   await open()
-  expect(screen.getByRole("meter", { name: "Calls made" })).toHaveAccessibleDescription(
+  expect(screen.getByRole("meter", { name: "Matching calls" })).toHaveAccessibleDescription(
     "Calls that matched what you did, since the last reset. An outcome labels its call 14 days after the PR lands; until then only your answer does.",
   )
 })

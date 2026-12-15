@@ -130,7 +130,7 @@
     "product": {
       "type": "object",
       "description": "gate.py page for one record: `cel checkpoint gate --json`'s object for the product, without its rows (those of the last 90 days are in the feed's calls)",
-      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "calls", "labelled", "unlabelled", "window", "reset", "resets",
+      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "outcome_days", "calls", "labelled", "unlabelled", "window", "reset", "resets",
         "gate", "needs", "table", "floors", "replay_due", "replays", "older_calls", "last_call", "mode"],
       "additionalProperties": false,
       "properties": {
@@ -140,6 +140,7 @@
         "latest_rules": { "$ref": "#/$defs/text", "description": "the version the latest call was made under" },
         "at": { "type": "string", "description": "the time the gate was counted at" },
         "window_days": { "const": 90 },
+        "outcome_days": { "const": 14, "description": "days after its PR lands that an outcome labels its call (tools/checkpoint/labels.py REVERT_DAYS)" },
         "calls": { "$ref": "#/$defs/count", "description": "calls made in the last 90 days" },
         "labelled": { "$ref": "#/$defs/count" },
         "unlabelled": { "$ref": "#/$defs/count" },

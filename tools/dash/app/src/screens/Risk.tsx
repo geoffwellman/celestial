@@ -283,7 +283,7 @@ function Gate({ p }: { p: ProductRecord }) {
     <section className="ck-gate" aria-label="Gate progress">
       <div className="panel ck-card">
         <Ring
-          label="Calls made"
+          label="Matching calls"
           value={g.matches}
           need={need.matches}
           note={`Calls that matched what you did, since the last reset. An outcome labels its call ${p.outcome_days} days after the PR lands; until then only your answer does.`}
