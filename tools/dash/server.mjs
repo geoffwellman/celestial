@@ -471,12 +471,20 @@ const REFRESH_MS = Math.min(8000, Math.max(500, Number(cfg.refreshMs) || 8000));
 const decisionAt = new Map();
 // A busy box has taken over ten seconds for this read: the limit is generous,
 // since a read cut short leaves the screen saying it is still reading.
+// The cards the owner put off (cel decide defer) are not in the queue, so not in this list or its counts:
+// the Inbox's Deferred tab reads them from `deferredServed`, read beside it. A read that fails keeps the last.
+let deferredServed = [];
+const parseLines = (out) => out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 const readDecisions = async () => {
-  const out = await run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000);
+  const [out, later] = await Promise.all([
+    run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000),
+    run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json', '--deferred'], 30000),
+  ]);
   if (out === null) return undefined;
-  const list = out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  const list = parseLines(out);
+  if (later !== null) deferredServed = parseLines(later);
   decisionAt.clear();
-  for (const d of list) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
+  for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
 const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
@@ -485,6 +493,7 @@ const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
 const dropServed = (key) => {
   const e = cache.decisions;
   if (e && Array.isArray(e.v)) e.v = e.v.filter((x) => String(x.id) !== key);
+  deferredServed = deferredServed.filter((x) => String(x.id) !== key);
 };
 // cel's refusal as the dashboard says it: cel's last words on stderr, its verb's
 // prefix off.
@@ -547,24 +556,28 @@ const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
 // thing it needs is who the answer is by: the decision's workspace, from the
 // last list read, and that workspace's `me:`, read now. A list read is taken
 // only for an id the last one did not name.
+// `defer` puts a card off until `value` (later, tomorrow, next-week, an ISO time or landed:<repo>#<n>);
+// `recommended` answers with the option its asker recommended: both as cel decide does them.
+const DEFER_UNTIL = /^(later|tomorrow|next-week|landed:[^\s#]{1,100}#\d{1,9}|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:?\d\d)?)?)$/;
 const decideOne = async ({ id, action, value, option, label, outcome }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
-  if (!['answer', 'drop', 'todo'].includes(action)) return { code: 400, error: 'action must be answer, drop or todo' };
+  if (!['answer', 'drop', 'todo', 'defer', 'recommended'].includes(action)) return { code: 400, error: 'action must be answer, drop, todo, defer or recommended' };
+  if (action === 'defer' && !DEFER_UNTIL.test(v)) return { code: 400, error: 'defer until later, tomorrow, next-week, a time or landed:<repo>#<number>' };
   const todo = action === 'todo';
   if (todo && !TODO_OUTCOMES.includes(outcome)) return { code: 400, error: 'outcome must be task, not_for_me or done' };
   if (todo && outcome === 'not_for_me' && !v) return { code: 400, error: 'a reason is required' };
   if (todo && v.length > 2000) return { code: 400, error: 'a reason or task name is at most 2000 characters' };
   const byIndex = action === 'answer' && option !== undefined && option !== null;
   if (byIndex && !(Number.isInteger(option) && option >= 1 && option <= 99)) return { code: 400, error: 'bad option' };
-  if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
+  if (!todo && !byIndex && action !== 'recommended' && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
   const key = String(id);
   if (!decisionAt.has(key)) {
     if ((await readDecisions()) === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
     if (!decisionAt.has(key)) return { code: 409, error: 'not recorded: already answered, or no such decision' };
   }
   const at = decisionAt.get(key);
-  if (todo !== (at.todo === true) && action !== 'drop') {
+  if (todo !== (at.todo === true) && action !== 'drop' && action !== 'defer' && action !== 'recommended') {
     return { code: 409, error: at.todo === true ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
   }
   const by = (at.ws && wsOf(at.ws) ? await meRead(wsOf(at.ws)) : at.me) || 'dashboard';
@@ -572,6 +585,8 @@ const decideOne = async ({ id, action, value, option, label, outcome }) => {
   const shown = byIndex && label !== undefined && label !== null ? String(label) : null;
   const args = action === 'drop'
     ? ['decide', 'drop', key, '--why', v, '--by', by]
+    : action === 'defer' ? ['decide', 'defer', key, '--until', v, '--by', by]
+    : action === 'recommended' ? ['decide', 'answer', key, '--recommended', '--by', by]
     : todo ? ['decide', 'answer', key, outcome,
       ...(outcome === 'task' && v ? ['--name', v] : []), ...(outcome === 'not_for_me' ? ['--reason', v] : []), '--by', by]
       : byIndex ? ['decide', 'answer', key, '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
@@ -698,7 +713,7 @@ const logReq = (req, code) => {
 };
 
 // the v2 page's feeds and its one named-action door
-const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
+const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions, deferredDecisions: () => deferredServed });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle });
 const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name) });

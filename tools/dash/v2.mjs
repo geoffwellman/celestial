@@ -33,7 +33,7 @@ const STUCK = {
   merge_conflict: 'has merge conflicts - rebase it',
 };
 
-export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents: agentsCold, STATE_DIR, saved, decisions = async () => null }) => {
+export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents: agentsCold, STATE_DIR, saved, decisions = async () => null, deferredDecisions = () => [] }) => {
   const SAMPLES = () => process.env.CEL_SAMPLES_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/samples.jsonl');
   const ACTIVITY = () => join(STATE_DIR, 'dash-activity.jsonl');
   const SEEN = () => join(STATE_DIR, 'dash-seen.json');
@@ -879,6 +879,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return {
       at: new Date().toISOString(),
       items: list && list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))),
+      // the cards put off (cel decide defer), each with when it returns; read with the list
+      deferred: list ? deferredDecisions().filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))) : [],
       loading: r ? [] : ['decisions'],
       unavailable: r && !list ? ['decisions'] : [],
     };
