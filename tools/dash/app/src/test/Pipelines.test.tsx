@@ -574,3 +574,38 @@ test("a draft with CRLF line ends keeps them in every line an edit writes", () =
     expect(lf(t)).not.toBe(lf(draft))
   }
 })
+
+// /pipelines is the product page's Pipeline tab now: its old address goes there, on the first product with a pipeline
+// file, or on the product its ?pipeline= names, and the address is replaced so Back does not come back to /pipelines.
+test("/pipelines opens the first product's Pipeline tab, and the address moves there", async () => {
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  const list = await screen.findByRole("listbox", { name: /^Steps of / })
+  expect(within(list).getAllByRole("option").length).toBeGreaterThan(0)
+  expect(location.pathname).toBe("/product")
+  expect(location.search).toBe("?product=alpha%2Fwidget&tab=pipeline")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
+})
+
+test("/pipelines?pipeline=<ws>/<product> opens that product's Pipeline tab", async () => {
+  history.replaceState(null, "", "/pipelines?pipeline=beta%2Fgadget")
+  render(<App />)
+  expect(await screen.findByRole("heading", { name: "gadget has no pipeline file yet" })).toBeInTheDocument()
+  expect(location.search).toBe("?product=beta%2Fgadget&tab=pipeline")
+})
+
+test("/pipelines with no product says so instead of showing another screen", async () => {
+  feed = pipelinesFeed({ products: [] })
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  expect(await screen.findByText("No product here: a pipeline is a product's.")).toBeInTheDocument()
+  expect(location.pathname).toBe("/pipelines")
+})
+
+test("the rail's Settings group has no Pipelines link: a product's pipeline is on its page", async () => {
+  history.replaceState(null, "", "/")
+  render(<App />)
+  const settings = await screen.findByRole("navigation", { name: "Settings" })
+  expect(within(settings).queryByRole("link", { name: /Pipelines/ })).toBeNull()
+  expect(within(settings).getByRole("link", { name: /Skills/ })).toBeInTheDocument()
+})

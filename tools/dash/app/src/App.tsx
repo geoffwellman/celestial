@@ -11,6 +11,7 @@ import { Backlog } from "./screens/Backlog"
 import { Accounts } from "./screens/Accounts"
 import { Home } from "./screens/Home"
 import { Product } from "./screens/Product"
+import { PipelinesRedirect } from "./screens/Pipelines"
 import { GiveWork } from "./giveWork"
 import { LandAll } from "./landAll"
 import { productKey } from "./backlog"
@@ -154,7 +155,9 @@ function Shell() {
           <TalkBar ws={ws} onTalk={path === "/talk"} />
           <GiveWork ws={ws} input={give} />
           <main id="main" ref={main}>
-            {productPage ? (
+            {path === "/pipelines" ? (
+              <PipelinesRedirect ws={ws} />
+            ) : productPage ? (
               <Product ws={ws} home={feed.data} />
             ) : screen.path === "/" ? (
               <Home feed={feed} ws={ws} />

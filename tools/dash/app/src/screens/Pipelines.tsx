@@ -6,9 +6,11 @@ import { Textarea } from "@ui-sdk/react/textarea"
 import { useEffect, useId, useRef, useState } from "react"
 import { useListKeys } from "../listDetail"
 import { clock, plural } from "../format"
+import { hrefFor, navigate, PRODUCT_PATH, useLocation } from "../router"
 import {
   isFile,
   lineOf,
+  parsePipelineKey,
   pipelineKey,
   placeOf,
   productsOf,
@@ -456,6 +458,33 @@ export function PipelinePanel({ ws, product }: { ws: string; product: string }) 
       {feed.data && !row && !feed.data.loading.length && <p className="empty">No pipeline for {product} here.</p>}
       {row && !f && !file.error && <p className="empty">Reading {row.name}'s pipeline file.</p>}
       {row && f && <Editor key={pipelineKey(row)} row={row} f={f} />}
+    </div>
+  )
+}
+
+// /pipelines is the product page's Pipeline tab now. Its old address goes to the product ?pipeline=<ws>/<product> names,
+// else the first product with a pipeline file, else the first product, on that tab. The address is replaced, so Back does
+// not come back to /pipelines.
+export function PipelinesRedirect({ ws }: { ws: string }) {
+  const { query } = useLocation()
+  const feed = usePipelines(ws)
+  const products = productsOf(feed.data)
+  const want = parsePipelineKey(query.get("pipeline"))
+  const row =
+    (want && products.find((p) => p.ws === want.ws && p.name === want.name)) ||
+    products.find((p) => p.pipeline !== "none") ||
+    products[0] ||
+    null
+  const target = row ? hrefFor(PRODUCT_PATH, ws, { product: pipelineKey(row), tab: "pipeline" }) : null
+  useEffect(() => {
+    if (target) navigate(target, true)
+  }, [target])
+  return (
+    <div className="screen">
+      <h1 tabIndex={-1}>Pipeline</h1>
+      {feed.error && <p role="status" className="notice">The dashboard server did not answer ({feed.error}). Trying again.</p>}
+      {!row && (!feed.data || feed.data.loading.length > 0) && <p className="empty">Reading the products.</p>}
+      {feed.data && !row && !feed.data.loading.length && <p className="empty">No product here: a pipeline is a product's.</p>}
     </div>
   )
 }
