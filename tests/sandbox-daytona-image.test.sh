@@ -372,3 +372,22 @@ test_daytona_image_an_inactive_snapshot_is_activated() {
   assert_eq "$(jq -r .name "$SB/daytona-agent-image.json")" "$name" || return 1
   rm -rf "$T"
 }
+
+# A STEP ON DAYTONA RECORDS ITS AGENT SNAPSHOT (docs/agent-images.md "Steps
+# start from it"): the engine reads the one a plain agent sandbox boots -
+# its name, the recipe's sha256 the name carries, the cel commit the recipe is
+# read at and the hash of the files it is built from - and nothing before one
+# is pushed.
+test_daytona_image_pipeline_reads_the_agent_snapshot_a_step_starts_from() {
+  _di || return 1
+  local out
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$out" "" || { echo "a snapshot was named before one was pushed: $out"; return 1; }
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$SUM" --arg d "sha256:$SUM" --arg c "$(git -C "$CEL_ROOT" rev-parse HEAD)" \
+    '.tag == $n and .digest == $d and .repo == "celestial" and .commit == $c and (.setup_sha256 | test("^[0-9a-f]{64}$"))
+     and (keys | sort) == ["commit", "digest", "repo", "setup_sha256", "tag"]' <<<"$out" >/dev/null \
+    || { echo "it read: $out"; return 1; }
+  rm -rf "$T"
+}
