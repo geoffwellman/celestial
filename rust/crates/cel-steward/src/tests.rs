@@ -32,6 +32,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "afk_sweep",
             "blocked_agents",
             "mail_sweep",
+            "decide_return",
             "page_feedback",
             "checkpoint_labels",
             "pipeline_runs",

@@ -3707,8 +3707,8 @@ guard_classify() { # <role> <command>
   # answers or drops one (cel decide refuses any agent too). Core is not
   # listed: it relays the owner's word on an unrouted question.
   if { [[ " solo orchestrator root member " == *" $role "* ]] || [ "${CEL_ROLE:-}" = lead ]; } \
-    && _guard_starts "$cmd" 'cel decide (answer|drop)'; then
-    printf 'deny an agent does not answer or drop an owner question - a person does (cel decide answer|drop, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
+    && _guard_starts "$cmd" 'cel decide (answer|drop|defer)'; then
+    printf 'deny an agent does not answer or drop an owner question (nor defer one) - a person does (cel decide answer|drop|defer, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
     return 0
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi

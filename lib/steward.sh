@@ -409,6 +409,16 @@ _steward_pipeline_runs() {
   return 0
 }
 
+# DEFERRED OWNER CARDS COME BACK (cel decide defer): one pass of `cel decide
+# return-due` - a card whose time has come, or whose PR has landed or closed,
+# goes back to the owner's queue as new and its asker is told. Best effort: a
+# PR the forge cannot answer for now is looked at again next tick, and it
+# never ends the tick.
+_steward_decide_return() {
+  ( . "${BASH_SOURCE[0]%/*}/decide.sh" && cmd_decide return-due >/dev/null ) \
+    || c_warn "steward: the deferred owner cards were not all looked at - they are next tick"
+}
+
 # A PRODUCT IMAGE WHOSE LOCKFILES CHANGED IS REBUILT (lib/image.sh
 # image_steward_tick, docs/agent-images.md "The steward rebuilds it"): each
 # tick, every current image's default branch fetched and compared, and one

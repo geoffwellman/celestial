@@ -374,13 +374,18 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 # Each line is parsed on its own: one torn line (a write cut short) is
 # skipped, never the whole workspace's questions with it.
 decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
-  local f="${2:-}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
+  # DEFERRED CARDS (cel decide defer) are not in the queue: this leaves them
+  # out, so every reader of the queue (the list, the dashboard, the steward's
+  # stale reminder, the Focus Flow mirror) skips them as it should. A caller
+  # that must see them too - to find a card by its id, to dedupe a re-ask -
+  # sets _DECIDE_DEFERRED=with; =only is the deferred ones alone.
+  local f="${2:-}" dm="${_DECIDE_DEFERRED:-hide}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
   [ -s "$f" ] || return 0
   # The mailbox streams through grep into jq, never held whole. grep: 0 for lines, 1 for none (no decisions, made 0 here),
   # 2 for a mailbox that cannot be read - an error, not no decisions: status 1, under errexit and pipefail or not, and
   # whatever the call's shape (bare, in a pipe, in $()). jq sits in a group that always succeeds.
-  { grep -E '"kind" *: *"(decision|update|resolution|confirm)"' "$f" 2>/dev/null || [ $? -eq 1 ]; } \
-  | { jq -cnR --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
+  { grep -E '"kind" *: *"(decision|update|resolution|confirm|defer|return)"' "$f" 2>/dev/null || [ $? -eq 1 ]; } \
+  | { jq -cnR --arg ws "$1" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
     [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
@@ -389,11 +394,15 @@ decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
           catch 0) // 0);
     # one pass over the records: the last re-ask and the last confirm of each
     # question, and which are resolved - not a scan of them all per question
-    (reduce .[] as $r ({u: {}, c: {}, done: {}};
+    (reduce .[] as $r ({u: {}, c: {}, done: {}, d: {}, r: {}};
       ($r.ref | tostring) as $k
       | if $r.kind == "update" and ($r | has("title")) then .u[$k] = $r
         elif $r.kind == "confirm" then .c[$k] = $r
         elif $r.kind == "resolution" then .done[$k] = true
+        # the last defer or return of a card says whether it is deferred now;
+        # the last return is kept: when it came back
+        elif $r.kind == "defer" then .d[$k] = $r
+        elif $r.kind == "return" then (.d[$k] = $r | .r[$k] = $r)
         else . end)) as $ix
     | [ .[] | select(.kind == "decision" and .to == "owner" and has("title"))
         | (.id | tostring) as $i
@@ -405,11 +414,25 @@ decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
         | (if $c and (($c.ts | _epoch) >= ((.updated // .ts) | _epoch))
            then {confirmed: $c.ts, confirmed_secs: (($now | tonumber) - ($c.ts | _epoch))} else {} end) as $cf
         | . + $cf
+        # DEFERRED: put off by the owner until a time or an event. RETURNED: it
+        # came back; it is then new to the owner, so its age (and idleness)
+        # run from the return, and asked_secs keeps the time since it was
+        # first asked. ts is always when it was first asked.
+        | $ix.d[$i] as $dd | $ix.r[$i] as $rt
+        | ((if $dd != null and $dd.kind == "defer"
+           then {deferred: true, deferred_at: $dd.ts, deferred_by: $dd.by, deferred_kind: $dd.until_kind,
+                 deferred_until: $dd.until, deferred_back: $dd.back, deferred_until_epoch: ($dd.until_epoch // null),
+                 deferred_why: ($dd.why // ""), deferred_id: $dd.id}
+           else {} end)
+          + (if $rt != null then {returned: $rt.ts, returned_reason: ($rt.reason // "")} else {} end)) as $df
+        | . + $df
         | . + {workspace: $ws, urgent: (.urgent == true),
-               age_secs: (($now | tonumber) - (.ts | _epoch)),
+               age_secs: (($now | tonumber) - ((.returned // .ts) | _epoch)),
+               asked_secs: (($now | tonumber) - (.ts | _epoch)),
                # since the asker last touched it: a re-ask is not stale
-               idle_secs: (($now | tonumber) - ((.updated // .ts) | _epoch))} ]
-    | sort_by(.ts) | .[]' 2>/dev/null || true; } || return 1
+               idle_secs: (($now | tonumber) - ([(.updated // .ts), (.returned // empty)] | map(_epoch) | max))} ]
+    | map(select($dm == "with" or ($dm == "only" and .deferred == true) or ($dm != "only" and .deferred != true)))
+    | sort_by(.returned // .ts) | .[]' 2>/dev/null || true; } || return 1
   [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
 }
 
@@ -432,7 +455,7 @@ decide_all_json() {
   for ws in $(_decide_all_ws); do
     f=""; [ -z "$dir" ] || [ ! -f "$dir/$ws.jsonl" ] || f="$dir/$ws.jsonl"
     decide_open_json "$ws" "$f"
-  done | jq -cs 'sort_by(.ts) | .[]' 2>/dev/null || true
+  done | jq -cs 'sort_by(.returned // .ts) | .[]' 2>/dev/null || true
 }
 
 # CHECK-THEN-APPEND UNDER ONE LOCK. Deduping a re-ask and refusing to answer
@@ -483,6 +506,8 @@ cmd_decide() {
     todo)    _decide_todo "$@" ;;
     list)    _decide_list "$@" ;;
     answer)  _decide_answer "$@" ;;
+    defer)   _decide_defer "$@" ;;
+    return-due) _decide_return_due "$@" ;;
     drop)    _decide_drop "$@" ;;
     withdraw) _decide_withdraw "$@" ;;
     confirm) _decide_confirm "$@" ;;
@@ -557,8 +582,13 @@ cel decide - the owner's one queue of decisions, across every workspace
       ("already done", "no longer needed"). The sender is who you are, never
       a flag. The same title while it is open updates that notice; under the
       title of your open QUESTION it is refused - withdraw the question first.
-  cel decide list [--json] [--workspace w] [--asker <alias>] [--mine | --for <id>] [--topic <t>]
-      every open owner decision in every workspace, oldest first; --workspace
+  cel decide list [--json] [--deferred] [--workspace w] [--asker <alias>] [--mine | --for <id>] [--topic <t>]
+      every open owner decision in every workspace, oldest first, deferred
+      cards left out (--deferred lists those instead, soonest back first,
+      each with when it returns). A card that came back is new to the queue:
+      it sorts and ages from its return ("5m (back; first asked 69d ago)"),
+      and --json gives age_secs (since it came back), asked_secs (since it
+      was first asked), ts (when it was first asked) and returned. --workspace
       and --asker narrow it (an agent's own questions: --asker <product>-orch).
       --mine (this login's person, me: in workspace.local.yaml) and --for <id>
       keep the ones routed to that person, plus the unrouted ones; --topic
@@ -569,6 +599,12 @@ cel decide - the owner's one queue of decisions, across every workspace
       group: {key, count, ids} and keeps them together. A notice reads
       NOTICE (<kind>), a to-do TO-DO; to-dos group apart from both.
   cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text>]> [--by who]
+  cel decide answer <id>... --recommended [--by who]
+      "go with the recommendation": answers with the option the asker
+      recommended. A card with no recommendation (and a to-do) is refused,
+      saying so, and nothing is recorded. With several ids, each card is
+      answered on its own and reported on its own line; one refusal does not
+      stop the others, and the exit status is 1 if any failed.
   cel decide answer <to-do id> task [--name <task>]|not_for_me --reason <why> [--text <more>]|done [--by who]
       digits pick that option when it exists, else they are the answer; resolve it and mail `ANSWER to "<title>": ...` to the asker's inbox.
       --voice <talk-id> goes with --option <n> --label <text>: the owner's
@@ -591,9 +627,29 @@ cel decide - the owner's one queue of decisions, across every workspace
       The resolution records how it was given: via shell, dashboard, voice
       (with its talk), focus_flow or core. There is no command-line way to
       record an answer as given in Focus Flow: --via and --answer-id are refused.
-  cel decide drop <id> --why <text> [--by who]
+  cel decide drop <id>... --why <text> [--by who]
       resolve a question that no longer matters; the asker is told why. Who
-      may drop it is who may answer it.
+      may drop it is who may answer it. Several ids: each on its own line,
+      one refusal does not stop the others, exit 1 if any failed.
+  cel decide defer <id>... --until <when> [--why <text>] [--by who]
+      put a card off. <when> is later (3 hours), tomorrow (09:00 next day,
+      the box's own time), next-week (Monday 09:00), an ISO time
+      (2026-12-20T14:00, or a day alone: 09:00 that day), or an event:
+      landed:<repo>#<n>, back when that PR lands. The repo must be declared
+      in the card's workspace and the forge must answer for the PR now (a PR
+      already landed or closed is refused): a condition the steward cannot
+      check is refused here, never accepted and then ignored. The card
+      leaves the queue (cel decide list leaves it out; --deferred lists it);
+      its asker is told when it comes back; the steward's tick returns it
+      (cel decide return-due) - a PR closed without landing brings it back
+      too, saying so. Answering, dropping or withdrawing a deferred card
+      still works; the asker's same-title re-ask updates it and it stays
+      deferred. Who may defer is who may answer: an agent never does. Several
+      ids: each on its own line, exit 1 if any failed.
+  cel decide return-due [--workspace w]
+      one pass of the steward: each deferred card whose time has come, or
+      whose PR has landed (or closed), goes back to the queue as new, and its
+      asker is told. Writes nothing when nothing is due.
   cel decide withdraw <id> --why <text>
       the ASKER closes its own question (settled in chat, moot after a merge).
       Who you are is derived (cel inbox whoami); nobody else may withdraw it.
@@ -714,7 +770,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   # refused --supersedes must not leave the new question filed beside the old.
   # Only the asker's own open question in this mailbox can be replaced.
   if [ -n "$sup" ]; then
-    decide_open_json "$wsname" | jq -e --arg id "$sup" --arg a "$asker" \
+    _DECIDE_DEFERRED=with decide_open_json "$wsname" | jq -e --arg id "$sup" --arg a "$asker" \
       'select(.id == $id and .asker == $a)' >/dev/null 2>&1 \
       || { c_err "cel decide ask: --supersedes $sup names no open question of yours in $wsname" >&2; return 1; }
   fi
@@ -724,7 +780,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   local ref="" was="" now noun=decision
   now="$(jq -r 'if .todo == true then "a to-do" else "a question" end' <<< "$fields")"
   [ "$now" = "a question" ] || noun=to-do
-  read -r ref was < <(decide_open_json "$wsname" | jq -r --arg a "$asker" --arg t "$title" \
+  read -r ref was < <(_DECIDE_DEFERRED=with decide_open_json "$wsname" | jq -r --arg a "$asker" --arg t "$title" \
     'select(.asker == $a and .title == $t)
      | "\(.id) \(if .todo == true then "to-do" elif .routine == true then "notice" else "question" end)"' | sed -n 1p) || true
   case "$now:$was" in
@@ -766,7 +822,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
 # update record a same-title re-ask appends. 1, writing nothing, when the id
 # names no open question of this asker. Run under _decide_locked.
 _decide_update_write() { # <ws> <asker> <id> <fields-json>
-  decide_open_json "$1" | jq -e --arg id "$3" --arg a "$2" 'select(.id == $id and .asker == $a)' >/dev/null 2>&1 || return 1
+  _DECIDE_DEFERRED=with decide_open_json "$1" | jq -e --arg id "$3" --arg a "$2" 'select(.id == $id and .asker == $a)' >/dev/null 2>&1 || return 1
   _decide_append "$1" "$(jq -c --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$3" --arg from "$2" \
     '. + {id: $id, ts: $ts, to: "owner", from: $from, kind: "update", ref: $ref}' <<< "$4")"
 }
@@ -889,10 +945,13 @@ _DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), (.todo == 
 # The list as text: one entry per record, or per group - a line with the
 # group's count, each ask under it, then the newest ask's card.
 _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 3600 then "\(. / 3600 | floor)h" else "\(. / 60 | floor)m" end;
-  def _tags: (if .urgent then "URGENT " else "" end) + (if .decide_first == true then "DECIDE FIRST " else "" end)
+  def _agetxt: (.age_secs | _age) + (if .returned then " (back; first asked \(.asked_secs | _age) ago)" else "" end);
+  def _tags: (if .deferred == true then "DEFERRED " else "" end) + (if .urgent then "URGENT " else "" end) + (if .decide_first == true then "DECIDE FIRST " else "" end)
     + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end)
     + (if .todo == true then "TO-DO " else "" end);
   def _body($grouped):
+    (if .deferred == true then "    deferred until \(.deferred_back)\(if (.deferred_why // "") != "" then " - " + .deferred_why else "" end)" else empty end),
+    (if .returned and (.returned_reason // "") != "" then "    came back: \(.returned_reason)" else empty end),
     (if ((.route.people // []) | length) > 0 then
       "    routed to \(.route.role)\(if (.route.product // "") != "" then " for " + .route.product else "" end) (\(.route.people | join(", ")))" else empty end),
     (if (.happened // "") != "" then "    happened: \(.happened)" else empty end),
@@ -912,19 +971,20 @@ _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 
   | .[]
   | if (.group.count // 1) > 1 then
       if .id == .group.ids[0] then
-        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" elif .todo == true then "to-dos" else "asks" end), oldest \(.age_secs | _age)",
-        (.group.ids[] | $by[.] | "    [\(.id)] \(.asker) \(.age_secs | _age): \(_tags)\(.title)"),
+        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" elif .todo == true then "to-dos" else "asks" end), oldest \(_agetxt)",
+        (.group.ids[] | $by[.] | "    [\(.id)] \(.asker) \(_agetxt): \(_tags)\(.title)"),
         ($by[.group.ids[-1]] | _body(true))
       else empty end
     else
-      "[\(.id)] \(.workspace) \(.asker) \(.age_secs | _age): \(_tags)\(.title)", _body(false)
+      "[\(.id)] \(.workspace) \(.asker) \(_agetxt): \(_tags)\(.title)", _body(false)
     end'
 
 _decide_list() {
-  local json=0 ws="" asker="" mine=0 for="" topic=""
+  local json=0 ws="" asker="" mine=0 for="" topic="" deferred=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
+      --deferred) deferred=1; shift ;;
       --workspace) ws="${2:-}"; shift 2 ;;
       --asker) asker="${2:-}"; shift 2 ;;
       --mine) mine=1; shift ;;
@@ -944,7 +1004,8 @@ _decide_list() {
     done
     [ "$named" -eq 1 ] || die "cel decide list --mine: this login names no person (no me: in its workspace.local.yaml) - use --for <id>"
   fi
-  local all; all="$(decide_all_json)"
+  local all
+  if [ "$deferred" -eq 1 ]; then all="$(_DECIDE_DEFERRED=only decide_all_json)"; else all="$(decide_all_json)"; fi
   # Narrowed to one workspace and/or one asker: an agent's own questions.
   if [ -n "$all" ] && { [ -n "$ws" ] || [ -n "$asker" ]; }; then
     all="$(jq -c --arg w "$ws" --arg a "$asker" \
@@ -958,16 +1019,20 @@ _decide_list() {
         and ($f == "" or ((.route.people // []) | length == 0) or ((.route.people // []) | index($f)) != null)
         and ($t == "" or .topic == $t))' <<< "$all")"
   fi
+  # deferred: the ones back soonest first, an event with no time last
+  if [ "$deferred" -eq 1 ] && [ -n "$all" ]; then
+    all="$(jq -cs 'sort_by(.deferred_until_epoch // 99999999999) | .[]' <<< "$all")"
+  fi
   [ -z "$all" ] || all="$(jq -cs "$_DECIDE_GROUP_JQ"' _grouped | .[]' <<< "$all")"
   if [ "$json" -eq 1 ]; then [ -n "$all" ] && printf '%s\n' "$all"; return 0; fi
   local where=" in any workspace"; [ -z "$ws" ] || where=" in $ws"
-  [ -n "$all" ] || { c_ok "no open owner decisions${asker:+ from $asker}$where" >&2; return 0; }
+  [ -n "$all" ] || { c_ok "no $([ "$deferred" -eq 1 ] && printf 'deferred' || printf 'open') owner decisions${asker:+ from $asker}$where" >&2; return 0; }
   jq -rs "$_DECIDE_DETAIL_JQ$_DECIDE_TEXT_JQ" <<< "$all"
 }
 
 # The record for <id> in whichever workspace holds it.
 _decide_find() { # <id> -> record json
-  decide_all_json | jq -c --arg id "$1" 'select(.id == $id)' | sed -n 1p
+  _DECIDE_DEFERRED=with decide_all_json | jq -c --arg id "$1" 'select(.id == $id)' | sed -n 1p
 }
 
 # Resolve the record and mail the asker. One function so answer and drop
@@ -991,7 +1056,7 @@ _decide_close_locked() {
   [ -n "$extra" ] || extra='{}'
   ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
   # still open NOW, under the lock: whoever got here first answered it
-  cur="$(decide_open_json "$ws" | jq -c --arg id "$id" 'select(.id == $id)' 2>/dev/null | sed -n 1p)"
+  cur="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -c --arg id "$id" 'select(.id == $id)' 2>/dev/null | sed -n 1p)"
   [ -n "$cur" ] || { c_err "cel decide: $id was already answered or dropped" >&2; return 1; }
   # and, for an answer by option and label, still asking what it asked when read
   if [ -n "$label" ]; then
@@ -1007,6 +1072,10 @@ _decide_close_locked() {
 }
 
 _decide_answer() {
+  local ra
+  for ra in "$@"; do
+    [ "$ra" != --recommended ] || { _decide_answer_recommended "$@"; return; }
+  done
   [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>|--option <n> [--label <text>]> [--by who]"
   local id="$1" ans="" by="" label="" free=0 voice="" a; shift
   # An answer the owner gave in Focus Flow is recorded by the decide bridge's
@@ -1051,6 +1120,246 @@ _decide_answer() {
     return
   fi
   _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")" "$label"
+}
+
+# SEVERAL CARDS AT ONCE (defer, drop and answer --recommended take many ids).
+# Each card is handled on its own, in a subshell of its own - a die in one is
+# that card's refusal, not the end of the run - and reported on its own line;
+# the exit status is 1 when any failed. Every card's write is the single
+# card's: under the mailbox lock, authorised as a single answer is.
+_decide_batch() { # <verb> <function of one id> <id>...
+  local verb="$1" fn="$2" id out r line bad=0 n=0; shift 2
+  for id in "$@"; do
+    n=$((n + 1))
+    out="$( ( "$fn" "$id" ) 2>&1 )"; r=$?
+    line="$(printf '%s\n' "$out" | sed -E $'s/\x1b\\[[0-9;]*m//g; s/^[[:space:]]*(✓|✗|!)[[:space:]]*//' | awk 'NF' | tail -n1)"
+    line="${line#cel decide $verb: }"; line="${line#cel decide answer: }"
+    if [ "$r" -eq 0 ]; then
+      line="${line#"$id" }"
+      case "$out" in *"could not mail"*) line="$line (the asker could not be mailed)" ;; esac
+      printf '%s: %s\n' "$id" "$line"
+    else
+      bad=$((bad + 1))
+      printf '%s: refused - %s\n' "$id" "${line:-no reason given}"
+    fi
+  done
+  if [ "$bad" -gt 0 ]; then
+    c_err "cel decide $verb: $bad of $n failed; the others are done" >&2
+    return 1
+  fi
+}
+
+# "GO WITH YOUR RECOMMENDATION": the option the asker recommended, answered as
+# the person's own, in one move. A card with none is refused, saying so.
+_decide_answer_recommended() {
+  local ids=() by="" a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --recommended) shift ;;
+      --by) by="${2:-}"; shift 2 || true ;;
+      --voice|--voice=*|--text|--option|--label|--via|--via=*|--answer-id|--answer-id=*)
+        die "cel decide answer: --recommended is the whole answer - it goes with ids and --by only" ;;
+      -*) die "cel decide answer: unknown argument '$1'" ;;
+      *) ids+=("$1"); shift ;;
+    esac
+  done
+  [ "${#ids[@]}" -ge 1 ] || die "usage: cel decide answer <id>... --recommended [--by who]"
+  for a in "${ids[@]}"; do
+    case "$a" in *[!0-9]*|"") die "cel decide answer: --recommended takes card ids, got '$a' - it is the whole answer, not an option or text" ;; esac
+  done
+  _DD_BY="$by"
+  if [ "${#ids[@]}" -eq 1 ]; then _decide_recommended_one "${ids[0]}"; else _decide_batch answer _decide_recommended_one "${ids[@]}"; fi
+}
+
+_decide_recommended_one() { # <id>, with _DD_BY set
+  local id="$1" by="$_DD_BY" rec n label via
+  rec="$(_decide_find "$id")"
+  [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
+  [ "$(jq -r '.todo == true' <<< "$rec")" != true ] \
+    || die "cel decide answer: $id is an owner to-do - it has no recommendation; it is answered task, not_for_me or done"
+  n="$(jq -r '.recommended // empty' <<< "$rec")"
+  label=""; [ -z "$n" ] || label="$(jq -r --argjson n "$n" 'if $n >= 1 then (.options[$n - 1].label // empty) else empty end' <<< "$rec")"
+  [ -n "$label" ] || die "cel decide answer: $id has no recommendation - nothing recorded; choose an option yourself"
+  by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
+  via="$(_decide_via answer)" || { printf '%s\n' "$via"; exit 1; }
+  _decide_answer_record "$rec" "$by" 2 "$n" ", taking your recommendation" \
+    "$(jq -nc --arg v "$via" '{via: $v, recommended: true}')" "$label"
+}
+
+# DEFERRING A CARD. `cel decide defer <id>... --until <when> [--why t]`: the
+# card leaves the queue and comes back at a time or when an event happens,
+# the steward's tick doing the returning (_decide_return_due). The record
+# (kind: defer, an ADDED kind - no existing record changes) keeps when and
+# why: until_kind time|event, until (an ISO time, or the event), until_epoch
+# for a time, back (the same in words) and why. Who may defer is who may
+# answer: _decide_by and _decide_via, as for drop - an agent never defers
+# its own card for the owner.
+#
+# EVENTS: only `landed:<repo>#<n>` - back when that PR lands. It is the one
+# condition the steward can check with a single cheap, honest read (the
+# forge's own word, the same read every PR sweep makes). "CI is green" or
+# "the agent is done" would need judgement or a guess; a condition cannot be
+# checked is refused here, never accepted and ignored. The repo must be
+# declared in the card's workspace and the forge must answer for the PR now.
+# A PR that is closed without landing brings the card back too, saying so,
+# so a card is never hidden for good by a PR that will not land.
+_decide_now() { if [ -n "${CEL_DECIDE_NOW:-}" ] && cel_under_suite; then printf '%s' "$CEL_DECIDE_NOW"; else date +%s; fi; }
+
+# <spec> -> _DW_EPOCH, _DW_BACK, or 1 with _DW_WHY
+_decide_when() {
+  local s="$1" now e dow add
+  now="$(_decide_now)"; _DW_EPOCH="" _DW_BACK="" _DW_WHY=""
+  case "$s" in
+    later) e=$((now + 10800)) ;;
+    tomorrow) e="$(date -d "$(date -d "@$now" +%F) +1 day 09:00" +%s)" ;;
+    next-week)
+      dow="$(date -d "@$now" +%u)"; add=$((8 - dow))
+      e="$(date -d "$(date -d "@$now" +%F) +$add day 09:00" +%s)" ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+      e="$(date -d "$s 09:00" +%s 2>/dev/null)" || { _DW_WHY="'$s' is not a time"; return 1; } ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T\ ][0-9][0-9]:[0-9][0-9]*)
+      [[ "$s" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[T\ ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$ ]] \
+        || { _DW_WHY="'$s' is not a time"; return 1; }
+      e="$(date -d "$s" +%s 2>/dev/null)" || { _DW_WHY="'$s' is not a time"; return 1; } ;;
+    *) _DW_WHY="'$s' is not a time or an event - use later, tomorrow, next-week, an ISO time (2026-12-20T14:00) or landed:<repo>#<n>"; return 1 ;;
+  esac
+  [ "$e" -gt "$now" ] || { _DW_WHY="'$s' is in the past"; return 1; }
+  _DW_EPOCH="$e"; _DW_BACK="$(date -d "@$e" '+%a %d %b %H:%M')"
+}
+
+# A PR's state on its forge: open, merged or closed. A test replaces it.
+_decide_pr_state() { # <ws> <repo> <n>
+  local wsdir; wsdir="$(registry_path "$1" 2>/dev/null)" && [ -f "$wsdir/workspace.yaml" ] || return 1
+  # shellcheck source=lib/forge.sh
+  . "${BASH_SOURCE[0]%/*}/forge.sh"
+  forge_pr_view "$wsdir" "$2" "$3" 2>/dev/null | jq -er '.state'
+}
+
+_decide_defer() {
+  local ids=() until="" why="" by=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --until) until="${2:-}"; shift 2 || true ;;
+      --why) why="${2:-}"; shift 2 || true ;;
+      --by) by="${2:-}"; shift 2 || true ;;
+      -*) die "cel decide defer: unknown argument '$1'" ;;
+      *) ids+=("$1"); shift ;;
+    esac
+  done
+  [ "${#ids[@]}" -ge 1 ] && [ -n "$until" ] \
+    || die "usage: cel decide defer <id>... --until <later|tomorrow|next-week|ISO time|landed:<repo>#<n>> [--why <text>] [--by who]"
+  case "$why" in *$'\n'*) die "cel decide defer: --why is one line" ;; esac
+  _DD_UNTIL="$until" _DD_WHY="$why" _DD_BY="$by" _DW_EPOCH="" _DW_BACK=""
+  case "$until" in
+    landed:*) ;;
+    *) _decide_when "$until" || die "cel decide defer: $_DW_WHY" ;;
+  esac
+  if [ "${#ids[@]}" -eq 1 ]; then _decide_defer_one "${ids[0]}"; else _decide_batch defer _decide_defer_one "${ids[@]}"; fi
+}
+
+_decide_defer_one() { # <id>, with _DD_UNTIL _DD_WHY _DD_BY (and _DW_EPOCH _DW_BACK for a time) set
+  local id="$1" by="$_DD_BY" rec ws via until_json
+  rec="$(_decide_find "$id")"
+  [ -n "$rec" ] || die "cel decide defer: no open owner decision with id $id"
+  by="$(_decide_by defer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
+  via="$(_decide_via defer)" || { printf '%s\n' "$via"; exit 1; }
+  ws="$(jq -r .workspace <<< "$rec")"
+  case "$_DD_UNTIL" in
+    landed:*)
+      local ev="${_DD_UNTIL#landed:}" repo num state wsdir
+      [[ "$ev" =~ ^([^#[:space:]]+)#([0-9]+)$ ]] || die "cel decide defer: '$_DD_UNTIL' is not landed:<repo>#<number>"
+      repo="${BASH_REMATCH[1]}" num="$((10#${BASH_REMATCH[2]}))"
+      wsdir="$(registry_path "$ws" 2>/dev/null || true)"
+      [ -n "$wsdir" ] && [ -f "$wsdir/workspace.yaml" ] && ws_repo_names "$wsdir" 2>/dev/null | grep -qxF -- "$repo" \
+        || die "cel decide defer: $repo is not a repo declared in workspace $ws - the steward could not check whether $repo#$num has landed, so $id is not deferred on it"
+      state="$(_decide_pr_state "$ws" "$repo" "$num")" \
+        || die "cel decide defer: $repo#$num cannot be read from its forge now - the steward could not check it, so $id is not deferred on it"
+      case "$state" in
+        open) ;;
+        merged) die "cel decide defer: $repo#$num has already landed - $id would come straight back; answer it instead" ;;
+        *) die "cel decide defer: $repo#$num is closed without landing - it never will; $id is not deferred on it" ;;
+      esac
+      until_json="$(jq -nc --arg u "landed:$repo#$num" '{until_kind: "event", until: $u, back: ("when " + $u[7:] + " lands")}')" ;;
+    *)
+      until_json="$(jq -nc --arg u "$(date -d "@$_DW_EPOCH" -Is)" --argjson e "$_DW_EPOCH" --arg b "$_DW_BACK" \
+        '{until_kind: "time", until: $u, until_epoch: $e, back: $b}')" ;;
+  esac
+  _decide_locked "$ws" _decide_defer_locked "$rec" "$by" "$until_json" "$_DD_WHY" "$via"
+}
+
+_decide_defer_locked() { # <record> <by> <until-json> <why> <via>
+  local rec="$1" by="$2" u="$3" why="$4" via="$5" ws id asker title cur was back
+  ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"; title="$(jq -r .title <<< "$rec")"
+  cur="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -c --arg id "$id" 'select(.id == $id)' 2>/dev/null | sed -n 1p)"
+  [ -n "$cur" ] || { c_err "cel decide defer: $id was already answered or dropped" >&2; return 1; }
+  was="$(jq -r '.deferred == true' <<< "$cur")"
+  back="$(jq -r .back <<< "$u")"
+  _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" --arg by "$by" \
+    --arg why "$why" --arg via "$via" --argjson u "$u" \
+    '{id: $id, ts: $ts, kind: "defer", ref: $ref, by: $by, to: "owner", via: $via, message: ("deferred by " + $by + ": " + $u.back)}
+     + $u + (if $why != "" then {why: $why} else {} end)')"
+  cmd_inbox send "$asker" "DEFERRED \"$title\" (decision $id): the owner put it off$([ "$was" = true ] && printf ' again') until $back. It goes back to his queue then, and you will be told. There is nothing to do now.${why:+ His reason: $why}" \
+    --from "$by" --workspace "$ws" --kind status >/dev/null 2>&1 \
+    || c_warn "deferred $id but could not mail $asker in $ws" >&2
+  c_ok "$id deferred until $back; told $asker in $ws" >&2
+}
+
+# THE STEWARD'S PASS (cel decide return-due, run by its tick): each deferred
+# card whose time has come, or whose PR has landed or closed, goes back to the
+# queue - a `return` record, so it is new to the owner (its age runs from the
+# return, ts keeps when it was first asked) - and its asker is told once. A
+# PR the forge cannot answer for now keeps its card deferred until next tick.
+_decide_return_due() {
+  local only="" dir ws f rec id kind until_e ev state now reason n=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --workspace) only="${2:-}"; shift 2 || true ;;
+      *) die "cel decide return-due: unknown argument '$1'" ;;
+    esac
+  done
+  now="$(_decide_now)"
+  dir="$(cmd_inbox path --dir)" || return 1
+  local -A seen=()
+  for ws in ${only:-$(_decide_all_ws)}; do
+    f="$dir/$ws.jsonl"; [ -s "$f" ] || continue
+    grep -q '"kind" *: *"defer"' "$f" 2>/dev/null || continue
+    while IFS= read -r rec; do
+      [ -n "$rec" ] || continue
+      id="$(jq -r .id <<< "$rec")"; kind="$(jq -r '.deferred_kind // ""' <<< "$rec")"; reason=""
+      if [ "$kind" = time ]; then
+        until_e="$(jq -r '.deferred_until_epoch // 0' <<< "$rec")"
+        [ "$until_e" -gt "$now" ] || reason="its time has come"
+      elif [ "$kind" = event ]; then
+        ev="$(jq -r '.deferred_until // ""' <<< "$rec")"; ev="${ev#landed:}"
+        if [[ "$ev" =~ ^([^#]+)#([0-9]+)$ ]]; then
+          if [ -z "${seen["$ws $ev"]+set}" ]; then
+            seen["$ws $ev"]="$(_decide_pr_state "$ws" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" 2>/dev/null || printf unknown)"
+          fi
+          case "${seen["$ws $ev"]}" in
+            merged) reason="$ev landed" ;;
+            closed) reason="$ev was closed without landing" ;;
+          esac
+        fi
+      fi
+      [ -n "$reason" ] || continue
+      _decide_locked "$ws" _decide_return_locked "$ws" "$id" "$(jq -r .deferred_id <<< "$rec")" "$reason" </dev/null && n=$((n + 1))
+    done < <(_DECIDE_DEFERRED=only decide_open_json "$ws" "$f")
+  done
+  [ "$n" -eq 0 ] || c_ok "returned $n deferred card(s) to the queue" >&2
+  return 0
+}
+
+_decide_return_locked() { # <ws> <id> <defer record id> <reason>
+  local ws="$1" id="$2" did="$3" reason="$4" cur asker title
+  # still deferred NOW, by the same defer: an answer or a newer defer got here first
+  cur="$(_DECIDE_DEFERRED=only decide_open_json "$ws" | jq -c --arg id "$id" --arg d "$did" 'select(.id == $id and .deferred_id == $d)' 2>/dev/null | sed -n 1p)"
+  [ -n "$cur" ] || return 1
+  asker="$(jq -r .asker <<< "$cur")"; title="$(jq -r .title <<< "$cur")"
+  _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" --arg why "$reason" \
+    '{id: $id, ts: $ts, kind: "return", ref: $ref, by: "steward", to: "owner", reason: $why, message: ("back in the queue: " + $why)}')" || return 1
+  cmd_inbox send "$asker" "BACK \"$title\" (decision $id): it is back in the owner's queue as a new card - $reason. Nothing to do unless it changes." \
+    --from steward --workspace "$ws" --kind status >/dev/null 2>&1 \
+    || c_warn "returned $id but could not mail $asker in $ws" >&2
 }
 
 # THE OWNER'S ANSWER BY VOICE (docs/talk.md, tools/dash/talk.mjs): `cel
@@ -1178,16 +1487,24 @@ _decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" 
 }
 
 _decide_drop() {
-  [ $# -ge 1 ] || die "usage: cel decide drop <id> --why <text> [--by who]"
-  local id="$1" why="" by=""; shift
+  [ $# -ge 1 ] || die "usage: cel decide drop <id>... --why <text> [--by who]"
+  local ids=() why="" by=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --why) why="$2"; shift 2 ;;
-      --by) by="$2"; shift 2 ;;
-      *) die "cel decide drop: unknown argument '$1'" ;;
+      --why) why="${2:-}"; shift 2 || true ;;
+      --by) by="${2:-}"; shift 2 || true ;;
+      -*) die "cel decide drop: unknown argument '$1'" ;;
+      *) ids+=("$1"); shift ;;
     esac
   done
+  [ "${#ids[@]}" -ge 1 ] || die "usage: cel decide drop <id>... --why <text> [--by who]"
   [ -n "$why" ] || die "cel decide drop: --why is required"
+  _DD_WHY="$why" _DD_BY="$by"
+  if [ "${#ids[@]}" -eq 1 ]; then _decide_drop_one "${ids[0]}"; else _decide_batch drop _decide_drop_one "${ids[@]}"; fi
+}
+
+_decide_drop_one() { # <id>, with _DD_WHY and _DD_BY set
+  local id="$1" why="$_DD_WHY" by="$_DD_BY"
   local rec; rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide drop: no open owner decision with id $id"
   by="$(_decide_by drop "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
@@ -1219,7 +1536,7 @@ _decide_withdraw() {
 }
 
 _decide_withdraw_locked() { # <ws> <id> <asker> <why>
-  decide_open_json "$1" | jq -e --arg id "$2" 'select(.id == $id)' >/dev/null 2>&1 \
+  _DECIDE_DEFERRED=with decide_open_json "$1" | jq -e --arg id "$2" 'select(.id == $id)' >/dev/null 2>&1 \
     || { c_err "cel decide: $2 was already answered or dropped" >&2; return 1; }
   # no mail: the asker is the one closing it
   _decide_append "$1" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$2" \

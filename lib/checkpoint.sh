@@ -1165,7 +1165,7 @@ _checkpoint_blank_rows() { # <wsdir> <product> <file> -> rows JSON; status 1 whe
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  dopen="$(decide_open_json "$ws")" || return 1
+  dopen="$(_DECIDE_DEFERRED=with decide_open_json "$ws")" || return 1
   open="$(jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries' <<<"$dopen")" || return 1
   all="$(_checkpoint_all "$file")" || return 1
   chk="$(_checkpoint_tried_read "$wsdir")"
@@ -1221,7 +1221,7 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
   chk="$(_checkpoint_tried_read "$wsdir")"
   # The rows are read once, by the caller; only those whose card is still open are worked on here (under the lock).
   rows="$(jq -c --argjson open "$open" '[.[] | select($open[.card_id] != null)]' <<<"$5")"
@@ -1299,7 +1299,7 @@ _checkpoint_withdraw_legacy() { # <wsdir>
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     _decide_locked "$ws" _decide_withdraw_locked "$ws" "$id" checkpoint "$why" >/dev/null 2>&1 || rc=1
-  done < <(decide_open_json "$ws" | jq -r 'select(.asker == "checkpoint" and ((.title // "") | startswith("Risk check review"))) | .id')
+  done < <(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -r 'select(.asker == "checkpoint" and ((.title // "") | startswith("Risk check review"))) | .id')
   return "$rc"
 }
 
@@ -1327,7 +1327,7 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   box="$(cmd_inbox path --workspace "$ws")" || return 1
-  open="$(decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
   # The answered refs grow with the workspace's mailbox, so they reach jq as a file, never as one argument (128 KiB at most).
   input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --arg since "$(_ck_since)" \
     --slurpfile answered <([ -f "$box" ] && jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' "$box") '
