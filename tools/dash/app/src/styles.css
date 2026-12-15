@@ -3008,3 +3008,22 @@ td.meta {
   padding: 0;
   list-style: none;
 }
+
+/* the Inbox: the keys beside the actions, the options' numbers, the put-off note */
+.decisions kbd {
+  margin-left: 0.4rem;
+  padding: 0 0.3rem;
+  border: 1px solid var(--border, currentColor);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 0.8em;
+}
+.decisions kbd.num {
+  margin: 0 0.4rem 0 0;
+}
+.decisions .deferred-note {
+  margin: 0.25rem 0;
+}
+.decisions .defer {
+  margin-top: 0.5rem;
+}

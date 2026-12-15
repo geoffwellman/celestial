@@ -132,7 +132,7 @@ const main = async () => {
     dec.card = await cardTitle();
     dec.position = await ev(`document.querySelector('.card-head .pos').textContent`);
     dec.checked = await ev(`document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').textContent`);
-    dec.routine = await ev(`document.querySelector('.routine p').textContent`);
+    dec.tabs = await ev(`[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent)`);
     await schemes('decisions');
     await ev(`document.querySelector('h1').focus()`);
     await key('j');
@@ -144,10 +144,10 @@ const main = async () => {
     await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'In my own words').click()`);
     await until(`document.querySelector('.card textarea')`);
     await shot('app-decisions-own-words.png');
-    await ev(`[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`);
-    await until(`document.querySelector('.board .column')`);
-    dec.columns = await ev(`[...document.querySelectorAll('.board .column')].map((c) => c.querySelector('h3').textContent + ': ' + [...c.querySelectorAll('.bcard .title')].map((t) => t.textContent).join(' | '))`);
-    await schemes('decisions-board');
+    await ev(`[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.startsWith('Notices')).click()`);
+    await until(`document.querySelector('[role=listbox][aria-labelledby=notices-h] [role=option]')`);
+    dec.notices = await ev(`document.querySelectorAll('[role=listbox][aria-labelledby=notices-h] [role=option]').length`);
+    await schemes('decisions-notices');
     await ev(`localStorage.clear()`);
     out.decisions = dec;
     // the risk checkpoint on the fixture feed: the gate, the calls in the list, one call selected, Enter into its detail
