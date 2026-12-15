@@ -4,9 +4,11 @@
 # dash-speed.test.sh), never in the shards. Every screen cold (the server restarted before each one,
 # so its first ask is the start's), every navigation and button warm, measured in a real browser
 # against a scratch dashboard (tests/lib/dash-speed.mjs), held to tests/dash-speed.budgets.json. A
-# screen or button over its budget fails the run. With SPEED_FROM set to another checkout of the
-# dashboard, the first open after an install is measured too: that checkout saves the copies, this
-# one starts from them.
+# screen or button over its budget fails the run.
+#   SPEED_ROOT   the checkout whose dashboard is measured (default this one; a before table names another)
+#   SPEED_FROM   an older checkout that saves the copies: the first open after an install is measured too
+#   SPEED_OUT    where the run keeps its tables and JSON
+#   SPEED_WIDTHS, SPEED_REPS  desktop,phone and 3 by default
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/ports.sh"
@@ -17,16 +19,17 @@ rt_fixture_install  # `cel decide` is the Rust runtime (lib/rt.sh)
 test_dash_speed_every_screen_and_button_is_within_its_budget() {
   T="$(mktemp -d)"
   trap '_speed_down' EXIT
-  local port reps widths rc=0 budget
+  local port reps widths root rc=0 budget
   reps="${SPEED_REPS:-3}"
   widths="${SPEED_WIDTHS:-desktop,phone}"
+  root="${SPEED_ROOT:-$CEL_ROOT}"
   budget="$CEL_ROOT/tests/dash-speed.budgets.json"
   port_reserve port
   dash_speed_fixture "$T" "$port" || { echo "the scratch dashboard fixture did not lay out"; _speed_down; return 1; }
-  dash_speed_start "$CEL_ROOT" "$T" "$port" || { echo "the scratch dashboard did not start"; _speed_down; return 1; }
+  dash_speed_start "$root" "$T" "$port" || { echo "the scratch dashboard did not start"; _speed_down; return 1; }
   # cold: every screen is the first ask after a server start, from the copies the start has
   /usr/bin/timeout 2400 node "$CEL_ROOT/tests/lib/dash-speed.mjs" "http://127.0.0.1:$port" \
-    --reps "$reps" --widths "$widths" --only screens --serve "$T/serve" --root "$CEL_ROOT" \
+    --reps "$reps" --widths "$widths" --only screens --serve "$T/serve" --root "$root" \
     --budget "$budget" --json "$T/cold.json" > "$T/cold.out" 2>&1 || rc=$?
   # warm: navigation and every button, on a server that has answered
   /usr/bin/timeout 2400 node "$CEL_ROOT/tests/lib/dash-speed.mjs" "http://127.0.0.1:$port" \
@@ -37,10 +40,11 @@ test_dash_speed_every_screen_and_button_is_within_its_budget() {
   # the first open after an install: the older checkout saves the copies, this one starts from them
   if [ -n "${SPEED_FROM:-}" ]; then
     /usr/bin/timeout 2400 node "$CEL_ROOT/tests/lib/dash-speed.mjs" "http://127.0.0.1:$port" \
-      --reps "$reps" --widths desktop --only first-open --serve "$T/serve" --root "$CEL_ROOT" --from "$SPEED_FROM" \
+      --reps "$reps" --widths desktop --only first-open --serve "$T/serve" --root "$root" --from "$SPEED_FROM" \
       --budget "$budget" --json "$T/first.json" > "$T/first.out" 2>&1 || rc=$?
     echo "first open after an install: a server on $SPEED_FROM saved the copies, this build starts from them"; cat "$T/first.out"
   fi
+  if [ -n "${SPEED_OUT:-}" ]; then mkdir -p "$SPEED_OUT" && cp "$T"/*.json "$T"/*.out "$SPEED_OUT"/; fi
   _speed_down
   [ "$rc" -eq 0 ] || { echo "a screen or button is over its budget, or was not pressed (see above)"; return 1; }
 }
