@@ -161,12 +161,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const s = saved.read(savedAs.kind, savedAs.key);
       if (s && e.v === undefined) { e.v = s.v; e.at = Date.parse(s.at); }
     }
-    // a fresh read (a write's own) starts now, even within a back-off
+    // a fresh read (a write's own) starts now, even within a back-off, and is saved at once
     if (!e.p && (fresh || ((e.v === undefined || Date.now() - e.at >= ttlMs) && Date.now() >= e.retryAt))) {
       e.p = Promise.resolve().then(() => e.fn()).then((v) => {
         if (v === undefined || v === null) { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }
         e.v = v; e.at = Date.now(); e.retryAt = 0; e.failing = false;
-        if (savedAs) saved.write(savedAs.kind, savedAs.key, v, e.at);
+        if (savedAs) saved.write(savedAs.kind, savedAs.key, v, e.at, { force: fresh });
         return v;
       }, () => { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }).finally(() => { e.p = null; });
     }
@@ -675,11 +675,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         },
       });
       const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
-      // unavailable while the last run failed, or the answer is too old: a served value never clears that
-      const current = !!got && !k.failing && Date.now() - k.at <= APPROVALS_MAX_MS();
-      note(`approvals:${ws.name}`, current ? got : null);
-      if (current) ats.push(k.at);
-      for (const a of (current && got.rows) || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
+      // A failing run keeps serving the last good rows with their time, and the source is named
+      // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
+      const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
+      note(`approvals:${ws.name}`, young && !k.failing ? got : null);
+      if (!young || k.failing) out.unavailable = true;
+      if (!young) return;
+      ats.push(k.at);
+      for (const a of got.rows || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
@@ -757,6 +760,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
     if (use && failing.has('quota')) unavailable.push('usage');
+    if (appr && appr.unavailable) unavailable.push('approvals');
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
@@ -1022,9 +1026,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // A search is kept per query and workspace set (kept): the same search again
   // within 30 s is answered from the last run, with its own time `at`.
+  const SEARCH_TTL = 30000;
   const backlogSearch = async (wss, words) => {
+    // a query not asked again within its time is let go, so the kept searches stay few
+    for (const key of Object.keys(keptOf)) {
+      const e = keptOf[key];
+      if (key.startsWith('search:') && !e.p && Date.now() - Math.max(e.at, e.retryAt) > SEARCH_TTL) delete keptOf[key];
+    }
     const k = kept(`search:${wss.map((w) => w.name).join(',')}:${words.join(' ')}`, {
-      ttlMs: 30000, backoffMs: 10000, fn: () => searchAll(wss, words),
+      ttlMs: SEARCH_TTL, backoffMs: 10000, fn: () => searchAll(wss, words),
     });
     const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
     return got || { at: new Date().toISOString(), words, items: [], unavailable: wss.map((w) => `backlog:${w.name}`) };
@@ -2430,6 +2440,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           return { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] };
         }
         skillFail.set(key, r.code === 0 ? { code: 502, error: 'cel skills show did not answer' } : { code: 404, error: skillSaid(r) });
+        // cel has no such skill (removed from a shell, say): its old text is not served again
+        if (r.code !== 0 && keptOf[key]) keptOf[key].v = undefined;
         return null;
       },
     });
