@@ -1008,7 +1008,7 @@ td.meta {
 
 .tag[data-urgency="urgent"],
 .tag[data-urgency="blocks"] {
-  background: color-mix(in oklab, var(--bad) 22%, var(--ui-background));
+  background: color-mix(in oklab, var(--bad) 12%, var(--ui-background));
   color: var(--bad);
 }
 
