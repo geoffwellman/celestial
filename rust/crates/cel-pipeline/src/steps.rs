@@ -102,6 +102,13 @@ pub trait Hands {
     /// The current image of `product`'s `variant`, as `cel image build`
     /// promoted it: none when it has none.
     fn image(&mut self, product: &str, variant: &str) -> Result<Option<StepImage>, String>;
+    /// The agent snapshot a step on Daytona starts from, as `cel sandbox
+    /// image push --provider daytona` registered it: none when it has none.
+    /// Daytona reports a snapshot by its name, which carries the sha256 of
+    /// its recipe: that is its digest here.
+    fn daytona_image(&mut self) -> Result<Option<StepImage>, String> {
+        Ok(None)
+    }
     /// Why the one-time agent of `k`'s round is gone: no process of it
     /// runs on this host, or it has no sandbox left - and nothing of cel's
     /// is bringing it back. None while it runs, and when that cannot be
@@ -261,6 +268,10 @@ pub struct BroughtOut {
 /// product's image. Elsewhere (Daytona) a step boots its provider's agent
 /// image: product images are not pushed to providers yet.
 const HOST_DOCKER: &str = "local-docker";
+
+/// The provider whose sandboxes boot cel's agent snapshot: a step there
+/// records that snapshot and is refused a sandbox made from another.
+pub(crate) const DAYTONA: &str = "daytona";
 
 /// Does a step in a sandbox of `provider` start from its product's image:
 /// one in this host's Docker - and, only under the test suite, one in
@@ -1295,6 +1306,24 @@ fn start(
                         return fail(said, format!("its {variant} image could not be read: {e}"))
                     }
                 },
+                RunsOn::Sandbox { provider, .. } if provider == DAYTONA => {
+                    match hands.daytona_image() {
+                        Ok(Some(img)) => {
+                            let from = format!(
+                                " from Daytona's agent snapshot {} ({}), its recipe read at {} {}",
+                                img.tag,
+                                short_digest(&img.digest),
+                                img.repo,
+                                img.commit.get(..12).unwrap_or(&img.commit)
+                            );
+                            (Some(img), from)
+                        }
+                        Ok(None) => (None, " from Daytona's default snapshot: none is registered (cel sandbox image push --provider daytona)".to_string()),
+                        Err(e) => {
+                            return fail(said, format!("its Daytona agent snapshot could not be read: {e}"))
+                        }
+                    }
+                }
                 _ => (None, String::new()),
             };
             let ldir = dir.join(LAUNCH);

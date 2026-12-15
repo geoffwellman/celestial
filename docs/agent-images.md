@@ -230,9 +230,15 @@ none, and says so (`from the general image: widget has no current code
 image (cel image build widget --variant code)`). A record that cannot be
 read fails the step, naming it.
 
-Where the images are not: a step on Daytona boots its agent snapshot as
-before and records no image - product images are not pushed to providers
-yet - and a step on the host itself (`runs_on: host`) uses the host's own
+A step on Daytona starts from cel's agent snapshot, the one `cel sandbox
+image push --provider daytona` registered (product images are not pushed to
+providers yet). Its step_started records the snapshot's name as `tag`, the
+sha256 of its recipe as `digest` (Daytona reports a snapshot by its name,
+which carries it), the cel commit the recipe is read at as `commit`
+(`repo: celestial`) and the hash of the files it is built from as
+`setup_sha256`. The sandbox is checked against the snapshot's name, and one
+Daytona says was made from another is refused, naming both. A host with no
+snapshot registered says so, and records none. A step on the host itself (`runs_on: host`) uses the host's own
 stores.
 
 ### How long a step takes to start

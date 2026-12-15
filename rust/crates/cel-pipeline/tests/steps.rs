@@ -149,6 +149,10 @@ struct Fake {
     /// The image records asked for, and whether reading them fails.
     images_asked: Vec<(String, String)>,
     images_fail: bool,
+    /// The agent snapshot Daytona boots, and whether reading it fails.
+    daytona: Option<StepImage>,
+    daytona_asked: u32,
+    daytona_fail: bool,
     /// The branches brought out of sandboxes, and what bringing one out
     /// answers (by default the PR `widget#12` at [`BROUGHT_HEAD`]).
     brought_out: Vec<BringOut>,
@@ -211,6 +215,13 @@ impl Hands for Fake {
             .images
             .get(&(product.to_string(), variant.to_string()))
             .cloned())
+    }
+    fn daytona_image(&mut self) -> Result<Option<StepImage>, String> {
+        self.daytona_asked += 1;
+        if self.daytona_fail {
+            return Err("cel sandbox image status failed".into());
+        }
+        Ok(self.daytona.clone())
     }
     fn gone(&mut self, k: &StepKey) -> Option<String> {
         self.gone.get(&k.agent).cloned()
@@ -1244,7 +1255,8 @@ fn a_step_in_host_docker_starts_from_its_products_image_and_records_it() {
 }
 
 #[test]
-fn a_step_with_no_current_image_starts_from_the_general_one_and_one_on_daytona_asks_none() {
+fn a_step_with_no_current_image_starts_from_the_general_one_and_daytona_asks_for_no_product_image()
+{
     let ws = Ws::new("noimage");
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let run = new_run(&ws.0, &image_pipeline("local-docker"), "x");
@@ -1257,22 +1269,92 @@ fn a_step_with_no_current_image_starts_from_the_general_one_and_one_on_daytona_a
         "{did:?}"
     );
     assert!(started(&run)[0].get("image").is_none());
-    // Daytona boots its own agent image: no product image is there yet, so
-    // none is asked for, recorded or given to its launch
+    // a product image is never asked for on Daytona
     let ws = Ws::new("daytona-image");
     let mut hands = Fake::default();
     hands
         .images
         .insert(("widget".into(), "code".into()), widget_image());
+    new_run(&ws.0, &image_pipeline("daytona"), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.images_asked.is_empty());
+}
+
+/// Daytona's agent snapshot, as `cel sandbox image push` registered it: its
+/// name, and the sha256 of its recipe the name carries.
+fn daytona_snapshot() -> StepImage {
+    StepImage {
+        tag: format!("cel-agent-{}", "d".repeat(64)),
+        digest: format!("sha256:{}", "d".repeat(64)),
+        repo: "celestial".into(),
+        commit: format!("5a4b3c2d1e0f{}", "6".repeat(28)),
+        setup_sha256: "8".repeat(64),
+    }
+}
+
+#[test]
+fn a_step_on_daytona_starts_from_its_agent_snapshot_and_records_it() {
+    let ws = Ws::new("daytona-snap");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    hands.daytona = Some(daytona_snapshot());
+    hands.launch_holds = true;
     let run = new_run(&ws.0, &image_pipeline("daytona"), "x");
     let did = pass(&ws.0, &mut cards, &mut hands, now);
-    assert!(hands.images_asked.is_empty());
+    // its sandbox is checked against the snapshot, which its launch is given
+    let l = hands.launched[0].clone();
+    assert_eq!(hands.daytona_asked, 1);
+    assert_eq!(
+        (l.sandbox.as_deref(), l.image.as_ref()),
+        (Some("daytona"), Some(&daytona_snapshot()))
+    );
+    assert!(
+        did.iter().any(|d| d.ends_with(&format!(
+            "is starting in a daytona sandbox from Daytona's agent snapshot cel-agent-{} (dddddddddddd), its recipe read at celestial 5a4b3c2d1e0f",
+            "d".repeat(64)
+        ))),
+        "{did:?}"
+    );
+    // the run's record: the snapshot's name and digest, the repo SHA and
+    // the setup scripts' hash, as a host Docker step records its image
+    assert_eq!(
+        started(&run)[0]["image"],
+        json!({
+            "tag": format!("cel-agent-{}", "d".repeat(64)),
+            "digest": format!("sha256:{}", "d".repeat(64)),
+            "repo": "celestial",
+            "commit": format!("5a4b3c2d1e0f{}", "6".repeat(28)),
+            "setup_sha256": "8".repeat(64),
+        })
+    );
+}
+
+#[test]
+fn a_step_on_daytona_with_no_snapshot_registered_says_so_and_one_whose_snapshot_cannot_be_read_fails(
+) {
+    let ws = Ws::new("daytona-none");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &image_pipeline("daytona"), "x");
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(hands.launched[0].image, None);
-    assert!(started(&run)[0].get("image").is_none());
     assert!(
         did.iter()
-            .any(|d| d.ends_with("is starting in a daytona sandbox")),
+            .any(|d| d.contains("from Daytona's default snapshot: none is registered")),
         "{did:?}"
+    );
+    assert!(started(&run)[0].get("image").is_none());
+    let ws = Ws::new("daytona-bad");
+    let mut hands = Fake::default();
+    hands.daytona_fail = true;
+    let run = new_run(&ws.0, &image_pipeline("daytona"), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.launched.is_empty());
+    let failed: Vec<Value> = lines(&run)
+        .into_iter()
+        .filter(|e| e["event"] == "step_failed")
+        .collect();
+    assert_eq!(
+        failed[0]["reason"],
+        "its Daytona agent snapshot could not be read: cel sandbox image status failed"
     );
 }
 

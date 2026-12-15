@@ -20,6 +20,9 @@
 #   pipeline_image <product> <variant>
 #       the product's current image of that variant, the one a one-time
 #       step in host Docker starts from: nothing when it has none
+#   pipeline_daytona_image
+#       the agent snapshot a one-time step on Daytona starts from: nothing
+#       when none is registered
 #   pipeline_detach <unit> <dir> <cwd> exact <cmd> [K=V...]
 #   pipeline_detach <unit> <dir> <cwd> cel <cmd>
 #   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <timeout-secs> <cmd> [K=V...]
@@ -262,6 +265,26 @@ pipeline_shared_launch() { # <ws> <product> <name> <repo> <pr> <focus|"">
 # repo, commit and setup_sha256 - or nothing when it has none.
 pipeline_image() { # <product> <variant>
   ( . "$CEL_ROOT/lib/image.sh" && image_current "$1" "$2" )
+}
+
+# A STEP ON DAYTONA STARTS FROM ITS AGENT SNAPSHOT (docs/agent-images.md
+# "Steps start from it"): the one a plain agent sandbox there boots, as `cel
+# sandbox image push --provider daytona` registered it. One JSON object, as
+# pipeline_image's: tag (the snapshot's name), digest (the sha256 of the
+# recipe the name carries - Daytona reports a snapshot by its name alone),
+# repo and commit (the cel checkout the recipe is read from) and setup_sha256
+# (docker/sandbox-base's files, by name and content). Nothing when no
+# snapshot is registered.
+pipeline_daytona_image() {
+  local st name sha commit setup
+  st="$("$CEL_ROOT/bin/cel" sandbox image status --provider daytona)" || return 1
+  name="$(jq -r '.default.name // empty' <<<"$st")"
+  sha="$(jq -r '.default.sha256 // empty' <<<"$st")"
+  [ -n "$name" ] && [ -n "$sha" ] || return 0
+  commit="$(git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null)" || commit=""
+  setup="$(cd "$CEL_ROOT/docker/sandbox-base" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
+  jq -nc --arg t "$name" --arg d "sha256:$sha" --arg c "$commit" --arg s "$setup" \
+    '{tag: $t, digest: $d, repo: "celestial", commit: $c, setup_sha256: $s}'
 }
 
 # '...', for any sh (a sandbox's sh may be dash, which has no $'...').

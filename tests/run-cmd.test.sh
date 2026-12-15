@@ -492,6 +492,20 @@ test_run_sandbox_lane_brief_says_work_leaves_as_commits_on_the_run_branch() {
   assert_contains "$body" "only as commits on your run's branch \`pipeline/260101-120000-a1b2\`"
   assert_contains "$body" "Do not push, do not open a PR and do not land"
 }
+# A SANDBOX ON DAYTONA IS CHECKED AGAINST ITS SNAPSHOT: Daytona reports a
+# snapshot by its name, so the sandbox's image is refused when its name is not
+# the one the step recorded, and the refusal says both names whole.
+test_run_a_daytona_sandbox_made_from_another_snapshot_is_refused_by_name() {
+  local sandbox_image="cel-agent-$(printf 'a%.0s' $(seq 64))" why
+  why="$(_run_sandbox_image_mismatch '{"id":"sbx1","provider_image":"cel-agent-'"$(printf 'b%.0s' $(seq 64))"'"}')" \
+    || { echo "another snapshot was not refused"; return 1; }
+  assert_contains "$why" "its provider says sandbox sbx1 runs image cel-agent-$(printf 'b%.0s' $(seq 64)), not $sandbox_image"
+  _run_sandbox_image_mismatch '{"id":"sbx1","provider_image":"'"$sandbox_image"'"}' \
+    && { echo "the recorded snapshot was refused"; return 1; }
+  why="$(_run_sandbox_image_mismatch '{"id":"sbx1","provider_state":"running"}')" || { echo "no image named was not refused"; return 1; }
+  assert_contains "$why" "names no image for sandbox sbx1"
+  return 0
+}
 # One agent per lane, as one per product, and a lane's name must be legal.
 test_run_solo_lane_refusals() {
   _ws_solo bundle; _run_stub_roster "$T/.cel/solo/bundle/lane-ui" bundle-ui
