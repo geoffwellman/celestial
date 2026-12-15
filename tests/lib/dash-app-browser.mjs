@@ -228,7 +228,8 @@ const main = async () => {
     runs.list = await ev(`(() => { const se = document.scrollingElement; const l = ${runList};
       return { sideways: se.scrollWidth > se.clientWidth || l.scrollWidth > l.clientWidth,
         rows: [...${runRows}].map((r) => r.scrollWidth <= r.clientWidth) }; })()`);
-    runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => a.querySelector('h3').textContent + ' ' + a.querySelector('.status').textContent)`);
+    // each agent's name, its status line, and the owner's stop note, which has its own element beside the status so it wraps
+    runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => [a.querySelector('h3').textContent, a.querySelector('.status').textContent, a.querySelector('.stop-note')?.textContent].filter(Boolean).join(' '))`);
     runs.sharedFirst = await ev(`!!(document.querySelector('section[aria-labelledby=shared-h]').compareDocumentPosition(${runList}) & Node.DOCUMENT_POSITION_FOLLOWING)`);
     await shot('app-runs-1280.png');
     await shot('app-runs-1280-full.png', true);
