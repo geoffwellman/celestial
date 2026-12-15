@@ -2999,16 +2999,6 @@ td.meta {
   color: var(--blocked);
 }
 
-.home-card .rows > li.risk-usage {
-  display: block;
-}
-
-.home-card .risk-usage ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 /* Activity: the rows newest first, a marker above what is new */
 .activity .toolbar {
   display: flex;
