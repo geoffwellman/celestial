@@ -514,12 +514,26 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const CHECK = join(DIR, 'check.json');
   const ensureDir = (d) => mkdirSync(d, { recursive: true, mode: 0o700 });
 
+  // a yq read of one file, kept while the file is unchanged (its mtime and size):
+  // the config and every workspace's products are read on each ask, and an edit
+  // to the file still shows on the next one
+  const yqKept = new Map();
+  const yqOf = async (file, expr, timeout) => {
+    let st;
+    try { st = statSync(file); } catch { return null; }
+    const key = `${file}\n${expr}`;
+    const hit = yqKept.get(key);
+    if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.out;
+    const out = await run('yq', ['-c', expr, file], timeout);
+    if (out !== null) yqKept.set(key, { mtime: st.mtimeMs, size: st.size, out });
+    return out;
+  };
   // box config, `talk:` in cel's config.yaml; read per ask, so an edit
   // takes effect without a restart
   const config = async () => {
     let doc = {};
     if (existsSync(configFile())) {
-      try { doc = JSON.parse(await run('yq', ['-c', '.talk // {}', configFile()], 5000) || '{}') || {}; } catch { doc = {}; }
+      try { doc = JSON.parse(await yqOf(configFile(), '.talk // {}', 5000) || '{}') || {}; } catch { doc = {}; }
     }
     const num = (v, d, lo, hi) => (Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : d);
     const c = {
@@ -613,7 +627,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     + ' ((.repos // [])[] | select(.name as $n | $used | any(. == $n) | not) | {name: .name, repos: [.name], lead: (.lead == true)})]';
   const products = async (w) => {
     try {
-      const list = JSON.parse(await run('yq', ['-c', productExpr, join(w.wsdir, 'workspace.yaml')], 8000) || '[]');
+      const list = JSON.parse(await yqOf(join(w.wsdir, 'workspace.yaml'), productExpr, 8000) || '[]');
       return Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string' && PRODUCT.test(p.name)) : [];
     } catch { return []; }
   };
@@ -1618,9 +1632,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const c = await config();
       const want = url.searchParams.get('ws') || 'all';
       const list = [];
-      for (const w of workspaces()) {
-        if (want !== 'all' && w.name !== want) continue;
-        for (const p of await products(w)) {
+      // every workspace's products at once: each is a read of its own file
+      const found = await Promise.all(workspaces().filter((w) => want === 'all' || w.name === want)
+        .map(async (w) => ({ w, ps: await products(w) })));
+      for (const { w, ps } of found) {
+        for (const p of ps) {
           list.push({ ws: w.name, name: p.name, lead: p.lead, to: openTo(p), talks: await Promise.all(talksOf(w.name, p.name).slice(0, 5).map(view)) });
         }
       }

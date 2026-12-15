@@ -46,6 +46,9 @@ fi
 if [ "\$1" = quota ] && [ -f "$T/quota.json" ]; then cat "$T/quota.json"; exit 0; fi
 if [ "\$1" = quota ]; then printf '%s' '{"subscriptions":[{"provider":"claude","label":"alpha@example.invalid","windows":[{"name":"5h","scope":null,"used_pct":40,"resets_at":"$(date -u -d '@'$(( $(date +%s) + 9000 )) +%Y-%m-%dT%H:%M:%SZ)"}]}]}'; exit 0; fi
 if [ "\$1" = fleet ]; then printf '%s' '{"workspaces":[{"name":"alpha","units":[{"name":"widget","mode":"solo","repos":["widget"],"solo_worktrees":3}],"orchestrators":[{"name":"widget-orch","ws":"alpha","product":"widget","model":"gw/claude-opus","since":1795000000,"unread":2}]}],"box":{"total_mb":8192,"used_pct":40,"agents_rss_mb":1024}}'; exit 0; fi
+if [ "\$1 \$2" = "pr approvals" ] && [ -x "$T/approvals" ]; then "$T/approvals" "\$@"; exit \$?; fi
+if [ "\$1 \$2" = "gateway pools" ] && [ -x "$T/pools" ]; then "$T/pools" "\$@"; exit \$?; fi
+if [ "\$1" = backlog ] && [ -x "$T/backlog" ]; then "$T/backlog" "\$@"; exit \$?; fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
@@ -1347,4 +1350,121 @@ EOS
   _v2_down
   wait 2>/dev/null || true
   if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; echo "teardown left the server's child ($pid) running"; return 1; fi
+}
+
+# Bounded waits: a check is polled until it passes, for at most the given seconds
+# (the waits in test_dash_app_shell_feed_* are the same shape).
+_v2_wait_for() { local n=$(( $1 * 2 )) i; shift; for i in $(seq 1 "$n"); do "$@" && return 0; sleep 0.5; done; return 1; }
+# the server restarts on the same state folder: what it saved stays
+_v2_relaunch() {
+  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
+  _dash_launch "$T/dash2.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" "$T/bin:$PATH" || return 1
+  local i; for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+}
+# `cel pr approvals`: counted; slow for the seconds in approvals-slow, failing while approvals-fail exists;
+# each run records ok or fail in approvals.outcome
+_v2_approvals_fixture() {
+  cat >"$T/approvals" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/approvals.log"
+[ -f "$T/approvals-slow" ] && sleep "\$(cat "$T/approvals-slow")"
+if [ -f "$T/approvals-fail" ]; then echo fail >> "$T/approvals.outcome"; exit 1; fi
+echo ok >> "$T/approvals.outcome"
+printf '[{"ref":"widget#9","approvals":1}]'
+EOF
+  chmod +x "$T/approvals"
+}
+_v2_approval_runs() { local n; n="$(cat "$T/approvals.log" 2>/dev/null | wc -l)"; echo "${n// /}"; }
+_v2_as_of() { _v2_get "$(_v2_url 'home?ws=all')" | jq -r '.approvals_as_of'; }
+_v2_has_as_of() { local v; v="$(_v2_as_of)"; [ -n "$v" ] && [ "$v" != null ]; }
+
+# An approvals run takes minutes on a busy box: the page answers at once with the
+# last good answer and its time, and one run at a time is in flight.
+test_v2_approvals_a_failed_run_keeps_the_last_good_answer_with_its_time() {
+  export CEL_DASH_APPROVALS_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture
+  _v2_wait_for 40 _v2_has_as_of || { echo "no approvals answer"; _v2_down; return 1; }
+  touch "$T/approvals-fail"
+  local i ok=0
+  for i in $(seq 1 80); do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; grep -q '^fail$' "$T/approvals.outcome" 2>/dev/null && { ok=1; break; }; sleep 0.5; done
+  [ "$ok" = 1 ] || { echo "no failed run"; _v2_down; return 1; }
+  local good runs
+  good="$(_v2_as_of)"; runs="$(_v2_approval_runs)"
+  assert_eq "$(_v2_as_of)" "$good" || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; _v2_get "$(_v2_url 'home?ws=all')" >/dev/null
+  assert_eq "$(_v2_approval_runs)" "$runs" || { _v2_down; return 1; }
+  assert_eq "$(_v2_as_of)" "$good" || { _v2_down; return 1; }
+  _v2_down
+}
+
+test_v2_approvals_never_start_a_second_run_while_one_runs() {
+  export CEL_DASH_APPROVALS_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture
+  echo 60 > "$T/approvals-slow"
+  _v2_get "$(_v2_url 'home?ws=all')" >/dev/null
+  _v2_wait_for 60 test "$(_v2_approval_runs)" -ge 1 || { echo "no run started"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; _v2_get "$(_v2_url 'home?ws=all')" >/dev/null
+  assert_eq "$(_v2_approval_runs)" "1" || { _v2_down; return 1; }
+  rm -f "$T/approvals-slow"
+  _v2_wait_for 90 _v2_has_as_of || { echo "the run never answered"; _v2_down; return 1; }
+  _v2_down
+}
+
+# `cel gateway pools` answers the Accounts screen: a restart while it is down
+# serves the last good pools with their time, never an empty answer
+_v2_pools_fixture() {
+  cat >"$T/pools" <<EOF
+#!/usr/bin/env bash
+[ -f "$T/pools-down" ] && { echo "gateway unreachable" >&2; exit 1; }
+printf '%s' '{"set":true,"ok":true,"applied":true,"accounts":[],"workspaces":[],"pools":[{"name":"work","accounts":[]}],"faults":[],"warnings":[]}'
+EOF
+  chmod +x "$T/pools"
+}
+_v2_pools_answer() {
+  local a; a="$(_v2_get "$(_v2_url 'accounts')")" || return 1
+  printf '%s' "$a" | jq -e '[(.pools // [])[].name] == ["work"]' >/dev/null
+}
+_v2_pools_served() {
+  local a; a="$(_v2_get "$(_v2_url 'accounts')")" || return 1
+  printf '%s' "$a" | jq -e '[(.pools // [])[].name] == ["work"] and (.as_of != null)' >/dev/null
+}
+test_v2_accounts_pools_survive_a_restart_while_the_gateway_is_down() {
+  _v2_boot; _v2_pools_fixture
+  _v2_wait_for 40 _v2_pools_answer || { echo "no pools answer before the restart"; _v2_down; return 1; }
+  touch "$T/pools-down"
+  _v2_relaunch || { echo "relaunch failed"; return 1; }
+  _v2_wait_for 40 _v2_pools_served || { echo "no saved pools with their time after the restart"; _v2_down; return 1; }
+  _v2_down
+}
+
+# Backlog: a saved list serves a restart while cel is down (state stale, with its
+# time), and a search is kept per query for a while: a repeat runs no cel search.
+_v2_backlog_fixture() {
+  cat >"$T/backlog" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+[ -f "$T/backlog-down" ] && exit 1
+case "\$*" in
+  *--done*) printf '[]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
+esac
+EOF
+  chmod +x "$T/backlog"
+}
+_v2_backlog_has_b1() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '[.items[].id] | index("b1") != null' >/dev/null; }
+_v2_backlog_saved() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '([.items[].id] | index("b1") != null) and ([.products[] | select(.ws == "alpha") | .state] | index("stale") != null)' >/dev/null; }
+_v2_backlog_searches() { local n; n="$(grep -c search "$T/backlog.log" 2>/dev/null)"; echo "${n:-0}"; }
+test_v2_backlog_saved_list_survives_a_restart_and_a_search_is_kept_per_query() {
+  _v2_boot; _v2_backlog_fixture
+  _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
+  local n1 n2; n1="$(_v2_backlog_searches)"
+  assert_eq "$([ "$n1" -gt 0 ] && echo yes)" "yes" || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
+  n2="$(_v2_backlog_searches)"
+  assert_eq "$n2" "$n1" || { _v2_down; return 1; }
+  touch "$T/backlog-down"
+  _v2_relaunch || { echo "relaunch failed"; return 1; }
+  _v2_wait_for 40 _v2_backlog_saved || { echo "no saved backlog after the restart"; _v2_down; return 1; }
+  _v2_down
 }

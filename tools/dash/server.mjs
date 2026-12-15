@@ -462,24 +462,37 @@ const isLoopback = (addr) => /^(127\.|::1$|::ffff:127\.)/.test(String(addr || ''
 // writer path, so the asker is told through its inbox exactly as from a shell.
 // How often the page polls; a test sets it short so "two refreshes" is seconds.
 const REFRESH_MS = Math.min(8000, Math.max(500, Number(cfg.refreshMs) || 8000));
+// The decision each id is in, as the last list read had it: its workspace, the
+// list's own `me` for a workspace this dashboard does not know, and whether it is an owner's to-do.
+const decisionAt = new Map();
 // A busy box has taken over ten seconds for this read: the limit is generous,
 // since a read cut short leaves the screen saying it is still reading.
 const readDecisions = async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000);
   if (out === null) return undefined;
-  return out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  const list = out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  decisionAt.clear();
+  for (const d of list) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
+  return list;
 };
 const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
-// A list read for an answer is the freshest there is: it becomes the served
-// list at once, without the decisions just answered, so the page redraws from
-// it rather than waiting for another whole read.
-const keepDecisions = (list, answered) => {
+// An answer cel has recorded leaves the served list at once, so the page redraws
+// without waiting for another whole read.
+const dropServed = (key) => {
   const e = cache.decisions;
-  if (!e || !Array.isArray(list)) return;
-  e.v = list.filter((x) => !answered.has(x.id));
-  e.t = e.good = Date.now();
-  e.hold = REFRESH_MS;
+  if (e && Array.isArray(e.v)) e.v = e.v.filter((x) => String(x.id) !== key);
 };
+// cel's refusal as the dashboard says it: cel's last words on stderr, its verb's
+// prefix off.
+const runSaid = (cmd, args, timeout) => new Promise((resolve) =>
+  execFile(cmd, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
+    if (!err) return resolve({ ok: true });
+    // cel's `die` and its refusals print to stdout, in colour and with a mark; a
+    // label refusal prints to stderr: the last line of either is its words
+    const lines = `${out}\n${errOut}`.split('\n')
+      .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*✗\s*/, '').trim()).filter(Boolean);
+    resolve({ ok: false, said: lines.length ? lines[lines.length - 1].replace(/^cel decide [a-z-]+: /, '') : '' });
+  }));
 
 // Grouped by workspace, and inside a group: urgent first, then what blocks
 // something, then oldest - the order an owner should answer in.
@@ -504,12 +517,15 @@ const groupDecisions = (list) => {
 // This login's person in a workspace (`me:` in its own workspace.local.yaml,
 // as lib/workspace.sh ws_me reads it), or null. Shown as `me`; the per-card
 // `me`, `mine` and `answerable` come from `cel decide list --json` itself.
-const meOf = (w) => cached(`me:${w.name}`, 15000, async () => {
+// The login's person in a workspace: `me:` in its workspace.local.yaml, read now.
+// undefined when the file cannot be read; null when it names no person.
+const meRead = async (w) => {
   const f = join(w.wsdir || '', 'workspace.local.yaml');
   if (!w.wsdir || !existsSync(f)) return null;
   const out = await run('yq', ['-r', '.me | if type == "string" then . else "" end', f]);
   return out === null ? undefined : (out.trim() || null);
-}, null);
+};
+const meOf = (w) => cached(`me:${w.name}`, 15000, () => meRead(w), null);
 
 // One answer, one `cel decide` call: the single and the bulk endpoint share
 // it so "accept all" cannot take a path the guarded single answer does not.
@@ -520,9 +536,14 @@ const meOf = (w) => cached(`me:${w.name}`, 15000, async () => {
 // `outcome` task (`value` its name, optional), not_for_me (`value` his
 // reason, required) or done - as `cel decide answer <id> <outcome>`.
 const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
-// `fresh` is a list read for this answer (the bulk route reads one for all its
-// answers); without one, this reads its own.
-const decideOne = async ({ id, action, value, option, label, outcome }, fresh) => {
+// `cel decide` judges each answer under the mailbox lock - who may answer it
+// (routing and `me:`), the option, the label the page showed (a re-ask moves
+// options), an owner's to-do - and refuses with its own words, which come back
+// as the 409. So nothing here reads the whole list before an answer. The one
+// thing it needs is who the answer is by: the decision's workspace, from the
+// last list read, and that workspace's `me:`, read now. A list read is taken
+// only for an id the last one did not name.
+const decideOne = async ({ id, action, value, option, label, outcome }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
   if (!['answer', 'drop', 'todo'].includes(action)) return { code: 400, error: 'action must be answer, drop or todo' };
@@ -533,44 +554,28 @@ const decideOne = async ({ id, action, value, option, label, outcome }, fresh) =
   const byIndex = action === 'answer' && option !== undefined && option !== null;
   if (byIndex && !(Number.isInteger(option) && option >= 1 && option <= 99)) return { code: 400, error: 'bad option' };
   if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
-  // decided on what is true now, never a warm list: routing and answerable
-  // are judged on a fresh read
-  const list = fresh || await readDecisions();
-  if (list === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
-  const d = list.find((x) => x.id === String(id));
-  if (!d) return { code: 409, error: 'not recorded: already answered, or no such decision' };
-  if (todo !== (d.todo === true) && action !== 'drop') {
-    return { code: 409, error: d.todo ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
+  const key = String(id);
+  if (!decisionAt.has(key)) {
+    if ((await readDecisions()) === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
+    if (!decisionAt.has(key)) return { code: 409, error: 'not recorded: already answered, or no such decision' };
   }
-  const routed = Array.isArray(d.route && d.route.people) && d.route.people.length > 0;
-  if (routed && !d.me) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); this dashboard's login names no person (me:) - it answers only unrouted decisions` };
-  if (d.answerable === false) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); ${d.me} is not one of them, nor an owner` };
-  // The label the page showed for that number, when it sends one: a re-ask
-  // since the page drew it may have moved the options, and the number alone
-  // would then answer something the owner never picked. Checked here for a
-  // plain refusal, and handed to `cel decide answer --label`, which checks it
-  // again under the mailbox lock: a re-ask landing between this read and
-  // that answer is refused there.
+  const at = decisionAt.get(key);
+  if (todo !== (at.todo === true) && action !== 'drop') {
+    return { code: 409, error: at.todo === true ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
+  }
+  const by = (at.ws && wsOf(at.ws) ? await meRead(wsOf(at.ws)) : at.me) || 'dashboard';
+  // the label the page showed for that number, when it sends one: cel checks it again under the mailbox lock
   const shown = byIndex && label !== undefined && label !== null ? String(label) : null;
-  if (shown !== null) {
-    const now = (Array.isArray(d.options) ? d.options : [])[option - 1];
-    if (!now || now.label !== shown) {
-      return { code: 409, error: `the question changed: option ${option} is ${now ? `now "${now.label}"` : 'gone'}, not "${shown.slice(0, 200)}" - look again and choose` };
-    }
-  }
-  const by = d.me || 'dashboard';
   const args = action === 'drop'
-    ? ['decide', 'drop', String(id), '--why', v, '--by', by]
-    : todo ? ['decide', 'answer', String(id), outcome,
+    ? ['decide', 'drop', key, '--why', v, '--by', by]
+    : todo ? ['decide', 'answer', key, outcome,
       ...(outcome === 'task' && v ? ['--name', v] : []), ...(outcome === 'not_for_me' ? ['--reason', v] : []), '--by', by]
-      : byIndex ? ['decide', 'answer', String(id), '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
-        : ['decide', 'answer', String(id), '--text', v, '--by', by];
-  const out = await run(join(CEL_ROOT, 'bin/cel'), args, 30000);
-  if (out === null) {
-    keepDecisions(list, new Set());
-    return { code: 409, error: 'not recorded: already answered, the question changed, or no such option' };
-  }
-  keepDecisions(list, new Set([String(id)]));
+      : byIndex ? ['decide', 'answer', key, '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
+        : ['decide', 'answer', key, '--text', v, '--by', by];
+  const r = await runSaid(join(CEL_ROOT, 'bin/cel'), args, 30000);
+  if (!r.ok) return { code: 409, error: r.said || 'not recorded: cel decide did not answer - nothing recorded; look again' };
+  decisionAt.delete(key);
+  dropServed(key);
   return { code: 200 };
 };
 
@@ -957,13 +962,9 @@ const server = createServer(async (req, res) => {
       const items = parsed && Array.isArray(parsed.items) ? parsed.items : null;
       if (!items || !items.length || items.length > 100) { res.writeHead(400).end('items: 1..100 required'); return; }
       const results = [];
-      let list = await readDecisions();
       for (const it of items) {
         const one = String((it && it.id) || '');
-        const r = list === undefined
-          ? { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' }
-          : await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label }, list);
-        if (r.code === 200) list = list.filter((x) => x.id !== one);
+        const r = await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label });
         results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));
