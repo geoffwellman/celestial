@@ -51,11 +51,12 @@ printf '%s\n' "$cfg" > "$s/curl-config.$n"
 printf '%s' "$(printf '%s\n' "$cfg" | sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p')" > "$s/token.$n"
 printf '%s' "$(printf '%s\n' "$cfg" | sed -n 's/^data-binary = "\(.*\)"$/\1/p')" | sed 's/\\\\/\x01/g; s/\\"/"/g; s/\x01/\\/g' > "$s/body.$n"
 if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
-  # a reply past the cap: the call gives up with no answer; with "audit" in the file, the box has logged the message
+  # a reply past the cap: the call gives up with no answer; with "audit" in the file, the box has logged the message,
+  # as Hermes's audit() does: the first 500 code points of the text ("summary": text[:500], a2a security.py)
   if grep -q audit "$s/slow"; then
     mkdir -p "$s/home/.hermes"
-    jq -cn --arg t "$(jq -r '.params.message.parts[0].text' "$s/body.$n")" \
-      '{ts: 1, direction: "inbound", peer: "alpha-orch", task_id: "task-9", summary: ($t | .[0:300])}' >> "$s/home/.hermes/a2a_audit.jsonl"
+    jq -cn --arg t "$(jq -r '.params.message.parts[0].text' "$s/body.$n")" --arg p "${HERMES_PEER:-alpha-orch}" \
+      '{ts: 1, direction: "inbound", peer: $p, task_id: "task-9", summary: ($t | .[0:500])}' >> "$s/home/.hermes/a2a_audit.jsonl"
   fi
   exit 28
 fi
@@ -494,6 +495,22 @@ test_a_slow_reply_whose_task_the_box_already_logged_is_resolved_by_send_itself()
   _cel send --brief-file "$BRIEF" --title "logged" || { echo "$OUT $ERR"; _hf_done; return 1; }
   assert_contains "$OUT" "task task-9" || { echo "$OUT"; _hf_done; return 1; }
   [ -f "$(_status_dir alpha-orch)/task-9.json" ] || { echo "no task record"; _hf_done; return 1; }
+  _hf_done
+}
+
+# The key fits in what Hermes logs: its audit summary keeps the message's first 500 code points, and
+# the longest alias an agent has (32, as cel names it) and title (120) leave the key inside them, so send
+# finds the task by it. (The doc's bound, 243, allows a 64-character alias as well.)
+test_the_key_fits_in_hermess_audit_summary_with_the_longest_alias_and_title() {
+  _hf || { _hf_done; return 1; }
+  local me title end
+  me="a$(printf 'b%.0s' $(seq 1 31))"; title="$(printf 'T%.0s' $(seq 1 120))"
+  _as "$me"; _hf_token "$me" "$TOK"
+  echo audit > "$STUB/slow"
+  HERMES_PEER="$me" _cel send --brief-file "$BRIEF" --title "$title" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "task task-9" || { echo "$OUT"; _hf_done; return 1; }
+  end="$(_text 1 | jq -Rs '(index("Task key: ") + 46)')"
+  [ "$end" -le 500 ] || { echo "the key ends at character $end, past Hermes's 500"; _hf_done; return 1; }
   _hf_done
 }
 
