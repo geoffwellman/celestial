@@ -985,8 +985,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           let v = null;
           try {
             const a = JSON.parse(open || ''), d = JSON.parse(done || '');
-            // an archive that cannot be read is no archive shown: the open and done lists stand
-            let r = []; try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) r = x; } catch { /* no archive read */ }
+            // an archive that cannot be read keeps the last one read: the open and done lists stand either way
+            let r = c.v ? c.v.archived || [] : []; try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) r = x; } catch { /* no archive read */ }
             if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d, archived: r };
           } catch { /* a failed read */ }
           if (v) { c.v = v; c.good = Date.now(); c.failed = false; c.saved = false; saved.write('backlog', ws.name, v, c.good); } else c.failed = true;
@@ -1037,11 +1037,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         : c.saved ? (now - c.good > BL_STALE() ? 'unavailable' : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
       const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
       const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [], archived: [] };
-      const list = [...read.open, ...read.done, ...(read.archived || []).map((it) => ({ ...it, archived: true }))].filter(valid);
+      // each item once: one in the working list is never shown again from the archive
+      const seen = new Set();
+      const once = (it) => { const k = `${it.product}/${it.id}`; if (seen.has(k)) return false; seen.add(k); return true; };
+      const working = [...read.open, ...read.done].filter(valid).filter(once);
+      const archive = (read.archived || []).filter(valid).filter(once).map((it) => ({ ...it, archived: true }));
+      const list = [...working, ...archive];
       const done = {};
       const archived = {};
       for (const it of read.done.filter(valid)) done[it.product] = (done[it.product] || 0) + 1;
-      for (const it of (read.archived || []).filter(valid)) archived[it.product] = (archived[it.product] || 0) + 1;
+      for (const it of archive) archived[it.product] = (archived[it.product] || 0) + 1;
       const reviews = list.length ? soloReviews(ws) : {};
       const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product)])];
       const order = (it) => names.indexOf(it.product);
