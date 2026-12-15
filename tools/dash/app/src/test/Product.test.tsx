@@ -211,6 +211,11 @@ test("a bare name that two workspaces share lists both to pick from, and an unkn
   expect(location.pathname).toBe("/product/widget")
   unmount()
   history.replaceState(null, "", "/product/nothing")
-  render(<App />)
+  const second = render(<App />)
   expect(await screen.findByText("No product nothing on this box.")).toBeInTheDocument()
+  second.unmount()
+  // a malformed escape in the path names no product, and the app still draws
+  history.replaceState(null, "", "/product/%E0%A4%A")
+  render(<App />)
+  expect(await screen.findByText("No product given on this box.")).toBeInTheDocument()
 })

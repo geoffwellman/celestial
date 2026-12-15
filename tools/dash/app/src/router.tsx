@@ -37,7 +37,12 @@ const subscribe = (listener: () => void) => {
 // where the page is; a product's path form read as its `?product=` form
 const here = () => {
   if (!location.pathname.startsWith(PRODUCT_PREFIX)) return location.pathname + location.search
-  const named = decodeURIComponent(location.pathname.slice(PRODUCT_PREFIX.length)).replace(/\/+$/, "")
+  let named = ""
+  try {
+    named = decodeURIComponent(location.pathname.slice(PRODUCT_PREFIX.length)).replace(/\/+$/, "")
+  } catch {
+    // a malformed escape names no product; the page says no product was given
+  }
   const q = new URLSearchParams(location.search)
   if (named) q.set("product", named)
   return `${PRODUCT_PATH}?${q}`
