@@ -90,7 +90,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
 
   const asks = (Array.isArray(decisions.data?.items) ? decisions.data.items : []).filter((x) => !x.routine)
   const landable = (d?.prs ?? []).filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING")
-  const stuckPrs = (d?.prs ?? []).filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")
+  const stuckPrs = (d?.prs ?? []).filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED"))
   const blocked = (d?.agents ?? []).filter((a) => a.status === "blocked")
   const runList = Array.isArray(runs.data?.runs) ? runs.data.runs : []
   const stuckRuns = runList.filter((r) => r.status === "parked" || r.status === "halted")
@@ -113,7 +113,9 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
   const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskLines.some((l) => l.who === u.who))
   const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
   const risk = shell?.counts.risk ?? 0
-  const seen = newsOf(news.data, mark).fresh
+  // routine notices stay on Activity: Home's card is what happened, not what was reported about it
+  const fresh = newsOf(news.data, mark).fresh
+  const seen = fresh.filter((i) => i.kind !== "notice")
 
   // What could not be read is unknown: said, and never drawn as an empty card.
   const unknown: string[] = []
@@ -279,7 +281,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
               </Card>
             )}
             {cards.since && (
-              <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${seen.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
+              <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${fresh.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
                 {seen.slice(0, SHOWN).map((i, n) => {
                   const to = hrefOfRow(i, ws, d?.products ?? [])
                   return (

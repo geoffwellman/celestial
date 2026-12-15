@@ -385,7 +385,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const ts = iso(m.ts);
       if (!ts) continue;
       const msg = String(m.message || '').slice(0, 200);
-      if (m.kind === 'decision') items.push({ ts, ws: ws.name, kind: 'decision', sub: 'new', text: `decision asked: ${msg}` });
+      if (m.kind === 'decision') items.push({ ts, ws: ws.name, kind: 'decision', sub: 'new', text: `decision asked: ${msg}`, ...(m.routine === true ? { routine: true, title: msg } : {}) });
       else if (m.kind === 'resolution' && decisions.has(m.ref)) {
         const d = decisions.get(m.ref);
         items.push({ ts, ws: ws.name, kind: d.kind === 'decision' ? 'decision' : 'incident', sub: 'closed',
@@ -473,8 +473,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const now = Date.now();
     const [a, bl, rn, dc] = await Promise.all([feed(`activity:${wsKey(wss)}`, () => activity(wss)), backlogFeed(wss), runsFeed(wss), decisionsFeed(wss, false)]);
     const items = [];
+    // a routine notice is news, not an ask, and is said once: by its card while that is open, else by its mail
+    const open = new Set((dc.items || []).filter((d) => d.routine).map((d) => `${d.workspace}\n${String(d.title || '').slice(0, 200)}`));
     for (const i of a ? a.v : []) {
       const m = i.kind === 'merge' ? /^([A-Za-z0-9._-]+)#(\d+) / .exec(i.text || '') : null;
+      if (i.routine) { if (!open.has(`${i.ws}\n${i.title}`)) items.push({ ts: i.ts, ws: i.ws, kind: 'notice', text: i.title }); continue; }
       items.push({ ts: i.ts, ws: i.ws, kind: NEWS_KIND[i.kind] || 'notice', text: i.text, ...(i.url ? { url: i.url } : {}), ...(m ? { repo: m[1], number: Number(m[2]) } : {}) });
     }
     for (const it of bl.items) {
