@@ -941,11 +941,17 @@ doctor_core_line() { # -> 1 when core's settings cannot launch
 # launch line: a herdr restart can bring orchestrators back without their
 # inbox hook, and a session can keep its hook but lose the watcher the hook
 # runs (deaf); either way mail then piles up with nothing to wake it.
-doctor_inbox_hook_lines() { # -> 1 when any live orchestrator or lane is stripped or deaf
+# AN AGENT IN A SANDBOX has no host hook by design (docs/sandboxes.md "No host
+# hooks"): it is judged by its own mail path instead (lib/run.sh
+# _run_sandbox_mail) - a relay that does not pass, or an in-sandbox wake that
+# is not watching, is a failure; mail it has not read is a warning (a prompt or
+# a draft may hold it). Healthy, stopped or just started, it is said so, and
+# never offered a restart.
+doctor_inbox_hook_lines() { # -> 1 when any live orchestrator or lane is stripped or deaf, or a sandboxed one's mail cannot reach or wake it
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
-  local name ws p pane status state cmd lane bad=0
-  while IFS=$'\t' read -r name ws p pane status state cmd lane; do
+  local name ws p pane status state cmd lane sbx why bad=0
+  while IFS=$'\t' read -r name ws p pane status state cmd lane sbx why; do
     case "$state" in
       unknown)
         c_warn "$name ($ws) native inbox evidence is unverified; inspect its exact session and owned watcher. Rewritten argv is not proof of missing hooks; no automatic restart." ;;
@@ -955,6 +961,20 @@ doctor_inbox_hook_lines() { # -> 1 when any live orchestrator or lane is strippe
       deaf)
         c_err "$name ($ws) has its inbox hook but no live inbox watcher (no cel inbox watch --parent child) - mail will not wake it: $cmd"
         bad=1 ;;
+      sandbox-ok)
+        c_ok "$name ($ws) runs in sandbox $sbx, where host inbox hooks never go: its own mail path is healthy - $why" ;;
+      sandbox-stopped|sandbox-starting)
+        c_ok "$name ($ws) runs in sandbox $sbx: $why" ;;
+      sandbox-foreign)
+        c_warn "$name ($ws) runs in sandbox $sbx: $why" ;;
+      sandbox-relay)
+        c_err "$name ($ws) runs in sandbox $sbx and mail does not reach it: $why - the sandbox lifecycle unit carries its mail: systemctl --user status cel-sandbox-lifecycle"
+        bad=1 ;;
+      sandbox-hooks)
+        c_err "$name ($ws) runs in sandbox $sbx and mail does not wake it: $why. To start only its runtime again, in the same sandbox: close its Rex window (that only detaches; the sandbox keeps running with its files), then run: $cmd"
+        bad=1 ;;
+      sandbox-mail)
+        c_warn "$name ($ws) runs in sandbox $sbx and has not read its mail: $why - look at its Rex window: a prompt or a draft in its composer holds the wake" ;;
     esac
   done < <(run_stripped_orchestrators)
   return "$bad"
