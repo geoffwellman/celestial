@@ -83,9 +83,15 @@ function Overview({ row, home }: { row: ProductRow; home: Home }) {
       </section>
       <section className="card" aria-labelledby="product-agents-h">
         <h2 id="product-agents-h">Agents</h2>
-        <p>
-          {plural(row.agents.total, "agent")}, {row.agents.working} working, {row.agents.blocked} blocked.
-        </p>
+        {home.loading.includes("agents") ? (
+          <p className="meta">Reading the agent roster.</p>
+        ) : home.unavailable.includes("agents") ? (
+          <p className="meta">The agent roster could not be read, so this product's agents are unknown.</p>
+        ) : (
+          <p>
+            {plural(row.agents.total, "agent")}, {row.agents.working} working, {row.agents.blocked} blocked.
+          </p>
+        )}
       </section>
     </div>
   )
@@ -94,9 +100,11 @@ function Overview({ row, home }: { row: ProductRow; home: Home }) {
 function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
   const prs = home.prs.filter((p) => p.ws === row.ws && p.product === row.name)
   const partial = home.unavailable.some((u) => u === "prs" || u.startsWith("prs:"))
+  const reading = home.loading.some((u) => u === "prs" || u.startsWith("prs:"))
   return (
     <>
       {partial && <p role="status" className="notice">Some PR lists could not be read, so this product's PRs may be incomplete.</p>}
+      {reading && <p role="status" className="meta">Reading the PR lists.</p>}
       {prs.length ? (
         <table aria-label="Pull requests">
           <thead>
@@ -124,7 +132,7 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
           </tbody>
         </table>
       ) : (
-        !partial && <p className="empty">No open PRs for {row.name}.</p>
+        !partial && !reading && <p className="empty">No open PRs for {row.name}.</p>
       )}
     </>
   )
@@ -132,8 +140,9 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
 
 function Agents({ row, home }: { row: ProductRow; home: Home }) {
   const agents = home.agents.filter((a) => a.ws === row.ws && a.product === row.name)
-  const unread = home.unavailable.includes("agents")
-  if (unread) return <p className="empty">The agent roster could not be read, so this product's agents are unknown.</p>
+  // never "no agents" for a roster not read yet: it is reading, or it could not be read
+  if (home.loading.includes("agents")) return <p className="empty">Reading the agent roster.</p>
+  if (home.unavailable.includes("agents")) return <p className="empty">The agent roster could not be read, so this product's agents are unknown.</p>
   return agents.length ? (
     <table aria-label="Agents">
       <thead>

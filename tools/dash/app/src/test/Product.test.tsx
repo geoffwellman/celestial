@@ -115,6 +115,28 @@ test("the Agents tab lists this product's agents only", async () => {
   expect(within(table).queryByRole("rowheader", { name: /gadget/ })).toBeNull()
 })
 
+test("an agent roster still reading is never shown as no agents: the tab and the Overview say it is reading", async () => {
+  feed = { ...home(), agents: [], loading: ["agents"] }
+  feed.products = feed.products.map((p) => ({ ...p, agents: { total: 0, working: 0, blocked: 0 } }))
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  const card = (await screen.findByRole("heading", { name: "Agents" })).closest("section")!
+  expect(card).toHaveTextContent("Reading the agent roster.")
+  expect(card).not.toHaveTextContent("0 agents")
+  await user.click(screen.getByRole("tab", { name: "Agents" }))
+  expect(await screen.findByText("Reading the agent roster.")).toBeInTheDocument()
+  expect(screen.queryByText(/No agents for widget/)).toBeNull()
+})
+
+test("a PR list still reading is never shown as no open PRs", async () => {
+  feed = { ...home(), prs: [], loading: ["prs"] }
+  const user = userEvent.setup()
+  await openProduct("beta/gadget")
+  await user.click(screen.getByRole("tab", { name: "Pull requests" }))
+  expect(await screen.findByText("Reading the PR lists.")).toBeInTheDocument()
+  expect(screen.queryByText("No open PRs for gadget.")).toBeNull()
+})
+
 test("the Pipeline tab is the product's own pipeline, and a product with no file says so with the example", async () => {
   await openProduct("alpha/widget", "pipeline")
   expect(await screen.findByRole("listbox", { name: /^Steps of widget's pipeline/ })).toBeInTheDocument()
