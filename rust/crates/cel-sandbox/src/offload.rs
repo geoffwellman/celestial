@@ -133,7 +133,7 @@ pub async fn check(
     match provider {
         "daytona" if !crate::daytona::configured() => {
             return no(format!(
-                "Daytona is not configured (no DAYTONA_API_KEY in {}; docs/sandboxes.md \"Setting up Daytona\")",
+                "Daytona is not configured (no DAYTONA_V2_API_KEY or DAYTONA_API_KEY in {}; docs/sandboxes.md \"Setting up Daytona\")",
                 crate::daytona::key_file().display()
             ))
         }
@@ -163,7 +163,8 @@ pub async fn check(
         if !matches!(r.state, State::Running | State::Stopped) || now + 60 >= r.expires_at {
             continue;
         }
-        let i = match p.status(&pid).await {
+        // Asked through the API that made it (a v0 sandbox stays on v0).
+        let i = match async { Any::of(&r)?.status(&pid).await }.await {
             Ok(i) => i,
             Err(e) => {
                 return no(format!(
@@ -204,7 +205,7 @@ pub async fn check(
     }
     let sandbox = running.or(stopped);
     if sandbox.is_none() {
-        if let Err(e) = crate::cli::boot_image(image.map(String::from), provider, PURPOSE) {
+        if let Err(e) = crate::cli::boot_image(image.map(String::from), &p, PURPOSE) {
             return no(e.0);
         }
     }
@@ -267,11 +268,11 @@ pub async fn run(o: &Opts<'_>) -> Outcome {
     out
 }
 
-/// What to say, in one line, of the snapshot a sandbox used again was made
+/// What to say, in one line, of the image a sandbox used again was made
 /// from: `--image` names another, or (on Daytona) it is not the installed
 /// image recipe's. Nothing when it is the one a new sandbox would boot.
 fn image_note(r: &Receipt, provider: &str, asked: Option<&str>) -> Option<String> {
-    use crate::daytona::image;
+    use crate::daytona::{image, Api};
     let has = r.life.image.as_deref();
     let gone = format!(
         "destroy this one first (it holds only build output): cel sandbox destroy {} --discard",
@@ -291,12 +292,17 @@ fn image_note(r: &Receipt, provider: &str, asked: Option<&str>) -> Option<String
         return None;
     }
     let has = has?;
-    let line = image::behind(has)?;
+    let api = Api::of(r).ok()?;
+    let line = image::behind(api, has)?;
+    let what = match api {
+        Api::V0 => "snapshot",
+        Api::V2 => "image",
+    };
     match image::recipe() {
-        // The installed recipe's snapshot is the default already: only this
-        // sandbox is behind it.
-        Ok((want, _)) if image::default_name().as_deref() == Some(want.as_str()) => Some(format!(
-            "the repo's sandbox {} was made from snapshot {has}, not the installed image recipe's {want}, which new sandboxes boot. To move this repo to it, {gone}",
+        // The installed recipe's image is the default already (on the API
+        // that made the sandbox): only this sandbox is behind it.
+        Ok((want, _)) if image::default_name(api).as_deref() == Some(want.as_str()) => Some(format!(
+            "the repo's sandbox {} was made from {what} {has}, not the installed image recipe's {want}, which new sandboxes boot. To move this repo to it, {gone}",
             r.id
         )),
         _ => Some(line),
@@ -310,7 +316,6 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
     if !c.ok {
         bail!("{}", c.why);
     }
-    let p = Any::open(o.provider)?;
     let r = match c.sandbox {
         Some(r) if r.state == State::Running => {
             eprintln!(
@@ -322,7 +327,7 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
             }
             // What it cost before this run is not this run's.
             if let Some(pid) = &r.provider_id {
-                if let Err(e) = reaper::record_cost(&p, &r, pid).await {
+                if let Err(e) = reaper::record_cost(&Any::of(&r)?, &r, pid).await {
                     eprintln!("cel box offload: its cost so far was not booked: {e}");
                 }
             }
@@ -336,6 +341,7 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
             if let Some(n) = image_note(&r, o.provider, o.image.as_deref()) {
                 eprintln!("cel box offload: {n}");
             }
+            let p = Any::of(&r)?;
             spend::admit(&p, "resume")?;
             let pid = r.provider_id.clone().unwrap_or_default();
             agentlife::resume(&p, &r, &pid, PURPOSE, false).await?
@@ -360,6 +366,8 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
         }
     };
     out.sandbox = Some(r.id.clone());
+    // Every later call goes to the provider, and the API, that made it.
+    let p = Any::of(&r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!("sandbox {} has no provider id", r.id);
     };

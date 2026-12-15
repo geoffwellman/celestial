@@ -1385,7 +1385,7 @@ pub async fn wake(id: &str, by: &str) -> Result<Receipt> {
     if r.caps.max_usd > 0.0 && crate::ledger::spent(id)? >= r.caps.max_usd {
         bail!("sandbox {id} is at its cap and stays stopped");
     }
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(&r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!("sandbox {id} has no provider id");
     };
@@ -1800,6 +1800,7 @@ mod tests {
                 env: Vec::new(),
                 ttl_secs: 0,
                 idle_secs: 0,
+                size: None,
             }))
             .unwrap();
         rt.block_on(p.stop(&pid)).unwrap();

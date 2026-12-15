@@ -100,19 +100,32 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
-/// The providers a pass looks at: those named by a receipt, plus
-/// `local-docker` when its socket exists, `daytona` when its key is
-/// configured, and `fake` when it is configured.
-fn providers(receipts: &[Receipt]) -> BTreeSet<String> {
-    let mut s: BTreeSet<String> = receipts.iter().map(|r| r.provider.clone()).collect();
+/// Where a receipt's sandbox lives: its provider, and on `daytona` the API
+/// that made it (`v0` for a receipt from before there was a choice); ""
+/// for a provider with one API.
+fn place(r: &Receipt) -> (String, String) {
+    let api = match r.provider.as_str() {
+        "daytona" => r.api.clone().unwrap_or_else(|| "v0".into()),
+        _ => String::new(),
+    };
+    (r.provider.clone(), api)
+}
+
+/// The providers a pass looks at, each Daytona API apart: those a receipt
+/// names, plus `local-docker` when its socket exists, each Daytona API
+/// whose key is configured, and `fake` when it is configured.
+fn providers(receipts: &[Receipt]) -> BTreeSet<(String, String)> {
+    let mut s: BTreeSet<(String, String)> = receipts.iter().map(place).collect();
     if crate::docker::socket_path().exists() {
-        s.insert("local-docker".into());
+        s.insert(("local-docker".into(), String::new()));
     }
-    if crate::daytona::configured() {
-        s.insert("daytona".into());
+    for api in crate::daytona::Api::ALL {
+        if crate::daytona::configured_api(api) {
+            s.insert(("daytona".into(), api.label().into()));
+        }
     }
     if std::env::var_os("CEL_SANDBOX_FAKE_DIR").is_some_and(|v| !v.is_empty()) {
-        s.insert("fake".into());
+        s.insert(("fake".into(), String::new()));
     }
     s
 }
@@ -142,8 +155,9 @@ pub async fn pass(opts: &Opts) -> Report {
         .collect();
     let now = util::now();
 
-    for name in providers(&receipts) {
-        let p = match Any::open(&name) {
+    for (name, api) in providers(&receipts) {
+        let at = (name.clone(), api.clone());
+        let p = match Any::open_at(&name, &api) {
             Ok(p) => p,
             Err(e) => {
                 rep.errors.push(e.0);
@@ -153,8 +167,13 @@ pub async fn pass(opts: &Opts) -> Report {
         let listing: Vec<Info> = match p.list().await {
             Ok(l) => l,
             Err(e) => {
+                let shown = if api.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} {api}")
+                };
                 rep.errors
-                    .push(format!("{e} - nothing on {name} was judged this pass"));
+                    .push(format!("{e} - nothing on {shown} was judged this pass"));
                 continue;
             }
         };
@@ -177,7 +196,7 @@ pub async fn pass(opts: &Opts) -> Report {
                 .cel_id
                 .as_deref()
                 .and_then(|c| receipt::load(c).ok())
-                .filter(|r| r.provider == name);
+                .filter(|r| place(r) == at);
             match rec {
                 Some(r) if r.state.live() => {}
                 // Still listed while the provider takes it down.
@@ -231,10 +250,7 @@ pub async fn pass(opts: &Opts) -> Report {
             }
         }
 
-        for r in receipts
-            .iter()
-            .filter(|r| r.provider == name && r.state.live())
-        {
+        for r in receipts.iter().filter(|r| place(r) == at && r.state.live()) {
             if let Err(e) = judge(&p, r, &listing, now, &mut rep).await {
                 rep.errors.push(format!("{}: {e}", r.id));
             }
@@ -736,7 +752,7 @@ pub async fn check_stopped(r: &Receipt) -> bool {
     else {
         return false;
     };
-    let Ok(p) = Any::open(&r.provider) else {
+    let Ok(p) = Any::of(r) else {
         return false;
     };
     match p.status(pid).await {

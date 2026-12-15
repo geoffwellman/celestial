@@ -193,6 +193,15 @@ pub struct Receipt {
     pub provider: String,
     #[serde(default)]
     pub provider_id: Option<String>,
+    /// The provider's API that made it, where a provider has more than one:
+    /// `v0` or `v2` on Daytona (none, from before v2, is v0). Every later
+    /// operation on the sandbox goes to that API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
+    /// The size it was made at, where its provider sets one at create
+    /// (Daytona v2): cores, memory guarantee and limit, disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::provider::Size>,
     /// `job` (dispatch) or `agent`.
     pub purpose: String,
     /// Who gets a job's result.
@@ -646,6 +655,8 @@ pub(crate) mod tests {
             workspace: "ws".into(),
             provider: "fake".into(),
             provider_id: None,
+            api: None,
+            size: None,
             purpose: "job".into(),
             requester: None,
             state: State::Creating,

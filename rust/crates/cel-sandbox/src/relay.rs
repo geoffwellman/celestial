@@ -719,7 +719,7 @@ async fn session_note(p: &Any, pid: &str) -> Option<SessionNote> {
 }
 
 async fn one(r: &Receipt, ready: &mut bool) -> Result<Moved> {
-    let p = Any::open(&r.provider)?;
+    let p = Any::of(r)?;
     let Some(pid) = r.provider_id.clone() else {
         bail!("sandbox {} has no provider id yet", r.id);
     };
