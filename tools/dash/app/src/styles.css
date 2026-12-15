@@ -3160,12 +3160,11 @@ main a:hover {
   padding-top: 0;
 }
 
+/* a row's title wraps rather than clipping: a clipped title can't be read, and its urgent prefix is the point */
 .home-card .rows > li > :first-child:not([data-slot="button"]) {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .home-card .rows > li > .meta {
