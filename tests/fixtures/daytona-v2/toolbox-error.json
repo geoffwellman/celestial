@@ -1,0 +1,6 @@
+{
+  "code": "string",
+  "message": "string",
+  "source": "string",
+  "trace_id": "string"
+}

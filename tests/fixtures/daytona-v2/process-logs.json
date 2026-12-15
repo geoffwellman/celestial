@@ -1,0 +1,14 @@
+{
+  "eof": true,
+  "firstAvailableCursor": "string",
+  "frames": [
+    {
+      "channel": "string",
+      "cursor": "string",
+      "data": "string",
+      "timestamp": 0
+    }
+  ],
+  "nextCursor": "string",
+  "truncatedHead": true
+}

@@ -155,7 +155,7 @@ test_d_every_provider_seam_points_at_loopback() {
   _iso_fence_on || return 1
   local s v bad=""
   for s in CEL_SUB_ANTHROPIC_URL CEL_SUB_CODEX_URL CEL_SUB_OPENCODE_URL CEL_CPA_GATEWAY_URL \
-           CEL_EFFECTS_REGISTRY CEL_WATCHDOG_REPO_URL DAYTONA_API_URL ANTHROPIC_BASE_URL OPENAI_BASE_URL; do
+           CEL_EFFECTS_REGISTRY CEL_WATCHDOG_REPO_URL DAYTONA_API_URL DAYTONA_V2_API_URL ANTHROPIC_BASE_URL OPENAI_BASE_URL; do
     v="${!s:-}"
     [[ "$v" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$) ]] || bad+=" $s=${v:-unset}"
   done

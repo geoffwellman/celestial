@@ -117,7 +117,7 @@ The provider and forge credentials (`_SUITE_PROVIDER_NAMES`, and any name ending
 in `_API_KEY`, `_API_TOKEN`, `_AUTH_TOKEN`, `_TOKEN`, `_SECRET`, `_PASSWORD`) are
 removed from the environment before any test starts. Each provider URL seam a
 library reads from the environment (`CEL_SUB_*_URL`, `CEL_CPA_GATEWAY_URL`,
-`CEL_EFFECTS_REGISTRY`, `CEL_WATCHDOG_REPO_URL`, `DAYTONA_API_URL`,
+`CEL_EFFECTS_REGISTRY`, `CEL_WATCHDOG_REPO_URL`, `DAYTONA_API_URL`, `DAYTONA_V2_API_URL`,
 `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) is set to `http://127.0.0.1:9`. A test
 that wants a stub sets its own value.
 

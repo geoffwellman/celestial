@@ -1,0 +1,14 @@
+{
+  "id": "string",
+  "lifecycle_policy": {
+    "idle_expiry_seconds": 0,
+    "idle_timeout_at": "2019-08-24T14:15:22Z",
+    "last_activity_at": "2019-08-24T14:15:22Z",
+    "last_activity_source": "string",
+    "on_idle_timeout": null,
+    "on_timeout": null,
+    "timeout_at": "2019-08-24T14:15:22Z",
+    "timeout_seconds": 0,
+    "wake_on_request": true
+  }
+}
