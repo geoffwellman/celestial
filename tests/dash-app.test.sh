@@ -564,7 +564,7 @@ test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   [ -f "${0%/*}/backlog-fails" ] && exit 1
-  case " $* " in *" --done "*) printf '[]'; exit 0 ;; esac
+  case " $* " in *" --done "*|*" --archived "*) printf '[]'; exit 0 ;; esac
   printf '%s' '[{"id":"b9","product":"gadget","title":"g","rank":1,"status":"ready","prs":[]},{"id":"b2","product":"widget","title":"two","rank":2,"status":"proposed"},{"id":"b1","product":"widget","title":"one","rank":1,"status":"building","prs":[{"repo":"widget","number":7,"url":null},{"repo":"widget","number":8,"url":null}]}]'
   exit 0
 fi
@@ -615,7 +615,7 @@ test_dash_app_shell_feed_counts_what_the_screens_show_and_null_when_unread() {
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   [ -f "${0%/*}/backlog-fails" ] && exit 1
-  case " $* " in *" --done "*) printf '[]'; exit 0 ;; esac
+  case " $* " in *" --done "*|*" --archived "*) printf '[]'; exit 0 ;; esac
   printf '%s' '[{"id":"b1","product":"widget","title":"one","rank":1,"status":"building"},{"id":"b2","product":"widget","title":"two","rank":2,"status":"proposed"},{"id":"b3","product":"widget","title":"three","rank":3,"status":"accepted"}]'
   exit 0
 fi
