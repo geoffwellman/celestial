@@ -52,7 +52,7 @@ test("a product's page opens on Overview: what waits on the owner, building now 
   await openProduct("alpha/widget")
   expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
   const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
-  expect(within(needs).getByRole("link", { name: "widget#31: migration renames a column" })).toBeInTheDocument()
+  expect(await within(needs).findByRole("link", { name: "widget#31: migration renames a column" })).toBeInTheDocument()
   expect(within(needs).queryByText("Pick a release name")).toBeNull()
   expect(await screen.findByText(/Sign-in remembers the last workspace/)).toBeInTheDocument()
   expect(screen.getByRole("heading", { name: "Ready to land" }).closest("section")).toHaveTextContent("widget#7 Add the widget")

@@ -406,7 +406,7 @@ test("add, connect, unmatched and remove from the canvas each change the YAML as
   await user.click(within(screen.getByRole("dialog", { name: "Step Intake" })).getByRole("button", { name: "Close" }))
   want = want.replace("    unmatched: ask\n", "    unmatched: park\n")
   expect(await yamlNow(user)).toBe(want)
-  expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument()
+  await waitFor(() => expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument())
   // remove a rule, then a step two rules went to
   await user.click(item(/^From Review, if scope_drift/))
   await user.click(within(screen.getByRole("dialog", { name: "A rule of Review, to ask" })).getByRole("button", { name: "Remove this rule" }))
