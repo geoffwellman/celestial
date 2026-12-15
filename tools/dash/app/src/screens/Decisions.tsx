@@ -8,19 +8,22 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
+import { Input } from "@ui-sdk/react/input"
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
+import { useHome } from "../api"
 import { useListKeys } from "../listDetail"
+import { keysAreTaken } from "../shortcuts"
 import {
-  GROUPINGS,
   choiceOf,
-  columnsOf,
   effectOf,
   entriesOf,
   groupAnswer,
   groupOf,
   happenedOf,
   noticeLabel,
+  productOf,
   send,
   urgencyOf,
   useDecisions,
@@ -29,11 +32,19 @@ import {
   type Decision,
   type Entry,
 } from "../decisions"
-import { age, clock, plural } from "../format"
+import { age, clock } from "../format"
 import { Link, hrefFor, useLocation } from "../router"
 
-type Filter = "all" | "blocking" | "wait"
-type View = "list" | "board"
+// The Inbox's tabs: what needs a choice, what only the owner can do, what he put off, and the routine notices.
+type Tab = "asks" | "todos" | "deferred" | "notices"
+const TABS: { value: Tab; label: string; heading: string }[] = [
+  { value: "asks", label: "Asks", heading: "Waiting on you" },
+  { value: "todos", label: "To-dos", heading: "To-dos waiting on you" },
+  { value: "deferred", label: "Deferred", heading: "Put off until later" },
+  { value: "notices", label: "Notices", heading: "Routine notices" },
+]
+// the age filter: how old a card is, from when it was asked (or came back)
+type Older = "any" | "7" | "14"
 // the names a `?group=` filter's groups go by in the words the screen shows
 const GROUP_LABELS: Record<string, string> = { "checkpoint-labels": "risk checks" }
 
@@ -45,27 +56,11 @@ interface Draft {
   choice?: { n: number; label: string } | null
   words?: string
   open?: boolean
+  // the "put it off until" choices are open
+  defer?: boolean
   error?: string
 }
-const working = (d: Draft | undefined) => !!d && (!!d.open || !!d.words || !!d.error)
-
-const VIEW_KEY = "cel-app-decisions-view"
-// the classic board's key, so both pages remember one grouping
-const BY_KEY = "cel-ny-board"
-const stored = (key: string) => {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-const store = (key: string, value: string) => {
-  try {
-    localStorage.setItem(key, value)
-  } catch {
-    /* a browser that keeps nothing still works, it just forgets */
-  }
-}
+const working = (d: Draft | undefined) => !!d && (!!d.open || !!d.defer || !!d.words || !!d.error)
 
 const URL_RE = /https?:\/\/[^\s<>"']+/g
 function Linked({ text }: { text: string }) {
@@ -84,18 +79,31 @@ function Linked({ text }: { text: string }) {
   return <>{parts}</>
 }
 
+// A suggested action's `commands` stand out as code, to copy
+function Code({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) =>
+        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? <code key={i}>{part.slice(1, -1)}</code> : <Linked key={i} text={part} />,
+      )}
+    </>
+  )
+}
+
 const route = (d: Decision) =>
   d.route && d.route.people.length ? `${d.route.role}${d.route.product ? ` for ${d.route.product}` : ""} (${d.route.people.join(", ")})` : ""
 
 function Meta({ d, ws, extra }: { d: Decision; ws: string; extra?: string }) {
-  return <>{[ws === "all" ? d.workspace : "", d.asker ?? "", age(d.age_secs), extra ?? ""].filter(Boolean).join(" · ")}</>
+  // a card that came back is new: its age runs from the return, and when it was first asked stays beside it
+  const back = d.returned ? `back; first asked ${age(d.asked_secs)} ago` : ""
+  return <>{[ws === "all" ? d.workspace : "", d.asker ?? "", age(d.age_secs), back, extra ?? ""].filter(Boolean).join(" · ")}</>
 }
 
 function Dot({ d }: { d: Decision }) {
   return <span className="dot" data-urgency={d.routine ? "routine" : urgencyOf(d)} aria-hidden="true" />
 }
 
-function EntryLine({ e, ws }: { e: Entry; ws: string }) {
+function EntryLine({ e, ws, back }: { e: Entry; ws: string; back?: boolean }) {
   const d = e.lead
   return (
     <>
@@ -103,7 +111,7 @@ function EntryLine({ e, ws }: { e: Entry; ws: string }) {
       <span className="line">
         <span className="title">{d.title}</span>
         <span className="meta">
-          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : d.routine ? noticeLabel(d.notice) : d.todo ? "to-do" : ""} />
+          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : back && d.deferred_back ? `back ${d.deferred_back}` : d.routine ? noticeLabel(d.notice) : d.todo ? "to-do" : ""} />
         </span>
       </span>
     </>
@@ -155,6 +163,82 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   const drop = (why: string) => answer(entry, each((m) => ({ id: m.id, action: "drop", value: why })), "Withdrawn")
   const todo = (outcome: TodoOutcome, verb: string, value?: string) =>
     answer(entry, each((m) => ({ id: m.id, action: "todo", outcome, ...(value ? { value } : {}) })), verb)
+  // put off until later, tomorrow, next-week, an exact time or the day a PR lands: cel decide defer
+  const putOff = (until: string, verb: string) => answer(entry, each((m) => ({ id: m.id, action: "defer", value: until })), verb)
+  // the recommendation in one move: a lone card takes its asker's own (cel decide answer --recommended); a group
+  // answers each member with the label the lead recommends, and stays put when one of them has no such option
+  const goRecommended = () => {
+    if (!rec || blocked || d.todo || d.routine) return
+    if (entry.members.length === 1) return answer(entry, [{ id: d.id, action: "recommended" }], "Answered with the recommendation")
+    const g = groupAnswer(entry, rec.label)
+    if (!g.unsure.length) return answer(entry, g.bodies, "Answered with the recommendation")
+  }
+  // 1-9 answer at once with that option
+  const pickNumber = (n: number) => {
+    const o = d.options[n - 1]
+    if (!o || blocked || d.todo || d.routine) return
+    if (entry.members.length === 1) return answer(entry, [{ id: d.id, action: "answer", option: n, label: o.label }], "Answered")
+    const g = groupAnswer(entry, o.label)
+    if (!g.unsure.length) return answer(entry, g.bodies, "Answered")
+  }
+  // x: not for me. An ask is withdrawn as not the owner's; a to-do asks for the reason first
+  const notForMe = () => {
+    if (blocked) return
+    if (d.todo) edit({ ...draft, open: true, defer: false })
+    else return drop("not for me")
+  }
+  // R, D, X and 1-9, on the card that is open; "g" then a letter is a page key, never these
+  const keys = useRef({ goRecommended, pickNumber, notForMe, edit, draft, blocked })
+  keys.current = { goRecommended, pickNumber, notForMe, edit, draft, blocked }
+  useEffect(() => {
+    let armed = 0
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || keysAreTaken(event.target)) return
+      if (event.key === "g") armed = Date.now()
+      if (Date.now() - armed < 1000 && event.key !== "g") return
+      const k = keys.current
+      const key = event.key.toLowerCase()
+      if (key === "r") void k.goRecommended()
+      else if (key === "d" && !k.blocked) k.edit({ ...k.draft, defer: !k.draft.defer, open: false })
+      else if (key === "x") void k.notForMe()
+      else if (/^[1-9]$/.test(event.key)) void k.pickNumber(Number(event.key))
+      else return
+      event.preventDefault()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
+  const [exact, setExact] = useState("")
+  const deferPanel = draft.defer && (
+    <div className="words defer" role="group" aria-label="Put it off until">
+      <div className="actions">
+        <Button disabled={blocked} onClick={() => putOff("later", "Put off for 3 hours")}>
+          In 3 hours
+        </Button>
+        <Button disabled={blocked} onClick={() => putOff("tomorrow", "Put off until tomorrow at 09:00")}>
+          Tomorrow, 09:00
+        </Button>
+        <Button disabled={blocked} onClick={() => putOff("next-week", "Put off until Monday at 09:00")}>
+          Next week, Monday 09:00
+        </Button>
+        {(d.prs ?? []).map((p) => (
+          <Button key={p.ref} disabled={blocked} onClick={() => putOff(`landed:${p.ref}`, `Put off until ${p.ref} lands`)}>
+            When {p.ref} lands
+          </Button>
+        ))}
+      </div>
+      <Field>
+        <FieldLabel>Or at a time</FieldLabel>
+        <Input type="datetime-local" value={exact} onValueChange={(value) => setExact(value)} />
+      </Field>
+      <div className="actions">
+        <Button disabled={blocked || !exact} onClick={() => putOff(exact, `Put off until ${exact.replace("T", " ")}`)}>
+          Put off until then
+        </Button>
+        <Button onClick={() => edit({ ...draft, defer: false })}>Close</Button>
+      </div>
+    </div>
+  )
 
   return (
     <section className="card" aria-label="Selected decision" ref={cardRef} data-gone={gone || undefined}>
@@ -169,6 +253,11 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
         {d.todo && (
           <span className="tag" data-kind="todo">
             to-do
+          </span>
+        )}
+        {d.deferred && (
+          <span className="tag" data-kind="deferred">
+            put off
           </span>
         )}
         <span className="tag" data-urgency={d.routine ? "routine" : urgencyOf(d)}>
@@ -195,6 +284,11 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
         </Button>
       </header>
       <h2>{d.title}</h2>
+      {d.deferred && (
+        <p className="deferred-note">
+          Put off until {d.deferred_back}.{d.deferred_why ? ` ${d.deferred_why}.` : ""} It comes back to Asks then; you can still answer it now.
+        </p>
+      )}
       {others.length > 0 && (
         <p className="also">Also asks the same: {others.map((m) => `${m.title} (${m.asker ?? m.workspace})`).join("; ")}</p>
       )}
@@ -233,8 +327,14 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
       {d.todo ? (
         <div className="todo">
           <div className="part">
-            <h3>What to do</h3>
-            <p className="question">{d.action || d.title}</p>
+            <h3>Why only you can do this</h3>
+            <p>{happened ? <Linked text={happened} /> : "Nothing else was said."}</p>
+          </div>
+          <div className="part">
+            <h3>Suggested action</h3>
+            <p className="question">
+              <Code text={d.action || d.title} />
+            </p>
             {d.link && (
               <p>
                 <Linked text={d.link} />
@@ -247,21 +347,20 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
             </p>
           )}
           <div className="actions">
-            <Button
-              className="primary"
-              disabled={blocked}
-              data-agent-confirm={`Records that you made it a task of yours; ${d.asker ?? "the asker"} is told`}
-              onClick={() => todo("task", "Made a task")}
-            >
-              Make a task
-            </Button>
-            <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open })}>
-              Not for me
-            </Button>
             <Button disabled={blocked} data-agent-confirm={`Records it as done; ${d.asker ?? "the asker"} is told`} onClick={() => todo("done", "Done")}>
-              Already done
+              Done
+            </Button>
+            <Button disabled={blocked} data-agent-confirm={`Makes a task of it; ${d.asker ?? "the asker"} is told`} onClick={() => todo("task", "Made a task")}>
+              Make it a task
+            </Button>
+            <Button disabled={blocked} aria-keyshortcuts="d" aria-expanded={!!draft.defer} onClick={() => edit({ ...draft, defer: !draft.defer, open: false })}>
+              Later <kbd aria-hidden="true">D</kbd>
+            </Button>
+            <Button disabled={blocked && !draft.open} aria-keyshortcuts="x" aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open, defer: false })}>
+              Not for me <kbd aria-hidden="true">X</kbd>
             </Button>
           </div>
+          {deferPanel}
           {draft.open && (
             <div className="words">
               <Field>
@@ -310,6 +409,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
                   </Radio>
                   <div className="stack">
                     <FieldLabel>
+                      {i < 9 && <kbd className="num" aria-hidden="true">{i + 1}</kbd>}
                       {o.label}
                       {d.recommended === i + 1 && (
                         <>
@@ -353,7 +453,22 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           <Button type="submit" className="primary" disabled={blocked || !choice || unsure.length > 0} data-agent-confirm={confirm}>
             Choose this
           </Button>
-          <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open })}>
+          {rec && !d.routine && (
+            <Button
+              disabled={blocked}
+              aria-keyshortcuts="r"
+              data-agent-confirm={`Answers "${rec.label}", the recommendation; ${d.asker ?? "the asker"} is told`}
+              onClick={() => void goRecommended()}
+            >
+              Go with the recommendation <kbd aria-hidden="true">R</kbd>
+            </Button>
+          )}
+          {!d.routine && (
+            <Button disabled={blocked} aria-keyshortcuts="d" aria-expanded={!!draft.defer} onClick={() => edit({ ...draft, defer: !draft.defer, open: false })}>
+              Later <kbd aria-hidden="true">D</kbd>
+            </Button>
+          )}
+          <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open, defer: false })}>
             In my own words
           </Button>
           <Button disabled={blocked} data-agent-confirm={`Withdraws this question as already done; ${d.asker ?? "the asker"} is told`} onClick={() => drop("already done")}>
@@ -362,7 +477,16 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           <Button disabled={blocked} data-agent-confirm={`Withdraws this question as no longer needed; ${d.asker ?? "the asker"} is told`} onClick={() => drop("no longer needed")}>
             No longer needed
           </Button>
+          <Button
+            disabled={blocked}
+            aria-keyshortcuts="x"
+            data-agent-confirm={`Withdraws this question as not for you; ${d.asker ?? "the asker"} is told`}
+            onClick={() => drop("not for me")}
+          >
+            Not for me <kbd aria-hidden="true">X</kbd>
+          </Button>
         </div>
+        {deferPanel}
         {draft.open && (
           <div className="words">
             <Field>
@@ -387,21 +511,23 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   )
 }
 
-const FILTERS: Record<Filter, (e: Entry) => boolean> = {
-  all: () => true,
-  blocking: (e) => urgencyOf(e.lead) !== "wait",
-  wait: (e) => urgencyOf(e.lead) === "wait",
+const OLDER: Record<Older, { label: string; secs: number }> = {
+  any: { label: "Any age", secs: 0 },
+  "7": { label: "Over 7 days", secs: 7 * 86400 },
+  "14": { label: "Over 14 days", secs: 14 * 86400 },
 }
+const ALL = "all"
 
 export function Decisions({ ws }: { ws: string }) {
   const feed = useDecisions(ws)
-  const [filter, setFilter] = useState<Filter>("all")
-  const [view, setView] = useState<View>(() => (stored(VIEW_KEY) === "board" ? "board" : "list"))
-  const [by, setBy] = useState(() => {
-    const v = stored(BY_KEY)
-    return v && Object.hasOwn(GROUPINGS, v) ? v : "urgency"
+  const names = (useHome(ws).data?.products ?? []).map((p) => p.name)
+  const where = useLocation()
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = where.query.get("tab")
+    return TABS.some((x) => x.value === t) ? (t as Tab) : "asks"
   })
-  const [showRoutine, setShowRoutine] = useState(false)
+  const [older, setOlder] = useState<Older>("any")
+  const [product, setProduct] = useState(ALL)
   const [selected, setSelected] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   // closed from this page: gone at once, never "closed elsewhere"
@@ -414,34 +540,51 @@ export function Decisions({ ws }: { ws: string }) {
 
   const items = feed.data?.items ?? null
   const live = (items ?? []).filter((d) => !closed[d.id])
+  const putOff = (feed.data?.deferred ?? []).filter((d) => !closed[d.id])
   // `?group=<family>` shows only the cards whose group key is that family's (the rail's Risk count opens the risk checks)
-  const group = useLocation().query.get("group")
-  const waiting = entriesOf(live.filter((d) => !d.routine && (!group || (d.group_key ?? "").startsWith(`${group}:`))), apart)
-  const routine = group ? [] : entriesOf(live.filter((d) => d.routine), apart)
-  const shown = waiting.filter(FILTERS[filter])
-  const visible = showRoutine ? [...shown, ...routine] : shown
-  const liveKeys = new Set([...waiting, ...routine].map((e) => e.key))
+  const group = where.query.get("group")
+  const inGroup = (d: Decision) => !group || (d.group_key ?? "").startsWith(`${group}:`)
+  const products = [...new Set([...live, ...putOff].map((d) => productOf(d, names)).filter(Boolean))].sort()
+  const keep = (d: Decision) =>
+    inGroup(d) && (product === ALL || productOf(d, names) === product) && (d.age_secs ?? 0) >= OLDER[older].secs
+  // the cards of each tab, before the filters and after (what it lists); a tab counts what it lists - cards
+  // one answer settles (a group) count once - before the filters
+  const sets: Record<Tab, Decision[]> = {
+    asks: live.filter((d) => !d.routine && !d.todo && inGroup(d)),
+    todos: live.filter((d) => !d.routine && d.todo && inGroup(d)),
+    deferred: putOff.filter(inGroup),
+    notices: group ? [] : live.filter((d) => d.routine),
+  }
+  const lists = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value].filter(keep), apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
+  const all = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value], apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
+  const counts = Object.fromEntries(TABS.map((t) => [t.value, all[t.value].length])) as Record<Tab, number>
+  const visible = lists[tab]
+  const every = TABS.flatMap((t) => all[t.value])
+  const liveKeys = new Set(every.map((e) => e.key))
   const kept = selected && !liveKeys.has(selected) ? known.current.get(selected) : undefined
   const gone = kept && working(drafts[kept.key]) && !kept.members.every((m) => closed[m.id]) ? kept : undefined
   const current = gone ?? visible.find((e) => e.key === selected) ?? visible[0]
   const index = current ? visible.indexOf(current) : -1
 
   useEffect(() => {
-    for (const e of [...waiting, ...routine]) known.current.set(e.key, e)
+    for (const e of every) known.current.set(e.key, e)
   })
 
-  // a link to one card (a run's banner): that card, once the feed has it
-  const asked = useLocation().query.get("card")
+  // a link to one card (a run's banner): that card, in the tab that holds it, once the feed has it
+  const asked = where.query.get("card")
   const opened = useRef<string | null>(null)
-  const linked = asked ? [...waiting, ...routine].find((e) => e.members.some((m) => m.id === asked)) : undefined
+  const linkedTab = TABS.find((t) => sets[t.value].some((d) => d.id === asked))?.value
+  const linked = asked ? every.find((e) => e.members.some((m) => m.id === asked)) : undefined
   useEffect(() => {
     if (!asked || opened.current === asked || !items) return
     opened.current = asked
-    if (linked) {
+    if (linked && linkedTab) {
+      setTab(linkedTab)
+      setProduct(ALL)
+      setOlder("any")
       setSelected(linked.key)
-      if (linked.lead.routine) setShowRoutine(true)
     }
-  }, [asked, items, linked])
+  }, [asked, items, linked, linkedTab])
 
   const move = (delta: number, wrap: boolean) => {
     if (!visible.length) return
@@ -452,7 +595,7 @@ export function Decisions({ ws }: { ws: string }) {
     setSelected(visible[to].key)
   }
 
-  useListKeys({ root, values: view === "list" ? visible.map((e) => e.key) : [], value: current?.key ?? null, select: setSelected })
+  useListKeys({ root, values: visible.map((e) => e.key), value: current?.key ?? null, select: setSelected })
 
   const edit = (key: string) => (next: Draft) => {
     setSelected(key)
@@ -493,9 +636,15 @@ export function Decisions({ ws }: { ws: string }) {
   if (feed.data?.unavailable.length && items) lines.push(`Decisions could not be read just now; this is the list from ${clock(feed.data.at)}.`)
   if (asked && items && !linked) lines.push(`Card ${asked} is not waiting on you any more: it was answered or closed.`)
 
-  const notices = routine.flatMap((e) => e.members)
+  const notices = sets.notices
   const kinds = new Map<string, number>()
   for (const d of notices) kinds.set(noticeLabel(d.notice), (kinds.get(noticeLabel(d.notice)) ?? 0) + 1)
+  const empty: Record<Tab, string> = {
+    asks: "No asks are waiting on you.",
+    todos: "No to-dos are waiting on you.",
+    deferred: "Nothing is put off.",
+    notices: "No routine notices.",
+  }
 
   const listOf = (name: string, entries: Entry[]) => (
     <Listbox
@@ -518,13 +667,13 @@ export function Decisions({ ws }: { ws: string }) {
     >
       {entries.map((e) => (
         <ListboxItem key={e.key} value={e.key} label={e.lead.title}>
-          <EntryLine e={e} ws={ws} />
+          <EntryLine e={e} ws={ws} back={tab === "deferred"} />
         </ListboxItem>
       ))}
     </Listbox>
   )
 
-  const body = () => {
+  const body = (t: (typeof TABS)[number]) => {
     if (!feed.data) return !feed.error && <p className="empty">Reading decisions.</p>
     if (!items)
       return (
@@ -532,84 +681,36 @@ export function Decisions({ ws }: { ws: string }) {
           {feed.data.loading.length ? "Reading decisions." : "Decisions could not be read, so what waits on you is unknown."}
         </p>
       )
-    if (!waiting.length && !routine.length && !gone) return <p className="empty">Nothing is waiting on you.</p>
-    if (view === "board") {
-      return (
-        <div className="board">
-          {columnsOf(visible, by).map((col) => (
-            <section key={col.key} className="column" aria-label={`${col.title} column`}>
-              <h3>
-                {col.title}
-                <span className="n">{col.entries.length}</span>
-              </h3>
-              {col.entries.map((e) => (
-                <article key={e.key} className="bcard">
-                  <EntryLine e={e} ws={ws} />
-                  <Button
-                    onClick={() => {
-                      setSelected(e.key)
-                      setView("list")
-                      store(VIEW_KEY, "list")
-                    }}
-                  >
-                    Answer <span className="vh">{e.lead.title}</span>
-                  </Button>
-                </article>
-              ))}
-            </section>
-          ))}
-        </div>
-      )
-    }
+    const entries = lists[t.value]
     return (
       <div className="inbox">
         <div className="queue-col">
           <h2 className="queue-head">
-            <span id="waiting-h">Waiting on you</span>
-            <span className="n">{shown.length}</span>
+            <span id={`${t.value}-h`}>{t.heading}</span>
+            <span className="n">{entries.length}</span>
           </h2>
-          {shown.length ? listOf("waiting-h", shown) : <p className="empty">{waiting.length ? "None of them matches this filter." : "Nothing is waiting on you."}</p>}
-          <div className="routine">
-            {notices.length ? (
-              <>
-                {!showRoutine && (
-                  <p className="meta">
-                    {plural(notices.length, "routine notice")} hidden:{" "}
-                    {[...kinds]
-                      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-                      .map(([k, n]) => `${n} ${k}`)
-                      .join(", ")}
-                  </p>
-                )}
-                <Button aria-expanded={showRoutine} onClick={() => setShowRoutine(!showRoutine)}>
-                  {showRoutine ? "Hide" : "Show"} routine notices ({notices.length})
-                </Button>
-                {showRoutine && (
-                  <>
-                    <h3 id="routine-h">Routine notices</h3>
-                    {listOf("routine-h", routine)}
-                  </>
-                )}
-              </>
-            ) : (
-              <p className="meta">No routine notices</p>
-            )}
-          </div>
+          {t.value === "notices" && notices.length > 0 && (
+            <p className="meta">
+              {[...kinds]
+                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                .map(([k, n]) => `${n} ${k}`)
+                .join(", ")}
+              . They ask nothing of you: close each in one click.
+            </p>
+          )}
+          {entries.length ? listOf(`${t.value}-h`, entries) : <p className="empty">{counts[t.value] ? "None of them matches these filters." : empty[t.value]}</p>}
         </div>
-        {current && (
+        {current && entries.includes(current) && (
           <Card
             key={current.key}
             entry={current}
             ws={ws}
             draft={drafts[current.key] ?? {}}
-            gone={current === gone}
-            position={current === gone ? "" : current.lead.routine ? "routine notice" : `${index + 1} of ${shown.length}`}
+            gone={false}
+            position={`${index + 1} of ${entries.length}`}
             edit={edit(current.key)}
             next={() => move(1, true)}
-            dismiss={() => {
-              setDrafts(({ [current.key]: _, ...rest }) => rest)
-              setSelected(null)
-            }}
+            dismiss={() => undefined}
             apart={() => {
               const key = groupOf(current.lead)
               if (!key) return
@@ -625,6 +726,25 @@ export function Decisions({ ws }: { ws: string }) {
             cardRef={card}
           />
         )}
+        {gone && tab !== "deferred" && (
+          <Card
+            key={`gone-${gone.key}`}
+            entry={gone}
+            ws={ws}
+            draft={drafts[gone.key] ?? {}}
+            gone
+            position=""
+            edit={edit(gone.key)}
+            next={() => move(1, true)}
+            dismiss={() => {
+              setDrafts(({ [gone.key]: _, ...rest }) => rest)
+              setSelected(null)
+            }}
+            apart={() => undefined}
+            answer={answer}
+            cardRef={card}
+          />
+        )}
       </div>
     )
   }
@@ -632,62 +752,46 @@ export function Decisions({ ws }: { ws: string }) {
   return (
     <div className="screen decisions" ref={root}>
       <header className="screen-head">
-        <h1 tabIndex={-1}>Decisions</h1>
+        <h1 tabIndex={-1}>Inbox</h1>
         <p>
-          One at a time. Each card says what happened, the choice, what each option does, the recommendation, and what happens if you
-          ignore it; a to-do says what only you can do, to make a task of, pass back as not for you, or mark done. j and k move, Enter
-          chooses.
+          One at a time. An ask says what happened, the choice, what each option does, the recommendation, and what happens if you ignore
+          it. R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option, and the next card opens at once. j and k
+          move.
           {feed.data && ` Updated ${clock(feed.data.at)}.`}
         </p>
       </header>
       {group && (
         <p className="filter">
-          Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/decisions", ws)}>Show every decision</Link>
+          Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/decisions", ws)}>Show everything in the Inbox</Link>
         </p>
       )}
       <div className="toolbar">
-        <SegmentedControl aria-label="Show decisions" value={filter} onValueChange={(v) => setFilter((v as Filter) ?? "all")}>
-          <SegmentedControlIndicator />
-          <SegmentedControlItem value="all">All</SegmentedControlItem>
-          <SegmentedControlItem value="blocking">Blocking work</SegmentedControlItem>
-          <SegmentedControlItem value="wait">Can wait</SegmentedControlItem>
-        </SegmentedControl>
-        <SegmentedControl
-          aria-label="View"
-          value={view}
-          onValueChange={(v) => {
-            const next = v === "board" ? "board" : "list"
-            setView(next)
-            store(VIEW_KEY, next)
-          }}
+        <Select
+          items={[{ value: ALL, label: "All products" }, ...products.map((p) => ({ value: p, label: p }))]}
+          value={product}
+          onValueChange={(value) => setProduct(value ?? ALL)}
         >
+          <SelectLabel>Product</SelectLabel>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All products</SelectItem>
+            {products.map((p) => (
+              <SelectItem key={p} value={p}>
+                {p}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <SegmentedControl aria-label="Age" value={older} onValueChange={(v) => setOlder((v as Older) ?? "any")}>
           <SegmentedControlIndicator />
-          <SegmentedControlItem value="list">List</SegmentedControlItem>
-          <SegmentedControlItem value="board">Board</SegmentedControlItem>
+          {(Object.keys(OLDER) as Older[]).map((k) => (
+            <SegmentedControlItem key={k} value={k}>
+              {OLDER[k].label}
+            </SegmentedControlItem>
+          ))}
         </SegmentedControl>
-        {view === "board" && (
-          <Select
-            items={Object.entries(GROUPINGS).map(([value, g]) => ({ value, label: g.label }))}
-            value={by}
-            onValueChange={(value) => {
-              if (!value) return
-              setBy(value)
-              store(BY_KEY, value)
-            }}
-          >
-            <SelectLabel>Group by</SelectLabel>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {Object.entries(GROUPINGS).map(([value, g]) => (
-                <SelectItem key={value} value={value}>
-                  {g.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
       </div>
       <div role="status" className="notice">
         {lines.map((l) => (
@@ -695,7 +799,27 @@ export function Decisions({ ws }: { ws: string }) {
         ))}
         {said && <p>{said}</p>}
       </div>
-      {body()}
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          if (!next) return
+          setTab(next as Tab)
+          setSelected(null)
+        }}
+      >
+        <TabsList aria-label="Inbox views">
+          {TABS.map((t) => (
+            <TabsTab key={t.value} value={t.value}>
+              {t.label} <span className="n">{feed.data && items ? counts[t.value] : "?"}</span>
+            </TabsTab>
+          ))}
+        </TabsList>
+        {TABS.map((t) => (
+          <TabsPanel key={t.value} value={t.value}>
+            {tab === t.value && body(t)}
+          </TabsPanel>
+        ))}
+      </Tabs>
     </div>
   )
 }

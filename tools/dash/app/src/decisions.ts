@@ -28,6 +28,13 @@ export interface Decision {
   title: string
   asker?: string
   age_secs?: number
+  // when it was first asked, in seconds ago: age_secs runs from its return when it was put off and came back
+  asked_secs?: number
+  returned?: string
+  // put off by the owner (cel decide defer): in the Deferred tab, with when it returns and why
+  deferred?: boolean
+  deferred_back?: string
+  deferred_why?: string
   options: DecisionOption[]
   recommended?: number | null
   context?: string
@@ -53,6 +60,7 @@ export interface Decision {
 export interface DecisionsFeed {
   at: string
   items: Decision[] | null
+  deferred?: Decision[]
   loading: string[]
   unavailable: string[]
 }
@@ -88,10 +96,11 @@ export const groupOf = (d: Decision): string =>
 
 // A group the owner chose to answer one by one (`apart`, by groupOf) is its
 // members, each its own entry.
-export function entriesOf(items: Decision[], apart: ReadonlySet<string> = new Set()): Entry[] {
+// `ranked` false keeps the order given: the Deferred tab lists what comes back soonest first, as cel gives it.
+export function entriesOf(items: Decision[], apart: ReadonlySet<string> = new Set(), ranked = true): Entry[] {
   const out: Entry[] = []
   const groups = new Map<string, Entry>()
-  for (const d of [...items].sort(byRank)) {
+  for (const d of ranked ? [...items].sort(byRank) : items) {
     const g = groupOf(d)
     const key = g && !apart.has(g) ? g : ""
     const group = key ? groups.get(key) : undefined
@@ -119,6 +128,14 @@ export function groupAnswer(entry: Entry, label: string) {
     else unsure.push(m)
   }
   return { bodies, unsure }
+}
+
+// The product a card is about: the one its route names, else the longest product name its asker is called after
+// (`widget-orch`, `widget-lead`, `widget-docs` are widget's). "" when it names none.
+export function productOf(d: Decision, names: readonly string[]): string {
+  if (d.route?.product) return d.route.product
+  const asker = d.asker ?? ""
+  return [...names].sort((a, b) => b.length - a.length).find((n) => asker === n || asker.startsWith(`${n}-`)) ?? ""
 }
 
 export const happenedOf = (d: Decision) => d.happened || d.context || ""
@@ -241,6 +258,9 @@ export type TodoOutcome = "task" | "not_for_me" | "done"
 export type Answer =
   | { id: string; action: "answer"; option: number; label: string }
   | { id: string; action: "answer" | "drop"; value: string }
+  // "go with the recommendation"; or put off until later, tomorrow, next-week, a time or landed:<repo>#<n>
+  | { id: string; action: "recommended" }
+  | { id: string; action: "defer"; value: string }
   | { id: string; action: "todo"; outcome: TodoOutcome; value?: string }
 
 // The classic panel's one guarded route: POST /api/decide with the page's

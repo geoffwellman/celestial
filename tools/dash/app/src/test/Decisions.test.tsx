@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { DecisionsFeed } from "../decisions"
-import { decisionList, decisionsFeed, home, shellFeed } from "./fixture"
+import { decisionList, decisionsFeed, home, runsFeed, shellFeed, sharedFeed } from "./fixture"
 
 let approve = false
 const agent = createAgent({ allow: (step) => !step.confirm || approve })
@@ -81,10 +81,12 @@ test("a card with every new field reads as the mock: what happened, the choice, 
   expect(split).toHaveAccessibleDescription("Implement runs again; two PRs.")
   expect(within(c).getByRole("radio", { name: "Merge as it is" })).toHaveAccessibleDescription("Lands now; the 06:00 report fails until fixed.")
   expect(c).toHaveTextContent("If you ignore it:Nothing merges; this comes back tomorrow at 09:00.")
-  for (const name of ["Choose this", "In my own words", "Already done", "No longer needed", "Next"]) {
+  for (const name of ["Choose this", "Go with the recommendation", "Later", "In my own words", "Already done", "No longer needed", "Not for me", "Next"]) {
     expect(within(c).getByRole("button", { name })).toBeEnabled()
   }
-  expect(screen.getByText("1 routine notice hidden: 1 landed")).toBeInTheDocument()
+  // the routine notice is in its own tab, never among the asks
+  expect(screen.getByRole("tab", { name: "Notices 1" })).toBeInTheDocument()
+  expect(screen.getByRole("tab", { name: "Asks 3" })).toHaveAttribute("aria-selected", "true")
 })
 
 test("an older record falls back: context for what happened, the title for the choice, tradeoffs for effects", async () => {
@@ -135,9 +137,10 @@ test("asks from two askers, or a question and a notice, on one key stay apart", 
   feed = decisionsFeed({ items: [ask("3001", "widget-orch"), ask("3002", "gadget-orch"), ask("3003", "cel-sandbox", true)] })
   await open()
   expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
-  await user.click(screen.getByRole("button", { name: "Show routine notices (1)" }))
+  await user.click(screen.getByRole("tab", { name: "Notices 1" }))
   const notices = within(screen.getByRole("listbox", { name: "Routine notices" })).getAllByRole("option")
   expect(notices.map((o) => o.querySelector(".title")!.textContent)).toEqual(["cel-sandbox notice 3003"])
+  await user.click(screen.getByRole("tab", { name: "Asks 2" }))
   expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
 })
 
@@ -171,6 +174,8 @@ test.each([
   feed = grouped(members)
   await open()
   expect(entries()).toEqual(["ask 2001"])
+  // the tab counts what it lists: a group is one ask until it is split
+  expect(screen.getByRole("tab", { name: "Asks 1" })).toBeInTheDocument()
   expect(card()).toHaveTextContent(reason)
   const choose = within(card()).getByRole("button", { name: "Choose this" })
   expect(choose).toBeDisabled()
@@ -179,6 +184,7 @@ test.each([
 
   await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
   expect(entries()).toEqual(members.map((m) => `ask ${m.id}`))
+  expect(screen.getByRole("tab", { name: `Asks ${members.length}` })).toBeInTheDocument()
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("ask 2001")
   expect(card()).not.toHaveTextContent("Also asks the same")
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
@@ -278,27 +284,35 @@ test("the server refusing a moved option is shown, not success", async () => {
   expect(screen.queryByText(/^Answered:/)).toBeNull()
 })
 
-test("filters: blocking work and can wait", async () => {
+test("the age filter keeps the cards older than 7 or 14 days, and the product filter one product's", async () => {
   const user = userEvent.setup()
-  await open()
-  await user.click(screen.getByRole("radio", { name: "Blocking work" }))
-  expect(entries()).toEqual(["widget#31: migration renames a column", "widget: react 20 upgrade"])
-  expect(card()).toHaveTextContent("1 of 2")
-  await user.click(screen.getByRole("radio", { name: "Can wait" }))
+  const items = decisionList()
+  items[1] = { ...items[1], age_secs: 15 * 86400 }
+  items[2] = { ...items[2], age_secs: 9 * 86400 }
+  feed = decisionsFeed({ items })
+  history.replaceState(null, "", "/decisions")
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Waiting on you" })
+  await user.click(screen.getByRole("radio", { name: "Over 7 days" }))
+  expect(entries()).toEqual(["widget: react 20 upgrade", "Pick a release name"])
+  await user.click(screen.getByRole("radio", { name: "Over 14 days" }))
   expect(entries()).toEqual(["Pick a release name"])
-  expect(card()).toHaveTextContent("1 of 1")
-  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
+  await user.click(screen.getByRole("radio", { name: "Any age" }))
+  expect(entries()).toHaveLength(3)
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "widget" }))
+  expect(entries()).toEqual(["widget#31: migration renames a column", "widget: react 20 upgrade"])
 })
 
-test("routine notices stay out of the count and show on request", async () => {
+test("routine notices stay out of the asks and the Asks count; the Notices tab lists them", async () => {
   const user = userEvent.setup()
   await open()
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
-  await user.click(screen.getByRole("button", { name: "Show routine notices (1)" }))
+  expect(screen.getByRole("heading", { name: /Waiting on you/ })).toHaveTextContent("3")
+  await user.click(screen.getByRole("tab", { name: "Notices 1" }))
   const routine = screen.getByRole("listbox", { name: "Routine notices" })
   expect(within(routine).getByRole("option")).toHaveTextContent("widget#30 landed")
-  expect(screen.getByRole("heading", { name: /Waiting on you/ })).toHaveTextContent("3")
-  await user.click(screen.getByRole("button", { name: "Hide routine notices (1)" }))
+  await user.click(screen.getByRole("tab", { name: "Asks 3" }))
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
 })
 
@@ -311,53 +325,18 @@ test("a lead's answer to a voice talk is a routine notice that reads as a talk a
     ],
   })
   await open()
-  expect(screen.getByText("2 routine notices hidden: 1 landed, 1 talk answered")).toBeInTheDocument()
-  await user.click(screen.getByRole("button", { name: "Show routine notices (2)" }))
+  await user.click(screen.getByRole("tab", { name: "Notices 2" }))
+  expect(screen.getByText(/1 landed, 1 talk answered/)).toBeInTheDocument()
   const talk = within(screen.getByRole("listbox", { name: "Routine notices" })).getByRole("option", { name: /Talk 0a1b2c3d/ })
   expect(talk).toHaveTextContent("talk answered")
-  expect(screen.getByRole("heading", { name: /Waiting on you/ })).toHaveTextContent("3")
 })
 
 test("with no routine notices it says so", async () => {
+  const user = userEvent.setup()
   feed = decisionsFeed({ items: decisionList().filter((d) => !d.routine) })
   await open()
-  expect(screen.getByText("No routine notices")).toBeInTheDocument()
-  expect(screen.queryByRole("button", { name: /routine notices/ })).toBeNull()
-})
-
-test("the board groups the same decisions in columns, by urgency first, and remembers the choice", async () => {
-  const user = userEvent.setup()
-  await open()
-  await user.click(screen.getByRole("radio", { name: "Board" }))
-  const columns = () =>
-    screen.getAllByRole("region", { name: /column/ }).map((col) => [
-      col.querySelector("h3")!.textContent,
-      within(col).queryAllByRole("article").map((a) => a.querySelector(".title")!.textContent),
-    ])
-  expect(columns()).toEqual([
-    ["Urgent1", ["widget#31: migration renames a column"]],
-    ["Blocks work1", ["widget: react 20 upgrade"]],
-    ["Can wait1", ["Pick a release name"]],
-  ])
-  await user.click(screen.getByRole("combobox", { name: "Group by" }))
-  await user.click(await screen.findByRole("option", { name: "Asked by" }))
-  expect(columns()).toEqual([
-    ["widget-orch2", ["widget#31: migration renames a column", "widget: react 20 upgrade"]],
-    ["gadget-orch1", ["Pick a release name"]],
-  ])
-  await user.click(screen.getByRole("combobox", { name: "Group by" }))
-  await user.click(await screen.findByRole("option", { name: "Age" }))
-  expect(columns().map((c) => c[0])).toEqual(["Today2", "This week1", "Older0"])
-
-  cleanup()
-  render(<App />)
-  await screen.findAllByRole("region", { name: /column/ })
-  expect(screen.getByRole("radio", { name: "Board" })).toBeChecked()
-  expect(columns().map((c) => c[0])).toEqual(["Today2", "This week1", "Older0"])
-
-  await user.click(screen.getByRole("button", { name: "Answer Pick a release name" }))
-  expect(screen.getByRole("radio", { name: "List" })).toBeChecked()
-  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
+  await user.click(screen.getByRole("tab", { name: "Notices 0" }))
+  expect(screen.getByText("No routine notices.")).toBeInTheDocument()
 })
 
 test("Choose this posts the option number to /api/decide with the page's CSRF token", async () => {
@@ -393,7 +372,7 @@ test("Already done and No longer needed drop with their reason", async () => {
 // do instead, and its three answers - Make a task, Not for me (with a
 // reason), Already done - each posted as action "todo". The board's Kind
 // grouping keeps to-dos in their own column.
-test("an owner to-do reads as its own kind and is answered task, not for me or done", async () => {
+test("an owner to-do reads as its own kind and is answered not for me or done", async () => {
   const user = userEvent.setup()
   const todo = (id: string, title: string, extra: object = {}) => ({
     id,
@@ -420,34 +399,38 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
       decisionList()[1],
     ],
   })
-  const list = await open()
+  await open()
+  // to-dos are not asks: they have a tab of their own
+  expect(entries()).toEqual(["Pick a release name"])
+  await user.click(screen.getByRole("tab", { name: "To-dos 3" }))
+  const list = screen.getByRole("listbox", { name: "To-dos waiting on you" })
   const first = within(list).getAllByRole("option")[0]
   expect(first).toHaveTextContent("Do the three dashboard steps")
   expect(first).toHaveTextContent("to-do")
   const c = card()
   expect(within(c).getByText("to-do")).toBeInTheDocument()
   expect(within(c).getByText("blocking work")).toBeInTheDocument()
-  expect(c).toHaveTextContent("What happenedProduction payments need three steps")
-  expect(c).toHaveTextContent("What to doFinish the three steps in the payment dashboard")
+  expect(c).toHaveTextContent("Why only you can do thisProduction payments need three steps")
+  expect(c).toHaveTextContent("Suggested actionFinish the three steps in the payment dashboard")
   expect(within(c).getByRole("link", { name: "https://example.invalid/provider-steps" })).toHaveAttribute("href", "https://example.invalid/provider-steps")
   expect(within(c).queryByRole("radiogroup")).not.toBeInTheDocument()
   for (const name of ["Choose this", "In my own words", "No longer needed"]) {
     expect(within(c).queryByRole("button", { name })).not.toBeInTheDocument()
   }
-  for (const name of ["Make a task", "Not for me", "Already done"]) {
+  for (const name of ["Done", "Make it a task", "Later", "Not for me"]) {
     expect(within(c).getByRole("button", { name })).toBeEnabled()
   }
 
-  await user.click(within(c).getByRole("button", { name: "Make a task" }))
+  await user.click(within(c).getByRole("button", { name: "Done" }))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].url).toBe("/api/decide")
   expect(posts[0].headers).toMatchObject({ "x-cel-csrf": "page-token-123" })
-  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "task" })
-  expect(await screen.findByText("Made a task: Do the three dashboard steps")).toBeInTheDocument()
+  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "done" })
+  expect(await screen.findByText("Done: Do the three dashboard steps")).toBeInTheDocument()
 
   // the title is what to do when it names no action
   await user.click(within(list).getByRole("option", { name: /Sign the hosting terms/ }))
-  expect(card()).toHaveTextContent("What to doSign the hosting terms")
+  expect(card()).toHaveTextContent("Suggested actionSign the hosting terms")
   await user.click(within(card()).getByRole("button", { name: "Not for me" }))
   const send = within(card()).getByRole("button", { name: "Send" })
   expect(send).toBeDisabled()
@@ -457,10 +440,25 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
   expect(posts[1].body).toEqual({ id: "5002", action: "todo", outcome: "not_for_me", value: "the lead signs those" })
 
   await user.click(within(list).getByRole("option", { name: /Top up the credit/ }))
-  await user.click(within(card()).getByRole("button", { name: "Already done" }))
+  await user.click(within(card()).getByRole("button", { name: "Make it a task" }))
   await waitFor(() => expect(posts).toHaveLength(3))
-  expect(posts[2].body).toEqual({ id: "5003", action: "todo", outcome: "done" })
-  expect(entries()).toEqual(["Pick a release name"])
+  expect(posts[2].body).toEqual({ id: "5003", action: "todo", outcome: "task" })
+  expect(screen.getByText("No to-dos are waiting on you.")).toBeInTheDocument()
+})
+
+test("a to-do's suggested action shows its command as code, and Later puts it off", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({
+    items: [{ id: "5101", workspace: "alpha", title: "Add the key", asker: "widget-orch", age_secs: 300, options: [], todo: true, happened: "The provider key is only in your account, so only you can add it here.", action: "Run `cel secrets add provider` on the box" }],
+  })
+  history.replaceState(null, "", "/decisions?tab=todos")
+  render(<App />)
+  await screen.findByRole("listbox", { name: "To-dos waiting on you" })
+  expect(within(card()).getByText("cel secrets add provider").tagName).toBe("CODE")
+  await user.click(within(card()).getByRole("button", { name: "Later" }))
+  await user.click(within(card()).getByRole("button", { name: "Tomorrow, 09:00" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "5101", action: "defer", value: "tomorrow" })
 })
 
 // The rail's Risk count opens the Inbox with only the risk-check cards (group key checkpoint-labels:<product>), and says so.
@@ -484,30 +482,7 @@ test("the Inbox opened by the rail's Risk shows only the risk-check cards, and s
   await open("/decisions?group=checkpoint-labels")
   expect(entries()).toEqual(["Checkpoint: label the change as risk"])
   expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "Show every decision" })).toHaveAttribute("href", "/decisions")
-})
-
-test("the board's Kind grouping puts to-dos in their own column", async () => {
-  const user = userEvent.setup()
-  feed = decisionsFeed({
-    items: [
-      { id: "5001", workspace: "alpha", title: "Top up the credit", asker: "widget-orch", age_secs: 300, options: [], todo: true },
-      ...decisionList(),
-    ],
-  })
-  await open()
-  await user.click(screen.getByRole("radio", { name: "Board" }))
-  await user.click(screen.getByRole("combobox", { name: "Group by" }))
-  await user.click(await screen.findByRole("option", { name: "Kind" }))
-  const columns = screen.getAllByRole("region", { name: /column/ }).map((col) => [
-    col.querySelector("h3")!.textContent,
-    within(col).queryAllByRole("article").map((a) => a.querySelector(".title")!.textContent),
-  ])
-  expect(columns).toEqual([
-    ["Questions3", ["widget#31: migration renames a column", "widget: react 20 upgrade", "Pick a release name"]],
-    ["To-dos1", ["Top up the credit"]],
-  ])
-  expect(screen.getByRole("region", { name: "To-dos column" })).toHaveTextContent("to-do")
+  expect(screen.getByRole("link", { name: "Show everything in the Inbox" })).toHaveAttribute("href", "/decisions")
 })
 
 test("a failed post says why and keeps the card, never success", async () => {
@@ -621,7 +596,7 @@ test("decisions that cannot be read are unknown, never nothing waiting", async (
   history.replaceState(null, "", "/decisions")
   render(<App />)
   expect(await screen.findByText("Decisions could not be read, so what waits on you is unknown.")).toBeInTheDocument()
-  expect(screen.queryByText(/Nothing is waiting/)).toBeNull()
+  expect(screen.queryByText(/are waiting on you/)).toBeNull()
   feed = new Error("connection refused")
   cleanup()
   render(<App />)
@@ -632,7 +607,7 @@ test("nothing waiting is said once the feed has been read", async () => {
   feed = decisionsFeed({ items: [] })
   history.replaceState(null, "", "/decisions")
   render(<App />)
-  expect(await screen.findByText("Nothing is waiting on you.")).toBeInTheDocument()
+  expect(await screen.findByText("No asks are waiting on you.")).toBeInTheDocument()
 })
 
 test("a decision this login may not answer is shown, never sent", async () => {
@@ -661,6 +636,7 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
   await user.tab()
   await user.tab()
   await user.tab()
+  await user.tab()
   const selected = within(screen.getByRole("listbox", { name: "Waiting on you" })).getByRole("option", { selected: true })
   expect(selected).toHaveFocus()
   await user.keyboard("{ArrowUp}")
@@ -677,16 +653,18 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
 
 test("an agent finds every control by name, and answering waits for a person", async () => {
   await open()
-  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Show decisions", "View", "Waiting on you", "Next", "Choose this", "In my own words", "Already done", "No longer needed", "Show routine notices (1)"]) {
+  for (const label of ["Age", "Product", "Waiting on you", "Next", "Choose this", "Go with the recommendation", "Later", "In my own words", "Already done", "No longer needed", "Not for me"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
 
-  let result = await agent.act({ steps: [{ ref: "Show decisions", action: "setValue", args: ["blocking"] }] })
+  let result = await agent.act({ steps: [{ ref: "Age", action: "setValue", args: ["7"] }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(entries()).toHaveLength(2)
+  expect(screen.getByText("None of them matches these filters.")).toBeInTheDocument()
+  result = await agent.act({ steps: [{ ref: "Age", action: "setValue", args: ["any"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
   result = await agent.act({ steps: [{ ref: "Next", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
@@ -698,10 +676,6 @@ test("an agent finds every control by name, and answering waits for a person", a
   result = await agent.act(choose)
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(posts).toHaveLength(2))
-
-  result = await agent.act({ steps: [{ ref: "View", action: "setValue", args: ["board"] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  expect(screen.getAllByRole("region", { name: /column/ }).length).toBe(3)
 })
 
 test("a PR's own screenshots and video show inline on its card, and an attachment is a link to open", async () => {
@@ -753,4 +727,152 @@ test("media from an address that is not an allowed PR host is a plain link, neve
   const c = card()
   expect(c.querySelector("img[src='https://evil.example/track.png']")).toBeNull()
   expect(within(c).getByRole("link", { name: "open the image" })).toHaveAttribute("href", "https://evil.example/track.png")
+})
+
+// --- the Inbox's keys and its Deferred tab (b124) -------------------------------------------------------------------
+
+test("R takes the recommendation at once and the next card opens", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget#31")
+  await user.keyboard("r")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1001", action: "recommended" })
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
+  expect(screen.getByText("Answered with the recommendation: widget#31: migration renames a column")).toBeInTheDocument()
+})
+
+test("a group takes the recommended label for each member; a card with no recommendation ignores R", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.keyboard("j")
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("react 20 upgrade")
+  await user.keyboard("r")
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts.map((p) => p.body)).toEqual([
+    { id: "1003", action: "answer", option: 1, label: "Upgrade" },
+    { id: "1004", action: "answer", option: 2, label: "Upgrade" },
+  ])
+  cleanup()
+  posts.length = 0
+  feed = decisionsFeed({ items: [{ id: "7001", workspace: "alpha", title: "No view", asker: "widget-orch", age_secs: 60, options: [{ label: "A" }, { label: "B" }] }] })
+  await open()
+  expect(within(card()).queryByRole("button", { name: "Go with the recommendation" })).toBeNull()
+  await user.keyboard("r")
+  expect(posts).toHaveLength(0)
+})
+
+test("1 to 9 answer with that option at once; a number with no option does nothing", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.keyboard("9")
+  expect(posts).toHaveLength(0)
+  await user.keyboard("2")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 2, label: "Merge as it is" })
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
+})
+
+test("X says an ask is not for me and the next card opens; typing keeps the letters", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "In my own words" }))
+  await user.type(within(card()).getByRole("textbox", { name: "Your answer" }), "rx1")
+  expect(posts).toHaveLength(0)
+  await user.click(within(card()).getByRole("button", { name: "Close" }))
+  screen.getByRole("heading", { level: 1 }).focus()
+  await user.keyboard("x")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1001", action: "drop", value: "not for me" })
+})
+
+test("g then r goes to Runs and does not take the recommendation", async () => {
+  const user = userEvent.setup()
+  await open()
+  const inbox = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) =>
+    String(url).startsWith("/api/v2/runs") ? Response.json(runsFeed()) : String(url) === "/api/v2/shared" ? Response.json(sharedFeed()) : inbox(url, init),
+  )
+  await user.keyboard("gr")
+  expect(location.pathname).toBe("/runs")
+  expect(posts).toHaveLength(0)
+  await screen.findByRole("heading", { level: 1, name: "Runs" })
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).startsWith("/api/v2/runs"))).toBe(true))
+  await act(async () => {})
+})
+
+test("D opens the choices of when; each sends defer with its time, and a PR's landing is one of them", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.keyboard("d")
+  const group = within(card()).getByRole("group", { name: "Put it off until" })
+  expect(within(group).getByRole("button", { name: "In 3 hours" })).toBeInTheDocument()
+  expect(within(group).getByRole("button", { name: "Next week, Monday 09:00" })).toBeInTheDocument()
+  await user.click(within(group).getByRole("button", { name: "When widget#31 lands" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1001", action: "defer", value: "landed:widget#31" })
+  await user.keyboard("d")
+  await user.click(within(card()).getByRole("button", { name: "Tomorrow, 09:00" }))
+  // the two asks that share a key are put off together
+  await waitFor(() => expect(posts).toHaveLength(3))
+  expect(posts.slice(1).map((p) => p.body)).toEqual([
+    { id: "1003", action: "defer", value: "tomorrow" },
+    { id: "1004", action: "defer", value: "tomorrow" },
+  ])
+  // and an exact time
+  await user.keyboard("d")
+  await user.type(within(card()).getByLabelText("Or at a time"), "2026-12-20T14:30")
+  await user.click(within(card()).getByRole("button", { name: "Put off until then" }))
+  await waitFor(() => expect(posts).toHaveLength(4))
+  expect(posts[3].body).toMatchObject({ action: "defer", value: "2026-12-20T14:30" })
+})
+
+test("a defer the server refuses brings the card back with the reason", async () => {
+  const user = userEvent.setup()
+  reply = { status: 409, text: "widget#31 has already landed - answer it instead" }
+  await open()
+  await user.keyboard("d")
+  await user.click(within(card()).getByRole("button", { name: "Tomorrow, 09:00" }))
+  expect(await screen.findByText("Not sent: widget#31 has already landed - answer it instead")).toBeInTheDocument()
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget#31")
+})
+
+test("the Deferred tab says what was put off and when it comes back; it is answerable and not an ask", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({
+    items: decisionList().slice(0, 1),
+    deferred: [
+      { ...decisionList()[1], deferred: true, deferred_back: "Thu 17 Dec 09:00", deferred_why: "After the release" },
+      { ...decisionList()[2], id: "1010", title: "Wait for the PR", deferred: true, deferred_back: "when widget#31 lands" },
+    ],
+  })
+  await open()
+  expect(entries()).toEqual(["widget#31: migration renames a column"])
+  await user.click(screen.getByRole("tab", { name: "Deferred 2" }))
+  const list = screen.getByRole("listbox", { name: "Put off until later" })
+  const rows = within(list).getAllByRole("option")
+  expect(rows[0]).toHaveTextContent("Pick a release name")
+  expect(rows[0]).toHaveTextContent("back Thu 17 Dec 09:00")
+  expect(rows[1]).toHaveTextContent("back when widget#31 lands")
+  expect(card()).toHaveTextContent("Put off until Thu 17 Dec 09:00. After the release. It comes back to Asks then; you can still answer it now.")
+  await user.click(within(card()).getByRole("radio", { name: "Comet" }))
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1002", action: "answer", option: 1, label: "Comet" })
+})
+
+test("a card that came back shows its new age and when it was first asked", async () => {
+  feed = decisionsFeed({ items: [{ ...decisionList()[1], age_secs: 300, asked_secs: 69 * 86400, returned: "2026-12-05T09:55:00+00:00" }] })
+  const list = await open()
+  expect(within(list).getAllByRole("option")[0]).toHaveTextContent("5 min · back; first asked 69 d ago")
+})
+
+test("the Asks tab opened by ?tab= and a link to a deferred card open where the card is", async () => {
+  feed = decisionsFeed({ items: [], deferred: [{ ...decisionList()[1], deferred: true, deferred_back: "tomorrow" }] })
+  history.replaceState(null, "", "/decisions?card=1002")
+  render(<App />)
+  // the tab exists as soon as the feed does; the link moves to it once it finds the card there
+  const deferred = await screen.findByRole("tab", { name: "Deferred 1" })
+  await waitFor(() => expect(deferred).toHaveAttribute("aria-selected", "true"))
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
 })

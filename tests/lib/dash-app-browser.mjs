@@ -52,8 +52,9 @@ const main = async () => {
       await sleep(200);
     };
     const focused = () => ev(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'body';
+      const shown = (el) => { if (!el) return ''; const c = el.cloneNode(true); for (const h of c.querySelectorAll('[aria-hidden=true]')) h.remove(); return c.textContent.trim(); };
       const by = a.getAttribute('aria-labelledby'); const lab = by && document.getElementById(by);
-      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || (a.firstElementChild?.textContent ?? '').trim();
+      const name = a.getAttribute('aria-label') || shown(lab) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || shown(a.firstElementChild);
       return (a.getAttribute('role') || a.tagName.toLowerCase()) + ' ' + name; })()`);
     const step = async (k, mods = 0) => { await key(k, mods); out.walk.push(`${mods ? 'Shift+' : ''}${k} -> ${await focused()} @ ${await ev('location.pathname + location.search')}`); };
     // `full` takes the whole page, not just the window
@@ -132,8 +133,8 @@ const main = async () => {
     dec.entries = await ev(`[...document.querySelectorAll('[role=listbox] [role=option] .title')].map((e) => e.textContent)`);
     dec.card = await cardTitle();
     dec.position = await ev(`document.querySelector('.card-head .pos').textContent`);
-    dec.checked = await ev(`document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').textContent`);
-    dec.routine = await ev(`document.querySelector('.routine p').textContent`);
+    dec.checked = await ev(`(() => { const l = document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').cloneNode(true); for (const h of l.querySelectorAll('[aria-hidden=true]')) h.remove(); return l.textContent.trim(); })()`);
+    dec.tabs = await ev(`[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent)`);
     await schemes('decisions');
     await ev(`document.querySelector('h1').focus()`);
     await key('j');
@@ -145,10 +146,10 @@ const main = async () => {
     await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'In my own words').click()`);
     await until(`document.querySelector('.card textarea')`);
     await shot('app-decisions-own-words.png');
-    await ev(`[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`);
-    await until(`document.querySelector('.board .column')`);
-    dec.columns = await ev(`[...document.querySelectorAll('.board .column')].map((c) => c.querySelector('h3').textContent + ': ' + [...c.querySelectorAll('.bcard .title')].map((t) => t.textContent).join(' | '))`);
-    await schemes('decisions-board');
+    await ev(`[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.startsWith('Notices')).click()`);
+    await until(`document.querySelector('[role=listbox][aria-labelledby=notices-h] [role=option]')`);
+    dec.notices = await ev(`document.querySelectorAll('[role=listbox][aria-labelledby=notices-h] [role=option]').length`);
+    await schemes('decisions-notices');
     await ev(`localStorage.clear()`);
     out.decisions = dec;
     // the risk checkpoint on the fixture feed: the gate, the calls in the list, one call selected, Enter into its detail

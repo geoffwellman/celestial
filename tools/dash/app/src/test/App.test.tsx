@@ -262,7 +262,7 @@ test("an agent can find every control by name and use them", async () => {
   result = await agent.act({ steps: [{ ref: "Inbox", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(location.pathname + location.search).toBe("/decisions?ws=beta")
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Decisions")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Inbox")
   expect(await screen.findByRole("listbox", { name: "Waiting on you" })).toBeInTheDocument()
   expect(asked).toContain("/api/v2/decisions?ws=beta")
 })

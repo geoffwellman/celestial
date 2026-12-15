@@ -549,3 +549,24 @@ test_dash_answer_refused_from_a_preloaded_or_wrapped_server() {
   _dd_down
   rm -rf "$W"
 }
+
+# b124: the Inbox defers a card and takes the recommendation through the same
+# guarded route; a deferred card leaves the queue and is served in `deferred`.
+test_dash_defers_a_card_and_takes_the_recommendation_through_cel_decide() {
+  _dd_boot
+  local feed
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"defer\",\"value\":\"whenever\"}" -H "x-cel-csrf: $TOKEN")" "400"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"defer\",\"value\":\"tomorrow\"}")" "403"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"defer\",\"value\":\"tomorrow\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_eq "$(jq -r 'select(.kind == "defer") | [.by, .via, .until_kind] | join(" ")' "$T/inbox/alpha.jsonl")" "dashboard dashboard time"
+  assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" 'DEFERRED "pick a style"'
+  feed="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha")"
+  assert_eq "$(jq -r '.items | length' <<< "$feed")" 0
+  assert_eq "$(jq -r '.deferred[0].title + " " + .deferred[0].deferred_kind' <<< "$feed")" "pick a style time"
+  # a deferred card can still be answered, here with its recommendation
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"recommended\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_eq "$(jq -r 'select(.kind == "resolution") | [.answer, .recommended, .via] | join(" ")' "$T/inbox/alpha.jsonl")" "glossy true dashboard"
+  feed="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha")"
+  assert_eq "$(jq -r '(.items | length) + (.deferred | length)' <<< "$feed")" 0
+  _dd_down
+}
