@@ -263,7 +263,7 @@ _steward_held_prs_load() {
     repo="${BASH_REMATCH[1]}" num="$((10#${BASH_REMATCH[2]}))"
     wsdir="$(registry_path "$ws" 2>/dev/null)" && [ -f "$wsdir/workspace.yaml" ] || wsdir=""
     _STEWARD_HELD["$(_steward_repo_id "$ws" "$wsdir" "$repo")#$num"]="$ws"
-  done < <(decide_all_json 2>/dev/null | jq -r '.workspace as $w | .prs[]?.ref | strings | [$w, .] | @tsv' 2>/dev/null || true)
+  done < <(_DECIDE_DEFERRED=with decide_all_json 2>/dev/null | jq -r '.workspace as $w | .prs[]?.ref | strings | [$w, .] | @tsv' 2>/dev/null || true)
   _STEWARD_HELD_READ=1
 }
 
@@ -407,6 +407,16 @@ _steward_pipeline_runs() {
   /usr/bin/timeout --kill-after=5 60 "$CEL_ROOT/bin/cel" shared tick \
     || c_warn "steward: the shared agents' dispatcher did not pass over every agent - it runs again next tick"
   return 0
+}
+
+# DEFERRED OWNER CARDS COME BACK (cel decide defer): one pass of `cel decide
+# return-due` - a card whose time has come, or whose PR has landed or closed,
+# goes back to the owner's queue as new and its asker is told. Best effort: a
+# PR the forge cannot answer for now is looked at again next tick, and it
+# never ends the tick.
+_steward_decide_return() {
+  ( . "${BASH_SOURCE[0]%/*}/decide.sh" && cmd_decide return-due >/dev/null ) \
+    || c_warn "steward: the deferred owner cards were not all looked at - they are next tick"
 }
 
 # A PRODUCT IMAGE WHOSE LOCKFILES CHANGED IS REBUILT (lib/image.sh

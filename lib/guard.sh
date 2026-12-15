@@ -1409,9 +1409,9 @@ _guard_decide_bridge_run() { # <command lines> -> 0 when one runs the bridge or 
 #   - no agent sources lib/decide.sh or lib/decide_bridge.sh or calls a
 #     _decide_* function: the internals (the bridge's in-process Focus Flow
 #     answer among them) are cel's own, reached through `cel decide` only.
-_GUARD_DECIDE_CORE_WRAPPED_DENY='deny core relays the owner'"'"'s word as itself: cel decide answer|drop on a plain line, never detached, backgrounded, wrapped in a shell or without its role'
+_GUARD_DECIDE_CORE_WRAPPED_DENY='deny core relays the owner'"'"'s word as itself: cel decide answer|drop|defer|return on a plain line, never detached, backgrounded, wrapped in a shell or without its role'
 _GUARD_DECIDE_DASH_API_DENY='deny the dashboard'"'"'s decisions API (/api/decide) answers as the owner'"'"'s person - an agent does not answer or drop an owner question; withdraw your own with cel decide withdraw <id> --why <text>'
-_GUARD_DECIDE_PTY_DENY='deny a terminal is not a person: no pty wrapper (script, socat, expect, unbuffer, a python or perl pty) around cel decide answer|drop - an agent does not answer or drop an owner question'
+_GUARD_DECIDE_PTY_DENY='deny a terminal is not a person: no pty wrapper (script, socat, expect, unbuffer, a python or perl pty) around cel decide answer|drop|defer|return - an agent does not answer, drop or defer an owner question'
 _GUARD_DECIDE_INTERNALS_DENY='deny cel decide'"'"'s internals (lib/decide.sh, lib/decide_bridge.sh, the _decide_* functions) are cel'"'"'s own - run cel decide; an agent never answers or drops an owner question'
 _guard_decide_wrapped() { # <raw command> -> 0 when it sheds the role or detaches
   local r="$1"
@@ -1421,7 +1421,7 @@ _guard_decide_wrapped() { # <raw command> -> 0 when it sheds the role or detache
 }
 _guard_decide_pty() { # <raw command> -> 0 when a line that answers or drops runs under a pty wrapper
   local r="${1,,}"
-  [[ "$r" =~ decide[\"\',[:space:]]{1,6}(answer|drop)([^[:alnum:]_-]|$) ]] || return 1
+  [[ "$r" =~ decide[\"\',[:space:]]{1,6}(answer|drop|defer|return)([^[:alnum:]_-]|$) ]] || return 1
   [[ "$r" =~ (^|[^[:alnum:]_-])(script|socat|expect|unbuffer|pexpect|ptyprocess|zpty|pty|openpty|forkpty|io::pty)([^[:alnum:]_-]|$) ]]
 }
 _guard_sends_request() { # <raw command> -> 0 when it sends an HTTP request
@@ -1439,7 +1439,7 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
   if _guard_starts "$2" '_decide_[A-Za-z0-9_]+' '(\.|source)( [^ ]+)* [^ ]*decide(_bridge)?\.sh'; then
     printf '%s' "$_GUARD_DECIDE_INTERNALS_DENY"; return 0
   fi
-  [ "$1" = core ] && _guard_decide_wrapped "$3" && _guard_starts "$2" 'cel decide (answer|drop)' || return 1
+  [ "$1" = core ] && _guard_decide_wrapped "$3" && _guard_starts "$2" 'cel decide (answer|drop|defer|return)' || return 1
   printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
 }
 
@@ -3707,8 +3707,8 @@ guard_classify() { # <role> <command>
   # answers or drops one (cel decide refuses any agent too). Core is not
   # listed: it relays the owner's word on an unrouted question.
   if { [[ " solo orchestrator root member " == *" $role "* ]] || [ "${CEL_ROLE:-}" = lead ]; } \
-    && _guard_starts "$cmd" 'cel decide (answer|drop)'; then
-    printf 'deny an agent does not answer or drop an owner question - a person does (cel decide answer|drop, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
+    && _guard_starts "$cmd" 'cel decide (answer|drop|defer|return)'; then
+    printf 'deny an agent does not answer or drop an owner question (nor defer or bring one back) - a person does (cel decide answer|drop|defer|return, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
     return 0
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi

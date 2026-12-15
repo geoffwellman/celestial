@@ -114,6 +114,25 @@ doubled while both write at once. No bash mailbox code is left: a bash
 library mails, looks and files through `cmd_inbox` (lib/rt.sh), the Rust
 command in a child.
 
+- **`cel decide` defer, recommendation, several at once** (the owner's own
+  verbs; an agent is refused, as for answer). `cel decide defer <id>...
+  --until <when> [--why <text>]` puts a card off: `later` (3 hours),
+  `tomorrow` (09:00 next day, box time), `next-week` (Monday 09:00), an ISO
+  time, or `landed:<repo>#<n>` (back when that PR lands - the one event the
+  steward can check cheaply and honestly; an undeclared repo, an unreadable
+  PR or one already landed or closed is refused at defer time). A deferred
+  card leaves `cel decide list` (`--deferred` lists it with when it returns);
+  its asker is mailed on defer and on return. The steward's tick runs `cel
+  decide return-due`, and `cel decide return <id>... [--why <text>]` brings
+  one back now (who may is who may defer; the asker is told who did it); a returned card is new: `age_secs` and its order run
+  from the return, `asked_secs` and `ts` keep when it was first asked, and
+  the text shows `0m (back; first asked 69d ago)`. It can still be answered,
+  dropped or withdrawn, and the asker's re-ask keeps it deferred. `cel
+  decide answer <id>... --recommended` answers with the recommended option
+  (refused on a card with none). `defer`, `drop` and `answer --recommended`
+  take several ids: each is its own write under the mailbox lock and its own
+  line, one refusal stops no other, and the exit status is 1 if any failed.
+  New record kinds `defer` and `return` only add; no field is renamed.
 - **For a script that files or reads records itself** (`cel decide`, the
   risk checkpoint, `cel fleet`, the steward's bash sweeps) there are four
   more verbs, none of which moves a cursor:

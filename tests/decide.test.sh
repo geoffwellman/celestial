@@ -1075,3 +1075,294 @@ test_only_a_person_answers_a_todo_never_an_agent() {
   cmd_decide answer "$id" done --by ana >/dev/null 2>&1 || { echo "a person was refused"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# --- b109 PR 2: defer, take the recommendation, several at once --------------
+# A repo the card's workspace declares, so `landed:widget#7` can be checked.
+_defer_fixture() {
+  _decide_fixture
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:o/widget.git\n' > "$T/alpha/workspace.yaml"
+  _PR_STATE=open
+  _decide_pr_state() { # the forge, as a test says it is
+    case "$_PR_STATE" in unreadable) return 1 ;; *) printf '%s' "$_PR_STATE" ;; esac
+  }
+  # when the suite's own steward looks: an hour from now unless a test says
+  export CEL_DECIDE_NOW="$(date +%s)"
+}
+_mail_for() { # <asker> -> what it was sent, one per line
+  cmd_inbox read --for "$1" --workspace alpha --all 2>/dev/null
+}
+_aged() { # <id> <days> - the card was first asked <days> ago
+  local f="$CEL_INBOX_DIR/alpha.jsonl" ts; ts="$(date -d "-$2 days" -Is)"
+  jq -c --arg id "$1" --arg ts "$ts" 'if .id == $id and .kind == "decision" then .ts = $ts else . end' "$f" > "$f.new" && mv "$f.new" "$f"
+}
+_listed() { cmd_decide list --json "$@" 2>/dev/null | jq -r '.id' | tr '\n' ' '; }
+
+test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_asker_is_told() {
+  _defer_fixture
+  local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x" --option "b::y" --recommend 2)"
+  keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
+  cmd_decide defer "$id" --until later --why "after lunch" >/dev/null 2>&1 || { echo "defer refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed)" "$keep " || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred)" "$id " || { rm -rf "$T"; return 1; }
+  local j; j="$(cmd_decide list --json --deferred 2>/dev/null)"
+  assert_eq "$(jq -r .deferred <<< "$j")" true
+  assert_eq "$(jq -r .deferred_kind <<< "$j")" time
+  assert_eq "$(jq -r '.deferred_until_epoch - (env.CEL_DECIDE_NOW | tonumber)' <<< "$j")" 10800 || { rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_decide list --deferred 2>/dev/null)" "deferred until" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_decide list --deferred 2>/dev/null)" "after lunch" || { rm -rf "$T"; return 1; }
+  # the asker is told, naming the card, its id and when
+  local m; m="$(_mail_for alpha-orch)"
+  assert_contains "$m" "DEFERRED \"pick a style\" (decision $id)" || { echo "$m"; rm -rf "$T"; return 1; }
+  # a tick before the time changes nothing
+  cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed)" "$keep " || { rm -rf "$T"; return 1; }
+  # the tick after it brings it back, once, and says so
+  CEL_DECIDE_NOW=$((CEL_DECIDE_NOW + 10801)) cmd_decide return-due >/dev/null 2>&1
+  CEL_DECIDE_NOW=$((CEL_DECIDE_NOW + 10802)) cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$id" "$keep" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred)" ""
+  assert_eq "$(_mail_for alpha-orch | grep -c "BACK \"pick a style\" (decision $id)" || true)" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "return") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" 1
+  rm -rf "$T"
+}
+
+# A person brings a deferred card back early: back in the queue now, its asker
+# told who did it; a card in the queue is refused, and a second return finds nothing.
+test_return_brings_a_deferred_card_back_now_and_says_who() {
+  _defer_fixture
+  local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
+  keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
+  cmd_decide defer "$id" --until next-week >/dev/null 2>&1 || { echo "defer refused"; rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide return "$keep" 2>&1)" && { echo "a card in the queue was returned: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "is not deferred" || { rm -rf "$T"; return 1; }
+  cmd_decide return "$id" --why "the release moved up" >/dev/null 2>&1 || { echo "return refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$id" "$keep" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "BACK \"pick a style\" (decision $id): it is back in the owner's queue as a new card - brought back by" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "the release moved up" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "return") | .by != "steward"' "$CEL_INBOX_DIR/alpha.jsonl")" true || { rm -rf "$T"; return 1; }
+  ( cmd_decide return "$id" ) >/dev/null 2>&1 && { echo "returned twice"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_defer_times_tomorrow_next_week_and_an_exact_time_and_what_it_refuses() {
+  _defer_fixture
+  local id j; id="$(_ask_as alpha-orch alpha --title "t" --option "a::x")"
+  cmd_decide defer "$id" --until tomorrow >/dev/null 2>&1
+  j="$(cmd_decide list --json --deferred 2>/dev/null)"
+  assert_eq "$(date -d "@$(jq -r .deferred_until_epoch <<< "$j")" '+%F %H:%M')" "$(date -d tomorrow +%F) 09:00" || { rm -rf "$T"; return 1; }
+  cmd_decide defer "$id" --until next-week >/dev/null 2>&1
+  j="$(cmd_decide list --json --deferred 2>/dev/null)"
+  assert_eq "$(date -d "@$(jq -r .deferred_until_epoch <<< "$j")" '+%u %H:%M')" "1 09:00" || { rm -rf "$T"; return 1; }
+  [ "$(jq -r .deferred_until_epoch <<< "$j")" -gt "$CEL_DECIDE_NOW" ] && [ "$(jq -r .deferred_until_epoch <<< "$j")" -le $((CEL_DECIDE_NOW + 8 * 86400)) ] || { echo "next-week is not within the next 8 days"; rm -rf "$T"; return 1; }
+  local when; when="$(date -d '+2 days' '+%Y-%m-%dT14:30')"
+  cmd_decide defer "$id" --until "$when" >/dev/null 2>&1
+  j="$(cmd_decide list --json --deferred 2>/dev/null)"
+  assert_eq "$(date -d "@$(jq -r .deferred_until_epoch <<< "$j")" '+%Y-%m-%dT%H:%M')" "$when" || { rm -rf "$T"; return 1; }
+  # deferring again moved it; still one card
+  assert_eq "$(cmd_decide list --json --deferred 2>/dev/null | wc -l | tr -d ' ')" 1
+  local out
+  out="$(cmd_decide defer "$id" --until "2020-01-01T09:00" 2>&1)" && { echo "a past time was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "in the past" || { rm -rf "$T"; return 1; }
+  out="$(cmd_decide defer "$id" --until whenever 2>&1)" && { echo "junk was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "not a time or an event" || { rm -rf "$T"; return 1; }
+  out="$(cmd_decide defer "$id" 2>&1)" && { echo "no --until was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "usage: cel decide defer" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_defer_until_a_pr_lands_is_checked_at_defer_time_and_by_the_tick() {
+  _defer_fixture
+  local id out; id="$(_ask_as alpha-orch alpha --title "wait for the PR" --option "a::x")"
+  # refused at defer time, never accepted and then ignored
+  out="$(cmd_decide defer "$id" --until "landed:nosuch#7" 2>&1)" && { echo "an undeclared repo was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "not a repo declared in workspace alpha" || { echo "$out"; rm -rf "$T"; return 1; }
+  out="$(cmd_decide defer "$id" --until "landed:widget#x" 2>&1)" && { echo "a bad number was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "landed:<repo>#<number>" || { rm -rf "$T"; return 1; }
+  _PR_STATE=unreadable
+  out="$(cmd_decide defer "$id" --until "landed:widget#7" 2>&1)" && { echo "an unreadable PR was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cannot be read from its forge" || { rm -rf "$T"; return 1; }
+  _PR_STATE=merged
+  out="$(cmd_decide defer "$id" --until "landed:widget#7" 2>&1)" && { echo "a landed PR was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "has already landed" || { rm -rf "$T"; return 1; }
+  _PR_STATE=closed
+  out="$(cmd_decide defer "$id" --until "landed:widget#7" 2>&1)" && { echo "a closed PR was accepted"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "closed without landing" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "defer")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # accepted while it is open; the record says what it waits for
+  _PR_STATE=open
+  cmd_decide defer "$id" --until "landed:widget#7" >/dev/null 2>&1 || { echo "refused an open PR"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json --deferred 2>/dev/null | jq -r '.deferred_until + " " + .deferred_back')" "landed:widget#7 when widget#7 lands" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "until when widget#7 lands" || { rm -rf "$T"; return 1; }
+  # still open, or the forge says nothing: it stays put
+  cmd_decide return-due >/dev/null 2>&1; _PR_STATE=unreadable; cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
+  # landed: back, and the asker is told why
+  _PR_STATE=merged
+  cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed)" "$id " || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "widget#7 landed" || { rm -rf "$T"; return 1; }
+  # a PR closed without landing brings it back too, saying so
+  cmd_decide defer "$id" --until "later" >/dev/null 2>&1; _PR_STATE=open
+  cmd_decide defer "$id" --until "landed:widget#8" >/dev/null 2>&1
+  _PR_STATE=closed; cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed)" "$id " || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "widget#8 was closed without landing" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE LEAD'S RULING: after a return the card is new to the owner. Its age runs
+# from the return; when it was first asked is kept beside it and in ts.
+test_a_card_that_came_back_is_new_in_the_queue_and_keeps_when_it_was_first_asked() {
+  _defer_fixture
+  local old new j; old="$(_ask_as alpha-orch alpha --title "ancient" --option "a::x")"
+  _aged "$old" 69
+  new="$(_ask_as alpha-orch alpha --title "yesterday" --option "a::x")"
+  _aged "$new" 1
+  local ts0; ts0="$(cmd_decide list --json 2>/dev/null | jq -r --arg id "$old" 'select(.id == $id) | .ts')"
+  assert_eq "$(_listed)" "$old $new " || { echo "before: $(_listed)"; rm -rf "$T"; return 1; }
+  cmd_decide defer "$old" --until later >/dev/null 2>&1
+  CEL_DECIDE_NOW=$((CEL_DECIDE_NOW + 10801)) cmd_decide return-due >/dev/null 2>&1
+  # ordered from its return: after the card asked a day ago
+  assert_eq "$(_listed)" "$new $old " || { echo "after: $(_listed)"; rm -rf "$T"; return 1; }
+  j="$(cmd_decide list --json 2>/dev/null | jq -c --arg id "$old" 'select(.id == $id)')"
+  [ "$(jq -r .age_secs <<< "$j")" -lt 120 ] || { echo "age runs from the return: $j"; rm -rf "$T"; return 1; }
+  [ "$(jq -r .idle_secs <<< "$j")" -lt 120 ] || { echo "idle runs from the return: $j"; rm -rf "$T"; return 1; }
+  [ "$(jq -r .asked_secs <<< "$j")" -gt $((68 * 86400)) ] || { echo "asked_secs keeps the first ask: $j"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .ts <<< "$j")" "$ts0" || { rm -rf "$T"; return 1; }
+  [ -n "$(jq -r '.returned // empty' <<< "$j")" ] || { echo "no returned: $j"; rm -rf "$T"; return 1; }
+  # in words: new age, first asked beside it
+  assert_contains "$(cmd_decide list 2>/dev/null | grep "ancient")" "0m (back; first asked 69d ago)" || { cmd_decide list; rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_decide list 2>/dev/null | grep "yesterday")" " 1d: yesterday" || { rm -rf "$T"; return 1; }
+  # a card that never left shows no such note, and is not nagged as stale at once
+  case "$(cmd_decide list 2>/dev/null | grep yesterday)" in *back*) echo "an unreturned card says back"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+test_a_deferred_card_can_still_be_answered_dropped_and_withdrawn_and_a_reask_keeps_it_deferred() {
+  _defer_fixture
+  local a b c; a="$(_ask_as alpha-orch alpha --title "A" --option "x::1" --option "y::2")"
+  b="$(_ask_as alpha-orch alpha --title "B" --option "x::1")"
+  c="$(_ask_as alpha-orch alpha --title "C" --option "x::1")"
+  cmd_decide defer "$a" "$b" "$c" --until tomorrow >/dev/null 2>&1
+  cmd_decide answer "$a" 2 --by ana >/dev/null 2>&1 || { echo "answer refused"; rm -rf "$T"; return 1; }
+  cmd_decide drop "$b" --why "moot" --by ana >/dev/null 2>&1 || { echo "drop refused"; rm -rf "$T"; return 1; }
+  CEL_ROLE=solo CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$c" --why "settled" >/dev/null 2>&1 || { echo "withdraw refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred)" "" || { rm -rf "$T"; return 1; }
+  # a tick finds nothing to return for answered cards
+  CEL_DECIDE_NOW=$((CEL_DECIDE_NOW + 3 * 86400)) cmd_decide return-due >/dev/null 2>&1
+  assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
+  # the asker's same-title re-ask updates the deferred card in place: it stays deferred
+  local d; d="$(_ask_as alpha-orch alpha --title "D" --option "x::1")"
+  cmd_decide defer "$d" --until tomorrow >/dev/null 2>&1
+  local d2; d2="$(_ask_as alpha-orch alpha --title "D" --option "x::1" --option "z::new")"
+  assert_eq "$d2" "$d" || { echo "the re-ask filed a second card"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json --deferred 2>/dev/null | jq -r '.options | length')" 2 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_only_a_person_defers_an_agent_never_does_not_even_for_its_own_card() {
+  _defer_fixture
+  local id out role; id="$(_ask_as alpha-orch alpha --title "mine" --option "x::1")"
+  for role in solo lead member; do
+    out="$(CEL_ROLE=$role CEL_INBOX_ME=alpha-orch cmd_decide defer "$id" --until later 2>&1)" && { echo "$role deferred"; rm -rf "$T"; return 1; }
+  done
+  out="$(CEL_ROLE=solo cmd_decide defer "$id" --until later 2>&1)" && { echo "an agent deferred its own card"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide defer: an agent does not answer an owner question" || { echo "$out"; rm -rf "$T"; return 1; }
+  out="$(CEL_DECIDE_TTY=0 cmd_decide defer "$id" --until later 2>&1)" && { echo "deferred with no terminal"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no terminal on stdin" || { rm -rf "$T"; return 1; }
+  out="$(CEL_INBOX_ME=alpha-orch cmd_decide defer "$id" --until later 2>&1)" && { echo "deferred carrying an agent's identity"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "carries CEL_INBOX_ME" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed)" "$id " || { rm -rf "$T"; return 1; }
+  # a routed card: only its people or an owner
+  _decide_people_fixture
+  printf '_PR_STATE=open\n' >/dev/null
+  id="$(_ask_as atlas-orch alpha --title "qa q" --topic qa --option "a::x")"
+  _decide_me ann
+  out="$(cmd_decide defer "$id" --until later 2>&1)" && { echo "a non-holder deferred a routed card"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "only they or an owner" || { rm -rf "$T"; return 1; }
+  _decide_me jo
+  cmd_decide defer "$id" --until later >/dev/null 2>&1 || { echo "the role holder was refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "defer") | .by' "$CEL_INBOX_DIR/alpha.jsonl")" jo || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_none() {
+  _defer_fixture
+  local id none out
+  id="$(_ask_as alpha-orch alpha --title "pick" --option "flat::quick" --option "glossy::slow" --recommend 2)"
+  none="$(_ask_as alpha-orch alpha --title "no view" --option "a::x" --option "b::y")"
+  cmd_decide answer "$id" --recommended --by ana >/dev/null 2>&1 || { echo "refused"; rm -rf "$T"; return 1; }
+  local r; r="$(jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_eq "$(jq -r .answer <<< "$r")" glossy || { echo "$r"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .recommended <<< "$r")" true
+  assert_eq "$(jq -r .by <<< "$r")" ana
+  assert_eq "$(jq -r .via <<< "$r")" shell
+  assert_contains "$(_mail_for alpha-orch)" 'ANSWER to "pick": glossy' || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "taking your recommendation" || { rm -rf "$T"; return 1; }
+  out="$(cmd_decide answer "$none" --recommended --by ana 2>&1)" && { echo "answered a card with no recommendation"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "has no recommendation" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c --arg id "$none" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # not with words or an option beside it; an agent is refused as for any answer
+  out="$(cmd_decide answer "$none" 1 --recommended 2>&1)" && { echo "mixed --recommended with an option"; rm -rf "$T"; return 1; }
+  id="$(_ask_as alpha-orch alpha --title "again" --option "a::x" --option "b::y" --recommend 1)"
+  out="$(CEL_ROLE=solo cmd_decide answer "$id" --recommended 2>&1)" && { echo "an agent took the recommendation"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "an agent does not answer an owner question" || { rm -rf "$T"; return 1; }
+  # a deferred card too
+  cmd_decide defer "$id" --until later >/dev/null 2>&1
+  cmd_decide answer "$id" --recommended --by ana >/dev/null 2>&1 || { echo "a deferred card was refused"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() {
+  _defer_fixture
+  local a b c out rc ids
+  a="$(_ask_as alpha-orch alpha --title "A" --option "x::1" --option "y::2" --recommend 2)"
+  b="$(_ask_as alpha-orch alpha --title "B" --option "x::1" --option "y::2")"
+  c="$(_ask_as alpha-orch alpha --title "C" --option "x::1" --option "y::2" --recommend 1)"
+  # answer with the recommendation: B has none, the others go through
+  rc=0; out="$(cmd_decide answer "$a" "$b" "$c" "999" --recommended --by ana 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 4 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep "^$a" <<< "$out")" "$a: $a resolved" || assert_contains "$(grep "^$a" <<< "$out")" "resolved" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep "^$b" <<< "$out")" "refused - cel decide answer: $b has no recommendation" || assert_contains "$(grep "^$b" <<< "$out")" "refused - $b has no recommendation" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep "^999" <<< "$out")" "refused - no open owner decision with id 999" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed)" "$b " || { echo "the others should be answered: $(_listed)"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r --arg id "$c" 'select(.kind == "resolution" and .ref == $id) | .answer' "$CEL_INBOX_DIR/alpha.jsonl")" x || { rm -rf "$T"; return 1; }
+  # defer several; one bad id; all good ones are deferred, exit 1
+  local d e; d="$(_ask_as alpha-orch alpha --title "D" --option "x::1")"; e="$(_ask_as alpha-orch alpha --title "E" --option "x::1")"
+  rc=0; out="$(cmd_decide defer "$d" "nope" "$e" --until tomorrow 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$d" "$e" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "nope: refused - no open owner decision with id nope" || { echo "$out"; rm -rf "$T"; return 1; }
+  # all good: exit 0
+  rc=0; out="$(cmd_decide defer "$d" "$e" --until later 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { rm -rf "$T"; return 1; }
+  # drop several
+  rc=0; out="$(cmd_decide drop "$d" "$e" "$b" --why "tidy" --by ana 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 3 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution" and .dropped != null)' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" 3
+  # an agent is refused for every id and nothing is written
+  ids="$(_ask_as alpha-orch alpha --title "F" --option "x::1")"
+  local g; g="$(_ask_as alpha-orch alpha --title "G" --option "x::1")"
+  rc=0; out="$(CEL_ROLE=solo cmd_decide drop "$ids" "$g" --why x 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1; assert_contains "$out" "$ids: refused - " || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$ids" "$g" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
+  _defer_fixture
+  local i ids=()
+  for i in 1 2 3 4; do ids+=("$(_ask_as alpha-orch alpha --title "card $i" --option "x::1")"); done
+  cmd_decide defer "${ids[@]}" --until tomorrow >/dev/null 2>&1 &
+  cmd_decide answer "${ids[0]}" 1 --by ana >/dev/null 2>&1
+  wait
+  # every card is closed or deferred, none lost and none twice
+  assert_eq "$(jq -c 'select(.kind == "defer") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | sort -u | wc -l | tr -d ' ')" "$(jq -c 'select(.kind == "defer") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(( $(_listed --deferred | wc -w) + $(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l) ))" 4 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
