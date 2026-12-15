@@ -852,3 +852,263 @@ pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     }
     Ok(c.usd)
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::receipt::tests::{fake_agent, with_fake};
+    use crate::receipt::{ProviderStop, Saved};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    /// A stop's save, every commit kept: nothing lost if the sandbox went.
+    pub(crate) fn saved_now() -> Saved {
+        Saved {
+            at: util::now(),
+            complete: true,
+            ..Saved::default()
+        }
+    }
+
+    /// A host's stop of `r` made while the provider's stop of it is in flight
+    /// (`CEL_SANDBOX_FAKE_STOP_SECS` keeps the stop so for a second): a
+    /// reaper's record of the provider's stop lands 300 ms in, before the
+    /// stop returns. Returns the stop's receipt and what the record said.
+    pub(crate) fn stop_met_by_a_record(
+        rt: &tokio::runtime::Runtime,
+        p: &Any,
+        r: &Receipt,
+        pid: &str,
+        note: &str,
+        s: &Saved,
+    ) -> (Receipt, Option<Receipt>) {
+        rt.block_on(async {
+            let stop = agentlife::stop_saved(p, r, pid, note, s);
+            let record = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let i = p.status(pid).await.unwrap();
+                record_provider_stop(&r.id, &r.provider, &i, util::now(), false).unwrap()
+            };
+            let (stop, record) = tokio::join!(stop, record);
+            (stop.unwrap(), record)
+        })
+    }
+
+    /// A reaper pass over sandbox `id` alone.
+    fn reap(rt: &tokio::runtime::Runtime, id: &str) {
+        rt.block_on(pass(&Opts {
+            owner: None,
+            only: Some(id.into()),
+        }));
+    }
+
+    /// A host checkout holding the ref a save of sandbox `id` makes for its
+    /// branch `work`, under `d`.
+    fn host_checkout(d: &Path, id: &str) -> PathBuf {
+        let repo = d.join("host");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        git(&[
+            "update-ref",
+            &format!("refs/cel-sandbox/{id}/heads/work"),
+            "HEAD",
+        ]);
+        repo
+    }
+
+    /// The stop cel makes is cel's: its receipt says the host stopped it, when,
+    /// and its save, and it is not the owner's stop.
+    #[test]
+    fn a_stop_cel_makes_is_recorded_as_cels_not_the_owners() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-s1", false);
+            let note = "stopped while idle: its runtime idle at its prompt (by cel)";
+            let s = saved_now();
+            let x = rt
+                .block_on(agentlife::stop_saved(&p, &r, &pid, note, &s))
+                .unwrap();
+            assert_eq!(x.state, State::Stopped, "{x:?}");
+            assert_eq!(x.life.stopped_by, "host", "{x:?}");
+            assert!(!agentlife::owner_stopped(&x), "{x:?}");
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+            assert!(x.life.stopped_at > 0, "{x:?}");
+            assert_eq!(x.life.saved.as_ref(), Some(&s), "{x:?}");
+            assert_eq!(x.note.as_deref(), Some(note), "{x:?}");
+        });
+    }
+
+    /// The race: the provider's stop found while cel's stop is in flight is
+    /// cel's. The record leaves the receipt alone, and the stop writes its own.
+    #[test]
+    fn a_provider_stop_found_while_cels_stop_is_in_flight_is_cels_not_the_owners() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-s2", false);
+            std::env::set_var("CEL_SANDBOX_FAKE_STOP_SECS", "1");
+            let note = "stopped by cel sandbox stop (by widget)";
+            let s = saved_now();
+            let (x, record) = stop_met_by_a_record(rt, &p, &r, &pid, note, &s);
+            assert!(
+                record.is_none(),
+                "the provider's stop found while cel's was in flight was recorded as the owner's: {record:?}"
+            );
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+            assert_eq!(x.life.stopped_by, "host", "{x:?}");
+            assert!(!agentlife::owner_stopped(&x), "{x:?}");
+            assert_eq!(x.life.saved.as_ref(), Some(&s), "{x:?}");
+            assert_eq!(x.note.as_deref(), Some(note), "{x:?}");
+        });
+    }
+
+    /// A stop the provider refuses is no stop of cel's: its mark is withdrawn,
+    /// so a stop the provider makes on its own afterwards is recorded.
+    #[test]
+    fn a_host_stop_the_provider_refuses_leaves_no_mark_so_a_later_stop_is_recorded() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-s3", false);
+            std::env::set_var("CEL_SANDBOX_FAKE_FAIL", "stop");
+            let refused = rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped by cel sandbox stop (by test)",
+                &saved_now(),
+            ));
+            assert!(refused.is_err(), "a refused stop is an error");
+            std::env::remove_var("CEL_SANDBOX_FAKE_FAIL");
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            let x = record_provider_stop(&r.id, &r.provider, &i, util::now(), false)
+                .unwrap()
+                .expect("a stop the provider made on its own is recorded");
+            assert_eq!(
+                x.life.provider_stop.as_ref().map(|s| s.by.clone()),
+                Some("fake".into()),
+                "{x:?}"
+            );
+        });
+    }
+
+    /// A host that died mid-stop leaves its mark on the receipt: it holds the
+    /// provider's stop back only for the window, and a stop found after it is
+    /// the provider's.
+    #[test]
+    fn a_stop_mark_left_by_a_host_that_died_mid_stop_holds_the_record_only_for_its_window() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-s4", false);
+            let mut v = serde_json::to_value(&r).unwrap();
+            v["life"]["host_stop"] = serde_json::json!({
+                "at": r.created_at,
+                "why": "stopped by cel sandbox stop (by test)"
+            });
+            std::fs::write(receipt::path(&r.id), v.to_string()).unwrap();
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            let young = record_provider_stop(&r.id, "fake", &i, r.created_at, false).unwrap();
+            assert!(young.is_none(), "inside its window: {young:?}");
+            let old =
+                record_provider_stop(&r.id, "fake", &i, r.created_at + 100_000, false).unwrap();
+            assert!(
+                old.is_some_and(|x| x.life.provider_stop.is_some()),
+                "long after its window: the provider's stop is recorded"
+            );
+        });
+    }
+
+    /// The race's record, as two overnight receipts were left by it: the
+    /// host's own note written over it, the owner's mark, "nothing saved".
+    /// A pass puts each right once, saying what is known: the refs its save
+    /// fetched, when they are in the host checkout.
+    #[test]
+    fn a_record_the_race_wrote_over_is_repaired_once_as_the_hosts_stop() {
+        with_fake(|d, rt| {
+            let shapes = [
+                (
+                    "sbx-s5",
+                    "stopped while idle: its runtime idle at its prompt, nothing through it for 13 minutes (by cel)",
+                    false,
+                ),
+                (
+                    "sbx-s6",
+                    "stopped by cel sandbox stop (by widget)",
+                    true,
+                ),
+            ];
+            for (id, note, with_repo) in shapes {
+                let (p, pid, r) = fake_agent(rt, id, false);
+                rt.block_on(p.stop(&pid)).unwrap();
+                let mut x = r.clone();
+                x.state = State::Stopped;
+                x.note = Some(note.into());
+                x.life.stopped_by = "owner".into();
+                x.life.stopped_at = r.created_at;
+                x.life.provider_stop = Some(ProviderStop {
+                    by: "fake".into(),
+                    at: r.created_at,
+                });
+                x.life.saved = Some(Saved {
+                    at: r.created_at,
+                    error: Some(
+                        "stopped by fake itself: nothing was saved before it stopped".into(),
+                    ),
+                    ..Saved::default()
+                });
+                if with_repo {
+                    x.life.host_repo = Some(host_checkout(d, id).display().to_string());
+                }
+                receipt::update(id, |y| {
+                    *y = x.clone();
+                    Ok(())
+                })
+                .unwrap();
+                reap(rt, id);
+                let fixed = receipt::load(id).unwrap();
+                assert!(fixed.life.provider_stop.is_none(), "{fixed:?}");
+                assert_eq!(fixed.life.stopped_by, "host", "{fixed:?}");
+                assert!(!agentlife::owner_stopped(&fixed), "{fixed:?}");
+                assert_eq!(fixed.note.as_deref(), Some(note), "{fixed:?}");
+                let s = fixed.life.saved.as_ref().expect("its save is said");
+                assert!(!s.complete, "{s:?}");
+                let e = s.error.as_deref().unwrap_or_default();
+                assert!(!e.contains("nothing was saved"), "{e}");
+                let branch = format!("refs/cel-sandbox/{id}/heads/work");
+                if with_repo {
+                    assert_eq!(s.refs, vec![branch.clone()], "{s:?}");
+                    assert!(e.contains(&branch), "{e}");
+                } else {
+                    assert!(s.refs.is_empty(), "{s:?}");
+                }
+                let once = serde_json::to_value(&fixed).unwrap();
+                reap(rt, id);
+                assert_eq!(
+                    serde_json::to_value(receipt::load(id).unwrap()).unwrap(),
+                    once,
+                    "a second pass changes nothing"
+                );
+            }
+        });
+    }
+}

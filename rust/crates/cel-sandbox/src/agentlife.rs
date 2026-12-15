@@ -1854,4 +1854,43 @@ mod tests {
         std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
         std::fs::remove_dir_all(d).unwrap();
     }
+
+    /// Mail wakes what cel stopped, and only the owner's stop is final. A stop
+    /// cel made resumes by mail even where the provider's own stop was found
+    /// while it was in flight (the race a host's stop now keeps out of the
+    /// record). The owner's stop - from his own shell, or one the provider
+    /// made on its own - refuses the wake, and says how he resumes it.
+    #[test]
+    fn mail_wakes_what_cel_stopped_and_only_the_owners_stop_is_final() {
+        use crate::reaper::tests::{saved_now, stop_met_by_a_record};
+        use crate::receipt::tests::{fake_agent, with_fake};
+        with_fake(|_, rt| {
+            let note = "stopped by cel sandbox stop (by test)";
+            // cel's stop, with the provider's stop found while it was in flight
+            let (p, pid, r) = fake_agent(rt, "sbx-w1", true);
+            std::env::set_var("CEL_SANDBOX_FAKE_STOP_SECS", "1");
+            stop_met_by_a_record(rt, &p, &r, &pid, note, &saved_now());
+            std::env::remove_var("CEL_SANDBOX_FAKE_STOP_SECS");
+            let x = rt
+                .block_on(wake(&r.id, "mail"))
+                .unwrap_or_else(|e| panic!("mail did not resume what cel stopped: {e}"));
+            assert_eq!(x.state, State::Running, "{x:?}");
+            // the provider's own stop, found and recorded: his, and final
+            let (p, pid, r) = fake_agent(rt, "sbx-w2", true);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            crate::reaper::record_provider_stop(&r.id, "fake", &i, util::now(), false)
+                .unwrap()
+                .expect("the provider's stop is recorded");
+            let e = rt.block_on(wake(&r.id, "mail")).unwrap_err();
+            assert!(e.0.contains("until the owner resumes it"), "{e}");
+            // his stop from his own shell: refused the same way
+            let (p, pid, r) = fake_agent(rt, "sbx-w3", true);
+            rt.block_on(stop_saved(&p, &r, &pid, note, &saved_now()))
+                .unwrap();
+            mark_owner_stop(&r.id).unwrap();
+            let e = rt.block_on(wake(&r.id, "mail")).unwrap_err();
+            assert!(e.0.contains("until the owner resumes it"), "{e}");
+        });
+    }
 }

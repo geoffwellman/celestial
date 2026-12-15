@@ -679,6 +679,89 @@ pub(crate) mod tests {
         }
     }
 
+    /// Runs `f` with the fake provider in a fresh home (its sandboxes under
+    /// `fake` there): the test lock held, a runtime to drive the provider's
+    /// calls with, and the fake's knobs cleared again after.
+    pub fn with_fake<T>(f: impl FnOnce(&std::path::Path, &tokio::runtime::Runtime) -> T) -> T {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        std::env::set_var("CEL_SANDBOX_FAKE_DIR", d.join("fake"));
+        std::env::set_var(
+            "DOCKER_HOST",
+            format!("unix://{}", d.join("no-docker.sock").display()),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = f(&d, &rt);
+        for k in [
+            "CEL_SANDBOX_FAKE_DIR",
+            "CEL_SANDBOX_FAKE_STOP_SECS",
+            "CEL_SANDBOX_FAKE_FAIL",
+            "DOCKER_HOST",
+        ] {
+            std::env::remove_var(k);
+        }
+        fs::remove_dir_all(d).unwrap();
+        out
+    }
+
+    /// A running agent sandbox `id` at the fake provider (under [`with_fake`]),
+    /// its receipt written: its agent `w1`, and a life not near its end. With
+    /// `runtime`, its folder also holds what a wake starts its runtime with: a
+    /// launch script, and a tmux whose `has-session` finds no session and
+    /// whose `new-session` starts one.
+    pub fn fake_agent(
+        rt: &tokio::runtime::Runtime,
+        id: &str,
+        runtime: bool,
+    ) -> (crate::provider::Any, String, Receipt) {
+        let p = crate::provider::Any::open("fake").unwrap();
+        let now = util::now();
+        let mut r = sample(id);
+        r.purpose = "agent".into();
+        r.agent = Some("w1".into());
+        r.state = State::Running;
+        r.created_at = now;
+        r.last_active_at = now;
+        let pid = rt
+            .block_on(p.create(&crate::provider::Spec {
+                id: id.into(),
+                owner: "alice".into(),
+                workspace: "ws".into(),
+                image: None,
+                env: vec![
+                    ("CEL_ROOT".into(), "/cel".into()),
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                ],
+                ttl_secs: 0,
+                idle_secs: 0,
+                size: None,
+                keep: true,
+            }))
+            .unwrap();
+        r.provider_id = Some(pid.clone());
+        create(&r).unwrap();
+        if runtime {
+            use std::os::unix::fs::PermissionsExt;
+            let root = PathBuf::from(std::env::var_os("CEL_SANDBOX_FAKE_DIR").unwrap())
+                .join(&pid)
+                .join("root");
+            fs::create_dir_all(root.join("cel/state")).unwrap();
+            fs::create_dir_all(root.join("cel/bin")).unwrap();
+            fs::write(root.join("cel/state/launch.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+            let tmux = root.join("cel/bin/tmux");
+            fs::write(
+                &tmux,
+                "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+            )
+            .unwrap();
+            fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (p, pid, r)
+    }
+
     #[test]
     fn a_receipt_with_fields_since_dropped_still_reads() {
         // egress_verified and network_policy, written before egress was opened.
