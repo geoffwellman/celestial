@@ -4,6 +4,8 @@ import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useState } from "react"
+import type { Usage } from "../api"
+import { Account, ReadingLine } from "../usageAccount"
 import {
   addPool,
   applyPools,
@@ -148,7 +150,27 @@ function reasonOf(r: WriteResult): string {
   return a.refused ?? (a.faults.map((f) => f.line).join("; ") || "cel did not write it")
 }
 
-export function Accounts() {
+// Every account's windows as cel quota reads them: each one's use, reset and plan renewal. Home's At risk names only what is at risk.
+function UsagePanel({ usage }: { usage: Usage }) {
+  const accounts = usage.groups.flatMap((g) => g.accounts)
+  return (
+    <section aria-labelledby="ac-usage-h" className="ac-usage">
+      <h2 id="ac-usage-h">Usage</h2>
+      <ReadingLine r={usage.reading} />
+      {accounts.length ? (
+        <ul>
+          {accounts.map((a) => (
+            <Account key={a.who} a={a} />
+          ))}
+        </ul>
+      ) : (
+        <p className="empty">No account's usage is read on this box.</p>
+      )}
+    </section>
+  )
+}
+
+export function Accounts({ usage }: { usage: Usage | null | undefined }) {
   const { data: feed, error, refresh } = useAccounts()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [askApply, setAskApply] = useState(false)
@@ -423,6 +445,7 @@ export function Accounts() {
           </table>
         </section>
       )}
+      {usage && <UsagePanel usage={usage} />}
       {feed && current && feed.workspaces.length > 0 && (
         <section aria-labelledby="ac-ws-h">
           <h2 id="ac-ws-h">Workspaces</h2>

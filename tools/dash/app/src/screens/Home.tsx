@@ -5,12 +5,11 @@ import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
 import { productKey } from "../backlog"
 import { useDecisions } from "../decisions"
-import { age, ago, clock, plural } from "../format"
+import { age, ago, clock, plural, resetAt } from "../format"
 import { LandAll } from "../landAll"
 import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor } from "../router"
 import { runKey, useRuns } from "../runs"
 import type { ShellData } from "../shell"
-import { Account, ReadingLine } from "../usageAccount"
 
 const SOURCE: Record<string, string> = {
   agents: "the agent roster",
@@ -91,19 +90,32 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
 
   const asks = (Array.isArray(decisions.data?.items) ? decisions.data.items : []).filter((x) => !x.routine)
   const landable = (d?.prs ?? []).filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING")
-  const stuckPrs = (d?.prs ?? []).filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")
+  const stuckPrs = (d?.prs ?? []).filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED"))
   const blocked = (d?.agents ?? []).filter((a) => a.status === "blocked")
   const runList = Array.isArray(runs.data?.runs) ? runs.data.runs : []
   const stuckRuns = runList.filter((r) => r.status === "parked" || r.status === "halted")
   const running = runList.filter((r) => r.status === "running" || r.status === "new")
   const working = (d?.agents ?? []).filter((a) => a.status === "working")
-  // accounts with a window on pace to run out, or whose reading failed; the summary's own names stand in for one the groups do not list
-  const failed = (a: { state: string }) => a.state === "unreadable" || a.state === "needs_login"
-  const riskAccounts = (d?.usage?.groups ?? []).flatMap((g) => g.accounts).filter((a) => a.at_risk || failed(a))
-  const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskAccounts.some((a) => a.who === u.who))
+  // what is at risk, one line each: a window on pace to run out or used up, an account needing a login or
+  // unreadable; healthy windows stay on Accounts. The summary's own names stand in for one the groups do not list.
+  const riskLines = (d?.usage?.groups ?? []).flatMap((g) => g.accounts).flatMap((a) => {
+    if (a.state === "needs_login") return [{ key: a.who, who: a.who, said: "needs logging in again" }]
+    if (a.state === "unreadable") return [{ key: a.who, who: a.who, said: `could not be read${a.reason ? `: ${a.reason}` : ""}` }]
+    const lines = a.windows
+      .filter((w) => w.at_risk || w.used_pct >= 100)
+      .map((w) => ({
+        key: `${a.who}/${w.name}/${w.scope ?? ""}`,
+        who: a.who,
+        said: `${w.label} ${w.used_pct >= 100 ? "used up" : `on pace for ${w.projected_pct}%`}${w.resets ? ` - resets ${resetAt(w.resets)}` : ""}`,
+      }))
+    return lines.length || !a.at_risk ? lines : [{ key: a.who, who: a.who, said: a.reason || "at risk" }]
+  })
+  const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskLines.some((l) => l.who === u.who))
   const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
   const risk = shell?.counts.risk ?? 0
-  const seen = newsOf(news.data, mark).fresh
+  // routine notices stay on Activity: Home's card is what happened, not what was reported about it
+  const fresh = newsOf(news.data, mark).fresh
+  const seen = fresh.filter((i) => i.kind !== "notice")
 
   // What could not be read is unknown: said, and never drawn as an empty card.
   const unknown: string[] = []
@@ -120,7 +132,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
     needs: asks.length > 0,
     land: landable.length > 0,
     stuck: stuckPrs.length + blocked.length + stuckRuns.length > 0,
-    risk: riskAccounts.length + usage.length + pools.length + risk > 0,
+    risk: riskLines.length + usage.length + pools.length + risk > 0,
     running: running.length + working.length > 0,
     since: seen.length > 0,
   }
@@ -214,21 +226,19 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
             )}
             {cards.risk && (
               <Card id="home-risk" title="At risk" see={{ href: hrefFor("/accounts", ws), label: "Open Accounts" }}>
-                {riskAccounts.length > 0 && (
-                  <li className="risk-usage">
-                    <ReadingLine r={d?.usage?.reading} />
-                    <ul>
-                      {riskAccounts.map((a) => (
-                        <Account key={a.who} a={a} />
-                      ))}
-                    </ul>
+                {riskLines.map((l) => (
+                  <li key={l.key}>
+                    <span>
+                      {l.who}
+                      <span className="meta">{l.said}</span>
+                    </span>
                   </li>
-                )}
+                ))}
                 {usage.map((u) => (
                   <li key={`${u.who}/${u.window}`}>
                     <span>
                       {u.who}
-                      <span className="meta">on pace to use up its {u.window} window before it resets</span>
+                      <span className="meta">{u.window} on pace to run out before it resets</span>
                     </span>
                   </li>
                 ))}
@@ -271,7 +281,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
               </Card>
             )}
             {cards.since && (
-              <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${seen.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
+              <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${fresh.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
                 {seen.slice(0, SHOWN).map((i, n) => {
                   const to = hrefOfRow(i, ws, d?.products ?? [])
                   return (

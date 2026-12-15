@@ -186,8 +186,11 @@ test_v2_news_lists_what_happened_newest_first_and_counts_what_is_new() {
   _v2_boot; _v2_backlog_fixture
   sed -i "s|\"rank\":1}|\"rank\":1,\"created_at\":\"$(_v2_ago 1800)\"}|" "$T/backlog"
   _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
+  # a routine notice (cel decide notice) reaches the mail as a decision; it is news, not an ask
+  printf '{"id":"1000000000000000009","ts":"%s","to":"root","from":"alpha-orch","kind":"decision","routine":true,"message":"Landed widget#7: add widget"}\n' "$(_v2_ago 400)" >> "$T/inbox/alpha.jsonl"
   local n; n="$(_v2_get "$(_v2_url "news?ws=alpha&at=$(_v2_ago 86400)")")"
-  assert_eq "$(printf '%s' "$n" | jq -c '[.items[].kind] | unique')" '["added","ask","incident","landed"]'
+  assert_eq "$(printf '%s' "$n" | jq -c '[.items[].kind] | unique')" '["added","ask","incident","landed","notice"]'
+  assert_eq "$(printf '%s' "$n" | jq -c '[.items[] | select(.text | test("Landed widget#7")) | [.kind, .text]]')" '[["notice","Landed widget#7: add widget"]]'
   assert_eq "$(printf '%s' "$n" | jq -c '[.items[].ts] == ([.items[].ts] | sort | reverse)')" "true"
   assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "added") | [.product, .item]')" '["widget","b1"]'
   # every merge is listed, newest first; only what happened after the mark counts as new: #6 merged 25 h ago

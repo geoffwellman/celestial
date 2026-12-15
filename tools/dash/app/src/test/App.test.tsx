@@ -2,8 +2,9 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
-import type { Home } from "../api"
+import type { Home, UsageWindow } from "../api"
 import { App } from "../App"
+import { resetAt } from "../format"
 import { accountsFeed, checkpointFeed, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
@@ -67,8 +68,8 @@ test("home shows only the cards that have something in them, each with its rows"
   expect(stuck).toHaveTextContent("blocked")
 
   const risk = card("At risk")
-  expect(risk).toHaveTextContent("one@example.invalid")
-  expect(risk).toHaveTextContent("on pace for 130% before it resets")
+  // one line per thing at risk: the account's healthy 5-hour window and its plan renewal stay on Accounts
+  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["one@example.invalidWeek on pace for 130%", "3 risk calls to check"])
   expect(risk).toHaveTextContent("3 risk calls to check")
 
   const running = card("Running now")
@@ -101,6 +102,55 @@ test("each card links to its page, filtered to what the card shows", async () =>
   expect(href("Running now", "widget run 261208-090000-a1b2")).toBe("/runs?run=alpha%2Fwidget%2F261208-090000-a1b2")
   expect(href("Running now", "Open Runs")).toBe("/runs")
   expect(await within(card("Since you last looked")).findByRole("link", { name: "All 2 in Activity" })).toHaveAttribute("href", "/activity")
+})
+
+test("At risk names each risk in one line: a window on pace or used up with its reset, a login needed, an unreadable account", async () => {
+  const resets = "2026-12-19T09:00:00.000Z"
+  const win = (label: string, used: number, projected: number, at_risk: boolean, r: string | null = null): UsageWindow =>
+    ({ label, name: label, scope: null, used_pct: used, projected_pct: projected, level: "ok", at_risk, resets: r })
+  const acct = (who: string, state: string, reason: string, at_risk: boolean, windows: UsageWindow[]) => ({ who, state, reason, at_risk, tags: [], windows })
+  feed = home({
+    usage: {
+      ...home().usage!,
+      summary: { ...home().usage!.summary, at_risk: [] },
+      groups: [{ provider: "claude", title: "Claude", accounts: [
+        acct("g@example.invalid", "", "", true, [win("5 hours", 10, 20, false), win("Week", 70, 150, true, resets)]),
+        acct("credits@example.invalid", "", "", true, [win("Extra usage", 100, 100, false)]),
+        acct("fine@example.invalid", "", "", false, [win("Week", 30, 50, false)]),
+        acct("gone@example.invalid", "needs_login", "token expired", false, [win("Week", 50, 60, false)]),
+        acct("odd@example.invalid", "unreadable", "the API timed out", false, []),
+      ] }],
+    },
+  })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  render(<App />)
+  const risk = await screen.findByRole("region", { name: "At risk" }, { timeout: 3000 })
+  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    `g@example.invalidWeek on pace for 150% - resets ${resetAt(resets)}`,
+    "credits@example.invalidExtra usage used up",
+    "gone@example.invalidneeds logging in again",
+    "odd@example.invalidcould not be read: the API timed out",
+  ])
+  expect(risk).not.toHaveTextContent("plan renewal")
+})
+
+test("Stuck leaves out a draft PR, as Ready to land does", async () => {
+  const draft = { ...home().prs[1], number: 9, title: "WIP: the docs", draft: true }
+  feed = home({ prs: [...home().prs, draft] })
+  render(<App />)
+  const stuck = await screen.findByRole("region", { name: "Stuck" }, { timeout: 3000 })
+  expect(stuck).toHaveTextContent("widget#8 Fix the gadget")
+  expect(stuck).not.toHaveTextContent("WIP: the docs")
+})
+
+test("Since you last looked leaves routine notices to Activity, whose link still counts them", async () => {
+  const base = newsFeed()
+  news = newsFeed({ new: 3, items: [{ ts: "2026-12-05T09:45:00.000Z", ws: "alpha", kind: "notice", text: "Landed widget#6: Add the export", card: "1006" }, ...base.items] })
+  render(<App />)
+  const since = await screen.findByRole("region", { name: "Since you last looked" }, { timeout: 3000 })
+  expect(since).toHaveTextContent("widget#6 merged: Add the export")
+  expect(since).not.toHaveTextContent("Landed widget#6")
+  expect(within(since).getByRole("link", { name: "All 3 in Activity" })).toHaveAttribute("href", "/activity")
 })
 
 test("the workspace filter is carried into each card's link", async () => {

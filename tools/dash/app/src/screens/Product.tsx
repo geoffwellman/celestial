@@ -116,6 +116,7 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
         </p>
       )}
       {prs.length ? (
+        <div className="table-scroll">
         <table aria-label="Pull requests">
           <thead>
             <tr>
@@ -141,6 +142,7 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         !partial && !reading && <p className="empty">{all.length ? `None of ${row.name}'s open PRs match.` : `No open PRs for ${row.name}.`}</p>
       )}
@@ -154,6 +156,7 @@ function Agents({ row, home }: { row: ProductRow; home: Home }) {
   if (home.loading.includes("agents")) return <p className="empty">Reading the agent roster.</p>
   if (home.unavailable.includes("agents")) return <p className="empty">The agent roster could not be read, so this product's agents are unknown.</p>
   return agents.length ? (
+    <div className="table-scroll">
     <table aria-label="Agents">
       <thead>
         <tr>
@@ -174,6 +177,7 @@ function Agents({ row, home }: { row: ProductRow; home: Home }) {
         ))}
       </tbody>
     </table>
+    </div>
   ) : (
     <p className="empty">No agents for {row.name} right now.</p>
   )
@@ -232,7 +236,13 @@ export function Product({ ws, home }: { ws: string; home: Home | null }) {
             </ul>
           </>
         ) : (
-          <p className="empty">No product {key || "given"} on this box.</p>
+          ws !== "all" && key && !key.includes("/") ? (
+            <p className="empty">
+              No product {key} in {ws}. <Link href={hrefFor(PRODUCT_PATH, "all", { product: key })}>Look in every workspace</Link>
+            </p>
+          ) : (
+            <p className="empty">No product {key || "given"} on this box.</p>
+          )
         )}
       </div>
     )
