@@ -9,8 +9,8 @@
 # confirm the identity (cel_launch_identity). It is never a flag or a variable the caller
 # sets: cmd_hermes takes no token, no alias and no token path, and refuses one.
 #
-# THE TOKEN NEVER TOUCHES A COMMAND LINE. It goes to the Hermes box on stdin, as the
-# first line, ahead of the JSON body; the remote shell reads it into a variable.
+# THE TOKEN NEVER TOUCHES A COMMAND LINE OR A FILE. It goes to the Hermes box down ssh's stdin, as
+# curl's own config beside the JSON body (_hermes_rpc): the box writes nothing for the call.
 # Nothing printed, logged or stored carries it: what Hermes sends back is scrubbed
 # of it first.
 #
@@ -109,15 +109,24 @@ _hermes_remote() { # <remote command> -> its output; nonzero when ssh or the com
   "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$1" </dev/null
 }
 
-_hermes_rpc() { # <max seconds, or empty> <JSON body> -> Hermes's reply. The token goes first on stdin.
-  # The box's curl reads its header from a config file made for this one call. An EXIT trap
-  # removes that file however the call ends, a cut connection included: the token is on no
-  # command line, and only in that 0600 file, for the length of the call.
-  local max="$1" body="$2" cmd
-  cmd='read -r tok; c=$(mktemp) || exit 1; trap "rm -f \"\$c\"" EXIT; trap "exit 1" HUP TERM; printf "header = \"Authorization: Bearer %s\"\n" "$tok" > "$c"; curl -s'
+_hermes_cfg_quote() { # <text> -> it as one double-quoted curl config value, with \ and " escaped
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  printf '"%s"' "$s"
+}
+_hermes_rpc() { # <max seconds, or empty> <JSON body> -> Hermes's reply
+  # The token and the body go down ssh's stdin as the config of one curl call (-K -). Nothing
+  # is written on the Hermes box for the call, so a connection cut short leaves nothing behind,
+  # and neither the token nor the body is on a command line.
+  local max="$1" body="$2" cmd cfg
+  cmd="curl -s"
   if [ -n "$max" ]; then cmd+=" -m $max"; fi
-  cmd+=" -K \"\$c\" -X POST '${HERMES_URL}' -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' --data-binary @-"
-  { printf '%s\n' "$_HERMES_TOK"; printf '%s' "$body"; } | "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$cmd"
+  cmd+=" -K - -X POST '${HERMES_URL}'"
+  cfg="header = $(_hermes_cfg_quote "Authorization: Bearer $_HERMES_TOK")"$'\n'
+  cfg+='header = "Content-Type: application/json"'$'\n'
+  cfg+='header = "A2A-Version: 1.0"'$'\n'
+  cfg+="data-binary = $(_hermes_cfg_quote "$body")"$'\n'
+  printf '%s' "$cfg" | "$(_hermes_ssh)" "${HERMES_SSH_OPTS[@]}" hermes "$cmd"
 }
 
 _hermes_local_state() { # <A2A state> <status text> -> done, working, failed or unknown
@@ -196,6 +205,15 @@ _hermes_fail() { # <record or ""> <state> <message>: say why, keep what was reco
   die "$m"
 }
 
+_hermes_task_context() { # <record> <task> -> _HERMES_CTX, the task's context from Hermes's GetTask, kept in the record; dies when Hermes cannot be asked
+  local f="$1" id="$2" body reply
+  _HERMES_CTX=""
+  body="$(jq -cn --arg id "$id" '{jsonrpc: "2.0", id: 1, method: "GetTask", params: {id: $id}}')"
+  reply="$(_hermes_rpc "$HERMES_GET_MAX_SECS" "$body")" || die "cel hermes send --continue: could not reach Hermes for task $id - try again. Nothing sent."
+  jq -e 'type == "object"' <<< "$reply" >/dev/null 2>&1 || return 0
+  _HERMES_CTX="$(jq -r '(.result.task // .result).contextId // empty' <<< "$reply")"
+  if [ -n "$_HERMES_CTX" ]; then _hermes_edit "$f" --arg ctx "$_HERMES_CTX" --arg now "$(_hermes_now)" '.context = $ctx | .updated_at = $now'; fi
+}
 _hermes_send() {
   local brief="" title="" cont="" prev="" ctx="" a
   local me dir rec key mid sent content text body reply task rctx a2a msg art local_state rpc_rc
@@ -237,7 +255,12 @@ _hermes_send() {
     hit="$(_hermes_find "$me" "$cont")" || die "cel hermes send --continue $cont: not one of your tasks ($me). Nothing sent."
     ctx="$(jq -r '.context // empty' "$hit")"
     prev="$(jq -r '.task // empty' "$hit")"
-    [ -n "$ctx" ] || die "cel hermes send --continue $cont: that task recorded no context to continue. Nothing sent."
+    if [ -z "$ctx" ]; then
+      [ -n "$prev" ] || die "cel hermes send --continue $cont: that send has no task id yet - run cel hermes get $cont first. Nothing sent."
+      _hermes_task_context "$hit" "$prev"
+      ctx="$_HERMES_CTX"
+      [ -n "$ctx" ] || die "cel hermes send --continue $cont: Hermes gave task $prev no context to continue. Nothing sent."
+    fi
   fi
 
   dir="$(_hermes_dir_for "$me")" || die "cel hermes send: cannot make its record folder. Nothing sent."

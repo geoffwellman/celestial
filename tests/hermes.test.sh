@@ -15,14 +15,15 @@ _hf_stubs() { # the ssh and scp stand-ins, in $STUB
 # The ssh stand-in. Its last word is the remote command. The A2A call runs on the box's
 # side, under bash, with a curl stand-in on its PATH that keeps what a process list would
 # show of it; any other remote command runs under the fake home, where the box's files are.
+# The box's temporary folder is $STUB/tmp: a file the box makes for a call is found there.
 s="$HERMES_STUB"
 printf '%s\n' "$*" >> "$s/argv.log"
 last="${*: -1}"
 case "$last" in
   *curl*)
     n=$(( $(cat "$s/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$s/calls"
-    HERMES_CALL="$n" PATH="$s/box-bin:$PATH" HOME="$s/home" bash -c "$last" ;;
-  *) HOME="$s/home" bash -c "$last" </dev/null ;;
+    HERMES_CALL="$n" PATH="$s/box-bin:$PATH" HOME="$s/home" TMPDIR="$s/tmp" bash -c "$last" ;;
+  *) HOME="$s/home" TMPDIR="$s/tmp" bash -c "$last" </dev/null ;;
 esac
 SH
   cat > "$STUB/scp" <<'SH'
@@ -37,22 +38,18 @@ SH
   mkdir -p "$STUB/box-bin"
   cat > "$STUB/box-bin/curl" <<'SH'
 #!/bin/bash
-# The curl stand-in on the Hermes box. It keeps the argv a process list would show, the
-# header config it was given (-K), and the token it was sent with; then it reads the body
-# on stdin and answers from the reply the test set.
+# The curl stand-in on the Hermes box. Its config and body come on stdin (curl -K -): it keeps
+# the argv a process list would show, and what arrived, decoded as curl reads it (the token,
+# the body); then it answers from the reply the test set. A test that marks "real" gets the
+# real curl, sent to the listener _hf_listen starts, so curl itself reads the config.
 s="$HERMES_STUB"; n="$HERMES_CALL"
 all="$*"
 printf '%s\n' "$all" > "$s/curl-argv.$n"
-cfg=""; args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" = -K ] && cfg="${args[i+1]}"; done
-if [ -n "$cfg" ]; then
-  cat "$cfg" > "$s/curl-config.$n"
-  tok="$(sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p' "$cfg")"
-else
-  tok="$(printf '%s\n' "$all" | sed -n 's/.*Authorization: Bearer \([^ ]*\).*/\1/p')"
-fi
-printf '%s' "$tok" > "$s/token.$n"
-cat > "$s/body.$n"
+if [ -e "$s/real" ]; then exec "$HERMES_REAL_CURL" --connect-to "127.0.0.1:9900:127.0.0.1:$(cat "$s/port")" "$@"; fi
+cfg="$(cat)"
+printf '%s\n' "$cfg" > "$s/curl-config.$n"
+printf '%s' "$(printf '%s\n' "$cfg" | sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p')" > "$s/token.$n"
+printf '%s' "$(printf '%s\n' "$cfg" | sed -n 's/^data-binary = "\(.*\)"$/\1/p')" | sed 's/\\\\/\x01/g; s/\\"/"/g; s/\x01/\\/g' > "$s/body.$n"
 if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
   # a reply past the cap: the call gives up with no answer; with "audit" in the file, the box has logged the message
   if grep -q audit "$s/slow"; then
@@ -62,7 +59,8 @@ if [ -e "$s/slow" ] && [[ " $all " == *" -m "* ]]; then
   fi
   exit 28
 fi
-if [ -e "$s/hup" ]; then kill -TERM "$PPID"; exit 143; fi
+# a connection cut mid-call: the remote shell is killed, so no trap of its own can run
+if [ -e "$s/hup" ]; then kill -KILL "$PPID"; exit 137; fi
 cat "$s/reply"
 SH
   chmod +x "$STUB/box-bin/curl"
@@ -89,14 +87,44 @@ _hf() {
   mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
   rt_fixture_install || return 1
   _as alpha-orch
-  STUB="$T/stub"; mkdir -p "$STUB/copied" "$STUB/home"; export HERMES_STUB="$STUB"
+  STUB="$T/stub"; mkdir -p "$STUB/copied" "$STUB/home" "$STUB/tmp"; export HERMES_STUB="$STUB"
+  HERMES_REAL_CURL="$(command -v curl)"; export HERMES_REAL_CURL
   _hf_stubs
   export CEL_HERMES_SSH="$STUB/ssh" CEL_HERMES_SCP="$STUB/scp"
   TOK="tok-$RANDOM$RANDOM$RANDOM"; _hf_token alpha-orch "$TOK"
   BRIEF="$T/brief.md"
   printf '# Compare the widget builds\n\nRead the two builds and say which is faster.\n' > "$BRIEF"
 }
-_hf_done() { rm -rf "$T"; }
+# The listener a test marks "real" points the real curl at: one HTTP server on 127.0.0.1 that
+# records each POST's Authorization and body in $STUB/received.json, and answers with $STUB/reply.
+_hf_listen() {
+  cat > "$STUB/listen.py" <<'PY'
+import http.server, json, os, sys
+stub = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
+        with open(os.path.join(stub, "received.json"), "a") as f:
+            f.write(json.dumps({"auth": self.headers.get("Authorization"), "body": body}) + "\n")
+        reply = open(os.path.join(stub, "reply"), "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(os.path.join(stub, "port"), "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+  python3 "$STUB/listen.py" "$STUB" >/dev/null 2>&1 &
+  HERMES_SRV=$!; export HERMES_SRV
+  local i=0
+  while [ ! -s "$STUB/port" ] && [ "$i" -lt 50 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  [ -s "$STUB/port" ]
+}
+_hf_done() { [ -z "${HERMES_SRV:-}" ] || kill "$HERMES_SRV" 2>/dev/null; rm -rf "$T"; }
 
 # `cel hermes <args>` as the caller: OUT, ERR and RC.
 _cel() {
@@ -495,14 +523,72 @@ test_an_unknown_send_is_got_as_unknown_when_no_audit_line_names_it() {
   _hf_done
 }
 
-test_the_box_config_is_removed_when_the_call_is_cut_short() {
+# NO TOKEN IS LEFT ON THE BOX HOWEVER THE CALL ENDS: the token and the body come down the
+# connection as curl's config, so the box makes no file for the call. Nothing holds the token
+# after a success, a refusal, or a connection cut short (the remote shell killed, no trap runs).
+_no_token_on_box() { # -> 0 when no file the box keeps for the call holds the token
+  ! grep -rlF -- "$TOK" "$STUB/tmp" "$STUB/home" 2>/dev/null | grep -q .
+}
+test_no_token_is_left_on_the_box_however_the_call_ends() {
   _hf || { _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" --title "success" || { echo "$ERR"; _hf_done; return 1; }
+  _no_token_on_box || { echo "a successful call left the token on the box"; _hf_done; return 1; }
+  printf '{"jsonrpc":"2.0","id":1,"error":{"message":"no such agent"}}' > "$STUB/reply"
+  _cel_refused send --brief-file "$BRIEF" --title "refused"
+  _no_token_on_box || { echo "a refused call left the token on the box"; _hf_done; return 1; }
   : > "$STUB/hup"
   _cel_refused send --brief-file "$BRIEF" --title "cut short"
-  local cfg
-  cfg="$(sed -n 's/.* -K \([^ ]*\) .*/\1/p' "$STUB/curl-argv.1")"
-  [ -n "$cfg" ] || { echo "no config path in: $(cat "$STUB/curl-argv.1")"; _hf_done; return 1; }
-  [ ! -e "$cfg" ] || { echo "the 0600 config is left on the box: $cfg"; rm -f "$cfg"; _hf_done; return 1; }
+  rm -f "$STUB/hup"
+  _no_token_on_box || { echo "a call cut short left the token on the box"; _hf_done; return 1; }
+  _hf_done
+}
+
+# A TOKEN WITH A DOUBLE QUOTE OR A BACKSLASH IS SENT EXACTLY: the real curl reads the config the
+# call makes, and the listener - the box's side of the call - receives the token and the body as written.
+test_a_token_with_a_double_quote_or_a_backslash_is_sent_exactly() {
+  _hf || { _hf_done; return 1; }
+  local tok='tok"q\x' brief="$T/quoted.md" got
+  _hf_token alpha-orch "$tok"
+  printf 'Quotes " and back\\slash in the brief.\n' > "$brief"
+  _hf_listen || { echo "the listener did not start"; _hf_done; return 1; }
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  touch "$STUB/real"
+  _cel send --brief-file "$brief" --title "quoted" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  got="$(tail -n 1 "$STUB/received.json")"
+  assert_eq "$(jq -r .auth <<< "$got")" "Bearer $tok" || { echo "$got"; _hf_done; return 1; }
+  assert_contains "$(jq -r '.body | fromjson | .params.message.parts[0].text' <<< "$got")" 'Quotes " and back\slash in the brief.' || { _hf_done; return 1; }
+  _hf_done
+}
+
+# THE KEY'S SPAN: the task key is on the message's second line, so with the longest title --title
+# takes (120 characters) it still ends within 59 + alias + title characters - the span docs/hermes.md states.
+test_a_long_title_keeps_the_task_key_inside_the_span_the_doc_states() {
+  _hf || { _hf_done; return 1; }
+  local title key text alias=alpha-orch span
+  title="$(head -c 120 /dev/zero | tr '\0' 't')"
+  _reply_send task-1 ctx-1 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" --title "$title" || { echo "$ERR"; _hf_done; return 1; }
+  key="$(jq -r .key "$(_status_dir alpha-orch)/task-1.json")"
+  text="$(_text 1)"
+  span=$((59 + ${#alias} + ${#title}))
+  [[ "${text:0:span}" == *"Task key: $key"* ]] || { echo "the key is not within $span characters: ${text:0:span}"; _hf_done; return 1; }
+  _hf_done
+}
+
+# CONTINUING STRAIGHT AFTER A SEND: a send whose reply passed the cap knows the task id from the
+# box's audit log but not its context, so --continue asks Hermes for the task's context first.
+test_continue_straight_after_a_send_that_passed_the_reply_cap_gets_the_context() {
+  _hf || { _hf_done; return 1; }
+  echo audit > "$STUB/slow"
+  _cel send --brief-file "$BRIEF" --title "long job" || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_contains "$OUT" "task task-9" || { echo "$OUT"; _hf_done; return 1; }
+  rm -f "$STUB/slow"
+  _reply_get task-9 ctx-9 TASK_STATE_WORKING
+  _cel send --brief-file "$BRIEF" --title "follow up" --continue task-9 || { echo "$OUT $ERR"; _hf_done; return 1; }
+  assert_eq "$(_body 2 | jq -r .method)" GetTask || { _hf_done; return 1; }
+  assert_eq "$(_body 3 | jq -r .params.message.contextId)" ctx-9 || { _hf_done; return 1; }
+  assert_eq "$(_calls)" 3 || { _hf_done; return 1; }
   _hf_done
 }
 

@@ -163,3 +163,32 @@ test_a_prefix_of_the_token_name_before_a_glob_is_refused_for_every_role() {
   done
   rm -rf "$T"; return "$rc"
 }
+
+# A TOKEN FILE REACHED BY A GLOB, A ? PATTERN, A SYMLINK OR A PATH FROM THE WORKING FOLDER: the name
+# is not spelt in these, so the name rule cannot see them. The guard judges where each word points:
+# every file a glob matches on disk, and the file a path resolves to, links followed.
+test_a_token_file_reached_by_a_glob_a_pattern_a_link_or_a_relative_path_is_refused() {
+  _gh
+  local rc=0 role c v
+  mkdir -p "$HOME/.config/alpha-orch"
+  printf 'tok\n' > "$HOME/.config/alpha-orch/hermes-a2a.token"
+  ln -s "$HOME/.config/alpha-orch/hermes-a2a.token" "$T/ws/peer"
+  ln -s "$HOME/.config/alpha-orch" "$T/ws/folder"
+  _gh_refused \
+    'cat ~/.config/alpha-orch/hermes-a2?.token' \
+    'cat ~/.config/*/hermes-a2?.token' \
+    'cat ~/.config/alpha-orch/*.token' \
+    'cat ~/.config/alpha-orch/*' \
+    'cat peer' 'cat ./peer' "cat $T/ws/peer" \
+    'cat folder/*' 'tail -n 1 folder/h*' || rc=1
+  for role in core orchestrator other; do
+    _gh_refused "$role" 'cat ~/.config/alpha-orch/*' || rc=1
+  done
+  v="$(guard_classify_read solo "$T/ws/peer")"
+  case "$v" in deny*) ;; *) echo "the read tool allowed the link: $v"; rc=1 ;; esac
+  for c in 'ls ~/.config/*' 'cat ~/.config/alpha-orch/notes.md'; do
+    v="$(guard_classify solo "$c")"
+    case "$v" in allow*) ;; *) echo "solo refused: $c ($v)"; rc=1 ;; esac
+  done
+  rm -rf "$T"; return "$rc"
+}
