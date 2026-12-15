@@ -90,6 +90,7 @@ const main = async () => {
     await step('ArrowDown');
     await step('ArrowDown');
     await step('ArrowDown');
+    await step('ArrowDown');
     await step('Enter');
     out.backlogH1 = await ev(`document.querySelector('h1').textContent`);
     out.backlogCurrent = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);

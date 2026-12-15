@@ -458,6 +458,42 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     };
   };
 
+  // ---- the Activity page: everything that happened, newest first ----------
+  // The classic activity feed (merges, decisions, incidents, agent notes) with what
+  // the app's other screens know: a backlog item added or built, a run finished, a
+  // routine notice. Each row says what it is about so the page can open it: a PR
+  // (`repo`, `number`, `url`), a backlog item (`product`, `item`), a run (`product`,
+  // `run`) or a decision card (`card`). `at` is when this browser last looked and
+  // `new` counts the rows after it, which is what the rail shows.
+  const NEWS_KEEP = 200;
+  const NEWS_KIND = { merge: 'landed', decision: 'ask', incident: 'incident', orchestrator: 'notice' };
+  const news = async (req, url, wss) => {
+    const tok = cookieToken(req);
+    const at = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
+    const now = Date.now();
+    const [a, bl, rn, dc] = await Promise.all([feed(`activity:${wsKey(wss)}`, () => activity(wss)), backlogFeed(wss), runsFeed(wss), decisionsFeed(wss, false)]);
+    const items = [];
+    for (const i of a ? a.v : []) {
+      const m = i.kind === 'merge' ? /^([A-Za-z0-9._-]+)#(\d+) / .exec(i.text || '') : null;
+      items.push({ ts: i.ts, ws: i.ws, kind: NEWS_KIND[i.kind] || 'notice', text: i.text, ...(i.url ? { url: i.url } : {}), ...(m ? { repo: m[1], number: Number(m[2]) } : {}) });
+    }
+    for (const it of bl.items) {
+      if (it.created_at) items.push({ ts: it.created_at, ws: it.ws, kind: 'added', text: `Item added: ${it.id} ${it.title}`, product: it.product, item: it.id });
+      if (it.status === 'built' && it.updated_at) items.push({ ts: it.updated_at, ws: it.ws, kind: 'built', text: `Built: ${it.id} ${it.title}`, product: it.product, item: it.id });
+    }
+    for (const r of rn.runs) {
+      if (r.status === 'done' && r.updated_at) items.push({ ts: r.updated_at, ws: r.ws, kind: 'built', text: `${r.product} run finished${r.said && r.said !== 'done' ? `: ${r.said}` : ''}`, product: r.product, run: r.id });
+    }
+    for (const d of dc.items || []) {
+      if (d.routine && Number.isFinite(d.age_secs)) items.push({ ts: new Date(now - d.age_secs * 1000).toISOString(), ws: d.workspace, kind: 'notice', text: String(d.title || '').slice(0, 200), card: d.id });
+    }
+    items.sort((x, y) => (x.ts < y.ts ? 1 : x.ts > y.ts ? -1 : 0));
+    return {
+      at: new Date(now).toISOString(), seen: at, new: items.filter((i) => i.ts > at).length, items: items.slice(0, NEWS_KEEP),
+      loading: [...bl.loading, ...rn.loading, ...dc.loading], unavailable: [...bl.unavailable, ...rn.unavailable, ...dc.unavailable],
+    };
+  };
+
   // ---- who each live agent is ---------------------------------------------
   // By the identity cel gave it - a directory and a cel_alias_norm name -
   // never by a name's shape alone, and never by which terminal holds it (a
@@ -2080,13 +2116,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines']);
+  const FEED_NAMES = new Set(['since', 'news', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
       if (!v) return null;
       return { v, at: Date.now() };
     }
+    if (name === 'news') return { v: await news(req, url, wss), at: Date.now() };
     // The cache key is built only from the parameters the feed reads, each
     // clamped as the feed clamps it, and the feed computes from that same
     // normalised query - so the map stays bounded whatever a client sends.

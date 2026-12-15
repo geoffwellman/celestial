@@ -4,13 +4,13 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { accountsFeed, decisionsFeed, home, runsFeed, shellFeed, sinceFeed } from "./fixture"
+import { accountsFeed, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
 let shell = shellFeed()
-let since = sinceFeed()
+let news = newsFeed()
 let decisions = decisionsFeed()
 let runs = runsFeed()
 const asked: string[] = []
@@ -18,7 +18,7 @@ const asked: string[] = []
 beforeEach(() => {
   feed = home()
   shell = shellFeed()
-  since = sinceFeed()
+  news = newsFeed()
   decisions = decisionsFeed()
   runs = runsFeed()
   asked.length = 0
@@ -28,7 +28,7 @@ beforeEach(() => {
     vi.fn(async (url: string) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
-      if (String(url).startsWith("/api/v2/since")) return Response.json(since)
+      if (String(url).startsWith("/api/v2/news")) return Response.json(news)
       if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
@@ -113,7 +113,7 @@ test("the workspace filter is carried into each card's link", async () => {
 test("a card with nothing in it is not shown, and a quiet box says so only once every source has answered", async () => {
   feed = home({ prs: [], agents: [], usage: null, needsYou: { total: 0, urgent: 0, by: [] } })
   shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
-  since = sinceFeed({ items: [] })
+  news = newsFeed({ items: [] })
   decisions = decisionsFeed({ items: [] })
   runs = runsFeed({ runs: [] })
   render(<App />)
@@ -156,14 +156,14 @@ test("a source still loading or unavailable is said, never drawn as none", async
 
 test("a feed that cannot be read says so, and Home never calls the box quiet while it is unknown", async () => {
   feed = home({ prs: [], agents: [], usage: null })
-  since = sinceFeed({ items: [] })
+  news = newsFeed({ items: [] })
   shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
   vi.mocked(fetch).mockImplementation(async (url) => {
     const u = String(url)
     if (u.startsWith("/api/v2/decisions")) return new Response("down", { status: 503 })
     if (u.startsWith("/api/v2/shell")) return Response.json(shell)
     if (u.startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
-    if (u.startsWith("/api/v2/since")) return Response.json(since)
+    if (u.startsWith("/api/v2/news")) return Response.json(news)
     if (u.startsWith("/api/v2/runs")) return Response.json(runsFeed({ runs: [] }))
     return Response.json(feed)
   })
@@ -229,7 +229,7 @@ test("the keyboard reaches the rail and the header, moves the rail with arrows, 
   expect(screen.getByRole("link", { name: /^Home/ })).toHaveFocus()
   await user.keyboard("{ArrowDown}")
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveFocus()
-  await user.keyboard("{ArrowDown}{ArrowDown}")
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}")
   expect(screen.getByRole("link", { name: /^Backlog/ })).toHaveFocus()
   await user.keyboard("{Enter}")
   expect(location.pathname).toBe("/backlog")

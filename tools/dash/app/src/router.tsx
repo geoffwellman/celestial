@@ -4,6 +4,7 @@ export const SCREENS = [
   { path: "/", label: "Home" },
   { path: "/runs", label: "Runs" },
   { path: "/decisions", label: "Decisions" },
+  { path: "/activity", label: "Activity" },
   { path: "/backlog", label: "Backlog" },
   { path: "/risk", label: "Risk checkpoint" },
   { path: "/accounts", label: "Accounts" },

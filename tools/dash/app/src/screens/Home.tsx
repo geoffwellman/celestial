@@ -1,7 +1,8 @@
 import { Button } from "@ui-sdk/react/button"
 import { useState, type ReactNode } from "react"
+import { KIND_LABEL, hrefOfRow, markSeen, newsOf, useMarked, type NewsFeed } from "../activity"
 import { useAccounts } from "../accounts"
-import { sendControl, type Feed, type PullRequest } from "../api"
+import { type Feed, type PullRequest } from "../api"
 import { productKey } from "../backlog"
 import { useDecisions } from "../decisions"
 import { age, ago, clock, plural } from "../format"
@@ -9,7 +10,6 @@ import { LandAll } from "../landAll"
 import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor } from "../router"
 import { runKey, useRuns } from "../runs"
 import type { ShellData } from "../shell"
-import { KIND_WORD, useSince } from "../since"
 import { Account, ReadingLine } from "../usageAccount"
 
 const SOURCE: Record<string, string> = {
@@ -81,14 +81,13 @@ function PrLink({ ws, p, show }: { ws: string; p: PullRequest; show: string }) {
   return href ? <Link href={href}>{label}</Link> : <a href={p.url} target="_blank" rel="noreferrer">{label}</a>
 }
 
-export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell?: ShellData | null }) {
+export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string; shell?: ShellData | null; news: { data: NewsFeed | null; error: string | null } }) {
   const d = feed.data
   const decisions = useDecisions(ws)
   const runs = useRuns(ws)
   const accounts = useAccounts()
-  const since = useSince(ws)
+  const mark = useMarked()
   const [landing, setLanding] = useState<PullRequest[] | null>(null)
-  const [marked, setMarked] = useState<string | null>(null)
 
   const asks = (Array.isArray(decisions.data?.items) ? decisions.data.items : []).filter((x) => !x.routine)
   const landable = (d?.prs ?? []).filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING")
@@ -104,17 +103,16 @@ export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell
   const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskAccounts.some((a) => a.who === u.who))
   const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
   const risk = shell?.counts.risk ?? 0
-  const sinceItems = since.data?.items ?? []
-  const seen = since.data && since.data.at !== marked ? sinceItems : []
+  const seen = newsOf(news.data, mark).fresh
 
   // What could not be read is unknown: said, and never drawn as an empty card.
   const unknown: string[] = []
   if (decisions.error || decisions.data?.items === null) unknown.push("Decisions could not be read, so what needs you is unknown.")
   if (runs.error) unknown.push("Runs could not be read, so what is running or stuck may be incomplete.")
   if (accounts.error) unknown.push("Accounts could not be read, so pools with no usable account are unknown.")
-  if (since.error) unknown.push("What happened since you last looked could not be read.")
+  if (news.error && !news.data) unknown.push("What happened since you last looked could not be read.")
   const settled =
-    !!d && !d.loading.length && !!decisions.data && !decisions.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!since.data
+    !!d && !d.loading.length && !!decisions.data && !decisions.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!news.data
   // quiet is a claim about everything: only once every feed answered and nothing was unreadable
   const quiet = settled && !unknown.length && !d?.unavailable.length
 
@@ -127,11 +125,6 @@ export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell
     since: seen.length > 0,
   }
   const any = Object.values(cards).some(Boolean)
-
-  const markSeen = async () => {
-    const sent = await sendControl("/api/v2/seen")
-    if (sent.ok && since.data) setMarked(since.data.at)
-  }
 
   return (
     <div className="screen home">
@@ -277,24 +270,22 @@ export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell
                 ].slice(0, SHOWN)}
               </Card>
             )}
-            {cards.since && since.data && (
+            {cards.since && (
               <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${seen.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
-                {seen.slice(0, SHOWN).map((i, n) => (
-                  <li key={`${i.ts}/${n}`}>
-                    <span>
-                      {i.url ? (
-                        <a href={i.url} target="_blank" rel="noreferrer">
-                          {i.text}
-                        </a>
-                      ) : (
-                        i.text
-                      )}
-                      <span className="meta">
-                        {KIND_WORD[i.kind] ?? i.kind}, {ago(i.ts)}{Date.now() - new Date(i.ts).getTime() < 90_000 ? "" : " ago"}
+                {seen.slice(0, SHOWN).map((i, n) => {
+                  const to = hrefOfRow(i, ws, d?.products ?? [])
+                  return (
+                    <li key={`${i.ts}/${n}`}>
+                      <span>
+                        {to ? to.external ? <a href={to.href} target="_blank" rel="noreferrer">{i.text}</a> : <Link href={to.href}>{i.text}</Link> : i.text}
+                        <span className="meta">
+                          {KIND_LABEL[i.kind] ?? i.kind}, {ago(i.ts)}
+                          {Date.now() - new Date(i.ts).getTime() < 90_000 ? "" : " ago"}
+                        </span>
                       </span>
-                    </span>
-                  </li>
-                ))}
+                    </li>
+                  )
+                })}
                 <li>
                   <Button onClick={() => void markSeen()}>Mark as seen</Button>
                 </li>

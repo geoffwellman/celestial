@@ -99,12 +99,15 @@ export function Rail({
   home,
   shell,
   onAction,
+  unseen = null,
 }: {
   ws: string
   path: string
   home: Home | null
   shell: ShellData | null
   onAction: (action: "give" | "land") => void
+  // the rows of Activity after the last look; unknown (null) until the feed has answered, no count at 0
+  unseen?: number | null
 }) {
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
@@ -115,6 +118,7 @@ export function Rail({
   const pages: Page[] = [
     { label: "Home", href: hrefFor("/", ws), current: path === "/" },
     { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null },
+    { label: "Activity", href: hrefFor("/activity", ws), current: path === "/activity", count: unseen === 0 ? undefined : unseen },
     { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
     { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },
     // the risk checks waiting for his answer; none waiting shows no count

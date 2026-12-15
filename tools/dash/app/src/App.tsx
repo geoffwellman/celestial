@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
+import { newsOf, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
 import { Link, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
@@ -9,6 +10,7 @@ import { useGoKeys } from "./shortcuts"
 import { Decisions } from "./screens/Decisions"
 import { Backlog } from "./screens/Backlog"
 import { Accounts } from "./screens/Accounts"
+import { Activity } from "./screens/Activity"
 import { Home } from "./screens/Home"
 import { Product } from "./screens/Product"
 import { PipelinesRedirect } from "./screens/Pipelines"
@@ -86,6 +88,9 @@ function Shell() {
   const { path, ws, query } = useLocation()
   const feed = useHome(ws)
   const shell = useShell(ws)
+  const news = useNews(ws)
+  const marked = useMarked()
+  const unseen = news.data ? newsOf(news.data, marked).fresh.length : null
   const productPage = path === PRODUCT_PATH
   const screen = SCREENS.find((s) => s.path === path) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
@@ -125,7 +130,7 @@ function Shell() {
         Skip to content
       </a>
       <div className="body">
-        <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} />
+        <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} unseen={unseen} />
         <div className="content">
           <header className="top">
             <Select
@@ -167,7 +172,9 @@ function Shell() {
             ) : productPage ? (
               <Product ws={ws} home={feed.data} />
             ) : screen.path === "/" ? (
-              <Home feed={feed} ws={ws} shell={shell.data} />
+              <Home feed={feed} ws={ws} shell={shell.data} news={news} />
+            ) : screen.path === "/activity" ? (
+              <Activity feed={news} ws={ws} home={feed.data} />
             ) : screen.path === "/backlog" ? (
               <Backlog ws={ws} />
             ) : screen.path === "/decisions" ? (

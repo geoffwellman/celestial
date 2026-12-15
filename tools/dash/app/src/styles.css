@@ -3008,3 +3008,45 @@ td.meta {
   padding: 0;
   list-style: none;
 }
+
+/* Activity: the rows newest first, a marker above what is new */
+.activity .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.act-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.act-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 2) 0;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.act-row .tag {
+  min-width: 5.5rem;
+  text-align: center;
+}
+
+.act-row time {
+  margin-inline-start: auto;
+}
+
+.act-marker {
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+  border-inline-start: 4px solid var(--ui-foreground);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+  font-weight: 600;
+}

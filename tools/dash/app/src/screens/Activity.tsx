@@ -1,0 +1,131 @@
+import { Button } from "@ui-sdk/react/button"
+import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
+import type { Home } from "../api"
+import { KINDS, KIND_LABEL, hrefOfRow, markSeen, newsOf, productOf, useMarked, type NewsFeed, type NewsRow } from "../activity"
+import { productKey } from "../backlog"
+import { ago, clock, plural } from "../format"
+import { Link, navigate, useLocation } from "../router"
+
+const when = (ts: string) => {
+  const a = ago(ts)
+  return a === "just now" ? a : `${a} ago`
+}
+
+function Row({ row, ws, home }: { row: NewsRow; ws: string; home: Home | null }) {
+  const to = hrefOfRow(row, ws, home?.products ?? [])
+  return (
+    <li className="act-row" data-kind={row.kind}>
+      <span className="tag">{KIND_LABEL[row.kind] ?? row.kind}</span>
+      {to ? (
+        to.external ? (
+          <a href={to.href} target="_blank" rel="noreferrer">
+            {row.text}
+          </a>
+        ) : (
+          <Link href={to.href}>{row.text}</Link>
+        )
+      ) : (
+        <span>{row.text}</span>
+      )}
+      <time className="meta" dateTime={row.ts} title={clock(row.ts)}>
+        {when(row.ts)}
+      </time>
+    </li>
+  )
+}
+
+// What happened, newest first: what landed, what was built, items added, incidents, asks and
+// notices. The rows after the time the owner last looked come first, under a marker. `?kind=` and
+// `?product=` filter it; each row opens what it is about.
+export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; error: string | null }; ws: string; home: Home | null }) {
+  const { query } = useLocation()
+  const mark = useMarked()
+  const kind = KINDS.find((k) => k.value === query.get("kind"))?.value ?? "all"
+  const product = query.get("product") ?? "all"
+  const { items, seen, fresh } = newsOf(feed.data, mark)
+  const products = (home?.products ?? []).map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` }))
+  const productChoices = [{ value: "all", label: "All products" }, ...products]
+  const shown = items.filter((i) => (kind === "all" || i.kind === kind) && (product === "all" || productOf(i, home?.products ?? []) === product))
+  const newShown = shown.filter((i) => seen && i.ts > seen)
+  const older = shown.filter((i) => !seen || i.ts <= seen)
+  const d = feed.data
+  const reading = d?.loading.length ? `Still reading ${plural(d.loading.length, "source")}.` : ""
+  const missing = d?.unavailable.length ? `Could not read ${d.unavailable.join(", ")}, so rows from there may be missing.` : ""
+
+  const refine = (next: { kind?: string; product?: string }) => {
+    const q = new URLSearchParams(location.search)
+    for (const [k, v] of Object.entries(next)) {
+      if (v === "all") q.delete(k)
+      else q.set(k, v)
+    }
+    const s = q.toString()
+    navigate(`${location.pathname}${s ? `?${s}` : ""}`, true)
+  }
+
+  return (
+    <div className="screen activity">
+      <header className="screen-head">
+        <h1 tabIndex={-1}>Activity</h1>
+        <p>
+          What landed, what was built, items added, incidents and notices, newest first.
+          {d && ` Updated ${clock(d.at)}.`}
+        </p>
+      </header>
+      <div role="status" className="notice">
+        {feed.error && <p>The dashboard server did not answer ({feed.error}). Trying again.</p>}
+        {reading && <p>{reading}</p>}
+        {missing && <p>{missing}</p>}
+      </div>
+      <div className="toolbar">
+        <Select items={productChoices} value={product} onValueChange={(value) => value && refine({ product: value })}>
+          <SelectLabel>Product</SelectLabel>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {productChoices.map((c) => (
+              <SelectItem key={c.value} value={c.value}>
+                {c.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <SegmentedControl aria-label="Kind" value={kind} onValueChange={(value) => refine({ kind: value ?? "all" })}>
+          <SegmentedControlIndicator />
+          {KINDS.map((k) => (
+            <SegmentedControlItem key={k.value} value={k.value}>
+              {k.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+        <Button disabled={!fresh.length} onClick={() => void markSeen()}>
+          Mark as seen
+        </Button>
+      </div>
+      {d ? (
+        shown.length || items.length ? (
+          <ul className="act-list" aria-label="Activity">
+            <li className="act-marker" data-state={newShown.length ? "new" : "none"}>
+              {newShown.length
+                ? `Since you last looked${seen ? `, ${clock(seen)}` : ""}: ${plural(newShown.length, "new row")}`
+                : "Nothing new since you last looked"}
+            </li>
+            {newShown.map((r, n) => (
+              <Row key={`n${r.ts}/${n}`} row={r} ws={ws} home={home} />
+            ))}
+            {newShown.length > 0 && older.length > 0 && <li className="act-marker">Earlier</li>}
+            {older.map((r, n) => (
+              <Row key={`o${r.ts}/${n}`} row={r} ws={ws} home={home} />
+            ))}
+            {!shown.length && <li className="empty">Nothing matches these filters.</li>}
+          </ul>
+        ) : (
+          !d.loading.length && !d.unavailable.length && <p className="empty">Nothing has happened yet.</p>
+        )
+      ) : (
+        !feed.error && <p className="empty">Reading what happened.</p>
+      )}
+    </div>
+  )
+}

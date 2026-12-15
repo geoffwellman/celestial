@@ -180,6 +180,23 @@ test_v2_since_counts_and_seen_is_per_browser_cookie() {
   _v2_down
 }
 
+# The Activity page's feed: the classic activity rows with a backlog item added, newest first, each row
+# saying what it is about; `new` counts the rows after the browser's last look.
+test_v2_news_lists_what_happened_newest_first_and_counts_what_is_new() {
+  _v2_boot; _v2_backlog_fixture
+  sed -i "s|\"rank\":1}|\"rank\":1,\"created_at\":\"$(_v2_ago 1800)\"}|" "$T/backlog"
+  _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
+  local n; n="$(_v2_get "$(_v2_url "news?ws=alpha&at=$(_v2_ago 86400)")")"
+  assert_eq "$(printf '%s' "$n" | jq -c '[.items[].kind] | unique')" '["added","ask","incident","landed"]'
+  assert_eq "$(printf '%s' "$n" | jq -c '[.items[].ts] == ([.items[].ts] | sort | reverse)')" "true"
+  assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "added") | [.product, .item]')" '["widget","b1"]'
+  assert_eq "$(printf '%s' "$n" | jq -c '.items[] | select(.kind == "landed") | [.repo, .number]')" '["widget",6]'
+  assert_eq "$(printf '%s' "$n" | jq '.new == (.items | length)')" "true"
+  # a browser that looked a minute ago has only the newest row left to see
+  assert_eq "$(_v2_get "$(_v2_url "news?ws=alpha&at=$(_v2_ago 60)")" | jq '.new')" "0"
+  _v2_down
+}
+
 test_v2_load_reads_the_sample_ring() {
   _v2_boot
   local l; l="$(_v2_get "$(_v2_url 'load?hours=24')")"
