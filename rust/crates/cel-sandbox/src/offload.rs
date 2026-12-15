@@ -131,7 +131,7 @@ pub async fn check(
     image: Option<&str>,
 ) -> Result<Check> {
     match provider {
-        "daytona" if !crate::daytona::configured() => {
+        "daytona" if !crate::daytona::configured().unwrap_or(true) => {
             return no(format!(
                 "Daytona is not configured (no DAYTONA_V2_API_KEY or DAYTONA_API_KEY in {}; docs/sandboxes.md \"Setting up Daytona\")",
                 crate::daytona::key_file().display()
@@ -186,7 +186,7 @@ pub async fn check(
             // provider's own stop, which is the owner's. One still stopping
             // may be this host's own stop under way, so it is only not used.
             (State::Running, "stopped") if word != "stopping" => {
-                reaper::record_provider_stop(&r.id, provider, now, true)?;
+                reaper::record_provider_stop(&r.id, provider, &i, now, true)?;
                 return no(agentlife::owner_stop_text(&receipt::load(&r.id)?));
             }
             (State::Stopped, "stopped") if word == "stopped" => {

@@ -50,7 +50,8 @@ on a plan without it, unless <state dir>/audit-entitled exists. A start
 through the API with the key is entered as the key's (actor_kind api_key);
 POST /_fake/start {"id": <sandbox>, "by": "dashboard"|"none"} starts one as
 its owner at the dashboard (actor_kind user, no key) or with no entry; POST
-/_fake/stop {"id": <sandbox>} stops one as Daytona or the owner does. POST
+/_fake/stop {"id": <sandbox>} stops one as Daytona or the owner does (with
+"lifetime": true, at its lifetime timeout, due now). POST
 /_fake/seed {"labels": {...}} makes a running sandbox nobody recorded.
 
 Images: POST /images with `name` and `dockerfile` (kept in
@@ -289,6 +290,9 @@ class H(http.server.BaseHTTPRequestHandler):
                     audit(s, "start", "dashboard")
             elif parts == ["stop"]:
                 s.update({"status": "stopped", "stopped_at": iso(), "updated_at": iso()})
+                if b.get("lifetime"):
+                    # Its lifetime timeout came due now, and stopped it.
+                    s["lifecycle_policy"]["timeout_at"] = s["stopped_at"]
         return self.reply(200, shown(s))
 
     def platform(self, method, parts, q, raw):
@@ -400,6 +404,10 @@ class H(http.server.BaseHTTPRequestHandler):
                         if s["status"] not in ("stopped", "paused"):
                             return self.error(409, "CONFLICT", "The sandbox cannot be started in its current state")
                         s.update({"status": "booting", "updated_at": iso()})
+                        # The lifetime timeout counts the running time from each start.
+                        lp = s["lifecycle_policy"]
+                        if lp.get("timeout_seconds"):
+                            lp["timeout_at"] = iso(time.time() + lp["timeout_seconds"])
                         audit(s, "start", "key")
                 return self.reply(202, {"id": str(uuid.uuid4()), "status": "pending"})
         return self.error(404, "NOT_FOUND", "Cannot %s /%s" % (method, "/".join(parts)))

@@ -696,6 +696,17 @@ test_doctor_says_which_daytona_api_each_key_reaches() {
   printf 'DAYTONA_V2_API_KEY=dtn_secret_v2\n' >"$kf"
   out="$(_dk)"
   assert_contains "$out" "1 sandboxes live on Daytona v0 and no DAYTONA_API_KEY" || { rm -rf "$t"; return 1; }
+  # The last line wins, as for the unit: a v2 key emptied below is no key.
+  printf "DAYTONA_V2_API_KEY='dtn_secret_v2'\nDAYTONA_API_KEY=dtn_secret_v0\nDAYTONA_V2_API_KEY=\n" >"$kf"
+  out="$(_dk)"
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "1 sandboxes live on Daytona v2 and no DAYTONA_V2_API_KEY" || { rm -rf "$t"; return 1; }
+  # A key file that cannot be read is said so, never taken for no key.
+  chmod 000 "$kf"
+  out="$(_dk)"
+  chmod 600 "$kf"
+  assert_contains "$out" "daytona: $kf cannot be read" || { rm -rf "$t"; return 1; }
+  case "$out" in *"daytona: no key"*) echo "an unreadable key file was taken for no key: $out"; rm -rf "$t"; return 1 ;; esac
   rm -rf "$t"
 }
 

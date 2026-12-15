@@ -2013,8 +2013,11 @@ _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 # A SANDBOX THAT IS THE OWNER'S TO RESUME, from its `cel sandbox status`:
 # stopped by him (from his own shell, or by its provider on its own: his
 # dashboard, or a limit he set), or started at its provider by someone not
-# put to him. Never this host's to start again (OWNER RULE 2026-12-05).
-RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped")'
+# put to him. Never this host's to start again (OWNER RULE 2026-12-05). A
+# stop at its provider's own lifetime timeout (Daytona v2's longest run,
+# `provider_lifetime_stop`, recorded as `stopped_by` `lifetime`) is a limit
+# this host set, not his: the launch line resumes it.
+RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped" and (.provider_lifetime_stop | not))'
 
 # A SANDBOX RUNS THE IMAGE ITS START NAMES (--sandbox-image: a step started
 # from its product's image, docs/agent-images.md "Steps start from it"): why
@@ -2330,18 +2333,25 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
     state="$(jq -r .state <<<"$st")"
     # Stopped by the owner (from his own shell, or by its provider on its
     # own: his dashboard, or a limit he set), or started at its provider by
-    # someone not put to him: his to resume - at the provider's dashboard,
-    # or with --owner from his own terminal - never this line's, --restart
-    # or not.
+    # someone not put to him: his to resume - with --owner from his own
+    # terminal, or (Daytona v0) at its dashboard - never this line's,
+    # --restart or not. On Daytona v2 his dashboard start cannot be known
+    # for his (docs/sandboxes.md "Daytona v2"), so only the first is named.
     if jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null; then
-      _run_sandbox_fail "cel agent start --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - by its start in the provider's dashboard (Daytona), or cel sandbox resume $id --owner from his own terminal"
+      local how="cel sandbox resume $id --owner from his own terminal"
+      if [ "$provider" = daytona ] && [ "$(jq -r '.api // "v0"' <<<"$st")" = v0 ]; then
+        how="by its start in the Daytona dashboard, or $how"
+      fi
+      _run_sandbox_fail "cel agent start --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - $how"
     fi
     # A start that names an image (--sandbox-image): the sandbox found must
     # run it, as its provider says; one running another is refused and left
     # as it is (it may hold work).
     why="$(_run_sandbox_image_mismatch "$st")" \
       && _run_sandbox_fail "cel agent start --sandbox: refused - $why; the sandbox is left as it is"
-    if [ "$state" = stopped ]; then
+    # Stopped - by this host, or at its provider's lifetime timeout, which
+    # the resume records first: started again.
+    if [ "$state" = stopped ] || [ "$(jq -r '.provider_state // ""' <<<"$st")" = stopped ]; then
       "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel agent start --sandbox: sandbox $id is stopped and did not resume"
     fi
     # The line's caps apply to the reused sandbox where they are higher than

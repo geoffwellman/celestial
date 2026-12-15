@@ -277,6 +277,9 @@ struct NewBox {
     host_repo: Option<String>,
     /// The size asked for (`--size`), in its words.
     size: Option<String>,
+    /// The Daytona API it is made through, when its caller decided one
+    /// (`image refresh`); else the one a new sandbox goes to.
+    api: Option<Api>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -349,6 +352,7 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
             ),
         },
         size: a.one("size").map(String::from),
+        api: None,
     })
 }
 
@@ -448,7 +452,10 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         bail!("--purpose is job or agent");
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
-    let p = Any::open(&nb.provider)?;
+    let p = match nb.api {
+        Some(api) => Any::open_at(&nb.provider, api.label())?,
+        None => Any::open(&nb.provider)?,
+    };
     let image = boot_image(nb.image.clone(), &p, &nb.purpose)?;
     let size = new_size(&p, nb.size.as_deref())?;
     crate::spend::admit(&p, "create")?;
@@ -521,7 +528,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
         size,
-        keep: r.purpose == "agent",
+        keep: crate::agentlife::is_agent(&r),
     };
     let made = async {
         let pid = p.create(&spec).await?;
@@ -564,6 +571,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
 /// minutes are the reaper's backstop.
 pub(crate) async fn make_probe(
     provider: &str,
+    api: Api,
     owner: &str,
     workspace: &str,
     image: &str,
@@ -583,6 +591,7 @@ pub(crate) async fn make_probe(
         branch: None,
         host_repo: None,
         size: None,
+        api: Some(api),
     })
     .await?;
     Ok((r, p))
@@ -614,6 +623,7 @@ pub(crate) async fn make_offload(
         branch: None,
         host_repo: Some(repo.into()),
         size: None,
+        api: None,
     })
     .await?;
     Ok((r, p))
@@ -753,17 +763,21 @@ async fn status(a: &Args) -> Out {
     let r = receipt::load(a.id()?)?;
     // The provider's own word for its state, and for the image it runs
     // (what a step started from an image is checked against).
-    let (live, image) = match (&r.provider_id, r.state.live()) {
+    let (live, image, lifetime_stop) = match (&r.provider_id, r.state.live()) {
         (Some(pid), true) => match Any::of(&r)?.status(pid).await {
-            Ok(i) => (json!(i.state), json!(i.image)),
-            Err(e) => (json!(format!("unknown: {e}")), Value::Null),
+            Ok(i) => (json!(i.state), json!(i.image), i.lifetime_stop),
+            Err(e) => (json!(format!("unknown: {e}")), Value::Null, false),
         },
-        _ => (Value::Null, Value::Null),
+        _ => (Value::Null, Value::Null, false),
     };
     let spent = ledger::spent(&r.id)?;
     let mut v = to_json(&r);
     v["provider_state"] = live;
     v["provider_image"] = image;
+    // Stopped at the provider's own lifetime timeout: not the owner's stop.
+    if lifetime_stop {
+        v["provider_lifetime_stop"] = json!(true);
+    }
     v["spent_usd"] = json!(spent);
     v["model_link"] = json!(crate::link::status(&r.id));
     // The last resume: the provider's part, and to the agent ready.
@@ -861,8 +875,12 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         bail!("--owner is the owner himself, from his own shell (a terminal, with no agent's marks): an agent or a unit cannot resume a sandbox for him");
     }
     let (r, p, pid) = open(a.id()?)?;
-    let r = if r.state == State::Running && p.status(&pid).await?.state == "stopped" {
-        reaper::record_provider_stop(&r.id, &r.provider, util::now(), false)?;
+    let seen = match r.state {
+        State::Running => Some(p.status(&pid).await?),
+        _ => None,
+    };
+    let r = if let Some(i) = seen.filter(|i| i.state == "stopped") {
+        reaper::record_provider_stop(&r.id, &r.provider, &i, util::now(), false)?;
         let r = receipt::load(&r.id)?;
         if stop {
             return ok(to_json(&r));

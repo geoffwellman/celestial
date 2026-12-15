@@ -111,16 +111,23 @@ fn place(r: &Receipt) -> (String, String) {
     (r.provider.clone(), api)
 }
 
-/// The providers a pass looks at, each Daytona API apart: those a receipt
-/// names, plus `local-docker` when its socket exists, each Daytona API
-/// whose key is configured, and `fake` when it is configured.
+/// The providers a pass looks at, each Daytona API apart: those a live
+/// receipt names (a destroyed one needs nothing more, so a Daytona API whose
+/// key was taken out once its last sandbox ended is not asked for), plus
+/// `local-docker` when its socket exists, each Daytona API whose key is
+/// configured - or whose key file cannot be read, so that is reported - and
+/// `fake` when it is configured.
 fn providers(receipts: &[Receipt]) -> BTreeSet<(String, String)> {
-    let mut s: BTreeSet<(String, String)> = receipts.iter().map(place).collect();
+    let mut s: BTreeSet<(String, String)> = receipts
+        .iter()
+        .filter(|r| r.state.live())
+        .map(place)
+        .collect();
     if crate::docker::socket_path().exists() {
         s.insert(("local-docker".into(), String::new()));
     }
     for api in crate::daytona::Api::ALL {
-        if crate::daytona::configured_api(api) {
+        if !matches!(crate::daytona::configured_api(api), Ok(false)) {
             s.insert(("daytona".into(), api.label().into()));
         }
     }
@@ -460,7 +467,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         provider_start(p, r, &i.provider_id, now, rep).await?;
     }
     if r.state == State::Running && i.state == "stopped" {
-        if record_provider_stop(&r.id, &r.provider, now, true)?.is_some() {
+        if record_provider_stop(&r.id, &r.provider, i, now, true)?.is_some() {
             rep.provider_stopped.push(r.id.clone());
         }
         return Ok(());
@@ -547,21 +554,27 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 }
 
 /// The provider stopped sandbox `id` on its own while its receipt said
-/// running: the receipt says stopped, by whom and when (`life.provider_stop`).
-/// That is the owner's stop (his dashboard, or a limit he set): the relay and
-/// the model link leave it alone, and nothing resumes it - not mail, not an
-/// attach, not the lifecycle - until the owner does, from his own shell
-/// (agentlife::owner_stop_text). Only the call that finds it so
-/// records it - under the receipt's lock - and, when `tell`, tells root and
-/// the sandbox's owner (when that is not the agent inside), once for this
-/// stop. The receipt as recorded, or None when it did not say running.
+/// running (`i`, its provider's view): the receipt says stopped, by whom and
+/// when. As a rule that is the owner's stop (his dashboard, or a limit he
+/// set, `life.provider_stop`): the relay and the model link leave it alone,
+/// and nothing resumes it - not mail, not an attach, not the lifecycle, not
+/// its launch line - until the owner does, from his own shell
+/// (agentlife::owner_stop_text). A stop at the provider's own lifetime
+/// timeout (`i.lifetime_stop`: Daytona v2's longest run, a limit this host
+/// set) is not his: it is recorded as that (`stopped_by` `lifetime`), and
+/// its launch line or a resume starts it again. Only the call that finds it
+/// so records it - under the receipt's lock - and, when `tell`, tells root
+/// and the sandbox's owner (when that is not the agent inside), once for
+/// this stop. The receipt as recorded, or None when it did not say running.
 pub fn record_provider_stop(
     id: &str,
     provider: &str,
+    i: &Info,
     now: u64,
     tell: bool,
 ) -> Result<Option<Receipt>> {
     let at = now.max(1);
+    let lifetime = i.lifetime_stop;
     let mut found = false;
     let x = receipt::update(id, |x| {
         if x.state != State::Running {
@@ -569,6 +582,21 @@ pub fn record_provider_stop(
         }
         found = true;
         x.state = State::Stopped;
+        x.life.stopped_at = at;
+        x.life.saved = Some(receipt::Saved {
+            at,
+            error: Some(format!(
+                "stopped by {provider} itself: nothing was saved before it stopped"
+            )),
+            ..receipt::Saved::default()
+        });
+        if lifetime {
+            x.note = Some(format!(
+                "stopped by {provider} at its own lifetime timeout (the plan's longest run), its disk kept: its launch line, or cel sandbox resume {id}, starts it again"
+            ));
+            x.life.stopped_by = LIFETIME_STOP.into();
+            return Ok(());
+        }
         x.note = Some(format!(
             "stopped by {provider} itself, not by this host, while its receipt said running: it stays stopped until the owner resumes it"
         ));
@@ -579,14 +607,6 @@ pub fn record_provider_stop(
         // The owner's stop, as one from his shell is; nothing could be
         // saved before it.
         x.life.stopped_by = "owner".into();
-        x.life.stopped_at = at;
-        x.life.saved = Some(receipt::Saved {
-            at,
-            error: Some(format!(
-                "stopped by {provider} itself: nothing was saved before it stopped"
-            )),
-            ..receipt::Saved::default()
-        });
         Ok(())
     })?;
     if !found {
@@ -594,8 +614,8 @@ pub fn record_provider_stop(
     }
     eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
     if tell {
-        let msg = format!(
-            "sandbox {id} (owner {owner}, workspace {ws}{agent}) was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {how}",
+        let who = format!(
+            "sandbox {id} (owner {owner}, workspace {ws}{agent})",
             owner = x.owner,
             ws = x.workspace,
             agent = x
@@ -603,8 +623,17 @@ pub fn record_provider_stop(
                 .as_deref()
                 .map(|a| format!(", agent {a}"))
                 .unwrap_or_default(),
-            how = agentlife::owner_stop_text(&x),
         );
+        let msg = if lifetime {
+            format!(
+                "{who} was stopped by {provider} at its own lifetime timeout (the plan's longest run: 24 hours of running on Daytona v2's Starter plan), its disk kept, so nothing was saved before it stopped. It is not the owner's stop: its agent's launch line (cel agent start ... --sandbox {provider}) resumes it, as does cel sandbox resume {id}."
+            )
+        } else {
+            format!(
+                "{who} was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {}",
+                agentlife::owner_stop_text(&x),
+            )
+        };
         let fp = format!("sandbox-provider-stopped-{id}-{at}");
         let mut to = vec!["root"];
         if x.owner != "root" && Some(x.owner.as_str()) != x.agent.as_deref() {
@@ -618,6 +647,10 @@ pub fn record_provider_stop(
     }
     Ok(Some(x))
 }
+
+/// `life.stopped_by` of a sandbox its provider stopped at its own lifetime
+/// timeout: not the owner's stop.
+pub const LIFETIME_STOP: &str = "lifetime";
 
 /// How far before the stop a start in the audit log is still counted
 /// (seconds): the provider's clock and this host's may differ.
@@ -774,7 +807,7 @@ pub async fn check_stopped(r: &Receipt) -> bool {
     };
     match p.status(pid).await {
         Ok(i) if i.state == "stopped" => {
-            match record_provider_stop(&r.id, &r.provider, util::now(), true) {
+            match record_provider_stop(&r.id, &r.provider, &i, util::now(), true) {
                 Ok(_) => true,
                 Err(e) => {
                     eprintln!("cel sandbox: {}: its stop could not be recorded: {e}", r.id);

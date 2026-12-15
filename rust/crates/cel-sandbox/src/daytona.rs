@@ -252,7 +252,11 @@ pub fn key_file() -> PathBuf {
 }
 
 /// The API's key from the environment (the lifecycle unit's
-/// EnvironmentFile), else from that same file.
+/// EnvironmentFile), else from that same file, read as systemd reads it for
+/// the unit: of the lines `VAR=value` (blanks around the value and one pair
+/// of quotes taken off), the last one wins - an empty last one leaves no key.
+/// `cel doctor` reads it the same way (lib/doctor.sh). A key file that
+/// exists but cannot be read is an error, never taken for no key.
 fn find_key(api: Api) -> Result<Option<String>> {
     let var = api.key_var();
     if let Some(k) = std::env::var(var).ok().filter(|k| !k.is_empty()) {
@@ -261,40 +265,57 @@ fn find_key(api: Api) -> Result<Option<String>> {
     let text = match fs::read_to_string(key_file()) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => bail!("cannot read the lifecycle unit's key file: {}", e.kind()),
+        Err(e) => bail!(
+            "cannot read the lifecycle unit's key file {}: {}",
+            key_file().display(),
+            e.kind()
+        ),
     };
-    let prefix = format!("{var}=");
-    Ok(text.lines().find_map(|l| {
-        let v = l.trim().strip_prefix(prefix.as_str())?.trim();
-        let v = v
-            .strip_prefix('"')
-            .and_then(|x| x.strip_suffix('"'))
-            .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
-            .unwrap_or(v);
-        (!v.is_empty()).then(|| v.to_string())
-    }))
+    Ok(key_in(&text, var))
 }
 
-/// Whether this API's key is configured.
-pub fn configured_api(api: Api) -> bool {
-    matches!(find_key(api), Ok(Some(_)))
+/// `var`'s value in a key file's text: the last line that sets it wins.
+fn key_in(text: &str, var: &str) -> Option<String> {
+    let prefix = format!("{var}=");
+    let v = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(prefix.as_str()))
+        .next_back()?
+        .trim();
+    let v = v
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+        .unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Whether this API's key is configured; an error when the key file cannot
+/// be read.
+pub fn configured_api(api: Api) -> Result<bool> {
+    Ok(find_key(api)?.is_some())
 }
 
 /// Whether a Daytona key is configured, of either API: the reaper looks at
 /// each API that has one, receipts or not, so a sandbox nobody recorded is
 /// still seen.
-pub fn configured() -> bool {
-    Api::ALL.into_iter().any(configured_api)
+pub fn configured() -> Result<bool> {
+    for api in Api::ALL {
+        if configured_api(api)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The API a new sandbox is made through: v2 once its key is configured,
-/// else v0.
-pub fn new_api() -> Api {
-    if configured_api(Api::V2) {
+/// else v0. An unreadable key file is an error, never taken for v0.
+pub fn new_api() -> Result<Api> {
+    Ok(if configured_api(Api::V2)? {
         Api::V2
     } else {
         Api::V0
-    }
+    })
 }
 
 fn env_num<T: std::str::FromStr>(k: &str, d: T) -> T {
@@ -355,6 +376,7 @@ fn info_of(v: &Value) -> Info {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(String::from),
+        lifetime_stop: false,
     }
 }
 
@@ -621,7 +643,7 @@ fn error_text(st: u16, b: &[u8]) -> String {
 impl Daytona {
     /// The adapter for a new sandbox: the API [`new_api`] names.
     pub fn open() -> Result<Daytona> {
-        Daytona::open_api(new_api())
+        Daytona::open_api(new_api()?)
     }
 
     /// The adapter for one API, with that API's key, URL, image and region.
@@ -2144,6 +2166,17 @@ mod tests {
         v["updatedAt"] = json!("garbage");
         assert!((dt.meter_v0("sbx_b", &v, t0 + 600).unwrap() - 600.0 * rate).abs() < 1e-9);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    /// As systemd reads the unit's EnvironmentFile: the last line setting a
+    /// key wins, an empty last line leaves none, quotes come off.
+    #[test]
+    fn the_last_key_line_wins_as_for_the_unit() {
+        let t = "DAYTONA_API_KEY=old\nDAYTONA_V2_API_KEY=\"first\"\n# DAYTONA_V2_API_KEY=commented\nDAYTONA_V2_API_KEY='second'\n";
+        assert_eq!(key_in(t, "DAYTONA_V2_API_KEY").as_deref(), Some("second"));
+        assert_eq!(key_in(t, "DAYTONA_API_KEY").as_deref(), Some("old"));
+        assert_eq!(key_in("DAYTONA_API_KEY=a\nDAYTONA_API_KEY=\n", "DAYTONA_API_KEY"), None);
+        assert_eq!(key_in("X=1\n", "DAYTONA_API_KEY"), None);
     }
 
     #[test]

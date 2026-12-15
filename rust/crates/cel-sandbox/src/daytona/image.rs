@@ -246,19 +246,24 @@ async fn read(d: &Daytona, key: &str) -> Result<Option<Value>> {
 /// a later plain push promotes it, finding it built. One JSON object: name,
 /// id, sha256, reused, status, default (whether sandboxes now boot it).
 pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
+    push_on(&Daytona::open()?, wait, promote).await
+}
+
+/// [`push`] through `d`: the API a caller decided once (a refresh builds,
+/// tests and promotes on the one API it read its state from).
+async fn push_on(d: &Daytona, wait: Duration, promote: bool) -> Result<Value> {
     let text = dockerfile()?;
     if let Some(i) = host_copy(&text) {
         bail!(
             "docker/sandbox-base/Dockerfile: `{i}` copies files from this host, and Daytona builds the Dockerfile's text alone: copy only from a build stage or an image (COPY --from=…), or install it in a RUN"
         );
     }
-    let d = Daytona::open()?;
     let sha = util::sha256_hex(text.as_bytes());
     let name = format!("{PREFIX}{sha}");
     if d.ver == Api::V2 {
-        return push_v2(&d, &text, &name, &sha, wait, promote).await;
+        return push_v2(d, &text, &name, &sha, wait, promote).await;
     }
-    let (mut snap, reused) = match read(&d, &name).await? {
+    let (mut snap, reused) = match read(d, &name).await? {
         Some(s) => (s, true),
         None => {
             let mut body = json!({
@@ -274,7 +279,7 @@ pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
                 body["regionId"] = json!(r);
             }
             let (st, b) = call(
-                &d,
+                d,
                 "POST",
                 "/snapshots",
                 Some(&body),
@@ -283,7 +288,7 @@ pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
             .await?;
             match st {
                 // Taken: by an earlier try of this push whose answer was lost.
-                409 => match read(&d, &name).await? {
+                409 => match read(d, &name).await? {
                     Some(s) => (s, true),
                     None => bail!("daytona says snapshot {name} exists, then has none"),
                 },
@@ -313,7 +318,7 @@ pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
                 activated = true;
                 let path = format!("/snapshots/{}/activate", q(&id));
                 let (code, b) =
-                    call(&d, "POST", &path, None, Instant::now() + deadline()).await?;
+                    call(d, "POST", &path, None, Instant::now() + deadline()).await?;
                 snap = answer("POST", "/snapshots/{id}/activate", code, &b)?;
                 continue;
             }
@@ -335,7 +340,7 @@ pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
             );
         }
         tokio::time::sleep(POLL.min(left)).await;
-        snap = match read(&d, &id).await? {
+        snap = match read(d, &id).await? {
             Some(s) => s,
             None => bail!("daytona snapshot {name} is gone while it was being built: push again"),
         };
@@ -553,23 +558,21 @@ pub fn log_file() -> PathBuf {
 /// configured and the URL it reaches.
 pub fn status() -> Result<Value> {
     let (name, sha) = recipe()?;
-    let api = super::new_api();
+    let api = super::new_api()?;
     let default = read_json(&state_file(api));
     let current = default
         .as_ref()
         .is_some_and(|d| d["sha256"] == sha.as_str());
     let failed = read_json(&failed_file(api)).filter(|f| f["sha256"] == sha.as_str());
-    let keys: serde_json::Map<String, Value> = Api::ALL
-        .iter()
-        .map(|a| {
-            (
-                a.label().to_string(),
-                json!({"var": a.key_var(), "configured": super::configured_api(*a), "url": a.url()}),
-            )
-        })
-        .collect();
+    let mut keys = serde_json::Map::new();
+    for a in Api::ALL {
+        keys.insert(
+            a.label().to_string(),
+            json!({"var": a.key_var(), "configured": super::configured_api(a)?, "url": a.url()}),
+        );
+    }
     Ok(json!({
-        "configured": super::configured(),
+        "configured": super::configured()?,
         "api": api.label(),
         "keys": keys,
         "recipe": { "name": name, "sha256": sha },
@@ -615,7 +618,9 @@ pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
             log_file().display()
         );
     }
-    let api = super::new_api();
+    // The API is decided once, here: its state, the build, the spend check,
+    // the test sandbox and the promotion all go to it.
+    let api = super::new_api()?;
     let before = read_json(&state_file(api));
     if before.as_ref().is_some_and(|b| b["sha256"] == sha.as_str()) {
         eprintln!("cel sandbox image refresh: {name} is the default already: nothing to do");
@@ -634,7 +639,7 @@ pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
         }
     }
     crate::cli::workspace_allows(o.workspace, "daytona")?;
-    crate::spend::admit(&Any::open("daytona")?, "the image refresh")?;
+    crate::spend::admit(&Any::open_at("daytona", api.label())?, "the image refresh")?;
     let old = before
         .as_ref()
         .and_then(|b| b["name"].as_str())
@@ -687,9 +692,9 @@ async fn tested(o: &Refresh<'_>, api: Api, name: &str, sha: &str) -> Result<Valu
         "cel sandbox image refresh: building {name} at Daytona {}, then testing it in one sandbox ({size}: USD {rate:.2} an hour at most for the minutes it runs, booked in the spend ledger)",
         api.label()
     );
-    let built = push(o.wait, false).await?;
+    let built = push_on(&d, o.wait, false).await?;
     let id = built["id"].as_str().unwrap_or_default().to_string();
-    let (r, p) = crate::cli::make_probe("daytona", "image-refresh", o.workspace, name)
+    let (r, p) = crate::cli::make_probe("daytona", api, "image-refresh", o.workspace, name)
         .await
         .map_err(|e| Error(format!("no sandbox started from image {name}: {e}")))?;
     let pid = r.provider_id.clone().unwrap_or_default();

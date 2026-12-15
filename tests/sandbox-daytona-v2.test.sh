@@ -79,9 +79,14 @@ test_v2_a_new_sandbox_is_made_at_the_size_asked_small_by_default_and_recorded() 
   jq -e --arg id "$id" '.name == ("cel-" + $id) and .idempotency_key == .name and .persistent == true
       and .cores_max == 2 and .memory_mib == 2048 and .memory_max_mib == 8192 and .disk_mib == 20480
       and .labels == {"cel.sandbox": $id, "cel.owner": "alice", "cel.workspace": "demo", "cel.managed": "celestial"}
-      and .lifecycle_policy == {"idle_expiry_seconds": 7800, "on_idle_timeout": "stop", "timeout_seconds": 4200,
+      and .lifecycle_policy == {"idle_expiry_seconds": 7800, "on_idle_timeout": "delete", "timeout_seconds": 4200,
                                 "on_timeout": "delete", "wake_on_request": false}' "$D2/create-$pid.json" >/dev/null \
     || { echo "create body wrong:"; cat "$D2/create-$pid.json"; return 1; }
+  # A job with no end of its own still goes at v2's cap, idle or not: a
+  # stopped job never reaches a lifetime timeout and would bill its disk.
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --ttl 0 2>"$T/err")" || { echo "ttl 0 create failed: $(cat "$T/err")"; return 1; }
+  jq -e '.lifecycle_policy | .timeout_seconds == 86400 and .on_timeout == "delete" and .on_idle_timeout == "delete"' \
+    "$D2/create-$(jq -r .provider_id <<<"$out").json" >/dev/null || { cat "$D2/create-$(jq -r .provider_id <<<"$out").json"; return 1; }
   # A size asked for: a named one, a part changed.
   out="$(_cel sandbox create --provider daytona --owner alice --purpose job --size medium,disk=60 2>"$T/err")" \
     || { echo "sized create failed: $(cat "$T/err")"; return 1; }
@@ -98,7 +103,7 @@ test_v2_a_new_sandbox_is_made_at_the_size_asked_small_by_default_and_recorded() 
     assert_contains "$(cat "$T/e")" "size \"$out\"" || return 1
   done
   assert_eq "$(_c2 '.method == "POST" and .path == "/sandboxes"')" "$n" || { echo "a refused size reached Daytona"; return 1; }
-  assert_eq "$(ls "$SB/receipts" | grep -c '\.json$')" 3 || { echo "a refused size was recorded"; return 1; }
+  assert_eq "$(ls "$SB/receipts" | grep -c '\.json$')" 4 || { echo "a refused size was recorded"; return 1; }
   # It runs: put, exec, get, stop, resume, cost, destroy - each on v2.
   printf 'payload\n' >"$T/in.txt"
   _cel sandbox put "$id" "$T/in.txt" /cel/data/in.txt --mode 0640 >>"$T/out" 2>>"$T/err" || { echo "put failed: $(cat "$T/err")"; return 1; }
@@ -255,6 +260,34 @@ test_v2_the_owners_stop_stays_his_and_he_resumes_it_from_his_shell() {
   assert_eq "$(_field "$id" state)" running || return 1
   assert_eq "$(_field "$id" life.stopped_by)" null || return 1
   assert_eq "$(_c2 ".method == \"POST\" and .path == \"/sandboxes/$pid/start\"")" 1 || return 1
+  rm -rf "$T"
+}
+
+# v2's lifetime timeout is a limit this host set (24 hours at most on
+# Starter), not the owner's stop: an agent sandbox it stopped is recorded as
+# that limit's, and the launch line starts it again without him.
+test_v2_a_stop_at_the_lifetime_timeout_is_not_the_owners() {
+  _d2 || return 1
+  local id pid st rc
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-image \
+    >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  _fake2 stop "{\"id\":\"$pid\",\"lifetime\":true}"
+  st="$(_cel sandbox status "$id")" || return 1
+  assert_eq "$(jq -r '.provider_state + " " + (.provider_lifetime_stop | tostring)' <<<"$st")" "stopped true" || { echo "$st"; return 1; }
+  # The launch line's owner test lets it through, to its resume.
+  rc=0; ( source "$CEL_ROOT/lib/run.sh"; jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null ) || rc=$?
+  assert_eq "$rc" 1 || { echo "a lifetime stop was taken for the owner's: $st"; return 1; }
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" lifetime || { cat "$T/reap.json"; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || return 1
+  _cel sandbox resume "$id" </dev/null >"$T/out" 2>"$T/err" || { echo "resume refused: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  assert_eq "$(_c2 ".method == \"POST\" and .path == \"/sandboxes/$pid/start\"")" 1 || return 1
+  # A plain stop at the provider, before the timeout, is still the owner's.
+  _fake2 stop "{\"id\":\"$pid\"}"
+  st="$(_cel sandbox status "$id")" || return 1
+  ( source "$CEL_ROOT/lib/run.sh"; jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null ) || { echo "a plain stop was not the owner's: $st"; return 1; }
   rm -rf "$T"
 }
 

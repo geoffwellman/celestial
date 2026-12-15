@@ -30,13 +30,15 @@
 //! idempotency key (a retried create gets the first one), labelled as on v0,
 //! made `persistent` (only a persistent sandbox can stop and start again
 //! with its disk) at the size the receipt asks for ([`Size`]), and given
-//! Daytona's own limits as the backstop if this host is gone: stopped after
-//! its idle time (2 hours when it has none) plus 10 minutes, and 10 minutes
-//! past the receipt's end deleted - or, an agent's, stopped with its disk
-//! kept, its end being this host's to decide. v2's lifetime timeout counts the running
-//! time from each start and cannot be turned off, and a plan caps it (24
-//! hours on Starter, [`SESSION_MAX`]), so a sandbox with no end, or one far
-//! off, is given the cap, and the reaper moves it on while this host runs.
+//! Daytona's own limits as the backstop if this host is gone, at its idle
+//! time (2 hours when it has none) plus 10 minutes and 10 minutes past the
+//! receipt's end: an agent's sandbox is stopped at either, its disk kept, its
+//! end being this host's to decide; any other is deleted at either - its
+//! lifetime timeout counts running time only, so one merely stopped would
+//! never reach it and would bill its disk for ever. v2's lifetime timeout
+//! cannot be turned off, and a plan caps it (24 hours on Starter,
+//! [`SESSION_MAX`]), so a sandbox with no end, or one far off, is given the
+//! cap, and the reaper moves it on while this host runs.
 //! `wake_on_request` is off: nothing but an explicit start runs a stopped
 //! sandbox again, so the owner's stop stays his.
 
@@ -83,6 +85,25 @@ fn state_word(s: &str) -> String {
     .into()
 }
 
+/// How far apart a stop and the lifetime timeout may be and still be that
+/// timeout's stop (seconds): Daytona acts on it a moment after.
+const TIMEOUT_SLACK: u64 = 120;
+
+/// Did v2's lifetime timeout stop it: stopped, its timeout's action a stop,
+/// and its stop at or after that timeout (v2 gives no reason for a stop, so
+/// the two times say it). Any other stop - the owner's at the dashboard, or
+/// the idle timeout's - is not.
+fn lifetime_stopped(v: &Value) -> bool {
+    let policy = &v["lifecycle_policy"];
+    let at = |x: &Value| x.as_str().and_then(util::rfc3339);
+    matches!(v["status"].as_str(), Some("stopped" | "stopping"))
+        && policy["on_timeout"] == "stop"
+        && match (at(&policy["timeout_at"]), at(&v["stopped_at"])) {
+            (Some(t), Some(s)) => s + TIMEOUT_SLACK >= t,
+            _ => false,
+        }
+}
+
 fn info_of(v: &Value) -> Info {
     let labels = &v["labels"];
     let st = v["status"].as_str().unwrap_or_default();
@@ -107,6 +128,7 @@ fn info_of(v: &Value) -> Info {
             .or(v["image_ref"].as_str())
             .filter(|s| !s.is_empty())
             .map(String::from),
+        lifetime_stop: lifetime_stopped(v),
     }
 }
 
@@ -132,6 +154,7 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     let name = format!("cel-{}", spec.id);
+    let end_action = if spec.keep { "stop" } else { "delete" };
     let mut body = json!({
         "name": name,
         "idempotency_key": name,
@@ -148,13 +171,12 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
         "memory_max_mib": size.memory_max_mib,
         "disk_mib": size.disk_mib,
         "disk_max_mib": size.disk_mib,
+        // An agent's sandbox is stopped, its disk kept; any other goes.
         "lifecycle_policy": {
             "idle_expiry_seconds": idle + BACKSTOP_MARGIN,
-            "on_idle_timeout": "stop",
+            "on_idle_timeout": end_action,
             "timeout_seconds": lifetime(spec.ttl_secs),
-            // An agent's (no end, or one this host decides) is stopped, its
-            // disk kept; any other sandbox with an end goes then.
-            "on_timeout": if spec.ttl_secs > 0 && !spec.keep { "delete" } else { "stop" },
+            "on_timeout": end_action,
             "wake_on_request": false,
         },
         // Daytona deletes one not running by then; the reaper's own wait is
@@ -171,14 +193,23 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
     body
 }
 
-/// What a second of this sandbox's running costs at most: its CPU limit
-/// (`cores_max`), its memory limit (else its guarantee) and its disk, at the
-/// published prices. Billing charges the guarantee or the use, whichever is
-/// higher, and never more than the limits, so the figure errs high.
+/// GiB of guaranteed memory per core v2 bills at the least: a sandbox is
+/// billed one core per 8 GiB of memory, whatever its CPU limit (billing.md).
+const GIB_PER_CORE: f64 = 8.0;
+
+/// What a second of this sandbox's running costs at most: its cores - its
+/// CPU limit (`cores_max`), or one per 8 GiB of its memory limit when that
+/// is more, as v2 bills - its memory limit (else its guarantee) and its
+/// disk, at the published prices. Billing charges the guarantee or the use,
+/// whichever is higher, and never more than these limits, so the figure is
+/// never under the bill.
 pub fn usd_per_sec(v: &Value) -> f64 {
     let f = |k: &str| v[k].as_f64();
-    let cores = f("cores_max").or(f("cpu")).unwrap_or(0.0);
     let mem = f("memory_max_mib").or(f("memory_mib")).unwrap_or(0.0) / 1024.0;
+    let cores = f("cores_max")
+        .or(f("cpu"))
+        .unwrap_or(0.0)
+        .max(mem / GIB_PER_CORE);
     let disk = f("disk_mib").unwrap_or(0.0) / 1024.0;
     (cores * CORE_USD_H + mem * MEM_GIB_USD_H + disk * DISK_GIB_USD_H) / 3600.0
 }
@@ -437,9 +468,11 @@ impl Daytona {
     }
 
     /// Runs argv in `cwd` as a toolbox process of its own and waits for it
-    /// (at most `timeout`, which Daytona enforces too). Past it every
-    /// process carrying its tag is killed - the command and all it started.
-    /// Its record and log are deleted after it either way.
+    /// (at most `timeout`, which Daytona enforces too). Past it, or when the
+    /// wait itself failed (a poll that errs leaves the command running),
+    /// every process carrying its tag is killed - the command and all it
+    /// started - before its record and log are deleted. Every one of those
+    /// failures is said, none hidden behind another.
     async fn v2_run(
         &self,
         tb: &str,
@@ -475,36 +508,67 @@ impl Daytona {
             bail!("daytona started a process without an id");
         };
         let r = self.v2_follow(tb, &id, &tag, timeout, until).await;
-        let (st, b) = self
-            .http(
-                "DELETE",
-                &format!("{tb}/processes/{}", q(&id)),
-                Body::None,
-                JSON_MAX,
-                Retry::Safe,
-                until + Duration::from_secs(15),
-            )
-            .await?;
-        let out = r?;
-        if !(200..300).contains(&st) && st != 404 {
-            bail!("daytona toolbox DELETE /processes: {}", error_text(st, &b));
+        let mut why = Vec::new();
+        if let Err(e) = &r {
+            why.push(e.0.clone());
+            if let Err(k) = self.v2_kill(tb, &tag, until).await {
+                why.push(format!("its processes could not be killed: {}", k.0));
+            }
         }
-        Ok(out)
+        if let Err(e) = self.v2_delete(tb, &id, &tag, until).await {
+            why.push(e.0);
+        }
+        match r {
+            Ok(out) if why.is_empty() => Ok(out),
+            _ => bail!("{}", why.join("; ")),
+        }
     }
 
-    /// Kills every process carrying `tag`, and all they started.
+    /// Deletes a process's record and log. A record of one still running
+    /// cannot be deleted (400 `UNSUPPORTED_OPERATION`): its tag is killed and
+    /// the delete asked once more. Gone already (404) is done.
+    async fn v2_delete(&self, tb: &str, id: &str, tag: &str, until: Instant) -> Result<()> {
+        let url = format!("{tb}/processes/{}", q(id));
+        let end = until + Duration::from_secs(15);
+        let mut st = 0;
+        let mut b = Vec::new();
+        for attempt in 0..2 {
+            (st, b) = self
+                .http("DELETE", &url, Body::None, JSON_MAX, Retry::Safe, end)
+                .await?;
+            if (200..300).contains(&st) || st == 404 {
+                return Ok(());
+            }
+            if st != 400 || attempt == 1 {
+                break;
+            }
+            self.v2_kill(tb, tag, until).await?;
+        }
+        bail!("daytona toolbox DELETE /processes: {}", error_text(st, &b))
+    }
+
+    /// Kills every process carrying `tag`, and all they started. A kill
+    /// that could not finish in its time (408 `PROCESS_KILL_INCOMPLETE`:
+    /// some still ran, or another start or kill under the tag was under
+    /// way) is asked again with pauses, as the toolbox says to.
     async fn v2_kill(&self, tb: &str, tag: &str, until: Instant) -> Result<()> {
-        self.tool(
-            tb,
-            "POST",
-            "/processes:kill",
-            Body::Json(&json!({ "tag": tag, "timeoutMs": 10_000 })),
-            JSON_MAX,
-            Retry::Safe,
-            until + Duration::from_secs(15),
-        )
-        .await
-        .map(|_| ())
+        let url = format!("{tb}/processes:kill");
+        let body = json!({ "tag": tag, "timeoutMs": 10_000 });
+        let end = until + Duration::from_secs(15);
+        let mut pause = Duration::from_millis(500);
+        loop {
+            let (st, b) = self
+                .http("POST", &url, Body::Json(&body), JSON_MAX, Retry::Safe, end)
+                .await?;
+            match st {
+                200..=299 => return Ok(()),
+                408 if Instant::now() + pause < end => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_secs(4));
+                }
+                _ => bail!("daytona toolbox POST /processes:kill: {}", error_text(st, &b)),
+            }
+        }
     }
 
     async fn v2_follow(
@@ -1024,27 +1088,35 @@ mod tests {
         assert_eq!(b["disk_mib"], 20480);
         assert_eq!(b["image"], "cel-agent-abc");
         assert!(b.get("region_id").is_none());
+        // A job's (or an offload's) goes at its idle time and at its end: a
+        // stopped one never reaches its lifetime timeout (it counts running
+        // time), so a stop there would bill its disk for ever.
         let p = &b["lifecycle_policy"];
         assert_eq!(p["idle_expiry_seconds"], 1200);
-        assert_eq!(p["on_idle_timeout"], "stop");
+        assert_eq!(p["on_idle_timeout"], "delete");
         assert_eq!(p["timeout_seconds"], 4200);
         assert_eq!(p["on_timeout"], "delete");
         assert_eq!(p["wake_on_request"], false);
         assert_eq!(b["labels"]["cel.managed"], "celestial");
         assert_eq!(b["env"]["CEL_INBOX_ME"], "widget");
-        // An agent's: stopped at its end (its disk kept), never deleted for
-        // it, whatever its life; with none, the plan's cap; idle 2 h + 10 min.
+        // An agent's: stopped at its idle time and at its end (its disk
+        // kept), never deleted for either; idle 2 h + 10 min by default.
         let mut agent = spec(3600, 0);
         agent.keep = true;
-        let k = create_body(&agent, &small, None, None);
-        assert_eq!(k["lifecycle_policy"]["timeout_seconds"], 4200);
-        assert_eq!(k["lifecycle_policy"]["on_timeout"], "stop");
-        let a = create_body(&spec(0, 0), &small, None, Some("us-east-ash-1"));
-        assert_eq!(a["lifecycle_policy"]["timeout_seconds"], SESSION_MAX);
-        assert_eq!(a["lifecycle_policy"]["on_timeout"], "stop");
-        assert_eq!(a["lifecycle_policy"]["idle_expiry_seconds"], 7800);
-        assert_eq!(a["region_id"], "us-east-ash-1");
-        assert!(a.get("image").is_none());
+        let k = create_body(&agent, &small, None, Some("us-east-ash-1"));
+        let kp = &k["lifecycle_policy"];
+        assert_eq!(kp["timeout_seconds"], 4200);
+        assert_eq!(kp["on_timeout"], "stop");
+        assert_eq!(kp["on_idle_timeout"], "stop");
+        assert_eq!(kp["idle_expiry_seconds"], 7800);
+        assert_eq!(k["region_id"], "us-east-ash-1");
+        assert!(k.get("image").is_none());
+        // A job with no end of its own: the plan's cap, and still deleted
+        // then - never stopped for ever.
+        let j = create_body(&spec(0, 0), &small, None, None);
+        assert_eq!(j["lifecycle_policy"]["timeout_seconds"], SESSION_MAX);
+        assert_eq!(j["lifecycle_policy"]["on_timeout"], "delete");
+        assert_eq!(j["lifecycle_policy"]["on_idle_timeout"], "delete");
         // A life past the cap asks for the cap.
         assert_eq!(lifetime(30 * 3600), SESSION_MAX);
     }
@@ -1080,11 +1152,35 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_prices_the_limits() {
+    fn the_rate_prices_the_limits_and_a_core_per_8_gib() {
         let v = json!({"cpu": 0.5, "cores_max": 2.0, "memory_mib": 2048, "memory_max_mib": 8192, "disk_mib": 20480});
         let h = usd_per_sec(&v) * 3600.0;
         let want = 2.0 * CORE_USD_H + 8.0 * MEM_GIB_USD_H + 20.0 * DISK_GIB_USD_H;
         assert!((h - want).abs() < 1e-9, "{h} != {want}");
+        // 32 GiB at most on 2 cores: billed as 4 cores, one per 8 GiB.
+        let big = json!({"cores_max": 2.0, "memory_mib": 4096, "memory_max_mib": 32768, "disk_mib": 20480});
+        let h = usd_per_sec(&big) * 3600.0;
+        let want = 4.0 * CORE_USD_H + 32.0 * MEM_GIB_USD_H + 20.0 * DISK_GIB_USD_H;
+        assert!((h - want).abs() < 1e-9, "{h} != {want}");
+    }
+
+    /// A stop at or after the lifetime timeout, which stops, is that
+    /// timeout's; a stop before it (the owner's, the idle timeout's), or of
+    /// one whose timeout deletes, is not.
+    #[test]
+    fn a_lifetime_stop_is_told_from_any_other_stop() {
+        let at = |status: &str, on: &str, timeout: &str, stopped: &str| {
+            info_of(&json!({"id": "x", "status": status, "stopped_at": stopped,
+                "lifecycle_policy": {"on_timeout": on, "timeout_at": timeout}}))
+            .lifetime_stop
+        };
+        let t = "2026-12-17T10:00:00Z";
+        assert!(at("stopped", "stop", t, "2026-12-17T10:00:30Z"));
+        assert!(at("stopped", "stop", t, "2026-12-17T09:59:30Z"));
+        assert!(!at("stopped", "stop", t, "2026-12-17T08:00:00Z"));
+        assert!(!at("stopped", "delete", t, "2026-12-17T10:00:30Z"));
+        assert!(!at("running", "stop", t, "2026-12-17T10:00:30Z"));
+        assert!(!info_of(&json!({"id": "x", "status": "stopped", "lifecycle_policy": {"on_timeout": "stop", "timeout_at": t}})).lifetime_stop);
     }
 
     #[test]

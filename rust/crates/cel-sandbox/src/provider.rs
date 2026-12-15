@@ -27,16 +27,18 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     /// The receipt's lifetime and idle time: a remote provider sets its own
     /// limits a little past them, the backstop if this host is gone. A
-    /// lifetime of 0 asks for none (an agent sandbox, whose end is the
-    /// host's alone).
+    /// lifetime of 0 asks for none (on Daytona v2, which must have one, the
+    /// plan's cap).
     pub ttl_secs: u64,
     pub idle_secs: u64,
     /// Its size, for a provider that sets one at create (Daytona v2); None
     /// for one whose sandboxes have the size of the image they boot.
     pub size: Option<Size>,
-    /// Its provider's own end of life stops it, its disk kept, rather than
-    /// destroying it: an agent's, whose end is this host's to decide (Daytona
-    /// v2, whose lifetime timeout cannot be turned off).
+    /// Its provider's own limits (idle and lifetime) stop it, its disk kept,
+    /// rather than destroying it: an agent sandbox's
+    /// ([`crate::agentlife::is_agent`]: purpose agent, with an agent named),
+    /// whose end is this host's to decide (Daytona v2). Any other sandbox
+    /// goes at them.
     pub keep: bool,
 }
 
@@ -233,6 +235,10 @@ pub struct Info {
     /// product's image is checked against it (docs/agent-images.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Stopped by its provider at its own lifetime timeout (Daytona v2: the
+    /// plan's longest run), a limit this host set - not the owner's stop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lifetime_stop: bool,
 }
 
 /// What a destroy came to.

@@ -1269,10 +1269,26 @@ _doctor_path_lookup() { # <bin> <PATH> -> the first executable of that name
 # a key's value.
 _doctor_daytona_keys() { # <sandbox dir>
   local d="$1" kf="$1/keys/lifecycle.env" v0=0 v2=0 live0=0 live2=0 f src0 src2 url0 url2 new
+  if [ -e "$kf" ] && [ ! -r "$kf" ]; then
+    c_warn "daytona: $kf cannot be read - the daytona provider refuses until it can (no key is assumed)"
+    return 0
+  fi
+  # As systemd reads the unit's EnvironmentFile, and the runtime with it
+  # (daytona.rs key_in): the last line setting the key wins, one pair of
+  # quotes comes off, and an empty value leaves no key.
   _dk_src() { # <var> -> where its key is, or nothing
-    if [ -n "${!1:-}" ]; then printf 'the environment'
-    elif [ -r "$kf" ] && grep -qE "^[[:space:]]*$1=[\"']?[^\"'[:space:]]" "$kf"; then printf '%s' "$kf"
-    fi
+    local v
+    if [ -n "${!1:-}" ]; then printf 'the environment'; return 0; fi
+    [ -f "$kf" ] || return 0
+    v="$(grep -E "^[[:space:]]*$1=" "$kf" | tail -n 1 || true)"
+    [ -n "$v" ] || return 0
+    v="${v#*=}"
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+    esac
+    [ -z "$v" ] || printf '%s' "$kf"
   }
   src0="$(_dk_src DAYTONA_API_KEY)"; src2="$(_dk_src DAYTONA_V2_API_KEY)"
   [ -z "$src0" ] || v0=1
