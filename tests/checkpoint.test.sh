@@ -1626,6 +1626,8 @@ test_gate_calls_older_than_90_days_drop_out() {
   _gt_call 2 land $((91 * 24)); _gt_label 2 land  # a match, 91 days ago
   _gt_call 3 ask $((89 * 24)); _gt_label 3 ask    # a match, 89 days ago
   assert_eq "$(_gt | jq -r '"\(.calls) \(.labelled) \(.reset) \(.window.unsafe_misses)"')" "1 1 null 0" || { rm -rf "$T"; return 1; }
+  # the record says its own day counts, so the Risk page states them rather than knowing them
+  assert_eq "$(_gt | jq -r '"\(.window_days) \(.outcome_days)"')" "90 14" || { rm -rf "$T"; return 1; }
   assert_eq "$(_gt_nums)" "1 1 0 0 0 0 1" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

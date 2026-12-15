@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Input } from "@ui-sdk/react/input"
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { useHome } from "../api"
 import { useListKeys } from "../listDetail"
 import { keysAreTaken } from "../shortcuts"
@@ -33,6 +33,7 @@ import {
   type Entry,
 } from "../decisions"
 import { age, clock } from "../format"
+import { Linked } from "../linked"
 import { Link, hrefFor, useLocation } from "../router"
 
 // The Inbox's tabs: what needs a choice, what only the owner can do, what he put off, and the routine notices.
@@ -62,23 +63,6 @@ interface Draft {
 }
 const working = (d: Draft | undefined) => !!d && (!!d.open || !!d.defer || !!d.words || !!d.error)
 
-const URL_RE = /https?:\/\/[^\s<>"']+/g
-function Linked({ text }: { text: string }) {
-  const parts: ReactNode[] = []
-  let at = 0
-  for (const m of text.matchAll(URL_RE)) {
-    const url = m[0].replace(/[.,;:)]+$/, "")
-    parts.push(text.slice(at, m.index), (
-      <a key={m.index} href={url} target="_blank" rel="noreferrer">
-        {url}
-      </a>
-    ))
-    at = m.index + url.length
-  }
-  parts.push(text.slice(at))
-  return <>{parts}</>
-}
-
 // A suggested action's `commands` stand out as code, to copy
 function Code({ text }: { text: string }) {
   return (
@@ -89,7 +73,6 @@ function Code({ text }: { text: string }) {
     </>
   )
 }
-
 const route = (d: Decision) =>
   d.route && d.route.people.length ? `${d.route.role}${d.route.product ? ` for ${d.route.product}` : ""} (${d.route.people.join(", ")})` : ""
 

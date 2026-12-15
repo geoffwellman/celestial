@@ -282,7 +282,12 @@ function Gate({ p }: { p: ProductRecord }) {
   return (
     <section className="ck-gate" aria-label="Gate progress">
       <div className="panel ck-card">
-        <Ring label="Calls made" value={g.matches} need={need.matches} note="Calls that matched what you did, since the last reset." />
+        <Ring
+          label="Matching calls"
+          value={g.matches}
+          need={need.matches}
+          note={`Calls that matched what you did, since the last reset. An outcome labels its call ${p.outcome_days} days after the PR lands; until then only your answer does.`}
+        />
         <p className="meta">
           {p.reset
             ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
@@ -296,7 +301,7 @@ function Gate({ p }: { p: ProductRecord }) {
           <div>
             <dt>From outcomes</dt>
             <dd>
-              {g.matches_outcome} <span className="meta">(they count toward matches only)</span>
+              {g.matches_outcome} <span className="meta">(they count toward matches only, from {p.outcome_days} days after a PR lands)</span>
             </dd>
           </div>
         </dl>

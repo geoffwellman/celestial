@@ -304,7 +304,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # detail with its labelling buttons drawn disabled, and Escape back to its row
   assert_eq "$(j .risk.loaded)" "true"
   assert_eq "$(j -c .risk.calls)" '["widget#433","widget#431","widget#432","widget#429","widget#430","widget#427","widget#428","widget#425","widget#426","widget#423","widget#424","widget#421","widget#422","widget#388"]'
-  assert_eq "$(j -c .risk.meters)" '["Calls made 9","Risky PRs caught 2","Correct blocks 1"]'
+  assert_eq "$(j -c .risk.meters)" '["Matching calls 9","Risky PRs caught 2","Correct blocks 1"]'
   assert_contains "$(j .risk.banner)" "Record-only. These calls change nothing"
   assert_eq "$(j .risk.detail)" "widget#421 · called ask (8)"
   assert_eq "$(j .risk.detailFocus)" "true"
@@ -692,6 +692,29 @@ test_dash_app_shell_feed_risk_count_is_the_risk_checks_waiting_for_an_answer() {
     console.log(JSON.stringify(counts));
   " 2>&1)"
   assert_eq "$out" "[2,null]"
+}
+
+# Under All the rail counts every workspace, as the pages under All do: the
+# shell asks each feed for ws=all. A feed asked with no ws is the dashboard's
+# own workspace only, so the Risk count once said 2 over a page listing 3.
+test_dash_app_shell_feed_under_all_counts_every_workspace() {
+  local out
+  out="$(node --input-type=module -e "
+    import { createShell } from '$CEL_ROOT/tools/dash/shell.mjs';
+    const card = (id, workspace) => ({ id, kind: 'decision', workspace, title: id, group_key: 'checkpoint-labels:widget' });
+    const asked = [];
+    const v2 = async (req, res) => {
+      asked.push(req.url);
+      const all = new URL(req.url, 'http://x').searchParams.get('ws') === 'all';
+      const items = all ? [card('a', 'alpha'), card('b', 'beta')] : [card('a', 'alpha')];
+      const body = req.url.startsWith('/api/v2/decisions') ? { items, loading: [], unavailable: [] } : { runs: [], items: [], loading: [], unavailable: [] };
+      res.writeHead(200).end(JSON.stringify(body));
+    };
+    let text = '';
+    await createShell({ v2 }).handle({ method: 'GET', url: '/api/v2/shell?ws=all' }, { writeHead() { return this; }, end(t) { text = t; return this; } });
+    console.log(JSON.stringify({ risk: JSON.parse(text).counts.risk, asked: asked.sort() }));
+  " 2>&1)"
+  assert_eq "$out" '{"risk":2,"asked":["/api/v2/backlog?ws=all","/api/v2/decisions?ws=all","/api/v2/runs?ws=all"]}'
 }
 
 # THE RUNS SCREEN'S FEEDS, on runs made through the real `cel pipeline`

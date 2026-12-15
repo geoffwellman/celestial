@@ -118,6 +118,8 @@ export interface ProductRecord {
   latest_rules: string | null
   at: string
   window_days: number
+  // an outcome labels its call this many days after the PR lands, once nothing reverted or hot-fixed it
+  outcome_days: number
   calls: number
   labelled: number
   unlabelled: number
