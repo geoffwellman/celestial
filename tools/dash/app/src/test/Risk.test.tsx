@@ -379,7 +379,7 @@ test("outcome labels and your answers are counted and shown apart", async () => 
   const gate = screen.getByRole("region", { name: "Gate progress" })
   expect(gate).toHaveTextContent("51 of 50")
   expect(gate).toHaveTextContent("From your answers1")
-  expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only)")
+  expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only, from 14 days after a PR lands)")
   expect(gate).toHaveTextContent("Risky catches and correct blocks come from your answers only")
   await userEvent.click(rowOf("widget#30"))
   expect(detail()).toHaveTextContent("widget#30 · called land (8)")
@@ -479,9 +479,25 @@ test("a card is about the call at the head its title names, not a newer call on 
   expect(within(need("widget#32")).getByRole("button", { name: "Should have stopped it" })).toBeDisabled()
 })
 
-test("each ring is described by its note", async () => {
+test("each ring is described by its note, and Calls made says when an outcome counts", async () => {
   await open()
-  expect(screen.getByRole("meter", { name: "Calls made" })).toHaveAccessibleDescription("Calls that matched what you did, since the last reset.")
+  expect(screen.getByRole("meter", { name: "Calls made" })).toHaveAccessibleDescription(
+    "Calls that matched what you did, since the last reset. An outcome labels its call 14 days after the PR lands; until then only your answer does.",
+  )
+})
+
+test("a card's text is shown whole, its paragraphs kept, and the PR address in it is a link", async () => {
+  const what = "What changed: " + "This PR moves one thing. ".repeat(60).trim()
+  cards = decisionsFeed({
+    items: [riskCard("9001", "widget#32", { happened: `Open the PR at the head the check judged: https://forge.example/widget/pulls/32.\n\n${what}` })],
+  })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  const text = need("widget#32").querySelector(".ck-explain") as HTMLElement
+  expect(text.textContent).toBe(`Open the PR at the head the check judged: https://forge.example/widget/pulls/32.\n\n${what}`)
+  const link = within(text).getByRole("link", { name: "https://forge.example/widget/pulls/32" })
+  expect(link).toHaveAttribute("href", "https://forge.example/widget/pulls/32")
+  expect(link).toHaveAttribute("target", "_blank")
 })
 
 test("each answer says what it teaches and is recorded as the call's label through the card's own option", async () => {

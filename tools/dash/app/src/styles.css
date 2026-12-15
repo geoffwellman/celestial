@@ -3102,6 +3102,11 @@ td.meta {
 .ck-need h3 {
   margin: 0;
 }
+/* the card's own text, as the Inbox shows it: its paragraphs and lists kept, a long address wrapping */
+.ck-explain {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
 .ck-answers {
   display: flex;
   flex-wrap: wrap;

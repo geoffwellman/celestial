@@ -3,6 +3,7 @@ import { useState } from "react"
 import type { Call, CallRecord, Row } from "./checkpoint"
 import { send, useDecisions, type Decision } from "./decisions"
 import { age } from "./format"
+import { Linked } from "./linked"
 
 // THE CALLS THAT NEED YOU (the Risk page): every open risk-check question in the workspace filter, whatever product
 // the page shows - the owner's decision cards the checkpoint files (asker `checkpoint`, group
@@ -153,7 +154,11 @@ export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
                     {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
-                {(it.d.happened || it.d.context) && <p className="ck-explain">{it.d.happened || it.d.context}</p>}
+                {(it.d.happened || it.d.context) && (
+                  <p className="ck-explain">
+                    <Linked text={it.d.happened || it.d.context || ""} />
+                  </p>
+                )}
                 {set && (
                   <p className="ck-setoff">
                     <b>What set it off:</b> {set.file ? <code>{set.file}</code> : null}

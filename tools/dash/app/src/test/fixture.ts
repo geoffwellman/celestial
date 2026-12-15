@@ -301,6 +301,7 @@ export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRec
   latest_rules: "r1",
   at: "2026-12-05T10:00:00Z",
   window_days: 90,
+  outcome_days: 14,
   calls: 5,
   labelled: 4,
   unlabelled: 1,

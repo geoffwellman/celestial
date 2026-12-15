@@ -22,7 +22,8 @@ async function feedOf(v2, name, ws) {
     writeHead(code) { status = code; return this; },
     end(text) { body = text ?? ''; return this; },
   };
-  const query = ws && ws !== 'all' ? `?ws=${encodeURIComponent(ws)}` : '';
+  // every filter goes through as given: a missing ws is the dashboard's own workspace, never all of them
+  const query = ws ? `?ws=${encodeURIComponent(ws)}` : '';
   await v2({ method: 'GET', url: `/api/v2/${name}${query}`, headers: {} }, res);
   if (status !== 200) return null;
   try { return JSON.parse(body); } catch { return null; }

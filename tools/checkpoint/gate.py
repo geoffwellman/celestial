@@ -68,6 +68,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checkpoint  # noqa: E402  the rules and decide(): one definition for the call and its replay
+from labels import REVERT_DAYS  # noqa: E402  when an outcome is final, so the record can say how long an outcome waits
 
 CALLS = checkpoint.CALLS
 WINDOW_DAYS = 90
@@ -263,6 +264,7 @@ def _gate(records, now, rules):
         "latest_rules": order[-1][2].get("rules") if order else None,
         "at": _iso(now),
         "window_days": WINDOW_DAYS,
+        "outcome_days": REVERT_DAYS,
         "calls": len(recent),
         "labelled": len(done),
         "unlabelled": len(recent) - len(done),
