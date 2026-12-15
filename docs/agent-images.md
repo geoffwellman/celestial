@@ -230,16 +230,26 @@ none, and says so (`from the general image: widget has no current code
 image (cel image build widget --variant code)`). A record that cannot be
 read fails the step, naming it.
 
-A step on Daytona starts from cel's agent snapshot, the one `cel sandbox
-image push --provider daytona` registered (product images are not pushed to
-providers yet). Its step_started records the snapshot's name as `tag`, the
-sha256 of its recipe as `digest` (Daytona reports a snapshot by its name,
-which carries it), the cel commit the recipe is read at as `commit`
-(`repo: celestial`) and the hash of the files it is built from as
-`setup_sha256`. The sandbox is checked against the snapshot's name, and one
-Daytona says was made from another is refused, naming both. A host with no
-snapshot registered says so, and records none. A step on the host itself (`runs_on: host`) uses the host's own
-stores.
+A step on Daytona starts from cel's agent snapshot, the default one `cel
+sandbox image push --provider daytona` or `cel sandbox image refresh
+--provider daytona` made (product images are not pushed to providers yet).
+Its step_started records the snapshot's name as `tag`, the sha256 of its
+recipe as `digest` (Daytona reports a snapshot by its name, which carries
+it), the cel commit the recipe was read at as `commit` (`repo: celestial`),
+the hash of the files it is built from as `setup_sha256`, and the Daytona API
+it is on as `api`. Those are what that default was built from, as its state
+file kept them. A default recorded before cel kept them says `commit` and
+`setup_sha256` are unknown (`null`), unless it is the installed recipe, whose
+checkout gives them. On Daytona v2 the agent image is an image, not a
+snapshot, and the step says so. The step's sandbox is given the default's
+name as `--image`, which beats `CEL_SANDBOX_DAYTONA_IMAGE`. The sandbox is
+checked against that name, and one Daytona says was made from another is
+refused, naming both. A sandbox kept on another snapshot is refused with the
+default named as the reason: the default is the one a step starts from now,
+and a refresh or a push moves it.
+A host with no snapshot registered says so and records none; a state file that
+cannot be read fails the step, naming it. A step on the host itself
+(`runs_on: host`) uses the host's own stores.
 
 ### How long a step takes to start
 
