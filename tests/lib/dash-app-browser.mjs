@@ -215,6 +215,12 @@ const main = async () => {
     await sleep(300);
     acc.afterEscape = await focused();
     out.accounts = acc;
+    // /pipelines has no screen of its own: it opens a product's Pipeline tab, and the address moves there
+    await send('Page.navigate', { url: base + '/pipelines' });
+    const pipes = { loaded: await until(`document.querySelectorAll('[role=listbox][aria-label^="Steps of "] [role=option]').length > 0`) };
+    pipes.at = await ev('location.pathname + location.search');
+    pipes.tab = await ev(`document.querySelector('[role=tablist][aria-label="Product views"] [role=tab][aria-selected=true]').textContent`);
+    out.pipelines = pipes;
     // the runs screen at 1280x800: each run a row of the list, nothing scrolled sideways; in the run view, the
     // selected step's handover tables end left of the terminal pane at its default size
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

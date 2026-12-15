@@ -2,7 +2,6 @@ import { useSyncExternalStore, type AnchorHTMLAttributes, type Ref } from "react
 
 export const SCREENS = [
   { path: "/", label: "Home" },
-  { path: "/pipelines", label: "Pipelines" },
   { path: "/runs", label: "Runs" },
   { path: "/decisions", label: "Decisions" },
   { path: "/backlog", label: "Backlog" },
@@ -11,6 +10,13 @@ export const SCREENS = [
   { path: "/skills", label: "Skills" },
   { path: "/talk", label: "Talk" },
 ] as const
+
+// A product's page: `?product=<ws>/<name>&tab=<tab>` (the tabs are its Overview, Backlog, Runs, Pull requests, Agents,
+// Pipeline and Settings).
+export const PRODUCT_PATH = "/product"
+
+// The rail's Risk count opens the Inbox with only the risk-check cards in it, until /risk lists the owner's calls.
+export const RISK_CHECKS = { path: "/decisions", open: { group: "checkpoint-labels" } } as const
 
 export type ScreenPath = (typeof SCREENS)[number]["path"]
 

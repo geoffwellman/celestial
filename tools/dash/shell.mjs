@@ -71,10 +71,25 @@ function spendThisMonth(now) {
 // `v2` is the v2 handler (v2.mjs `handle`); the shell asks it for the same
 // feeds the pages ask for, in process.
 export function createShell({ v2, now = () => new Date() }) {
-  // A count only from a feed that read everything it covers: a workspace it is still reading or could not read would
-  // make the count too low, so the count is null. Reviews that could not be read leave the backlog's items whole.
-  const whole = (feed) => feed && ![...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
-  const counts = async (ws) => {
+  // A count is a fresh read only from a feed that read everything it covers. A feed still reading, or one that could
+  // not be read, gives a count only when it carries its last good answer with the time that answer was read: the
+  // count then comes with that age (a `stale` product's `as_of`). Anything else is null, shown as unknown.
+  const lastKnownAt = (feed) => {
+    if (!Array.isArray(feed.products)) return feed.as_of ?? null;
+    // a product with no answer at all leaves its items unknown
+    if (feed.products.some((p) => p.state !== 'read' && p.state !== 'stale')) return undefined;
+    const stamps = feed.products.filter((p) => p.state === 'stale' && p.as_of).map((p) => Date.parse(p.as_of));
+    return stamps.length ? new Date(Math.min(...stamps)).toISOString() : null;
+  };
+  const reading = (feed, count, nowMs) => {
+    if (!feed) return { n: null, age: null };
+    const partial = [...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
+    if (!partial) return { n: count(feed), age: null };
+    const at = lastKnownAt(feed);
+    if (!at) return { n: null, age: null };
+    return { n: count(feed), age: Math.max(0, Math.round((nowMs - Date.parse(at)) / 1000)) };
+  };
+  const counts = async (ws, nowMs) => {
     const [runs, backlog, decisions] = await Promise.all([
       feedOf(v2, 'runs', ws),
       feedOf(v2, 'backlog', ws),
@@ -82,14 +97,14 @@ export function createShell({ v2, now = () => new Date() }) {
     ]);
     // what a feed is still reading: the rail asks again soon instead of showing it unknown for a whole poll
     const loading = [runs, backlog, decisions].flatMap((f) => f?.loading ?? []);
+    const r = reading(runs, (f) => f.runs.filter((x) => x.status !== 'done').length, nowMs);
+    const b = reading(backlog, (f) => f.items.filter((i) => !DONE.has(i.status)).length, nowMs);
+    const k = reading(decisions, (f) => (Array.isArray(f.items)
+      ? f.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
+      : null), nowMs);
     return {
-      counts: {
-        runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : null,
-        backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : null,
-        risk: whole(decisions) && Array.isArray(decisions.items)
-          ? decisions.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
-          : null,
-      },
+      counts: { runs: r.n, backlog: b.n, risk: k.n },
+      ages: { runs: r.age, backlog: b.age, risk: k.age },
       loading,
     };
   };
@@ -101,7 +116,7 @@ export function createShell({ v2, now = () => new Date() }) {
     const body = {
       at: now().toISOString(),
       ws,
-      ...(await counts(ws)),
+      ...(await counts(ws, now().getTime())),
       box: {
         host: hostname(),
         load: Math.round(loadavg()[0] * 100) / 100,

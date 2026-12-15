@@ -463,6 +463,30 @@ test("an owner to-do reads as its own kind and is answered task, not for me or d
   expect(entries()).toEqual(["Pick a release name"])
 })
 
+// The rail's Risk count opens the Inbox with only the risk-check cards (group key checkpoint-labels:<product>), and says so.
+test("the Inbox opened by the rail's Risk shows only the risk-check cards, and says how to see every decision", async () => {
+  feed = decisionsFeed({
+    items: [
+      ...decisionList(),
+      {
+        id: "1101",
+        workspace: "alpha",
+        title: "Checkpoint: label the change as risk",
+        asker: "checkpoint",
+        age_secs: 60,
+        group_key: "checkpoint-labels:widget",
+        options: [{ label: "Ship it" }],
+        recommended: 1,
+        choice: "Ship it?",
+      },
+    ],
+  })
+  await open("/decisions?group=checkpoint-labels")
+  expect(entries()).toEqual(["Checkpoint: label the change as risk"])
+  expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "Show every decision" })).toHaveAttribute("href", "/decisions")
+})
+
 test("the board's Kind grouping puts to-dos in their own column", async () => {
   const user = userEvent.setup()
   feed = decisionsFeed({

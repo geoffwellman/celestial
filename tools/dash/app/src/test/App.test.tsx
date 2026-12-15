@@ -44,7 +44,7 @@ const runningNames = () =>
 
 test("home draws products, agents, PRs, needs-you and usage from the feed", async () => {
   const products = await ready()
-  expect(asked[0]).toBe("/api/v2/home?ws=all")
+  expect(asked).toContain("/api/v2/home?ws=all")
 
   const widget = rowOf(products, "widget")
   expect(widget).toHaveTextContent("alpha")
@@ -228,27 +228,27 @@ test("the workspace picker works from the keyboard and keeps focus", async () =>
   await waitFor(() => expect(workspace).toHaveFocus())
 })
 
-test("Skills, Accounts and Pipelines stay in the rail's Settings group; g then s opens Skills; the search reaches them too", async () => {
+test("Skills and Accounts stay in the rail's Settings group; g then s opens Skills; the search reaches them too", async () => {
   const user = userEvent.setup()
   await ready()
   const settings = screen.getByRole("navigation", { name: "Settings" })
-  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Skills", "Accounts", "Pipelines"])
+  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Skills", "Accounts"])
   await user.click(within(settings).getByRole("link", { name: "Accounts" }))
   expect(location.pathname).toBe("/accounts")
   expect(within(settings).getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
   screen.getByRole("heading", { level: 1 }).focus()
   await user.keyboard("gs")
   expect(location.pathname).toBe("/skills")
-  await openFromPalette(user, "Pipelines")
-  expect(location.pathname).toBe("/pipelines")
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
+  await openFromPalette(user, "Accounts")
+  expect(location.pathname).toBe("/accounts")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Accounts")
 })
 
 test("a page picked from the search before it says how many it found announces nothing on the page it opens", async () => {
   const user = userEvent.setup()
   await ready()
-  await openFromPalette(user, "Pipelines")
-  expect(location.pathname).toBe("/pipelines")
+  await openFromPalette(user, "Accounts")
+  expect(location.pathname).toBe("/accounts")
   // the search says its count half a second after typing stops: by then it is closed and must say nothing
   await new Promise((resolve) => setTimeout(resolve, 800))
   expect([...document.querySelectorAll("[data-ui-sdk-announcer]")].map((r) => r.textContent).join("")).toBe("")
@@ -269,4 +269,23 @@ test("the rail's Risk shows how many risk checks wait for him, no count when non
   render(<App />)
   await waitFor(() => expect(screen.getByRole("link", { name: /^Runs/ })).toHaveTextContent("Runs 2"))
   expect(risk()).toHaveTextContent("Risk ?")
+})
+
+test("a count read from a last good answer shows its age in the rail, and a count never read is unknown", async () => {
+  shell = shellFeed({ counts: { runs: 2, backlog: 50, risk: null }, ages: { runs: null, backlog: 120, risk: null } })
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Backlog/ })).toHaveTextContent("Backlog 50 · 2m"))
+  expect(screen.getByRole("link", { name: /^Runs/ }).textContent?.trim()).toBe("Runs 2")
+  expect(screen.getByRole("link", { name: /^Risk/ })).toHaveTextContent("Risk ?")
+})
+
+test("the rail's Risk opens the Inbox with only the risk checks, and the Inbox is then not the page shown", async () => {
+  const user = userEvent.setup()
+  shell = shellFeed({ counts: { runs: 2, backlog: 4, risk: 3 } })
+  await ready()
+  await user.click(screen.getByRole("link", { name: /^Risk/ }))
+  expect(location.pathname + location.search).toBe("/decisions?group=checkpoint-labels")
+  expect(screen.getByRole("link", { name: /^Risk/ })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("link", { name: /^Inbox/ })).not.toHaveAttribute("aria-current")
+  expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
 })

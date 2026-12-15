@@ -20,10 +20,8 @@ let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
 let saveReply: { status: number; body: string } | null = null
 let shared: SharedFeed | Error = sharedFeed()
-let startReply: { status: number; body: string } = { status: 200, body: "" }
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
-const started: { body: { ws: string; product: string; request: string }; csrf: string | null }[] = []
 
 // cel's word on a draft, as the server would pass it on: an unknown key, YAML
 // that does not read, a rule's condition its step cannot meet (with a missing
@@ -49,8 +47,6 @@ beforeEach(() => {
   }
   saveReply = null
   shared = sharedFeed()
-  startReply = { status: 200, body: JSON.stringify({ ws: "alpha", product: "widget", id: "261209-100000-a1b2", at: "intake" }) }
-  started.length = 0
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -62,10 +58,6 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body))
-        if (url === "/api/v2/pipeline/start") {
-          started.push({ body, csrf: new Headers(init.headers).get("x-cel-csrf") })
-          return new Response(startReply.body, { status: startReply.status })
-        }
         posted.push({ url, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
         const c = judge(body.text)
         if (url === "/api/v2/pipeline/save") {
@@ -90,7 +82,7 @@ beforeEach(() => {
   )
 })
 
-const open = async (path = "/pipelines") => {
+const open = async (path = "/product?product=alpha%2Fwidget&tab=pipeline") => {
   history.replaceState(null, "", path)
   render(<App />)
   return screen.findByRole("listbox", { name: /^Steps of / })
@@ -102,7 +94,7 @@ test("a product's steps show kind, lifespan, owner and where they run; the selec
   const list = await open()
   expect(asked).toContain("/api/v2/pipelines?ws=all")
   expect(asked).toContain("/api/v2/pipeline?ws=alpha&product=widget")
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("widget pipeline")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
   expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual([
     "1. Intakeagentlong-livedwidget product agent · where its agent lives",
     "2. Implementagentshort-livedone-time agent · sandbox · daytona · code imagemax 3 rounds",
@@ -254,8 +246,8 @@ test("a save the server refuses says why and keeps the draft", async () => {
 
 test("a product with no file shows Celestial's documented example and how to start one", async () => {
   const user = userEvent.setup()
-  await open("/pipelines?pipeline=beta%2Fgadget")
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("gadget pipeline")
+  await open("/product?product=beta%2Fgadget&tab=pipeline")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^gadget$/)
   const empty = screen.getByRole("region", { name: "gadget has no pipeline file yet" })
   expect(empty).toHaveTextContent("Celestial's own pipeline, the example in docs/pipelines.md")
   expect(empty).toHaveTextContent("press Start from the example")
@@ -269,28 +261,12 @@ test("a product with no file shows Celestial's documented example and how to sta
   await waitFor(() => expect(posted.at(-1)?.body.product).toBe("gadget"), { timeout: 3000 })
 })
 
-test("with no product the screen says so; another product is picked from the list", async () => {
-  feed = pipelinesFeed({ products: [] })
-  history.replaceState(null, "", "/pipelines")
-  const a = render(<App />)
-  expect(await screen.findByText("No product here: a pipeline is a product's.")).toBeInTheDocument()
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
-  a.unmount()
-  feed = pipelinesFeed()
-  const user = userEvent.setup()
-  await open()
-  await user.click(screen.getByRole("combobox", { name: "Product" }))
-  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
-  expect(location.search).toBe("?pipeline=beta%2Fgadget")
-  expect(await screen.findByRole("heading", { level: 1, name: "gadget pipeline" })).toBeInTheDocument()
-})
-
 test("an agent finds every control by name, reads the steps and edits the draft, and is refused the save", async () => {
   await open()
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Validate", "Save", "Pipeline views", "Steps of widget's pipeline"]) {
+  for (const label of ["Validate", "Save", "Pipeline views", "Steps of widget's pipeline"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   let result = await agent.act({ steps: [{ ref: "Steps of widget's pipeline", action: "setValue", args: ["checkpoint"] }] })
@@ -306,69 +282,9 @@ test("an agent finds every control by name, reads the steps and edits the draft,
   expect(saves()).toEqual([])
 })
 
-// START RUN: the owner's ask made a run, through `cel pipeline run start`
-const ask = () => screen.getByRole("textbox", { name: "Your ask of widget's pipeline" })
-
-test("Start run is beside a pipeline whose saved start names owner, and nowhere else", async () => {
-  await open()
-  const box = screen.getByRole("region", { name: "Start a run" })
-  expect(box).toHaveTextContent("The run starts at Intake on the steward's next pass")
-  expect(within(box).getByRole("button", { name: "Start run" })).toBeDisabled()
-  cleanup()
-  files["alpha/widget"] = pipelineFile({ pipeline: pipeline({ start: ["a2a"] }) })
-  await open()
-  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
-  cleanup()
-  files["alpha/widget"] = pipelineFile({ valid: false, pipeline: null, problems: [BUDGET] })
-  history.replaceState(null, "", "/pipelines")
-  render(<App />)
-  expect(await screen.findByText(/pipeline file does not validate, so its steps cannot be shown/)).toBeInTheDocument()
-  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
-  cleanup()
-  await open("/pipelines?pipeline=beta%2Fgadget")
-  expect(screen.queryByRole("region", { name: "Start a run" })).toBeNull()
-})
-
-test("the owner's ask starts a run through cel: posted with the page's token, its id shown and linked to it on the Runs screen", async () => {
-  const user = userEvent.setup()
-  await open()
-  await user.type(ask(), "Export the report as CSV")
-  await user.click(screen.getByRole("button", { name: "Start run" }))
-  const box = screen.getByRole("region", { name: "Start a run" })
-  await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("Started run 261209-100000-a1b2 at intake: the steward's next pass starts it."))
-  expect(started).toEqual([{ body: { ws: "alpha", product: "widget", request: "Export the report as CSV" }, csrf: "test-token" }])
-  expect(within(box).getByRole("link", { name: "261209-100000-a1b2" })).toHaveAttribute("href", "/runs?run=alpha%2Fwidget%2F261209-100000-a1b2")
-  expect(ask()).toHaveValue("")
-  expect(saves()).toEqual([])
-})
-
-test("a start cel refuses says why, in cel's words, and keeps the ask", async () => {
-  startReply = { status: 403, body: "cel pipeline run start: widget's pipeline is started by a2a, not owner" }
-  const user = userEvent.setup()
-  await open()
-  await user.type(ask(), "Export the report as CSV")
-  await user.click(screen.getByRole("button", { name: "Start run" }))
-  expect(await screen.findByText(`Not started: ${startReply.body}`)).toBeInTheDocument()
-  expect(ask()).toHaveValue("Export the report as CSV")
-  expect(screen.queryByRole("link", { name: /261209/ })).toBeNull()
-})
-
-test("an agent finds the ask and Start run by name, writes the ask, and is refused the start", async () => {
-  await open()
-  const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
-  for (const label of ["Your ask of widget's pipeline", "Start run"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
-  let result = await agent.act({ steps: [{ ref: "Your ask of widget's pipeline", action: "setValue", args: ["Ship it now"] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start run" })).toBeEnabled())
-  result = await agent.act({ steps: [{ ref: "Start run", action: "press" }] })
-  expect(result.ok).toBe(false)
-  expect(started).toEqual([])
-})
-
-// THE CANVAS VIEW, on the documented example (widget's file here)
 const WIDGET = EXAMPLE_TEXT.replace(/^pipeline: celestial$/m, "pipeline: widget")
 const exampleFile = () => pipelineFile({ text: WIDGET, pipeline: examplePipeline() })
-const openCanvas = async (path = "/pipelines") => {
+const openCanvas = async (path = "/product?product=alpha%2Fwidget&tab=pipeline") => {
   const user = userEvent.setup()
   await open(path)
   await user.click(screen.getByRole("tab", { name: "Canvas" }))
@@ -385,7 +301,7 @@ const status = () => document.querySelector(".notice[role=status]")!
 
 test("the canvas draws the documented example: each step with its kind and where it runs, each rule labelled, the back-edges with their limit, ask park and done once, and the file's own moves", async () => {
   files["beta/gadget"] = { ...files["beta/gadget"], example: { text: EXAMPLE_TEXT, pipeline: examplePipeline() } }
-  const { canvas, item } = await openCanvas("/pipelines?pipeline=beta%2Fgadget")
+  const { canvas, item } = await openCanvas("/product?product=beta%2Fgadget&tab=pipeline")
   expect(canvas).toHaveAccessibleName("Canvas of gadget's pipeline")
   const names = within(canvas).getAllByRole("button").map((b) => b.getAttribute("aria-label"))
   expect(names.filter((n) => n?.startsWith("Step "))).toEqual([
@@ -490,7 +406,7 @@ test("add, connect, unmatched and remove from the canvas each change the YAML as
   await user.click(within(screen.getByRole("dialog", { name: "Step Intake" })).getByRole("button", { name: "Close" }))
   want = want.replace("    unmatched: ask\n", "    unmatched: park\n")
   expect(await yamlNow(user)).toBe(want)
-  expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument()
+  await waitFor(() => expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument())
   // remove a rule, then a step two rules went to
   await user.click(item(/^From Review, if scope_drift/))
   await user.click(within(screen.getByRole("dialog", { name: "A rule of Review, to ask" })).getByRole("button", { name: "Remove this rule" }))
@@ -657,4 +573,39 @@ test("a draft with CRLF line ends keeps them in every line an edit writes", () =
     expect(t.split("\n").slice(0, -1).every((l) => l.endsWith("\r")), JSON.stringify(t)).toBe(true)
     expect(lf(t)).not.toBe(lf(draft))
   }
+})
+
+// /pipelines is the product page's Pipeline tab now: its old address goes there, on the first product with a pipeline
+// file, or on the product its ?pipeline= names, and the address is replaced so Back does not come back to /pipelines.
+test("/pipelines opens the first product's Pipeline tab, and the address moves there", async () => {
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  const list = await screen.findByRole("listbox", { name: /^Steps of / })
+  expect(within(list).getAllByRole("option").length).toBeGreaterThan(0)
+  expect(location.pathname).toBe("/product")
+  expect(location.search).toBe("?product=alpha%2Fwidget&tab=pipeline")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
+})
+
+test("/pipelines?pipeline=<ws>/<product> opens that product's Pipeline tab", async () => {
+  history.replaceState(null, "", "/pipelines?pipeline=beta%2Fgadget")
+  render(<App />)
+  expect(await screen.findByRole("heading", { name: "gadget has no pipeline file yet" })).toBeInTheDocument()
+  expect(location.search).toBe("?product=beta%2Fgadget&tab=pipeline")
+})
+
+test("/pipelines with no product says so instead of showing another screen", async () => {
+  feed = pipelinesFeed({ products: [] })
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  expect(await screen.findByText("No product here: a pipeline is a product's.")).toBeInTheDocument()
+  expect(location.pathname).toBe("/pipelines")
+})
+
+test("the rail's Settings group has no Pipelines link: a product's pipeline is on its page", async () => {
+  history.replaceState(null, "", "/")
+  render(<App />)
+  const settings = await screen.findByRole("navigation", { name: "Settings" })
+  expect(within(settings).queryByRole("link", { name: /Pipelines/ })).toBeNull()
+  expect(within(settings).getByRole("link", { name: /Skills/ })).toBeInTheDocument()
 })

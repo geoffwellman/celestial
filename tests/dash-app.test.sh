@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /accounts /skills /talk; do
+  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /accounts /skills /talk '/product?product=alpha%2Fwidget'; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -71,16 +71,26 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_down
 }
 
+# THE FULL VIEW PASS (dash-app-contrast.mjs over all 25 views, both schemes), in two halves: one node run each, merged into
+# one output. A whole pass runs past the suite's per-test wall limit under load, and every view is still measured.
+_da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
+  local out="$1" a b; shift
+  a="home,decisions,decisions-board,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
+  b="accounts,accounts-apply,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
+  env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
+  env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
+  jq -s '{views: (map(.views) | add), errors: (map(.errors) | add)}' "$out.1" "$out.2" > "$out"
+}
 # Every screen, and each with its board, drawer, run or tab open, in light and
 # dark, as painted in a real browser: text 4.5:1, control edges, focus
 # indicators, state fills and graphics 3:1 (tests/lib/dash-contrast.mjs).
 test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
+  _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-board backlog backlog-detail risk risk-detail runs run palette pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
+  for v in home decisions decisions-board backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -136,7 +146,7 @@ test_dash_app_contrast_recovers_after_two_lost_keys() {
 test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/n.json"
+  _da_contrast_pass "$T/n.json" CONTRAST_DROP_KEYS=3
   assert_eq "$(jq -c .errors "$T/n.json")" "[]" || { _da_down; return 1; }
   local bad
   bad="$(jq -c '[.views[] | select(.error != "keyboard mode not set")
@@ -262,7 +272,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .backlogCurrent)" "Backlog 4"
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
-  assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Start a run"],"",true]'
+  assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
   assert_eq "$(j -c .walk)" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",
@@ -326,6 +336,10 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .accounts.state)" "Saved, not applied yet: every agent still uses every account. Apply to start."
   assert_eq "$(j .accounts.applyDisabled)" "false"
   assert_eq "$(j .accounts.afterEscape)" "button Apply"
+  # /pipelines opens the product's Pipeline tab, with the address moved there
+  assert_eq "$(j .pipelines.loaded)" "true"
+  assert_eq "$(j .pipelines.at)" "/product?product=alpha%2Fwidget&tab=pipeline"
+  assert_eq "$(j .pipelines.tab)" "Pipeline"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
@@ -931,6 +945,74 @@ test_dash_app_pipelines_start_run_through_cel() {
   assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
   assert_contains "$(cat "$T/body")" "starting a run of widget from an ask is the owner's, and this is an agent (widget-orch) - no run started" || { _da_down; return 1; }
   assert_eq "$(ls "$R")" "$before" || { _da_down; return 1; }
+  _da_down
+}
+
+# LAND ALL APPROVED, through the real server and a stand-in cel (CEL_DASH_CEL): the page's token is needed, the owner's
+# dashboard lands each PR once, in turn, through `cel pr land <repo>#<n> --workspace <ws>` and reports cel's words; a
+# dashboard an agent started lands nothing, and a PR naming an unknown workspace is refused before anything runs.
+_da_land_post() { # <json body> [token] -> status; the body in $T/body
+  curl -s -m 30 -o "$T/body" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    ${2:+-H "x-cel-csrf: $2"} --data-binary "$1" "http://127.0.0.1:$DASH_PORT/api/actions/land-all"
+}
+test_dash_app_land_all_is_csrf_guarded_owner_only_and_lands_through_cel() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local log="$T/landed.log" body tok i
+  # the dashboard sends all of its cel calls through this stand-in: only a land is recorded and answered, in the
+  # shape `cel pr land` really has - its result line, then the reviewer's retirement line after a landing, and on
+  # a Forgejo repo over plain http a token notice on stderr on every call; widget#9 is refused. Every other call is
+  # the real cel's.
+  cat >"$T/cel-standin" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = pr ] && [ "\$2" = land ]; then
+  echo "\$*" >>"$log"
+  echo "forge: token sent unencrypted to forgejo.internal - plain http is declared for this repo" >&2
+  if [ "\$3" = 'widget#9' ]; then
+    echo "  ✗ cel pr land: #9 is not approved (review decision=none, recorded verdict=changes)" >&2
+    exit 1
+  fi
+  echo "  ✓ landed \$3 on sample/widget (approved via verdict by widget-pr-review)"
+  echo "  ✓ retired the Rex reviewer for \$3 (pane 3); native evidence and checkout kept"
+  exit 0
+fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$T/cel-standin"
+  body='{"prs":[{"ws":"sample","repo":"widget","number":7},{"ws":"sample","repo":"widget","number":9},{"ws":"sample","repo":"widget","number":7}]}'
+  CEL_DASH_CEL="$T/cel-standin" _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  # refused without the page's token, and nothing lands
+  assert_eq "$(_da_land_post "$body")" 403 || { _da_down; return 1; }
+  [ ! -e "$log" ] || { echo "a PR landed without the token"; _da_down; return 1; }
+  # the owner's dashboard: each PR once, in turn, through cel pr land, with cel's words for each
+  assert_eq "$(_da_land_post "$body" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '.results | map([.ref, .ok, .said])' "$T/body")" '[["widget#7",true,"landed widget#7 on sample/widget (approved via verdict by widget-pr-review)"],["widget#9",false,"#9 is not approved (review decision=none, recorded verdict=changes)"]]' || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(cat "$log")" "$(printf 'pr land widget#7 --workspace sample\npr land widget#9 --workspace sample')" || { _da_down; return 1; }
+  # a PR in a workspace the box does not know is refused before any land
+  assert_eq "$(_da_land_post '{"prs":[{"ws":"nowhere","repo":"widget","number":3}]}' "$tok")" 400 || { _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "unknown workspace 'nowhere'" || { _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # a dashboard an agent started lands nothing: landing is the owner's act from his own dashboard
+  rm -f "$log"
+  CEL_ROLE=solo CEL_INBOX_ME=widget-orch CEL_DASH_CEL="$T/cel-standin" _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_land_post "$body" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "land all approved is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing landed" || { _da_down; return 1; }
+  [ ! -e "$log" ] || { echo "an agent's dashboard landed a PR"; _da_down; return 1; }
   _da_down
 }
 

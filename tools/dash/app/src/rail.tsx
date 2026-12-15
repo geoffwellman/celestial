@@ -3,39 +3,51 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { NavigationMenu, NavigationMenuItem, NavigationMenuLink, NavigationMenuList } from "@ui-sdk/react/navigation-menu"
 import { useState } from "react"
 import type { Home, Product } from "./api"
-import { plural } from "./format"
+import { productKey } from "./backlog"
+import { ageShort, plural } from "./format"
 import { useMedia, PHONE } from "./media"
 import { Palette } from "./palette"
-import { Link, hrefFor } from "./router"
+import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor, useLocation } from "./router"
 import type { ShellData } from "./shell"
 
 // A product's health from what its screens already say: a blocked agent
 // needs you, a PR with changes or a conflict is at risk, a product with no
 // agent has nothing running. Anything else is fine.
 type Health = "bad" | "warn" | "ok" | "none"
-type Page = { path: string; label: string; count?: number | null }
+// `current` is decided by the rail, which knows the page being shown; `count` is
+// unknown ("?") when null, and `age` says how old a last-known count is.
+interface Page {
+  label: string
+  href: string
+  current: boolean
+  count?: number | null
+  age?: number | null
+}
 
-// The screens that move under Settings and a product's Pipeline tab when those pages come; until then the rail
-// keeps them at its foot, where Settings sits.
-const SETTINGS: Page[] = [
+// Skills and Accounts are the Settings group until its own screen exists.
+const SETTINGS = [
   { path: "/skills", label: "Skills" },
   { path: "/accounts", label: "Accounts" },
-  { path: "/pipelines", label: "Pipelines" },
 ]
 
-function Pages({ label, pages, path, ws, done }: { label: string; pages: Page[]; path: string; ws: string; done: () => void }) {
+function Pages({ label, pages, done }: { label: string; pages: Page[]; done: () => void }) {
   return (
     <NavigationMenu aria-label={label} orientation="vertical">
       <NavigationMenuList>
         {pages.map((p) => (
-          <NavigationMenuItem key={p.path} value={p.path}>
+          <NavigationMenuItem key={p.label} value={p.href}>
             <NavigationMenuLink
               className="navlink"
-              current={p.path === path}
-              render={<Button render={<Link href={hrefFor(p.path, ws)} onClick={done} />} />}
+              current={p.current}
+              render={<Button render={<Link href={p.href} onClick={done} />} />}
             >
               {p.label}{" "}
-              {p.count !== undefined && <span className="count">{p.count ?? "?"}</span>}
+              {p.count !== undefined && (
+                <span className="count">
+                  {p.count ?? "?"}
+                  {p.age != null && ` · ${ageShort(p.age)}`}
+                </span>
+              )}
             </NavigationMenuLink>
           </NavigationMenuItem>
         ))}
@@ -81,41 +93,69 @@ function HostCard({ box }: { box: ShellData["box"] | null }) {
 // health dot and their workspace, and this box. Below the phone width the
 // pages, products and box fold into a menu the page's title opens. A count
 // the screen could not read is unknown ("?"), never zero.
-export function Rail({ ws, path, home, shell }: { ws: string; path: string; home: Home | null; shell: ShellData | null }) {
+export function Rail({
+  ws,
+  path,
+  home,
+  shell,
+  onAction,
+}: {
+  ws: string
+  path: string
+  home: Home | null
+  shell: ShellData | null
+  onAction: (action: "give" | "land") => void
+}) {
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
-  const pages: Page[] = [
-    { path: "/", label: "Home" },
-    { path: "/decisions", label: "Inbox", count: home?.needsYou?.total ?? null },
-    { path: "/runs", label: "Runs", count: shell?.counts.runs ?? null },
-    { path: "/backlog", label: "Backlog", count: shell?.counts.backlog ?? null },
-    // the risk checks waiting for his answer; none waiting shows no count
-    { path: "/risk", label: "Risk", count: shell?.counts.risk === 0 ? undefined : (shell?.counts.risk ?? null) },
-    { path: "/talk", label: "Talk" },
-  ]
-  const here = [...pages, ...SETTINGS].find((p) => p.path === path) ?? pages[0]
-  const done = () => setMenu(false)
+  const { query } = useLocation()
   const products = home?.products ?? []
+  const openProduct = products.find((p) => productKey(p) === query.get("product")) ?? null
+  const risk = path === RISK_CHECKS.path && query.get("group") === RISK_CHECKS.open.group
+  const pages: Page[] = [
+    { label: "Home", href: hrefFor("/", ws), current: path === "/" },
+    { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null },
+    { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
+    { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },
+    // the risk checks waiting for his answer; none waiting shows no count
+    {
+      label: "Risk",
+      href: hrefFor(RISK_CHECKS.path, ws, RISK_CHECKS.open),
+      current: risk,
+      count: shell?.counts.risk === 0 ? undefined : (shell?.counts.risk ?? null),
+      age: shell?.counts.risk === 0 ? null : shell?.ages.risk,
+    },
+    { label: "Talk", href: hrefFor("/talk", ws), current: path === "/talk" },
+  ]
+  const settings: Page[] = SETTINGS.map((p) => ({ label: p.label, href: hrefFor(p.path, ws), current: path === p.path }))
+  const here = path === PRODUCT_PATH ? (openProduct?.name ?? "Product") : ([...pages, ...settings].find((p) => p.current)?.label ?? "Home")
+  const done = () => setMenu(false)
   return (
     <aside className="rail">
       <div className="brand">
         <i aria-hidden="true" />
         Celestial
       </div>
-      <Palette ws={ws} home={home} />
+      <Palette ws={ws} home={home} onAction={onAction} />
       <Collapsible open={!phone || menu} onOpenChange={setMenu} aria-label="Screens">
-        {phone && <CollapsibleTrigger className="menu-toggle">Menu · {here.label}</CollapsibleTrigger>}
+        {phone && <CollapsibleTrigger className="menu-toggle">Menu · {here}</CollapsibleTrigger>}
         <CollapsiblePanel className="rail-panel">
-          <Pages label="Screens" pages={pages} path={path} ws={ws} done={done} />
+          <Pages label="Screens" pages={pages} done={done} />
           <section className="rail-products" aria-label="Products in the rail">
             <h2>Products</h2>
             {products.length ? (
               <ul>
                 {products.map((p) => {
                   const health = healthOf(p)
+                  const key = productKey(p)
                   return (
-                    <li key={`${p.ws}/${p.name}`}>
-                      <Link className="prod" href={hrefFor("/", p.ws)} onClick={done}>
+                    <li key={key}>
+                      <Link
+                        className="prod"
+                        href={hrefFor(PRODUCT_PATH, ws, { product: key })}
+                        aria-current={path === PRODUCT_PATH && openProduct && productKey(openProduct) === key ? "page" : undefined}
+                        onClick={done}
+                      >
                         <span className="dot" data-health={health} aria-hidden="true" />
                         <span className="vh">{HEALTH[health]}, </span>
                         <span className="name">{p.name}</span>
@@ -131,7 +171,7 @@ export function Rail({ ws, path, home, shell }: { ws: string; path: string; home
           </section>
           <section className="rail-settings" aria-labelledby="rail-settings-h">
             <h2 id="rail-settings-h">Settings</h2>
-            <Pages label="Settings" pages={SETTINGS} path={path} ws={ws} done={done} />
+            <Pages label="Settings" pages={settings} done={done} />
           </section>
           <HostCard box={shell?.box ?? null} />
         </CollapsiblePanel>

@@ -23,6 +23,7 @@ import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
 import { createV2 } from './v2.mjs';
 import { createShell } from './shell.mjs';
+import { createActions } from './actions.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
 import { createSaved } from './saved.mjs';
@@ -64,7 +65,7 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/accounts', '/skills', '/talk']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/accounts', '/skills', '/talk', '/product']);
 const APP_ASSET = /^\/assets\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css)$/;
 const pathOf = (url) => String(url || '').split('?')[0];
 const UPDATE_DIR = process.env.CEL_UPDATE_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/update');
@@ -697,6 +698,7 @@ const logReq = (req, code) => {
 const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle });
+const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name) });
 
 // Talk (talk.mjs): a voice talk with a product's lead, or with core. The
 // provider key stays in this process's environment; the browser only ever
@@ -851,6 +853,7 @@ const server = createServer(async (req, res) => {
     if (await shell.handle(req, res)) return;
     if (await v2.handle(req, res, readBody)) return;
     if (await talk.handle(req, res, readBody)) return;
+    if (await actions.handle(req, res, readBody)) return;
     if (req.method === 'GET' && req.url === '/api/session') {
       security.session(req, res);
       return;

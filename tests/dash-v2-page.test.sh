@@ -128,26 +128,10 @@ test_dash_v2page_needs_you_is_a_board_grouped_by_urgency_then_the_owners_pick() 
   _vp_down
 }
 
-test_dash_v2page_composer_sends_one_message_act_and_any_goes_to_celestial() {
-  _vp_boot
-  local rc=0; _vp_run composer || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
-  assert_eq "$(_vpj '.acts | length')" "2"
-  assert_eq "$(_vpj '.acts[0].action')" "message"
-  assert_eq "$(_vpj '.acts[0].target')" "bundle-orch"
-  assert_eq "$(_vpj '.acts[0].args.text')" "add a gadget beta toggle"
-  assert_eq "$(_vpj '.acts[0].args.kind')" "task"
-  assert_eq "$(_vpj '.acts[1].target')" "celestial-orch"
-  assert_eq "$(_vpj '.acts[1].args.kind')" "ask"
-  assert_contains "$(_vpj .anyLabel)" "Any"
-  assert_contains "$(_vpj .thread)" "add a gadget beta toggle"
-  _vp_down
-}
-
 test_dash_v2page_refresh_keeps_what_the_owner_is_doing() {
   _vp_boot
   local rc=0; _vp_run refresh || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
   assert_eq "$(_vpj .refreshed)" "true"
-  assert_eq "$(_vpj .state.task)" "half a thought"
   assert_eq "$(_vpj .state.focused)" "true"
   assert_eq "$(_vpj .state.caret)" "4"
   assert_eq "$(_vpj .state.other)" "true"

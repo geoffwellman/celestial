@@ -8,7 +8,8 @@ import { Separator } from "@ui-sdk/react/separator"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ago, clock, plural } from "../format"
-import { Link, hrefFor, navigate, useLocation } from "../router"
+import { productKey } from "../backlog"
+import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import {
   SHARED,
   askOf,
@@ -782,7 +783,7 @@ function SharedAgents({ ws }: { ws: string }) {
   )
 }
 
-function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
+function RunList({ ws, r, product }: { ws: string; r: RunRef | null; product?: string }) {
   const picked = useRef(false)
   const feed = useRuns(ws)
   const data = feed.data
@@ -793,24 +794,31 @@ function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
 
   const body = () => {
     if (!data) return !feed.error && <p className="empty">Reading runs.</p>
-    const read = data.products.filter((p) => p.state === "read")
+    const read = data.products.filter((p) => p.state === "read" && (!product || productKey(p) === product))
     const none = read.filter((p) => p.pipeline === "none")
-    const empty = !data.runs.length
+    const runs = data.runs.filter((run) => !product || productKey(run) === product)
+    const empty = !runs.length
     return (
       <>
         {empty && read.length > 0 && (
           <p className="empty">
-            No runs yet. A run is one change going through its product's pipeline: start one from your ask with Start run on the{" "}
-            <Link href={hrefFor("/pipelines", ws)}>Pipelines screen</Link> or <code>cel pipeline run start</code>, and the steward's run engine (
-            <code>cel pipeline tick</code>) moves it.
+            No runs yet. A run is one change going through its product's pipeline: give it its ask in Give work above, or with{" "}
+            <code>cel pipeline run start</code>, and the steward's run engine (<code>cel pipeline tick</code>) moves it.
           </p>
         )}
         {empty && !read.length && !data.loading.length && !data.unavailable.length && <p className="empty">No product here has a pipeline yet.</p>}
         {none.length > 0 && (
           <p className="meta">
-            {none.map((p) => (ws === "all" ? `${p.name} (${p.ws})` : p.name)).join(", ")} {none.length === 1 ? "has" : "have"} no pipeline file, so{" "}
-            {none.length === 1 ? "it has" : "they have"} no runs. A pipeline is written on the{" "}
-            <Link href={hrefFor("/pipelines", ws)}>Pipelines screen</Link>.
+            {none.map((p, i) => (
+              <span key={productKey(p)}>
+                {i > 0 && ", "}
+                <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(p), tab: "pipeline" })}>
+                  {ws === "all" ? `${p.name} (${p.ws})` : p.name}
+                </Link>
+              </span>
+            ))}{" "}
+            {none.length === 1 ? "has" : "have"} no pipeline file, so {none.length === 1 ? "it has" : "they have"} no runs. A pipeline is written on
+            its product's Pipeline tab.
           </p>
         )}
         {read
@@ -823,7 +831,7 @@ function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
         {!empty && (
           <ListDetail
             label="Runs"
-            rows={data.runs.map((run: RunRow) => ({
+            rows={runs.map((run: RunRow) => ({
               value: runKey(run),
               label: run.id,
               content: (
@@ -845,7 +853,7 @@ function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
             value={r ? runKey(r) : null}
             onValueChange={(key) => {
               picked.current = true
-              navigate(hrefFor("/runs", ws, { run: key }), true)
+              navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs", run: key }) : hrefFor("/runs", ws, { run: key }), true)
             }}
             detailLabel="Selected run"
             detail={
@@ -864,31 +872,33 @@ function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
 
   return (
     <div className="screen runs">
-      <header className="screen-head">
-        <h1 tabIndex={-1}>Runs</h1>
-        <p>
-          Every run moving through a product's pipeline: where it is, what it has cost, and whether it waits on you. Open one for its step
-          strip and the working agent's terminal.
-          {data && ` Updated ${clock(data.at)}.`}
-        </p>
-      </header>
+      {!product && (
+        <header className="screen-head">
+          <h1 tabIndex={-1}>Runs</h1>
+          <p>
+            Every run moving through a product's pipeline: where it is, what it has cost, and whether it waits on you. Open one for its step
+            strip and the working agent's terminal.
+            {data && ` Updated ${clock(data.at)}.`}
+          </p>
+        </header>
+      )}
       <div role="status" className="notice">
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
       </div>
-      <SharedAgents ws={ws} />
+      {!product && <SharedAgents ws={ws} />}
       {body()}
     </div>
   )
 }
 
-export function Runs({ ws }: { ws: string }) {
+export function Runs({ ws, product }: { ws: string; product?: string }) {
   const { query } = useLocation()
   const r = parseRunKey(query.get("run"))
   const bad = !!query.get("run") && !r
   useEffect(() => {
-    if (bad) navigate(hrefFor("/runs", ws), true)
-  }, [bad, ws])
-  return <RunList ws={ws} r={r} />
+    if (bad) navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs" }) : hrefFor("/runs", ws), true)
+  }, [bad, ws, product])
+  return <RunList ws={ws} r={r} product={product} />
 }

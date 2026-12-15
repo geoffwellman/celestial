@@ -30,10 +30,12 @@ import {
   type Entry,
 } from "../decisions"
 import { age, clock, plural } from "../format"
-import { useLocation } from "../router"
+import { Link, hrefFor, useLocation } from "../router"
 
 type Filter = "all" | "blocking" | "wait"
 type View = "list" | "board"
+// the names a `?group=` filter's groups go by in the words the screen shows
+const GROUP_LABELS: Record<string, string> = { "checkpoint-labels": "risk checks" }
 
 // What a person has started on one card, kept by the card's key so a feed
 // refresh, a re-ask or a look at another card never loses it.
@@ -412,8 +414,10 @@ export function Decisions({ ws }: { ws: string }) {
 
   const items = feed.data?.items ?? null
   const live = (items ?? []).filter((d) => !closed[d.id])
-  const waiting = entriesOf(live.filter((d) => !d.routine), apart)
-  const routine = entriesOf(live.filter((d) => d.routine), apart)
+  // `?group=<family>` shows only the cards whose group key is that family's (the rail's Risk count opens the risk checks)
+  const group = useLocation().query.get("group")
+  const waiting = entriesOf(live.filter((d) => !d.routine && (!group || (d.group_key ?? "").startsWith(`${group}:`))), apart)
+  const routine = group ? [] : entriesOf(live.filter((d) => d.routine), apart)
   const shown = waiting.filter(FILTERS[filter])
   const visible = showRoutine ? [...shown, ...routine] : shown
   const liveKeys = new Set([...waiting, ...routine].map((e) => e.key))
@@ -636,6 +640,11 @@ export function Decisions({ ws }: { ws: string }) {
           {feed.data && ` Updated ${clock(feed.data.at)}.`}
         </p>
       </header>
+      {group && (
+        <p className="filter">
+          Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/decisions", ws)}>Show every decision</Link>
+        </p>
+      )}
       <div className="toolbar">
         <SegmentedControl aria-label="Show decisions" value={filter} onValueChange={(v) => setFilter((v as Filter) ?? "all")}>
           <SegmentedControlIndicator />

@@ -1,15 +1,16 @@
 import { useEffect, useRef } from "react"
-import { hrefFor, navigate } from "./router"
+import { RISK_CHECKS, hrefFor, navigate } from "./router"
 
-// g, then a letter: the page. Only the pages the rail links to have a key.
-export const GO_KEYS: Record<string, string> = {
-  h: "/",
-  i: "/decisions",
-  r: "/runs",
-  b: "/backlog",
-  k: "/risk",
-  t: "/talk",
-  s: "/skills",
+// g, then a letter: the page. Only the pages the rail links to have a key. k is the
+// rail's Risk count, which opens the Inbox with the risk checks only.
+export const GO_KEYS: Record<string, { path: string; open?: Record<string, string> }> = {
+  h: { path: "/" },
+  i: { path: "/decisions" },
+  r: { path: "/runs" },
+  b: { path: "/backlog" },
+  k: RISK_CHECKS,
+  t: { path: "/talk" },
+  s: { path: "/skills" },
 }
 
 const WAIT_MS = 1000
@@ -30,11 +31,11 @@ export function useGoKeys(ws: string) {
         armed.current = Date.now()
         return
       }
-      const path = GO_KEYS[event.key]
-      if (!path || Date.now() - armed.current > WAIT_MS) return
+      const target = GO_KEYS[event.key]
+      if (!target || Date.now() - armed.current > WAIT_MS) return
       armed.current = 0
       event.preventDefault()
-      navigate(hrefFor(path, ws))
+      navigate(hrefFor(target.path, ws, target.open))
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)

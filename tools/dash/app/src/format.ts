@@ -12,6 +12,16 @@ export function age(secs: number | null | undefined) {
   return `${Math.round(secs / 86400)} d`
 }
 
+// A count's age in the rail, one unit: `2m`, `3h`, `2d`; under a minute `<1m`.
+export function ageShort(secs: number | null | undefined) {
+  if (secs == null || !Number.isFinite(secs)) return ""
+  secs = Math.max(0, secs)
+  if (secs < 60) return "<1m"
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h`
+  return `${Math.floor(secs / 86400)}d`
+}
+
 export function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`
 }

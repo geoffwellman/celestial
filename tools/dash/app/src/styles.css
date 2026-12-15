@@ -272,12 +272,21 @@ a {
   align-items: center;
   gap: calc(var(--ui-spacing) * 2);
   padding: 4px calc(var(--ui-spacing) * 2);
+  margin-inline-end: -1px;
+  border-inline-end: 2px solid transparent;
   color: var(--ui-foreground);
   text-decoration: none;
 }
 
 .rail .prod:hover {
   background: var(--ui-muted);
+}
+
+/* the open product's page, marked as the rail marks the current page: the bar is what tells it apart */
+.rail .prod[aria-current="page"] {
+  border-inline-end-color: var(--ui-foreground);
+  background: var(--ui-muted);
+  font-weight: 600;
 }
 
 .rail .prod .name {

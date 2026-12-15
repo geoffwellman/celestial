@@ -3,10 +3,9 @@
 // THE REFRESH RULE, PAGE-WIDE. A refresh every few seconds must never destroy
 // what the owner is doing: open details, typed text, an armed button, an open
 // drawer or palette. So nothing here rebuilds an element the owner can type
-// in. Card bodies repaint only when their own HTML changed; the composer, the
-// drawer's message box and the palette input are static elements that no
-// render touches; and the decisions panel (decisions.js) snapshots and
-// restores its own cards.
+// in. Card bodies repaint only when their own HTML changed; the drawer's message
+// box and the palette input are static elements that no render touches; and the
+// decisions panel (decisions.js) snapshots and restores its own cards.
 'use strict';
 // A restart makes a new control token. A refusal marked x-cel-refusal: token is
 // sent before anything ran, so the same request goes once more with the token
@@ -429,7 +428,7 @@ function renderAll(){
   var nyl=document.querySelector('#grid .w[data-id="needs"] .nyload');
   if(nyl){var nw=S?'':(cardStatus('needs')||'loading needs you…');if(nyl._w!==nw){nyl._w=nw;nyl.innerHTML=nw?none(nw):''}}
   if(S){buildLast();if(needsHost().isConnected)renderNeedsYou();refreshTabs()}
-  renderComposer();renderThread();renderDrawer();renderOverlay();if(ROOM)renderRoomSide();
+  renderDrawer();renderOverlay();if(ROOM)renderRoomSide();
   var o=orchs(),wsn={};o.forEach(function(x){wsn[x.ws]=1});((S&&S.needsYouGroups)||[]).forEach(function(x){wsn[x.workspace]=1});
   var p=F.load&&F.load.current;
   $('tagline').textContent=o.length+' orchestrators · '+Object.keys(wsn).length+' workspaces'+(p?' · box at '+Math.round(p.mem_pct)+'% memory':'');
@@ -501,44 +500,6 @@ $('cust').onclick=function(){CUSTOM=!CUSTOM;document.body.classList.toggle('cust
 $('wsf').onchange=function(e){WSF=e.target.value;store('cel-v2-ws',WSF);renderAll();refresh()};
 $('nyjump').onclick=function(){var c=document.querySelector('#grid .w[data-id=needs]');if(c)c.scrollIntoView({behavior:'smooth',block:'start'})};
 
-// ---- composer: talk to an orchestrator --------------------------------------
-var KIND='task',TO=recall('cel-v2-to','celestial-orch');
-var SENT=recall('cel-v2-sent',[]);
-function renderComposer(){
-  var list=orchs().filter(function(o){return inWs(o.ws)&&o.name!=='celestial-orch'});
-  if(TO!=='celestial-orch'&&!list.some(function(o){return o.name===TO}))TO='celestial-orch';
-  var cel=orchs().filter(function(o){return o.name==='celestial-orch'})[0];
-  var html='<span class="sub">To</span> <button class="chip'+(TO==='celestial-orch'?' on':'')+'" data-o="celestial-orch" title="celestial-orch routes it to the right orchestrator"><span class="dot '+(cel&&cel.status==='working'?'ok':'idle')+'"></span>Any - celestial routes it</button>'+
-    list.map(function(o){return '<button class="chip'+(o.name===TO?' on':'')+'" data-o="'+esc(o.name)+'" data-ws="'+esc(o.ws)+'"><span class="dot '+(o.status==='working'?'ok':'idle')+'"></span>'+esc(o.name.replace(/-orch$/,''))+'<span class="sub"> '+esc(o.ws)+'</span></button>'}).join('');
-  var to=$('to');if(to._html!==html){to._html=html;to.innerHTML=html}
-  var who=TO==='celestial-orch'?'celestial':TO.replace(/-orch$/,'');
-  $('task').placeholder=KIND==='ask'?'Ask '+who+' anything - "where are we with the release?", "why is that PR stuck?"…':'Tell '+who+' what you want - it writes the spec, picks the worker and reports back…';
-  $('chint').textContent=KIND==='ask'?'→ it answers in its inbox and here; no work starts':"→ goes to the orchestrator's inbox; it decides how to do it";
-}
-$('to').addEventListener('click',function(e){var b=e.target.closest('.chip');if(!b)return;TO=b.dataset.o;store('cel-v2-to',TO);renderComposer()});
-Array.prototype.forEach.call(document.querySelectorAll('.ctabs span'),function(s){s.onclick=function(){
-  Array.prototype.forEach.call(document.querySelectorAll('.ctabs span'),function(x){x.classList.remove('on')});s.classList.add('on');KIND=s.dataset.k;renderComposer()}});
-$('go').onclick=async function(){
-  var text=$('task').value.trim();if(!text){toast('type what you want first',false);return}
-  var ws=(orchs().filter(function(o){return o.name===TO})[0]||{}).ws||'';
-  var go=$('go');go.disabled=true;
-  var r=await act('message',TO,{text:text,kind:KIND,urgent:$('curg').checked,ws:ws});
-  go.disabled=false;
-  if(!r.ok)return;
-  SENT.unshift({to:TO,text:text,kind:KIND,at:new Date().toISOString()});SENT=SENT.slice(0,5);store('cel-v2-sent',SENT);
-  $('task').value='';$('curg').checked=false;renderThread();
-};
-// Replies show as a thread under the message, read back from the inbox feed:
-// anything the addressee sent after it.
-function renderThread(){
-  var inbox=(S&&S.inbox)||[];
-  var html=SENT.map(function(m,i){
-    var t=new Date(m.at).getTime(),next=i>0?new Date(SENT[i-1].at).getTime():Infinity;
-    var rep=inbox.filter(function(x){var ts=new Date(x.ts).getTime();return (x.from===m.to||x.fromName===m.to)&&ts>=t&&ts<next});
-    return '<div class="sentmsg"><span class="who">you → '+esc(m.to)+'</span> <span class="sub">'+(m.kind==='ask'?'question':'work')+' · '+hhmm(m.at)+'</span><div>'+esc(m.text)+'</div>'+
-      (rep.length?rep.map(function(x){return '<div class="reply"><b>'+esc(x.fromName||x.from)+'</b> <span class="sub">'+hhmm(x.ts)+'</span><br>'+esc(x.message)+'</div>'}).join(''):'<div class="reply sub">waiting for a reply</div>')+'</div>'}).join('');
-  var th=$('thread');if(th._html!==html){th._html=html;th.innerHTML=html}
-}
 
 // ---- agent drawer ----------------------------------------------------------
 // "open pane" is a Herdr focus (/api/focus): offered for a Herdr row only. A
@@ -653,7 +614,6 @@ function palItems(){
   orchs().forEach(function(o){it.push({k:'agent',ws:o.ws,text:o.name,key:o.name})});
   revs().forEach(function(r){it.push({k:'agent',ws:r.ws,text:r.name,key:r.name})});
   ((F.stuck||{}).items||[]).forEach(function(s){it.push({k:'stuck',ws:s.ws,text:s.ref+' - '+s.reason,key:s.ref})});
-  it.push({k:'action',ws:'',text:'Give work…',key:'compose'});
   it.push({k:'action',ws:'',text:'Go away (away mode on)',key:'afk.on',act:'afk.on'});
   it.push({k:'action',ws:'',text:"I'm back (away mode off)",key:'afk.off',act:'afk.off'});
   it.push({k:'action',ws:'',text:'Mark everything as seen',key:'seen',act:'seen'});
@@ -689,7 +649,6 @@ function palOpen(p){
   else if(p.k==='PR'){var row=document.querySelector('#grid [data-pr="'+p.key+'"]');if(row){row.scrollIntoView({block:'center'});row.classList.add('flash')}
     else if(p.url)window.open(p.url,'_blank','noopener')}
   else if(p.k==='stuck'){var s=document.querySelector('#grid [data-ref="'+p.key+'"]');if(s)s.scrollIntoView({block:'center'})}
-  else if(p.key==='compose'){$('task').focus();$('task').scrollIntoView({block:'center'})}
 }
 $('pq').oninput=function(){palIdx=0;PARM=null;pres()};
 $('pres').addEventListener('click',function(e){var r=e.target.closest('.pr[data-i]');if(r){palIdx=+r.dataset.i;palOpen(PR[palIdx])}});

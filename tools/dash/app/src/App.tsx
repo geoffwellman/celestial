@@ -1,8 +1,8 @@
 import { Button } from "@ui-sdk/react/button"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { meta, useHome } from "./api"
-import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
+import { Link, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
 import { useShell } from "./shell"
 import { useGoKeys } from "./shortcuts"
@@ -10,7 +10,11 @@ import { Decisions } from "./screens/Decisions"
 import { Backlog } from "./screens/Backlog"
 import { Accounts } from "./screens/Accounts"
 import { Home } from "./screens/Home"
-import { Pipelines } from "./screens/Pipelines"
+import { Product } from "./screens/Product"
+import { PipelinesRedirect } from "./screens/Pipelines"
+import { GiveWork } from "./giveWork"
+import { LandAll } from "./landAll"
+import { productKey } from "./backlog"
 import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
 import { Skills } from "./screens/Skills"
@@ -79,27 +83,41 @@ export function App() {
 }
 
 function Shell() {
-  const { path, ws } = useLocation()
+  const { path, ws, query } = useLocation()
   const feed = useHome(ws)
   const shell = useShell(ws)
+  const productPage = path === PRODUCT_PATH
   const screen = SCREENS.find((s) => s.path === path) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
   const moved = useRef(false)
+  const give = useRef<HTMLInputElement>(null)
+  const [landing, setLanding] = useState(false)
   useGoKeys(ws)
+  const openProduct = feed.data?.products.find((p) => productKey(p) === query.get("product")) ?? null
 
+  const productParam = query.get("product")
+  const title = path === "/" ? "Celestial" : `${productPage ? (openProduct?.name ?? "Product") : screen.label} - Celestial`
   useEffect(() => {
-    document.title = screen.path === "/" ? "Celestial" : `${screen.label} - Celestial`
+    document.title = title
+  }, [title])
+  // focus moves to the new page's heading when the page changes, and from one product's page to another's
+  useEffect(() => {
     if (!moved.current) {
       moved.current = true
       return
     }
     main.current?.querySelector<HTMLElement>("h1")?.focus()
-  }, [screen.path])
+  }, [path, productParam])
 
   const registry = feed.data?.registry ?? (ws === "all" ? [] : [ws])
   const workspaces = [{ value: "all", label: "All workspaces" }, ...registry.map((n) => ({ value: n, label: n }))]
   const update = meta("cel-update")
   const build = meta("cel-build")
+  // the palette's actions: Give work focuses its box, Land all approved asks first
+  const action = (name: "give" | "land") => {
+    if (name === "give") give.current?.focus()
+    else setLanding(true)
+  }
 
   return (
     <div className="app">
@@ -107,14 +125,17 @@ function Shell() {
         Skip to content
       </a>
       <div className="body">
-        <Rail ws={ws} path={screen.path} home={feed.data} shell={shell.data} />
+        <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} />
         <div className="content">
           <header className="top">
             <Select
               items={workspaces}
               value={ws}
               onValueChange={(value) => {
-                if (value) navigate(hrefFor(screen.path, value))
+                if (!value) return
+                // on a product's page the filter keeps that page (its key names the product's own workspace)
+                const tab = query.get("tab")
+                navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
               }}
             >
               <SelectLabel>Workspace</SelectLabel>
@@ -138,9 +159,14 @@ function Shell() {
             )}
             <Button render={<a href="/classic" />}>Classic dashboard</Button>
           </header>
-          <TalkBar ws={ws} onTalk={screen.path === "/talk"} />
+          <TalkBar ws={ws} onTalk={path === "/talk"} />
+          <GiveWork ws={ws} input={give} />
           <main id="main" ref={main}>
-            {screen.path === "/" ? (
+            {path === "/pipelines" ? (
+              <PipelinesRedirect ws={ws} />
+            ) : productPage ? (
+              <Product ws={ws} home={feed.data} />
+            ) : screen.path === "/" ? (
               <Home feed={feed} ws={ws} />
             ) : screen.path === "/backlog" ? (
               <Backlog ws={ws} />
@@ -156,12 +182,11 @@ function Shell() {
               <Skills />
             ) : screen.path === "/talk" ? (
               <Talk ws={ws} />
-            ) : (
-              <Pipelines ws={ws} />
-            )}
+            ) : null}
           </main>
         </div>
       </div>
+      <LandAll open={landing} onOpenChange={setLanding} prs={feed.data?.prs ?? []} />
     </div>
   )
 }

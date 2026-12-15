@@ -63,6 +63,16 @@ const RENDER_HOOK = `(() => { window.__feedAt = null; window.__rowsAt = null; co
 const ONLY = process.env.CONTRAST_ONLY ? process.env.CONTRAST_ONLY.split(',') : null;
 // CONTRAST_DROP_KEYS=<n>: the first n Tab presses of each view are not sent, so the page never sees them (the shell suite's lost-key case)
 const DROP_KEYS = Number(process.env.CONTRAST_DROP_KEYS || 0);
+// the product page's Pipeline tab: a product's pipeline is opened there, since /pipelines is only a redirect to it
+const PIPELINE_TAB = '/product?product=alpha%2Fwidget&tab=pipeline';
+// the palette types "land all", takes Land all approved, and its confirm dialog is what is open (nothing is confirmed)
+const LAND_ALL_OPEN = `(async () => { const wait = (f) => new Promise((r) => { const t = () => { const x = f(); x ? r(x) : setTimeout(t, 50); }; t(); });
+  document.querySelector('button.search').click();
+  const input = await wait(() => document.querySelector('.palette input'));
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'land all');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const option = await wait(() => [...document.querySelectorAll('.palette [role=option]')].find((o) => o.textContent === 'Land all approved'));
+  option.click(); })()`;
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
   { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')` },
@@ -83,11 +93,20 @@ const VIEWS = [
   { view: 'palette', path: '/', ready: `document.querySelector('[aria-label=Screens] a[href="/"]')`,
     open: `document.querySelector('button.search').click()`,
     opened: `document.querySelector('.palette [role=combobox], .palette input')`, scope: '.palette' },
-  { view: 'pipeline', path: '/pipelines', ready: `document.querySelector('[role=tabpanel] [role=option]')` },
-  { view: 'pipeline-yaml', path: '/pipelines', ready: `document.querySelector('[role=tab]')`,
+  // the product page's Pipeline tab (the old /pipelines screen): its steps, then its YAML and Canvas views
+  { view: 'pipeline', path: PIPELINE_TAB, ready: `document.querySelector('[role=listbox][aria-label^="Steps of "] [role=option]')` },
+  { view: 'pipeline-yaml', path: PIPELINE_TAB, ready: `[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent === 'YAML')`,
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'YAML').click()`, opened: `document.querySelector('[role=tabpanel] textarea')` },
-  { view: 'pipeline-canvas', path: '/pipelines', ready: `document.querySelector('[role=tab]')`,
+  { view: 'pipeline-canvas', path: PIPELINE_TAB, ready: `[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent === 'Canvas')`,
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Canvas').click()`, opened: `document.querySelector('[data-slot=pipeline-canvas-item]')` },
+  // the product page: its tabs, on Overview
+  { view: 'product', path: '/product?product=alpha%2Fwidget&tab=overview', ready: `document.querySelector('[role=tablist][aria-label="Product views"] [role=tab]')` },
+  // Give work: the destinations open
+  { view: 'give-open', path: '/', ready: `document.querySelector('section[aria-label="Give work"] [role=combobox]')`,
+    open: `document.querySelector('section[aria-label="Give work"] [role=combobox]').click()`, opened: `document.querySelector('[role=listbox] [role=option]')` },
+  // Land all approved: the palette finds it by its words, and its confirm dialog is open (never confirmed)
+  { view: 'land-all', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')`,
+    open: LAND_ALL_OPEN, opened: `document.querySelector('.action-dialog')`, scope: '.action-dialog' },
   { view: 'accounts', path: '/accounts', ready: `document.querySelector('.ac-pool')` },
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
     open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
@@ -118,7 +137,7 @@ const main = async () => {
     ws.onmessage = async (m) => {
       const d = JSON.parse(m.data);
       if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); return; }
-      if (d.method === 'Runtime.exceptionThrown') out.errors.push(d.params.exceptionDetails.text);
+      if (d.method === 'Runtime.exceptionThrown') out.errors.push((d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text).slice(0, 300));
       if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') out.errors.push(JSON.stringify(d.params.args.map((a) => a.value)).slice(0, 300));
       if (d.method === 'Fetch.requestPaused') {
         const { requestId, request } = d.params;
