@@ -9,6 +9,8 @@ source "$CEL_ROOT/tests/lib/guard-fixture.sh"
 
 _gh() { # a home and a pane of this test's own -> $T; the pane's cwd is $T/ws
   T="$(mktemp -d)"; HOME="$T/home"; export HOME; mkdir -p "$HOME" "$T/ws/docs"
+  # the config folder where the peer tokens live (cel hermes reads ${XDG_CONFIG_HOME:-~/.config})
+  export XDG_CONFIG_HOME="$HOME/.config"
   _GUARD_CWD="$T/ws"
 }
 
@@ -174,18 +176,28 @@ test_a_token_file_reached_by_a_glob_a_pattern_a_link_or_a_relative_path_is_refus
   printf 'tok\n' > "$HOME/.config/alpha-orch/hermes-a2a.token"
   ln -s "$HOME/.config/alpha-orch/hermes-a2a.token" "$T/ws/peer"
   ln -s "$HOME/.config/alpha-orch" "$T/ws/folder"
+  mkdir -p "$HOME/.config/zz"; ln -s "$HOME/.config/alpha-orch/hermes-a2a.token" "$HOME/.config/zz/innocent"
   _gh_refused \
     'cat ~/.config/alpha-orch/hermes-a2?.token' \
     'cat ~/.config/*/hermes-a2?.token' \
     'cat ~/.config/alpha-orch/*.token' \
     'cat ~/.config/alpha-orch/*' \
     'cat peer' 'cat ./peer' "cat $T/ws/peer" 'cat <peer' 'cat 0<./peer' 'tr a b <peer' \
+    'dd if=peer' 'dd if=./peer of=/tmp/o' 'tr a a<peer' 'cat x<peer' 'cat ~/.config/zz/inn*' \
     'cat folder/*' 'tail -n 1 folder/h*' || rc=1
   for role in core orchestrator other; do
     _gh_refused "$role" 'cat ~/.config/alpha-orch/*' || rc=1
   done
   v="$(guard_classify_read solo "$T/ws/peer")"
   case "$v" in deny*) ;; *) echo "the read tool allowed the link: $v"; rc=1 ;; esac
+  # the search tool: a content search of the token's folder, by glob, whole, or through a link to it
+  set -f
+  for c in "contents all 1 $HOME/.config/alpha-orch *.token" "contents all 1 $HOME/.config/alpha-orch" "contents all 1 $T/ws/folder"; do
+    # shellcheck disable=SC2086 # the words are the tool's arguments, unglobbed
+    v="$(guard_classify_search solo $c)"
+    case "$v" in deny*Hermes*) ;; *) echo "the search tool allowed: $c ($v)"; rc=1 ;; esac
+  done
+  set +f
   for c in 'ls ~/.config/*' 'cat ~/.config/alpha-orch/notes.md'; do
     v="$(guard_classify solo "$c")"
     case "$v" in allow*) ;; *) echo "solo refused: $c ($v)"; rc=1 ;; esac

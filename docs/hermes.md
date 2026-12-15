@@ -76,13 +76,13 @@ key until Hermes gives the task an id). `cel hermes list` reads them.
 ## What the guard does
 
 The guard refuses every agent's reads and writes of a Hermes peer token by its
-name, and of the owner's `~/.hermes` folder. It judges where a word points as well as how it is spelt: a glob by
-the files it matches on disk, a path (relative, through a link, or written against a redirect as `<file`) by the
-file it resolves to. Only a glob whose last part could be the token's name is listed: one shaped like another name
-is not, so it would not follow a differently named link to the token. Making such a link names the token, which
-is refused, and listing every glob would cost each command. A glob past the bound is left to the glob rule. It
-still reads the name as written, so a name built at run time (a variable, or `find ... -name`) is not caught: a
-tripwire, not a wall.
+name, and of the owner's `~/.hermes` folder. It judges where a word points as well as how it is spelt, the way it
+judges every host-only file: a glob by each file it matches on disk, and a path by the file it resolves to:
+relative, through a link, after `=` (`dd if=file`) or after a redirect glued to it (`<file`, `x<file`). The
+search tool is refused a content search that would walk into a token, by a glob, a whole folder or a link to
+it. A glob past the bound is left to the glob rule. It still reads the name as written, so it does not catch a
+name built at run time (a variable, or `find ... -name`), or a command that reads the token's folder whole
+(`grep -r`, `cp -r`, `tar` of the folder). It is a tripwire, not a wall.
 
 `cel hermes` names a task's result folder as `a2a-results/<key>`, without the owner's Hermes
 home in front of it, so what it prints can be quoted into a message or a commit.
