@@ -92,6 +92,78 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_down
 }
 
+# A key that never reaches the page leaves no script focus in keyboard-focus mode, and each focus read
+# would then fail for that reason alone. The walk presses Tab again until a script focus in the view
+# matches :focus-visible, so the focus reads that follow are the keyboard user's, with no false failures.
+# How many presses that takes depends on where the view's focus starts, so the test asserts that the
+# walk pressed past the dropped key, not how many presses it took.
+test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=1 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-detail; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, pressedPastDrop: (.keyboard > 1), focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
+      assert_eq "$got" '{"error":null,"pressedPastDrop":true,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
+# Two keys lost in a row: the walk presses past both and still reads the focus as the keyboard user's.
+test_dash_app_contrast_recovers_after_two_lost_keys() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=2 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-detail; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, pressedPastDrops: (.keyboard > 2), focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
+      assert_eq "$got" '{"error":null,"pressedPastDrops":true,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
+# With no key reaching the page, every view of the walk is either refused (keyboard mode not set) or
+# measured in keyboard mode with no focus failures. Run over every view, so a screen whose probe is a
+# text field, or any other control, cannot report focus failures that are the page's modality.
+test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/n.json"
+  assert_eq "$(jq -c .errors "$T/n.json")" "[]" || { _da_down; return 1; }
+  local bad
+  bad="$(jq -c '[.views[] | select(.error != "keyboard mode not set")
+    | select((.error != null) or ((.focus.n // 0) == 0) or (((.focus.fails // []) | length) > 0)) | "\(.view) \(.scheme)"]' "$T/n.json")"
+  assert_eq "$(jq -c '(.views | length) > 0' "$T/n.json")" "true" || { _da_down; return 1; }
+  assert_eq "$bad" "[]" || { echo "views that are neither refused nor clean: $bad"; _da_down; return 1; }
+  _da_down
+}
+
+# When no key reaches the page through three presses, the walk refuses each view with
+# "keyboard mode not set": it never reports those focus reads as focus failures.
+test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-detail; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, focusFails: ((.focus.fails // []) | length), measured: (.focus != null)}' "$T/k.json")"
+      assert_eq "$got" '{"error":"keyboard mode not set","focusFails":0,"measured":false}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
 # The Skills list and its open skill's pane at 1365x768, scrolled: the pane has its own
 # opaque surface and sits beside the list, never over it. The harness reads both boxes in
 # a real browser; jsdom has no layout to measure.

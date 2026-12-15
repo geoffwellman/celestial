@@ -10,7 +10,8 @@
 //             box is what shows it is one), and a button whenever it draws
 //             a box (all four borders, or a fill of its own); a tab, an
 //             option or a segment is told by its text, and its state below
-//   focus     each focusable element focused from the keyboard: its outline,
+//   focus     each focusable element focused from the keyboard (keyboardMode
+//             first): its outline,
 //             ring or changed border against what is around it, 3:1; none
 //             visible is a failure
 //   states    each selected, checked, pressed or current element against a
@@ -265,3 +266,49 @@ function inPage({ scope, text, nonText }) {
 }
 
 export const measure = (ev, { scope = null } = {}) => ev(`(${inPage})(${JSON.stringify({ scope, text: TEXT, nonText: NON_TEXT })})`);
+
+// Text entry: a field the person types into. The selectors spec says these should match :focus-visible
+// whatever the modality, so they cannot tell keyboard mode from pointer mode.
+export const TEXT_ENTRY = 'textarea, [contenteditable]:not([contenteditable=false]), input:not([type=button]):not([type=checkbox]):not([type=color]):not([type=file]):not([type=image]):not([type=radio]):not([type=range]):not([type=reset]):not([type=submit])';
+
+// Keyboard-focus modality. A script focus matches :focus-visible only while the
+// document has had a keyboard event, and the focus reads in measure() are script
+// focus, so they are the keyboard user's reads only when a script focus here
+// matches :focus-visible. The probe is a control whose :focus-visible depends on
+// the modality: text entry is skipped, since the spec says it should match
+// whatever the modality. It is chosen the way measure()'s own focus loop chooses:
+// focused, then read as drawn on the page. Text entry is probed only when the
+// scope holds no other drawn control, so the view's reads are still checked.
+// keyboardMode presses (press()) until the probe is in keyboard mode, at most
+// `tries` times. It gives the number of presses and what was probed (null when
+// the view has nothing focusable to read). 0 presses means the page never got
+// keyboard mode, and the caller refuses the view rather than read focus.
+const inKeyboardMode = ({ scope, textEntry }) => {
+  const root = (scope && document.querySelector(scope)) || document.body;
+  const focusable = 'a[href], button, input:not([type=hidden]):not([aria-hidden=true]), textarea, select, [tabindex]';
+  // as measure() reads it: drawn, and on the page
+  const seen = (el) => {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || el.closest('.vh, [hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 2 && r.height >= 2 && r.bottom + scrollY > 0 && r.right + scrollX > 0;
+  };
+  const candidates = [...root.querySelectorAll(focusable)].filter((el) => !el.closest(':disabled, [aria-disabled=true], [data-disabled], [aria-hidden=true] *') && el.checkVisibility({ visibilityProperty: true }) && !el.closest('.vh, [hidden]'));
+  for (const wantText of [false, true]) {
+    for (const el of candidates) {
+      if (el.matches(textEntry) !== wantText) continue;
+      el.focus({ preventScroll: true });
+      if (document.activeElement !== el || !seen(el)) continue;
+      const label = (el.textContent || el.placeholder || '').trim().slice(0, 24);
+      return { keyboard: el.matches(':focus-visible'), probe: `${el.tagName.toLowerCase()}${el.type ? '[' + el.type + ']' : ''} ${el.getAttribute('data-slot') || el.getAttribute('role') || ''} "${label}"` };
+    }
+  }
+  return { none: true };
+};
+export const keyboardMode = async (ev, press, { scope = null, tries = 3 } = {}) => {
+  for (let n = 1; n <= tries; n += 1) {
+    await press();
+    const r = await ev(`(${inKeyboardMode})(${JSON.stringify({ scope, textEntry: TEXT_ENTRY })})`);
+    if (r.none || r.keyboard) return { presses: n, probe: r.probe ?? null };
+  }
+  return { presses: 0, probe: null };
+};
