@@ -267,21 +267,32 @@ function inPage({ scope, text, nonText }) {
 
 export const measure = (ev, { scope = null } = {}) => ev(`(${inPage})(${JSON.stringify({ scope, text: TEXT, nonText: NON_TEXT })})`);
 
-// Keyboard-focus modality. A script focus takes the :focus-visible state of
-// the element focused before it, and only a key sets that state: a pointer
-// press does not. measure() reads focus as a keyboard user sees it, so the
-// focus reads are taken only once the focused element matches :focus-visible.
-// keyboardMode presses (press()) until it does, at most `tries` times, and
-// gives the number of presses it took. 0 means the page never got keyboard
-// mode, and the caller refuses the view rather than read focus.
-const inKeyboardMode = () => {
-  const a = document.activeElement;
-  return !!a && a !== document.body && a.matches(':focus-visible');
+// Keyboard-focus modality. A script focus matches :focus-visible only while the
+// document has had a keyboard event, and the focus reads in measure() are script
+// focus, so they are the keyboard user's reads only when a script focus here
+// matches :focus-visible. That is checked the way measure() reads it: the first
+// element measure() would focus is focused, and its :focus-visible read. (What
+// was focused before does not decide it: a Tab off the last tabbable element
+// leaves the body focused, and a script focus from there still matches.)
+// keyboardMode presses (press()) until it does, at most `tries` times, and gives
+// the number of presses it took. 0 means the page never got keyboard mode, and
+// the caller refuses the view rather than read focus.
+const inKeyboardMode = ({ scope }) => {
+  const root = (scope && document.querySelector(scope)) || document.body;
+  const focusable = 'a[href], button, input:not([type=hidden]), textarea, select, [tabindex]';
+  for (const el of root.querySelectorAll(focusable)) {
+    if (el.closest(':disabled, [aria-disabled=true], [data-disabled], [aria-hidden=true], .vh, [hidden]') || !el.checkVisibility({ visibilityProperty: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom + scrollY <= 0 || r.right + scrollX <= 0) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return el.matches(':focus-visible');
+  }
+  return true;
 };
-export const keyboardMode = async (ev, press, { tries = 3 } = {}) => {
+export const keyboardMode = async (ev, press, { scope = null, tries = 3 } = {}) => {
   for (let n = 1; n <= tries; n += 1) {
     await press();
-    if (await ev(`(${inKeyboardMode})()`)) return n;
+    if (await ev(`(${inKeyboardMode})(${JSON.stringify({ scope })})`)) return n;
   }
   return 0;
 };

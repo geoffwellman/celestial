@@ -92,20 +92,39 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_down
 }
 
-# A key that never reaches the page leaves nothing in keyboard-focus mode, and each focus read
-# then fails for that reason alone. The walk presses Tab again until the focused element matches
-# :focus-visible: here the first press is dropped, so the second is the press the focus reads follow.
+# A key that never reaches the page leaves no script focus in keyboard-focus mode, and each focus read
+# would then fail for that reason alone. The walk presses Tab again until a script focus in the view
+# matches :focus-visible, so the focus reads that follow are the keyboard user's, with no false failures.
+# How many presses that takes depends on where the view's focus starts, so the test asserts that the
+# walk pressed past the dropped key, not how many presses it took.
 test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CONTRAST_ONLY=risk,risk-drawer CONTRAST_DROP_KEYS=1 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=1 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
   assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
   local v s got
-  for v in risk risk-drawer; do
+  for v in risk risk-detail; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
-        | {error, keyboard, focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
-      assert_eq "$got" '{"error":null,"keyboard":2,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
+        | {error, pressedPastDrop: (.keyboard > 1), focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
+      assert_eq "$got" '{"error":null,"pressedPastDrop":true,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
+# Two keys lost in a row: the walk presses past both and still reads the focus as the keyboard user's.
+test_dash_app_contrast_recovers_after_two_lost_keys() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=2 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-detail; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, pressedPastDrops: (.keyboard > 2), focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
+      assert_eq "$got" '{"error":null,"pressedPastDrops":true,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
     done
   done
   _da_down
@@ -116,10 +135,10 @@ test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
 test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
   _da_boot
-  CONTRAST_ONLY=risk,risk-drawer CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
   assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
   local v s got
-  for v in risk risk-drawer; do
+  for v in risk risk-detail; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, focusFails: ((.focus.fails // []) | length), measured: (.focus != null)}' "$T/k.json")"

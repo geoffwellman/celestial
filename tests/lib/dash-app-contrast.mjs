@@ -169,9 +169,9 @@ const main = async () => {
           const r = await send('Page.captureScreenshot', { format: 'png' });
           writeFileSync(join(shotDir, `app-${v.view}-${scheme}.png`), Buffer.from(r.result.data, 'base64'));
         }
-        // the focus reads need keyboard-focus modality: presses Tab until the focused element matches :focus-visible, or the view is refused
+        // the focus reads need keyboard-focus modality: presses Tab until a script focus in the view matches :focus-visible, or the view is refused
         dropped = 0;
-        const presses = await keyboardMode(ev, tab);
+        const presses = await keyboardMode(ev, tab, { scope: v.scope });
         if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
         else out.views.push({ view: v.view, scheme, error: 'keyboard mode not set' });
         // the board choice is remembered; each view starts from the default
