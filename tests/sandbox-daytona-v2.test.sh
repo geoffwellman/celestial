@@ -382,3 +382,31 @@ test_v2_the_live_proof_refuses_without_the_v2_key_or_a_model() {
   assert_eq "$(_c0 '.method == "POST"')/$(_c2 '.method == "POST"')" 0/0 || { echo "the refused proof made something"; return 1; }
   rm -rf "$T"
 }
+
+# THE LISTING IS A SEARCH: v2's GET /sandboxes is deprecated (410 where a
+# deployment serves lists from search), so the reaper, resolve and
+# provider-check use GET /sandboxes/search, filtered by Celestial's label.
+# A sandbox nobody recorded is still kept and alerted on; one of ours that a
+# search, briefly stale, leaves out is read on its own, never taken for lost.
+test_v2_the_reaper_lists_by_search_and_a_stale_search_loses_nothing() {
+  _d2 || return 1
+  local id pid rogue out
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  rogue="$(curl -s -X POST -d '{"labels":{"cel.sandbox":"sbx-rogue","cel.owner":"mallory","cel.managed":"celestial"}}' "$DAYTONA_V2_API_URL/_fake/seed" | jq -r .id)"
+  curl -s -X POST -d '{"labels":{"team":"other"}}' "$DAYTONA_V2_API_URL/_fake/seed" >/dev/null
+  out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap failed: $out $(cat "$T/err")"; return 1; }
+  jq -e --arg r "$rogue" '.errors == [] and .kept_unknown == [$r] and .lost == []' <<<"$out" >/dev/null || { echo "reap: $out"; return 1; }
+  [ "$(_c2 '.method == "GET" and (.path | startswith("/sandboxes/search?") and contains("labels="))')" -ge 1 ] || { echo "no search by label"; return 1; }
+  assert_eq "$(_c2 '.method == "GET" and (.path | test("^/sandboxes([?]|$)"))')" 0 || { echo "the deprecated list was asked"; return 1; }
+  # Left out of a stale search: read on its own, still running, not lost.
+  printf '%s\n' "$pid" >"$D2/search-hidden"
+  out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap failed: $out $(cat "$T/err")"; return 1; }
+  jq -e '.errors == [] and .lost == []' <<<"$out" >/dev/null || { echo "reap: $out"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  # provider-check reads by search too.
+  out="$(_cel sandbox provider-check --provider daytona 2>"$T/err")" || { echo "provider-check failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -r '.api_version' <<<"$out")" v2 || return 1
+  assert_eq "$(_c2 '.method == "GET" and (.path | test("^/sandboxes([?]|$)"))')" 0 || { echo "the deprecated list was asked"; return 1; }
+  rm -rf "$T"
+}

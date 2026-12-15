@@ -29,6 +29,12 @@ POST /sandboxes/<id>/reset-idle-timer sets its last activity to now; PATCH
 (its `timeout_at` that far from now). DELETE marks it `deleting`; it goes on
 its next read, or once <state dir>/slow-delete is removed.
 
+GET /sandboxes, deprecated, answers 410 GONE, as a deployment that serves
+lists from search does: GET /sandboxes/search filters by `labels` (a JSON
+object every pair of which a sandbox's labels contain), pages by `limit` and
+`cursor`, and leaves out each sandbox id listed in <state dir>/search-hidden
+(search "may be briefly stale after a change").
+
 A process (POST /toolbox/<id>/processes) runs its argv on this host, every
 `/cel` path mapped into <state dir>/sb/<id>/root/, each one JSON line in
 <state dir>/commands.log (argv, cwd, tag). Past its timeoutMs it is killed and
@@ -323,12 +329,27 @@ class H(http.server.BaseHTTPRequestHandler):
                       "access_token": None, "access_token_expires_at": None, "wait_cap_seconds": 0})
             return self.reply(202, c)
         if parts == ["sandboxes"] and method == "GET":
+            # Deprecated; this deployment serves lists from search.
+            return self.error(410, "GONE", "This deployment serves sandbox lists from search: use GET /sandboxes/search")
+        if parts == ["sandboxes", "search"] and method == "GET":
+            try:
+                want = json.loads(q["labels"]) if q.get("labels") else {}
+            except ValueError:
+                return self.error(400, "BAD_REQUEST", "labels is not a JSON object")
+            if not isinstance(want, dict):
+                return self.error(400, "BAD_REQUEST", "labels is not a JSON object")
+            hidden = open(os.path.join(STATE, "search-hidden")).read().split() if exists("search-hidden") else []
             with LOCK:
                 for s in list(BOXES.values()):
                     if s["status"] == "deleting" and not exists("slow-delete"):
                         BOXES.pop(s["id"], None)
-                page = [dict(shown(s), cursor=s["id"]) for s in BOXES.values()]
-            return self.reply(200, {"sandboxes": page, "next_cursor": None})
+                hits = [dict(shown(s), cursor=s["id"]) for s in BOXES.values()
+                        if s["id"] not in hidden and all(s["labels"].get(k) == v for k, v in want.items())]
+            start = int(q.get("cursor") or 0)
+            limit = max(1, min(200, int(q.get("limit") or 100)))
+            page = hits[start:start + limit]
+            more = start + limit < len(hits)
+            return self.reply(200, {"sandboxes": page, "next_cursor": str(start + limit) if more else None})
         if len(parts) >= 2 and parts[0] == "sandboxes":
             s = BOXES.get(parts[1])
             if s is None:

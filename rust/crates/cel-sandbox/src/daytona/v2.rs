@@ -12,7 +12,8 @@
 //! |---------|------|
 //! | create  | `POST /sandboxes` (persistent, its size, its lifecycle policy, `idempotency_key` = its name), then `GET /sandboxes/{id}` until `running`; `/cel` made by a toolbox process |
 //! | status  | `GET /sandboxes/{id}` |
-//! | resolve, list | `GET /sandboxes?limit=200&cursor=…` |
+//! | list    | `GET /sandboxes/search?labels={"cel.managed":"celestial"}&limit=200&cursor=…` (the plain `GET /sandboxes` is deprecated, and gone where lists are served from search) |
+//! | resolve | `GET /sandboxes/search?labels={"cel.sandbox":"<receipt id>"}` |
 //! | exec    | toolbox `POST /files/folder`, `POST /processes` (argv, cwd, timeoutMs, a tag of its own), `GET /processes/{id}` until `terminal`, `GET /processes/{id}/logs?encoding=base64…`, `DELETE /processes/{id}`; past its timeout `POST /processes:kill` (its tag) |
 //! | put     | toolbox `POST /files/upload` (multipart `file`), `POST /files/permissions` |
 //! | get     | toolbox `GET /files/info`, `GET /files/download` |
@@ -660,36 +661,57 @@ impl Daytona {
         Ok((user, host, port))
     }
 
-    pub(super) async fn v2_list(&self) -> Result<Vec<Info>> {
+    /// Every sandbox whose labels contain `labels`, by
+    /// `GET /sandboxes/search` (the plain `GET /sandboxes` is deprecated, and
+    /// gone - 410 - where a deployment serves lists from search), page by
+    /// page. Deleted ones are left out.
+    async fn v2_search(&self, labels: &Value) -> Result<Vec<Value>> {
         let until = Instant::now() + deadline();
         let mut out = Vec::new();
         let mut cursor = String::new();
         for _ in 0..1000 {
-            let mut path = "/sandboxes?limit=200".to_string();
+            let mut path = format!("/sandboxes/search?limit=200&labels={}", q(&labels.to_string()));
             if !cursor.is_empty() {
                 path.push_str(&format!("&cursor={}", q(&cursor)));
             }
             let page = self.api("GET", &path, None, Retry::Safe, until).await?;
-            for v in page["sandboxes"].as_array().into_iter().flatten() {
-                if v["labels"]["cel.sandbox"].is_string() && v["status"] != "deleted" {
-                    out.push(info_of(v));
-                }
-            }
+            out.extend(
+                page["sandboxes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["status"] != "deleted")
+                    .cloned(),
+            );
             match page["next_cursor"].as_str() {
                 Some(c) if !c.is_empty() && c != cursor => cursor = c.to_string(),
                 _ => return Ok(out),
             }
         }
-        bail!("daytona: the sandbox listing did not end")
+        bail!("daytona: the sandbox search did not end")
     }
 
-    /// The sandbox labelled with receipt `cel_id`, from the listing.
+    /// Every sandbox Celestial made (`cel.managed=celestial`) that carries a
+    /// receipt id. A search may be briefly stale after a change: the reaper
+    /// reads a recorded sandbox it does not find on its own before taking it
+    /// for lost.
+    pub(super) async fn v2_list(&self) -> Result<Vec<Info>> {
+        Ok(self
+            .v2_search(&json!({"cel.managed": "celestial"}))
+            .await?
+            .iter()
+            .filter(|v| v["labels"]["cel.sandbox"].is_string())
+            .map(info_of)
+            .collect())
+    }
+
+    /// The sandbox labelled with receipt `cel_id`.
     pub(super) async fn v2_resolve(&self, cel_id: &str) -> Result<Option<Info>> {
         Ok(self
-            .v2_list()
+            .v2_search(&json!({"cel.sandbox": cel_id}))
             .await?
-            .into_iter()
-            .find(|i| i.cel_id.as_deref() == Some(cel_id)))
+            .first()
+            .map(info_of))
     }
 
     pub(super) async fn v2_status(&self, pid: &str) -> Result<Info> {
@@ -933,7 +955,7 @@ pub(super) async fn check(d: &Daytona) -> Result<Value> {
         .api("GET", "/api-keys/current", None, Retry::Safe, until)
         .await?;
     let page = d
-        .api("GET", "/sandboxes?limit=200", None, Retry::Safe, until)
+        .api("GET", "/sandboxes/search?limit=200", None, Retry::Safe, until)
         .await?;
     let boxes: Vec<Value> = page["sandboxes"].as_array().cloned().unwrap_or_default();
     let imgs = d

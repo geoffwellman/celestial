@@ -300,10 +300,27 @@ fn pending(name: &str, r: &Receipt, i: &Info, now: u64, rep: &mut Report) {
 }
 
 async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Report) -> Result<()> {
-    let found = listing.iter().find(|i| {
+    let read;
+    let found = match listing.iter().find(|i| {
         r.provider_id.as_deref() == Some(i.provider_id.as_str())
             || i.cel_id.as_deref() == Some(r.id.as_str())
-    });
+    }) {
+        Some(i) => Some(i),
+        // Not listed: a listing that is a search (Daytona v2) may be briefly
+        // stale after a change, so a recorded sandbox is read on its own
+        // before it is taken for lost. One that answers as there is found.
+        None => {
+            read = match r.provider_id.as_deref() {
+                Some(pid) if r.state.live() => p
+                    .status(pid)
+                    .await
+                    .ok()
+                    .filter(|i| matches!(i.state.as_str(), "running" | "stopped" | "starting")),
+                _ => None,
+            };
+            read.as_ref()
+        }
+    };
     let agent = agentlife::is_agent(r);
 
     // An agent sandbox in use is never let run out mid-work, nor stopped by
