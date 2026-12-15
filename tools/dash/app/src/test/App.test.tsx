@@ -96,7 +96,7 @@ test("each card links to its page, filtered to what the card shows", async () =>
   expect(href("Ready to land", "widget#7 Add the widget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   expect(href("Stuck", "widget#8 Fix the gadget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=stuck")
   expect(href("Stuck", "widget-pr-8-review")).toBe("/product?product=alpha%2Fwidget&tab=agents")
-  expect(href("At risk", "3 risk calls to check")).toBe("/decisions?group=checkpoint-labels")
+  expect(href("At risk", "3 risk calls to check")).toBe("/risk")
   expect(href("At risk", "Open Accounts")).toBe("/accounts")
   expect(href("Running now", "widget run 261208-090000-a1b2")).toBe("/runs?run=alpha%2Fwidget%2F261208-090000-a1b2")
   expect(href("Running now", "Open Runs")).toBe("/runs")
