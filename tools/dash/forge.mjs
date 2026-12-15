@@ -26,13 +26,18 @@ const FJ_DENIED = /no Forgejo API token|Forgejo answered HTTP (401|403|404)/;
 
 // An open PR's checks in one word, from its statusCheckRollup: failing,
 // pending, green, none (no checks) or unknown - Forgejo's list carries no
-// rollup, so its checks are unknown, never none.
+// rollup, so its checks are unknown, never none. Green only when every check
+// passed (as cel verify judges them): a cancelled or timed-out one is failing,
+// and a conclusion not known here is still pending, never green.
+const FAILED = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'];
+const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 export const checksOf = (rollup) => {
   if (!rollup) return 'unknown';
   if (rollup.length === 0) return 'none';
-  if (rollup.some((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state))) return 'failing';
-  if (rollup.some((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS')) return 'pending';
-  return 'green';
+  const word = (c) => c.conclusion || c.state || '';
+  if (rollup.some((c) => FAILED.includes(word(c)))) return 'failing';
+  if (rollup.every((c) => PASSED.includes(word(c)))) return 'green';
+  return 'pending';
 };
 
 export const createForge = ({ CEL_ROOT, cel }) => {

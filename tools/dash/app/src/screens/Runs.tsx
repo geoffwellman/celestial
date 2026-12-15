@@ -783,9 +783,11 @@ function SharedAgents({ ws }: { ws: string }) {
   )
 }
 
-function RunList({ ws, r, product }: { ws: string; r: RunRef | null; product?: string }) {
+// `ws` is the page's workspace filter, which every link and pick keeps; `reads` the workspace whose runs are read -
+// a product page's own product's, the Runs screen's the filter's.
+function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunRef | null; product?: string }) {
   const picked = useRef(false)
-  const feed = useRuns(ws)
+  const feed = useRuns(reads)
   const data = feed.data
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
@@ -893,12 +895,12 @@ function RunList({ ws, r, product }: { ws: string; r: RunRef | null; product?: s
   )
 }
 
-export function Runs({ ws, product }: { ws: string; product?: string }) {
+export function Runs({ ws, reads = ws, product }: { ws: string; reads?: string; product?: string }) {
   const { query } = useLocation()
   const r = parseRunKey(query.get("run"))
   const bad = !!query.get("run") && !r
   useEffect(() => {
     if (bad) navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs" }) : hrefFor("/runs", ws), true)
   }, [bad, ws, product])
-  return <RunList ws={ws} r={r} product={product} />
+  return <RunList ws={ws} reads={reads} r={r} product={product} />
 }

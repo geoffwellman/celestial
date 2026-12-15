@@ -22,7 +22,7 @@ _v2_boot() {
 printf '%s\n' "\$*" >> "$T/gh.log"
 case "\$*" in
   *--state\ merged*) printf '[{"number":7,"title":"add widget","url":"https://example.invalid/pr/7","headRefName":"ABC-1-widget","createdAt":"$c1","mergedAt":"$m1"},{"number":6,"title":"gadget fix","url":"https://example.invalid/pr/6","headRefName":"ABC-2-gadget","createdAt":"$c2","mergedAt":"$m2"}]' ;;
-  *--state\ open*) printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"ABC-3-clash","mergeable":"CONFLICTING","reviewDecision":"","updatedAt":"$m1"},{"number":10,"title":"redo","url":"https://example.invalid/pr/10","headRefName":"ABC-4-redo","mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","updatedAt":"$m1"}]' ;;
+  *--state\ open*) printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"ABC-3-clash","mergeable":"CONFLICTING","reviewDecision":"","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"FAILURE"}]},{"number":10,"title":"redo","url":"https://example.invalid/pr/10","headRefName":"ABC-4-redo","mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"SUCCESS"}]}]' ;;
   *) printf '[]' ;;
 esac
 EOF
@@ -457,6 +457,34 @@ _v2_home() { # <query> -> the first answer with nothing loading
   done
   echo "home still loading: $h" >&2; return 1
 }
+test_v2_a_pr_is_green_only_when_every_check_passed() {
+  local got
+  got="$(node --input-type=module -e "
+    import { checksOf } from '$CEL_ROOT/tools/dash/forge.mjs';
+    const ok = { status: 'COMPLETED', conclusion: 'SUCCESS' };
+    const out = {};
+    for (const c of ['CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'FAILURE', 'ERROR', 'SOMETHING_NEW'])
+      out[c] = checksOf([ok, { status: 'COMPLETED', conclusion: c }]);
+    out.passed = checksOf([ok, { conclusion: 'NEUTRAL' }, { conclusion: 'SKIPPED' }, { state: 'SUCCESS' }]);
+    out.running = checksOf([ok, { status: 'IN_PROGRESS', conclusion: null }]);
+    out.expected = checksOf([ok, { state: 'EXPECTED' }]);
+    out.none = checksOf([]); out.unread = checksOf(null);
+    console.log(JSON.stringify(out));")"
+  assert_eq "$got" '{"CANCELLED":"failing","TIMED_OUT":"failing","ACTION_REQUIRED":"failing","STARTUP_FAILURE":"failing","STALE":"failing","FAILURE":"failing","ERROR":"failing","SOMETHING_NEW":"pending","passed":"green","running":"pending","expected":"pending","none":"none","unread":"unknown"}'
+}
+test_v2_a_land_all_whose_land_throws_ends_and_lets_the_next_one_start() {
+  local got
+  got="$(node --input-type=module -e "
+    import { createActions } from '$CEL_ROOT/tools/dash/actions.mjs';
+    const a = createActions({ bin: 'cel', workspaces: () => ['alpha'], env: {}, runCelFn: async () => { throw new Error('spawn cel ENOENT'); } });
+    const call = async (method) => { let code, body; const res = { writeHead(c) { code = c; return this; }, end(b) { body = b; } };
+      await a.handle({ url: '/api/actions/land-all', method }, res, async () => ({ prs: [{ ws: 'alpha', repo: 'widget', number: 7 }] })); return [code, body]; };
+    const first = await call('POST'); await new Promise((r) => setTimeout(r, 50));
+    const [, read] = await call('GET'); const run = JSON.parse(read).run;
+    const second = await call('POST');
+    console.log(JSON.stringify([first[0], run.done, run.prs[0].state, run.prs[0].said, second[0]]));")"
+  assert_eq "$got" '[202,true,"refused","cel pr land could not be run: spawn cel ENOENT",202]'
+}
 test_v2_home_joins_products_agents_prs_needs_and_usage() {
   _v2_boot
   printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
@@ -469,6 +497,8 @@ test_v2_home_joins_products_agents_prs_needs_and_usage() {
   assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | {name, product, role, status, runtime, since}]')" \
     "$(jq -nc --arg s "$(date -u -d @1795000000 +%Y-%m-%dT%H:%M:%S.000Z)" '[{name:"widget-orch",product:"widget",role:"product agent",status:"working",runtime:"omp",since:$s}]')"
   assert_eq "$(printf '%s' "$h" | jq -r '[.prs[] | .repo + "#" + (.number|tostring) + ":" + .product] | sort | join(",")')" "widget#10:widget,widget#9:widget"
+  # each PR's checks at its head, from its rollup: what Land all offers by (only a green one)
+  assert_eq "$(printf '%s' "$h" | jq -c '[.prs[] | [.number, .checks]] | sort')" '[[9,"failing"],[10,"green"]]'
   assert_eq "$(printf '%s' "$h" | jq -c '.needsYou | {total, urgent}')" '{"total":0,"urgent":0}'
   assert_eq "$(printf '%s' "$h" | jq -r '.usage.groups[0].accounts[0].who + " " + (.usage.groups[0].accounts[0].windows[0].used_pct|tostring)')" "alpha@example.invalid 40"
   assert_eq "$(printf '%s' "$h" | jq -c '.box | {total_mb, used_pct, agents_rss_mb}')" '{"total_mb":8192,"used_pct":40,"agents_rss_mb":1024}'

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { backlogFeed, decisionsFeed, home, pipeline, pipelineFile, pipelinesFeed, runsFeed, shellFeed } from "./fixture"
+import { backlogFeed, decisionsFeed, home, pane, pipeline, pipelineFile, pipelinesFeed, run, runsFeed, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 let feed: Home = home()
@@ -37,6 +37,8 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/pipeline?")) return Response.json(u.includes("product=gadget") ? gadgetFile() : pipelineFile())
       if (u.startsWith("/api/v2/runs?")) return Response.json(runsFeed())
+      if (u.startsWith("/api/v2/run?")) return Response.json(run())
+      if (u.startsWith("/api/v2/run-pane?")) return Response.json(pane())
       return Response.json(feed)
     })
   )
@@ -88,6 +90,25 @@ test("the Runs tab of a product with no run says so, and shows no run of another
   await openProduct("beta/gadget", "runs")
   expect(await screen.findByText(/No runs yet\./)).toBeInTheDocument()
   expect(screen.queryByRole("option", { name: /261208-091000-c3d4/ })).toBeNull()
+})
+
+test("picking a run on the Runs tab in All workspaces keeps the page in All workspaces", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget", "runs")
+  await user.click(await screen.findByRole("option", { name: /261208-091000-c3d4/ }))
+  await screen.findByRole("region", { name: "Selected run" })
+  const q = new URLSearchParams(location.search)
+  expect([location.pathname, q.get("ws"), q.get("product"), q.get("tab"), q.get("run")]).toEqual(["/product", null, "alpha/widget", "runs", "alpha/widget/261208-091000-c3d4"])
+  expect(screen.getByRole("combobox", { name: "Workspace" })).toHaveTextContent("All workspaces")
+})
+
+test("picking a run on the Runs tab in one workspace keeps that workspace", async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, "", "/product?ws=alpha&product=alpha%2Fwidget&tab=runs")
+  render(<App />)
+  await user.click(await screen.findByRole("option", { name: /261208-091000-c3d4/ }))
+  await screen.findByRole("region", { name: "Selected run" })
+  expect(new URLSearchParams(location.search).get("ws")).toBe("alpha")
 })
 
 test("the Pull requests tab lists this product's PRs with their review", async () => {

@@ -1,16 +1,39 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { Home, PullRequest } from "../api"
 import { App } from "../App"
 import { backlogFeed, decisionsFeed, home, pipelinesFeed, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
-let feed: Home = home()
-let landed: { status: number; text: string } = { status: 200, text: "" }
-const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
+// The server's one Land all, as tools/dash/actions.mjs keeps it: the POST starts it, a GET reads it.
+interface Landing {
+  ws: string
+  ref: string
+  state: "waiting" | "landing" | "landed" | "refused"
+  said: string
+}
+interface LandRun {
+  started: string
+  finished: string | null
+  done: boolean
+  prs: Landing[]
+}
 
-const changes: PullRequest = { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, product: "widget" }
+let feed: Home = home()
+const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
+// the stand-in server: its run, whether it answers at all, and a refusal it gives a POST instead of starting one
+const server: { run: LandRun | null; down: boolean; refuse: { status: number; text: string } | null } = { run: null, down: false, refuse: null }
+
+const changes: PullRequest = { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, checks: "green", product: "widget" }
+const approvedWith = (number: number, checks: PullRequest["checks"]): PullRequest => ({ ws: "alpha", repo: "widget", number, title: `Change ${number}`, url: `https://example.invalid/pr/${number}`, branch: `ABC-${number}-z`, review: "APPROVED", mergeable: "MERGEABLE", draft: false, checks, product: "widget" })
+
+const LANDED_7 = "landed widget#7 on alpha/widget (approved via verdict by widget-pr-review)"
+const REFUSED_9 = "#9 is not approved (review decision=none, recorded verdict=changes)"
+// the server's run moved on: each PR's state and cel's words, in order
+const progress = (done: boolean, ...prs: [Landing["state"], string][]) => {
+  server.run = { started: "2026-12-05T10:00:00.000Z", finished: done ? "2026-12-05T10:02:00.000Z" : null, done, prs: prs.map(([state, said], i) => ({ ws: "alpha", ref: `widget#${[7, 9][i]}`, state, said })) }
+}
 
 beforeAll(() => {
   document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
@@ -18,66 +41,138 @@ beforeAll(() => {
 
 beforeEach(() => {
   feed = home()
-  landed = { status: 200, text: JSON.stringify({ results: [{ ws: "alpha", ref: "widget#7", ok: true, said: "merged" }] }) }
   posts.length = 0
+  server.run = null
+  server.down = false
+  server.refuse = null
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const u = String(url)
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
-      if (init?.method === "POST") {
-        posts.push({ url: u, csrf: new Headers(init.headers).get("x-cel-csrf"), body: JSON.parse(String(init.body)) })
-        return new Response(landed.text, { status: landed.status })
+      if (u === "/api/actions/land-all") {
+        if (server.down) throw new TypeError("Failed to fetch")
+        if (init?.method !== "POST") return Response.json({ run: server.run })
+        const body = JSON.parse(String(init.body)) as { prs: { ws: string; repo: string; number: number }[] }
+        posts.push({ url: u, csrf: new Headers(init.headers).get("x-cel-csrf"), body })
+        if (server.refuse) return new Response(server.refuse.text, { status: server.refuse.status })
+        server.run = { started: "2026-12-05T10:00:00.000Z", finished: null, done: false, prs: body.prs.map((p, i) => ({ ws: p.ws, ref: `${p.repo}#${p.number}`, state: i ? "waiting" : "landing", said: "" })) }
+        return Response.json({ run: server.run }, { status: 202 })
       }
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
-      if (u.startsWith("/api/v2/home")) return Response.json(feed)
       return Response.json(feed)
     })
   )
 })
 
 const dialog = () => screen.getByRole("dialog", { name: "Land all approved" })
+const lines = (name: string) => [...within(dialog()).getByRole("list", { name }).querySelectorAll("li")].map((li) => li.textContent)
+// the dialog polls the server's run about once a second
+const POLLED = { timeout: 4000 }
+const openDialog = async (user: UserEvent) => {
+  await openFromPalette(user, "Land all approved")
+  return screen.findByRole("dialog", { name: "Land all approved" })
+}
+// the confirm comes on once the dialog has read whether a Land all is running
+const confirm = async (user: UserEvent, d: HTMLElement, name: string) => {
+  await waitFor(() => expect(within(d).getByRole("button", { name })).toBeEnabled())
+  await user.click(within(d).getByRole("button", { name }))
+}
 
 test("the palette finds Land all approved, and the dialog names the PRs approved at their head before anything lands", async () => {
   const user = userEvent.setup()
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
-  await openFromPalette(user, "Land all approved")
-  const d = await screen.findByRole("dialog", { name: "Land all approved" })
+  const d = await openDialog(user)
   expect(d).toHaveTextContent("This lands 1 PR one at a time")
   expect(d).toHaveTextContent("widget#7")
   expect(d).not.toHaveTextContent("widget#8")
+  await waitFor(() => expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeEnabled())
   expect(posts).toHaveLength(0)
-  expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeEnabled()
 })
 
-test("confirming lands the PRs the page showed, one call for the list, and reports cel's words for each", async () => {
+test("confirming lands the PRs the page showed, one call for the list, and shows each PR's result as it comes, a landed one saying landed once", async () => {
   const user = userEvent.setup()
+  feed = home({ prs: [...home().prs, approvedWith(9, "green")] })
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
-  await openFromPalette(user, "Land all approved")
-  await user.click(within(await screen.findByRole("dialog", { name: "Land all approved" })).getByRole("button", { name: "Land 1 PR" }))
+  await confirm(user, await openDialog(user), "Land 2 PRs")
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toEqual({
     url: "/api/actions/land-all",
     csrf: "page-token-123",
-    body: { prs: [{ ws: "alpha", repo: "widget", number: 7 }] },
+    body: { prs: [{ ws: "alpha", repo: "widget", number: 7 }, { ws: "alpha", repo: "widget", number: 9 }] },
   })
-  expect(await within(dialog()).findByRole("list", { name: "Results" })).toHaveTextContent("widget#7: Landed - merged")
+  await waitFor(() => expect(lines("Results")).toEqual(["widget#7: landing now", "widget#9: waiting its turn"]))
+  expect(within(dialog()).queryByRole("button", { name: /^Land / })).toBeNull()
+  progress(false, ["landed", LANDED_7], ["landing", ""])
+  await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, "widget#9: landing now"]), POLLED)
+  progress(true, ["landed", LANDED_7], ["refused", REFUSED_9])
+  await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, `widget#9: not landed - ${REFUSED_9}`]), POLLED)
+  expect(dialog()).toHaveTextContent("What cel said for each PR:")
   expect(within(dialog()).getByRole("button", { name: "Close" })).toBeInTheDocument()
+  expect(posts).toHaveLength(1)
 })
 
-test("a PR cel refuses to land says cel's words, not a word of ours", async () => {
+test("a dropped connection loses nothing: the dialog says so and keeps what it had, and reopened it shows what landed and what did not", async () => {
   const user = userEvent.setup()
-  landed = { status: 200, text: JSON.stringify({ results: [{ ws: "alpha", ref: "widget#7", ok: false, said: "widget#7 is not approved at its head (ledger verdict=none)" }] }) }
+  feed = home({ prs: [...home().prs, approvedWith(9, "green")] })
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
-  await openFromPalette(user, "Land all approved")
-  await user.click(within(await screen.findByRole("dialog", { name: "Land all approved" })).getByRole("button", { name: "Land 1 PR" }))
-  expect(await within(dialog()).findByText("widget#7: Not landed - widget#7 is not approved at its head (ledger verdict=none)")).toBeInTheDocument()
+  await confirm(user, await openDialog(user), "Land 2 PRs")
+  await waitFor(() => expect(lines("Results")).toEqual(["widget#7: landing now", "widget#9: waiting its turn"]))
+  progress(false, ["landed", LANDED_7], ["landing", ""])
+  await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, "widget#9: landing now"]), POLLED)
+  // the connection drops mid-run: the landing goes on on the server
+  server.down = true
+  expect(await within(dialog()).findByText("The dashboard did not answer (Failed to fetch). Trying again.", {}, POLLED)).toBeInTheDocument()
+  expect(lines("Results")).toEqual([LANDED_7, "widget#9: landing now"])
+  await user.click(within(dialog()).getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Land all approved" })).toBeNull())
+  progress(true, ["landed", LANDED_7], ["refused", REFUSED_9])
+  server.down = false
+  // reopened: the server's record of the run, nothing landed again
+  await openDialog(user)
+  await waitFor(() => expect(lines("The last Land all")).toEqual([LANDED_7, `widget#9: not landed - ${REFUSED_9}`]))
+  expect(posts).toHaveLength(1)
+})
+
+test("while a Land all runs, reopening joins it: its progress, and no second Land all on offer", async () => {
+  const user = userEvent.setup()
+  progress(false, ["landed", LANDED_7], ["landing", ""])
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await openDialog(user)
+  await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, "widget#9: landing now"]))
+  expect(dialog()).toHaveTextContent("It goes on if you close this or the connection drops; a dashboard restart stops it, the PR it is landing included.")
+  expect(within(dialog()).queryByRole("button", { name: /^Land / })).toBeNull()
+  expect(posts).toHaveLength(0)
+})
+
+test("a Land all another page started first is joined, not doubled: the server refuses the second and the dialog shows the running one", async () => {
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  await waitFor(() => expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeEnabled())
+  progress(false, ["landing", ""], ["waiting", ""])
+  server.refuse = { status: 409, text: "a Land all approved is already landing (0 of 2 done, started 2026-12-05T10:00:00.000Z) - it goes on, and nothing new started" }
+  await user.click(within(d).getByRole("button", { name: "Land 1 PR" }))
+  await waitFor(() => expect(lines("Results")).toEqual(["widget#7: landing now", "widget#9: waiting its turn"]))
+  expect(posts).toHaveLength(1)
+})
+
+test("a Land all the dashboard refuses lands nothing and says why in its words", async () => {
+  const user = userEvent.setup()
+  server.refuse = { status: 403, text: "land all approved is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing landed" }
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  await confirm(user, d, "Land 1 PR")
+  expect(await within(dialog()).findByRole("alert")).toHaveTextContent("Nothing was landed: land all approved is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing landed")
 })
 
 test("with no PR approved at its head there is nothing to land, and the confirm is off", async () => {
@@ -85,9 +180,42 @@ test("with no PR approved at its head there is nothing to land, and the confirm 
   feed = home({ prs: [changes] })
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
-  await openFromPalette(user, "Land all approved")
-  const d = await screen.findByRole("dialog", { name: "Land all approved" })
-  expect(d).toHaveTextContent("No PR is approved at its head right now, so there is nothing to land.")
+  const d = await openDialog(user)
+  expect(d).toHaveTextContent("No PR is approved at its head with its checks green right now, so there is nothing to land.")
+  expect(within(d).getByRole("button", { name: "Land 0 PRs" })).toBeDisabled()
+  expect(posts).toHaveLength(0)
+})
+
+test("an approved PR whose checks are red or still running is not offered: the dialog says which and why, and lands only the green one", async () => {
+  const user = userEvent.setup()
+  feed = home({ prs: [...home().prs, approvedWith(11, "failing"), approvedWith(12, "pending")] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  expect(d).toHaveTextContent("This lands 1 PR one at a time")
+  expect(lines("Approved, not offered")).toEqual(["widget#11: its checks failed", "widget#12: its checks are still running"])
+  await confirm(user, d, "Land 1 PR")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ prs: [{ ws: "alpha", repo: "widget", number: 7 }] })
+})
+
+test("an approved PR from a saved feed with no checks word is held as unreadable, never as 'undefined'", async () => {
+  const user = userEvent.setup()
+  const { checks: _gone, ...old } = approvedWith(13, "green")
+  feed = home({ prs: [...home().prs, old as PullRequest] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await openDialog(user)
+  expect(lines("Approved, not offered")).toEqual(["widget#13: its checks could not be read"])
+})
+
+test("an approved PR with red checks alone leaves nothing to land", async () => {
+  const user = userEvent.setup()
+  feed = home({ prs: [approvedWith(11, "failing"), changes] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  expect(d).toHaveTextContent("No PR is approved at its head with its checks green right now, so there is nothing to land.")
   expect(within(d).getByRole("button", { name: "Land 0 PRs" })).toBeDisabled()
   expect(posts).toHaveLength(0)
 })
@@ -96,8 +224,7 @@ test("cancel closes the dialog and lands nothing", async () => {
   const user = userEvent.setup()
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
-  await openFromPalette(user, "Land all approved")
-  await user.click(within(await screen.findByRole("dialog", { name: "Land all approved" })).getByRole("button", { name: "Cancel" }))
+  await user.click(within(await openDialog(user)).getByRole("button", { name: "Cancel" }))
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Land all approved" })).toBeNull())
   expect(posts).toHaveLength(0)
 })
