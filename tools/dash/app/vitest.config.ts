@@ -10,6 +10,9 @@ export default mergeConfig(
       environment: "jsdom",
       setupFiles: ["./src/test/setup.ts"],
       css: false,
+      // every screen test draws the whole shell (rail, search) and types through user-event: a few
+      // seconds each, which a two-core CI runner or a loaded box can push past vitest's 5 s default
+      testTimeout: 20000,
     },
   })
 )

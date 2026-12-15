@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
@@ -168,6 +168,36 @@ test("the keyboard moves the selection with J and K, Enter goes into the detail 
   expect(detail()).toHaveFocus()
   await user.keyboard("{Escape}")
   await waitFor(() => expect(rowOf("Sign-in remembers the last workspace")).toHaveFocus())
+})
+
+test("j and k leave the list alone while the search is open, wherever the key lands", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(rowOf("Sign-in remembers the last workspace"))
+  await user.click(screen.getByRole("button", { name: /Search or do/ }))
+  await screen.findByRole("combobox", { name: /Search pages/ })
+  // a key from the page behind the open dialog, as a click outside its field leaves it
+  fireEvent.keyDown(document.body, { key: "j" })
+  expect(rowOf("Sign-in remembers the last workspace")).toHaveAttribute("aria-selected", "true")
+  await user.keyboard("{Escape}")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.keyDown(document.body, { key: "j" })
+  expect(rowOf("Dark mode for the settings page")).toHaveAttribute("aria-selected", "true")
+})
+
+test("the search for a product's name lists its groups in order, the product first and done items after open ones", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: /Search or do/ }))
+  await user.type(await screen.findByRole("combobox", { name: /Search pages/ }), "widget")
+  const dialog = screen.getByRole("dialog")
+  await waitFor(() => expect(within(dialog).getAllByRole("option").some((o) => o.textContent?.startsWith("b2 "))).toBe(true))
+  const groups = [...dialog.querySelectorAll("[data-slot=command-group-label]")].map((g) => g.textContent)
+  expect(groups.slice(0, 2)).toEqual(["Products", "Items"])
+  const items = within(within(dialog).getByRole("group", { name: "Items" })).getAllByRole("option").map((o) => o.textContent)
+  expect(items).toEqual(["b1 Sign-in remembers the last workspace", "b3 Dark mode for the settings page", "b2 Export the report as CSV"])
+  await user.keyboard("{Escape}{Escape}")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 })
 
 test("reading, not answering, unreadable and empty each say so; never an empty backlog", async () => {

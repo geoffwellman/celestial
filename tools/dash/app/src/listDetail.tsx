@@ -1,10 +1,10 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react"
+import { keysAreTaken } from "./shortcuts"
 
 // The keys of every list on the screens: J and K move the selection to the
-// next or previous row, and the list keeps focus where it was. Typing keeps
-// its letters, and a key pressed outside the screen is not ours.
-const TYPING = "input, textarea, select, [contenteditable], [role=combobox], [data-slot=select-content]"
+// next or previous row, and the list keeps focus where it was. Typing and an
+// open dialog keep their letters, and a key pressed outside the screen is not ours.
 
 export function useListKeys({
   root,
@@ -26,7 +26,7 @@ export function useListKeys({
       if (event.key !== "j" && event.key !== "k") return
       if (event.altKey || event.ctrlKey || event.metaKey) return
       const target = event.target as HTMLElement | null
-      if (target?.closest(TYPING) || !root.current) return
+      if (keysAreTaken(target) || !root.current) return
       if (target !== document.body && !root.current.contains(target)) return
       const { values, value, select } = latest.current
       if (!values.length) return

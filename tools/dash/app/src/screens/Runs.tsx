@@ -449,6 +449,12 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
   )
 }
 
+// "3 min ago", "just now": how long since a run started or last moved
+const since = (at: string) => {
+  const a = ago(at)
+  return a === "just now" ? a : `${a} ago`
+}
+
 function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: boolean }) {
   const feed = useRun(r)
   const run = feed.data
@@ -821,6 +827,9 @@ function RunList({ ws, r }: { ws: string; r: RunRef | null }) {
                   </b>
                   <span className="meta">
                     {ws === "all" ? `${run.product} (${run.ws})` : run.product} · {STATUS_WORD[run.status] ?? run.status} · {usd(run.cost_usd)}
+                  </span>
+                  <span className="meta">
+                    {[run.created_at && `started ${since(run.created_at)}`, run.updated_at && `updated ${since(run.updated_at)}`].filter(Boolean).join(" · ")}
                   </span>
                   <span className="meta">{run.said}</span>
                 </>

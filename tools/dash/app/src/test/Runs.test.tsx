@@ -69,8 +69,10 @@ test("the list shows each product's runs as the feed orders them, live first, an
   const table = await openList()
   expect(asked).toContain("/api/v2/runs?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Runs")
-  // each row as drawn: the run and its ask, then product, state and cost, then what it is doing
-  const rows = within(table).getAllByRole("option").map((o) => [...o.querySelectorAll("b, .meta")].map((e) => e.textContent))
+  // each row as drawn: the run and its ask, then product, state and cost, when it started and last moved, then what it is doing
+  const lines = within(table).getAllByRole("option").map((o) => [...o.querySelectorAll("b, .meta")].map((e) => e.textContent))
+  for (const row of lines) expect(row[2]).toMatch(/^started .+ ago · updated (.+ ago|just now)$/)
+  const rows = lines.map((row) => row.filter((_, i) => i !== 2))
   expect(rows).toEqual([
     ["261208-090000-a1b2 · Export the report as CSV", "widget (alpha) · running · $1.12", "running, review is running (round 2)"],
     ["261208-091000-c3d4 · Add a dark mode", "widget (alpha) · waiting on you · $1.12", "waiting on the owner's decision card 1765001"],

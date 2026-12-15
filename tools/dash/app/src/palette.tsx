@@ -9,11 +9,12 @@ import {
   CommandSeparator,
   type CommandData,
 } from "@ui-sdk/react/command"
+import { fuzzyScore } from "@ui-sdk/core/text-match"
 import { Dialog, DialogBackdrop, DialogContent, DialogShortcut, DialogTitle, DialogTrigger } from "@ui-sdk/react/dialog"
 import { useMemo, useState } from "react"
 import type { Home } from "./api"
 import type { BacklogFeed } from "./backlog"
-import { itemKey } from "./backlog"
+import { DONE_STATUSES, itemKey } from "./backlog"
 import { SCREENS, hrefFor, navigate } from "./router"
 import { usePoll } from "./runs"
 
@@ -22,6 +23,23 @@ const KEYWORDS: Record<string, string[]> = {
   "/": ["home", "factory"],
   "/decisions": ["inbox", "decisions", "needs you"],
   "/risk": ["risk checkpoint", "checkpoint"],
+}
+
+// THE ORDER OF THE RESULTS: the groups keep their order whatever matches best (pages, actions,
+// products, then items, PRs and agents), open items come before done ones, and within that the
+// best match is first. Each kind gets its own band of scores, so a group's best match never lifts
+// it above an earlier group. In the long lists (items, PRs, agents) letters scattered through a
+// title are noise: they need the typed text as written.
+const BAND: Record<string, number> = { page: 10, action: 8, product: 6, item: 4, pr: 2, agent: 0 }
+const SCATTERED = 0.6
+export function rank(closed: ReadonlySet<string>) {
+  return ({ value, label, keywords }: { value: string; label: string; keywords?: string[] }, query: string) => {
+    const kind = value.slice(0, value.indexOf(":"))
+    let best = fuzzyScore(label, query)
+    for (const word of keywords ?? []) best = Math.max(best, fuzzyScore(word, query) * 0.95)
+    if (best <= 0 || (BAND[kind] < BAND.product && best < SCATTERED)) return 0
+    return (BAND[kind] ?? 0) + (closed.has(value) ? 0 : 1) + best
+  }
 }
 
 // Runs the palette's value for the page it is in: `page:<path>`, `product:<ws>/<name>`,
@@ -67,6 +85,11 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
   const [open, setOpen] = useState(false)
   const backlog = usePoll<BacklogFeed>(open ? `/api/v2/backlog?${new URLSearchParams({ ws })}` : null, 60000)
 
+  const closed = useMemo(
+    () => new Set((backlog.data?.items ?? []).filter((i) => DONE_STATUSES.includes(i.status)).map((i) => `item:${itemKey(i)}`)),
+    [backlog.data],
+  )
+  const filter = useMemo(() => rank(closed), [closed])
   const data = useMemo<CommandData>(() => {
     const pages = SCREENS.map((s) => ({ value: `page:${s.path}`, label: s.label, keywords: KEYWORDS[s.path] }))
     const products = (home?.products ?? []).map((p) => ({
@@ -114,6 +137,7 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
         <DialogTitle className="vh">Search and actions</DialogTitle>
         <Command
           items={data}
+          filter={filter}
           onAction={(value) => {
             setOpen(false)
             run(value, ws)

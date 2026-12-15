@@ -13,15 +13,17 @@ export const GO_KEYS: Record<string, string> = {
 }
 
 const WAIT_MS = 1000
-const TYPING = "input, textarea, select, [contenteditable], [role=combobox]"
+// a field being typed in, a select's or combobox's open popup, or any open dialog keeps its letters
+const TYPING = "input, textarea, select, [contenteditable], [role=combobox], [data-slot=select-content], [data-slot=combobox-content]"
+export const keysAreTaken = (target: EventTarget | null) =>
+  !!(target as HTMLElement | null)?.closest?.(TYPING) || !!document.querySelector("[role=dialog], [role=alertdialog]")
 
 export function useGoKeys(ws: string) {
   const armed = useRef(0)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey) return
-      const target = event.target as HTMLElement | null
-      if (target?.closest(TYPING) || document.querySelector("[role=dialog]")) return
+      if (keysAreTaken(event.target)) return
       if (event.key === "g") {
         armed.current = Date.now()
         return

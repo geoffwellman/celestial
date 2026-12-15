@@ -547,6 +547,62 @@ SH
   _da_down
 }
 
+# The Runs count is the runs not done, read through `cel pipeline run list`
+# as the Runs screen reads them; a workspace whose runs could not be read yet
+# is null, never 0.
+test_dash_app_shell_feed_runs_count_is_the_runs_not_done_and_null_when_unread() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local out i
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2 $3" in
+  "pipeline run list")
+    [ -f "${0%/*}/runs-fail" ] && exit 2
+    printf '%s' '[{"product":"widget","id":"r1","status":"running"},{"product":"widget","id":"r2","status":"waiting"},{"product":"widget","id":"r3","status":"done"}]'
+    exit 0 ;;
+  "pipeline validate --json") printf '[]'; exit 0 ;;
+esac
+printf '[]'
+SH
+  touch "$T/bin/runs-fail"
+  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  ask; sleep 1; ask
+  assert_eq "$(j '.counts.runs')" null || { echo "unread runs counted as $(j '.counts.runs')"; _da_down; return 1; }
+  rm -f "$T/bin/runs-fail"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.runs')" != null ] && break; done
+  assert_eq "$(j '.counts.runs')" 2 || { echo "$out"; _da_down; return 1; }
+  _da_down
+}
+
+# The Risk count is the calls with no label yet, the ones the Risk screen's
+# Unlabelled filter lists; a product whose record cannot be read is null,
+# never 0.
+test_dash_app_shell_feed_risk_count_is_the_unlabelled_calls_and_null_when_unread() {
+  export CEL_DASH_FEED_TTL_MS=300
+  _da_boot
+  local out i d="$T/alpha/.cel/checkpoint" at
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  at="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ)"
+  call() { # <pr>
+    jq -nc --argjson pr "$1" --arg at "$at" --arg h "$(printf '%040d' "$1")" \
+      '{kind: "call", id: "widget#\($pr)@\($h)", at: $at, repo: "widget", pr: $pr, head: $h, call: "land", score: 10,
+        floors: [], points: [], process: [], reasons: [], rules: "r1", mode: "record", via: "land", by: "widget-orch"}'
+  }
+  mkdir -p "$d/widget.jsonl"
+  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  ask
+  assert_eq "$(j '.counts.risk')" null || { echo "an unreadable record counted as $(j '.counts.risk')"; _da_down; return 1; }
+  rmdir "$d/widget.jsonl"
+  { call 1; jq -nc --arg h "$(printf '%040d' 1)" '{kind: "label", id: "widget#1@\($h)", label: "land", by: "geoff"}'; call 2; call 3; } > "$d/widget.jsonl"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.risk')" != null ] && break; done
+  assert_eq "$(j '.counts.risk')" 2 || { echo "$out"; _da_down; return 1; }
+  _da_down
+}
+
 # THE RUNS SCREEN'S FEEDS, on runs made through the real `cel pipeline`
 # (tests/lib/pipeline-sample-run.sh) and read back through it by the real
 # server: each run where the CLI says it is, a halted run's card, and a run
