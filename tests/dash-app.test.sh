@@ -92,6 +92,43 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_down
 }
 
+# A key that never reaches the page leaves nothing in keyboard-focus mode, and each focus read
+# then fails for that reason alone. The walk presses Tab again until the focused element matches
+# :focus-visible: here the first press is dropped, so the second is the press the focus reads follow.
+test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-drawer CONTRAST_DROP_KEYS=1 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-drawer; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, keyboard, focusFails: ((.focus.fails // []) | length), measured: ((.focus.n // 0) > 0)}' "$T/k.json")"
+      assert_eq "$got" '{"error":null,"keyboard":2,"focusFails":0,"measured":true}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
+# When no key reaches the page through three presses, the walk refuses each view with
+# "keyboard mode not set": it never reports those focus reads as focus failures.
+test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=risk,risk-drawer CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
+  assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in risk risk-drawer; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, focusFails: ((.focus.fails // []) | length), measured: (.focus != null)}' "$T/k.json")"
+      assert_eq "$got" '{"error":"keyboard mode not set","focusFails":0,"measured":false}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
 # The Skills list and its open skill's pane at 1365x768, scrolled: the pane has its own
 # opaque surface and sits beside the list, never over it. The harness reads both boxes in
 # a real browser; jsdom has no layout to measure.

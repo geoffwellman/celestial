@@ -5,6 +5,7 @@
 //   node dash-app-contrast.mjs <base-url> <fixture-dir> [shot-dir]
 // CONTRAST_ONLY=<view>[,<view>] measures just those views (the shell suite uses
 // it to check one view's layout without the whole pass).
+// CONTRAST_DROP_KEYS=<n> drops the first n Tab presses of each view, so the page never sees them (the lost-key case the shell suite drives).
 //
 // The page is served by the real dash server; every /api/ request it makes is
 // answered from <fixture-dir>/<name>.json (as tests/lib/dash-app-browser.mjs
@@ -16,7 +17,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findChrome, launchChrome } from './dash-browser.mjs';
-import { measure } from './dash-contrast.mjs';
+import { keyboardMode, measure } from './dash-contrast.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,6 +61,8 @@ const skillsOpen = (width, height) => ({ view: `skills-open-${width}`, path: '/s
 const RENDER_HOOK = `(() => { window.__feedAt = null; window.__rowsAt = null; const f = window.fetch.bind(window); window.fetch = (input, init) => f(input, init).then((r) => { if (String(input).endsWith('/api/v2/skills') && window.__feedAt === null) r.clone().json().then(() => { window.__feedAt = performance.now(); }); return r; }); let n = 0; const look = () => { if (document.querySelector('.sk-list .sk-open')) requestAnimationFrame(() => { window.__rowsAt = performance.now(); }); else if (++n < 6000) requestAnimationFrame(look); }; document.addEventListener('DOMContentLoaded', look); })()`;
 // CONTRAST_ONLY names the views to measure; unset, every view is measured
 const ONLY = process.env.CONTRAST_ONLY ? process.env.CONTRAST_ONLY.split(',') : null;
+// CONTRAST_DROP_KEYS=<n>: the first n Tab presses of each view are not sent, so the page never sees them (the shell suite's lost-key case)
+const DROP_KEYS = Number(process.env.CONTRAST_DROP_KEYS || 0);
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
   { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=products-h] tbody tr')` },
@@ -137,8 +140,10 @@ const main = async () => {
     const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(`!!(${expr})`)) return true; await sleep(100); } return false; };
     const fit = async (height, width = WIDTH) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     // a real key sets the keyboard modality, so each focus the measure makes
-    // matches :focus-visible as it would from Tab
+    // matches :focus-visible as it would from Tab; a dropped press never reaches the page
+    let dropped = 0;
     const tab = async () => {
+      if (dropped < DROP_KEYS) { dropped += 1; return; }
       await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     };
@@ -164,8 +169,11 @@ const main = async () => {
           const r = await send('Page.captureScreenshot', { format: 'png' });
           writeFileSync(join(shotDir, `app-${v.view}-${scheme}.png`), Buffer.from(r.result.data, 'base64'));
         }
-        await tab();
-        out.views.push({ view: v.view, scheme, render, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
+        // the focus reads need keyboard-focus modality: presses Tab until the focused element matches :focus-visible, or the view is refused
+        dropped = 0;
+        const presses = await keyboardMode(ev, tab);
+        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
+        else out.views.push({ view: v.view, scheme, error: 'keyboard mode not set' });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');
       }

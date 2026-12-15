@@ -1,0 +1,2 @@
+### Fixed
+- The dashboard contrast check no longer reports dozens of focus failures on a screen when its Tab key never reached the page. Focus is only read once the page is in keyboard-focus mode: the check presses Tab again until the focused element shows its keyboard outline, and refuses the screen with "keyboard mode not set" if the page never gets there, rather than failing every control (b141).

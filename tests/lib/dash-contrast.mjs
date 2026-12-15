@@ -10,7 +10,8 @@
 //             box is what shows it is one), and a button whenever it draws
 //             a box (all four borders, or a fill of its own); a tab, an
 //             option or a segment is told by its text, and its state below
-//   focus     each focusable element focused from the keyboard: its outline,
+//   focus     each focusable element focused from the keyboard (keyboardMode
+//             first): its outline,
 //             ring or changed border against what is around it, 3:1; none
 //             visible is a failure
 //   states    each selected, checked, pressed or current element against a
@@ -265,3 +266,22 @@ function inPage({ scope, text, nonText }) {
 }
 
 export const measure = (ev, { scope = null } = {}) => ev(`(${inPage})(${JSON.stringify({ scope, text: TEXT, nonText: NON_TEXT })})`);
+
+// Keyboard-focus modality. A script focus takes the :focus-visible state of
+// the element focused before it, and only a key sets that state: a pointer
+// press does not. measure() reads focus as a keyboard user sees it, so the
+// focus reads are taken only once the focused element matches :focus-visible.
+// keyboardMode presses (press()) until it does, at most `tries` times, and
+// gives the number of presses it took. 0 means the page never got keyboard
+// mode, and the caller refuses the view rather than read focus.
+const inKeyboardMode = () => {
+  const a = document.activeElement;
+  return !!a && a !== document.body && a.matches(':focus-visible');
+};
+export const keyboardMode = async (ev, press, { tries = 3 } = {}) => {
+  for (let n = 1; n <= tries; n += 1) {
+    await press();
+    if (await ev(`(${inKeyboardMode})()`)) return n;
+  }
+  return 0;
+};
