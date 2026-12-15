@@ -514,8 +514,8 @@ test_run_a_daytona_sandbox_on_a_snapshot_that_is_not_the_default_names_the_defau
   local sandbox_image="cel-agent-$(printf 'c%.0s' $(seq 64))" old="cel-agent-$(printf 'a%.0s' $(seq 64))" why
   why="$(_run_sandbox_image_mismatch '{"id":"sbx1","provider_image":"'"$old"'","api":"v0"}')" \
     || { echo "a sandbox on the older snapshot was not refused"; return 1; }
-  assert_contains "$why" "runs image $old, not $sandbox_image, which is the default now"
-  assert_contains "$why" "a refresh or push moves the default"
+  assert_contains "$why" "runs image $old, not $sandbox_image, the image asked for"
+  assert_contains "$why" "a step asks for the default, which a refresh or push moves"
   return 0
 }
 

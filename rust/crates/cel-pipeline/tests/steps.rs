@@ -1422,7 +1422,7 @@ fn a_step_on_daytona_with_no_snapshot_registered_says_so_and_one_whose_snapshot_
     assert_eq!(hands.launched[0].image, None);
     assert!(
         did.iter()
-            .any(|d| d.contains("from Daytona's default snapshot: none is registered")),
+            .any(|d| d.contains("from Daytona's default agent image: none is registered")),
         "{did:?}"
     );
     assert!(started(&run)[0].get("image").is_none());

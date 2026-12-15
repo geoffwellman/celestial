@@ -2045,9 +2045,10 @@ _run_sandbox_image_mismatch() { # <status json>
   [ "$have" != "$sandbox_image" ] || return 1
   want="${sandbox_image#sha256:}"
   if [ -n "$have" ] && [ "${sandbox_image#sha256:}" = "$sandbox_image" ]; then
-    # a snapshot's name, said whole: the step starts from the default, so this
-    # sandbox's snapshot is not the default now, and what moves it is said
-    printf 'its provider says sandbox %s runs image %s, not %s, which is the default now (a refresh or push moves the default)' "$(jq -r .id <<<"$1")" "$have" "$sandbox_image"
+    # a snapshot's name, said whole. A step asks for the default, so a sandbox
+    # made before a refresh or push moved it runs an older one: said, as is
+    # what moves it, without claiming the name asked for was a step's
+    printf 'its provider says sandbox %s runs image %s, not %s, the image asked for (a step asks for the default, which a refresh or push moves)' "$(jq -r .id <<<"$1")" "$have" "$sandbox_image"
   elif [ -n "$have" ]; then
     have="${have#sha256:}"
     printf 'its provider says sandbox %s runs image %s, not %s' "$(jq -r .id <<<"$1")" "${have:0:12}" "${want:0:12}"

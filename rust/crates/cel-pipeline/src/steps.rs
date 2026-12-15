@@ -1318,7 +1318,7 @@ fn start(
                             );
                             (Some(img), from)
                         }
-                        Ok(None) => (None, " from Daytona's default snapshot: none is registered (cel sandbox image push --provider daytona)".to_string()),
+                        Ok(None) => (None, " from Daytona's default agent image: none is registered (cel sandbox image push --provider daytona)".to_string()),
                         Err(e) => {
                             return fail(said, format!("its Daytona agent snapshot could not be read: {e}"))
                         }
