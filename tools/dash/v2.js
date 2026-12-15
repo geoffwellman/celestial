@@ -3,9 +3,9 @@
 // THE REFRESH RULE, PAGE-WIDE. A refresh every few seconds must never destroy
 // what the owner is doing: open details, typed text, an armed button, an open
 // drawer or palette. So nothing here rebuilds an element the owner can type
-// in. Card bodies repaint only when their own HTML changed; the drawer's message box and the palette input are static elements that no
-// render touches; and the decisions panel (decisions.js) snapshots and
-// restores its own cards.
+// in. Card bodies repaint only when their own HTML changed; the drawer's message
+// box and the palette input are static elements that no render touches; and the
+// decisions panel (decisions.js) snapshots and restores its own cards.
 'use strict';
 // A restart makes a new control token. A refusal marked x-cel-refusal: token is
 // sent before anything ran, so the same request goes once more with the token
