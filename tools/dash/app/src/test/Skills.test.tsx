@@ -83,7 +83,7 @@ const pathOf = (name: string) => `/home/alpha/.omp/agent/managed-skills/${name}/
 test("the Skills screen is reached from the search and loads the list feed", async () => {
   history.replaceState(null, "", "/")
   render(<App />)
-  await screen.findByRole("region", { name: "Products" })
+  await screen.findByRole("region", { name: "Products in the rail" })
   await openFromPalette(userEvent.setup(), "Skills")
   expect(asked).toContain("/api/v2/skills")
   expect(location.pathname).toBe("/skills")

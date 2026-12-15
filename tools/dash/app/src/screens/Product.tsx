@@ -99,13 +99,22 @@ function Overview({ row, home }: { row: ProductRow; home: Home }) {
 }
 
 function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
-  const prs = home.prs.filter((p) => p.ws === row.ws && p.product === row.name)
+  const { query, ws } = useLocation()
+  const show = query.get("show")
+  const all = home.prs.filter((p) => p.ws === row.ws && p.product === row.name)
+  // `?show=approved` or `?show=stuck`: what a Home card shows, and the way back to every PR
+  const prs = show === "approved" ? all.filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING") : show === "stuck" ? all.filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED") : all
   const partial = home.unavailable.some((u) => u === "prs" || u.startsWith("prs:"))
   const reading = home.loading.some((u) => u === "prs" || u.startsWith("prs:"))
   return (
     <>
       {partial && <p role="status" className="notice">Some PR lists could not be read, so this product's PRs may be incomplete.</p>}
       {reading && <p role="status" className="meta">Reading the PR lists.</p>}
+      {(show === "approved" || show === "stuck") && (
+        <p className="meta">
+          Showing only the {show === "approved" ? "approved" : "stuck"} PRs. <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(row), tab: "pulls" })}>Show every PR</Link>
+        </p>
+      )}
       {prs.length ? (
         <table aria-label="Pull requests">
           <thead>
@@ -133,7 +142,7 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
           </tbody>
         </table>
       ) : (
-        !partial && !reading && <p className="empty">No open PRs for {row.name}.</p>
+        !partial && !reading && <p className="empty">{all.length ? `None of ${row.name}'s open PRs match.` : `No open PRs for ${row.name}.`}</p>
       )}
     </>
   )

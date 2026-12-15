@@ -1,14 +1,16 @@
 import { Button } from "@ui-sdk/react/button"
-import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control"
-import { useState } from "react"
-import type { Agent, Feed, Home as HomeData, Product, PullRequest, UsageAccount, UsageReading } from "../api"
-import { LONG_LIVED, ago, age, clock, plural, resetAt, timeLeft } from "../format"
-import { Link, hrefFor } from "../router"
+import { useState, type ReactNode } from "react"
+import { useAccounts } from "../accounts"
+import { sendControl, type Feed, type PullRequest } from "../api"
+import { productKey } from "../backlog"
+import { useDecisions } from "../decisions"
+import { age, ago, clock, plural } from "../format"
+import { LandAll } from "../landAll"
+import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor } from "../router"
+import { runKey, useRuns } from "../runs"
+import type { ShellData } from "../shell"
+import { KIND_WORD, useSince } from "../since"
+import { Account, ReadingLine } from "../usageAccount"
 
 const SOURCE: Record<string, string> = {
   agents: "the agent roster",
@@ -20,33 +22,7 @@ const SOURCE: Record<string, string> = {
 }
 const sourceName = (s: string) => (s.startsWith("prs:") ? `open PRs of ${s.slice(4)}` : SOURCE[s] ?? s)
 
-const REVIEW: Record<string, string> = {
-  APPROVED: "approved",
-  CHANGES_REQUESTED: "changes requested",
-  REVIEW_REQUIRED: "awaiting review",
-}
-
-// A source still being read, or one that failed, is unknown: never drawn as
-// zero, none or "No ...".
-const pending = (d: HomeData, name: string) => d.loading.includes(name) || d.unavailable.includes(name)
-const rosterKnown = (d: HomeData) => !pending(d, "agents")
-const unreadRepos = (d: HomeData, repos: string[]) =>
-  pending(d, "prs") ? repos : repos.filter((r) => pending(d, `prs:${r}`))
-const prGaps = (d: HomeData) =>
-  pending(d, "prs") ? ["every repo"] : [...d.loading, ...d.unavailable].filter((n) => n.startsWith("prs:")).map((n) => n.slice(4))
-const reading = (d: HomeData, name: string) => d.loading.includes(name)
-
-function Status({ status }: { status: string }) {
-  return (
-    <span className="status" data-status={status}>
-      {status}
-    </span>
-  )
-}
-
-const shortModel = (m: string | null | undefined) => (m ? m.split("/").pop() : "")
-
-function Notice({ feed }: { feed: Feed }) {
+function Notice({ feed, lines: more }: { feed: Feed; lines: string[] }) {
   const d = feed.data
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
@@ -56,6 +32,7 @@ function Notice({ feed }: { feed: Feed }) {
     if (plain.length) lines.push(`Unavailable: ${plain.map(sourceName).join(", ")}. Shown as unknown, not as none.`)
     for (const s of d.unavailable.filter((x) => d.reasons?.[x])) lines.push(`Unavailable: ${sourceName(s)}, ${d.reasons![s]}.`)
   }
+  lines.push(...more)
   return (
     <div role="status" className="notice">
       {lines.map((l) => (
@@ -65,416 +42,262 @@ function Notice({ feed }: { feed: Feed }) {
   )
 }
 
-function Stats({ d, ws }: { d: HomeData; ws: string }) {
-  const working = d.agents.filter((a) => a.status === "working").length
-  const blocked = d.agents.filter((a) => a.status === "blocked").length
-  const long = d.agents.filter((a) => LONG_LIVED.has(a.role)).length
-  const approved = d.prs.filter((p) => p.review === "APPROVED").length
-  const changes = d.prs.filter((p) => p.review === "CHANGES_REQUESTED").length
-  const conflicting = d.prs.filter((p) => p.mergeable === "CONFLICTING").length
-  const roster = rosterKnown(d)
-  const prsKnown = !pending(d, "prs")
-  const prsGaps = prsKnown ? prGaps(d) : []
-  const u = d.usage
-  return (
-    <section className="stats" aria-label="Summary">
-      <div className="stat">
-        <h2>Needs you</h2>
-        <p className="big">{d.needsYou ? d.needsYou.total : "?"}</p>
-        <p>
-          {d.needsYou
-            ? d.needsYou.total
-              ? `${d.needsYou.urgent ? `${d.needsYou.urgent} urgent, ` : ""}across ${plural(d.needsYou.by.length, "workspace")}`
-              : "Nothing is waiting on you"
-            : "Decisions could not be read"}
-        </p>
-        <Button render={<Link href={hrefFor("/decisions", ws)} />}>See what needs you</Button>
-      </div>
-      <div className="stat">
-        <h2>Agents running</h2>
-        <p className="big">{roster ? d.agents.length : "?"}</p>
-        <p>
-          {roster
-            ? `${working} working${blocked ? `, ${blocked} blocked` : ""}. ${long} long-lived, ${d.agents.length - long} short-lived`
-            : reading(d, "agents")
-              ? "Reading the agent roster"
-              : "The agent roster could not be read"}
-        </p>
-      </div>
-      <div className="stat">
-        <h2>Open PRs</h2>
-        <p className="big">{!prsKnown ? "?" : prsGaps.length ? (d.prs.length ? `${d.prs.length}+` : "?") : d.prs.length}</p>
-        <p>
-          {!prsKnown
-            ? reading(d, "prs")
-              ? "Reading the PR lists"
-              : "The PR lists could not be read"
-            : `${approved} approved, ${changes} with changes requested${conflicting ? `, ${conflicting} conflicting` : ""}${prsGaps.length ? `. Unknown for ${prsGaps.join(", ")}` : ""}`}
-        </p>
-      </div>
-      <div className="stat">
-        <h2>Usage</h2>
-        <p className="big">{u ? u.summary.at_risk.length : "?"}</p>
-        <p>
-          {u
-            ? `${u.summary.at_risk.length === 1 ? "window" : "windows"} at risk. Orchestrators on ${u.summary.orch.serving} of ${plural(u.summary.orch.of, "Claude account")}`
-            : d.loading.includes("usage")
-              ? "Reading cel quota"
-              : "cel quota could not be read"}
-        </p>
-      </div>
-    </section>
-  )
-}
+const SHOWN = 5
 
-function PrStrip({ prs }: { prs: PullRequest[] }) {
-  if (!prs.length) return null
+// One card: its heading, the link to the page it is about, and its rows. `more` says how many rows are not shown.
+function Card({ id, title, see, children, more }: { id: string; title: string; see?: { href: string; label: string }; children: ReactNode; more?: number }) {
   return (
-    <span className="strip" aria-hidden="true">
-      {prs.slice(0, 12).map((p) => (
-        <span key={`${p.repo}#${p.number}`} data-review={p.draft ? "draft" : p.review} />
-      ))}
-    </span>
-  )
-}
-
-function Products({ d }: { d: HomeData }) {
-  const prsOf = (p: Product) => d.prs.filter((x) => x.ws === p.ws && p.repos.includes(x.repo))
-  const roster = rosterKnown(d)
-  return (
-    <section className="panel" aria-labelledby="products-h">
-      <header>
-        <h2 id="products-h">Products</h2>
-        <p>Each product's agent, everything else running for it, and its open PRs</p>
+    <section className="card home-card" aria-labelledby={`${id}-h`}>
+      <header className="card-head">
+        <h2 id={`${id}-h`}>{title}</h2>
+        {see && (
+          <Link className="next" href={see.href}>
+            {see.label}
+          </Link>
+        )}
       </header>
-      {d.products.length ? (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Product</th>
-              <th scope="col">Product agent</th>
-              <th scope="col">Agents</th>
-              <th scope="col">Open PRs</th>
-              <th scope="col" className="num">Worktrees</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.products.map((p) => {
-              return (
-                <tr key={`${p.ws}/${p.name}`}>
-                  <th scope="row">
-                    <span className="name">{p.name}</span>
-                    <span className="meta">
-                      {p.ws}
-                      {p.repos.length && p.repos.join() !== p.name ? `, ${p.repos.join(", ")}` : ""}
-                    </span>
-                  </th>
-                  <td>
-                    {p.agent ? (
-                      <>
-                        <Status status={roster ? p.agent.status : "unknown"} />
-                        <span className="meta">
-                          {[shortModel(p.agent.model), p.agent.unread ? `${p.agent.unread} unread` : ""].filter(Boolean).join(", ")}
-                        </span>
-                      </>
-                    ) : roster ? (
-                      <span className="meta">none</span>
-                    ) : (
-                      <Status status="unknown" />
-                    )}
-                  </td>
-                  <td>
-                    {roster ? p.agents.total : "?"}
-                    {roster && p.agents.working > 0 && <span className="meta">{p.agents.working} working</span>}
-                  </td>
-                  <td>
-                    <PrStrip prs={prsOf(p)} />
-                    {unreadRepos(d, p.repos).length
-                      ? p.prs.open
-                        ? `${p.prs.open}+ open, unknown for ${unreadRepos(d, p.repos).join(", ")}`
-                        : "unknown"
-                      : p.prs.open
-                        ? `${p.prs.open} open${p.prs.approved ? `, ${p.prs.approved} approved` : ""}${p.prs.changes ? `, ${p.prs.changes} changes` : ""}`
-                        : "none"}
-                  </td>
-                  <td className="num">{p.worktrees ?? "?"}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      ) : (
-        <p className="empty">No products in this workspace's workspace.yaml.</p>
-      )}
-    </section>
-  )
-}
-
-const TAG: Record<string, string> = { orch: "orchestrators", workers: "workers", "not orch": "not for orchestrators" }
-const QUIET = new Set(["", "ok", "enabled"])
-
-// The reading's time and state, as cel quota gives them: nothing is said that
-// the reading does not say.
-function ReadingLine({ r }: { r: UsageReading | null | undefined }) {
-  if (!r || r.at === null) {
-    return <p className="reading">{["No reading yet", r?.refreshing ? "a read is running" : ""].filter(Boolean).join(", ")}</p>
-  }
-  const secs = (Date.now() - new Date(r.at).getTime()) / 1000
-  const said = [
-    secs < 90 ? "Read just now" : `Read ${age(secs)} ago`,
-    r.refreshing ? "a read is running" : "",
-    r.failed ? `the last read failed (${r.failed.why})` : "",
-  ]
-  return <p className="reading">{said.filter(Boolean).join(", ")}</p>
-}
-
-function Account({ a }: { a: UsageAccount }) {
-  const failed = a.state === "unreadable" || a.state === "needs_login"
-  const lastGood = a.windows.flatMap((w) => (w.read_at ? [w.read_at] : [])).sort().pop()
-  return (
-    <li className="account" data-at-risk={a.at_risk || undefined}>
-      <p className="who">
-        <span className="name">{a.who}</span>
-        <span className="meta">
-          {[a.tags.map((t) => TAG[t] ?? t).join(", "), QUIET.has(a.state) ? "" : a.reason || a.state].filter(Boolean).join(". ")}
-        </span>
-      </p>
-      {failed && (
-        <p className="refresh-failed">
-          {lastGood
-            ? `Refresh failed. The windows are the last good reading, read ${resetAt(lastGood)} (${ago(lastGood)} ago).`
-            : "Refresh failed. There is no good reading to keep."}
+      <ul className="rows">{children}</ul>
+      {more ? (
+        <p className="meta">
+          and {more} more{see ? <>: <Link href={see.href}>{see.label}</Link></> : ""}
         </p>
-      )}
-      {a.windows.map((w) => (
-        <Meter key={`${w.name}/${w.scope ?? ""}`} value={w.used_pct} data-level={w.level}>
-          <MeterLabel>
-            <span className="vh">{a.who}</span> {w.label}
-          </MeterLabel>
-          <MeterValue />
-          <MeterTrack>
-            <MeterIndicator />
-          </MeterTrack>
-          {w.resets && <span className="reset">resets {resetAt(w.resets)}, {timeLeft(w.resets)}</span>}
-          {w.at_risk && <span className="pace">on pace for {w.projected_pct}% before it resets</span>}
-        </Meter>
-      ))}
-      <p className="renewal">{a.renews ? `plan renews ${resetAt(a.renews)}` : "plan renewal not known"}</p>
-    </li>
-  )
-}
-
-function UsagePanel({ d }: { d: HomeData }) {
-  const u = d.usage
-  return (
-    <section className="panel usage" aria-labelledby="usage-h">
-      <header>
-        <h2 id="usage-h">Usage</h2>
-        <p>Subscription windows from cel quota</p>
-      </header>
-      {u ? (
-        <>
-          <ReadingLine r={u.reading} />
-          {u.groups.map((g) => (
-            <div key={g.provider} className="group">
-              <h3>{g.title}</h3>
-              <ul>
-                {g.accounts.map((a) => (
-                  <Account key={a.who} a={a} />
-                ))}
-              </ul>
-            </div>
-          ))}
-          {u.balances.length > 0 && (
-            <div className="group">
-              <h3>Pay as you go</h3>
-              <ul>
-                {u.balances.map((b) => (
-                  <li key={`${b.provider}/${b.workspaces.join()}`} className="balance">
-                    <span>
-                      {b.provider}
-                      {b.workspaces.length ? `, ${b.workspaces.join(", ")}` : ""}
-                    </span>
-                    <span className={b.vetoed ? "warn" : ""}>
-                      {b.remaining == null ? "unknown" : `$${b.remaining.toFixed(2)}`}
-                      {b.vetoed ? ", below its floor" : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </>
-      ) : (
-        <p className="empty">{d.loading.includes("usage") ? "Reading cel quota." : "cel quota could not be read."}</p>
-      )}
+      ) : null}
     </section>
   )
 }
 
-const RANK: Record<string, number> = { blocked: 0, working: 1 }
-const doing = (a: Agent) => {
-  if (a.role === "reviewer" || a.role === "QA") return `${a.title ? `${a.title} ` : ""}(${a.repo}#${a.pr}${a.focus ? `, ${a.focus}` : ""})`
-  if (a.pr) return `${a.branch ?? ""} (${a.repo}#${a.pr})`
-  return a.branch ?? ""
-}
-const roleText = (a: Agent) => (a.role === "lane" ? `lane ${a.lane}` : a.role)
+const prRef = (p: PullRequest) => `${p.repo}#${p.number}`
+// the product page's tab for a PR or an agent, filtered to what the card shows; the PR's own page when its product is not known
+const productHref = (ws: string, p: { ws: string; product: string | null }, tab: string, show?: string) =>
+  p.product ? hrefFor(PRODUCT_PATH, ws, { product: productKey({ ws: p.ws, product: p.product }), tab, ...(show ? { show } : {}) }) : null
 
-function Running({ d }: { d: HomeData }) {
-  const [show, setShow] = useState<string>("all")
-  const rows = d.agents
-    .filter((a) => show === "all" || (show === "long") === LONG_LIVED.has(a.role))
-    .sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2) || a.ws.localeCompare(b.ws) || a.name.localeCompare(b.name))
-  return (
-    <section className="panel" aria-labelledby="running-h">
-      <header>
-        <h2 id="running-h">Running now</h2>
-        <p>Long-lived agents keep running between jobs; short-lived ones exist for one PR</p>
-        <SegmentedControl aria-label="Show agents" value={show} onValueChange={(v) => setShow(v ?? "all")}>
-          <SegmentedControlIndicator />
-          <SegmentedControlItem value="all">All agents</SegmentedControlItem>
-          <SegmentedControlItem value="long">Long-lived</SegmentedControlItem>
-          <SegmentedControlItem value="short">Short-lived</SegmentedControlItem>
-        </SegmentedControl>
-      </header>
-      {rows.length ? (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Agent</th>
-              <th scope="col">Lifespan</th>
-              <th scope="col">Status</th>
-              <th scope="col">Doing</th>
-              <th scope="col">Where</th>
-              <th scope="col">Runtime</th>
-              <th scope="col" className="num">Up</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((a) => (
-              <tr key={a.name}>
-                <th scope="row" title={a.name}>
-                  <span className="name">{a.product ?? a.ws}</span> {roleText(a)}
-                </th>
-                <td>
-                  <span className="lifespan" data-long={LONG_LIVED.has(a.role) || undefined}>
-                    {LONG_LIVED.has(a.role) ? "long-lived" : "short-lived"}
-                  </span>
-                </td>
-                <td>
-                  <Status status={a.status} />
-                </td>
-                <td className="doing">{doing(a) || <span className="meta">-</span>}</td>
-                <td>
-                  {d.box.host}
-                  {a.backend && <span className="meta">{a.backend}</span>}
-                </td>
-                <td>{[a.runtime, shortModel(a.model)].filter(Boolean).join(", ")}</td>
-                <td className="num">{ago(a.since)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="empty">
-          {reading(d, "agents")
-            ? "Reading the agent roster."
-            : !rosterKnown(d)
-              ? "The agent roster could not be read, so who is running is unknown."
-              : "No agent is running here."}
-        </p>
-      )}
-    </section>
+function PrLink({ ws, p, show }: { ws: string; p: PullRequest; show: string }) {
+  const href = productHref(ws, p, "pulls", show)
+  const label = (
+    <>
+      {prRef(p)} {p.title}
+    </>
   )
+  return href ? <Link href={href}>{label}</Link> : <a href={p.url} target="_blank" rel="noreferrer">{label}</a>
 }
 
-function Prs({ d }: { d: HomeData }) {
-  const rows = [...d.prs].sort((a, b) => a.ws.localeCompare(b.ws) || a.repo.localeCompare(b.repo) || b.number - a.number)
-  const gaps = prGaps(d)
-  return (
-    <section className="panel" aria-labelledby="prs-h">
-      <header>
-        <h2 id="prs-h">Open PRs</h2>
-        <p>Approved means approved by the rule that lands it</p>
-      </header>
-      {gaps.length > 0 && (
-        <p className="empty">
-          {pending(d, "prs")
-            ? reading(d, "prs")
-              ? "Reading the PR lists."
-              : "The PR lists could not be read, so open PRs are unknown."
-            : `Open PRs are unknown for ${gaps.join(", ")}: their lists could not be read.`}
-        </p>
-      )}
-      {rows.length ? (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">PR</th>
-              <th scope="col">Product</th>
-              <th scope="col">Review</th>
-              <th scope="col">Branch</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((p) => (
-              <tr key={`${p.ws}/${p.repo}#${p.number}`}>
-                <th scope="row">
-                  <a href={p.url} target="_blank" rel="noreferrer">
-                    {p.repo}#{p.number}
-                  </a>{" "}
-                  {p.title}
-                </th>
-                <td>{p.product ?? p.ws}</td>
-                <td>
-                  <span className="review" data-review={p.review}>
-                    {REVIEW[p.review] ?? p.review.toLowerCase()}
-                  </span>
-                  {p.waiting && p.waiting.length > 0 && <span className="meta">waiting on {p.waiting.join(", ")}</span>}
-                </td>
-                <td>
-                  {[p.draft ? "draft" : "", p.mergeable === "CONFLICTING" ? "conflicts" : ""].filter(Boolean).join(", ") || (
-                    <span className="meta">{p.branch}</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        gaps.length === 0 && <p className="empty">No open PRs.</p>
-      )}
-    </section>
-  )
-}
-
-export function Home({ feed, ws }: { feed: Feed; ws: string }) {
+export function Home({ feed, ws, shell = null }: { feed: Feed; ws: string; shell?: ShellData | null }) {
   const d = feed.data
+  const decisions = useDecisions(ws)
+  const runs = useRuns(ws)
+  const accounts = useAccounts()
+  const since = useSince(ws)
+  const [landing, setLanding] = useState<PullRequest[] | null>(null)
+  const [marked, setMarked] = useState<string | null>(null)
+
+  const asks = (Array.isArray(decisions.data?.items) ? decisions.data.items : []).filter((x) => !x.routine)
+  const landable = (d?.prs ?? []).filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING")
+  const stuckPrs = (d?.prs ?? []).filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")
+  const blocked = (d?.agents ?? []).filter((a) => a.status === "blocked")
+  const runList = Array.isArray(runs.data?.runs) ? runs.data.runs : []
+  const stuckRuns = runList.filter((r) => r.status === "parked" || r.status === "halted")
+  const running = runList.filter((r) => r.status === "running" || r.status === "new")
+  const working = (d?.agents ?? []).filter((a) => a.status === "working")
+  // accounts with a window on pace to run out, or whose reading failed; the summary's own names stand in for one the groups do not list
+  const failed = (a: { state: string }) => a.state === "unreadable" || a.state === "needs_login"
+  const riskAccounts = (d?.usage?.groups ?? []).flatMap((g) => g.accounts).filter((a) => a.at_risk || failed(a))
+  const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskAccounts.some((a) => a.who === u.who))
+  const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
+  const risk = shell?.counts.risk ?? 0
+  const sinceItems = since.data?.items ?? []
+  const seen = since.data && since.data.at !== marked ? sinceItems : []
+
+  // What could not be read is unknown: said, and never drawn as an empty card.
+  const unknown: string[] = []
+  if (decisions.error || decisions.data?.items === null) unknown.push("Decisions could not be read, so what needs you is unknown.")
+  if (runs.error) unknown.push("Runs could not be read, so what is running or stuck may be incomplete.")
+  if (accounts.error) unknown.push("Accounts could not be read, so pools with no usable account are unknown.")
+  if (since.error) unknown.push("What happened since you last looked could not be read.")
+  const settled =
+    !!d && !d.loading.length && !!decisions.data && !decisions.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!since.data
+
+  const cards = {
+    needs: asks.length > 0,
+    land: landable.length > 0,
+    stuck: stuckPrs.length + blocked.length + stuckRuns.length > 0,
+    risk: riskAccounts.length + usage.length + pools.length + risk > 0,
+    running: running.length + working.length > 0,
+    since: seen.length > 0,
+  }
+  const any = Object.values(cards).some(Boolean)
+
+  const markSeen = async () => {
+    const sent = await sendControl("/api/v2/seen")
+    if (sent.ok && since.data) setMarked(since.data.at)
+  }
+
   return (
     <div className="screen home">
       <header className="screen-head">
         <h1 tabIndex={-1}>Home</h1>
         <p>
-          Every product, the agents running for it, its open PRs and what needs you.
+          Only what needs you: what is ready, stuck, at risk and running.
           {d && ` Updated ${clock(d.at)}.`}
         </p>
       </header>
-      <Notice feed={feed} />
+      <Notice feed={feed} lines={unknown} />
       {d ? (
         <>
-          <Stats d={d} ws={ws} />
-          <div className="columns">
-            <div className="stack">
-              <Products d={d} />
-              <Running d={d} />
-              <Prs d={d} />
-            </div>
-            <UsagePanel d={d} />
+          {!any && (
+            <p className="empty">{settled ? "Nothing needs you, nothing is stuck or at risk, and nothing is running." : "Reading the box."}</p>
+          )}
+          <div className="grid home-cards">
+            {cards.needs && (
+              <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/decisions", ws), label: `All ${asks.length} in Inbox` }} more={Math.max(0, asks.length - SHOWN)}>
+                {asks.slice(0, SHOWN).map((a) => (
+                  <li key={a.id}>
+                    <span>
+                      {a.urgent && <b className="urgent">Urgent </b>}
+                      {a.title}
+                      <span className="meta">
+                        {a.workspace}
+                        {a.age_secs != null ? `, asked ${age(a.age_secs)}${a.age_secs < 90 ? "" : " ago"}` : ""}
+                      </span>
+                    </span>
+                    <Button render={<Link href={hrefFor("/decisions", ws, { card: a.id })} />}>
+                      Answer<span className="vh">: {a.title}</span>
+                    </Button>
+                  </li>
+                ))}
+              </Card>
+            )}
+            {cards.land && (
+              <Card id="home-land" title="Ready to land" more={Math.max(0, landable.length - SHOWN)}>
+                {landable.slice(0, SHOWN).map((p) => (
+                  <li key={`${p.ws}/${prRef(p)}`}>
+                    <PrLink ws={ws} p={p} show="approved" />
+                    <Button onClick={() => setLanding([p])}>
+                      Land{" "}
+                      <span className="vh">{prRef(p)}</span>
+                    </Button>
+                  </li>
+                ))}
+                <li>
+                  <Button onClick={() => setLanding(landable)}>Land all {landable.length}</Button>
+                </li>
+              </Card>
+            )}
+            {cards.stuck && (
+              <Card id="home-stuck" title="Stuck" more={Math.max(0, stuckPrs.length + blocked.length + stuckRuns.length - SHOWN)}>
+                {[
+                  ...stuckPrs.map((p) => (
+                    <li key={`pr/${p.ws}/${prRef(p)}`}>
+                      <PrLink ws={ws} p={p} show="stuck" />
+                      <span className="meta">{p.mergeable === "CONFLICTING" ? "conflicts with its base" : "changes requested"}</span>
+                    </li>
+                  )),
+                  ...blocked.map((a) => {
+                    const href = productHref(ws, a, "agents")
+                    return (
+                      <li key={`agent/${a.name}`}>
+                        {href ? <Link href={href}>{a.name}</Link> : a.name}
+                        <span className="meta">blocked</span>
+                      </li>
+                    )
+                  }),
+                  ...stuckRuns.map((r) => (
+                    <li key={`run/${runKey(r)}`}>
+                      <Link href={hrefFor("/runs", ws, { run: runKey(r) })}>
+                        {r.product} run {r.id}
+                      </Link>
+                      <span className="meta">{r.status}{r.said ? `, ${r.said}` : ""}</span>
+                    </li>
+                  )),
+                ].slice(0, SHOWN)}
+              </Card>
+            )}
+            {cards.risk && (
+              <Card id="home-risk" title="At risk" see={{ href: hrefFor("/accounts", ws), label: "Open Accounts" }}>
+                {riskAccounts.length > 0 && (
+                  <li className="risk-usage">
+                    <ReadingLine r={d?.usage?.reading} />
+                    <ul>
+                      {riskAccounts.map((a) => (
+                        <Account key={a.who} a={a} />
+                      ))}
+                    </ul>
+                  </li>
+                )}
+                {usage.map((u) => (
+                  <li key={`${u.who}/${u.window}`}>
+                    <span>
+                      {u.who}
+                      <span className="meta">on pace to use up its {u.window} window before it resets</span>
+                    </span>
+                  </li>
+                ))}
+                {pools.map((p) => (
+                  <li key={`pool/${p.name}`}>
+                    <span>
+                      Pool {p.name}
+                      <span className="meta">has no usable account</span>
+                    </span>
+                  </li>
+                ))}
+                {risk > 0 && (
+                  <li>
+                    <Link href={hrefFor(RISK_CHECKS.path, ws, RISK_CHECKS.open)}>{plural(risk, "risk call")} to check</Link>
+                  </li>
+                )}
+              </Card>
+            )}
+            {cards.running && (
+              <Card id="home-running" title="Running now" see={{ href: hrefFor("/runs", ws), label: "Open Runs" }} more={Math.max(0, running.length + working.length - SHOWN)}>
+                {[
+                  ...running.map((r) => (
+                    <li key={`run/${runKey(r)}`}>
+                      <Link href={hrefFor("/runs", ws, { run: runKey(r) })}>
+                        {r.product} run {r.id}
+                      </Link>
+                      <span className="meta">{r.said}</span>
+                    </li>
+                  )),
+                  ...working.map((a) => {
+                    const href = productHref(ws, a, "agents")
+                    return (
+                      <li key={`agent/${a.name}`}>
+                        {href ? <Link href={href}>{a.name}</Link> : a.name}
+                        <span className="meta">working{a.branch ? ` on ${a.branch}` : ""}</span>
+                      </li>
+                    )
+                  }),
+                ].slice(0, SHOWN)}
+              </Card>
+            )}
+            {cards.since && since.data && (
+              <Card id="home-since" title="Since you last looked" see={{ href: hrefFor("/activity", ws), label: `All ${seen.length} in Activity` }} more={Math.max(0, seen.length - SHOWN)}>
+                {seen.slice(0, SHOWN).map((i, n) => (
+                  <li key={`${i.ts}/${n}`}>
+                    <span>
+                      {i.url ? (
+                        <a href={i.url} target="_blank" rel="noreferrer">
+                          {i.text}
+                        </a>
+                      ) : (
+                        i.text
+                      )}
+                      <span className="meta">
+                        {KIND_WORD[i.kind] ?? i.kind}, {ago(i.ts)}{Date.now() - new Date(i.ts).getTime() < 90_000 ? "" : " ago"}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+                <li>
+                  <Button onClick={() => void markSeen()}>Mark as seen</Button>
+                </li>
+              </Card>
+            )}
           </div>
         </>
       ) : (
         !feed.error && <p className="empty">Reading the box.</p>
       )}
+      <LandAll open={landing !== null} onOpenChange={(open) => !open && setLanding(null)} prs={landing ?? []} title={landing?.length === 1 ? `Land ${prRef(landing[0])}` : undefined} />
     </div>
   )
 }

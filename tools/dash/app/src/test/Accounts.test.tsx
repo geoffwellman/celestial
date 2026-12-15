@@ -62,7 +62,7 @@ const applies = () => posted.filter((p) => p.url === "/api/v2/accounts/apply")
 test("the Accounts screen is reached from the search and loads the feed", async () => {
   history.replaceState(null, "", "/")
   render(<App />)
-  await screen.findByRole("region", { name: "Products" })
+  await screen.findByRole("region", { name: "Products in the rail" })
   await openFromPalette(userEvent.setup(), "Accounts")
   expect(asked).toContain("/api/v2/accounts")
   expect(screen.getByRole("heading", { level: 1, name: "Accounts" })).toHaveFocus()

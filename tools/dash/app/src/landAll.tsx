@@ -16,7 +16,7 @@ type Phase = { kind: "ask" } | { kind: "landing" } | { kind: "done"; results: La
 
 // Land all approved: the PRs the page showed as approved at their head, one `cel pr land`
 // each, in turn. The dialog names them first and reports cel's words for each after.
-export function LandAll({ open, onOpenChange, prs }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[] }) {
+export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[]; title?: string }) {
   const approved = prs.filter((p) => p.review === "APPROVED")
   const refs = approved.map((p) => `${p.repo}#${p.number}`)
   const [phase, setPhase] = useState<Phase>({ kind: "ask" })
@@ -43,7 +43,7 @@ export function LandAll({ open, onOpenChange, prs }: { open: boolean; onOpenChan
     <Dialog open={open} onOpenChange={change}>
       <DialogBackdrop />
       <DialogContent className="action-dialog">
-        <DialogTitle>Land all approved</DialogTitle>
+        <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
           {phase.kind === "done"
             ? "What cel said for each PR:"

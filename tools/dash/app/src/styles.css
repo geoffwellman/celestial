@@ -2963,3 +2963,48 @@ td.meta {
 .screen.product {
   min-width: 0;
 }
+
+/* Home: only the cards that have something in them */
+.home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: calc(var(--ui-spacing) * 4);
+  align-items: start;
+}
+
+.home-card .card-head h2 {
+  margin: 0;
+  color: var(--ui-foreground);
+  font-size: 1rem;
+}
+
+.home-card .rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-card .rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.home-card .urgent {
+  color: var(--blocked);
+}
+
+.home-card .rows > li.risk-usage {
+  display: block;
+}
+
+.home-card .risk-usage ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

@@ -4,17 +4,23 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { accountsFeed, decisionsFeed, home, shellFeed } from "./fixture"
+import { accountsFeed, decisionsFeed, home, runsFeed, shellFeed, sinceFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
 let shell = shellFeed()
+let since = sinceFeed()
+let decisions = decisionsFeed()
+let runs = runsFeed()
 const asked: string[] = []
 
 beforeEach(() => {
   feed = home()
   shell = shellFeed()
+  since = sinceFeed()
+  decisions = decisionsFeed()
+  runs = runsFeed()
   asked.length = 0
   history.replaceState(null, "", "/")
   vi.stubGlobal(
@@ -22,10 +28,12 @@ beforeEach(() => {
     vi.fn(async (url: string) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+      if (String(url).startsWith("/api/v2/since")) return Response.json(since)
+      if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
       if (feed instanceof Error) throw feed
-      const body = String(url).startsWith("/api/v2/decisions") ? decisionsFeed() : feed
+      const body = String(url).startsWith("/api/v2/decisions") ? decisions : feed
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     })
   )
@@ -33,45 +41,91 @@ beforeEach(() => {
 
 const ready = async () => {
   render(<App />)
-  return screen.findByRole("region", { name: "Products" })
+  return screen.findByRole("region", { name: "Needs you" })
 }
-const rowOf = (region: HTMLElement, name: string) =>
-  within(region).getByRole("rowheader", { name: new RegExp(name) }).closest("tr") as HTMLElement
-const runningNames = () =>
-  within(screen.getByRole("region", { name: "Running now" }))
-    .getAllByRole("rowheader")
-    .map((th) => th.getAttribute("title"))
+const card = (name: string) => screen.getByRole("region", { name })
 
-test("home draws products, agents, PRs, needs-you and usage from the feed", async () => {
-  const products = await ready()
+test("home shows only the cards that have something in them, each with its rows", async () => {
+  await ready()
   expect(asked).toContain("/api/v2/home?ws=all")
+  const names = [...document.querySelectorAll(".home-card h2")].map((h) => h.textContent)
+  expect(names).toEqual(["Needs you", "Ready to land", "Stuck", "At risk", "Running now", "Since you last looked"])
 
-  const widget = rowOf(products, "widget")
-  expect(widget).toHaveTextContent("alpha")
-  expect(within(widget).getByText("working")).toHaveAttribute("data-status", "working")
-  expect(widget).toHaveTextContent("claude-opus, 2 unread")
-  expect(widget).toHaveTextContent("31 working")
-  expect(widget).toHaveTextContent("2 open, 1 approved, 1 changes")
-  const gadget = rowOf(products, "gadget")
-  expect(gadget).toHaveTextContent("none")
-  expect(gadget).toHaveTextContent("?")
+  const needs = card("Needs you")
+  expect(needs).toHaveTextContent("widget#31: migration renames a column")
+  expect(needs).not.toHaveTextContent("widget#30 landed")
+  expect(within(needs).getAllByRole("link", { name: /^Answer/ })).toHaveLength(4)
 
-  const summary = screen.getByRole("region", { name: "Summary" })
-  expect(summary).toHaveTextContent("Needs you31 urgent, across 2 workspaces")
-  expect(summary).toHaveTextContent("Agents running31 working, 1 blocked. 2 long-lived, 1 short-lived")
-  expect(summary).toHaveTextContent("Open PRs21 approved, 1 with changes requested, 1 conflicting")
-  expect(summary).toHaveTextContent("Usage1window at risk")
+  expect(card("Ready to land")).toHaveTextContent("widget#7 Add the widget")
+  expect(card("Ready to land")).not.toHaveTextContent("widget#8")
+  expect(within(card("Ready to land")).getByRole("button", { name: "Land all 1" })).toBeInTheDocument()
 
-  expect(runningNames()).toEqual(["widget-pr-8-review", "widget-orch", "widget-docs"])
-  expect(screen.getByRole("link", { name: "widget#7" })).toHaveAttribute("href", "https://example.invalid/pr/7")
-  expect(screen.getByRole("meter", { name: "one@example.invalid Week" })).toHaveAttribute("aria-valuenow", "80")
-  expect(screen.getByText("on pace for 130% before it resets")).toBeInTheDocument()
-  expect(screen.getByRole("region", { name: "This box" })).toHaveTextContent("box-1")
+  const stuck = card("Stuck")
+  expect(stuck).toHaveTextContent("widget#8 Fix the gadget")
+  expect(stuck).toHaveTextContent("conflicts with its base")
+  expect(stuck).toHaveTextContent("widget-pr-8-review")
+  expect(stuck).toHaveTextContent("blocked")
+
+  const risk = card("At risk")
+  expect(risk).toHaveTextContent("one@example.invalid")
+  expect(risk).toHaveTextContent("on pace for 130% before it resets")
+  expect(risk).toHaveTextContent("3 risk calls to check")
+
+  const running = card("Running now")
+  expect(running).toHaveTextContent("widget run 261208-090000-a1b2")
+  expect(running).toHaveTextContent("widget-orch")
+
+  expect(await within(card("Since you last looked")).findByRole("link", { name: "widget#6 merged: Add the export" })).toHaveAttribute("href", "https://example.invalid/pr/6")
+
+  // the full PR table and the Products and Usage panels are gone
+  expect(screen.queryByRole("table")).toBeNull()
+  expect(screen.queryByRole("region", { name: "Open PRs" })).toBeNull()
+  expect(screen.queryByRole("region", { name: "Products" })).toBeNull()
+  expect(screen.queryByRole("region", { name: "Usage" })).toBeNull()
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("3")
   expect(screen.getByRole("link", { name: /^Home/ })).toHaveAttribute("aria-current", "page")
-  expect(screen.getByRole("link", { name: /^Inbox/ })).not.toHaveAttribute("aria-current")
   expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
+})
+
+test("each card links to its page, filtered to what the card shows", async () => {
+  await ready()
+  const href = (region: string, name: string | RegExp) => within(card(region)).getByRole("link", { name }).getAttribute("href")
+  expect(href("Needs you", "All 4 in Inbox")).toBe("/decisions")
+  expect(href("Needs you", /^Answer: widget#31/)).toBe("/decisions?card=1001")
+  expect(href("Ready to land", "widget#7 Add the widget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=approved")
+  expect(href("Stuck", "widget#8 Fix the gadget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=stuck")
+  expect(href("Stuck", "widget-pr-8-review")).toBe("/product?product=alpha%2Fwidget&tab=agents")
+  expect(href("At risk", "3 risk calls to check")).toBe("/decisions?group=checkpoint-labels")
+  expect(href("At risk", "Open Accounts")).toBe("/accounts")
+  expect(href("Running now", "widget run 261208-090000-a1b2")).toBe("/runs?run=alpha%2Fwidget%2F261208-090000-a1b2")
+  expect(href("Running now", "Open Runs")).toBe("/runs")
+  expect(await within(card("Since you last looked")).findByRole("link", { name: "All 2 in Activity" })).toHaveAttribute("href", "/activity")
+})
+
+test("the workspace filter is carried into each card's link", async () => {
+  history.replaceState(null, "", "/?ws=alpha")
+  await ready()
+  expect(within(card("Needs you")).getByRole("link", { name: "All 4 in Inbox" })).toHaveAttribute("href", "/decisions?ws=alpha")
+  expect(within(card("Ready to land")).getByRole("link", { name: "widget#7 Add the widget" })).toHaveAttribute("href", "/product?ws=alpha&product=alpha%2Fwidget&tab=pulls&show=approved")
+})
+
+test("a card with nothing in it is not shown, and a quiet box says so only once every source has answered", async () => {
+  feed = home({ prs: [], agents: [], usage: null, needsYou: { total: 0, urgent: 0, by: [] } })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  since = sinceFeed({ items: [] })
+  decisions = decisionsFeed({ items: [] })
+  runs = runsFeed({ runs: [] })
+  render(<App />)
+  expect(await screen.findByText("Nothing needs you, nothing is stuck or at risk, and nothing is running.", undefined, { timeout: 3000 })).toBeInTheDocument()
+})
+
+test("Land all opens the dialog for the approved PRs, and Land for the one", async () => {
+  const user = userEvent.setup()
+  await ready()
+  await user.click(within(card("Ready to land")).getByRole("button", { name: "Land widget#7" }))
+  const dialog = await screen.findByRole("dialog", { name: "Land widget#7" })
+  expect(dialog).toHaveTextContent("widget#7")
 })
 
 test("a source still loading or unavailable is said, never drawn as none", async () => {
@@ -80,51 +134,27 @@ test("a source still loading or unavailable is said, never drawn as none", async
   const status = screen.getByRole("status")
   expect(status).toHaveTextContent("Still reading open PRs.")
   expect(status).toHaveTextContent("Unavailable: usage, open PRs of gadget.")
-  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("Open PRs?Reading the PR lists")
-  expect(screen.getByRole("region", { name: "Open PRs" })).toHaveTextContent("Reading the PR lists.")
-  expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("cel quota could not be read.")
+  expect(screen.queryByRole("region", { name: "Ready to land" })).toBeNull()
+  expect(screen.queryByText(/Nothing needs you, nothing is stuck/)).toBeNull()
 })
 
-// A source still loading or unavailable is unknown everywhere it shows: never
-// 0, none or "No ..." in the summary, the product rows or the panels.
-const calm = (text: string) => [/\bnone\b/, /\bNo [a-z]/, /Nothing/].filter((re) => re.test(text))
-const big = (title: string) =>
-  within(screen.getByRole("region", { name: "Summary" })).getByRole("heading", { name: title }).parentElement!.querySelector(".big")!.textContent
-
-test.each([
-  { name: "the PR lists", over: { unavailable: ["prs"], prs: [] }, tile: "Open PRs" },
-  { name: "the agent roster", over: { unavailable: ["agents"], agents: [] }, tile: "Agents running" },
-  { name: "one repo's PRs", over: { unavailable: ["prs:widget"], prs: [] }, tile: "Open PRs" },
-])("$name unavailable reads as unknown, never calm", async ({ over, tile }) => {
-  const base = home()
-  feed = home({
-    ...over,
-    products: base.products.map((p) => ({
-      ...p,
-      agent: "agents" in over ? (p.agent ? { ...p.agent, status: "unknown" } : null) : p.agent,
-      agents: "agents" in over ? { total: 0, working: 0, blocked: 0 } : p.agents,
-      prs: "prs" in over ? { open: 0, approved: 0, changes: 0, draft: 0, conflicting: 0 } : p.prs,
-    })),
-  } as Partial<Home>)
-  await ready()
-  expect(big(tile)).toBe("?")
-  const products = screen.getByRole("region", { name: "Products" })
-  const widget = rowOf(products, "widget")
-  expect(calm(widget.textContent!), widget.textContent!).toEqual([])
-  if ("agents" in over) {
-    const [agent, count] = [...rowOf(products, "gadget").querySelectorAll("td")]
-    expect(agent).toHaveTextContent("unknown")
-    expect(count).toHaveTextContent("?")
-    expect(within(widget).getByText("unknown")).toHaveAttribute("data-status", "unknown")
-    expect(screen.getByRole("region", { name: "Running now" })).toHaveTextContent("could not be read")
-    expect(calm(screen.getByRole("region", { name: "Running now" }).textContent!)).toEqual([])
-  } else {
-    expect(widget).toHaveTextContent("unknown")
-    const prs = screen.getByRole("region", { name: "Open PRs" })
-    expect(prs).toHaveTextContent(/unknown/)
-    expect(calm(prs.textContent!)).toEqual([])
-  }
-  expect(calm(screen.getByRole("region", { name: "Summary" }).textContent!.replace("Nothing is waiting on you", ""))).toEqual([])
+test("a feed that cannot be read says so, and Home never calls the box quiet while it is unknown", async () => {
+  feed = home({ prs: [], agents: [], usage: null })
+  since = sinceFeed({ items: [] })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const u = String(url)
+    if (u.startsWith("/api/v2/decisions")) return new Response("down", { status: 503 })
+    if (u.startsWith("/api/v2/shell")) return Response.json(shell)
+    if (u.startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+    if (u.startsWith("/api/v2/since")) return Response.json(since)
+    if (u.startsWith("/api/v2/runs")) return Response.json(runsFeed({ runs: [] }))
+    return Response.json(feed)
+  })
+  render(<App />)
+  expect(await screen.findByText(/Decisions could not be read, so what needs you is unknown/)).toBeInTheDocument()
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(screen.queryByText(/Nothing needs you, nothing is stuck/)).toBeNull()
 })
 
 test("a repo no declared account can read says why in the banner", async () => {
@@ -149,22 +179,16 @@ test("an agent can find every control by name and use them", async () => {
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Workspace", "Screens", "Home", "Talk", "Classic dashboard", "See what needs you", "Show agents", "one@example.invalid Week"]) {
+  for (const label of ["Workspace", "Screens", "Home", "Talk", "Classic dashboard", "Land all 1", "Mark as seen"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   // Rail links with a count carry it in their name ("Runs 2")
   for (const page of ["Runs", "Backlog", "Risk"])
     expect(labels.some((l) => l?.startsWith(`${page} `)), `${page} is missing from the snapshot`).toBe(true)
 
-  const show = components.find((entry) => entry.label === "Show agents")!
-  const short = show.items!.find((item) => item.label === "Short-lived")!
-  let result = await agent.act({ steps: [{ ref: "Show agents", action: "setValue", args: [short.value] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  expect(runningNames()).toEqual(["widget-pr-8-review"])
-
   const found = await agent.query({ within: "Workspace", text: "beta" })
   if ("error" in found) throw new Error(found.error)
-  result = await agent.act({ steps: [{ ref: "Workspace", action: "setValue", args: [found[0].items![0].value] }] })
+  let result = await agent.act({ steps: [{ ref: "Workspace", action: "setValue", args: [found[0].items![0].value] }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(location.search).toBe("?ws=beta")
   await waitFor(() => expect(asked.at(-1)).toBe("/api/v2/home?ws=beta"))
@@ -200,19 +224,16 @@ test("the keyboard reaches the rail and the header, moves the rail with arrows, 
 
   await user.keyboard("gh")
   expect(location.pathname).toBe("/")
-  await screen.findByRole("region", { name: "Products" })
+  await screen.findByRole("region", { name: "Products in the rail" })
   expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
 
+  // the first card's link, then its Answer buttons, in the page's order; Enter on one opens that card in the Inbox
   await user.tab()
-  expect(screen.getByRole("link", { name: "See what needs you" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: "All 4 in Inbox" })).toHaveFocus()
   await user.tab()
-  const all = screen.getByRole("radio", { name: "All agents" })
-  expect(all).toHaveFocus()
-  await user.keyboard("{ArrowRight}")
-  expect(screen.getByRole("radio", { name: "Long-lived" })).toBeChecked()
-  expect(runningNames()).toEqual(["widget-orch", "widget-docs"])
-  await user.keyboard("{ArrowRight}")
-  expect(runningNames()).toEqual(["widget-pr-8-review"])
+  expect(within(card("Needs you")).getAllByRole("link", { name: /^Answer/ })[0]).toHaveFocus()
+  await user.keyboard("{Enter}")
+  expect(location.pathname + location.search).toBe("/decisions?card=1001")
 })
 
 test("the workspace picker works from the keyboard and keeps focus", async () => {

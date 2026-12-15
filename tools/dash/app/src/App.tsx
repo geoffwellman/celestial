@@ -167,7 +167,7 @@ function Shell() {
             ) : productPage ? (
               <Product ws={ws} home={feed.data} />
             ) : screen.path === "/" ? (
-              <Home feed={feed} ws={ws} />
+              <Home feed={feed} ws={ws} shell={shell.data} />
             ) : screen.path === "/backlog" ? (
               <Backlog ws={ws} />
             ) : screen.path === "/decisions" ? (

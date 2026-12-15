@@ -163,7 +163,7 @@ test("a product not on this box says so plainly", async () => {
 test("the rail's product opens its page, and the search reaches a product's page too", async () => {
   const user = userEvent.setup()
   render(<App />)
-  await screen.findByRole("region", { name: "Products" })
+  await screen.findByRole("region", { name: "Products in the rail" })
   await user.click(within(screen.getByRole("region", { name: "Products in the rail" })).getByRole("link", { name: /widget/ }))
   expect(location.pathname).toBe("/product")
   expect(location.search).toBe("?product=alpha%2Fwidget")
@@ -218,4 +218,13 @@ test("a bare name that two workspaces share lists both to pick from, and an unkn
   history.replaceState(null, "", "/product/%E0%A4%A")
   render(<App />)
   expect(await screen.findByText("No product given on this box.")).toBeInTheDocument()
+})
+
+test("a Home card's link opens Pull requests showing only the approved or only the stuck PRs, with the way back to every PR", async () => {
+  history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=pulls&show=approved")
+  render(<App />)
+  const table = await screen.findByRole("table", { name: "Pull requests" })
+  expect(table).toHaveTextContent("widget#7")
+  expect(table).not.toHaveTextContent("widget#8")
+  expect(screen.getByRole("link", { name: "Show every PR" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pulls")
 })
