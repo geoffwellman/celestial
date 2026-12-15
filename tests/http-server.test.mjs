@@ -246,8 +246,8 @@ test('dashboard: the backlog feed reads one known workspace, open and done items
       acceptance: [{ id: 'a1', text: 'works', evidence: 'test' }], prs: [{ repo: 'widget', number: 7, url: null }] },
   ];
   const done = [{ id: 'b3', product: 'widget', title: 'third', rank: 3, status: 'accepted', acceptance: [], prs: [] }];
-  // `backlog list` answers the open items, `backlog list --done` the done ones, as cel does
-  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] || exit 1\ncase " $* " in *" --done "*) printf '%s' '${JSON.stringify(done)}' ;; *) printf '%s' '${JSON.stringify(items)}' ;; esac\n`, { mode: 0o700 });
+  // `backlog list` answers the open items, `--done` the done ones and `--archived` the archive (none here), as cel does
+  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] || exit 1\ncase " $* " in *" --done "*) printf '%s' '${JSON.stringify(done)}' ;; *" --archived "*) printf '[]' ;; *) printf '%s' '${JSON.stringify(items)}' ;; esac\n`, { mode: 0o700 });
   t.after(() => rm(bin, { recursive: true, force: true }));
   const s = await boot(t, 'dash', { CEL_DASH_CEL: join(bin, 'cel') });
   const token = await session(s);

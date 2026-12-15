@@ -1521,6 +1521,7 @@ printf '%s\n' "\$*" >> "$T/backlog.log"
 [ -f "$T/backlog-down" ] && exit 1
 case "\$*" in
   *--done*) printf '[]' ;;
+  *--archived*) printf '[]' ;;
   *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
 esac
 EOF
@@ -1599,3 +1600,86 @@ test_v2_a_saved_backlog_older_than_the_stale_cap_is_unavailable() {
   _v2_down
 }
 _v2_backlog_unavailable() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("backlog:alpha") != null' >/dev/null; }
+
+# A linked PR cel gave no url for (a link made by `cel backlog link` keeps url null) gets its forge's own address: a
+# GitHub repo's pull page, a Forgejo repo's pulls page, both under the repo's declared url.
+_v2_links_fixture() {
+  cat >"$T/backlog" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+case "\$*" in
+  *--done*|*--archived*) printf '[]' ;;
+  *--workspace\ bundle*) printf '[{"id":"b1","product":"shop","title":"bundled item","status":"ready","rank":1,"prs":[{"repo":"tool","number":7,"url":null}]}]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1,"prs":[{"repo":"widget","number":7,"url":null}]}]' ;;
+esac
+EOF
+  chmod +x "$T/backlog"
+  printf 'name: bundle\nrepos:\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
+}
+_v2_links_ready() { _v2_get "$(_v2_url 'backlog?ws=all')" | jq -e '[.items[].prs[0].url] | length == 2 and all(. != null)' >/dev/null; }
+test_v2_a_linked_pr_with_no_url_from_cel_gets_its_forge_address() {
+  _v2_boot; _v2_links_fixture
+  _v2_wait_for 10 _v2_links_ready || { echo "no forge links"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=all')" | jq -c '[.items[] | [.ws, .prs[0].url]] | sort')" \
+    '[["alpha","https://github.com/alpha/widget/pull/7"],["bundle","https://forge.example.invalid/team/tool/pulls/7"]]' || { _v2_down; return 1; }
+  _v2_down
+}
+
+# A change that lands while a backlog read is in flight: the read that answers the change starts after the read in flight,
+# which answered the order from before it, so the feed after the change has the change. The first open list is held 3 s.
+_v2_order_fixture() {
+  printf 'b1' > "$T/top"
+  cat >"$T/backlog" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+item() {
+  if [ "\$1" = b2 ]; then printf '[{"id":"b2","product":"widget","title":"second item","status":"ready","rank":1},{"id":"b1","product":"widget","title":"first item","status":"ready","rank":2}]'
+  else printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1},{"id":"b2","product":"widget","title":"second item","status":"ready","rank":2}]'; fi
+}
+case "\$*" in
+  "backlog rank "*) [ "\$4" = 1 ] && printf '%s' "\$3" > "$T/top"; printf 'ok' ;;
+  *--done*|*--archived*) printf '[]' ;;
+  *) top="\$(cat "$T/top")"
+     if [ -f "$T/slow" ]; then rm -f "$T/slow"; out="\$(item "\$top")"; sleep 3; printf '%s' "\$out"; else item "\$top"; fi ;;
+esac
+EOF
+  chmod +x "$T/backlog"
+}
+test_v2_a_change_landing_while_a_backlog_read_is_in_flight_is_in_the_read_after_it() {
+  _v2_boot; _v2_order_fixture
+  touch "$T/slow"
+  _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" \
+    -d '{"ws":"alpha","product":"widget","id":"b2","action":"rank","rank":1}' "$(_v2_url backlog/act)")" 200 || { _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].id] | join(",")')" "b2,b1" || { _v2_down; return 1; }
+  _v2_down
+}
+
+# An archive that cannot be read keeps the last one read, still shown as archived, and the feed names it until it reads again.
+_v2_archive_fixture() {
+  cat >"$T/backlog" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+case "\$*" in
+  *--done*) printf '[]' ;;
+  *--archived*) [ -f "$T/archive-down" ] && exit 1; printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1},{"id":"a9","product":"widget","title":"old idea","status":"dropped","rank":null}]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
+esac
+EOF
+  chmod +x "$T/backlog"
+}
+_v2_archive_kept() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '([.items[] | select(.archived == true) | .id] == ["a9"]) and ([.items[].id] | sort == ["a9", "b1"])' >/dev/null; }
+_v2_archive_named() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("archive:alpha") != null' >/dev/null; }
+_v2_archive_unnamed() { ! _v2_archive_named; }
+test_v2_an_archive_that_cannot_be_read_keeps_the_last_one_and_is_named() {
+  export CEL_DASH_BACKLOG_TTL_MS=1
+  _v2_boot; _v2_archive_fixture
+  _v2_wait_for 40 _v2_archive_kept || { echo "the archive never showed"; _v2_down; return 1; }
+  _v2_archive_unnamed || { echo "a read archive was named unavailable"; _v2_down; return 1; }
+  touch "$T/archive-down"
+  _v2_wait_for 40 _v2_archive_named || { echo "a failed archive read was not named"; _v2_down; return 1; }
+  _v2_archive_kept || { echo "the last archive was dropped by the failed read"; _v2_down; return 1; }
+  rm -f "$T/archive-down"
+  _v2_wait_for 40 _v2_archive_unnamed || { echo "the archive stayed named after it read again"; _v2_down; return 1; }
+  _v2_down
+}

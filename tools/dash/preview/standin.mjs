@@ -86,8 +86,10 @@ const cel = () => {
     const done = ['accepted', 'landed', 'dropped'];
     const stop = args.findIndex((w, i) => i >= 2 && w.startsWith('--'));
     const words = b === 'search' ? args.slice(2, stop < 0 ? undefined : stop).map((w) => w.toLowerCase()) : [];
+    // the archive: the items that moved out of the working list (the fixture has none, so this answers none)
+    if (args.includes('--archived')) out((A.backlog[ws] || []).filter((it) => it.archived === true && (!p || it.product === p)));
     const items = (A.backlog[ws] || []).filter((it) => !p || it.product === p)
-      .filter((it) => b === 'search' || (args.includes('--done') ? done.includes(it.status) : !done.includes(it.status)));
+      .filter((it) => b === 'search' || (it.archived !== true && (args.includes('--done') ? done.includes(it.status) : !done.includes(it.status))));
     out(items.filter((it) => words.every((w) => JSON.stringify(it).toLowerCase().includes(w))));
   }
   if (a === 'inbox' && b === 'send') {

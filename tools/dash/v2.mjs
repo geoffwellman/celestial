@@ -16,6 +16,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge } from './forge.mjs';
+import { agentMarkOf } from './actions.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -966,28 +967,46 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed }
-  const backlogRead = (ws) => {
+  const backlogRead = (ws, changed = false) => {
     const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, tried: 0, p: null, saved: false, loaded: false });
     if (!c.v && !c.loaded) {
       c.loaded = true;
       const s = saved.read('backlog', ws.name);
-      if (s && Array.isArray(s.v.open) && Array.isArray(s.v.done)) { c.v = s.v; c.good = Date.parse(s.at); c.saved = true; }
-    }
-    const refresh = () => {
-      if (!c.p) {
-        c.tried = Date.now();
-        c.p = Promise.all([
-          run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000),
-          run(CEL(), ['backlog', 'list', '--all', '--done', '--json', '--workspace', ws.name], 20000),
-        ]).then(([open, done]) => {
-          let v = null;
-          try { const a = JSON.parse(open || ''), d = JSON.parse(done || ''); if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d }; } catch { /* a failed read */ }
-          if (v) { c.v = v; c.good = Date.now(); c.failed = false; c.saved = false; saved.write('backlog', ws.name, v, c.good); } else c.failed = true;
-          return c;
-        }).finally(() => { c.p = null; });
+      if (s && Array.isArray(s.v.open) && Array.isArray(s.v.done)) {
+        c.v = { ...s.v, archived: Array.isArray(s.v.archived) ? s.v.archived : [], archiveFailed: s.v.archiveFailed === true };
+        c.good = Date.parse(s.at); c.saved = true;
       }
-      return c.p;
+    }
+    // the read in flight is c.p until it ends, unless a later read has taken its place
+    const track = (p) => {
+      c.p = p;
+      const done = () => { if (c.p === p) c.p = null; };
+      p.then(done, done);
+      return p;
     };
+    const read = () => {
+      c.tried = Date.now();
+      return Promise.all([
+        run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000),
+        run(CEL(), ['backlog', 'list', '--all', '--done', '--json', '--workspace', ws.name], 20000),
+        // the archive: the done items that moved out of the working list, read for the Archived filter
+        run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000),
+      ]).then(([open, done, archived]) => {
+        let v = null;
+        try {
+          const a = JSON.parse(open || ''), d = JSON.parse(done || '');
+          // an archive that cannot be read keeps the last one read, and the feed names it
+          let arch = null;
+          try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
+          if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d, archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
+        } catch { /* a failed read */ }
+        if (v) { c.v = v; c.good = Date.now(); c.failed = false; c.saved = false; saved.write('backlog', ws.name, v, c.good); } else c.failed = true;
+        return c;
+      });
+    };
+    const refresh = () => c.p || track(read());
+    // a change has just landed (backlogAct): its read starts after the read in flight, which answered before the change
+    if (changed) return track(c.p ? c.p.then(read) : read());
     const due = Date.now() - c.tried >= BL_TTL();
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
@@ -1003,19 +1022,33 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!isObj(v) || !isStr(v.verdict)) return null;
     return { verdict: v.verdict, by: isStr(v.by) ? v.by : null, head: isStr(v.head) ? v.head : null, at: iso(v.at), note: isStr(v.note) ? v.note : null };
   };
-  const blPr = (p, reviews) => {
+  // the forge of each PR cel gave no url (`cel backlog link` keeps url null): the repo's access, asked within the
+  // feed's wait - a repo not answered by then has no link on this read
+  const prLinks = async (ws, items) => {
+    const names = new Set();
+    for (const it of items) if (isObj(it)) for (const p of ckArr(it.prs)) if (isObj(p) && isStr(p.repo) && !isStr(p.url)) names.add(p.repo);
+    const out = new Map();
+    await Promise.all([...names].map(async (name) => {
+      const r = ws.repos.find((x) => x && x.name === name);
+      const got = r ? await within(accessOf(ws, r), FAST_WAIT()) : null;
+      if (got && got.v) out.set(name, got.v);
+    }));
+    return out;
+  };
+  const blPr = (p, reviews, links) => {
     const key = `${p.repo}#${p.number}`;
     const slots = Object.keys(reviews || {}).filter((k) => k.startsWith(`${key}/`)).sort()
       .map((k) => ({ slot: k.slice(key.length + 1), ...blReview(reviews[k]) })).filter((s) => s.verdict);
-    return { repo: p.repo, number: p.number, url: isStr(p.url) ? p.url : null, review: blReview(reviews && reviews[key]), slots };
+    const url = isStr(p.url) ? p.url : forge.prWebUrl(links.get(p.repo), p.number);
+    return { repo: p.repo, number: p.number, url, review: blReview(reviews && reviews[key]), slots };
   };
-  const blItem = (ws, it, reviews) => ({
+  const blItem = (ws, it, reviews, links) => ({
     ws: ws.name, product: it.product, id: it.id, title: isStr(it.title) ? it.title : it.id, why: isStr(it.why) ? it.why : null,
     acceptance: ckArr(it.acceptance).filter(isObj).map((a) => ({ id: isStr(a.id) ? a.id : null, text: isStr(a.text) ? a.text : '', evidence: isStr(a.evidence) ? a.evidence : null })),
     rank: Number.isFinite(it.rank) ? it.rank : null, status: isStr(it.status) ? it.status : 'proposed',
     ready: isObj(it.ready) ? { by: it.ready.by || null, at: iso(it.ready.at) } : null,
     assignee: isStr(it.assignee) ? it.assignee : null, builder: isStr(it.builder) ? it.builder : null,
-    prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number)).map((p) => blPr(p, reviews)),
+    prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number)).map((p) => blPr(p, reviews, links)),
     verdict: isObj(it.verdict) ? { result: it.verdict.result, by: it.verdict.by || null, at: iso(it.verdict.at),
       heads: isObj(it.verdict.heads) ? it.verdict.heads : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
       evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
@@ -1029,26 +1062,73 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : c.saved ? (now - c.good > BL_STALE() ? 'unavailable' : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
       const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
-      const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [] };
-      const list = [...read.open, ...read.done].filter(valid);
+      const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [], archived: [] };
+      // each item once: one in the working list is never shown again from the archive
+      const seen = new Set();
+      const once = (it) => { const k = `${it.product}/${it.id}`; if (seen.has(k)) return false; seen.add(k); return true; };
+      const working = [...read.open, ...read.done].filter(valid).filter(once);
+      const archive = (read.archived || []).filter(valid).filter(once).map((it) => ({ ...it, archived: true }));
+      const list = [...working, ...archive];
       const done = {};
+      const archived = {};
       for (const it of read.done.filter(valid)) done[it.product] = (done[it.product] || 0) + 1;
+      for (const it of archive) archived[it.product] = (archived[it.product] || 0) + 1;
       const reviews = list.length ? soloReviews(ws) : {};
       const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product)])];
       const order = (it) => names.indexOf(it.product);
       list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
-      return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done,
-        items: list.map((it) => blItem(ws, it, reviews)) };
+      const links = await prLinks(ws, list);
+      return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done, archived,
+        archiveFailed: read.archiveFailed === true,
+        items: list.map((it) => ({ ...blItem(ws, it, reviews, links), ...(it.archived === true ? { archived: true } : {}) })) };
     }));
     return {
       at: new Date(now).toISOString(),
       workspaces: wss.map((w) => w.name),
-      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of, done: p.done[name] || 0 }))),
+      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of, done: p.done[name] || 0, archived: p.archived[name] || 0 }))),
       items: per.flatMap((p) => p.items),
       loading: per.filter((p) => p.state === 'loading').map((p) => `backlog:${p.ws.name}`),
+      // an archive that could not be read is named; the last one read stays shown (backlogRead)
       unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
-        ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`)],
+        ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`),
+        ...per.filter((p) => p.archiveFailed).map((p) => `archive:${p.ws.name}`)],
     };
+  };
+  // THE OWNER'S WRITES TO A BACKLOG (the Backlog screen): rank, sign off and drop, each ONE `cel backlog` verb as the
+  // dashboard's own process - a process with no agent role, which cel backlog takes for a person: with no people: the
+  // owner, else the person this login's me: names, who must hold product-lead for the product or owner. cel judges that
+  // and refuses in its own words (403), as it judges the item's state and a changed rev (409); nothing here decides who may.
+  // [status, text]. The page never sends a command line: only the verb's name, the item and its one value.
+  const BL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+  const BL_REFUSED = /only .* does this|no agent role|carries [A-Z_]+=|holds neither|not the owner|is refused every write/;
+  const backlogAct = async (body) => {
+    const b = isObj(body) ? body : {};
+    const ws = (await workspaces()).find((w) => w.name === b.ws);
+    if (!ws) return [400, 'unknown workspace'];
+    if (!WORD.test(String(b.product || ''))) return [400, 'a backlog item belongs to a product'];
+    if (!BL_ID.test(String(b.id || ''))) return [400, 'bad item id'];
+    let args;
+    if (b.action === 'rank') {
+      if (!Number.isInteger(b.rank) || b.rank < 1 || b.rank > 9999) return [400, 'a rank is a whole number from 1'];
+      args = ['rank', b.id, String(b.rank)];
+    } else if (b.action === 'ready') args = ['ready', b.id];
+    else if (b.action === 'drop') {
+      const why = typeof b.why === 'string' ? b.why.trim() : '';
+      if (!why || why.length > 2000 || why.includes('\n')) return [400, 'a drop needs one line saying why, at most 2000 characters'];
+      args = ['drop', b.id, '--why', why];
+    } else return [400, 'action must be rank, ready or drop'];
+    const r = await celIn(ws, ['backlog', ...args, '--product', b.product, '--workspace', ws.name]);
+    if (r.code === null) return [502, 'cel backlog did not answer - the change may or may not have been recorded; look again'];
+    if (r.code !== 0) {
+      const lines = `${r.out}\n${r.err}`.split('\n').map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*✗\s*/, '').trim()).filter(Boolean);
+      const said = (lines[lines.length - 1] || 'cel backlog refused it').replace(/^cel backlog [a-z-]+: /, '');
+      return [BL_REFUSED.test(said) ? 403 : 409, said];
+    }
+    // read again now, after the change: the read starts once any read already in flight has ended (backlogRead)
+    try { await backlogRead(ws, true); } catch { /* the next poll reads it */ }
+    feedDrop();
+    logAct(ws.name, `dashboard: ${b.product} ${b.id} ${b.action}`);
+    return [200, 'ok'];
   };
   // the Backlog screen's search: `cel backlog search --all --json` per workspace,
   // archive included, and each hit marked `archived` when it is one. Read only.
@@ -1057,13 +1137,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const out = await run(CEL(), ['backlog', 'search', ...words, '--all', '--json', '--workspace', ws.name], 20000).catch(() => null);
       let v = null;
       try { const doc = JSON.parse(out || ''); if (Array.isArray(doc)) v = doc; } catch { /* a failed search */ }
-      return { ws, v };
+      return { ws, v, links: await prLinks(ws, v || []) };
     }));
     return {
       at: new Date().toISOString(),
       words,
       items: per.flatMap((p) => (p.v || []).filter((it) => isObj(it) && isStr(it.id) && isStr(it.product))
-        .map((it) => ({ ...blItem(p.ws, it, soloReviews(p.ws) || {}), archived: it.archived === true }))),
+        .map((it) => ({ ...blItem(p.ws, it, soloReviews(p.ws) || {}, p.links), archived: it.archived === true }))),
       unavailable: per.filter((p) => !p.v).map((p) => `backlog:${p.ws.name}`),
     };
   };
@@ -2628,6 +2708,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
         const [code, text] = await pipelineStart(body);
         res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
+      // the owner's rank, sign-off and drop of a backlog item (the Backlog screen), through cel backlog
+      if (name === 'backlog/act') {
+        // the owner's writes only: a dashboard an agent started is refused, as Land all approved is (actions.mjs agentMarkOf)
+        const mark = agentMarkOf(process.env);
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a backlog change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        let body;
+        try { body = await readBody(req, 8000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await backlogAct(body);
+        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
       // the owner's Save and Apply of the gateway pools (the Accounts screen)
