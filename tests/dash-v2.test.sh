@@ -457,6 +457,34 @@ _v2_home() { # <query> -> the first answer with nothing loading
   done
   echo "home still loading: $h" >&2; return 1
 }
+test_v2_a_pr_is_green_only_when_every_check_passed() {
+  local got
+  got="$(node --input-type=module -e "
+    import { checksOf } from '$CEL_ROOT/tools/dash/forge.mjs';
+    const ok = { status: 'COMPLETED', conclusion: 'SUCCESS' };
+    const out = {};
+    for (const c of ['CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'FAILURE', 'ERROR', 'SOMETHING_NEW'])
+      out[c] = checksOf([ok, { status: 'COMPLETED', conclusion: c }]);
+    out.passed = checksOf([ok, { conclusion: 'NEUTRAL' }, { conclusion: 'SKIPPED' }, { state: 'SUCCESS' }]);
+    out.running = checksOf([ok, { status: 'IN_PROGRESS', conclusion: null }]);
+    out.expected = checksOf([ok, { state: 'EXPECTED' }]);
+    out.none = checksOf([]); out.unread = checksOf(null);
+    console.log(JSON.stringify(out));")"
+  assert_eq "$got" '{"CANCELLED":"failing","TIMED_OUT":"failing","ACTION_REQUIRED":"failing","STARTUP_FAILURE":"failing","STALE":"failing","FAILURE":"failing","ERROR":"failing","SOMETHING_NEW":"pending","passed":"green","running":"pending","expected":"pending","none":"none","unread":"unknown"}'
+}
+test_v2_a_land_all_whose_land_throws_ends_and_lets_the_next_one_start() {
+  local got
+  got="$(node --input-type=module -e "
+    import { createActions } from '$CEL_ROOT/tools/dash/actions.mjs';
+    const a = createActions({ bin: 'cel', workspaces: () => ['alpha'], env: {}, runCelFn: async () => { throw new Error('spawn cel ENOENT'); } });
+    const call = async (method) => { let code, body; const res = { writeHead(c) { code = c; return this; }, end(b) { body = b; } };
+      await a.handle({ url: '/api/actions/land-all', method }, res, async () => ({ prs: [{ ws: 'alpha', repo: 'widget', number: 7 }] })); return [code, body]; };
+    const first = await call('POST'); await new Promise((r) => setTimeout(r, 50));
+    const [, read] = await call('GET'); const run = JSON.parse(read).run;
+    const second = await call('POST');
+    console.log(JSON.stringify([first[0], run.done, run.prs[0].state, run.prs[0].said, second[0]]));")"
+  assert_eq "$got" '[202,true,"refused","cel pr land could not be run: spawn cel ENOENT",202]'
+}
 test_v2_home_joins_products_agents_prs_needs_and_usage() {
   _v2_boot
   printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"

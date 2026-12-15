@@ -100,15 +100,24 @@ export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAN
   // Land all while one runs is refused, and the page joins the running one: never two landings at once.
   let run = null;
   const land = async (r) => {
-    // one at a time: each land merges onto the head the next one is judged against
-    for (const pr of r.prs) {
-      pr.state = 'landing';
-      const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
-      pr.state = got.ok ? 'landed' : 'refused';
-      pr.said = got.said;
+    // one at a time: each land merges onto the head the next one is judged against; a land that
+    // throws is refused in its own words, and the run always ends, so the next Land all can start
+    try {
+      for (const pr of r.prs) {
+        pr.state = 'landing';
+        try {
+          const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
+          pr.state = got.ok ? 'landed' : 'refused';
+          pr.said = got.said;
+        } catch (e) {
+          pr.state = 'refused';
+          pr.said = `cel pr land could not be run: ${e?.message || e}`;
+        }
+      }
+    } finally {
+      r.finished = new Date().toISOString();
+      r.done = true;
     }
-    r.finished = new Date().toISOString();
-    r.done = true;
   };
   const json = (res, code, body) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
   const handle = async (req, res, readBody) => {

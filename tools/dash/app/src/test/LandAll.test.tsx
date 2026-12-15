@@ -147,7 +147,7 @@ test("while a Land all runs, reopening joins it: its progress, and no second Lan
   await screen.findByRole("region", { name: "Products in the rail" })
   await openDialog(user)
   await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, "widget#9: landing now"]))
-  expect(dialog()).toHaveTextContent("It goes on if you close this or the connection drops.")
+  expect(dialog()).toHaveTextContent("It goes on if you close this or the connection drops; a dashboard restart stops it, the PR it is landing included.")
   expect(within(dialog()).queryByRole("button", { name: /^Land / })).toBeNull()
   expect(posts).toHaveLength(0)
 })
@@ -197,6 +197,16 @@ test("an approved PR whose checks are red or still running is not offered: the d
   await confirm(user, d, "Land 1 PR")
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].body).toEqual({ prs: [{ ws: "alpha", repo: "widget", number: 7 }] })
+})
+
+test("an approved PR from a saved feed with no checks word is held as unreadable, never as 'undefined'", async () => {
+  const user = userEvent.setup()
+  const { checks: _gone, ...old } = approvedWith(13, "green")
+  feed = home({ prs: [...home().prs, old as PullRequest] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await openDialog(user)
+  expect(lines("Approved, not offered")).toEqual(["widget#13: its checks could not be read"])
 })
 
 test("an approved PR with red checks alone leaves nothing to land", async () => {

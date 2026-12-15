@@ -140,7 +140,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
           {running
-            ? `Landing one PR at a time, started ${clock(run.started)}. It goes on if you close this or the connection drops.`
+            ? `Landing one PR at a time, started ${clock(run.started)}. It goes on if you close this or the connection drops; a dashboard restart stops it, the PR it is landing included.`
             : shown
               ? "What cel said for each PR:"
               : offered.length
@@ -152,7 +152,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
           <ul aria-label="Approved, not offered">
             {held.map((p) => (
               <li key={`${p.ws}/${p.repo}#${p.number}`}>
-                {p.repo}#{p.number}: {HELD[p.checks]}
+                {p.repo}#{p.number}: {HELD[p.checks] ?? HELD.unknown}
               </li>
             ))}
           </ul>
