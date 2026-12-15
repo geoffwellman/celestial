@@ -86,7 +86,7 @@ test("a card with every new field reads as the mock: what happened, the choice, 
   }
   // the routine notice is in its own tab, never among the asks
   expect(screen.getByRole("tab", { name: "Notices 1" })).toBeInTheDocument()
-  expect(screen.getByRole("tab", { name: "Asks 4" })).toHaveAttribute("aria-selected", "true")
+  expect(screen.getByRole("tab", { name: "Asks 3" })).toHaveAttribute("aria-selected", "true")
 })
 
 test("an older record falls back: context for what happened, the title for the choice, tradeoffs for effects", async () => {
@@ -174,6 +174,8 @@ test.each([
   feed = grouped(members)
   await open()
   expect(entries()).toEqual(["ask 2001"])
+  // the tab counts what it lists: a group is one ask until it is split
+  expect(screen.getByRole("tab", { name: "Asks 1" })).toBeInTheDocument()
   expect(card()).toHaveTextContent(reason)
   const choose = within(card()).getByRole("button", { name: "Choose this" })
   expect(choose).toBeDisabled()
@@ -182,6 +184,7 @@ test.each([
 
   await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
   expect(entries()).toEqual(members.map((m) => `ask ${m.id}`))
+  expect(screen.getByRole("tab", { name: `Asks ${members.length}` })).toBeInTheDocument()
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("ask 2001")
   expect(card()).not.toHaveTextContent("Also asks the same")
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
@@ -309,7 +312,7 @@ test("routine notices stay out of the asks and the Asks count; the Notices tab l
   await user.click(screen.getByRole("tab", { name: "Notices 1" }))
   const routine = screen.getByRole("listbox", { name: "Routine notices" })
   expect(within(routine).getByRole("option")).toHaveTextContent("widget#30 landed")
-  await user.click(screen.getByRole("tab", { name: "Asks 4" }))
+  await user.click(screen.getByRole("tab", { name: "Asks 3" }))
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
 })
 
@@ -868,6 +871,8 @@ test("the Asks tab opened by ?tab= and a link to a deferred card open where the 
   feed = decisionsFeed({ items: [], deferred: [{ ...decisionList()[1], deferred: true, deferred_back: "tomorrow" }] })
   history.replaceState(null, "", "/decisions?card=1002")
   render(<App />)
-  expect(await screen.findByRole("tab", { name: "Deferred 1" })).toHaveAttribute("aria-selected", "true")
+  // the tab exists as soon as the feed does; the link moves to it once it finds the card there
+  const deferred = await screen.findByRole("tab", { name: "Deferred 1" })
+  await waitFor(() => expect(deferred).toHaveAttribute("aria-selected", "true"))
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
 })

@@ -547,7 +547,8 @@ export function Decisions({ ws }: { ws: string }) {
   const products = [...new Set([...live, ...putOff].map((d) => productOf(d, names)).filter(Boolean))].sort()
   const keep = (d: Decision) =>
     inGroup(d) && (product === ALL || productOf(d, names) === product) && (d.age_secs ?? 0) >= OLDER[older].secs
-  // the cards of each tab, before the filters (its count) and after (what it lists)
+  // the cards of each tab, before the filters and after (what it lists); a tab counts what it lists - cards
+  // one answer settles (a group) count once - before the filters
   const sets: Record<Tab, Decision[]> = {
     asks: live.filter((d) => !d.routine && !d.todo && inGroup(d)),
     todos: live.filter((d) => !d.routine && d.todo && inGroup(d)),
@@ -555,9 +556,10 @@ export function Decisions({ ws }: { ws: string }) {
     notices: group ? [] : live.filter((d) => d.routine),
   }
   const lists = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value].filter(keep), apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
-  const counts = Object.fromEntries(TABS.map((t) => [t.value, sets[t.value].length])) as Record<Tab, number>
+  const all = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value], apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
+  const counts = Object.fromEntries(TABS.map((t) => [t.value, all[t.value].length])) as Record<Tab, number>
   const visible = lists[tab]
-  const every = TABS.flatMap((t) => entriesOf(sets[t.value], apart, t.value !== "deferred"))
+  const every = TABS.flatMap((t) => all[t.value])
   const liveKeys = new Set(every.map((e) => e.key))
   const kept = selected && !liveKeys.has(selected) ? known.current.get(selected) : undefined
   const gone = kept && working(drafts[kept.key]) && !kept.members.every((m) => closed[m.id]) ? kept : undefined
