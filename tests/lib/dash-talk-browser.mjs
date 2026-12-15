@@ -88,7 +88,7 @@ const main = async () => {
         sessions: (await served()).length, talks: v.talks.length, lines: v.talks[0].lines, audio: v.talks[0].audio, connections: v.talks[0].connections,
       };
     };
-    // the rail's link (Inbox opens the Decisions screen), then the screen's heading
+    // the rail's link, then the screen's heading
     const go = async (link, heading = link) => {
       await click(nav(link));
       if (!(await until(`document.querySelector('#main h1') && document.querySelector('#main h1').textContent === ${JSON.stringify(heading)}`))) throw new Error(`the ${heading} screen never showed`);
@@ -115,7 +115,7 @@ const main = async () => {
     out.micLive = await ev('window.__mic()');
     await go('Backlog');
     await shot('talk-control-backlog.png');
-    await go('Inbox', 'Decisions');
+    await go('Inbox');
     await shot('talk-control-decisions.png');
     await go('Home');
     await travel('history.back()', '/decisions');

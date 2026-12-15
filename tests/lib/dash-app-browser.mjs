@@ -53,7 +53,7 @@ const main = async () => {
     };
     const focused = () => ev(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'body';
       const by = a.getAttribute('aria-labelledby'); const lab = by && document.getElementById(by);
-      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || (a.firstElementChild?.textContent ?? '').trim();
+      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || (() => { const f = a.firstElementChild?.cloneNode(true); if (!f) return ''; for (const h of f.querySelectorAll('[aria-hidden=true]')) h.remove(); return f.textContent.trim(); })();
       return (a.getAttribute('role') || a.tagName.toLowerCase()) + ' ' + name; })()`);
     const step = async (k, mods = 0) => { await key(k, mods); out.walk.push(`${mods ? 'Shift+' : ''}${k} -> ${await focused()} @ ${await ev('location.pathname + location.search')}`); };
     // `full` takes the whole page, not just the window
@@ -132,7 +132,7 @@ const main = async () => {
     dec.entries = await ev(`[...document.querySelectorAll('[role=listbox] [role=option] .title')].map((e) => e.textContent)`);
     dec.card = await cardTitle();
     dec.position = await ev(`document.querySelector('.card-head .pos').textContent`);
-    dec.checked = await ev(`document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').textContent`);
+    dec.checked = await ev(`(() => { const l = document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').cloneNode(true); for (const h of l.querySelectorAll('[aria-hidden=true]')) h.remove(); return l.textContent.trim(); })()`);
     dec.tabs = await ev(`[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent)`);
     await schemes('decisions');
     await ev(`document.querySelector('h1').focus()`);
