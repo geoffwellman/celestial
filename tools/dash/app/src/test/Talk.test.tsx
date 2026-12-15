@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Draft, Grant, News, TalkRecord, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
-import { home, runsFeed, sharedFeed } from "./fixture"
+import { home, runsFeed, shellFeed, sharedFeed } from "./fixture"
+import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
 
@@ -143,6 +144,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         posts.push({ url, body, ...(init.keepalive ? { keepalive: true as const } : {}) })
@@ -296,7 +298,7 @@ const live = async (user: UserEvent) => {
   act(() => events!.ready())
 }
 const goTo = async (user: UserEvent, name: string) => {
-  await user.click(screen.getByRole("link", { name }))
+  await openFromPalette(user, name)
   await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(name))
 }
 const traverse = async (step: () => void, path: string) => {

@@ -4,7 +4,8 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { AccountsFeed } from "../accounts"
-import { accountsFeed, home } from "./fixture"
+import { accountsFeed, home, shellFeed } from "./fixture"
+import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -28,6 +29,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
         const reply = url.endsWith("/save") ? saveReply : applyReply
@@ -57,10 +59,13 @@ const pool = (name: string) => screen.getByRole("region", { name: `Pool ${name}`
 const saves = () => posted.filter((p) => p.url === "/api/v2/accounts/save")
 const applies = () => posted.filter((p) => p.url === "/api/v2/accounts/apply")
 
-test("the Accounts screen is in the navigation between Risk checkpoint and Talk and loads the feed", async () => {
-  await open()
+test("the Accounts screen is reached from the search and loads the feed", async () => {
+  history.replaceState(null, "", "/")
+  render(<App />)
+  await screen.findByRole("region", { name: "Products" })
+  await openFromPalette(userEvent.setup(), "Accounts")
   expect(asked).toContain("/api/v2/accounts")
-  expect(screen.getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("heading", { level: 1, name: "Accounts" })).toHaveFocus()
 })
 
 test("every gateway account is listed with provider, id, email, enabled or disabled, and its pool", async () => {
@@ -100,7 +105,7 @@ test("each pool shows its members' usage and says whether it is full or cooling,
 test("a pool with no usage read says so instead of drawing it as calm", async () => {
   feed = accountsFeed({ usage: null, unavailable: ["usage"] })
   await open()
-  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read the pools' usage from cel quota, so each pool's state is unknown.")
+  expect(within(screen.getByRole("main")).getByRole("status")).toHaveTextContent("Couldn't read the pools' usage from cel quota, so each pool's state is unknown.")
   expect(pool("personal")).toHaveTextContent("State unknown")
   expect(pool("personal")).not.toHaveTextContent("Has room")
 })
@@ -135,7 +140,7 @@ test("with no pools set, the screen says what pools are and that agents share ev
 test("a feed cel could not read is said in cel's words, never drawn as no accounts", async () => {
   feed = accountsFeed({ set: null, ok: null, applied: null, accounts: [], pools: [], workspaces: [], usage: null, error: "gateway.pools is unreadable", unavailable: ["gateway"] })
   await open()
-  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read the gateway's accounts: gateway.pools is unreadable.")
+  expect(within(screen.getByRole("main")).getByRole("status")).toHaveTextContent("Couldn't read the gateway's accounts: gateway.pools is unreadable.")
   expect(screen.queryByText(/No pools are set/)).toBeNull()
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
 })

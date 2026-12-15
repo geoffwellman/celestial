@@ -13,7 +13,7 @@ import { findChrome, launchChrome } from './dash-browser.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const KEYS = { Tab: 9, Enter: 13, Escape: 27, Home: 36, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, j: 74, k: 75 };
+const KEYS = { Tab: 9, Enter: 13, Escape: 27, Home: 36, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, g: 71, h: 72, j: 74, k: 75 };
 
 const main = async () => {
   const bin = process.env.CEL_TEST_CHROME || findChrome();
@@ -53,7 +53,7 @@ const main = async () => {
     };
     const focused = () => ev(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'body';
       const by = a.getAttribute('aria-labelledby'); const lab = by && document.getElementById(by);
-      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
+      const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || (a.firstElementChild?.textContent ?? '').trim();
       return (a.getAttribute('role') || a.tagName.toLowerCase()) + ' ' + name; })()`);
     const step = async (k, mods = 0) => { await key(k, mods); out.walk.push(`${mods ? 'Shift+' : ''}${k} -> ${await focused()} @ ${await ev('location.pathname + location.search')}`); };
     // `full` takes the whole page, not just the window
@@ -73,8 +73,8 @@ const main = async () => {
     out.title = await ev('document.title');
     out.products = await ev(`[...document.querySelectorAll('section[aria-labelledby=products-h] tbody th .name')].map((e) => e.textContent)`);
     out.summary = await ev(`document.querySelector('section[aria-label=Summary]').innerText.replace(/\\s+/g, ' ')`);
-    out.current = await ev(`document.querySelector('[aria-current=page]').textContent`);
-    out.decisionsDescribed = await ev(`(() => { const a = [...document.querySelectorAll('nav a')].find((e) => e.textContent.startsWith('Decisions')); const d = document.getElementById(a.getAttribute('aria-describedby')); return d && d.textContent; })()`);
+    out.current = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
+    out.inboxCount = await ev(`[...document.querySelectorAll('[aria-label=Screens] a')].find((a) => a.textContent.startsWith('Inbox')).querySelector('.count').textContent`);
     for (const scheme of ['light', 'dark']) {
       await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
       await sleep(300);
@@ -83,23 +83,37 @@ const main = async () => {
     }
     await send('Emulation.setEmulatedMedia', { features: [] });
 
+    // the rail from the keyboard: Skip, the search, then the pages; the arrows move along them; Enter opens one
     await step('Tab');
     await step('Tab');
+    await step('Tab');
+    await step('ArrowDown');
+    await step('ArrowDown');
+    await step('ArrowDown');
+    await step('Enter');
+    out.backlogH1 = await ev(`document.querySelector('h1').textContent`);
+    out.backlogCurrent = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
+    // g then h jumps home, focus on its heading
+    await key('g'); await step('h');
+    await until(`document.querySelector('section[aria-labelledby=running-h] tbody tr')`);
+    // the workspace picker from the keyboard keeps focus where it was
+    await ev(`document.querySelector('header.top [role=combobox]').focus()`);
     await step('Enter');
     out.listbox = await ev(`[...document.querySelectorAll('[role=listbox] [role=option]')].map((o) => o.textContent)`);
     await key('ArrowDown');
     await step('Enter');
-    await step('Tab');
-    await step('Tab');
-    await step('ArrowDown');
-    await step('ArrowDown');
-    await step('ArrowDown');
-    await step('Enter');
-    out.decisionsH1 = await ev(`document.querySelector('h1').textContent`);
-    await step('Tab', 8);
-    await step('Home');
-    await step('Enter');
-    await until(`document.querySelector('section[aria-labelledby=running-h] tbody tr')`);
+    // the search: it opens from its button, finds an action by its word, and Escape closes it
+    await ev(`document.querySelector('button.search').click()`);
+    out.paletteOpen = await until(`document.querySelector('.palette input')`);
+    await ev(`(() => { const i = document.querySelector('.palette input'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'start'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(300);
+    out.paletteStart = await ev(`[...document.querySelectorAll('.palette [role=option]')].map((o) => o.textContent)`);
+    // Escape clears the search first, then closes the palette
+    await key('Escape');
+    out.paletteCleared = await ev(`document.querySelector('.palette input')?.value`);
+    await key('Escape');
+    out.paletteClosed = await until(`!document.querySelector('.palette input')`);
+    await ev(`document.querySelector('h1').focus()`);
     await step('Tab');
     await step('Tab');
     await step('ArrowRight');
@@ -139,50 +153,47 @@ const main = async () => {
     await schemes('decisions-board');
     await ev(`localStorage.clear()`);
     out.decisions = dec;
-    // the risk checkpoint on the fixture feed: the gate, the calls, one
-    // call's drawer opened and closed from the keyboard, both schemes
+    // the risk checkpoint on the fixture feed: the gate, the calls in the list, one call selected, Enter into its detail
+    // and Escape back to its row, both schemes
     await send('Page.navigate', { url: base + '/risk' });
-    const calls = `document.querySelectorAll('table[aria-labelledby=ck-calls-h] tbody th button')`;
-    const sheet = `document.querySelector('[data-slot=drawer-content][data-open]')`;
+    const calls = `document.querySelectorAll('[role=listbox][aria-label=Calls] [role=option]')`;
+    const callDetail = `document.querySelector('section[aria-label="Selected call"]')`;
     const risk = { loaded: await until(`${calls}.length`) };
-    risk.calls = await ev(`[...${calls}].map((b) => b.textContent)`);
+    risk.calls = await ev(`[...${calls}].map((o) => o.querySelector('b').textContent)`);
     risk.meters = await ev(`[...document.querySelectorAll('[data-slot=meter]')].map((m) => m.querySelector('[data-slot=meter-label]').textContent + ' ' + m.getAttribute('aria-valuenow'))`);
     risk.banner = await ev(`document.querySelector('.risk .banner').textContent`);
     await schemes('risk', true);
-    await ev(`[...${calls}].find((b) => b.textContent === 'widget#421').focus()`);
+    await ev(`[...${calls}].find((o) => o.querySelector('b').textContent === 'widget#421').click()`);
+    await until(`${callDetail}.querySelector('h2').textContent.startsWith('widget#421')`);
     await key('Enter');
-    await until(sheet);
-    await sleep(600);
-    risk.drawer = await ev(`${sheet}.querySelector('[data-slot=drawer-title]').textContent`);
-    risk.drawerFocus = await ev(`${sheet}.contains(document.activeElement)`);
-    risk.labels = await ev(`[...${sheet}.querySelectorAll('.ck-label button')].map((b) => b.textContent + (b.disabled ? ' disabled' : ''))`);
-    await schemes('risk-drawer');
+    risk.detail = await ev(`${callDetail}.querySelector('h2').textContent`);
+    risk.detailFocus = await ev(`${callDetail}.contains(document.activeElement)`);
+    risk.labels = await ev(`[...${callDetail}.querySelectorAll('.ck-label button')].map((b) => b.textContent + (b.disabled ? ' disabled' : ''))`);
+    await schemes('risk-detail');
     await key('Escape');
-    await until(`!${sheet}`);
     await sleep(300);
-    risk.afterEscape = await focused();
+    risk.afterEscape = await ev(`document.activeElement.getAttribute('role') + ' ' + document.activeElement.querySelector('b')?.textContent + ' ' + document.activeElement.getAttribute('aria-selected')`);
     out.risk = risk;
-    // the backlog on the fixture feed: each product's items in rank order,
-    // one item's drawer from Enter and Escape back to its row
+    // the backlog on the fixture feed: the items in rank order, one selected, Enter into its detail with nothing to
+    // press, and Escape back to its row
     await send('Page.navigate', { url: base + '/backlog' });
-    const items = `document.querySelectorAll('.bl-items tbody th button')`;
+    const items = `document.querySelectorAll('[role=listbox][aria-label="Backlog items"] [role=option]')`;
+    const itemDetail = `document.querySelector('section[aria-label="Selected item"]')`;
     const bl = { loaded: await until(`${items}.length`) };
-    bl.items = await ev(`[...${items}].map((b) => b.closest('table').getAttribute('aria-labelledby').slice(5) + ' ' + b.closest('tr').querySelector('td').textContent + ' ' + b.textContent)`);
+    bl.items = await ev(`[...${items}].map((o) => o.querySelector('.meta').textContent + ' ' + o.querySelector('b').textContent)`);
     bl.banner = await ev(`document.querySelector('.backlog .banner').textContent`);
     await schemes('backlog', true);
-    await ev(`[...${items}].find((b) => b.textContent === 'Sign-in remembers the last workspace').focus()`);
+    await ev(`[...${items}].find((o) => o.querySelector('b').textContent === 'Sign-in remembers the last workspace').click()`);
+    await until(`${itemDetail}.querySelector('h2').textContent.includes('Sign-in remembers the last workspace')`);
     await key('Enter');
-    await until(sheet);
-    await sleep(600);
-    bl.drawer = await ev(`${sheet}.querySelector('[data-slot=drawer-title]').textContent`);
-    bl.drawerFocus = await ev(`${sheet}.contains(document.activeElement)`);
-    bl.drawerButtons = await ev(`[...${sheet}.querySelectorAll('button')].map((b) => b.textContent)`);
-    bl.criteria = await ev(`[...${sheet}.querySelectorAll('.bl-criteria li')].map((l) => l.textContent)`);
-    await schemes('backlog-drawer');
+    bl.detail = await ev(`${itemDetail}.querySelector('h2').textContent`);
+    bl.detailFocus = await ev(`${itemDetail}.contains(document.activeElement)`);
+    bl.detailButtons = await ev(`[...${itemDetail}.querySelectorAll('button')].map((b) => b.textContent)`);
+    bl.criteria = await ev(`[...${itemDetail}.querySelectorAll('.bl-criteria li')].map((l) => l.textContent)`);
+    await schemes('backlog-detail');
     await key('Escape');
-    await until(`!${sheet}`);
     await sleep(300);
-    bl.afterEscape = await focused();
+    bl.afterEscape = await ev(`document.activeElement.getAttribute('role') + ' ' + document.activeElement.querySelector('b')?.textContent + ' ' + document.activeElement.getAttribute('aria-selected')`);
     out.backlog = bl;
     // the accounts screen on the fixture feed: each pool's state, the save and
     // apply row, the Apply question from the keyboard and Escape back to Apply,
@@ -204,28 +215,30 @@ const main = async () => {
     await sleep(300);
     acc.afterEscape = await focused();
     out.accounts = acc;
-    // the runs screen at 1280x800: each run one row of aligned cells and no
-    // sideways scroll; in the run view, the selected step's handover tables
-    // end left of the terminal pane at its default size
+    // the runs screen at 1280x800: each run a row of the list, nothing scrolled sideways; in the run view, the
+    // selected step's handover tables end left of the terminal pane at its default size
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: base + '/runs' });
-    const runRows = `document.querySelectorAll('table[aria-label=Runs] tbody tr')`;
-    const runs = { loaded: await until(`${runRows}.length`) };
+    const runList = `document.querySelector('[role=listbox][aria-label=Runs]')`;
+    const runRows = `${runList}.querySelectorAll('[role=option]')`;
+    const runs = { loaded: await until(`${runList} && ${runRows}.length`) };
     await sleep(300);
     // the Shared agents panel above the list: each agent, and its state
     await until(`document.querySelector('section[aria-labelledby=shared-h] article')`);
-    runs.list = await ev(`(() => { const se = document.scrollingElement; const t = document.querySelector('table[aria-label=Runs]');
-      return { sideways: se.scrollWidth > se.clientWidth || t.scrollWidth > t.parentElement.clientWidth,
-        rows: [...${runRows}].map((r) => new Set([...r.children].map((c) => Math.round(c.getBoundingClientRect().top))).size) }; })()`);
+    runs.list = await ev(`(() => { const se = document.scrollingElement; const l = ${runList};
+      return { sideways: se.scrollWidth > se.clientWidth || l.scrollWidth > l.clientWidth,
+        rows: [...${runRows}].map((r) => r.scrollWidth <= r.clientWidth) }; })()`);
     runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => a.querySelector('h3').textContent + ' ' + a.querySelector('.status').textContent)`);
-    runs.sharedFirst = await ev(`!!(document.querySelector('section[aria-labelledby=shared-h]').compareDocumentPosition(document.querySelector('table[aria-label=Runs]')) & Node.DOCUMENT_POSITION_FOLLOWING)`);
+    runs.sharedFirst = await ev(`!!(document.querySelector('section[aria-labelledby=shared-h]').compareDocumentPosition(${runList}) & Node.DOCUMENT_POSITION_FOLLOWING)`);
     await shot('app-runs-1280.png');
     await shot('app-runs-1280-full.png', true);
-    await ev(`document.querySelector('table[aria-label=Runs] tbody th a').click()`);
+    await ev(`${runRows}[0].click()`);
     runs.view = await until(`document.querySelector('table[aria-label="review takes"]')`);
     await sleep(300);
-    runs.fields = await ev(`(() => { const p = document.querySelector('[role=tabpanel]:not([hidden])'); const term = p.querySelector('.run-right').getBoundingClientRect().left;
-      return [...p.querySelectorAll('.run-left table.fields tr')].filter((r) => [...r.children].some((c) => c.getBoundingClientRect().right > term)).map((r) => r.querySelector('th').textContent); })()`);
+    // each handover row ends inside its own panel: left of the terminal beside it, or within the panel above it
+    runs.fields = await ev(`(() => { const p = document.querySelector('[role=tabpanel]:not([hidden])'); const edge = p.querySelector('.run-left').getBoundingClientRect().right;
+      return [...p.querySelectorAll('.run-left table.fields tr')].filter((r) => [...r.children].some((c) => c.getBoundingClientRect().right > edge + 0.5)).map((r) => r.querySelector('th').textContent); })()`);
+    runs.strip = await ev(`(() => { const s = document.querySelector('.run-strip'); return [...s.querySelectorAll('.run-step-tab .k')].every((k) => k.scrollWidth <= k.clientWidth + 1); })()`);
     await shot('app-run-1280.png');
     await send('Emulation.clearDeviceMetricsOverride');
     out.runs = runs;

@@ -8,8 +8,9 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { memo, useCallback, useEffect, useMemo, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ago, plural } from "../format"
+import { useListKeys } from "../listDetail"
 import {
   KIND_WORD,
   KINDS,
@@ -148,6 +149,16 @@ export function Skills() {
   const learnedNote =
     learnedHits === 0 ? "" : query.trim() ? ` · ${learnedHits.toLocaleString()} more in Learned` : ` · ${learnedHits.toLocaleString()} learned (Learned shows them)`
   const visible = matched.slice(0, shown)
+  const root = useRef<HTMLDivElement>(null)
+  useListKeys({
+    root,
+    values: visible.map((r) => r.s.path),
+    value: opened?.path ?? null,
+    select: (path) => {
+      const row = visible.find((r) => r.s.path === path)
+      if (row) open(row.s)
+    },
+  })
   const chosenRows = [...picked]
     .map((p) => byPath.get(p))
     .filter((s): s is Skill => !!s)
@@ -292,7 +303,7 @@ export function Skills() {
   if (feed?.loading.length) said.push("Reading the skills from cel.")
 
   return (
-    <div className="screen skills">
+    <div className="screen skills" ref={root}>
       <header className="screen-head">
         <h1 tabIndex={-1}>Skills</h1>
         <p>

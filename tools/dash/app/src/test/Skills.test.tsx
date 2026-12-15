@@ -4,7 +4,8 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { SkillsFeed } from "../skills"
 import { bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
-import { home } from "./fixture"
+import { home, shellFeed } from "./fixture"
+import { openFromPalette } from "./palette-open"
 
 let feed: SkillsFeed | Error = skillsFeed()
 let replies: Record<string, { status: number; body: object }> = {}
@@ -39,6 +40,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         const verb = url.replace("/api/v2/skills/", "")
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -78,11 +80,14 @@ const posts = (verb: string) => posted.filter((p) => p.verb === verb)
 const dialog = () => screen.getByRole("alertdialog")
 const pathOf = (name: string) => `/home/alpha/.omp/agent/managed-skills/${name}/SKILL.md`
 
-test("the Skills screen is in the navigation after Accounts and loads the list feed", async () => {
-  await open()
+test("the Skills screen is reached from the search and loads the list feed", async () => {
+  history.replaceState(null, "", "/")
+  render(<App />)
+  await screen.findByRole("region", { name: "Products" })
+  await openFromPalette(userEvent.setup(), "Skills")
   expect(asked).toContain("/api/v2/skills")
-  expect(screen.getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page")
-  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeInTheDocument()
+  expect(location.pathname).toBe("/skills")
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toHaveFocus())
 })
 
 test("every row shows its name, its kind and when it changed, and never where it is loaded", async () => {
@@ -460,9 +465,9 @@ test("the kind choice stays while the owner opens a skill, goes to another scree
   await user.click(screen.getByRole("button", { name: "widget-review" }))
   await screen.findByLabelText("SKILL.md text")
   expect(screen.getByRole("radio", { name: "Learned" })).toBeChecked()
-  await user.click(screen.getByRole("link", { name: "Factory" }))
+  await user.click(screen.getByRole("link", { name: "Home" }))
   await waitFor(() => expect(location.pathname).toBe("/"))
-  await user.click(screen.getByRole("link", { name: "Skills" }))
+  await openFromPalette(user, "Skills")
   expect(await screen.findByRole("radio", { name: "Learned" })).toBeChecked()
   expect(rowNames()).toEqual(["gadget-notes", "old-draft", "widget-recipe", "widget-review"])
   await user.click(screen.getByRole("button", { name: "widget-review" }))

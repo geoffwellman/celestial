@@ -1,0 +1,38 @@
+import { useEffect, useRef } from "react"
+import { hrefFor, navigate } from "./router"
+
+// g, then a letter: the page. Only the pages the rail links to have a key.
+export const GO_KEYS: Record<string, string> = {
+  h: "/",
+  i: "/decisions",
+  r: "/runs",
+  b: "/backlog",
+  k: "/risk",
+  t: "/talk",
+  s: "/skills",
+}
+
+const WAIT_MS = 1000
+const TYPING = "input, textarea, select, [contenteditable], [role=combobox]"
+
+export function useGoKeys(ws: string) {
+  const armed = useRef(0)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest(TYPING) || document.querySelector("[role=dialog]")) return
+      if (event.key === "g") {
+        armed.current = Date.now()
+        return
+      }
+      const path = GO_KEYS[event.key]
+      if (!path || Date.now() - armed.current > WAIT_MS) return
+      armed.current = 0
+      event.preventDefault()
+      navigate(hrefFor(path, ws))
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [ws])
+}

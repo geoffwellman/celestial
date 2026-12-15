@@ -80,7 +80,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
+  for v in home decisions decisions-board backlog backlog-detail risk risk-detail runs run palette pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -182,24 +182,26 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .products)" '["widget","gadget"]'
   assert_contains "$(j .summary)" "Needs you 3 1 urgent, across 2 workspaces"
   assert_contains "$(j .summary)" "Open PRs 2 1 approved, 1 with changes requested, 1 conflicting"
-  assert_eq "$(j .current)" "Factory"
-  assert_eq "$(j .decisionsDescribed)" "3 decisions need you"
+  # the rail: Home current, the Inbox count from the decisions waiting, the other counts from the shell feed
+  assert_eq "$(j .current)" "Home"
+  assert_eq "$(j .inboxCount)" "3"
   [ "$(j .light)" != "$(j .dark)" ] || { echo "dark scheme painted the light background"; _da_down; return 1; }
+  assert_eq "$(j .backlogH1)" "Backlog"
+  assert_eq "$(j .backlogCurrent)" "Backlog 4"
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
+  # the search finds an action by its word; Escape clears the search, a second closes it
+  assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Start a run"],"",true]'
   assert_eq "$(j -c .walk)" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
-    "Tab -> combobox Workspace @ /",
+    "Tab -> button Search or do… @ /",
+    "Tab -> a Home @ /",
+    "ArrowDown -> a Inbox @ /",
+    "ArrowDown -> a Runs @ /",
+    "ArrowDown -> a Backlog @ /",
+    "Enter -> h1 Backlog @ /backlog",
+    "h -> h1 Home @ /",
     "Enter -> option All workspaces @ /",
     "Enter -> combobox Workspace @ /?ws=alpha",
-    "Tab -> a Classic dashboard @ /?ws=alpha",
-    "Tab -> a Factory @ /?ws=alpha",
-    "ArrowDown -> a Pipelines @ /?ws=alpha",
-    "ArrowDown -> a Runs @ /?ws=alpha",
-    "ArrowDown -> a Decisions @ /?ws=alpha",
-    "Enter -> h1 Decisions @ /decisions?ws=alpha",
-    "Shift+Tab -> a Talk @ /decisions?ws=alpha",
-    "Home -> a Factory @ /decisions?ws=alpha",
-    "Enter -> h1 Factory @ /?ws=alpha",
     "Tab -> a See what needs you @ /?ws=alpha",
     "Tab -> radio All agents @ /?ws=alpha",
     "ArrowRight -> radio Long-lived @ /?ws=alpha"
@@ -216,38 +218,37 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .decisions.afterJ)" "gadget run 58: device QA image is missing the Android 15 emulator"
   assert_contains "$(j .decisions.enter)" "radio Split it into add, backfill, then drop"
   assert_eq "$(j -c .decisions.columns)" '["Urgent2: widget#31: migration renames a column | gadget run 58: device QA image is missing the Android 15 emulator","Blocks work1: gadget: react-native 0.80 upgrade","Can wait1: widget-web run 139: scope grew past the ask"]'
-  # the risk checkpoint: the calls newest first, the gate's meters, record-only,
-  # a call's drawer from Enter with its labelling buttons drawn disabled, and
-  # Escape back to the row it came from
+  # the risk checkpoint: the calls newest first, the gate's meters, record-only, a call selected, Enter into its
+  # detail with its labelling buttons drawn disabled, and Escape back to its row
   assert_eq "$(j .risk.loaded)" "true"
   assert_eq "$(j -c .risk.calls)" '["widget#433","widget#431","widget#432","widget#429","widget#430","widget#427","widget#428","widget#425","widget#426","widget#423","widget#424","widget#421","widget#422","widget#388"]'
   assert_eq "$(j -c .risk.meters)" '["Matches since last reset 9","Risky, no floor fired: caught by the score 2","Correct blocks 1"]'
   assert_contains "$(j .risk.banner)" "Record-only. These calls change nothing"
-  assert_eq "$(j .risk.drawer)" "widget#421 · called ask (8)"
-  assert_eq "$(j .risk.drawerFocus)" "true"
+  assert_eq "$(j .risk.detail)" "widget#421 · called ask (8)"
+  assert_eq "$(j .risk.detailFocus)" "true"
   assert_eq "$(j -c .risk.labels)" "[\"I'd land disabled\",\"I'd ask disabled\",\"I'd block disabled\"]"
-  assert_eq "$(j .risk.afterEscape)" "button widget#421"
-  # the backlog: rank order per product, read only, a drawer from Enter with
-  # only Close to press, and Escape back to the row it came from
+  assert_eq "$(j .risk.afterEscape)" "option widget#421 true"
+  # the backlog: rank order per product, read only, an item selected, Enter into its detail with nothing to press,
+  # and Escape back to its row
   assert_eq "$(j .backlog.loaded)" "true"
-  assert_eq "$(j -c .backlog.items)" '["alpha-widget 1 Sign-in remembers the last workspace","alpha-widget 3 Dark mode for the settings page","alpha-widget 4 Retire the legacy importer","alpha-gadget 1 Offline queue for uploads"]'
+  assert_eq "$(j -c .backlog.items)" '["widget (alpha) · rank 1 Sign-in remembers the last workspace","widget (alpha) · rank 3 Dark mode for the settings page","widget (alpha) · rank 4 Retire the legacy importer","gadget (alpha) · rank 1 Offline queue for uploads"]'
   assert_contains "$(j .backlog.banner)" "Read only. Nothing on this page changes a backlog"
-  assert_eq "$(j .backlog.drawer)" "b1 · Sign-in remembers the last workspace"
-  assert_eq "$(j .backlog.drawerFocus)" "true"
-  assert_eq "$(j -c .backlog.drawerButtons)" '["Close"]'
+  assert_eq "$(j .backlog.detail)" "b1 · Sign-in remembers the last workspace"
+  assert_eq "$(j .backlog.detailFocus)" "true"
+  assert_eq "$(j -c .backlog.detailButtons)" '[]'
   assert_eq "$(j -c .backlog.criteria)" '["Signing in opens the last workspace Evidence: unit test","A removed workspace falls back to the default Evidence: screenshot"]'
-  assert_eq "$(j .backlog.afterEscape)" "button Sign-in remembers the last workspace"
-  # the runs screen at 1280x800: the Shared agents panel above the list, one
-  # row of aligned cells per run, nothing scrolled sideways; every handover
-  # field clear of the terminal pane
+  assert_eq "$(j .backlog.afterEscape)" "option Sign-in remembers the last workspace true"
+  # the runs screen at 1280x800: the Shared agents panel above the list, every run's row whole, nothing scrolled
+  # sideways; every handover field clear of the terminal pane
   assert_eq "$(j .runs.loaded)" "true"
   assert_eq "$(j .runs.sharedFirst)" "true"
   assert_eq "$(j '.runs.shared[0]')" "shared:reviewer taking jobs"
   assert_contains "$(j '.runs.shared[1]')" 'shared:qa stopped by the owner at '
   assert_contains "$(j '.runs.shared[1]')" '("box work")'
-  assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[1,1,1,1]}'
+  assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[true,true,true,true]}'
   assert_eq "$(j .runs.view)" "true"
   assert_eq "$(j -c .runs.fields)" '[]'
+  assert_eq "$(j .runs.strip)" "true"
   # the accounts screen: each pool's state in cel's words, the saved-not-applied sentence, Apply enabled, its question asked and Escape back to Apply
   assert_eq "$(j -c '[.accounts.loaded, .accounts.pools[0], (.accounts.pools[1] | startswith("Pool personal: Full until ")), .accounts.dialog]')" '[true,"Pool work: Has room",true,true]'
   assert_eq "$(j .accounts.state)" "Saved, not applied yet: every agent still uses every account. Apply to start."
@@ -512,6 +513,37 @@ SH
   assert_eq "$(j -c .unavailable)" '["reviews:alpha"]'
   assert_eq "$(j -c '[.items[0].prs[] | [.review, .slots]]')" '[[null,[]],[null,[]]]'
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=nope")" "400"
+  _da_down
+}
+
+# THE RAIL'S COUNTS AND HOST CARD (/api/v2/shell), from the real server: the
+# backlog count is the items its screen lists as open, read through the same
+# feed; a feed that cannot be read is null, never 0; the host card has the
+# box's load, RAM, sandboxes and spend.
+test_dash_app_shell_feed_counts_what_the_screens_show_and_null_when_unread() {
+  export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=600
+  _da_boot
+  local out i
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "backlog list" ]; then
+  [ -f "${0%/*}/backlog-fails" ] && exit 1
+  case " $* " in *" --done "*) printf '[]'; exit 0 ;; esac
+  printf '%s' '[{"id":"b1","product":"widget","title":"one","rank":1,"status":"building"},{"id":"b2","product":"widget","title":"two","rank":2,"status":"proposed"},{"id":"b3","product":"widget","title":"three","rank":3,"status":"accepted"}]'
+  exit 0
+fi
+printf '[]'
+SH
+  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  for i in $(seq 1 20); do ask; [ "$(j '.counts.backlog')" != null ] && break; sleep 0.3; done
+  assert_eq "$(j '.counts.backlog')" 2 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(j -c '[.box.load, .box.ram_pct, .box.sandboxes, .box.spend_usd] | map(type)')" '["number","number","number","number"]' \
+    || { echo "$out"; _da_down; return 1; }
+  touch "$T/bin/backlog-fails"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.backlog')" = null ] && break; done
+  assert_eq "$(j '.counts.backlog')" null || { echo "an unread backlog counted as $(j '.counts.backlog')"; _da_down; return 1; }
   _da_down
 }
 

@@ -176,12 +176,13 @@ function inPage({ scope, text, nonText }) {
     if (!seen(el) || el.matches('[data-slot$="-input"]')) continue;
     const group = el.parentElement.closest('[role=radiogroup], [role=listbox], [role=tablist], [role=group], nav, ul, ol, tbody, [data-slot]') || el.parentElement;
     const key = el.getAttribute('data-slot');
-    const peer = [...group.querySelectorAll(key ? `[data-slot="${key}"]` : el.tagName)]
-      .find((e) => e !== el && !e.matches(stateful) && seen(e));
     const p = reach(el, () => center(el));
     if (!p) { unseen.push(name(el)); continue; }
+    // a peer painted where it is now: one laid out but clipped by its scrolled list has nothing under its centre
+    const peer = [...group.querySelectorAll(key ? `[data-slot="${key}"]` : el.tagName)]
+      .find((e) => e !== el && !e.matches(stateful) && seen(e) && behind(e, ...center(e), true));
     const mine = behind(el, ...p, true);
-    const around = peer ? (behind(peer, ...center(peer), true) ?? behind(group, ...center(peer), true)) : behind(el, ...p, false);
+    const around = peer ? behind(peer, ...center(peer), true) : behind(el, ...p, false);
     const ways = { fill: ratio(mine, around) };
     // a full outline on the element itself or on what is painted under it
     // (a segmented control's indicator), that its peer does not have

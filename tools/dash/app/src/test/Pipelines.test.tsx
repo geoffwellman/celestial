@@ -6,7 +6,7 @@ import { App } from "../App"
 import { addRule, addStep, draw, removeStep, setRule, setUnmatched } from "../pipelineDraft"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
 import type { SharedFeed } from "../runs"
-import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed, sharedAgent, sharedFeed } from "./fixture"
+import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed, shellFeed, sharedAgent, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body))
         if (url === "/api/v2/pipeline/start") {

@@ -8,7 +8,7 @@
 //
 // The page is served by the real dash server; every /api/ request it makes is
 // answered from <fixture-dir>/<name>.json (as tests/lib/dash-app-browser.mjs
-// does). Each view - a screen, or a screen with its board, drawer, run, tab
+// does). Each view - a screen, or a screen with its board, detail, run, tab or palette
 // open - is laid out at 1440 wide with its whole height in the window, so
 // nothing measured is off screen. Prints one JSON object: {views: [{view,
 // scheme, text, edges, focus, states, graphics, unseen}], errors}. With a
@@ -22,8 +22,6 @@ const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIDTH = 1440;
 
-
-const drawer = `document.querySelector('[data-slot=drawer-content][data-open]')`;
 // The Skills screen opens on Installed, so a learned skill's row is drawn after All is chosen, and the open waits for it.
 const allThenOpen = (act) => `(async () => { [...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'All').click(); const row = () => [...document.querySelectorAll('.sk-list .sk-open')].find((b) => b.textContent === 'widget-review'); while (!row()) await new Promise((r) => setTimeout(r, 50)); ${act} })()`;
 // the Skills rows and the open skill's pane, read in the browser. Each row: its name whole (not clipped or clamped), Kind and
@@ -68,16 +66,20 @@ const VIEWS = [
   { view: 'decisions', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')` },
   { view: 'decisions-board', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`, opened: `document.querySelector('.board .column')` },
-  { view: 'backlog', path: '/backlog', ready: `document.querySelector('.bl-items tbody th button')` },
-  { view: 'backlog-drawer', path: '/backlog', ready: `document.querySelector('.bl-items tbody th button')`,
-    open: `document.querySelector('.bl-items tbody th button').click()`, opened: drawer, scope: '[data-slot=drawer-content][data-open]' },
-  { view: 'risk', path: '/risk', ready: `document.querySelector('table[aria-labelledby=ck-calls-h] tbody th button')` },
-  { view: 'risk-drawer', path: '/risk', ready: `document.querySelector('table[aria-labelledby=ck-calls-h] tbody th button')`,
-    open: `[...document.querySelectorAll('table[aria-labelledby=ck-calls-h] tbody th button')].find((b) => b.textContent === 'widget#421').click()`,
-    opened: drawer, scope: '[data-slot=drawer-content][data-open]' },
-  { view: 'runs', path: '/runs', ready: `document.querySelector('table[aria-label=Runs] tbody th a')` },
-  { view: 'run', path: '/runs', ready: `document.querySelector('table[aria-label=Runs] tbody th a')`,
-    open: `document.querySelector('table[aria-label=Runs] tbody th a').click()`, opened: `document.querySelector('table[aria-label="review takes"]')` },
+  { view: 'backlog', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')` },
+  { view: 'backlog-detail', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')`,
+    open: `document.querySelectorAll('[role=listbox][aria-label="Backlog items"] [role=option]')[1].click()`,
+    opened: `document.querySelector('section[aria-label="Selected item"] #bl-criteria-h')` },
+  { view: 'risk', path: '/risk', ready: `document.querySelector('[role=listbox][aria-label=Calls] [role=option]')` },
+  { view: 'risk-detail', path: '/risk', ready: `document.querySelector('[role=listbox][aria-label=Calls] [role=option]')`,
+    open: `[...document.querySelectorAll('[role=listbox][aria-label=Calls] [role=option]')].find((o) => o.textContent.includes('widget#421')).click()`,
+    opened: `document.querySelector('section[aria-label="Selected call"] #ck-floors-h')` },
+  { view: 'runs', path: '/runs', ready: `document.querySelector('[role=listbox][aria-label=Runs] [role=option]')` },
+  { view: 'run', path: '/runs', ready: `document.querySelector('[role=listbox][aria-label=Runs] [role=option]')`,
+    open: `document.querySelector('[role=listbox][aria-label=Runs] [role=option]').click()`, opened: `document.querySelector('table[aria-label="review takes"]')` },
+  { view: 'palette', path: '/', ready: `document.querySelector('[aria-label=Screens] a[href="/"]')`,
+    open: `document.querySelector('button.search').click()`,
+    opened: `document.querySelector('.palette [role=combobox], .palette input')`, scope: '.palette' },
   { view: 'pipeline', path: '/pipelines', ready: `document.querySelector('[role=tabpanel] [role=option]')` },
   { view: 'pipeline-yaml', path: '/pipelines', ready: `document.querySelector('[role=tab]')`,
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'YAML').click()`, opened: `document.querySelector('[role=tabpanel] textarea')` },

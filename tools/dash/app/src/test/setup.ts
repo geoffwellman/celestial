@@ -20,10 +20,17 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 }
+// the screen is wide unless a test says otherwise; the phone fold reads this
+window.matchMedia ??= (query: string) =>
+  ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
 document.head.append(
   Object.assign(document.createElement("style"), {
     textContent: "[popover] { display: block !important }",
   })
 )
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  // UI SDK's live region for the palette's results sits outside the page: each test starts without it
+  document.querySelectorAll("[data-ui-sdk-announcer]").forEach((node) => node.remove())
+})

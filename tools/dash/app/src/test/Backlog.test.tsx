@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { BacklogFeed, SearchFeed } from "../backlog"
-import { backlogFeed, home } from "./fixture"
+import { backlogFeed, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
@@ -20,6 +20,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method && init.method !== "GET") {
         posted.push(url)
         throw new Error(`the backlog screen sent ${init.method} to ${url}`)
@@ -39,23 +40,32 @@ beforeEach(() => {
 const open = async (path = "/backlog") => {
   history.replaceState(null, "", path)
   render(<App />)
-  return screen.findByRole("table", { name: "widget (alpha)" })
+  return screen.findByRole("listbox", { name: "Backlog items" })
 }
-const titles = () => [...document.querySelectorAll(".bl-items tbody th button")].map((b) => b.textContent)
-const cells = (title: string) => [...screen.getByRole("button", { name: title }).closest("tr")!.querySelectorAll("td")].map((c) => c.textContent)
+const list = () => screen.getByRole("listbox", { name: "Backlog items" })
+const titles = () => within(list()).getAllByRole("option").map((o) => o.querySelector("b")!.textContent)
+const rowOf = (title: string) => within(list()).getByRole("option", { name: new RegExp(title) })
+const detail = () => screen.getByRole("region", { name: "Selected item" })
+// A row's lines as drawn: where it sits, its title, then id, status and verdict.
+const parts = (title: string) => [...rowOf(title).querySelectorAll(".meta, b")].map((e) => e.textContent)
 
-test("each product's items in rank order with status, builder, linked PRs and their review, and the verdict", async () => {
+test("each product's items in rank order, the first selected, with its status, builder, linked PRs and review", async () => {
   await open()
   expect(asked).toContain("/api/v2/backlog?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Backlog")
   expect(screen.getByText(/Nothing on this page changes a backlog/)).toHaveTextContent("Read only.")
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
-  expect(cells("Sign-in remembers the last workspace")).toEqual(["1", "building", "widget-orch", "widget#41 approved @ aaaaaaawidget#42 no review recorded review-security: changes @ ccccccc", "none yet"])
+  expect(parts("Sign-in remembers the last workspace")).toEqual(["widget (alpha) · rank 1", "Sign-in remembers the last workspace", "b1 · building · no verdict yet"])
+  expect(parts("Dark mode for the settings page")).toEqual(["widget (alpha) · rank 3", "Dark mode for the settings page", "b3 · proposed · no verdict yet"])
+  expect(parts("Offline queue for uploads")).toEqual(["gadget (beta) · rank 1", "Offline queue for uploads", "b1 · ready · no verdict yet"])
+  expect(rowOf("Sign-in remembers the last workspace")).toHaveAttribute("aria-selected", "true")
+  expect(detail()).toHaveTextContent("b1 · Sign-in remembers the last workspace")
+  expect(detail()).toHaveTextContent("widget (alpha) · building · rank 1 · builder widget-orch")
   expect(screen.getByRole("link", { name: "widget#41" })).toHaveAttribute("href", "https://forge.example/widget/pull/41")
-  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent("1 done")
-  expect(cells("Dark mode for the settings page")).toEqual(["3", "proposed", "none", "none", "none yet"])
-  expect(screen.getByRole("table", { name: "gadget (beta)" })).toHaveTextContent("Offline queue for uploads")
-  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent("2 items")
+  expect(detail()).toHaveTextContent("widget#41 approved @ aaaaaaa")
+  expect(detail()).toHaveTextContent("widget#42 no review recorded")
+  expect(detail()).toHaveTextContent("review-security: changes @ ccccccc")
+  expect(detail()).toHaveTextContent("The lead has not judged it yet.")
 })
 
 test("filters by product and status; the top bar's workspace narrows the feed", async () => {
@@ -64,48 +74,44 @@ test("filters by product and status; the top bar's workspace narrows the feed", 
   await user.click(screen.getByRole("combobox", { name: "Status" }))
   await user.click(await screen.findByRole("option", { name: "proposed" }))
   expect(titles()).toEqual(["Dark mode for the settings page"])
-  expect(screen.getByText("No proposed item in gadget's backlog.")).toBeInTheDocument()
+
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
+  expect(screen.getByText("gadget's backlog has no proposed items.")).toBeInTheDocument()
 
   await user.click(screen.getByRole("combobox", { name: "Status" }))
   await user.click(await screen.findByRole("option", { name: "Open items" }))
-  await user.click(screen.getByRole("combobox", { name: "Product" }))
-  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
   expect(titles()).toEqual(["Offline queue for uploads"])
-  expect(screen.queryByRole("table", { name: "widget (alpha)" })).toBeNull()
+  expect(within(list()).queryByText(/Dark mode/)).toBeNull()
 
   feed = backlogFeed({ workspaces: ["beta"], products: [{ ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 }], items: backlogFeed().items.filter((i) => i.ws === "beta") })
   await user.click(screen.getByRole("combobox", { name: "Workspace" }))
   await user.click(await screen.findByRole("option", { name: "beta" }))
   await waitFor(() => expect(asked).toContain("/api/v2/backlog?ws=beta"))
-  expect(await screen.findByRole("table", { name: "gadget" })).toHaveTextContent("Offline queue for uploads")
+  expect(await screen.findByRole("listbox", { name: "Backlog items" })).toHaveTextContent("Offline queue for uploads")
 })
 
-test("the drawer shows an item's why, criteria with evidence, linked PRs and verdict, and changes nothing", async () => {
+test("the selected item's why, criteria with evidence, linked PRs and verdict show beside the list, and changes nothing", async () => {
   const user = userEvent.setup()
   await open()
-  const trigger = screen.getByRole("button", { name: "Sign-in remembers the last workspace" })
-  await user.click(trigger)
-  const drawer = await screen.findByRole("dialog", { name: "b1 · Sign-in remembers the last workspace" })
-  expect(drawer).toHaveAccessibleDescription("widget (alpha) · building · rank 1 · builder widget-orch")
-  expect(within(drawer).getByRole("region", { name: "Why" })).toHaveTextContent("Problem: every sign-in lands on the default workspace.")
-  const criteria = within(drawer).getByRole("region", { name: "Criteria" })
+  await user.click(rowOf("Dark mode for the settings page"))
+  expect(detail()).toHaveTextContent("b3 · Dark mode for the settings page")
+  await user.click(rowOf("Sign-in remembers the last workspace"))
+  expect(within(detail()).getByRole("region", { name: "Why" })).toHaveTextContent("Problem: every sign-in lands on the default workspace.")
+  const criteria = within(detail()).getByRole("region", { name: "Criteria" })
   expect([...criteria.querySelectorAll("li")].map((l) => l.textContent)).toEqual([
     "Signing in opens the last workspace Evidence: unit test",
     "A removed workspace falls back to the default Evidence: screenshot",
   ])
   expect(criteria).toHaveTextContent("Signed off by widget-lead")
-  expect(within(drawer).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 approved @ aaaaaaa by widget-pr-41-review")
-  expect(within(drawer).getByRole("region", { name: "Verdict" })).toHaveTextContent("The lead has not judged it yet.")
-  expect(within(drawer).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"])
-  await user.keyboard("{Escape}")
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  expect(trigger).toHaveFocus()
+  expect(within(detail()).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 approved @ aaaaaaa by widget-pr-41-review")
+  expect(within(detail()).getByRole("region", { name: "Verdict" })).toHaveTextContent("The lead has not judged it yet.")
+  expect(within(detail()).queryAllByRole("button")).toEqual([])
 
   await user.click(screen.getByRole("combobox", { name: "Status" }))
   await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
-  await user.click(screen.getByRole("button", { name: "Export the report as CSV" }))
-  const judged = await screen.findByRole("dialog", { name: "b2 · Export the report as CSV" })
-  const verdict = within(judged).getByRole("region", { name: "Verdict" })
+  await user.click(rowOf("Export the report as CSV"))
+  const verdict = within(detail()).getByRole("region", { name: "Verdict" })
   expect(verdict).toHaveTextContent("accepted by widget-lead")
   expect(verdict).toHaveTextContent(": all criteria met")
   expect(verdict).toHaveTextContent("widget#39 at bbbbbbb")
@@ -113,17 +119,16 @@ test("the drawer shows an item's why, criteria with evidence, linked PRs and ver
   expect(posted).toEqual([])
 })
 
-test("read only: the only buttons are item openers, the filters and Close, and nothing is ever sent", async () => {
+test("read only: the list has no buttons, and nothing is ever sent", async () => {
   const user = userEvent.setup()
   await open()
   const main = screen.getByRole("main")
   const fields = [...main.querySelectorAll("form, input:not([aria-hidden]), textarea:not([aria-hidden])")]
   expect(fields.map((f) => f.tagName)).toEqual(["FORM", "INPUT"])
   expect(fields[0]).toHaveAttribute("role", "search")
-  const allowed = new Set(titles())
-  for (const b of within(main).getAllByRole("button")) expect(allowed.has(b.textContent), `${b.textContent} is not an item opener`).toBe(true)
-  await user.click(screen.getByRole("button", { name: "Offline queue for uploads" }))
-  await screen.findByRole("dialog")
+  expect(within(main).queryAllByRole("button")).toEqual([])
+  await user.click(rowOf("Offline queue for uploads"))
+  expect(detail()).toHaveTextContent("b1 · Offline queue for uploads")
   expect(posted).toEqual([])
 })
 
@@ -131,12 +136,11 @@ test("reviews that couldn't be read say review unknown on every PR, never no rev
   const user = userEvent.setup()
   feed = backlogFeed({ unavailable: ["reviews:alpha"] })
   await open()
-  expect(cells("Sign-in remembers the last workspace")[3]).toBe("widget#41 review unknownwidget#42 review unknown")
+  await user.click(rowOf("Sign-in remembers the last workspace"))
+  expect(detail()).toHaveTextContent("widget#41 review unknown")
+  expect(detail()).toHaveTextContent("widget#42 review unknown")
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha's PR reviews, so review verdicts are unknown.")
   expect(screen.queryByText("no review recorded")).toBeNull()
-  await user.click(screen.getByRole("button", { name: "Sign-in remembers the last workspace" }))
-  const drawer = await screen.findByRole("dialog", { name: "b1 · Sign-in remembers the last workspace" })
-  expect(within(drawer).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 review unknownwidget#42 review unknown")
 })
 
 test("a backlog whose refresh failed keeps its items and says as of when", async () => {
@@ -146,20 +150,24 @@ test("a backlog whose refresh failed keeps its items and says as of when", async
   await open()
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
   expect(screen.getByRole("status")).toHaveTextContent(`Couldn't refresh alpha's backlog; showing it as of ${hhmm}.`)
-  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent(`2 items1 doneas of ${hhmm}, couldn't refresh`)
-  expect(screen.getByRole("heading", { name: "gadget (beta)" }).closest("header")).not.toHaveTextContent("couldn't refresh")
+  expect(screen.getByRole("status")).not.toHaveTextContent("Couldn't refresh beta")
 })
 
-test("the keyboard opens an item from its row and Escape brings focus back", async () => {
+test("the keyboard moves the selection with J and K, Enter goes into the detail and Escape brings focus back to the row", async () => {
   const user = userEvent.setup()
   await open()
-  const trigger = screen.getByRole("button", { name: "Dark mode for the settings page" })
-  trigger.focus()
+  await user.click(rowOf("Sign-in remembers the last workspace"))
+  await user.keyboard("j")
+  expect(detail()).toHaveTextContent("b3 · Dark mode for the settings page")
+  expect(rowOf("Dark mode for the settings page")).toHaveAttribute("aria-selected", "true")
+  await waitFor(() => expect(rowOf("Dark mode for the settings page")).toHaveFocus())
+  await user.keyboard("k")
+  expect(detail()).toHaveTextContent("b1 · Sign-in remembers the last workspace")
+  await waitFor(() => expect(rowOf("Sign-in remembers the last workspace")).toHaveFocus())
   await user.keyboard("{Enter}")
-  const drawer = await screen.findByRole("dialog", { name: "b3 · Dark mode for the settings page" })
-  await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true))
+  expect(detail()).toHaveFocus()
   await user.keyboard("{Escape}")
-  await waitFor(() => expect(trigger).toHaveFocus())
+  await waitFor(() => expect(rowOf("Sign-in remembers the last workspace")).toHaveFocus())
 })
 
 test("reading, not answering, unreadable and empty each say so; never an empty backlog", async () => {
@@ -208,19 +216,18 @@ test("an agent finds every control by name, filters and opens an item; nothing i
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Status", "Item details"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
-  expect(components.find((e) => e.label === "Item details")!.buttons).toEqual(titles())
+  for (const label of ["Product", "Status", "Backlog items"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  const items = components.find((e) => e.label === "Backlog items")!
+  expect(items.items).toHaveLength(3)
+  for (const title of ["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
+    expect(items.items!.some((i) => i.label.includes(title)), `${title} is not offered to the agent`).toBe(true)
   let result = await agent.act({ steps: [{ ref: "Status", action: "setValue", args: ["ready"] }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(titles()).toEqual(["Offline queue for uploads"])
-  // with one opener left the agent names it by itself, not by the group
-  result = await agent.act({ steps: [{ ref: "Offline queue for uploads", action: "press" }] })
+  const pick = items.items!.find((i) => i.label.includes("Offline queue"))!
+  result = await agent.act({ steps: [{ ref: "Backlog items", action: "setValue", args: [pick.value] }] })
   expect(result.ok, result.error?.message).toBe(true)
-  const drawer = await screen.findByRole("dialog", { name: "b1 · Offline queue for uploads" })
-  expect(drawer).toHaveTextContent("gadget's lead")
-  result = await agent.act({ steps: [{ ref: "b1 · Offline queue for uploads", action: "press", args: ["Close"] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(detail()).toHaveTextContent("b1 · Offline queue for uploads")
   expect(posted).toEqual([])
 })
 
@@ -230,8 +237,8 @@ test("search finds an archived item by its words and says where it is", async ()
   searched = { at: "2026-12-05T10:00:00.000Z", words: ["magic"], items: [{ ...done, id: "b9", title: "Magic link sign-in", status: "dropped", verdict: null, prs: [], archived: true }], unavailable: [] }
   await open()
   await user.type(screen.getByRole("searchbox", { name: "Search the backlog and its archive, by id or words" }), "magic{Enter}")
-  expect(await screen.findByRole("heading", { name: "Search: magic" })).toBeInTheDocument()
+  expect(await screen.findByRole("listbox", { name: "Search: magic" })).toBeInTheDocument()
   expect(asked).toContain("/api/v2/backlog/search?ws=all&q=magic")
-  const row = screen.getByRole("button", { name: "Magic link sign-in" }).closest("tr")!
-  expect([...row.querySelectorAll("td")].map((c) => c.textContent)).toEqual(["dropped", "archived", "none yet"])
+  const result = screen.getByRole("option", { name: /Magic link sign-in/ })
+  expect([...result.querySelectorAll(".meta, b")].map((e) => e.textContent)).toEqual(["widget (alpha) · rank 2", "Magic link sign-in", "b9 · dropped · no verdict yet · archived"])
 })

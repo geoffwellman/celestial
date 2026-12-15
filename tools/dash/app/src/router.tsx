@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes, type Ref } from "react"
 
 export const SCREENS = [
-  { path: "/", label: "Factory" },
+  { path: "/", label: "Home" },
   { path: "/pipelines", label: "Pipelines" },
   { path: "/runs", label: "Runs" },
   { path: "/decisions", label: "Decisions" },
