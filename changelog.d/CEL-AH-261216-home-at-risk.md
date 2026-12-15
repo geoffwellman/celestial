@@ -1,2 +1,4 @@
 ### Changed
-- Home's At risk card lists only what is at risk, one line each: an account's window on pace to run out (with when it resets) or used up, an account that needs logging in again or could not be read, a pool with no usable account, and risk calls to check. Healthy windows and plan renewals stay on Accounts.
+- Home's At risk card lists only what is at risk, one line each: an account's window on pace to run out (with when it resets) or used up, an account that needs logging in again or could not be read, a pool with no usable account, and risk calls to check. Every account's windows, resets and plan renewal, with how old the reading is, are now on Accounts under Usage.
+- Home's Stuck card leaves out draft PRs, as Ready to land does. Its Since you last looked card leaves routine notices (a PR landed, a branch rebased) to Activity, where each is said once, not also as a decision asked.
+- A product's Pull requests and Agents tables scroll on their own at phone width, so the page never runs sideways; a product name the workspace filter does not hold says so and offers to look in every workspace.

@@ -184,7 +184,7 @@ function Shell() {
             ) : screen.path === "/runs" ? (
               <Runs ws={ws} />
             ) : screen.path === "/accounts" ? (
-              <Accounts />
+              <Accounts usage={feed.data?.usage} />
             ) : screen.path === "/skills" ? (
               <Skills />
             ) : screen.path === "/talk" ? (

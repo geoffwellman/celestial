@@ -2,17 +2,19 @@ import { render, screen, within } from "@testing-library/react"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home, Usage, UsageAccount, UsageReading, UsageWindow } from "../api"
 import { App } from "../App"
-import { decisionsFeed, home, shellFeed } from "./fixture"
+import { accountsFeed, decisionsFeed, home, shellFeed } from "./fixture"
 
 let feed: Home = home()
 
 beforeEach(() => {
-  history.replaceState(null, "", "/")
+  // the usage of every account is on Accounts; Home's At risk names only what is at risk
+  history.replaceState(null, "", "/accounts")
   feed = home()
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
       const body = String(url).startsWith("/api/v2/decisions") ? decisionsFeed() : feed
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     }),
@@ -53,18 +55,18 @@ const withUsage = (r: UsageReading, accounts: UsageAccount[]) => {
   feed = home({ usage })
 }
 
-test("the at-risk card draws from the cached reading at once and says how old that reading is", async () => {
+test("the Usage panel draws from the cached reading at once and says how old that reading is", async () => {
   withUsage(reading({ refreshing: true }), [account()])
   render(<App />)
-  const card = await screen.findByRole("region", { name: "At risk" }, { timeout: 1000 })
+  const card = await screen.findByRole("region", { name: "Usage" }, { timeout: 1000 })
   expect(card).toHaveTextContent("Read 2 min ago")
   expect(card).toHaveTextContent("a read is running")
 })
 
-test("the at-risk card updates when the background read finishes", async () => {
+test("the Usage panel updates when the background read finishes", async () => {
   withUsage(reading({ refreshing: true }), [account()])
   render(<App />)
-  expect(await screen.findByRole("region", { name: "At risk" })).toHaveTextContent("Read 2 min ago")
+  expect(await screen.findByRole("region", { name: "Usage" })).toHaveTextContent("Read 2 min ago")
   withUsage(reading({ at: new Date(Date.now() - 3000).toISOString(), age_s: 3, refreshing: false }), [account()])
   expect(await screen.findByText("Read just now", undefined, { timeout: 4000 })).toBeInTheDocument()
 })
@@ -73,7 +75,7 @@ test("each window shows its reset as local time and time left, and says renewal 
   const window = fiveHour(8100)
   withUsage(reading(), [account({ windows: [window] })])
   render(<App />)
-  const card = await screen.findByRole("region", { name: "At risk" })
+  const card = await screen.findByRole("region", { name: "Usage" })
   const clock = new Date(window.resets!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
   expect(card).toHaveTextContent(`resets ${clock}, in 2h 14m`)
   expect(within(card).getAllByText("plan renewal not known")).toHaveLength(1)
@@ -84,7 +86,7 @@ test("a refresh that failed keeps the last good reading and says so in cel's wor
   const window: UsageWindow = { ...fiveHour(8100), last_known: true, read_at: lastGood }
   withUsage(reading(), [account({ state: "unreadable", reason: "the usage endpoint could not be read - it may be down", windows: [window] })])
   render(<App />)
-  const card = await screen.findByRole("region", { name: "At risk" })
+  const card = await screen.findByRole("region", { name: "Usage" })
   expect(card).toHaveTextContent("Refresh failed")
   expect(card).toHaveTextContent("the usage endpoint could not be read - it may be down")
   expect(card).toHaveTextContent("last good reading")

@@ -134,6 +134,25 @@ test("At risk names each risk in one line: a window on pace or used up with its 
   expect(risk).not.toHaveTextContent("plan renewal")
 })
 
+test("Stuck leaves out a draft PR, as Ready to land does", async () => {
+  const draft = { ...home().prs[1], number: 9, title: "WIP: the docs", draft: true }
+  feed = home({ prs: [...home().prs, draft] })
+  render(<App />)
+  const stuck = await screen.findByRole("region", { name: "Stuck" }, { timeout: 3000 })
+  expect(stuck).toHaveTextContent("widget#8 Fix the gadget")
+  expect(stuck).not.toHaveTextContent("WIP: the docs")
+})
+
+test("Since you last looked leaves routine notices to Activity, whose link still counts them", async () => {
+  const base = newsFeed()
+  news = newsFeed({ new: 3, items: [{ ts: "2026-12-05T09:45:00.000Z", ws: "alpha", kind: "notice", text: "Landed widget#6: Add the export", card: "1006" }, ...base.items] })
+  render(<App />)
+  const since = await screen.findByRole("region", { name: "Since you last looked" }, { timeout: 3000 })
+  expect(since).toHaveTextContent("widget#6 merged: Add the export")
+  expect(since).not.toHaveTextContent("Landed widget#6")
+  expect(within(since).getByRole("link", { name: "All 3 in Activity" })).toHaveAttribute("href", "/activity")
+})
+
 test("the workspace filter is carried into each card's link", async () => {
   history.replaceState(null, "", "/?ws=alpha")
   await ready()

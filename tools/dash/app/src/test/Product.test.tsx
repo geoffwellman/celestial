@@ -241,6 +241,14 @@ test("a bare name that two workspaces share lists both to pick from, and an unkn
   expect(await screen.findByText("No product given on this box.")).toBeInTheDocument()
 })
 
+test("a bare name the workspace filter does not hold says so, with the way to look in every workspace", async () => {
+  feed = home({ products: home().products.filter((p) => p.ws === "alpha") })
+  history.replaceState(null, "", "/product/gadget?ws=alpha")
+  render(<App />)
+  expect(await screen.findByText(/^No product gadget in alpha\./)).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "Look in every workspace" })).toHaveAttribute("href", "/product?product=gadget")
+})
+
 test("a Home card's link opens Pull requests showing only the approved or only the stuck PRs, with the way back to every PR", async () => {
   history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   render(<App />)

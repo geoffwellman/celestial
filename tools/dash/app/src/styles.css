@@ -3120,3 +3120,16 @@ td.meta {
   max-width: 100%;
   max-height: 16rem;
 }
+
+/* a wide table scrolls on its own at phone width, so the page never runs sideways */
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Accounts: every account's usage, as Home once drew it */
+.ac-usage ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
