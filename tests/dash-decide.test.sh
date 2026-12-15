@@ -249,7 +249,7 @@ test_dash_bulk_accept_sends_only_listed_ids_and_keeps_refusals() {
   local out; out="$(curl -s -m 30 -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" -d "$body" "$url")"
   assert_eq "$(printf '%s' "$out" | jq -r --arg a "$a" '.results[] | select(.id == $a) | .ok')" "true"
   assert_eq "$(printf '%s' "$out" | jq -r --arg b "$b" '.results[] | select(.id == $b) | .ok')" "false"
-  assert_contains "$(printf '%s' "$out" | jq -r --arg b "$b" '.results[] | select(.id == $b) | .error')" "not recorded"
+  assert_contains "$(printf '%s' "$out" | jq -r --arg b "$b" '.results[] | select(.id == $b) | .error')" "has no option 7"
   local open; open="$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .title | sort | tr '\n' ',')"
   assert_eq "$open" "pick a style,q-b,q-c,"
   assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"q-a": two'

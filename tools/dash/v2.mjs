@@ -140,6 +140,38 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return refresh();
   };
+  // ---- kept reads: one run at a time, the last good answer kept and served ----
+  // For a read that takes minutes on a busy box (`cel pr approvals` over a
+  // workspace's open PRs, `cel gateway pools`): one run in flight per key, and an
+  // ask never starts a second while one runs. The last good answer is served with
+  // its time (`at`) and the next run starts once it is older than ttlMs. A run
+  // that fails or times out holds off the next try for backoffMs and never
+  // replaces the last good answer. A saved answer (saved.mjs) serves a cold start
+  // the same way, with its own time. A run answers its value, or null on failure.
+  const APPROVALS_TTL = () => Number(process.env.CEL_DASH_APPROVALS_TTL_MS) || 120000;
+  const APPROVALS_RUN_MS = () => Number(process.env.CEL_DASH_APPROVALS_RUN_MS) || 600000;
+  const keptOf = {};
+  // an approvals answer older than this is no answer: a failing source does not keep its rows for ever
+  const APPROVALS_MAX_MS = () => Number(process.env.CEL_DASH_APPROVALS_MAX_AGE_MS) || 900000;
+  const kept = (key, { ttlMs, backoffMs = 60000, fn, savedAs = null, fresh = false }) => {
+    const e = keptOf[key] || (keptOf[key] = { v: undefined, at: 0, p: null, retryAt: 0, loaded: false, fn, failing: false });
+    e.fn = fn;
+    if (!e.loaded && savedAs) {
+      e.loaded = true;
+      const s = saved.read(savedAs.kind, savedAs.key);
+      if (s && e.v === undefined) { e.v = s.v; e.at = Date.parse(s.at); }
+    }
+    // a fresh read (a write's own) starts now, even within a back-off, and is saved at once
+    if (!e.p && (fresh || ((e.v === undefined || Date.now() - e.at >= ttlMs) && Date.now() >= e.retryAt))) {
+      e.p = Promise.resolve().then(() => e.fn()).then((v) => {
+        if (v === undefined || v === null) { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }
+        e.v = v; e.at = Date.now(); e.retryAt = 0; e.failing = false;
+        if (savedAs) saved.write(savedAs.kind, savedAs.key, v, e.at, { force: fresh });
+        return v;
+      }, () => { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }).finally(() => { e.p = null; });
+    }
+    return e;
+  };
   // ---- computed feeds, kept warm -------------------------------------------
   // The same three invariants as `slow`, per (feed, query); each answer
   // carries when it was computed, so a card can say how old it is.
@@ -273,7 +305,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
-  const OPEN_FIELDS = 'number,title,url,headRefName,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
+  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
   const openKey = (ws, r) => `prs:open:${ws.name}/${r.name}`;
   const openRead = async (ws, r) => forge.openPrs(ws, r, await accessOf(ws, r), OPEN_FIELDS);
   // Merged PRs are fetched BY DATE, not by count (forge.mjs). Every card the
@@ -631,15 +663,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // have not approved the current head.
   const approvals = async (wss, pulls) => {
     const out = new Map();
-    for (const ws of wss) {
+    const ats = [];
+    await Promise.all(wss.map(async (ws) => {
       const refs = pulls.filter((p) => p.ws === ws.name).map((p) => `${p.repo}#${p.number}`);
-      if (!refs.length) continue;
-      const v = note(`approvals:${ws.name}`, await slow(`approvals:${ws.name}`, 60000, async () => {
-        const raw = await run(CEL(), ['pr', 'approvals', '--workspace', ws.name, '--json', ...refs], 120000);
-        try { const j = JSON.parse(raw || ''); return Array.isArray(j) ? j : null; } catch { return null; }
-      }));
-      for (const a of v || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
-    }
+      if (!refs.length) return;
+      const k = kept(`approvals:${ws.name}`, {
+        ttlMs: APPROVALS_TTL(), savedAs: { kind: 'approvals', key: ws.name },
+        fn: async () => {
+          const raw = await run(CEL(), ['pr', 'approvals', '--workspace', ws.name, '--json', ...refs], APPROVALS_RUN_MS());
+          try { const j = JSON.parse(raw || ''); return Array.isArray(j) ? { rows: j } : null; } catch { return null; }
+        },
+      });
+      const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
+      // A failing run keeps serving the last good rows with their time, and the source is named
+      // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
+      const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
+      note(`approvals:${ws.name}`, young && !k.failing ? got : null);
+      if (!young || k.failing) out.unavailable = true;
+      if (!young) return;
+      ats.push(k.at);
+      for (const a of got.rows || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
+    }));
+    out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
   };
   const REVIEW_OF = { approved: 'APPROVED', changes: 'CHANGES_REQUESTED' };
@@ -654,12 +699,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return { ...x, ...(pr ? { branch: pr.headRefName, title: pr.title } : {}) };
     });
     const prs = pulls.map((p) => {
-      const a = appr.get(`${p.ws}:${p.repo}#${p.number}`);
+      const a0 = appr.get(`${p.ws}:${p.repo}#${p.number}`);
+      // an answer for another head than the PR's own is no answer: the push is not reviewed
+      const moved = !!a0 && typeof a0.head === 'string' && typeof p.headRefOid === 'string' && a0.head !== p.headRefOid;
+      const a = moved ? null : a0;
       const solo = !!a && a.state !== 'n/a';
       const waiting = solo ? (a.reviewers || []).filter((r) => r.required && r.state !== 'approved').map((r) => r.alias) : [];
       return { ws: p.ws, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: p.headRefName,
         // approved only by land's rule; a change request the forge holds is still one
-        review: solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
+        review: moved ? 'REVIEW_REQUIRED' : solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
           : p.reviewDecision || 'REVIEW_REQUIRED',
         ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft };
     });
@@ -697,9 +745,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return r.v;
     };
     const k = wsKey(wss);
-    const [id, doc, needs, pulls, use] = await Promise.all([
+    const prsP = slow(`home:open:${k}`, 60000, () => open(wss));
+    const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
+    const [id, doc, needs, pulls, use, appr] = await Promise.all([
       read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', decisions()),
-      read('prs', slow(`home:open:${k}`, 60000, () => open(wss))), read('usage', usage(wss)),
+      read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
     ]);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
     // with why when no declared account can read it
@@ -709,8 +759,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (u.reason !== 'unavailable') reasons[`prs:${u.repo}`] = u.reason;
     }
     for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
-    const appr = pulls ? await read('approvals', slow(`home:approvals:${k}`, 60000, () => approvals(wss, pulls))) : null;
     if (use && failing.has('quota')) unavailable.push('usage');
+    if (appr && appr.unavailable) unavailable.push('approvals');
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
@@ -772,7 +822,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances, reading: use.reading } : null,
-      box, loading, unavailable, reasons,
+      box, loading, unavailable, reasons, approvals_as_of: appr && appr.asOf ? new Date(appr.asOf).toISOString() : null,
     };
   };
   // THE DECISIONS SCREEN: every open record whole, as `cel decide list --json`
@@ -874,7 +924,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed }
   const backlogRead = (ws) => {
-    const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, tried: 0, p: null });
+    const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, tried: 0, p: null, saved: false, loaded: false });
+    if (!c.v && !c.loaded) {
+      c.loaded = true;
+      const s = saved.read('backlog', ws.name);
+      if (s && Array.isArray(s.v.open) && Array.isArray(s.v.done)) { c.v = s.v; c.good = Date.parse(s.at); c.saved = true; }
+    }
     const refresh = () => {
       if (!c.p) {
         c.tried = Date.now();
@@ -884,7 +939,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         ]).then(([open, done]) => {
           let v = null;
           try { const a = JSON.parse(open || ''), d = JSON.parse(done || ''); if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d }; } catch { /* a failed read */ }
-          if (v) { c.v = v; c.good = Date.now(); c.failed = false; } else c.failed = true;
+          if (v) { c.v = v; c.good = Date.now(); c.failed = false; c.saved = false; saved.write('backlog', ws.name, v, c.good); } else c.failed = true;
           return c;
         }).finally(() => { c.p = null; });
       }
@@ -929,7 +984,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(backlogRead(ws), FAST_WAIT());
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
-        : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
+        : c.saved ? (now - c.good > BL_STALE() ? 'unavailable' : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
       const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
       const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [] };
       const list = [...read.open, ...read.done].filter(valid);
@@ -954,7 +1009,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // the Backlog screen's search: `cel backlog search --all --json` per workspace,
   // archive included, and each hit marked `archived` when it is one. Read only.
-  const backlogSearch = async (wss, words) => {
+  const searchAll = async (wss, words) => {
     const per = await Promise.all(wss.map(async (ws) => {
       const out = await run(CEL(), ['backlog', 'search', ...words, '--all', '--json', '--workspace', ws.name], 20000).catch(() => null);
       let v = null;
@@ -968,6 +1023,21 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         .map((it) => ({ ...blItem(p.ws, it, soloReviews(p.ws) || {}), archived: it.archived === true }))),
       unavailable: per.filter((p) => !p.v).map((p) => `backlog:${p.ws.name}`),
     };
+  };
+  // A search is kept per query and workspace set (kept): the same search again
+  // within 30 s is answered from the last run, with its own time `at`.
+  const SEARCH_TTL = 30000;
+  const backlogSearch = async (wss, words) => {
+    // a query not asked again within its time is let go, so the kept searches stay few
+    for (const key of Object.keys(keptOf)) {
+      const e = keptOf[key];
+      if (key.startsWith('search:') && !e.p && Date.now() - Math.max(e.at, e.retryAt) > SEARCH_TTL) delete keptOf[key];
+    }
+    const k = kept(`search:${wss.map((w) => w.name).join(',')}:${words.join(' ')}`, {
+      ttlMs: SEARCH_TTL, backoffMs: 10000, fn: () => searchAll(wss, words),
+    });
+    const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
+    return got || { at: new Date().toISOString(), words, items: [], unavailable: wss.map((w) => `backlog:${w.name}`) };
   };
 
   // ---- pipeline runs (tools/dash/app's Runs screen) --------------------------
@@ -1304,7 +1374,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const FAULT = (f) => ({ field: strOf(f.field) || '', line: strOf(f.line) || '' });
   // cel's status, each field passed on by name; or cel's words for why there is none
   const gatewayStatus = async () => {
-    const r = await celBox(['gateway', 'pools', '--json']);
+    const r = await celBox(['gateway', 'pools', '--json'], '', 60000);
     const v = jsonOf(r);
     const shaped = isObj(v) && typeof v.set === 'boolean' && typeof v.ok === 'boolean' && typeof v.applied === 'boolean'
       && Array.isArray(v.accounts) && Array.isArray(v.workspaces) && Array.isArray(v.pools) && Array.isArray(v.faults) && Array.isArray(v.warnings);
@@ -1340,8 +1410,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // read, kept 60 s). A source still reading is named in `loading`, one that
   // failed in `unavailable`, and cel's own words say why the gateway gave none.
   const accountsFeed = async () => {
+    const gk = kept('gateway-pools', { ttlMs: RUNS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' } });
     const [g, q] = await Promise.all([
-      within(slow('gateway-pools', RUNS_TTL(), gatewayStatus), FAST_WAIT()),
+      gk.v !== undefined ? { v: gk.v } : within(gk.p, FAST_WAIT()),
       within(quota(), FAST_WAIT()),
     ]);
     const loading = [];
@@ -1350,13 +1421,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (q === null) loading.push('usage');
     const got = g && g.v ? g.v : null;
     if (g && !g.v) unavailable.push('gateway');
-    if (got && got.error) unavailable.push('gateway');
+    // the last run's words while it failed: the pools served are then the last good ones
+    if (gatewayWords) unavailable.push('gateway');
     const st = got && got.status ? got.status : null;
     const qv = q && q.v ? q.v : null;
     if (q && !q.v) unavailable.push('usage');
     const usage = qv && Array.isArray(qv.pools) ? { pools: qv.pools.filter(isObj).map(usagePool).filter((p) => p.name) } : null;
     if (st && st.set && qv && !usage) unavailable.push('usage');
-    const base = { at: new Date().toISOString(), loading, unavailable, error: got && got.error ? got.error : null, usage };
+    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null };
     if (!st) return { ...base, set: null, ok: null, applied: null, faults: [], warnings: [], default_pool: null, default_overflow: null,
       pools: [], accounts: [], workspaces: [] };
     return { ...base, ...st };
@@ -1366,6 +1438,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const WRITE_ANSWER = (v) => ({ ok: v.ok === true, saved: v.saved === true, applied: v.applied === true,
     faults: ckArr(v.faults).filter(isObj).map(FAULT), warnings: ckArr(v.warnings).filter(isObj).map(FAULT),
     changed: ckArr(v.changed).filter(isStr), refused: strOf(v.refused) });
+  // the gateway read as the feed keeps it: a failed read is no answer (kept never saves
+  // or serves it); its cel words are kept aside, as skillFail is
+  let gatewayWords = null;
+  const gatewayFetch = async () => {
+    const r = await gatewayStatus();
+    if (r.error) { gatewayWords = r.error; return null; }
+    gatewayWords = null;
+    return r;
+  };
+  // a write that changed the pools reads them again before it answers, so the next ask
+  // and a restart's saved copy show what it did (a failed reread keeps the last good)
+  const gatewayReread = async () => {
+    while (keptOf['gateway-pools'] && keptOf['gateway-pools'].p) await keptOf['gateway-pools'].p;
+    const gk = kept('gateway-pools', { ttlMs: RUNS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' }, fresh: true });
+    if (gk.p) await gk.p;
+  };
   const accountsSave = async (draft) => {
     const text = JSON.stringify(draft);
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
@@ -1374,7 +1462,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools set did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
-    delete flights['gateway-pools'];
+    await gatewayReread();
     if (!a.saved) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };
@@ -1384,7 +1472,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools --apply did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
-    delete flights['gateway-pools'];
+    await gatewayReread();
     if (!a.applied) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };
@@ -2333,15 +2421,37 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // a skill's folder path, which a page names it by when several places hold its name
   const SKILL_PATH = (v) => (typeof v === 'string' && v.length <= 4096 && /^\/[^\u0000\n]*$/.test(v) ? v : null);
-  // one skill's text: cel's show of the name, at the folder the row names when given
+  // one skill's text: cel's show of the name, at the folder the row names when given.
+  // Kept per name and folder for SKILL_SHOW_TTL (a repeat open is at once; a
+  // skill write drops them all), one run at a time per key, the last good text
+  // served while it reruns.
+  const SKILL_SHOW_TTL = () => Number(process.env.CEL_DASH_SKILL_SHOW_TTL_MS) || 60000;
+  const skillFail = new Map();
   const skillOf = async (name, path) => {
     if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME.test(name)) return { code: 400, error: 'a skill is named by its folder name' };
-    const r = await skillCel(['show', name, ...(path === null ? [] : ['--path', path]), '--json']);
-    const v = r.code === 0 ? parsedOf(r.out) : null;
-    if (isObj(v) && typeof v.text === 'string') return { code: 200, v: { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] } };
-    if (r.code === 0) return { code: 502, error: 'cel skills show did not answer' };
-    return { code: 404, error: skillSaid(r) };
+    const key = `skill:${name}\n${path === null ? '' : path}`;
+    const k = kept(key, {
+      ttlMs: SKILL_SHOW_TTL(), backoffMs: 10000,
+      fn: async () => {
+        const r = await skillCel(['show', name, ...(path === null ? [] : ['--path', path]), '--json']);
+        const v = r.code === 0 ? parsedOf(r.out) : null;
+        if (isObj(v) && typeof v.text === 'string') {
+          skillFail.delete(key);
+          return { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] };
+        }
+        // cel ran and refused (a numeric code): no such skill - removed from a shell, say - so its old
+        // text is not served again. A timeout or kill (no code) is no answer: the last text stays.
+        const refused = typeof r.code === 'number' && r.code !== 0;
+        skillFail.set(key, refused ? { code: 404, error: skillSaid(r) } : { code: 502, error: 'cel skills show did not answer' });
+        if (refused && keptOf[key]) keptOf[key].v = undefined;
+        return null;
+      },
+    });
+    const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
+    if (got) return { code: 200, v: got };
+    return skillFail.get(key) || { code: 502, error: 'cel skills show did not answer' };
   };
+  const dropSkillKept = () => { for (const key of Object.keys(keptOf)) if (key.startsWith('skill:')) delete keptOf[key]; };
   // cel's answer to one change as it is: a refusal cel gives as 403, a change it
   // did not make as 409 with its words, no JSON at all as 502
   const changeAnswer = (r) => {
@@ -2495,6 +2605,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         let body;
         try { body = await readBody(req, SKILL_TEXT_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
         const [code, answer] = await skillsWrite(name.slice('skills/'.length), body);
+        dropSkillKept();
         json(res, code, answer);
         return true;
       }
