@@ -436,7 +436,7 @@ choices (`approved|changes`). The named types:
 | `path` | a path in the repo |
 | `glob` | a path pattern, such as `lib/**` |
 | `url` | a URL |
-| `pr` | a pull request, `<repo>#<n>` |
+| `pr` | a pull request, `<repo>#<n>`; a sandboxed step's is the PR its run's branch was brought out to ([Bringing a sandboxed branch out](#where-a-step-runs)) |
 | `criterion` | an acceptance criterion: its id and text |
 | `finding` | a review finding: its severity, text and place |
 | `result` | one criterion's QA result: its id, pass, fail or untraceable, and its evidence |
@@ -482,7 +482,13 @@ is a mapping:
 | `image` | default `code` | `code` (light: implement, review) or `platform` (the app's services and a browser, for QA). A one-time agent step on `local-docker` starts from its product's current image of this variant, built by `cel image build`, and its `step_started` records which ([agent-images.md](agent-images.md#steps-start-from-it)); on `daytona` it boots the agent snapshot. |
 | `size` | | `small`, `medium` or `large`. |
 
-**What a sandboxed agent starts from.** Its checkout is the product's repo its step names (`repo`, or the product's only one) at the run's base: the `base_ref` an earlier step handed over, a branch of that repo's `origin`, or else the repo's default branch. Only what `origin` already has is read; nothing is fetched. The sandbox gets that branch as `origin/<branch>` and has it checked out, and no other file of the workspace or of another repo. When the step ends its work is saved into that repo, never the workspace's ([sandboxes.md](sandboxes.md)).
+**What a sandboxed agent starts from.** Its checkout is the product's repo its step names (`repo`, or the product's only one) at the run's base: the `base_ref` an earlier step handed over, a branch of that repo's `origin`, or else the repo's default branch. Only what `origin` already has is read; nothing is fetched. Its sandbox is on **the run's branch**, `pipeline/<run id>`, cut from that base: the branch is named from the run's id, which is fixed when the run is created, so every round of every sandboxed step of a run works on the same branch. A later round starts from that branch where `origin` already has it, so its work continues it. No other file of the workspace or of another repo is in the sandbox. When the step ends its work is saved into that repo, never the workspace's ([sandboxes.md](sandboxes.md)).
+
+**A sandboxed agent has no push and no forge.** Its work leaves the sandbox only as commits on the run's branch, which it is told so ([Where a step runs](#where-a-step-runs), its role). It is never sent a host key, a token or a forge login.
+
+**Bringing a sandboxed branch out.** A one-time step in a sandbox that returns a `pr` brings its run's branch out when it hands over - the engine does this, not the agent, so no step depends on an agent following text. Inside the sandbox the engine checks that the branch exists and has commits beyond the base; then it bundles that branch (`git bundle`, the base excluded) and runs `cel sandbox collect ... --pr`, with the run's base, the run's title (the task's first line) and body, and the product's allow-list: the `owned_files` the step takes, which the product's intake declared as the files the change may touch. Collect checks the bundle as it does for any sandbox, pushes the branch, and opens its PR - or, when a PR is already open on the branch (a later round of the same run), updates that one: never a second PR. The step's `pr` becomes that PR (`<repo>#<n>`), and its `head` the commit brought out, where it returns them. A step that returns no `pr` brings nothing out.
+
+A bring-out that cannot be done fails the step, and its reason is the one that stops it, in cel's words: `no commits` (the run's branch has none beyond the base), `wrong branch` (the sandbox's work is on another branch, named), a handover naming another branch, `no allow-list` (the step takes no `owned_files`), or `collect refuses` (a path outside the allow-list, a branch that is not a fast-forward of the base, or the push or PR failing). A failed bring-out keeps the sandbox with its work: its agent is shut down, but the sandbox is not destroyed, so the work stays in it until it idles (its work is then saved into the repo as `refs/cel-sandbox/<id>/`), and `cel sandbox collect` can bring it out again by hand.
 
 **Keys stay on the host.** A sandbox gets code and its own capped model token,
 never a host key. A sandbox step's environment holds plain values, as written

@@ -1073,6 +1073,7 @@ test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_t
 printf '%s\n' "\$*" >>"$T/gh.log"
 case "\$1 \$2" in
   "pr create") echo "https://github.com/acme/widget/pull/12" ;;
+  "pr list") echo "[]" ;;
   "pr view") cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json" ;;
   *) echo "unexpected gh call: \$*" >&2; exit 9 ;;
 esac
@@ -1104,6 +1105,51 @@ SH
   rc=0; out="$(_cel sandbox collect "$id2" --repo "$ws/repos/widget" --branch other --base main --allow 'docs/**' 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "works on docs-fix, not other" || return 1
+  unset CEL_FORGE_GH GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  rm -rf "$T"
+}
+
+test_sandbox_collect_a_later_round_on_an_open_branch_updates_its_pr_and_opens_no_second() {
+  _sbx || return 1
+  local id out n ws="$T/ws"
+  mkdir -p "$ws/repos"
+  printf 'name: forgetest\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' >"$ws/workspace.yaml"
+  _repo "$ws/repos/widget" || return 1
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all
+  _origin() { git --git-dir="$T/origin.git" "$@"; }
+  git init -q --bare "$T/origin.git" && git -C "$ws/repos/widget" remote add origin "$T/origin.git" \
+    && git -C "$ws/repos/widget" push -q origin main || return 1
+  # The forge: gh, recorded. Once a PR is opened, its branch lists it.
+  mkdir -p "$T/bin"
+  cat >"$T/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/gh.log"
+case "\$1 \$2" in
+  "pr create") touch "$T/opened"; echo "https://github.com/acme/widget/pull/12" ;;
+  "pr view") cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json" ;;
+  "pr list") if [ -e "$T/opened" ]; then printf '[%s]\n' "\$(cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json")"; else echo '[]'; fi ;;
+  *) echo "unexpected gh call: \$*" >&2; exit 9 ;;
+esac
+SH
+  chmod +x "$T/bin/gh"
+  export CEL_FORGE_GH="$T/bin/gh"
+  id="$(_new)"
+  git clone -q "$ws/repos/widget" "$T/w" && git -C "$T/w" checkout -qb docs-fix \
+    && mkdir -p "$T/w/docs" && printf 'doc\n' >"$T/w/docs/a.md" && git -C "$T/w" add docs \
+    && git -C "$T/w" commit -qm docs && git -C "$T/w" bundle create -q "$T/b.bundle" main..docs-fix || return 1
+  _cel sandbox put "$id" "$T/b.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  _cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
+    --pr --forge-repo widget --title 'Docs fix' >/dev/null || { echo "round 1 failed"; cat "$T/gh.log"; return 1; }
+  # round 2: one more commit on the same branch, brought out the same way
+  printf 'more\n' >"$T/w/docs/b.md" && git -C "$T/w" add docs && git -C "$T/w" commit -qm more \
+    && git -C "$T/w" bundle create -q "$T/b2.bundle" main..docs-fix || return 1
+  _cel sandbox put "$id" "$T/b2.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  out="$(_cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
+    --pr --forge-repo widget --title 'Docs fix')" || { echo "round 2 failed: $out"; cat "$T/gh.log"; return 1; }
+  assert_eq "$(jq -r '.pr.number' <<<"$out")" 12 || return 1
+  assert_eq "$(_origin rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1
+  n="$(grep -c '^pr create ' "$T/gh.log")"
+  assert_eq "$n" 1 || { echo "a second PR was opened:"; cat "$T/gh.log"; return 1; }
   unset CEL_FORGE_GH GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
   rm -rf "$T"
 }
