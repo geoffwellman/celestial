@@ -2389,7 +2389,8 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
   host_repo="$(git -C "$repo_dir" rev-parse --show-toplevel)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
-    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"})" \
+    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"} ${sandbox_image:+--image "$sandbox_image"} \
+    ${sandbox_size:+--size "$sandbox_size"})" \
     || _run_sandbox_fail "cel agent start --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes,
@@ -2439,6 +2440,7 @@ _run_rex_relaunch() {
   [ -z "${sandbox:-}" ] || line+=(--sandbox "$sandbox" --sandbox-models "$sandbox_models" \
     --sandbox-max-tokens "$sandbox_tokens" --sandbox-max-requests "$sandbox_requests" --sandbox-ttl "$sandbox_ttl")
   [ -z "${sandbox_image:-}" ] || line+=(--sandbox-image "$sandbox_image")
+  [ -z "${sandbox_size:-}" ] || line+=(--sandbox-size "$sandbox_size")
   # A sandboxed agent's repo and base, as named: a restore starts it again on
   # the same checkout (_run_sandbox_repo refuses a product of several without).
   [ -z "${sandbox:-}" ] || [ -z "${repo:-}" ] || line+=(--repo "$repo")
@@ -3781,7 +3783,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image="" base_ref=""
+  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0 sandbox_image="" sandbox_size="" base_ref=""
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -3836,6 +3838,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --sandbox-max-requests) sandbox_requests="$2"; shift 2 ;;
       --sandbox-ttl) sandbox_ttl="$2"; shift 2 ;;
       --sandbox-image) sandbox_image="$2"; shift 2 ;;
+      --sandbox-size) sandbox_size="$2"; shift 2 ;;
       --base-ref) base_ref="$2"; shift 2 ;;
       --focus)   [ "$review_kind" != qa ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
@@ -3891,9 +3894,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     # from it, and refused when its provider says it runs another.
     [ -z "$sandbox_image" ] || [[ "$sandbox_image" =~ ^sha256:[0-9a-f]{64}$ ]] \
       || die "cel agent start --sandbox: --sandbox-image names an image by its digest (sha256: and 64 hex digits), not '$sandbox_image': the sandbox is checked against it"
+    # ITS SIZE (docs/sandboxes.md "Size"), where its provider sets one at
+    # create (Daytona v2): a named size, then any part changed
+    # (medium,disk=60). cel sandbox create judges the words.
+    [ -z "$sandbox_size" ] || [[ "$sandbox_size" =~ ^[a-z0-9.=,-]+$ ]] \
+      || die "cel agent start --sandbox: --sandbox-size wants a size (small, medium, large, then cores=N, memory=GIB, memory-max=GIB or disk=GIB), not '$sandbox_size'"
     session_backend=rex backend_opt=rex fresh=1
-  elif [ -n "$sandbox_models$sandbox_image" ]; then
-    die 'cel agent start: --sandbox-models and --sandbox-image go with --sandbox <provider>'
+  elif [ -n "$sandbox_models$sandbox_image$sandbox_size" ]; then
+    die 'cel agent start: --sandbox-models, --sandbox-image and --sandbox-size go with --sandbox <provider>'
   fi
   # --base-ref is the sandbox's checkout's base (_run_sandbox_base): nothing
   # else starts from one.
@@ -4917,9 +4925,9 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     fi
     if [ "$dry_run" = 1 ]; then
       if [ -n "$sandbox" ]; then
-        printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s ...), %s started in its tmux session\n' \
+        printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s%s ...), %s started in its tmux session\n' \
           "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" \
-          "${sandbox_image:+ --image $sandbox_image}" "$runtime"
+          "${sandbox_image:+ --image $sandbox_image}" "${sandbox_size:+ --size $sandbox_size}" "$runtime"
         rex_launch_plan "$agent_name" "$cwd" "$label" "cel sandbox attach <id>"
         return 0
       fi

@@ -1260,6 +1260,25 @@ fn a_step_with_no_current_image_starts_from_the_general_one_and_one_on_daytona_a
     );
 }
 
+/// A step's `runs_on.size` is the size its sandbox is made at (Daytona v2
+/// sets one at create); a step that names none is made at the box's default.
+#[test]
+fn a_step_in_a_sandbox_is_made_at_the_size_its_runs_on_names() {
+    let (mut cards, now) = (Decide::default(), t0());
+    let ws = Ws::new("sized");
+    let mut hands = Fake::default();
+    let mut p = image_pipeline("daytona");
+    p["steps"][0]["runs_on"]["size"] = json!("large");
+    new_run(&ws.0, &p, "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(hands.launched[0].size.as_deref(), Some("large"));
+    let ws = Ws::new("unsized");
+    let mut hands = Fake::default();
+    new_run(&ws.0, &image_pipeline("daytona"), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(hands.launched[0].size, None);
+}
+
 #[test]
 fn a_step_whose_image_record_cannot_be_read_fails_and_starts_nothing() {
     let ws = Ws::new("badimage");

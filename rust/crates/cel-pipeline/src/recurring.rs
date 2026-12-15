@@ -205,6 +205,9 @@ pub struct JobStart {
     pub agent: String,
     pub profile: Option<String>,
     pub sandbox: Option<String>,
+    /// The size its sandbox is made at (`runs_on.size`); none for the box's
+    /// default.
+    pub size: Option<String>,
     /// A repo reviewer's job: the PR and head its session reviews.
     pub review: Option<Review>,
     /// Where its launch writes its pid, output and exit code.
@@ -1220,6 +1223,10 @@ fn launch(
         agent: a.agent.clone(),
         profile: job.profile.clone(),
         sandbox: a.sandbox.clone(),
+        size: match &job.runs_on {
+            RunsOn::Sandbox { size, .. } => size.clone(),
+            RunsOn::Host => None,
+        },
         review,
         dir: ldir,
         unit: unit(product, &job.id, seq, rec.now),

@@ -127,6 +127,9 @@ impl Hands for Host {
         if let Some(i) = &l.image {
             args.extend(["--sandbox-image", i.digest.as_str()]);
         }
+        if let Some(s) = &l.size {
+            args.extend(["--sandbox-size", s.as_str()]);
+        }
         if let Some(r) = &l.repo {
             args.extend(["--repo", r.as_str()]);
         }
@@ -589,10 +592,8 @@ impl Jobs for Host {
                     ],
                 )
             }
-            None => self.lib(
-                READ_SECS,
-                "pipeline_detach",
-                &[
+            None => {
+                let mut args: Vec<&str> = vec![
                     &s.unit,
                     &dir,
                     &ws,
@@ -604,8 +605,12 @@ impl Jobs for Host {
                     s.sandbox.as_deref().unwrap_or(""),
                     "--restart",
                     "--fresh",
-                ],
-            ),
+                ];
+                if let Some(z) = &s.size {
+                    args.extend(["--sandbox-size", z.as_str()]);
+                }
+                self.lib(READ_SECS, "pipeline_detach", &args)
+            }
         }
         .map(|_| ())
     }

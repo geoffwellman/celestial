@@ -4,11 +4,13 @@
 # does outside its run's record, each through cel's own commands - no
 # launcher, mailer or sandbox of its own.
 #
-#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--repo <name>] [--base-ref <branch>] [--restart --fresh]
+#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--sandbox-size <size>] [--repo <name>] [--base-ref <branch>] [--restart --fresh]
 #       a one-time step's agent: a lane of the product's agent, `cel agent
 #       start solo --lane`, on this host or in a sandbox (--sandbox, whose
 #       capped model token may use the profile's model), made from the
-#       product's image when the step starts from one (--sandbox-image);
+#       product's image when the step starts from one (--sandbox-image),
+#       at the size its runs_on names (--sandbox-size, where the provider
+#       sets one at create);
 #       its checkout is the repo the step names (--repo) at the base its run
 #       names (--base-ref), as cel agent start --sandbox takes them;
 #       with --restart --fresh, a recurring job's agent in a fresh session
@@ -87,7 +89,7 @@ _CEL_PIPELINE=1
 # provider says it runs another. A RECURRING JOB'S AGENT is started the
 # same way, with --restart --fresh (src/recurring.rs): a fresh session each
 # job.
-pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--repo <name>] [--base-ref <branch>] [--restart --fresh]
+pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--sandbox-size <size>] [--repo <name>] [--base-ref <branch>] [--restart --fresh]
   local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m sm
   local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex "${@:6}")
   [ -z "$profile" ] || args+=(--profile "$profile")

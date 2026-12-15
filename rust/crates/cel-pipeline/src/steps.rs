@@ -205,6 +205,9 @@ pub struct Launch {
     pub sandbox: Option<String>,
     /// The product image its sandbox is made from; none for the general one.
     pub image: Option<StepImage>,
+    /// The size its sandbox is made at (`runs_on.size`); none for the box's
+    /// default. Only a provider that sets one at create applies it.
+    pub size: Option<String>,
     /// Where its launch writes its pid, output and exit code.
     pub dir: PathBuf,
     /// A name for its launch alone (its user unit's).
@@ -1260,6 +1263,10 @@ fn start(
                 profile: profile.clone(),
                 sandbox: k.sandbox.clone(),
                 image: image.clone(),
+                size: match &p.runs_on {
+                    RunsOn::Sandbox { size, .. } => size.clone(),
+                    RunsOn::Host => None,
+                },
                 dir: ldir.clone(),
                 unit: format!("{}-launch", unit(&st.product, &st.id, &id, round)),
                 repo: repo.clone(),
