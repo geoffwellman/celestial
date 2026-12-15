@@ -11,6 +11,7 @@
 // to the tailnet IP when available, otherwise loopback; --host overrides it.
 // This private control surface requires trusted Host/Origin and CSRF checks.
 import { createServer, request as httpRequest } from 'node:http';
+import { compressing } from './compress.mjs';
 import { connect } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -104,7 +105,7 @@ const run = (cmd, args, timeout = 15000) =>
       resolve(err ? null : out)));
 
 // Per-key upstream caches, served stale-while-revalidate: tools/dash/cached.mjs.
-const { cache, cached } = createCached();
+const { cache, cached, invalidate } = createCached();
 
 // WHO IS RUNNING, whichever terminal holds it: `cel agent list --json`, which
 // is lib/rex.sh's cel_agent_list - Herdr's agents plus every managed Rex
@@ -475,8 +476,15 @@ const readDecisions = async () => {
   for (const d of list) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
-// warmed at boot, so the first ask after a start is not the first read of the decision list
+// The decisions are kept for REFRESH_MS, and the inbox files are what a filing or an answer moves: when they moved
+// since the last ask, the next ask waits for a read that sees them (a read that fails keeps the last list), so a
+// decision filed a moment ago is in the list. Warmed at boot, so the first ask is not the first read.
+let decisionsSeen = null;
+const decisions = () => {
+  const sig = stateSig();
+  if (sig !== decisionsSeen) { decisionsSeen = sig; invalidate('decisions'); }
+  return cached('decisions', REFRESH_MS, readDecisions, []);
+};
 setTimeout(() => { decisions().catch(() => {}); }, 0).unref();
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
@@ -771,10 +779,9 @@ const warmState = (w, warmer = false) => {
     return p;
   };
   // the files moved since the last read began (warm, or still cold behind a
-  // cold start's first answer): the caches that would hide the change go
+  // cold start's first answer): the inbox caches that would hide the change go
   // first, and a warm ask waits for an answer read after the change
   if (f.psig !== undefined && f.psig !== sig) {
-    delete cache.decisions;
     for (const x of WORKSPACES) delete cache[`inbox:${x.name}`];
   }
   if (f.v !== undefined && f.sig !== sig) return refresh();
@@ -803,6 +810,10 @@ setInterval(() => {
 }, STATE_TTL()).unref();
 
 const server = createServer(async (req, res) => {
+  // the feeds and the app's files are text: compressed when the client asks (compress.mjs). The
+  // response of a stream is never named here (the talk voice, a proxied service), so none is held back.
+  const p = pathOf(req.url);
+  if (p.startsWith('/api/v2/') || p === '/api/state' || APP_ASSET.test(p) || STATIC_FILES.has(p)) compressing(req, res, APP_ASSET.test(p) ? p : null);
   if (req.method === 'POST') states.clear();
   res.on('finish', () => logReq(req, res.statusCode));
   try {

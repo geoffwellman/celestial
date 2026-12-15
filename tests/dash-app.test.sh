@@ -590,9 +590,9 @@ SH
 
 # THE RAIL'S COUNTS AND HOST CARD (/api/v2/shell), from the real server: the
 # backlog count is the items its screen lists as open, read through the same
-# feed; a feed that cannot be read is null, never 0; the host card has the
-# box's load, RAM, sandboxes and spend.
-test_dash_app_shell_feed_counts_what_the_screens_show_and_null_when_unread() {
+# feed; a count whose read fails keeps its last good value with the time it was
+# read; the host card has the box's load, RAM, sandboxes and spend.
+test_dash_app_shell_feed_counts_what_the_screens_show_and_keeps_the_last_good_when_unread() {
   export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=600
   _da_boot
   local out i
@@ -614,8 +614,28 @@ SH
   assert_eq "$(j -c '[.box.load, .box.ram_pct, .box.sandboxes, .box.spend_usd] | map(type)')" '["number","number","number","number"]' \
     || { echo "$out"; _da_down; return 1; }
   touch "$T/bin/backlog-fails"
-  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.backlog')" = null ] && break; done
-  assert_eq "$(j '.counts.backlog')" null || { echo "an unread backlog counted as $(j '.counts.backlog')"; _da_down; return 1; }
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts_fresh.backlog')" = false ] && break; done
+  assert_eq "$(j '.counts.backlog')" 2 || { echo "an unread backlog counted as $(j '.counts.backlog')"; _da_down; return 1; }
+  assert_eq "$(j '.counts_fresh.backlog')" false || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(j '.counts_as_of.backlog | length > 0')" true || { echo "$out"; _da_down; return 1; }
+  _da_down
+}
+
+# A count never read is null, never 0: a backlog that has never been read says so.
+test_dash_app_shell_feed_backlog_never_read_is_null() {
+  export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=600
+  _da_boot
+  local out i
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "backlog list" ]; then exit 1; fi
+printf '[]'
+SH
+  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts_fresh.backlog')" = false ] && break; done
+  assert_eq "$(j '.counts.backlog')" null || { echo "a backlog never read counted as $(j '.counts.backlog')"; _da_down; return 1; }
   _da_down
 }
 

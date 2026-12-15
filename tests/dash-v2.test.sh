@@ -1583,3 +1583,45 @@ test_v2_shell_counts_survive_a_restart_with_their_time() {
     || { echo "the backlog count was a gap after the restart: $(printf '%s' "$body" | head -c 300)"; _v2_down; rm -rf "$keep"; return 1; }
   _v2_down; rm -rf "$keep"
 }
+
+# The app's files, and a feed of a kilobyte or more, come back compressed when the client asks (brotli,
+# else gzip, with Vary), the same bytes once decoded, uncompressed when it does not ask; a hashed app
+# file is cached for good, and the page itself is never cached. SIZES_OUT, when set, keeps the raw and
+# the compressed bytes and the times of the responses a Skills screen waits for (the b108 table).
+test_v2_feeds_and_app_files_are_compressed_when_asked_and_hashed_files_cache_forever() {
+  _v2_boot
+  local base js css path h raw wire feed_bytes
+  base="http://127.0.0.1:$DASH_PORT"
+  js="$(grep -o '/assets/[^"]*\.js' "$CEL_ROOT/tools/dash/app/dist/index.html" | head -1)"
+  css="$(grep -o '/assets/[^"]*\.css' "$CEL_ROOT/tools/dash/app/dist/index.html" | head -1)"
+  [ -n "$js" ] && [ -n "$css" ] || { echo "the app build names no script and no style"; _v2_down; return 1; }
+  for path in "$js" "$css"; do
+    h="$(curl -s -m 20 -D - -o /dev/null -H 'Accept-Encoding: br' "$base$path")"
+    printf '%s' "$h" | grep -qi '^content-encoding: br' || { echo "$path is not brotli when asked: $h"; _v2_down; return 1; }
+    printf '%s' "$h" | grep -qi '^vary: accept-encoding' || { echo "$path has no Vary: accept-encoding"; _v2_down; return 1; }
+    h="$(curl -s -m 20 -D - -o /dev/null "$base$path")"
+    printf '%s' "$h" | grep -qi '^content-encoding' && { echo "$path is compressed when it was not asked"; _v2_down; return 1; }
+  done
+  # a feed is compressed from a kilobyte up and answered plain below it; Vary either way
+  feed_bytes="$(curl -s -m 20 "$base/api/v2/snapshot" | wc -c)"
+  h="$(curl -s -m 20 -D - -o /dev/null -H 'Accept-Encoding: br' "$base/api/v2/snapshot")"
+  printf '%s' "$h" | grep -qi '^vary: accept-encoding' || { echo "the snapshot has no Vary: accept-encoding: $h"; _v2_down; return 1; }
+  if [ "$feed_bytes" -ge 1024 ]; then
+    printf '%s' "$h" | grep -qi '^content-encoding: br' || { echo "a $feed_bytes-byte snapshot is not brotli when asked: $h"; _v2_down; return 1; }
+  else
+    printf '%s' "$h" | grep -qi '^content-encoding' && { echo "a $feed_bytes-byte snapshot is compressed"; _v2_down; return 1; }
+  fi
+  assert_eq "$(curl -s -m 20 -H 'Accept-Encoding: gzip' "$base$js" | gunzip -c | sha256sum)" "$(curl -s -m 20 "$base$js" | sha256sum)" || { echo "a gzip response decodes to other bytes"; _v2_down; return 1; }
+  h="$(curl -s -m 20 -D - -o /dev/null "$base$js")"
+  printf '%s' "$h" | grep -qi '^cache-control: public, max-age=31536000, immutable' || { echo "the hashed script is not cached for good: $h"; _v2_down; return 1; }
+  h="$(curl -s -m 20 -D - -o /dev/null -H 'Accept-Encoding: br' "$base/")"
+  printf '%s' "$h" | grep -qi '^cache-control: no-store' || { echo "the page is cacheable: $h"; _v2_down; return 1; }
+  if [ -n "${SIZES_OUT:-}" ]; then
+    for path in "$js" "$css" /api/v2/skills; do
+      raw="$(curl -s -m 20 -o /dev/null -w '%{size_download} %{time_total}' "$base$path")"
+      wire="$(curl -s -m 20 -H 'Accept-Encoding: br' -o /dev/null -w '%{size_download} %{time_total}' "$base$path")"
+      printf '%s raw %s wire %s\n' "$path" "$raw" "$wire" >> "$SIZES_OUT"
+    done
+  fi
+  _v2_down
+}

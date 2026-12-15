@@ -73,7 +73,10 @@ function spendThisMonth(now) {
 export function createShell({ v2, saved = null, now = () => new Date() }) {
   // A count only from a feed that read everything it covers: a workspace it is still reading or could not read would
   // make the count too low, so the count is null. Reviews that could not be read leave the backlog's items whole.
-  const whole = (feed) => feed && ![...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
+  // a feed serving a saved copy of a product's list (state stale) is whole but not fresh: its count keeps
+  // the time it was read
+  const whole = (feed) => feed && ![...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'))
+    && !(feed.products ?? []).some((p) => p.state === 'stale');
   // The last good count per workspace and kind, with the time it was read: a count still being read
   // (or failed) shows that, never a gap. Kept across a restart (saved.mjs, kind 'shell').
   const kept = new Map();

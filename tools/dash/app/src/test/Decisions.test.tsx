@@ -268,14 +268,17 @@ test("a re-ask that moves the picked option to another number makes the pick sta
   expect(within(card()).getByRole("button", { name: "Choose this" })).toBeDisabled()
 })
 
-test("the server refusing a moved option is shown, not success", async () => {
+test("the server refusing a moved option brings the card back with cel's words, never success", async () => {
   const user = userEvent.setup()
   reply = { status: 409, text: 'the question changed: option 1 is now "Merge as it is", not "Split it" - look again and choose' }
   await open()
+  const title = within(card()).getByRole("heading", { level: 2 }).textContent!
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
   expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 1, label: "Split it" })
   expect(await within(card()).findByRole("alert")).toHaveTextContent('Not sent: the question changed: option 1 is now "Merge as it is"')
   expect(screen.queryByText(/^Answered:/)).toBeNull()
+  expect(entries()).toContain(title)
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent(title)
 })
 
 test("filters: blocking work and can wait", async () => {

@@ -12,27 +12,36 @@
 // good answer at all sees the throw. While a last good value is served, a
 // failure holds off the next try for the same budget, at most a minute; with
 // none, nothing is held off - the next ask tries again at once.
+// invalidate(key) marks an answer out of date: the next ask waits for a read that sees the change.
 export const createCached = () => {
   const cache = {};
   const cached = (key, ttlMs, fn, empty) => {
-    const e = cache[key] || (cache[key] = { v: undefined, t: 0, good: 0, hold: 0, p: null });
+    const e = cache[key] || (cache[key] = { v: undefined, t: 0, good: 0, hold: 0, p: null, pAsOf: -1, moved: 0, read: 0 });
     const answer = () => (e.v === undefined ? empty : e.v);
+    // A read answers the invalidations made before it began. One that began before the latest invalidation is
+    // not reused, and an earlier read never overwrites the answer of a later one.
     const refresh = () => {
-      if (!e.p) {
-        const failed = () => { if (e.v !== undefined) { e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
-        e.p = Promise.resolve().then(fn).then((v) => {
-          if (v === undefined) { failed(); return answer(); }
-          e.t = Date.now(); e.good = e.t; e.v = v; e.hold = ttlMs; return v;
-        }, (err) => { failed(); throw err; }).finally(() => { e.p = null; });
-      }
-      return e.p;
+      if (e.p && e.pAsOf === e.moved) return e.p;
+      const asOf = e.moved;
+      const applies = () => asOf >= e.read;
+      const failed = () => { if (applies() && e.v !== undefined) { e.read = asOf; e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
+      const p = Promise.resolve().then(fn).then((v) => {
+        if (v === undefined) { failed(); return answer(); }
+        if (applies()) { e.read = asOf; e.t = Date.now(); e.good = e.t; e.v = v; e.hold = ttlMs; }
+        return v;
+      }, (err) => { failed(); throw err; }).finally(() => { if (e.p === p) e.p = null; });
+      e.p = p; e.pAsOf = asOf;
+      return p;
     };
-    const due = Date.now() - e.t >= e.hold;
     if (e.v === undefined) return refresh();
+    // moved since the last read began: this ask waits for a read that sees the change
+    if (e.read !== e.moved) return refresh().catch(() => answer());
+    const due = Date.now() - e.t >= e.hold;
     if (!due) return Promise.resolve(e.v);
     if (Date.now() - e.good >= 10 * ttlMs) return refresh().catch(() => answer());
     refresh().catch(() => {});
     return Promise.resolve(e.v);
   };
-  return { cache, cached };
+  const invalidate = (key) => { if (cache[key]) cache[key].moved += 1; };
+  return { cache, cached, invalidate };
 };
