@@ -66,6 +66,9 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
 const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/accounts', '/skills', '/talk', '/product']);
+// a product's page by its path too: /product/<ws>/<name> or /product/<name> (names as workspace.yaml allows them)
+const PRODUCT_PATH_FORM = /^\/product\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?\/?$/;
+const isAppRoute = (path) => APP_ROUTES.has(path) || PRODUCT_PATH_FORM.test(path);
 const APP_ASSET = /^\/assets\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css)$/;
 const pathOf = (url) => String(url || '').split('?')[0];
 const UPDATE_DIR = process.env.CEL_UPDATE_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/update');
@@ -903,7 +906,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(body);
       return;
     }
-    if ((req.method === 'GET' || req.method === 'HEAD') && APP_ROUTES.has(pathOf(req.url))) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && isAppRoute(pathOf(req.url))) {
       // The app is the front door. Its index is read per request, and
       // no-store, so a deploy shows up on the next reload; it carries the
       // browser's control token exactly as the classic page does.
