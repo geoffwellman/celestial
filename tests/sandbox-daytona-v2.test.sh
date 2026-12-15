@@ -281,12 +281,16 @@ test_v2_a_stop_at_the_lifetime_timeout_is_not_the_owners() {
   _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" life.stopped_by)" lifetime || { cat "$T/reap.json"; return 1; }
   assert_eq "$(_field "$id" life.provider_stop)" null || return 1
+  # No one's to act on: no one is told.
+  assert_eq "$(cat "$T"/inbox/*.jsonl 2>/dev/null | grep -c 'was stopped by daytona' || true)" 0 || { echo "a lifetime stop was mailed"; return 1; }
   _cel sandbox resume "$id" </dev/null >"$T/out" 2>"$T/err" || { echo "resume refused: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" state)" running || return 1
   assert_eq "$(_c2 ".method == \"POST\" and .path == \"/sandboxes/$pid/start\"")" 1 || return 1
   # A plain stop at the provider, before the timeout, is still the owner's.
   _fake2 stop "{\"id\":\"$pid\"}"
   st="$(_cel sandbox status "$id")" || return 1
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -c 'select(.to == "root")' "$T/inbox/demo.jsonl" 2>/dev/null | grep -c 'was stopped by daytona' || true)" 1 || { echo "the owner's stop was not told to root"; return 1; }
   ( source "$CEL_ROOT/lib/run.sh"; jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null ) || { echo "a plain stop was not the owner's: $st"; return 1; }
   rm -rf "$T"
 }
@@ -437,9 +441,29 @@ test_v2_the_reaper_lists_by_search_and_a_stale_search_loses_nothing() {
   out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap failed: $out $(cat "$T/err")"; return 1; }
   jq -e '.errors == [] and .lost == []' <<<"$out" >/dev/null || { echo "reap: $out"; return 1; }
   assert_eq "$(_field "$id" state)" running || return 1
+  # Left out, and its own read fails (5xx): an error this pass, never lost.
+  printf '{"GET /sandboxes/%s": {"status": 503}}\n' "$pid" >"$D2/faults.json"
+  out="$(_cel sandbox reap --once 2>"$T/err")" && { echo "a failed read was not an error: $out"; return 1; }
+  rm -f "$D2/faults.json"
+  jq -e --arg id "$id" '.lost == [] and (.errors | any(contains($id) and contains("left as it is")))' <<<"$out" >/dev/null || { echo "reap: $out"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
   # provider-check reads by search too.
   out="$(_cel sandbox provider-check --provider daytona 2>"$T/err")" || { echo "provider-check failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(jq -r '.api_version' <<<"$out")" v2 || return 1
   assert_eq "$(_c2 '.method == "GET" and (.path | test("^/sandboxes([?]|$)"))')" 0 || { echo "the deprecated list was asked"; return 1; }
+  # Where search is not enabled (501 SEARCH_NOT_CONFIGURED): the plain list,
+  # page by page, its labels matched here - the same sandboxes, nothing lost.
+  local id2 pid2
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "second create failed: $(cat "$T/err")"; return 1; }
+  id2="$(jq -r .id <<<"$out")"; pid2="$(jq -r .provider_id <<<"$out")"
+  rm -f "$D2/search-hidden"; : >"$D2/search-off"; printf '1\n' >"$D2/page-size"
+  out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap without search failed: $out $(cat "$T/err")"; return 1; }
+  jq -e --arg r "$rogue" '.errors == [] and .kept_unknown == [$r] and .lost == []' <<<"$out" >/dev/null || { echo "reap without search: $out"; return 1; }
+  [ "$(_c2 '.method == "GET" and (.path | test("^/sandboxes[?].*cursor="))')" -ge 1 ] || { echo "the plain list was not paged"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  out="$(_cel sandbox resolve "$id2" 2>"$T/err")" || { echo "resolve without search failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -r '.provider.provider_id' <<<"$out")" "$pid2" || { echo "resolve: $out"; return 1; }
+  out="$(_cel sandbox provider-check --provider daytona 2>"$T/err")" || { echo "provider-check without search failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -r '.sandboxes.count' <<<"$out")" 4 || { echo "provider-check: $out"; return 1; }
   rm -rf "$T"
 }

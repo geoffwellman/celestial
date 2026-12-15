@@ -23,8 +23,11 @@
 #   4. attaches (ssh through the region's gateway) and runs one command;
 #   5. runs a job - a git bundle of a scratch repository in, a commit on a
 #      branch, bundled out - and saves that branch to this host (collect);
-#   6. books its cost and destroys it;
-#   7. checks the reaper is clean for its owner.
+#   6. stops it and checks its lifetime timeout (`timeout_at`) is still
+#      set while stopped - what tells a stop at that timeout from the
+#      owner's - and the stop is not taken for one at it;
+#   7. books its cost and destroys it;
+#   8. checks the reaper is clean for its owner.
 # Whatever fails, the sandbox is handed to the reaper on the way out.
 set -euo pipefail
 
@@ -34,7 +37,7 @@ while [ $# -gt 0 ]; do
     --max-usd) max_usd="$2"; shift 2 ;;
     --ttl) ttl="$2"; shift 2 ;;
     --model) model="$2"; shift 2 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "daytona-v2-e2e: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -127,17 +130,28 @@ out="$(cel sandbox collect "$id" --repo "$tmp/repo" --branch e2e --base main --a
 [ "$(git -C "$tmp/repo" show e2e:docs/e2e.md)" = "made in daytona v2" ] || die "the saved branch is not the sandbox's"
 step "5. job ran, branch e2e saved here: $(jq -r '.files | join(",")' <<<"$out")"
 
-# --- 6. cost and destroy --------------------------------------------------
+# --- 6. the lifetime timeout survives a stop -------------------------------
+before="$(cel sandbox resolve "$id" | jq -r '.provider.ends_at // empty')"
+[ -n "$before" ] || die "v2 gave the running sandbox no lifetime timeout (timeout_at)"
+cel sandbox stop "$id" >/dev/null || die "stop failed"
+out="$(cel sandbox resolve "$id")" || die "resolve after the stop failed"
+[ "$(jq -r .provider.state <<<"$out")" = stopped ] || die "not stopped at v2: $out"
+[ -n "$(jq -r '.provider.ends_at // empty' <<<"$out")" ] \
+  || die "v2 dropped timeout_at on the stop: a stop at the lifetime timeout cannot be told from the owner's ($out)"
+[ "$(jq -r '.provider.lifetime_stop // false' <<<"$out")" = false ] || die "a stop long before the timeout was taken for one at it: $out"
+step "6. stopped; timeout_at kept ($(date -u -d "@$(jq -r .provider.ends_at <<<"$out")" +%FT%TZ), was $(date -u -d "@$before" +%FT%TZ))"
+
+# --- 7. cost and destroy --------------------------------------------------
 cost="$(cel sandbox cost "$id")" || die "cost failed"
 awk -v s="$(jq -r .spent_usd <<<"$cost")" -v cap="$max_usd" 'BEGIN { exit !(s <= cap) }' || die "spent more than USD $max_usd"
 out="$(cel sandbox destroy "$id")" || die "destroy failed: $out"
 [ "$(jq -r .receipt.state <<<"$out")" = destroyed ] || die "not destroyed: $out"
 gone="$id"; id=""
-say "6. destroyed $gone - cost $(jq -c '{compute_usd, spent_usd, month_to_date_usd}' <<<"$cost")"
+say "7. destroyed $gone - cost $(jq -c '{compute_usd, spent_usd, month_to_date_usd}' <<<"$cost")"
 
-# --- 7. the reaper is clean -----------------------------------------------
+# --- 8. the reaper is clean -----------------------------------------------
 out="$(cel sandbox reap --once --owner daytona-v2-e2e)" || die "the reaper reported errors: $out"
 [ "$(jq '.errors | length' <<<"$out")" = 0 ] || die "reaper errors: $out"
 [ "$(jq '.kept_unknown | length' <<<"$out")" = 0 ] || die "Daytona v2 holds daytona-v2-e2e sandboxes nobody recorded: $out"
 [ "$(cel sandbox status "$gone" | jq -r .state)" = destroyed ] || die "$gone is not destroyed"
-say "7. PASS: reaper clean, nothing left at Daytona v2"
+say "8. PASS: reaper clean, nothing left at Daytona v2"

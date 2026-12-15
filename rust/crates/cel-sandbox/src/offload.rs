@@ -183,11 +183,18 @@ pub async fn check(
                 }
             }
             // Stopped at its provider while its receipt says running: its
-            // provider's own stop, which is the owner's. One still stopping
-            // may be this host's own stop under way, so it is only not used.
+            // provider's own stop, which is the owner's - unless at its own
+            // lifetime timeout, a limit this host set, which leaves it
+            // stopped like one of ours, to resume. One still stopping may be
+            // this host's own stop under way, so it is only not used.
             (State::Running, "stopped") if word != "stopping" => {
-                reaper::record_provider_stop(&r.id, provider, &i, now, true)?;
-                return no(agentlife::owner_stop_text(&receipt::load(&r.id)?));
+                let x = reaper::record_provider_stop(&r.id, provider, &i, now, true)?;
+                if !i.lifetime_stop {
+                    return no(agentlife::owner_stop_text(&receipt::load(&r.id)?));
+                }
+                if stopped.is_none() {
+                    stopped = x;
+                }
             }
             (State::Stopped, "stopped") if word == "stopped" => {
                 if stopped.is_none() {

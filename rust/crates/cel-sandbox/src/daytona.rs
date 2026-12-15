@@ -1609,6 +1609,15 @@ impl Provider for Daytona {
         Ok(info_of(&v))
     }
 
+    /// v0 lists everything (`includeErroredDeleted`): one left out is gone.
+    /// v2 lists by search, which may be stale: read on its own.
+    async fn unlisted(&self, pid: &str) -> Result<Option<Info>> {
+        if self.ver == Api::V2 {
+            return self.v2_unlisted(pid).await;
+        }
+        Ok(None)
+    }
+
     async fn list(&self) -> Result<Vec<Info>> {
         if self.ver == Api::V2 {
             return self.v2_list().await;

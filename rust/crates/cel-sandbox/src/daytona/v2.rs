@@ -12,8 +12,8 @@
 //! |---------|------|
 //! | create  | `POST /sandboxes` (persistent, its size, its lifecycle policy, `idempotency_key` = its name), then `GET /sandboxes/{id}` until `running`; `/cel` made by a toolbox process |
 //! | status  | `GET /sandboxes/{id}` |
-//! | list    | `GET /sandboxes/search?labels={"cel.managed":"celestial"}&limit=200&cursor=…` (the plain `GET /sandboxes` is deprecated, and gone where lists are served from search) |
-//! | resolve | `GET /sandboxes/search?labels={"cel.sandbox":"<receipt id>"}` |
+//! | list    | `GET /sandboxes/search?labels={"cel.managed":"celestial"}&limit=200&cursor=…` (the plain `GET /sandboxes` is deprecated, and gone where lists are served from search); where search answers 501 `SEARCH_NOT_CONFIGURED`, the plain `GET /sandboxes?limit=200&cursor=…`, its labels matched here |
+//! | resolve | `GET /sandboxes/search?labels={"cel.sandbox":"<receipt id>"}`, with the same fallback |
 //! | exec    | toolbox `POST /files/folder`, `POST /processes` (argv, cwd, timeoutMs, a tag of its own), `GET /processes/{id}` until `terminal`, `GET /processes/{id}/logs?encoding=base64…`, `DELETE /processes/{id}`; past its timeout `POST /processes:kill` (its tag) |
 //! | put     | toolbox `POST /files/upload` (multipart `file`), `POST /files/permissions` |
 //! | get     | toolbox `GET /files/info`, `GET /files/download` |
@@ -725,34 +725,70 @@ impl Daytona {
         Ok((user, host, port))
     }
 
-    /// Every sandbox whose labels contain `labels`, by
+    /// Every sandbox whose labels contain `labels` (all, for `{}`), by
     /// `GET /sandboxes/search` (the plain `GET /sandboxes` is deprecated, and
     /// gone - 410 - where a deployment serves lists from search), page by
-    /// page. Deleted ones are left out.
+    /// page. Where search is not enabled (501 `SEARCH_NOT_CONFIGURED`), by
+    /// the plain list, its labels matched here. Deleted ones are left out.
     async fn v2_search(&self, labels: &Value) -> Result<Vec<Value>> {
         let until = Instant::now() + deadline();
+        let want = labels.as_object().cloned().unwrap_or_default();
+        let mut search = String::from("/sandboxes/search?limit=200");
+        if !want.is_empty() {
+            search.push_str(&format!("&labels={}", q(&labels.to_string())));
+        }
+        let found = match self.v2_pages(&search, until).await? {
+            Some(found) => found,
+            None => self
+                .v2_pages("/sandboxes?limit=200", until)
+                .await?
+                .ok_or_else(|| {
+                    Error("daytona: sandbox search is not enabled (501) and neither is the plain list".into())
+                })?
+                .into_iter()
+                .filter(|v| want.iter().all(|(k, x)| &v["labels"][k] == x))
+                .collect(),
+        };
+        Ok(found
+            .into_iter()
+            .filter(|v| v["status"] != "deleted")
+            .collect())
+    }
+
+    /// Every sandbox of the paged list at `base` (a path with its query), or
+    /// None when its first page answers 501: that list is not enabled here.
+    async fn v2_pages(&self, base: &str, until: Instant) -> Result<Option<Vec<Value>>> {
         let mut out = Vec::new();
         let mut cursor = String::new();
         for _ in 0..1000 {
-            let mut path = format!("/sandboxes/search?limit=200&labels={}", q(&labels.to_string()));
+            let mut path = base.to_string();
             if !cursor.is_empty() {
                 path.push_str(&format!("&cursor={}", q(&cursor)));
             }
-            let page = self.api("GET", &path, None, Retry::Safe, until).await?;
-            out.extend(
-                page["sandboxes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v["status"] != "deleted")
-                    .cloned(),
-            );
+            let (st, b) = self
+                .http(
+                    "GET",
+                    &format!("{}{path}", self.api),
+                    Body::None,
+                    JSON_MAX,
+                    Retry::Safe,
+                    until,
+                )
+                .await?;
+            if st == 501 && cursor.is_empty() {
+                return Ok(None);
+            }
+            if !(200..300).contains(&st) {
+                bail!("daytona GET {}: {}", super::shown(&path), error_text(st, &b));
+            }
+            let page: Value = serde_json::from_slice(&b)?;
+            out.extend(page["sandboxes"].as_array().into_iter().flatten().cloned());
             match page["next_cursor"].as_str() {
                 Some(c) if !c.is_empty() && c != cursor => cursor = c.to_string(),
-                _ => return Ok(out),
+                _ => return Ok(Some(out)),
             }
         }
-        bail!("daytona: the sandbox search did not end")
+        bail!("daytona: the sandbox list did not end")
     }
 
     /// Every sandbox Celestial made (`cel.managed=celestial`) that carries a
@@ -781,6 +817,31 @@ impl Daytona {
     pub(super) async fn v2_status(&self, pid: &str) -> Result<Info> {
         let v = self.v2_sandbox(pid, Instant::now() + deadline()).await?;
         Ok(info_of(&v))
+    }
+
+    /// A recorded sandbox the search left out: None when v2 says it is gone
+    /// (404, or `deleted`); any other failure is an error, never gone.
+    pub(super) async fn v2_unlisted(&self, pid: &str) -> Result<Option<Info>> {
+        let until = Instant::now() + deadline();
+        let path = format!("/sandboxes/{}", q(pid));
+        let (st, b) = self
+            .http(
+                "GET",
+                &format!("{}{path}", self.api),
+                Body::None,
+                JSON_MAX,
+                Retry::Safe,
+                until,
+            )
+            .await?;
+        if st == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&st) {
+            bail!("daytona GET {path}: {}", error_text(st, &b));
+        }
+        let v: Value = serde_json::from_slice(&b)?;
+        Ok((v["status"] != "deleted").then(|| info_of(&v)))
     }
 
     pub(super) async fn v2_exec(
@@ -1018,10 +1079,7 @@ pub(super) async fn check(d: &Daytona) -> Result<Value> {
     let key = d
         .api("GET", "/api-keys/current", None, Retry::Safe, until)
         .await?;
-    let page = d
-        .api("GET", "/sandboxes/search?limit=200", None, Retry::Safe, until)
-        .await?;
-    let boxes: Vec<Value> = page["sandboxes"].as_array().cloned().unwrap_or_default();
+    let boxes = d.v2_search(&json!({})).await?;
     let imgs = d
         .api("GET", "/images?limit=200", None, Retry::Safe, until)
         .await?;
@@ -1037,7 +1095,6 @@ pub(super) async fn check(d: &Daytona) -> Result<Value> {
         },
         "sandboxes": {
             "count": boxes.len(),
-            "more": page["next_cursor"].is_string(),
             "celestial": boxes.iter().filter(|v| v["labels"]["cel.sandbox"].is_string()).count(),
             "fields": fields(&boxes),
             "statuses": distinct(&boxes, "status"),

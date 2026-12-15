@@ -315,14 +315,22 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         Some(i) => Some(i),
         // Not listed: a listing that is a search (Daytona v2) may be briefly
         // stale after a change, so a recorded sandbox is read on its own
-        // before it is taken for lost. One that answers as there is found.
+        // before it is taken for lost. One the provider still has is found,
+        // as the listing would have shown it; only its own word that it is
+        // gone makes it lost, and a read that fails leaves it as it is this
+        // pass.
         None => {
             read = match r.provider_id.as_deref() {
-                Some(pid) if r.state.live() => p
-                    .status(pid)
-                    .await
-                    .ok()
-                    .filter(|i| matches!(i.state.as_str(), "running" | "stopped" | "starting")),
+                Some(pid) if r.state.live() => match p.unlisted(pid).await {
+                    Ok(i) => i,
+                    Err(e) => {
+                        rep.errors.push(format!(
+                            "{}: not in {}'s listing and not read on its own ({e}): left as it is this pass",
+                            r.id, r.provider
+                        ));
+                        return Ok(());
+                    }
+                },
                 _ => None,
             };
             read.as_ref()
@@ -562,10 +570,11 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 /// (agentlife::owner_stop_text). A stop at the provider's own lifetime
 /// timeout (`i.lifetime_stop`: Daytona v2's longest run, a limit this host
 /// set) is not his: it is recorded as that (`stopped_by` `lifetime`), and
-/// its launch line or a resume starts it again. Only the call that finds it
-/// so records it - under the receipt's lock - and, when `tell`, tells root
-/// and the sandbox's owner (when that is not the agent inside), once for
-/// this stop. The receipt as recorded, or None when it did not say running.
+/// its launch line or a resume starts it again; it is no one's to act on,
+/// so no one is told. Only the call that finds it so records it - under the
+/// receipt's lock - and, for the owner's stop when `tell`, tells root and
+/// the sandbox's owner (when that is not the agent inside), once for this
+/// stop. The receipt as recorded, or None when it did not say running.
 pub fn record_provider_stop(
     id: &str,
     provider: &str,
@@ -613,7 +622,7 @@ pub fn record_provider_stop(
         return Ok(None);
     }
     eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
-    if tell {
+    if tell && !lifetime {
         let who = format!(
             "sandbox {id} (owner {owner}, workspace {ws}{agent})",
             owner = x.owner,
@@ -624,16 +633,10 @@ pub fn record_provider_stop(
                 .map(|a| format!(", agent {a}"))
                 .unwrap_or_default(),
         );
-        let msg = if lifetime {
-            format!(
-                "{who} was stopped by {provider} at its own lifetime timeout (the plan's longest run: 24 hours of running on Daytona v2's Starter plan), its disk kept, so nothing was saved before it stopped. It is not the owner's stop: its agent's launch line (cel agent start ... --sandbox {provider}) resumes it, as does cel sandbox resume {id}."
-            )
-        } else {
-            format!(
-                "{who} was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {}",
-                agentlife::owner_stop_text(&x),
-            )
-        };
+        let msg = format!(
+            "{who} was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {}",
+            agentlife::owner_stop_text(&x),
+        );
         let fp = format!("sandbox-provider-stopped-{id}-{at}");
         let mut to = vec!["root"];
         if x.owner != "root" && Some(x.owner.as_str()) != x.agent.as_deref() {

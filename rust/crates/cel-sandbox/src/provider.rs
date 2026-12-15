@@ -317,6 +317,14 @@ pub trait Provider {
     async fn status(&self, pid: &str) -> Result<Info>;
     /// Every sandbox carrying a Celestial label.
     async fn list(&self) -> Result<Vec<Info>>;
+    /// A recorded sandbox `list` left out, read on its own where a listing
+    /// may leave one out (a search, briefly stale after a change: Daytona
+    /// v2): Some while the provider still has it, None once it says it is
+    /// gone (not found, or deleted); an error is neither. Where the listing
+    /// is whole, one it leaves out is gone: None, nothing asked.
+    async fn unlisted(&self, _pid: &str) -> Result<Option<Info>> {
+        Ok(None)
+    }
     async fn exec(
         &self,
         pid: &str,
@@ -489,6 +497,9 @@ impl Any {
     }
     pub async fn list(&self) -> Result<Vec<Info>> {
         each!(self, p => within(p.name(), "list", deadline(), p.list()).await)
+    }
+    pub async fn unlisted(&self, pid: &str) -> Result<Option<Info>> {
+        each!(self, p => within(p.name(), "status", deadline(), p.unlisted(pid)).await)
     }
     /// The command's own `timeout` plus the normal deadline for the round trips.
     pub async fn exec(

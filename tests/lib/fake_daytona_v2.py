@@ -33,7 +33,10 @@ GET /sandboxes, deprecated, answers 410 GONE, as a deployment that serves
 lists from search does: GET /sandboxes/search filters by `labels` (a JSON
 object every pair of which a sandbox's labels contain), pages by `limit` and
 `cursor`, and leaves out each sandbox id listed in <state dir>/search-hidden
-(search "may be briefly stale after a change").
+(search "may be briefly stale after a change"). While <state dir>/search-off
+exists it is the other way round, as where search is not enabled: search
+answers 501 SEARCH_NOT_CONFIGURED and GET /sandboxes lists every sandbox
+(no label filter). <state dir>/page-size caps a page of either.
 
 A process (POST /toolbox/<id>/processes) runs its argv on this host, every
 `/cel` path mapped into <state dir>/sb/<id>/root/, each one JSON line in
@@ -332,12 +335,15 @@ class H(http.server.BaseHTTPRequestHandler):
                       "create_timeout_at": s["create_timeout_at"], "reservation_id": None,
                       "access_token": None, "access_token_expires_at": None, "wait_cap_seconds": 0})
             return self.reply(202, c)
-        if parts == ["sandboxes"] and method == "GET":
+        listing = (parts == ["sandboxes"] or parts == ["sandboxes", "search"]) and method == "GET"
+        if listing and (parts == ["sandboxes"]) != exists("search-off"):
+            if exists("search-off"):
+                return self.error(501, "SEARCH_NOT_CONFIGURED", "Sandbox search is not enabled")
             # Deprecated; this deployment serves lists from search.
             return self.error(410, "GONE", "This deployment serves sandbox lists from search: use GET /sandboxes/search")
-        if parts == ["sandboxes", "search"] and method == "GET":
+        if listing:
             try:
-                want = json.loads(q["labels"]) if q.get("labels") else {}
+                want = json.loads(q["labels"]) if q.get("labels") and parts[-1] == "search" else {}
             except ValueError:
                 return self.error(400, "BAD_REQUEST", "labels is not a JSON object")
             if not isinstance(want, dict):
@@ -350,7 +356,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 hits = [dict(shown(s), cursor=s["id"]) for s in BOXES.values()
                         if s["id"] not in hidden and all(s["labels"].get(k) == v for k, v in want.items())]
             start = int(q.get("cursor") or 0)
-            limit = max(1, min(200, int(q.get("limit") or 100)))
+            page_max = int(open(os.path.join(STATE, "page-size")).read()) if exists("page-size") else 200
+            limit = max(1, min(page_max, int(q.get("limit") or 100)))
             page = hits[start:start + limit]
             more = start + limit < len(hits)
             return self.reply(200, {"sandboxes": page, "next_cursor": str(start + limit) if more else None})
