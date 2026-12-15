@@ -24,17 +24,19 @@ does for `cel pr` and `cel team`.
 
 `cel hermes` takes no token, no alias and no token path. It refuses `--token`,
 `--alias`, `--as`, `--from` and any path to a token file, and it refuses a
-brief that carries the caller's own token. The token goes to the Hermes box on stdin; there
-the box's curl reads it from a 0600 config file it makes for that one call and removes after,
-so it is on no command line. Nothing it prints, logs or stores carries it; whatever Hermes
-sends back is scrubbed of it first.
+brief that carries the caller's own token. The token goes to the Hermes box down ssh's stdin, as the
+config of the one curl call that sends it, beside the request body. Nothing is written on the box for the
+call, so a call cut short leaves no file behind, and the token is on no command line. Nothing it prints,
+logs or stores carries it; whatever Hermes sends back is scrubbed of it first.
 
 ## Sending a task
 
 `send` starts a new session each time: a fresh message id, no context, and a
 first line that titles the session, `Task from <alias>: <title>`. It prints the
-task id and that title. `--continue <task>` (or a context id) carries on one of
-the caller's own tasks in the same session; any other id is refused.
+task id and that title. `--continue <task>` (or a context id) carries on one of the caller's own tasks in
+the same session; any other id is refused. A task whose reply timed out has no context on this side yet, so
+`--continue` asks Hermes for it first. A send known only by its key has no task id to continue until
+`cel hermes get <key>` has found it.
 
 A brief of 50 KB or less is sent inside the message. A larger one is copied to
 `~/.hermes/a2a-briefs/<key>.md` on the Hermes box, and the message points at it.
@@ -48,6 +50,12 @@ task's own name, and then asks Hermes for the task's state. A2A's own reply time
 seconds: past it, A2A marks a task failed with "did not reply in time", and Hermes keeps working.
 Both reads are read-only, over ssh. A call cut short before any reply is listed by `cel hermes
 list` as sending.
+
+The key is on the message's second line, after the title. The title is at most 120 characters (`--title`;
+a derived one at most 80) and the alias at most 64, so the key ends within character 59 + alias + title of
+the message: at most 243 characters with the longest of each. Hermes's audit summary length is not recorded
+in this repo or readable from the box by these tools, so whether the key survives in that summary is
+unconfirmed: confirm the length on the Hermes box before relying on the lookup for a long title.
 
 ## Checking back
 
@@ -68,8 +76,13 @@ key until Hermes gives the task an id). `cel hermes list` reads them.
 ## What the guard does
 
 The guard refuses every agent's reads and writes of a Hermes peer token by its
-name, and of the owner's `~/.hermes` folder. It is a tripwire, as the forge
-token's rule is: a glob that avoids the name is not caught.
+name, and of the owner's `~/.hermes` folder. It judges where a word points as well as how it is spelt, the way it
+judges every host-only file: a glob by each file it matches on disk, and a path by the file it resolves to:
+relative, through a link, after `=` (`dd if=file`) or after a redirect glued to it (`<file`, `x<file`). The
+search tool is refused a content search that would walk into a token, by a glob, a whole folder or a link to
+it. A glob past the bound is left to the glob rule. It still reads the name as written, so it does not catch a
+name built at run time (a variable, or `find ... -name`), or a command that reads the token's folder whole
+(`grep -r`, `cp -r`, `tar` of the folder). It is a tripwire, not a wall.
 
 `cel hermes` names a task's result folder as `a2a-results/<key>`, without the owner's Hermes
 home in front of it, so what it prints can be quoted into a message or a commit.

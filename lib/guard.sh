@@ -937,6 +937,63 @@ _guard_names_hermes_home() { # <command-or-path>: ~/.hermes, or a folder in it, 
   local re='(^|[^A-Za-z0-9_.-])\.hermes(/|[[:space:]"'"'"';&|)]|$)'
   [[ "$1" =~ $re ]]
 }
+# A TOKEN FILE IS JUDGED BY WHERE A WORD POINTS, NOT BY HOW IT IS SPELT. The reading every other
+# host-only file gets (_guard_cmd_reaches) takes each word, the part after `=` (dd if=) and after the
+# last `<` or `>` (a redirect glued on), resolved against the folder the command runs in with links
+# followed; for a glob it gives only the matches a link makes differ from their spelling. So a glob's
+# plain matches are listed here too. The token is any file named hermes-a2a.token.
+_guard_hermes_token_file() { # <a resolved path>
+  [ "${1##*/}" = hermes-a2a.token ]
+}
+_guard_hermes_glob() { # <folder> <glob word> -> 0 when a file it matches on disk is a peer token; a glob past the bound is left to the bound rule
+  local w out r head base to=/usr/bin/timeout
+  [ -n "$1" ] && [ "$1" != '?' ] || return 1
+  _guard_home_word "$2"
+  case "$_GHW" in *'$'*|*'`'*|'~'[!/]*) return 1 ;; esac
+  _guard_extglob_word "$_GHW"; w="${_GXW//[\\\'\"]/}"
+  case "$w" in /*) ;; *) w="${1%/}/$w" ;; esac
+  # a plain match is the token only if the glob's last part can be its name, under a folder that is there
+  base="${w##*/}"
+  _guard_ext_match hermes-a2a.token "$base" || return 1
+  _guard_glob_prefix "$w"; head="${_GGP%/*}"; [ -n "$head" ] || head=/
+  [ -d "$head" ] || return 1
+  [ -x "$to" ] || to=timeout
+  # shellcheck disable=SC2016 # the child's own script
+  out="$("$to" "$_GUARD_GLOB_SECS" /bin/bash -O extglob -O nullglob -c '
+    IFS=; m=($1)
+    [ "${#m[@]}" -le "$2" ] || { echo B; exit 0; }
+    [ "${#m[@]}" -eq 0 ] || realpath -m -- "${m[@]}" 2>/dev/null' _ "$w" "$_GUARD_GLOB_CAP" 2>/dev/null)" || out=B
+  case "$out" in B*) return 1 ;; esac
+  while IFS= read -r r; do _guard_hermes_token_file "$r" && return 0; done <<< "$out"
+  return 1
+}
+_guard_cmd_names_hermes_token() { # <command> -> 0 when a word of it points at a peer token file
+  local i w c d
+  local -a t ds cands
+  _GUARD_GLOB_PAST=0
+  if _guard_cmd_reaches _guard_hermes_token_file "$1"; then
+    # a glob past the bound proves nothing about the token: the bound rule refuses it in its own words
+    [ "$_GUARD_GLOB_PAST" = 1 ] || return 0
+    _GUARD_GLOB_PAST=0
+  fi
+  local -; set -f
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    t=(${_GW_SEG[i]})
+    for w in "${t[@]}"; do
+      cands=("$w")
+      [[ "$w" != *=* ]] || cands+=("${w#*=}")
+      [[ "$w" != *[\<\>]* ]] || cands+=("${w##*[<>]}")
+      for c in "${cands[@]}"; do
+        [[ "$c" == *[*?[]* || "$c" == *$'\005'* ]] && [[ "$c" != -* ]] || continue
+        for d in "${ds[@]}"; do _guard_hermes_glob "$d" "$c" && return 0; done
+      done
+    done
+  done
+  return 1
+}
 _GUARD_HERMES_TOKEN_DENY='deny the Hermes A2A peer token (~/.config/<alias>/hermes-a2a.token) is read by `cel hermes` alone - no agent reads, copies or writes it; cel hermes send|get|list speak to Hermes for you'
 _GUARD_HERMES_HOME_DENY='deny ~/.hermes is the owner'"'"'s Hermes state, host-only - no agent reads, lists or copies it; cel hermes send|get|list speak to Hermes for you'
 
@@ -3601,6 +3658,7 @@ guard_classify() { # <role> <command>
   # Every role, `other` included (a reviewer stands outside any workspace).
   if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_names_hermes_token "$raw"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_cmd_names_hermes_token "$pcmd"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
   if _guard_names_hermes_home "$raw"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
@@ -3832,6 +3890,7 @@ _guard_classify_write() { # <role> <file_path>, one spelling
   local role="$1" path="$2"
   if _guard_names_forge_token "$path"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_names_hermes_token "$path"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_path_reaches _guard_hermes_token_file "$path"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
   if _guard_names_hermes_home "$path"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
@@ -3879,6 +3938,7 @@ _guard_read_refusal() { # <file_path>, one spelling -> 0 and _GRR, the refusal, 
   _GRR=""
   if _guard_names_forge_token "$1"; then _GRR="$_GUARD_TOKEN_DENY"
   elif _guard_names_hermes_token "$1"; then _GRR="$_GUARD_HERMES_TOKEN_DENY"
+  elif _guard_path_reaches _guard_hermes_token_file "$1"; then _GRR="$_GUARD_HERMES_TOKEN_DENY"
   elif _guard_names_hermes_home "$1"; then _GRR="$_GUARD_HERMES_HOME_DENY"
   elif _guard_path_reaches_launch "$1"; then _GRR="$_GUARD_LAUNCH_TOKEN_DENY"
   elif _guard_path_reaches _guard_sandbox_key_path "$1"; then _GRR="$_GUARD_SANDBOX_DENY"
@@ -4005,6 +4065,8 @@ _guard_search_stores() {
   for p in '/proc/*/environ' '/proc/*/cmdline' '/proc/*/task/*/environ' '/proc/*/task/*/cmdline'; do
     _GSS_P+=("$p"); _GSS_F+=(1); _GSS_R+=("$_GUARD_PROC_ENV_DENY")
   done
+  # each agent's Hermes peer token, one file in its own config folder
+  _GSS_P+=("${XDG_CONFIG_HOME:-$HOME/.config}/*/hermes-a2a.token"); _GSS_F+=(1); _GSS_R+=("$_GUARD_HERMES_TOKEN_DENY")
 }
 # One root, spelt out, with the tool's patterns -> (folder, glob) pairs added
 # to _GSR_H and _GSR_G; an empty glob is the whole walk.
