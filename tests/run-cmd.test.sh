@@ -484,6 +484,14 @@ test_run_solo_lane_body_names_the_lane_and_its_peers() {
   assert_contains "$body" "Land only your own PRs"
   rm -rf "$T"
 }
+# A PIPELINE RUN'S SANDBOXED LANE is told it has no push and no forge, and that
+# committing on its run's branch is how its work leaves the sandbox.
+test_run_sandbox_lane_brief_says_work_leaves_as_commits_on_the_run_branch() {
+  local body; body="$(_run_sandbox_lane_brief pipeline/260101-120000-a1b2)"
+  assert_contains "$body" "you have no push and no forge"
+  assert_contains "$body" "only as commits on your run's branch \`pipeline/260101-120000-a1b2\`"
+  assert_contains "$body" "Do not push, do not open a PR and do not land"
+}
 # One agent per lane, as one per product, and a lane's name must be legal.
 test_run_solo_lane_refusals() {
   _ws_solo bundle; _run_stub_roster "$T/.cel/solo/bundle/lane-ui" bundle-ui
