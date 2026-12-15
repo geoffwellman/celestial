@@ -322,6 +322,7 @@ function Editor({ row, f, ws }: { row: RunsProduct; f: PipelineFile; ws: string 
 
   const validate = async () => {
     const t = text
+    setSaid("Checking the draft...")
     const r = await sendDraft("check", row.ws, row.name, t)
     const c = r.checked
     if (c) setChecked({ text: t, c })

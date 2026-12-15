@@ -41,7 +41,7 @@ export const SCREENS = {
   '/pipelines': { name: 'Pipelines', first: "!!document.querySelector('section[aria-labelledby=pipe-step-h]')" },
   '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]') || /No runs yet|No product here has a pipeline yet/.test(document.querySelector('#main')?.innerText || '')" },
   '/decisions': { name: 'Decisions', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
-  '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]') || /No product here has a backlog yet/.test(document.querySelector('#main')?.innerText || '')" },
+  '/backlog': { name: 'Backlog', first: "!!document.querySelector('#main .bl-status') || /No product here has a backlog yet/.test(document.querySelector('#main')?.innerText || '')" },
   '/risk': { name: 'Risk checkpoint', first: "!!document.querySelector('table[aria-labelledby=ck-calls-h] tbody tr') || /Couldn't read|No calls|nothing to show/i.test(document.querySelector('#main')?.innerText || '')" },
   '/accounts': { name: 'Accounts', first: "!!document.querySelector('section[aria-label^=\"Pool \"]')" },
   '/skills': { name: 'Skills', first: "/installed skills/.test(document.querySelector('section[aria-label=\"Skills list\"]')?.innerText || '')" },
