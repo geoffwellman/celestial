@@ -2030,7 +2030,8 @@ _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 # stop at its provider's own lifetime timeout (Daytona v2's longest run,
 # `provider_lifetime_stop`, recorded as `stopped_by` `lifetime`) is a limit
 # this host set, not his: the launch line resumes it.
-RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped" and (.provider_lifetime_stop | not))'
+# A stop this host is making (`life.host_stop`, within its window) is not his either.
+RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped" and (.provider_lifetime_stop | not) and (.life.host_stop | not))'
 
 # A SANDBOX RUNS THE IMAGE ITS START NAMES (--sandbox-image: a step started
 # from its product's image, docs/agent-images.md "Steps start from it"): why

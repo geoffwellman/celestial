@@ -50,7 +50,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 use crate::agentlife::{self, Go};
-use crate::provider::{Any, Destroyed, Info, END_MARGIN};
+use crate::provider::{deadline, Any, Destroyed, Info, END_MARGIN};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
 
@@ -159,6 +159,7 @@ pub async fn pass(opts: &Opts) -> Report {
         .into_iter()
         .filter(|r| mine(&r.owner))
         .filter(|r| opts.only.as_deref().is_none_or(|o| o == r.id))
+        .map(repair_race_record)
         .collect();
     let now = util::now();
 
@@ -493,11 +494,11 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
                 "stopped at its cap: USD {spent:.2} of {:.2}",
                 r.caps.max_usd
             );
+            let note = format!("{why} (by cel)");
             if agent {
-                agentlife::stop(p, r, &i.provider_id, &why).await?;
+                agentlife::stop(p, r, &i.provider_id, &note).await?;
             } else {
-                p.stop(&i.provider_id).await?;
-                mark(&r.id, State::Stopped, Some(why))?;
+                host_stop(p, r, &i.provider_id, &note, None).await?;
             }
             alert::raise(
                 "over_cap",
@@ -540,7 +541,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
             &r,
             &i.provider_id,
             &format!(
-                "stopped while idle: its runtime idle at its prompt, nothing through it for {} minutes",
+                "stopped while idle: its runtime idle at its prompt, nothing through it for {} minutes (by cel)",
                 now.saturating_sub(r.last_active_at) / 60
             ),
             &saved,
@@ -554,8 +555,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         && now.saturating_sub(r.last_active_at) >= r.idle_secs
         && !r.life.holds.iter().any(agentlife::alive)
     {
-        p.stop(&i.provider_id).await?;
-        mark(&r.id, State::Stopped, Some("stopped while idle".into()))?;
+        host_stop(p, r, &i.provider_id, "stopped while idle (by cel)", None).await?;
         rep.stopped.push(r.id.clone());
     }
     Ok(())
@@ -574,7 +574,8 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 /// so no one is told. Only the call that finds it so records it - under the
 /// receipt's lock - and, for the owner's stop when `tell`, tells root and
 /// the sandbox's owner (when that is not the agent inside), once for this
-/// stop. The receipt as recorded, or None when it did not say running.
+/// stop. The receipt as recorded, or None when it did not say running, or when
+/// this host is stopping it (its mark holds the record back).
 pub fn record_provider_stop(
     id: &str,
     provider: &str,
@@ -589,7 +590,17 @@ pub fn record_provider_stop(
         if x.state != State::Running {
             return Ok(());
         }
+        // This host is making this stop now (`life.host_stop`): its own, not the
+        // provider's, for the window its mark holds.
+        if x.life
+            .host_stop
+            .as_ref()
+            .is_some_and(|h| at < h.at.saturating_add(host_stop_window()))
+        {
+            return Ok(());
+        }
         found = true;
+        x.life.host_stop = None;
         x.state = State::Stopped;
         x.life.stopped_at = at;
         x.life.saved = Some(receipt::Saved {
@@ -654,6 +665,172 @@ pub fn record_provider_stop(
 /// `life.stopped_by` of a sandbox its provider stopped at its own lifetime
 /// timeout: not the owner's stop.
 pub const LIFETIME_STOP: &str = "lifetime";
+
+/// `life.stopped_by` of a sandbox this host stopped (`host_stop`): cel's own
+/// stop, which mail resumes as before - not the owner's.
+pub const HOST_STOP: &str = "host";
+
+/// How long a host's stop of a sandbox holds a provider stop back from the
+/// record (seconds). The stop is one provider call, bounded by
+/// `provider::deadline()`, and a stop the provider refuses is asked about once
+/// more under the same bound: twice the deadline, and a minute for the writes
+/// around them. A host that died mid-stop leaves its mark no longer than that;
+/// a stop the provider refuses withdraws its mark at once.
+pub fn host_stop_window() -> u64 {
+    2 * deadline().as_secs() + 60
+}
+
+/// THE HOST'S STOP of sandbox `r` at its provider: the path every stop this
+/// host makes takes - the idle stop, `cel sandbox stop`, `stop --all`, a stop
+/// at a cap or a lifetime, a save of a stopped sandbox, an end of life. Under
+/// the receipt's lock, before the provider is asked, the stop is recorded as
+/// begun (`life.host_stop`): a provider stop that a pass, the relay or a model
+/// link finds while it is in flight is then this host's, not the owner's
+/// (record_provider_stop leaves it alone). The provider is asked; then the
+/// receipt says what this host did: Stopped, when, `note` (why and who asked),
+/// `stopped_by` `host`, and `saved`, the save this host made, where it made
+/// one. The owner's stop from before this one stays his, its note too. A stop
+/// the provider refuses withdraws its mark.
+pub async fn host_stop(
+    p: &Any,
+    r: &Receipt,
+    pid: &str,
+    note: &str,
+    saved: Option<&receipt::Saved>,
+) -> Result<Receipt> {
+    let began = util::now().max(1);
+    receipt::update(&r.id, |x| {
+        x.life.host_stop = Some(receipt::HostStop {
+            at: began,
+            why: note.into(),
+        });
+        Ok(())
+    })?;
+    if let Err(e) = p.stop(pid).await {
+        if let Err(w) = receipt::update(&r.id, |x| {
+            if x.life.host_stop.as_ref().is_some_and(|h| h.at == began) {
+                x.life.host_stop = None;
+            }
+            Ok(())
+        }) {
+            eprintln!(
+                "cel sandbox: {}: its stop mark was not withdrawn: {w}",
+                r.id
+            );
+        }
+        return Err(e);
+    }
+    receipt::update(&r.id, |x| {
+        // A provider stop recorded since this one began is the race's: it is
+        // this host's stop, so it comes off the owner's record.
+        let raced = x.life.provider_stop.as_ref().is_some_and(|s| s.at >= began);
+        if raced {
+            x.life.provider_stop = None;
+        }
+        if raced || !agentlife::owner_stopped(x) {
+            x.life.stopped_by = HOST_STOP.into();
+            x.life.stopped_at = util::now().max(1);
+            x.note = Some(note.into());
+        }
+        match saved {
+            Some(s) => x.life.saved = Some(s.clone()),
+            None if raced => x.life.saved = None,
+            None => {}
+        }
+        x.life.host_stop = None;
+        x.state = State::Stopped;
+        Ok(())
+    })
+}
+
+/// A receipt the race wrote over (see [`host_stop`]): stopped, with the
+/// provider's stop on it, and a note that is not the provider's own - the
+/// host's note was written over the record's.
+fn is_race_record(r: &Receipt) -> bool {
+    r.state == State::Stopped
+        && r.life.provider_stop.as_ref().is_some_and(|p| {
+            r.note
+                .as_deref()
+                .is_some_and(|n| !n.starts_with(&format!("stopped by {} itself", p.by)))
+        })
+}
+
+/// Puts a receipt the race wrote over right, once: its provider stop and the
+/// owner's mark come off, `stopped_by` is `host`, and `life.saved` says what is
+/// known. The save's own result was written over, so whether all its work is
+/// saved is not known and is not claimed; the refs it fetched into its host
+/// checkout are said. Any other receipt is returned as it is.
+fn repair_race_record(r: Receipt) -> Receipt {
+    if !is_race_record(&r) {
+        return r;
+    }
+    let refs = saved_refs(&r);
+    let known = if !refs.is_empty() {
+        format!(
+            "the refs its save fetched are under refs/cel-sandbox/{}/heads/ in its host checkout: {}",
+            r.id,
+            refs.join(", ")
+        )
+    } else if r.life.host_repo.is_some() {
+        format!(
+            "no refs under refs/cel-sandbox/{}/heads/ are in its host checkout",
+            r.id
+        )
+    } else {
+        "no host checkout is recorded for it".to_string()
+    };
+    let error = format!(
+        "its save was written over when its stop was recorded, so whether all its work is saved is not known; {known}"
+    );
+    match receipt::update(&r.id, |x| {
+        if is_race_record(x) {
+            x.life.provider_stop = None;
+            x.life.stopped_by = HOST_STOP.into();
+            let at = x.life.saved.as_ref().map_or(x.life.stopped_at, |s| s.at);
+            x.life.saved = Some(receipt::Saved {
+                at,
+                complete: false,
+                refs,
+                unsaved: Vec::new(),
+                stored: None,
+                error: Some(error),
+            });
+        }
+        Ok(())
+    }) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!(
+                "cel sandbox: {}: its stop record was not put right: {e}",
+                r.id
+            );
+            r
+        }
+    }
+}
+
+/// The refs a save of sandbox `r` fetched into its host checkout, under its
+/// `heads/` namespace: none when there is no checkout or git cannot say.
+fn saved_refs(r: &Receipt) -> Vec<String> {
+    let Some(repo) = r.life.host_repo.as_deref() else {
+        return Vec::new();
+    };
+    let prefix = format!("refs/cel-sandbox/{}/heads/", r.id);
+    match agentlife::git(
+        repo,
+        &["for-each-ref", "--format=%(refname)", prefix.as_str()],
+    ) {
+        Ok(out) => out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Err(e) => {
+            eprintln!("cel sandbox: {}: its saved refs were not read: {e}", r.id);
+            Vec::new()
+        }
+    }
+}
 
 /// How far before the stop a start in the audit log is still counted
 /// (seconds): the provider's clock and this host's may differ.
@@ -795,8 +972,8 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
 
 /// For the relay and the model link, after a failure with a sandbox the
 /// receipt says is running: is it stopped at its provider? If so it is
-/// recorded ([`record_provider_stop`]) and true is returned: the caller
-/// leaves it alone until it runs again.
+/// recorded ([`record_provider_stop`]) and true is returned, as it is when this
+/// host is stopping it: the caller leaves it alone until it runs again.
 pub async fn check_stopped(r: &Receipt) -> bool {
     let Some(pid) = r
         .provider_id

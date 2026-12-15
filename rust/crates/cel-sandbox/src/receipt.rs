@@ -334,12 +334,21 @@ pub struct Life {
     /// His stop is final: nothing of ours resumes it (agentlife::owner_stopped);
     /// his start at the provider's dashboard does (reaper::provider_start),
     /// and so does `cel sandbox resume --owner` from his own shell. Cleared
-    /// by his resume.
+    /// by his resume. `host` when this host stopped it (reaper::host_stop):
+    /// cel's own stop, which mail resumes as before.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stopped_by: String,
-    /// When the owner stopped it (unix seconds).
+    /// When the owner, or this host, stopped it (unix seconds).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stopped_at: u64,
+    /// A stop this host is making at its provider, begun (reaper::host_stop):
+    /// when, and the note it will carry. Set under the receipt's lock before
+    /// the provider is asked, so a provider stop found while it is in flight is
+    /// this host's, not the owner's (reaper::record_provider_stop leaves the
+    /// receipt alone for the window). Withdrawn when the provider refuses the
+    /// stop; the stop's own record clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_stop: Option<HostStop>,
     /// The stop (its `stopped_at`, or its provider stop's time) root was
     /// told mail is waiting for: once a stop.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -380,6 +389,15 @@ pub struct ProviderStop {
     pub by: String,
     /// When this host found it (unix seconds).
     pub at: u64,
+}
+
+/// A stop this host is making at its provider (`life.host_stop`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostStop {
+    /// When it began (unix seconds).
+    pub at: u64,
+    /// The note it carries: why, and who asked.
+    pub why: String,
 }
 
 /// A start at the provider this host did not make, not put to the owner.

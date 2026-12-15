@@ -906,15 +906,14 @@ pub async fn stop(p: &Any, r: &Receipt, pid: &str, why: &str) -> Result<Receipt>
     stop_saved(p, r, pid, why, &s).await
 }
 
-/// The stop after its save `s`: its cost so far booked, the provider's
-/// stop, the receipt saying why (and what is not saved).
+/// The stop after its save `s`: its cost so far booked, then this host's stop
+/// of it (reaper::host_stop), the receipt saying why (and what is not saved).
 pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -> Result<Receipt> {
     if p.capabilities().billed {
         if let Err(e) = crate::reaper::record_cost(p, r, pid).await {
             eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
         }
     }
-    p.stop(pid).await?;
     let note = if s.complete {
         why.to_string()
     } else {
@@ -923,11 +922,7 @@ pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -
             s.unsaved.join("; ")
         )
     };
-    receipt::update(&r.id, |x| {
-        x.state = State::Stopped;
-        x.note = Some(note);
-        Ok(())
-    })
+    crate::reaper::host_stop(p, r, pid, &note, Some(s)).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -947,17 +942,9 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
         return Ok(Go::Destroy);
     };
     let asked = r.state == State::DestroyRequested;
-    let saved = if i.state == "running" {
-        let s = save(p, r, &i.provider_id, true).await;
-        if !s.complete {
-            if p.capabilities().billed {
-                if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
-                    eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
-                }
-            }
-            p.stop(&i.provider_id).await?;
-        }
-        s
+    let running = i.state == "running";
+    let saved = if running {
+        save(p, r, &i.provider_id, true).await
     } else {
         r.life.saved.clone().unwrap_or_else(|| Saved {
             error: Some("it was stopped without a save".into()),
@@ -973,9 +960,17 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
         saved.unsaved.join("; ")
     };
     let note = format!(
-        "kept, stopped: its work is not all saved ({what}) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
+        "kept, stopped (by cel, at its end of life): its work is not all saved ({what}) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
         id = r.id
     );
+    if running {
+        if p.capabilities().billed {
+            if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
+                eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
+            }
+        }
+        crate::reaper::host_stop(p, r, &i.provider_id, &note, Some(&saved)).await?;
+    }
     let x = receipt::update(&r.id, |x| {
         x.state = State::Stopped;
         x.note = Some(note.clone());
@@ -1028,7 +1023,7 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
             r,
             &i.provider_id,
             &format!(
-                "stopped at its maximum lifetime of {days} days; kept, never destroyed for it"
+                "stopped at its maximum lifetime of {days} days; kept, never destroyed for it (by cel)"
             ),
         )
         .await?;
