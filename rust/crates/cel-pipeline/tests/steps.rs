@@ -1343,8 +1343,10 @@ fn a_step_on_daytona_with_no_snapshot_registered_says_so_and_one_whose_snapshot_
     );
     assert!(started(&run)[0].get("image").is_none());
     let ws = Ws::new("daytona-bad");
-    let mut hands = Fake::default();
-    hands.daytona_fail = true;
+    let mut hands = Fake {
+        daytona_fail: true,
+        ..Default::default()
+    };
     let run = new_run(&ws.0, &image_pipeline("daytona"), "x");
     pass(&ws.0, &mut cards, &mut hands, now);
     assert!(hands.launched.is_empty());
