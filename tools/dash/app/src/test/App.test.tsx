@@ -128,7 +128,7 @@ test.each([
 ])("$name unavailable on an otherwise empty box reads as unknown, never calm", async ({ over, items }) => {
   feed = home({ prs: [], agents: [], usage: null, needsYou: { total: 0, urgent: 0, by: [] }, ...over } as Partial<Home>)
   shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
-  since = sinceFeed({ items: [] })
+  news = newsFeed({ items: [] })
   decisions = decisionsFeed({ items: items as never })
   runs = runsFeed({ runs: [] })
   render(<App />)
