@@ -409,18 +409,21 @@ a {
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
+  border-inline-end: 2px solid transparent;
   border-radius: var(--ui-radius);
   color: color-mix(in oklab, var(--ui-foreground) 80%, var(--ui-background));
   text-decoration: none;
 }
 
 .rail .prod:hover {
-  background: var(--ui-muted);
+  background: var(--panel);
 }
 
+/* the open product, marked as the current page is (a fill alone falls under 3:1 in light) */
 .rail .prod[aria-current="page"] {
-  background: var(--ui-muted);
+  border-inline-end-color: var(--ui-foreground);
   color: var(--ui-foreground);
+  font-weight: 600;
 }
 
 .rail .prod .name {
