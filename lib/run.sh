@@ -2414,8 +2414,12 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
   # from that branch where origin has it, so its work continues and its PR is
   # updated; else from the base. Without --sandbox-branch it is the base.
   work="${sandbox_branch:-$branch}"
+  # A run's branch that origin does not have yet is cut from the base here (cut_from_base, recorded below); one origin has is continued from there.
+  cut_from_base=""
   if [ -n "${sandbox_branch:-}" ] && git -C "$repo_dir" rev-parse --verify -q "refs/remotes/origin/$sandbox_branch^{commit}" >/dev/null; then
     ref="origin/$sandbox_branch"
+  elif [ -n "${sandbox_branch:-}" ]; then
+    cut_from_base=1
   fi
   host_repo="$(git -C "$repo_dir" rev-parse --show-toplevel)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
@@ -2447,6 +2451,11 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
   "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
     'git init -q work && git -C work remote add origin "$PWD/in/checkout.bundle" && git -C work fetch -q origin "+refs/remotes/origin/*:refs/remotes/origin/*" && git -C work checkout -q -B "$1" "$2"' \
     sh "$work" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not start in the sandbox"
+  # THE RUN'S BASE, PINNED (lib/pipeline.sh pipeline_bring_out): the commit a run's branch is cut from is recorded under the branch, so its bring-out collects against that commit however far origin/<base> has moved on. Only a branch cut here records it; a later round starts from the branch's own origin and keeps the record.
+  if [ -n "$cut_from_base" ]; then
+    git -C "$repo_dir" update-ref "refs/cel-sandbox/bases/$work" "$sha" \
+      || _gone "cel agent start --sandbox: the base of $work could not be recorded in $repo_dir"
+  fi
   _launch _gone "$@"
   printf '%s' "$id"
 )

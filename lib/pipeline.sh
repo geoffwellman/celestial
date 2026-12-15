@@ -114,49 +114,73 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbo
   ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
 }
 
+# A REFUSAL'S KEPT SANDBOX (pipeline_bring_out): the sandbox its branch is in is
+# kept with its work, and nothing but the owner destroys it. Every refusal says
+# which sandbox that is, and the owner's two ways out: bring it out by hand with
+# cel sandbox collect, or throw its work away with cel sandbox destroy --discard.
+_pipeline_bo_kept() { # <id> <branch> [<checkout>] [<base commit>] [<forge repo>]
+  printf 'sandbox %s is kept with its work: to bring it out by hand, cel sandbox collect %s --repo %s --branch %s --base %s --allow <glob>... --pr --forge-repo %s --title <title>; to throw its work away, cel sandbox destroy %s --discard' \
+    "$1" "$1" "${3:-<checkout>}" "$2" "${4:-<base commit>}" "${5:-<forge repo>}" "$1"
+}
+
 # A SANDBOXED STEP'S RUN BRANCH, BROUGHT OUT (docs/pipelines.md "Taking a
 # step's handover in"; steps.rs bring_out_step calls this). The ENGINE
 # bundles the run's branch inside the step's sandbox - so no step depends on
 # an agent following text - then `cel sandbox collect --pr` checks it against
-# the product's allow-list (the run's owned files) and the base, pushes it,
-# and opens its PR, or updates the PR an earlier round opened on the same
-# branch. Prints {"pr": "<repo>#<n>", "head": "<commit>"}. A refusal prints
-# cel's words as its one-line reason; nothing is destroyed: the step's
-# shutdown keeps the sandbox with its work.
+# the product's allow-list (the run's owned files) and the base commit the
+# branch was cut from (recorded when its sandbox was made: _run_sandbox_up),
+# pushes it, and opens its PR, or updates the PR an earlier round opened on the
+# same branch. A round counts its commits from where it started: origin's head
+# of the branch when an earlier round pushed it, else that base commit.
+# Prints {"pr": "<repo>#<n>", "head": "<commit>"}, and drops the local ref
+# collect made of the branch (it is on origin and in its PR now). A refusal
+# prints cel's words as its one-line reason, naming the kept sandbox; nothing
+# is destroyed: the step's shutdown keeps the sandbox with its work.
 pipeline_bring_out() { # <ws> <product> <agent> <repo|""> <branch> <base|""> <title> <body-file> <allow>...
   local ws="$1" product="$2" agent="$3" repo="$4" branch="$5" base="$6" title="$7" body="$8"
-  local id st dir rname base_branch base_origin probe own others out head num e why g
+  local id st dir rname base_branch base_origin base_commit start startlbl kept probe own others out head num e why g
   local -a allow aa=()
   shift 8
   allow=("$@")
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
-  [ "${#allow[@]}" -gt 0 ] \
-    || { echo "no allow-list: its takes name no owned_files, so the paths its change may touch are not named"; return 1; }
-  dir="$(_run_sandbox_repo "$ws" "$product" "$repo")" || { echo "$dir"; return 1; }
-  rname="${dir##*/}"
-  if [ -z "$base" ]; then
-    base="$(repo_default_ref "$dir")" \
-      || { echo "$rname has no default branch on its origin, and the run names no base"; return 1; }
-  fi
-  base_branch="${base#origin/}"
-  base_origin="origin/$base_branch"
   # its sandbox: the newest of its agent's, running or stopped
   id="$("$CEL_ROOT/bin/cel" sandbox list --owner "$agent" 2>/dev/null \
     | jq -r --arg w "$(ws_name "$ws")" --arg a "$agent" \
       '[.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')"
   [ -n "$id" ] || { echo "no sandbox of its agent $agent is left, so its work is in no sandbox to bring out"; return 1; }
-  st="$("$CEL_ROOT/bin/cel" sandbox status "$id")" || { echo "sandbox $id could not be read"; return 1; }
+  dir="$(_run_sandbox_repo "$ws" "$product" "$repo")" || { echo "$dir; $(_pipeline_bo_kept "$id" "$branch")"; return 1; }
+  rname="${dir##*/}"
+  if [ -z "$base" ]; then
+    base="$(repo_default_ref "$dir")" \
+      || { echo "$rname has no default branch on its origin, and the run names no base; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname")"; return 1; }
+  fi
+  base_branch="${base#origin/}"
+  base_origin="origin/$base_branch"
+  # THE BASE COMMIT the branch was cut from, as recorded when its sandbox was made
+  # (_run_sandbox_up): origin/<base> moving on, a fetch of the repo, never changes
+  # it. No record is a refusal, never a guess from origin/<base>.
+  base_commit="$(git -C "$dir" rev-parse --verify -q "refs/cel-sandbox/bases/$branch^{commit}")" \
+    || { echo "$rname keeps no record of the base commit $branch was cut from, so it is not guessed from $base_origin; $(_pipeline_bo_kept "$id" "$branch" "$dir" "" "$rname")"; return 1; }
+  kept="$(_pipeline_bo_kept "$id" "$branch" "$dir" "$base_commit" "$rname")"
+  [ "${#allow[@]}" -gt 0 ] \
+    || { echo "no allow-list: its takes name no owned_files, so the paths its change may touch are not named; $kept"; return 1; }
+  st="$("$CEL_ROOT/bin/cel" sandbox status "$id")" || { echo "sandbox $id could not be read; $kept"; return 1; }
   if [ "$(jq -r .state <<<"$st")" = stopped ]; then
     why="$("$CEL_ROOT/bin/cel" sandbox resume "$id" 2>&1 >/dev/null)" \
-      || { echo "sandbox $id is stopped, and would not resume: $(tr '\n' ' ' <<<"$why")"; return 1; }
+      || { echo "sandbox $id is stopped, and would not resume: $(tr '\n' ' ' <<<"$why"); $kept"; return 1; }
   fi
-  # its branches: the run's (own: its commits beyond the base, or missing),
-  # and the others with commits beyond the base (the work on a wrong branch)
+  # THE ROUND'S START: origin's head of the branch when an earlier round pushed
+  # it, else the base commit it was cut from.
+  start="$(git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$branch^{commit}")" || start=""
+  if [ -n "$start" ]; then startlbl="origin/$branch"; else start="$base_commit"; startlbl="$base_origin"; fi
+  # its branches: the run's (own: its commits beyond the round's start, or
+  # missing), and the others with commits beyond the base (the work on a wrong branch)
   probe="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --workdir /cel/work -- sh -c '
-    b="$1" base="$2"
+    b="$1" start="$2" base="$3"
+    git rev-parse --verify -q "$start^{commit}" >/dev/null || { echo "start missing"; exit 0; }
     if git rev-parse --verify -q "refs/heads/$b" >/dev/null; then
-      echo "own $(git rev-list --count "$base..refs/heads/$b")"
+      echo "own $(git rev-list --count "$start..refs/heads/$b")"
     else
       echo "own missing"
     fi
@@ -165,33 +189,40 @@ pipeline_bring_out() { # <ws> <product> <agent> <repo|""> <branch> <base|""> <ti
       n="$(git rev-list --count "$base..refs/heads/$o" 2>/dev/null)"
       [ "${n:-0}" = 0 ] || echo "other $o"
     done
-    exit 0' sh "$branch" "$base_origin")"
+    exit 0' sh "$branch" "$start" "$base_commit")"
   probe="$(jq -r '.stdout // empty' <<<"$probe" 2>/dev/null)"
-  [ -n "$probe" ] || { echo "the branches of sandbox $id could not be read"; return 1; }
+  [ -n "$probe" ] || { echo "the branches of sandbox $id could not be read; $kept"; return 1; }
+  grep -qx 'start missing' <<<"$probe" \
+    && { echo "$startlbl ($start) is not in sandbox $id, so the work beyond it cannot be counted; $kept"; return 1; }
   own="$(awk '$1 == "own" {print $2}' <<<"$probe")"
   others="$(awk '$1 == "other" {print $2}' <<<"$probe" | paste -sd, - | sed 's/,/, /g')"
   if [ "$own" = missing ] || [ -z "$own" ] || [ "$own" = 0 ]; then
     if [ -n "$others" ]; then
-      echo "wrong branch: sandbox $id's work is on $others, not $branch, the run's branch"
+      echo "wrong branch: sandbox $id's work is on $others, not $branch, the run's branch; $kept"
     else
-      echo "no commits: $branch has none beyond $base_origin in sandbox $id"
+      echo "no commits: $branch has none beyond $startlbl in sandbox $id; $kept"
     fi
     return 1
   fi
   out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --workdir /cel -- sh -c \
-    'mkdir -p "$PWD/out" && git -C "$PWD/work" bundle create -q "$PWD/out/branch.bundle" "refs/heads/$1" "^origin/$2"' \
-    sh "$branch" "$base_branch")" \
-    || { echo "its bundle could not be made in sandbox $id: $(jq -r '.stderr // ""' <<<"$out" 2>/dev/null | tr '\n' ' ')"; return 1; }
+    'mkdir -p "$PWD/out" && git -C "$PWD/work" bundle create -q "$PWD/out/branch.bundle" "refs/heads/$1" "^$2"' \
+    sh "$branch" "$base_commit")" \
+    || { echo "its bundle could not be made in sandbox $id: $(jq -r '.stderr // ""' <<<"$out" 2>/dev/null | tr '\n' ' '); $kept"; return 1; }
   for g in "${allow[@]}"; do aa+=(--allow "$g"); done
   e="$(mktemp)"
-  out="$(cd "$dir" && "$CEL_ROOT/bin/cel" sandbox collect "$id" --repo "$dir" --branch "$branch" --base "$base_origin" "${aa[@]}" \
+  out="$(cd "$dir" && "$CEL_ROOT/bin/cel" sandbox collect "$id" --repo "$dir" --branch "$branch" --base "$base_commit" "${aa[@]}" \
     --pr --forge-repo "$rname" --title "$title" --body-file "$body" --pr-base "$base_branch" 2>"$e")" \
-    || { why="$(tr '\n' ' ' <"$e")"; rm -f "$e"; echo "${why% }"; return 1; }
+    || { why="$(tr '\n' ' ' <"$e")"; rm -f "$e"; echo "${why% }; $kept"; return 1; }
   rm -f "$e"
   num="$(jq -r '.pr.number // empty' <<<"$out")"
   head="$(jq -r '.commit // empty' <<<"$out")"
   [ -n "$num" ] && [ -n "$head" ] \
-    || { echo "cel sandbox collect answered without its PR: $(tr '\n' ' ' <<<"$out")"; return 1; }
+    || { echo "cel sandbox collect answered without its PR: $(tr '\n' ' ' <<<"$out"); $kept"; return 1; }
+  # collect's local ref of the branch: the push's source, and now on origin and
+  # in its PR. Dropped unless it is the repo's checked-out branch.
+  if [ "$(git -C "$dir" symbolic-ref -q HEAD)" != "refs/heads/$branch" ]; then
+    git -C "$dir" update-ref -d "refs/heads/$branch" >/dev/null 2>&1 || true
+  fi
   jq -nc --arg pr "$rname#$num" --arg head "$head" '{pr: $pr, head: $head}'
 }
 
@@ -502,7 +533,7 @@ _pipeline_drop_pending() { # <receipt> <agent>
 # run, and no name of theirs is one. Safe to run again. Exits 0 when nothing
 # is left; else 1, saying on stderr, in one line, what is left and why.
 pipeline_end_agent() { # <ws> <product> <lane>
-  local ws="$1" product="$2" lane="$3" keep="" name f id why dir real repo repodir wt out lk
+  local ws="$1" product="$2" lane="$3" keep="" name f id why dir real repo repodir wt out lk kept_ids=""
   local -a left=()
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
@@ -512,12 +543,13 @@ pipeline_end_agent() { # <ws> <product> <lane>
   [ "$name" = "$product-$lane" ] || { echo "'$lane' makes the agent name $name, not $product-$lane" >&2; return 2; }
   if [ "${4:-}" = --keep-sandbox ]; then keep=1; fi
 
-  if [ -n "$keep" ]; then
-    : # kept with its work: its sandbox stops when idle, its work saved to the host first
-  elif out="$("$CEL_ROOT/bin/cel" sandbox list --owner "$name" 2>/dev/null)" \
+  # its sandboxes: destroyed, saving their work first; with --keep-sandbox (its
+  # step's branch could not be brought out) kept with their work, and named
+  if out="$("$CEL_ROOT/bin/cel" sandbox list --owner "$name" 2>/dev/null)" \
     && out="$(jq -r --arg w "$(ws_name "$ws")" --arg a "$name" \
       '.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a) | .id' <<<"$out" 2>/dev/null)"; then
     for id in $out; do
+      if [ -n "$keep" ]; then kept_ids+=" $id"; continue; fi
       why="$("$CEL_ROOT/bin/cel" sandbox destroy "$id" 2>&1 >/dev/null)" \
         || left+=("its sandbox $id is kept: $(printf '%s' "${why#cel sandbox destroy: }" | tr '\n' ' ')")
     done
@@ -560,7 +592,11 @@ pipeline_end_agent() { # <ws> <product> <lane>
   fi
 
   if [ "${#left[@]}" = 0 ]; then
-    echo "$name is shut down: no session, sandbox, worktree or record of it is left"
+    if [ -n "$kept_ids" ]; then
+      echo "$name is shut down: no session, worktree or record of it is left, but its sandbox${kept_ids} is kept with its work"
+    else
+      echo "$name is shut down: no session, sandbox, worktree or record of it is left"
+    fi
     return 0
   fi
   ( IFS=';'; printf '%s\n' "${left[*]}" ) | sed 's/;/; /g' >&2
