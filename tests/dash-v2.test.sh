@@ -1382,25 +1382,28 @@ _v2_has_as_of() { local v; v="$(_v2_as_of)"; [ -n "$v" ] && [ "$v" != null ]; }
 # last good answer and its time, and one run at a time is in flight. A run that
 # fails keeps the last good rows (an approved PR stays approved) and the home
 # names approvals unavailable; each home here is computed after the failure.
-_v2_approvals_held() {
-  _v2_get "$(_v2_url 'home?ws=all')" | jq -e --arg g "$1" \
-    '(.unavailable | index("approvals") != null) and .approvals_as_of == $g and ([.prs[] | select(.number == 9) | .review] == ["APPROVED"])' >/dev/null
+_v2_approvals_held() { # [as_of]: held - unavailable named, #9 still APPROVED, and that as_of (or any)
+  _v2_get "$(_v2_url 'home?ws=all')" | jq -e --arg g "${1:-}" \
+    '(.unavailable | index("approvals") != null) and .approvals_as_of != null and ($g == "" or .approvals_as_of == $g) and ([.prs[] | select(.number == 9) | .review] == ["APPROVED"])' >/dev/null
 }
+_v2_oks() { local n; n="$(grep -c '^ok$' "$T/approvals.outcome" 2>/dev/null)"; echo "${n:-0}"; }
 test_v2_approvals_a_failed_run_keeps_the_last_good_answer_with_its_time() {
   export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1
   _v2_boot; _v2_approvals_fixture
   _v2_wait_for 40 _v2_review_is APPROVED || { echo "no approvals answer"; _v2_down; return 1; }
-  local good; good="$(_v2_as_of)"
   touch "$T/approvals-fail"
   local i ok=0
   for i in $(seq 1 80); do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; grep -q '^fail$' "$T/approvals.outcome" 2>/dev/null && { ok=1; break; }; sleep 0.5; done
   [ "$ok" = 1 ] || { echo "no failed run"; _v2_down; return 1; }
-  _v2_wait_for 20 _v2_approvals_held "$good" || { echo "after the failure: $(_v2_get "$(_v2_url 'home?ws=all')" | jq -c '{unavailable, approvals_as_of, review: [.prs[] | select(.number == 9) | .review]}')"; _v2_down; return 1; }
-  local runs; runs="$(_v2_approval_runs)"
+  # one run at a time, so every run before the failed one has ended: the good time is fixed from here
+  local oks good runs; oks="$(_v2_oks)"
+  _v2_wait_for 20 _v2_approvals_held || { echo "after the failure: $(_v2_get "$(_v2_url 'home?ws=all')" | jq -c '{unavailable, approvals_as_of, review: [.prs[] | select(.number == 9) | .review]}')"; _v2_down; return 1; }
+  good="$(_v2_as_of)"; runs="$(_v2_approval_runs)"
   sleep 2; _v2_get "$(_v2_url 'home?ws=all')" >/dev/null
-  # still held in the back-off, with no second run
-  _v2_approvals_held "$good" || { echo "not held 2 s later"; _v2_down; return 1; }
+  # still held in the back-off, at the same time, with no second run and no good run since the failure
+  _v2_approvals_held "$good" || { echo "not held 2 s later: $(_v2_as_of) vs $good"; _v2_down; return 1; }
   assert_eq "$(_v2_approval_runs)" "$runs" || { _v2_down; return 1; }
+  assert_eq "$(_v2_oks)" "$oks" || { _v2_down; return 1; }
   _v2_down
 }
 

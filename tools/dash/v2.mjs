@@ -2439,9 +2439,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           skillFail.delete(key);
           return { ...v, files: Array.isArray(v.files) ? v.files.filter(isObj) : [] };
         }
-        skillFail.set(key, r.code === 0 ? { code: 502, error: 'cel skills show did not answer' } : { code: 404, error: skillSaid(r) });
-        // cel has no such skill (removed from a shell, say): its old text is not served again
-        if (r.code !== 0 && keptOf[key]) keptOf[key].v = undefined;
+        // cel ran and refused (a numeric code): no such skill - removed from a shell, say - so its old
+        // text is not served again. A timeout or kill (no code) is no answer: the last text stays.
+        const refused = typeof r.code === 'number' && r.code !== 0;
+        skillFail.set(key, refused ? { code: 404, error: skillSaid(r) } : { code: 502, error: 'cel skills show did not answer' });
+        if (refused && keptOf[key]) keptOf[key].v = undefined;
         return null;
       },
     });
