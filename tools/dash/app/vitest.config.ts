@@ -11,7 +11,7 @@ export default mergeConfig(
       setupFiles: ["./src/test/setup.ts"],
       css: false,
       // every screen test draws the whole shell (rail, search) and types through user-event: a few
-      // seconds each, which a two-core CI runner or a loaded box can push past vitest's 5 s default
+      // seconds each, which a loaded box (load 13 to 27 measured) pushes past vitest's 5 s default
       testTimeout: 20000,
     },
   })

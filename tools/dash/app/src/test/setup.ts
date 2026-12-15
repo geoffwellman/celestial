@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest"
 import { cleanup } from "@testing-library/react"
-import { afterEach } from "vitest"
+import { prepareAnnouncements } from "@ui-sdk/core"
+import { afterEach, beforeEach } from "vitest"
 
 declare global {
   var __UI_SDK_STRICT__: boolean | undefined
@@ -29,8 +30,14 @@ document.head.append(
   })
 )
 
+// UI SDK's own live regions (role=status and alert, off the page) are made before each test and kept out
+// of the role queries: a screen's status line is then the only status a test finds, whenever a list or the
+// search announces its results. Each test starts without them.
+beforeEach(() => {
+  prepareAnnouncements(document)
+  document.querySelectorAll("[data-ui-sdk-announcer]").forEach((node) => node.setAttribute("aria-hidden", "true"))
+})
 afterEach(() => {
   cleanup()
-  // UI SDK's live region for the palette's results sits outside the page: each test starts without it
   document.querySelectorAll("[data-ui-sdk-announcer]").forEach((node) => node.remove())
 })
