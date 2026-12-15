@@ -246,10 +246,12 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   ]
   const doneCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + p.done, 0)
   const archivedCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + (p.archived ?? 0), 0)
+  // an archive that could not be read is named by the feed: its count is unknown, not zero
+  const archiveUnread = products.some((p) => (product === "all" || productKey(p) === product) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
   const statusChoices = [
     { value: "open", label: "Open items" },
     { value: "done", label: `Done items (${doneCount})` },
-    { value: "archived", label: `Archived items (${archivedCount})` },
+    { value: "archived", label: `Archived items (${archiveUnread ? "unknown" : archivedCount})` },
     ...STATUSES.map((s) => ({ value: s, label: s })),
   ]
   // the archive is apart from the working list: Open and Done show what is in it, Archived what moved out
@@ -293,7 +295,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   for (const u of data?.unavailable ?? []) {
     const [kind, name] = u.split(":")
-    lines.push(kind === "reviews" ? `Couldn't read ${name}'s PR reviews, so review verdicts are unknown.` : `Couldn't read ${name}'s backlog.`)
+    if (kind === "archive") lines.push(`Couldn't read ${name}'s archive, so its archived items may be missing or out of date.`)
+    else lines.push(kind === "reviews" ? `Couldn't read ${name}'s PR reviews, so review verdicts are unknown.` : `Couldn't read ${name}'s backlog.`)
   }
   for (const u of data?.loading ?? []) lines.push(`Still reading ${u.slice("backlog:".length)}'s backlog.`)
   for (const p of products)

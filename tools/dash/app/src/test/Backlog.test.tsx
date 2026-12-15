@@ -412,3 +412,13 @@ test("the product page's Backlog tab can act too", async () => {
   await waitFor(() => expect(acts).toHaveLength(1))
   expect(acts[0]).toMatchObject({ id: "b3", action: "rank", rank: 2 })
 })
+
+test("an archive that could not be read is named, and its count reads unknown rather than zero", async () => {
+  const user = userEvent.setup()
+  feed = backlogFeed({ unavailable: ["archive:alpha"] })
+  await open()
+  expect(await screen.findByText("Couldn't read alpha's archive, so its archived items may be missing or out of date.")).toBeInTheDocument()
+  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  expect(await screen.findByRole("option", { name: "Archived items (unknown)" })).toBeInTheDocument()
+  expect(screen.queryByRole("option", { name: "Archived items (0)" })).toBeNull()
+})
