@@ -263,7 +263,7 @@ _steward_held_prs_load() {
     repo="${BASH_REMATCH[1]}" num="$((10#${BASH_REMATCH[2]}))"
     wsdir="$(registry_path "$ws" 2>/dev/null)" && [ -f "$wsdir/workspace.yaml" ] || wsdir=""
     _STEWARD_HELD["$(_steward_repo_id "$ws" "$wsdir" "$repo")#$num"]="$ws"
-  done < <(decide_all_json 2>/dev/null | jq -r '.workspace as $w | .prs[]?.ref | strings | [$w, .] | @tsv' 2>/dev/null || true)
+  done < <(_DECIDE_DEFERRED=with decide_all_json 2>/dev/null | jq -r '.workspace as $w | .prs[]?.ref | strings | [$w, .] | @tsv' 2>/dev/null || true)
   _STEWARD_HELD_READ=1
 }
 

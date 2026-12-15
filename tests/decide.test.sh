@@ -1126,6 +1126,25 @@ test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_ask
   rm -rf "$T"
 }
 
+# A person brings a deferred card back early: back in the queue now, its asker
+# told who did it; a card in the queue is refused, and a second return finds nothing.
+test_return_brings_a_deferred_card_back_now_and_says_who() {
+  _defer_fixture
+  local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
+  keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
+  cmd_decide defer "$id" --until next-week >/dev/null 2>&1 || { echo "defer refused"; rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide return "$keep" 2>&1)" && { echo "a card in the queue was returned: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "is not deferred" || { rm -rf "$T"; return 1; }
+  cmd_decide return "$id" --why "the release moved up" >/dev/null 2>&1 || { echo "return refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(_listed --deferred)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$id" "$keep" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "BACK \"pick a style\" (decision $id): it is back in the owner's queue as a new card - brought back by" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_mail_for alpha-orch)" "the release moved up" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "return") | .by != "steward"' "$CEL_INBOX_DIR/alpha.jsonl")" true || { rm -rf "$T"; return 1; }
+  ( cmd_decide return "$id" ) >/dev/null 2>&1 && { echo "returned twice"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_defer_times_tomorrow_next_week_and_an_exact_time_and_what_it_refuses() {
   _defer_fixture
   local id j; id="$(_ask_as alpha-orch alpha --title "t" --option "a::x")"

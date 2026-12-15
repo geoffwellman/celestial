@@ -123,7 +123,8 @@ command in a child.
   PR or one already landed or closed is refused at defer time). A deferred
   card leaves `cel decide list` (`--deferred` lists it with when it returns);
   its asker is mailed on defer and on return. The steward's tick runs `cel
-  decide return-due`; a returned card is new: `age_secs` and its order run
+  decide return-due`, and `cel decide return <id>... [--why <text>]` brings
+  one back now (who may is who may defer; the asker is told who did it); a returned card is new: `age_secs` and its order run
   from the return, `asked_secs` and `ts` keep when it was first asked, and
   the text shows `0m (back; first asked 69d ago)`. It can still be answered,
   dropped or withdrawn, and the asker's re-ask keeps it deferred. `cel
