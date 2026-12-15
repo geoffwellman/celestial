@@ -78,10 +78,15 @@ export function createShell({ v2, now = () => new Date() }) {
       feedOf(v2, 'backlog', ws),
       feedOf(v2, 'checkpoint', ws),
     ]);
+    // what a feed is still reading: the rail asks again soon instead of showing it unknown for a whole poll
+    const loading = [runs, backlog, checkpoint].flatMap((f) => f?.loading ?? []);
     return {
-      runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : null,
-      backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : null,
-      risk: whole(checkpoint) ? checkpoint.calls.filter((r) => r.kind === 'call' && !r.label).length : null,
+      counts: {
+        runs: whole(runs) ? runs.runs.filter((r) => r.status !== 'done').length : null,
+        backlog: whole(backlog) ? backlog.items.filter((i) => !DONE.has(i.status)).length : null,
+        risk: whole(checkpoint) ? checkpoint.calls.filter((r) => r.kind === 'call' && !r.label).length : null,
+      },
+      loading,
     };
   };
 
@@ -92,7 +97,7 @@ export function createShell({ v2, now = () => new Date() }) {
     const body = {
       at: now().toISOString(),
       ws,
-      counts: await counts(ws),
+      ...(await counts(ws)),
       box: {
         host: hostname(),
         load: Math.round(loadavg()[0] * 100) / 100,

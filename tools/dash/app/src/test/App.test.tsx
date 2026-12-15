@@ -241,3 +241,13 @@ test("Skills, Accounts and Pipelines stay in the rail's Settings group; g then s
   expect(location.pathname).toBe("/pipelines")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
 })
+
+test("a page picked from the search before it says how many it found announces nothing on the page it opens", async () => {
+  const user = userEvent.setup()
+  await ready()
+  await openFromPalette(user, "Pipelines")
+  expect(location.pathname).toBe("/pipelines")
+  // the search says its count half a second after typing stops: by then it is closed and must say nothing
+  await new Promise((resolve) => setTimeout(resolve, 800))
+  expect([...document.querySelectorAll("[data-ui-sdk-announcer]")].map((r) => r.textContent).join("")).toBe("")
+})

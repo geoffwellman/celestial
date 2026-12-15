@@ -83,6 +83,14 @@ function Commands({ items }: { items: CommandData }) {
 // backlog items are read when the palette opens.
 export function Palette({ ws, home }: { ws: string; home: Home | null }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  // Closing empties the search first and closes a moment later, so the list draws once with no search
+  // before it goes: its count is said half a second after typing, and with no search it says nothing,
+  // rather than "1 result" over the page the pick opened.
+  const close = () => {
+    setQuery("")
+    queueMicrotask(() => setOpen(false))
+  }
   const backlog = usePoll<BacklogFeed>(open ? `/api/v2/backlog?${new URLSearchParams({ ws })}` : null, 60000)
 
   const closed = useMemo(
@@ -127,7 +135,7 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
   }, [home, backlog.data])
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
       <DialogTrigger shortcut="mod+k" className="search">
         <span>Search or do…</span>
         <DialogShortcut />
@@ -138,8 +146,10 @@ export function Palette({ ws, home }: { ws: string; home: Home | null }) {
         <Command
           items={data}
           filter={filter}
+          query={query}
+          onQueryChange={setQuery}
           onAction={(value) => {
-            setOpen(false)
+            close()
             run(value, ws)
           }}
         >
