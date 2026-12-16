@@ -102,6 +102,13 @@ pub trait Hands {
     /// The current image of `product`'s `variant`, as `cel image build`
     /// promoted it: none when it has none.
     fn image(&mut self, product: &str, variant: &str) -> Result<Option<StepImage>, String>;
+    /// The agent snapshot a step on Daytona starts from, as `cel sandbox
+    /// image push --provider daytona` registered it: none when it has none.
+    /// Daytona reports a snapshot by its name, which carries the sha256 of
+    /// its recipe: that is its digest here.
+    fn daytona_image(&mut self) -> Result<Option<StepImage>, String> {
+        Ok(None)
+    }
     /// Why the one-time agent of `k`'s round is gone: no process of it
     /// runs on this host, or it has no sandbox left - and nothing of cel's
     /// is bringing it back. None while it runs, and when that cannot be
@@ -261,6 +268,10 @@ pub struct BroughtOut {
 /// product's image. Elsewhere (Daytona) a step boots its provider's agent
 /// image: product images are not pushed to providers yet.
 const HOST_DOCKER: &str = "local-docker";
+
+/// The provider whose sandboxes boot cel's agent snapshot: a step there
+/// records that snapshot and is refused a sandbox made from another.
+pub(crate) const DAYTONA: &str = "daytona";
 
 /// Does a step in a sandbox of `provider` start from its product's image:
 /// one in this host's Docker - and, only under the test suite, one in
@@ -1284,7 +1295,7 @@ fn start(
                             img.tag,
                             short_digest(&img.digest),
                             img.repo,
-                            img.commit.get(..12).unwrap_or(&img.commit)
+                            short_commit(img.commit.as_deref().unwrap_or("unrecorded"))
                         );
                         (Some(img), from)
                     }
@@ -1295,6 +1306,24 @@ fn start(
                         return fail(said, format!("its {variant} image could not be read: {e}"))
                     }
                 },
+                RunsOn::Sandbox { provider, .. } if provider == DAYTONA => {
+                    match hands.daytona_image() {
+                        Ok(Some(img)) => {
+                            let what = if img.api.as_deref() == Some("v2") { "image" } else { "snapshot" };
+                            let from = format!(
+                                " from Daytona's agent {what} {} ({}), {}",
+                                img.tag,
+                                short_digest(&img.digest),
+                                recipe_read(&img)
+                            );
+                            (Some(img), from)
+                        }
+                        Ok(None) => (None, " from Daytona's default agent image: none is registered (cel sandbox image push --provider daytona)".to_string()),
+                        Err(e) => {
+                            return fail(said, format!("its Daytona agent snapshot could not be read: {e}"))
+                        }
+                    }
+                }
                 _ => (None, String::new()),
             };
             let ldir = dir.join(LAUNCH);
@@ -2485,6 +2514,27 @@ fn launch_secs(ldir: &Path) -> Option<f64> {
 fn short_digest(d: &str) -> &str {
     let h = d.strip_prefix("sha256:").unwrap_or(d);
     h.get(..12).unwrap_or(h)
+}
+
+/// A commit as it is said: its first 12 hex digits.
+fn short_commit(c: &str) -> &str {
+    c.get(..12).unwrap_or(c)
+}
+
+/// What a Daytona step's image says of its recipe: the commit it was read at,
+/// and which of the commit and setup hash are not recorded (an image made
+/// before cel recorded them).
+fn recipe_read(img: &StepImage) -> String {
+    match (img.commit.as_deref(), img.setup_sha256.is_some()) {
+        (Some(c), true) => format!("its recipe read at {} {}", img.repo, short_commit(c)),
+        (Some(c), false) => format!(
+            "its recipe read at {} {}, its setup not recorded",
+            img.repo,
+            short_commit(c)
+        ),
+        (None, true) => "its recipe's commit not recorded".into(),
+        (None, false) => "its recipe's commit and setup not recorded".into(),
+    }
 }
 
 /// A running step: taken in when it has ended.

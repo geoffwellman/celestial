@@ -2044,7 +2044,12 @@ _run_sandbox_image_mismatch() { # <status json>
   local have want; have="$(jq -r '.provider_image // empty' <<<"$1")"
   [ "$have" != "$sandbox_image" ] || return 1
   want="${sandbox_image#sha256:}"
-  if [ -n "$have" ]; then
+  if [ -n "$have" ] && [ "${sandbox_image#sha256:}" = "$sandbox_image" ]; then
+    # a snapshot's name, said whole. A step asks for the default, so a sandbox
+    # made before a refresh or push moved it runs an older one: said, as is
+    # what moves it, without claiming the name asked for was a step's
+    printf 'its provider says sandbox %s runs image %s, not %s, the image asked for (a step asks for the default, which a refresh or push moves)' "$(jq -r .id <<<"$1")" "$have" "$sandbox_image"
+  elif [ -n "$have" ]; then
     have="${have#sha256:}"
     printf 'its provider says sandbox %s runs image %s, not %s' "$(jq -r .id <<<"$1")" "${have:0:12}" "${want:0:12}"
   else
@@ -3937,7 +3942,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     # A STEP STARTED FROM ITS PRODUCT'S IMAGE (docs/agent-images.md "Steps
     # start from it") names that image by its digest: the sandbox is made
     # from it, and refused when its provider says it runs another.
+    # On Daytona the image is a snapshot, which Daytona names (cel-agent-<sha256
+    # of the recipe>) and reports by that name alone.
     [ -z "$sandbox_image" ] || [[ "$sandbox_image" =~ ^sha256:[0-9a-f]{64}$ ]] \
+      || { [ "$sandbox" = daytona ] && [[ "$sandbox_image" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]]; } \
       || die "cel agent start --sandbox: --sandbox-image names an image by its digest (sha256: and 64 hex digits), not '$sandbox_image': the sandbox is checked against it"
     # ITS SIZE (docs/sandboxes.md "Size"), where its provider sets one at
     # create (Daytona v2): a named size, then any part changed

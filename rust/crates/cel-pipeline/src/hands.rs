@@ -24,7 +24,7 @@ use crate::run::StepImage;
 use crate::shared::Declared;
 use crate::steps::{
     lane, BringOut, BroughtOut, Hands, JobEnd, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent,
-    StepKey, LAUNCH_SECS, SHUTDOWN_SECS,
+    StepKey, DAYTONA, LAUNCH_SECS, SHUTDOWN_SECS,
 };
 
 /// How long putting a step key into a sandbox may take.
@@ -129,7 +129,13 @@ impl Hands for Host {
             l.sandbox.as_deref().unwrap_or(""),
         ];
         if let Some(i) = &l.image {
-            args.extend(["--sandbox-image", i.digest.as_str()]);
+            // on Daytona the image is a snapshot, which it reports by name
+            let want = if l.sandbox.as_deref() == Some(DAYTONA) {
+                i.tag.as_str()
+            } else {
+                i.digest.as_str()
+            };
+            args.extend(["--sandbox-image", want]);
         }
         if let Some(s) = &l.size {
             args.extend(["--sandbox-size", s.as_str()]);
@@ -156,6 +162,18 @@ impl Hands for Host {
         StepImage::from_json(&v)
             .map(Some)
             .map_err(|e| format!("its record's current image {e}"))
+    }
+
+    fn daytona_image(&mut self) -> Result<Option<StepImage>, String> {
+        let out = self.lib(READ_SECS, "pipeline_daytona_image", &[])?;
+        if out.trim().is_empty() {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("its record does not parse: {e}"))?;
+        StepImage::from_json(&v)
+            .map(Some)
+            .map_err(|e| format!("its snapshot's record {e}"))
     }
 
     fn gone(&mut self, k: &StepKey) -> Option<String> {

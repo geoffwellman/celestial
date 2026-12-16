@@ -372,3 +372,102 @@ test_daytona_image_an_inactive_snapshot_is_activated() {
   assert_eq "$(jq -r .name "$SB/daytona-agent-image.json")" "$name" || return 1
   rm -rf "$T"
 }
+
+# A STEP ON DAYTONA RECORDS ITS AGENT SNAPSHOT (docs/agent-images.md "Steps
+# start from it"): the engine reads the one a plain agent sandbox boots -
+# its name, the recipe's sha256 the name carries, the cel commit the recipe is
+# read at and the hash of the files it is built from - and nothing before one
+# is pushed.
+test_daytona_image_pipeline_reads_the_agent_snapshot_a_step_starts_from() {
+  _di || return 1
+  local out
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$out" "" || { echo "a snapshot was named before one was pushed: $out"; return 1; }
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$SUM" --arg d "sha256:$SUM" --arg c "$(git -C "$CEL_ROOT" rev-parse HEAD)" --arg s "$(_setup_sum)" \
+    '.tag == $n and .digest == $d and .repo == "celestial" and .commit == $c and .setup_sha256 == $s and .api == "v0"
+     and (keys | sort) == ["api", "commit", "digest", "repo", "setup_sha256", "tag"]' <<<"$out" >/dev/null \
+    || { echo "it read: $out"; return 1; }
+  rm -rf "$T"
+}
+
+# A STEP'S RECORD SAYS WHAT ITS DEFAULT WAS BUILT FROM (docs/agent-images.md
+# "Steps start from it"): a default recorded with its commit and setup hash
+# keeps them whatever the checkout is now; one recorded before they were has
+# them from the checkout only while it is the installed recipe's, and says
+# they are unknown (null) otherwise. A state file that cannot be read refuses
+# the step, naming it.
+_setup_sum() { (cd "$CEL_ROOT/docker/sandbox-base" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64); }
+_state_default() { # <file> <name> <sha256> [<commit> <setup_sha256>]: a state file as push or refresh wrote it
+  mkdir -p "${1%/*}"
+  if [ $# -ge 5 ]; then
+    jq -nc --arg n "$2" --arg s "$3" --arg c "$4" --arg u "$5" '{name: $n, id: "img_1", sha256: $s, commit: $c, setup_sha256: $u, pushed_at: 1}' >"$1"
+  else
+    jq -nc --arg n "$2" --arg s "$3" '{name: $n, id: "img_1", sha256: $s, pushed_at: 1}' >"$1"
+  fi
+}
+
+test_daytona_image_step_keeps_the_commit_and_setup_its_default_was_built_from() {
+  _di || return 1
+  local old c s out
+  old="$(printf 'e%.0s' $(seq 64))"; c="$(printf '1%.0s' $(seq 40))"; s="$(printf '2%.0s' $(seq 64))"
+  _state_default "$SB/daytona-agent-image.json" "cel-agent-$old" "$old" "$c" "$s"
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$old" --arg d "sha256:$old" --arg c "$c" --arg s "$s" \
+    '.tag == $n and .digest == $d and .commit == $c and .setup_sha256 == $s and .api == "v0"' <<<"$out" >/dev/null \
+    || { echo "a default that is not the installed recipe was recorded with the checkout's commit: $out"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_step_says_unknown_for_an_old_default_that_is_not_the_installed_recipe() {
+  _di || return 1
+  local old out
+  old="$(printf 'e%.0s' $(seq 64))"
+  _state_default "$SB/daytona-agent-image.json" "cel-agent-$old" "$old"
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$old" '.tag == $n and .commit == null and .setup_sha256 == null' <<<"$out" >/dev/null \
+    || { echo "an old default that is not the installed recipe was recorded from the checkout: $out"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_step_takes_the_checkout_for_an_old_default_that_is_the_installed_recipe() {
+  _di || return 1
+  local out
+  _state_default "$SB/daytona-agent-image.json" "cel-agent-$SUM" "$SUM"
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg c "$(git -C "$CEL_ROOT" rev-parse HEAD)" --arg s "$(_setup_sum)" '.commit == $c and .setup_sha256 == $s' <<<"$out" >/dev/null \
+    || { echo "the installed recipe's default was not recorded from the checkout: $out"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_step_is_refused_by_a_state_file_it_cannot_read_naming_it() {
+  _di || return 1
+  local out
+  mkdir -p "$SB"; printf '{"name": \n' >"$SB/daytona-agent-image.json"
+  if out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")"; then
+    echo "a step ran on a default it could not read, as none: $out"; return 1
+  fi
+  assert_contains "$(cat "$T/err")" "$SB/daytona-agent-image.json" || return 1
+  rm -rf "$T"
+}
+
+test_daytona_image_push_records_the_commit_and_setup_it_was_built_from() {
+  _di || return 1
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg c "$(git -C "$CEL_ROOT" rev-parse HEAD)" --arg s "$(_setup_sum)" '.commit == $c and .setup_sha256 == $s' "$SB/daytona-agent-image.json" >/dev/null \
+    || { echo "the state file says: $(cat "$SB/daytona-agent-image.json")"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_step_on_v2_names_an_image_and_its_record() {
+  _di || return 1
+  local c s out
+  c="$(printf '3%.0s' $(seq 40))"; s="$(printf '4%.0s' $(seq 64))"
+  printf '# provider keys\nDAYTONA_V2_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env"
+  _state_default "$SB/daytona-v2-agent-image.json" "cel-agent-$SUM" "$SUM" "$c" "$s"
+  out="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_daytona_image 2>"$T/err")" || { echo "read failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$SUM" --arg c "$c" --arg s "$s" '.tag == $n and .commit == $c and .setup_sha256 == $s and .api == "v2"' <<<"$out" >/dev/null \
+    || { echo "a v2 default read: $out"; return 1; }
+  rm -rf "$T"
+}
