@@ -1652,8 +1652,11 @@ where
             .session
             .is_some_and(|old| old.same_turn(&note))
         {
-            // A turn that is not an error starts the lost-link count over.
-            let fresh = note.agent_status != "error";
+            // Only a turn that ended well starts the lost-link count over. Every
+            // wake starts a turn the hook notes as working (and pi's retries note
+            // working again), so counting working as well would reset the count
+            // after each wake and the cap would never be reached.
+            let fresh = note.agent_status == "idle";
             receipt::update(id, |x| {
                 if fresh {
                     x.life.error_wakes = 0;
@@ -2373,14 +2376,19 @@ mod tests {
             rt.block_on(note_turn("sbx-cap", note, now, true, keep(&sent, false)))
                 .unwrap();
         };
-        // Four error turns in a row, each ended long enough ago to be due: three
-        // wakes, then root is told once, and the fourth turn gets nothing more.
+        // Four error turns in a row, each ended long enough ago to be due, and each
+        // wake followed by the working note the woken turn makes: three wakes, then
+        // root is told once, and the fourth turn gets nothing more.
         pass(N, Some(error_note(N - 120)));
+        pass(N + 50, Some(working_note(N - 100)));
         pass(N + 100, Some(error_note(N - 20)));
+        pass(N + 150, Some(working_note(N)));
         pass(N + 200, Some(error_note(N + 80)));
+        pass(N + 250, Some(working_note(N + 100)));
         pass(N + 300, Some(error_note(N + 180)));
+        pass(N + 350, Some(working_note(N + 200)));
         pass(N + 400, Some(error_note(N + 280)));
-        // A working turn starts the count over: the next error turn is woken again.
+        // A turn that ended well starts the count over: the next error turn is woken again.
         pass(
             N + 450,
             Some(SessionNote {
@@ -2405,6 +2413,16 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    fn working_note(ts: u64) -> SessionNote {
+        SessionNote {
+            agent_status: "working".into(),
+            agent_session: None,
+            ts,
+            error: None,
+            seen_at: 0,
+        }
     }
 
     /// `r` with its heartbeat and relay fresh at `now`, and its last model use long ago.
