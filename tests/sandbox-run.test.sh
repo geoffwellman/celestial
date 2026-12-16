@@ -314,6 +314,109 @@ test_sandbox_run_typing_in_a_standing_window_is_use_and_an_idle_one_is_not() {
   _srun_down
 }
 
+# A WINDOW ON A PSEUDO-TERMINAL, AS UNDER REX: the host terminal is the one
+# `script` makes, and the window runs in the foreground with that terminal as its
+# stdin and stdout. The attach program is a stand-in that records its terminal
+# size at start and on each WINCH ($RT/size.out, one line per read). A background
+# step resizes the host terminal, signals the window with SIGWINCH, and ends it
+# with SIGTERM. $RT/term says whether the host terminal's settings are what they
+# were before the window ran (restored | changed).
+_win_pty_run() { # <sandbox id>
+  cat > "$RT/size.sh" <<SH
+#!/bin/sh
+trap 'stty size >> "$RT/size.out"' WINCH
+stty size >> "$RT/size.out"
+while [ ! -e "$RT/stop" ]; do sleep 0.2; done
+SH
+  cat > "$RT/run.sh" <<SH
+#!/bin/sh
+t=\$(tty)
+stty rows 30 cols 100
+before=\$(stty -g)
+(
+  i=0; while [ ! -s "$RT/size.out" ] && [ \$i -lt 50 ]; do sleep 0.2; i=\$((i + 1)); done
+  stty -F "\$t" rows 40 cols 120
+  sleep 1
+  kill -WINCH "\$(cat "$RT/wpid")"
+  sleep 2
+  kill -TERM "\$(cat "$RT/wpid")"
+) &
+sh -c 'echo \$\$ > "$RT/wpid"; exec setsid "$CEL_ROOT/bin/cel" sandbox attach "$1" --window -- sh "$RT/size.sh"' 2>"$RT/err"
+after=\$(stty -g)
+if [ "\$before" = "\$after" ]; then echo restored > "$RT/term"; else echo changed > "$RT/term"; fi
+touch "$RT/stop"
+SH
+  script -qfc "sh $RT/run.sh" /dev/null </dev/null >/dev/null 2>&1
+}
+
+# A HOST RESIZE REACHES THE ATTACH PROGRAM: the window sizes the sandbox's
+# terminal before it signals the program, so the program reads the new size
+# when it is told of the resize (not the old one, one resize behind).
+test_sandbox_run_a_host_resize_reaches_the_attach_program_at_once() {
+  _srun_setup || return 1
+  local out id
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  _win_pty_run "$id"
+  assert_eq "$(head -1 "$RT/size.out")" "30 100" || { cat "$RT/size.out"; _srun_down; return 1; }
+  assert_eq "$(tail -1 "$RT/size.out")" "40 120" || { echo "the program was not told of the new size:"; cat "$RT/size.out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A WINDOW KILLED MID-ATTACH RESTORES THE HOST TERMINAL: SIGTERM ends it with
+# the owner's terminal as it was (SIGKILL cannot be caught, so it may not).
+test_sandbox_run_a_window_ended_by_sigterm_mid_attach_restores_the_host_terminal() {
+  _srun_setup || return 1
+  local out id
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  _win_pty_run "$id"
+  assert_eq "$(cat "$RT/term")" restored || { echo "the host terminal was left changed"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE FIRST SECOND OF AN ATTACH IS NOT USE: the terminal's own queries and
+# replies arrive as soon as tmux attaches, so keys in that second stamp nothing;
+# keys after it do.
+test_sandbox_run_keys_in_the_first_second_of_an_attach_are_not_use() {
+  _srun_setup || return 1
+  local out id base mid after wpid
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  sleep 1
+  base="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  { printf x; sleep 3; printf y; sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 2
+  mid="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  assert_eq "$mid" "$base" || { echo "a key in the first second counted as use ($base -> $mid)"; _win_stop "$wpid"; _srun_down; return 1; }
+  sleep 3
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  [ "$after" -gt "$mid" ] || { echo "a key after the first second did not count ($mid -> $after)"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A DESTROYED SANDBOX IS HELD WITH ITS OWN LINE: a restore does not relaunch it,
+# and the line does not say its state could not be read or to mail it.
+test_sandbox_run_a_destroyed_sandbox_is_held_with_its_own_line() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox destroy "$id" --discard >/dev/null 2>&1 || { echo "destroy failed"; _srun_down; return 1; }
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "its sandbox $id is destroyed: a restore does not relaunch it" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *"could not be read"* ]] || { echo "said it could not be read: $out"; _srun_down; return 1; }
+  [[ "$out" != *"mail to"* ]] || { echo "told to mail it: $out"; _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_reconnect_raises_caps_never_lowers_them_and_keeps_the_token() {
   _srun_setup || return 1
   local out id rec sha

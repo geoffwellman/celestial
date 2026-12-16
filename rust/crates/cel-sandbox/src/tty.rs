@@ -3,6 +3,7 @@
 //! Declared directly against the C library, which std already links.
 
 use std::ffi::{c_int, c_ulong};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 /// Room for the C library's `struct termios` (60 bytes on Linux), opaque.
 #[repr(C)]
@@ -35,6 +36,11 @@ pub fn is_tty(fd: c_int) -> bool {
     unsafe { isatty(fd) == 1 }
 }
 
+/// The terminal settings before raw mode, in words a signal handler can read,
+/// and the descriptor they restore to: -1 while none are kept.
+static SAVED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+static SAVED_FD: AtomicI32 = AtomicI32::new(-1);
+
 /// The terminal as it was, put back when dropped.
 pub struct Raw(Option<Termios>);
 
@@ -43,6 +49,7 @@ impl Drop for Raw {
         if let Some(t) = &self.0 {
             // SAFETY: a termios read from this descriptor.
             unsafe { tcsetattr(0, TCSANOW, t) };
+            SAVED_FD.store(-1, Ordering::SeqCst);
         }
     }
 }
@@ -65,7 +72,35 @@ pub fn raw() -> Raw {
             return Raw(None);
         }
     }
+    for (word, s) in SAVED.iter().zip(saved.0) {
+        word.store(s, Ordering::SeqCst);
+    }
+    SAVED_FD.store(0, Ordering::SeqCst);
     Raw(Some(saved))
+}
+
+/// Names the descriptor that a signal restores the saved settings to, once the
+/// caller has moved descriptor 0 away from the owner's terminal. Nothing when no
+/// raw mode is in force.
+pub fn restore_on(fd: c_int) {
+    if SAVED_FD.load(Ordering::SeqCst) >= 0 {
+        SAVED_FD.store(fd, Ordering::SeqCst);
+    }
+}
+
+/// Puts the saved settings back. For a signal handler: only async-signal-safe
+/// calls, and nothing when no settings are kept.
+pub fn restore_at_signal() {
+    let fd = SAVED_FD.load(Ordering::SeqCst);
+    if fd < 0 {
+        return;
+    }
+    let mut t = Termios([0; 16]);
+    for (word, s) in t.0.iter_mut().zip(SAVED.iter()) {
+        *word = s.load(Ordering::SeqCst);
+    }
+    // SAFETY: a termios written from the words saved from this terminal.
+    unsafe { tcsetattr(fd, TCSANOW, &t) };
 }
 
 /// stdout's terminal size, when it is a terminal.

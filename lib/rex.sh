@@ -1607,6 +1607,12 @@ _rex_sandbox_hold() { # <receipt> -> nothing when it may go on; else why it is h
         "$sbx" "$agent" "$sbx"
       return 0
     fi
+    # Gone for good: nothing to read, nothing to mail - a new sandbox is made, not this one resumed.
+    case "$st" in
+      destroyed|failed|lost)
+        printf 'its sandbox %s is %s: a restore does not relaunch it - cel agent start ... --sandbox makes a new one' "$sbx" "$st"
+        return 0 ;;
+    esac
     case "$pst" in
       running|starting) return 0 ;;
       unknown:*) why="its provider said: ${pst#unknown: }" ;;

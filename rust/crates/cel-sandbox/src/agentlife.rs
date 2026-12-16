@@ -9,7 +9,8 @@
 //!   not, for up to LOST_LINK_HOLD after it ended - with a heartbeat from
 //!   its inbox wake no older than HEARTBEAT_STALE); nothing went through it
 //!   for that long (no model request, mail, attach or exec: `last_active_at`,
-//!   which a standing window does not move); no `cel sandbox attach` and no
+//!   which an untouched standing window does not move, but keys typed in it
+//!   do); no `cel sandbox attach` and no
 //!   `cel sandbox exec` runs on this host (each holds the sandbox while it
 //!   runs, by pid and process start time, so one that crashed holds nothing),
 //!   except a lane's standing Rex window, which holds as `window` and is not
