@@ -425,7 +425,12 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def images(self, method, parts, raw):
         if parts == ["images"] and method == "GET":
-            return self.reply(200, {"images": list(IMAGES.values()), "next_cursor": None})
+            # Deprecated; this deployment serves image lists from search.
+            return self.error(410, "GONE", "GET /images is not served on this deployment; use GET /images/search")
+        if parts == ["images", "search"] and method == "GET":
+            # ImageSearchPage: images, next_cursor, total, total_relation.
+            items = [{k: v for k, v in i.items() if k != "fail"} for i in IMAGES.values()]
+            return self.reply(200, {"images": items, "next_cursor": None, "total": len(items), "total_relation": "eq"})
         if parts == ["images"] and method == "POST":
             body = json.loads(raw)
             name, df = body.get("name"), body.get("dockerfile")

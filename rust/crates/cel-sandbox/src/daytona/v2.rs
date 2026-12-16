@@ -1089,7 +1089,7 @@ pub(super) async fn check(d: &Daytona) -> Result<Value> {
         .await?;
     let boxes = d.v2_search(&json!({})).await?;
     let imgs = d
-        .api("GET", "/images?limit=200", None, Retry::Safe, until)
+        .api("GET", "/images/search?limit=200", None, Retry::Safe, until)
         .await?;
     let items: Vec<Value> = imgs["images"].as_array().cloned().unwrap_or_default();
     Ok(json!({

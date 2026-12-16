@@ -483,6 +483,10 @@ test_v2_the_reaper_lists_by_search_and_a_stale_search_loses_nothing() {
   jq -e --arg r "$rogue" '.errors == [] and .kept_unknown == [$r] and .lost == []' <<<"$out" >/dev/null || { echo "reap: $out"; return 1; }
   [ "$(_c2 '.method == "GET" and (.path | startswith("/sandboxes/search?") and contains("labels="))')" -ge 1 ] || { echo "no search by label"; return 1; }
   assert_eq "$(_c2 '.method == "GET" and (.path | test("^/sandboxes([?]|$)"))')" 0 || { echo "the deprecated list was asked"; return 1; }
+  # ... and lists images by search: the plain GET /images answers 410.
+  assert_eq "$(_c2 '.method == "GET" and (.path | test("^/images/search[?]limit=200"))')" 1 || { echo "images were not listed by search"; return 1; }
+  assert_eq "$(_c2 '.method == "GET" and (.path | test("^/images([?]|$)"))')" 0 || { echo "the deprecated image list was asked"; return 1; }
+  jq -e '.images | has("count") and has("more") and has("fields") and has("statuses")' <<<"$out" >/dev/null || { echo "provider-check images: $out"; return 1; }
   # Left out of a stale search: read on its own, still running, not lost.
   printf '%s\n' "$pid" >"$D2/search-hidden"
   out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap failed: $out $(cat "$T/err")"; return 1; }
