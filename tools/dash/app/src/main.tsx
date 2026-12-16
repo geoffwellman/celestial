@@ -3,6 +3,9 @@ import "./agent"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./App"
+import { applyScheme, readScheme } from "./scheme"
+
+applyScheme(readScheme())
 
 // The classic page's room links were /#room=<name>; they open there, whether
 // the link is loaded fresh or typed over a page already open.

@@ -1,5 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
+import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { useEffect, useRef, useState } from "react"
 import { newsOf, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
@@ -97,6 +99,7 @@ function Shell() {
   const moved = useRef(false)
   const give = useRef<HTMLInputElement>(null)
   const [landing, setLanding] = useState(false)
+  const [scheme, setScheme] = useState<Scheme>(readScheme)
   useGoKeys(ws)
   const openProduct = feed.data?.products.find((p) => productKey(p) === query.get("product")) ?? null
 
@@ -133,6 +136,7 @@ function Shell() {
         <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} unseen={unseen} />
         <div className="content">
           <header className="top">
+            <GiveWork ws={ws} input={give} />
             <Select
               items={workspaces}
               value={ws}
@@ -155,13 +159,25 @@ function Shell() {
                 ))}
               </SelectContent>
             </Select>
-            <GiveWork ws={ws} input={give} />
             {update && <span className="update">{update}</span>}
             {build && (
               <span className="build" title="The plane build this dashboard runs">
                 {build}
               </span>
             )}
+            <SegmentedControl
+              aria-label="Colour scheme"
+              value={scheme}
+              onValueChange={(value) => {
+                if (value !== "dark" && value !== "light") return
+                chooseScheme(value)
+                setScheme(value)
+              }}
+            >
+              <SegmentedControlIndicator />
+              <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
+              <SegmentedControlItem value="light">Light</SegmentedControlItem>
+            </SegmentedControl>
             <Button render={<a href="/classic" />}>Classic dashboard</Button>
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />

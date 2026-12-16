@@ -1,8 +1,8 @@
 @layer ui-sdk;
 @import "@ui-sdk/core/web.css";
 
-/* THE THEME: the mock's palette, type and spacing on UI SDK's tokens. Dark is the default; a light scheme
-   (prefers-color-scheme: light) keeps the same layout in a palette that passes the same contrast checks. */
+/* THE THEME: the mock's palette, type and spacing on UI SDK's tokens. Dark is the default whatever the browser prefers;
+   the light scheme (html[data-scheme="light"], chosen in the top bar) keeps the same layout in a palette that passes the same contrast checks. */
 :root {
   color-scheme: dark;
   --ui-background: #0f1115;
@@ -36,29 +36,27 @@
   --side: 14.5rem;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --ui-background: #f6f7f9;
-    --ui-foreground: #14171d;
-    --ui-muted: #e9ecf1;
-    --ui-muted-foreground: #566070;
-    --ui-border: #d5dae2;
-    --ui-input: #7a8494;
-    --ui-primary: #2f55d4;
-    --ui-primary-foreground: #ffffff;
-    --ui-destructive: #b42a2a;
-    --ui-ring: #2f55d4;
-    --ui-ring-border: #566070;
-    --rail: #eceef2;
-    --panel: #ffffff;
-    --panel2: #f0f2f5;
-    --accent: #2f55d4;
-    --ok: #126b40;
-    --warn: #7a5a00;
-    --bad: #b42a2a;
-    --info: #186a85;
-  }
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --ui-background: #f6f7f9;
+  --ui-foreground: #14171d;
+  --ui-muted: #e9ecf1;
+  --ui-muted-foreground: #566070;
+  --ui-border: #d5dae2;
+  --ui-input: #7a8494;
+  --ui-primary: #2f55d4;
+  --ui-primary-foreground: #ffffff;
+  --ui-destructive: #b42a2a;
+  --ui-ring: #2f55d4;
+  --ui-ring-border: #566070;
+  --rail: #eceef2;
+  --panel: #ffffff;
+  --panel2: #f0f2f5;
+  --accent: #2f55d4;
+  --ok: #126b40;
+  --warn: #7a5a00;
+  --bad: #b42a2a;
+  --info: #186a85;
 }
 
 * {
@@ -127,6 +125,7 @@ a {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 18px;
@@ -160,7 +159,7 @@ a {
 
 /* Give work: the one composer in the top bar, a single rounded bar as in the mock */
 .give {
-  flex: 1 1 0;
+  flex: 1 0 100%;
   min-width: 0;
   position: relative;
 }
@@ -368,6 +367,7 @@ a {
 
 .rail .navlink[data-current] {
   border-inline-end-color: var(--ui-foreground);
+  border-radius: var(--ui-radius) 0 0 var(--ui-radius);
   color: var(--ui-foreground);
   font-weight: 600;
 }
@@ -422,6 +422,7 @@ a {
 /* the open product, marked as the current page is (a fill alone falls under 3:1 in light) */
 .rail .prod[aria-current="page"] {
   border-inline-end-color: var(--ui-foreground);
+  border-radius: var(--ui-radius) 0 0 var(--ui-radius);
   color: var(--ui-foreground);
   font-weight: 600;
 }
@@ -864,13 +865,14 @@ td.meta {
 
 .inbox {
   display: grid;
-  grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr);
-  gap: calc(var(--ui-spacing) * 4);
+  grid-template-columns: minmax(16rem, 26rem) minmax(0, 1fr);
+  gap: 0;
   align-items: start;
 }
 
 .queue-col {
-  border: 1px solid var(--ui-border);
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
   min-width: 0;
 }
 
@@ -878,9 +880,9 @@ td.meta {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3.5);
   border-bottom: 1px solid var(--ui-border);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
@@ -907,7 +909,7 @@ td.meta {
   align-items: flex-start;
   gap: calc(var(--ui-spacing) * 2);
   height: auto;
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
   margin-inline-start: -1px;
   border-bottom: 1px solid var(--ui-border);
   border-inline-start: 3px solid transparent;
@@ -1212,6 +1214,13 @@ td.meta {
   }
 }
 
+.inbox > .card {
+  padding: calc(var(--ui-spacing) * 4.5) calc(var(--ui-spacing) * 5.5);
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
 .backlog .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1224,9 +1233,8 @@ td.meta {
 }
 
 .backlog .banner {
-  padding: 2px 8px;
-  border: 1px solid var(--ui-border);
-  font-size: 0.8125rem;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
 }
 
 .backlog code {
@@ -1238,12 +1246,67 @@ td.meta {
   margin-top: calc(var(--ui-spacing) * 4);
 }
 
+.backlog .ld {
+  grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr);
+  gap: 0;
+}
+
+.backlog .ld-list {
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.backlog .ld-row {
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+}
+
+.backlog .ld-detail {
+  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5.5);
+}
+
+.backlog .bl-title-h {
+  font-size: 1.125rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.backlog [aria-labelledby="bl-criteria-h"] {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 3.5);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.backlog .bl-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+}
+
+.backlog .bl-search label {
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.backlog .bl-search input {
+  width: min(100%, 22rem);
+  padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2.5);
+  background: var(--panel);
+  color: var(--ui-foreground);
+  border: 1px solid var(--ui-input);
+  border-radius: 8px;
+  font: inherit;
+}
+
 .bl-status,
 .bl-review {
   display: inline-block;
-  padding: 0 6px;
-  border: 1px solid currentColor;
-  font-size: 0.75rem;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
@@ -1269,6 +1332,7 @@ td.meta {
 
 .bl-status[data-status="proposed"],
 .bl-status[data-status="dropped"] {
+  border-color: currentColor;
   border-style: dashed;
   color: var(--ui-muted-foreground);
 }
@@ -1707,6 +1771,64 @@ td.meta {
   white-space: pre-wrap;
 }
 
+/* the mock's two columns: the transcript and drafts beside the talks about the product, the spend under them */
+.talk {
+  grid-template-columns: minmax(0, 1.6fr) minmax(16rem, 1fr);
+  grid-template-areas:
+    "head head"
+    "tool tool"
+    "note note"
+    "main talks"
+    "sent budg";
+  align-items: start;
+}
+
+.talk > .screen-head {
+  grid-area: head;
+}
+
+.talk > .toolbar {
+  grid-area: tool;
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.talk > .notice {
+  grid-area: note;
+}
+
+.talk > .tk-columns {
+  grid-area: main;
+}
+
+.talk > [aria-labelledby="tk-talks-h"] {
+  grid-area: talks;
+}
+
+.talk > [aria-labelledby="tk-sent-h"] {
+  grid-area: sent;
+}
+
+.talk > .tk-budget {
+  grid-area: budg;
+}
+
+@media (max-width: 1100px) {
+  .talk {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "head"
+      "tool"
+      "note"
+      "main"
+      "talks"
+      "sent"
+      "budg";
+  }
+}
+
 .tk-budget [data-slot="meter"] {
   width: min(28rem, 100%);
 }
@@ -1776,7 +1898,9 @@ td.meta {
   display: grid;
   gap: calc(var(--ui-spacing) * 2);
   padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
   border: 1px solid var(--ui-border);
+  border-radius: 10px;
 }
 
 .shared h2 {
@@ -1822,7 +1946,7 @@ td.meta {
 
 .shared-agent table.small th,
 .shared-agent table.small td {
-  padding: 4px 8px;
+  padding: 6px 8px;
   font-size: 0.8125rem;
 }
 
@@ -1838,6 +1962,25 @@ td.meta {
 
 .shared-agent td .meta {
   white-space: normal;
+}
+
+.runs .ld {
+  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);
+  gap: 0;
+  margin-top: calc(var(--ui-spacing) * 4);
+}
+
+.runs .ld-list {
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.runs .ld-row {
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+}
+
+.runs .ld-detail {
+  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5);
 }
 
 .run-head > div {
@@ -2735,6 +2878,27 @@ td.meta {
   }
 }
 
+/* the account and workspace tables, and usage, sit on the mock's card surface with its row rhythm */
+.accounts > section[aria-labelledby="ac-accounts-h"],
+.accounts > section[aria-labelledby="ac-ws-h"],
+.accounts > section[aria-labelledby="ac-usage-h"] {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.accounts > section > h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  margin-bottom: calc(var(--ui-spacing) * 2);
+}
+
+.accounts table th,
+.accounts table td {
+  padding: 7px 8px;
+}
+
 /* the Skills screen: a search and filter bar, the list beside the selected skill's text, the sets below */
 .skills .sk-bar,
 .skills .sk-row,
@@ -3096,6 +3260,18 @@ td.meta {
   .ld-list {
     max-height: none;
   }
+
+  /* Backlog and Runs set two columns at a higher specificity; on a phone they stack like every list */
+  .backlog .ld,
+  .runs .ld {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .backlog .ld-list,
+  .runs .ld-list {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--ui-border);
+  }
 }
 
 /* A product's tab row scrolls on its own when it is wider than the page (a phone), so the page never runs sideways */
@@ -3115,12 +3291,10 @@ td.meta {
   color: var(--ui-foreground);
 }
 
-main a {
-  text-decoration: none;
-}
-
-main a:hover {
+main a:not([data-slot]) {
+  color: var(--accent);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .screen.product {
@@ -3401,13 +3575,9 @@ main a:hover {
   padding-top: 0;
 }
 
-/* Phone width: the top bar wraps, the Give work bar takes its own full row, and the page never runs sideways */
+/* Phone width: the top bar wraps and Give work moves to the bottom of it, its own full row */
 @media (max-width: 720px) {
-  .top {
-    flex-wrap: wrap;
-  }
   .give {
-    flex: 1 0 100%;
     order: 3;
   }
 }
