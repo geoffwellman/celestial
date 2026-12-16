@@ -1,7 +1,4 @@
 import { Button } from "@ui-sdk/react/button"
-import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
-import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { useEffect, useRef, useState } from "react"
 import { entriesWaiting, useDecisions } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
@@ -106,7 +103,6 @@ function Shell() {
   const moved = useRef(false)
   const give = useRef<HTMLInputElement>(null)
   const [landing, setLanding] = useState(false)
-  const [scheme, setScheme] = useState<Scheme>(readScheme)
   useGoKeys(ws)
   // the Inbox's old address: its query carries over, replaced not pushed
   const search = query.toString()
@@ -132,7 +128,6 @@ function Shell() {
   const registry = feed.data?.registry ?? (ws === "all" ? [] : [ws])
   const workspaces = [{ value: "all", label: "All workspaces" }, ...registry.map((n) => ({ value: n, label: n }))]
   const update = meta("cel-update")
-  const build = meta("cel-build")
   // the palette's actions: Give work focuses its box, Land all approved asks first
   const action = (name: "give" | "land") => {
     if (name === "give") give.current?.focus()
@@ -151,6 +146,12 @@ function Shell() {
           home={feed.data}
           shell={shell.data}
           onAction={action}
+          workspaces={workspaces}
+          onWorkspace={(value) => {
+            // on a product's page the filter keeps that page (its key names the product's own workspace)
+            const tab = query.get("tab")
+            navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
+          }}
           unseen={unseen ?? lastSeen?.count ?? null}
           unseenAt={unseen === null ? (lastSeen?.at ?? null) : null}
           inbox={inbox.data?.items ? entriesWaiting(inbox.data.items) : null}
@@ -158,48 +159,7 @@ function Shell() {
         <div className="content">
           <header className="top">
             <GiveWork ws={ws} input={give} />
-            <Select
-              items={workspaces}
-              value={ws}
-              onValueChange={(value) => {
-                if (!value) return
-                // on a product's page the filter keeps that page (its key names the product's own workspace)
-                const tab = query.get("tab")
-                navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
-              }}
-            >
-              <SelectLabel>Workspace</SelectLabel>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {workspaces.map((w) => (
-                  <SelectItem key={w.value} value={w.value}>
-                    {w.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
             {update && <span className="update">{update}</span>}
-            {build && (
-              <span className="build" title="The plane build this dashboard runs">
-                {build}
-              </span>
-            )}
-            <SegmentedControl
-              aria-label="Colour scheme"
-              value={scheme}
-              onValueChange={(value) => {
-                if (value !== "dark" && value !== "light") return
-                chooseScheme(value)
-                setScheme(value)
-              }}
-            >
-              <SegmentedControlIndicator />
-              <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
-              <SegmentedControlItem value="light">Light</SegmentedControlItem>
-            </SegmentedControl>
-            <Button render={<a href="/classic" />}>Classic dashboard</Button>
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />
           <main id="main" ref={main}>
