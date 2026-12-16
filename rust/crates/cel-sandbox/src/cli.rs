@@ -727,7 +727,11 @@ async fn attach(a: &Args) -> Out {
     } else {
         admit(&r)?;
     }
-    let kind = if window { crate::agentlife::WINDOW_HOLD } else { "attach" };
+    let kind = if window {
+        crate::agentlife::WINDOW_HOLD
+    } else {
+        "attach"
+    };
     let _held = crate::agentlife::is_agent(&r)
         .then(|| crate::agentlife::hold(&r.id, kind))
         .transpose()?;
@@ -1986,11 +1990,17 @@ mod tests {
             })
             .unwrap();
             let a = parse("attach", &s(&["sbx-window-stopped", "--window"])).unwrap();
-            let err = rt.block_on(attach(&a)).err().expect("the window is refused");
+            let err = rt
+                .block_on(attach(&a))
+                .err()
+                .expect("the window is refused");
             assert!(err.to_string().contains("is stopped"), "{err}");
             let calls = std::fs::read_to_string(d.join("fake").join("calls.log")).unwrap();
             assert!(!calls.lines().any(|l| l.starts_with("resume ")), "{calls}");
-            assert_eq!(receipt::load("sbx-window-stopped").unwrap().state, State::Stopped);
+            assert_eq!(
+                receipt::load("sbx-window-stopped").unwrap().state,
+                State::Stopped
+            );
         });
     }
 }
