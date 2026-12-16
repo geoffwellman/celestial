@@ -864,13 +864,14 @@ td.meta {
 
 .inbox {
   display: grid;
-  grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr);
-  gap: calc(var(--ui-spacing) * 4);
+  grid-template-columns: minmax(16rem, 26rem) minmax(0, 1fr);
+  gap: 0;
   align-items: start;
 }
 
 .queue-col {
-  border: 1px solid var(--ui-border);
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
   min-width: 0;
 }
 
@@ -878,9 +879,9 @@ td.meta {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3.5);
   border-bottom: 1px solid var(--ui-border);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 650;
 }
 
@@ -907,7 +908,7 @@ td.meta {
   align-items: flex-start;
   gap: calc(var(--ui-spacing) * 2);
   height: auto;
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
   margin-inline-start: -1px;
   border-bottom: 1px solid var(--ui-border);
   border-inline-start: 3px solid transparent;
@@ -1210,6 +1211,13 @@ td.meta {
   .inbox {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.inbox > .card {
+  padding: calc(var(--ui-spacing) * 4.5) calc(var(--ui-spacing) * 5.5);
+  background: none;
+  border: 0;
+  border-radius: 0;
 }
 
 .backlog .toolbar {
