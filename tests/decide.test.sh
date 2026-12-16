@@ -333,6 +333,18 @@ test_answer_if_recommended_needs_the_option_and_label_it_checks() {
   rm -rf "$T"
 }
 
+# Going with the recommendation answers the recommended option itself: --if-recommended naming another option than the
+# one answered would record that answer as recommended on a card that never recommended it. Refused, nothing recorded.
+test_answer_if_recommended_must_be_the_option_answered() {
+  _decide_fixture
+  local id out; id="$(_ask_as alpha-orch alpha --title "q" --option "a::x" --option "b::y" --recommend 1)"
+  out="$(cmd_decide answer "$id" --option 2 --label b --if-recommended 1 --by ana 2>&1)" && { echo "an answer was recorded as recommended on another option"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: --if-recommended 1 is not the option answered (--option 2)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null | grep -c 'ANSWER')" "0" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # --- the asker closes its own question ---------------------------------------
 # A question settled in chat, made moot by a merge, or replaced by a newer one
 # can be closed by the orchestrator that asked it, not only by the owner.

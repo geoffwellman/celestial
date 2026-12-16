@@ -770,6 +770,29 @@ test("a group takes the recommended label for each member; a card with no recomm
   expect(posts).toHaveLength(0)
 })
 
+test("R on a group whose member recommends another option answers none of it: that member would be recorded as recommending what it never did", async () => {
+  const user = userEvent.setup()
+  // 1004 recommends Hold (its option 1) while the group's lead recommends Upgrade
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 1 } : d)) })
+  await open()
+  await user.keyboard("j")
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("react 20 upgrade")
+  await user.keyboard("r")
+  await new Promise((r) => setTimeout(r, 300))
+  expect(posts).toHaveLength(0)
+  cleanup()
+  // a member recommending the same option is answered with its own check
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 2 } : d)) })
+  await open()
+  await user.keyboard("j")
+  await user.keyboard("r")
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts.map((p) => p.body)).toEqual([
+    { id: "1003", action: "answer", option: 1, label: "Upgrade", ifRecommended: 1 },
+    { id: "1004", action: "answer", option: 2, label: "Upgrade", ifRecommended: 2 },
+  ])
+})
+
 test("1 to 9 answer with that option at once; a number with no option does nothing", async () => {
   const user = userEvent.setup()
   await open()

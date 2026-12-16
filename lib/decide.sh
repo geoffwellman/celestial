@@ -1141,6 +1141,10 @@ _decide_answer() {
   if [ -n "$ifrec" ]; then
     { [ "$free" -eq 2 ] && [ -n "$label" ] && [ -z "$voice" ]; } \
       || die "cel decide answer: --if-recommended goes with --option <n> --label <text>, and never by voice; nothing recorded"
+    # going with the recommendation answers the recommended option itself: any other option would be recorded as
+    # recommended on a card that never recommended it (the checkpoint learns from that flag)
+    [ "$ifrec" = "$ans" ] \
+      || die "cel decide answer: --if-recommended $ifrec is not the option answered (--option $ans) - going with the recommendation answers the recommended option; nothing recorded"
   fi
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
