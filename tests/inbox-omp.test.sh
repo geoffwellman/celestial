@@ -901,3 +901,40 @@ test_omp_inbox_hook_in_a_sandbox_wakes_once_for_a_burst_and_drains_it_once() {
   assert_eq "$(_omp_sandbox_env "$SBX/bin/cel" inbox count)" 0 || { rm -rf "$SBX"; return 1; }
   rm -rf "$SBX"
 }
+
+# A TURN THAT ENDED ON AN ERROR: the in-sandbox hook reports it as error,
+# with its message, so the host can tell a lost link from a turn that finished.
+# A turn that ended normally still reports idle.
+_omp_sandbox_turn_end() { # <agent_end messages JSON> -> the hook's report of the turn
+  _omp_sandbox_env HOOK="$SBX/state/hooks/inbox.omp.ts" TURN_END="$1" node --no-warnings - <<'JS'
+(async () => {
+  const handlers = {};
+  const pi = { on: (ev, fn) => { (handlers[ev] ||= []).push(fn); }, sendMessage: () => {}, sendUserMessage: () => {} };
+  const ctx = {
+    cwd: process.env.CEL_ROOT, hasUI: false, isIdle: () => true,
+    ui: { notify: () => {}, getEditorText: () => '', setEditorText: () => {} },
+    sessionManager: { getSessionFile: () => '' },
+  };
+  const fire = async (ev, e) => { for (const fn of handlers[ev] || []) await fn({ type: ev, ...e }, ctx); };
+  const mod = await import(process.env.HOOK);
+  mod.default(pi);
+  await fire('before_agent_start', { prompt: 'carry on', systemPrompt: [] });
+  await fire('agent_end', { messages: JSON.parse(process.env.TURN_END) });
+  await fire('session_shutdown', {});
+  process.exit(0);
+})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
+JS
+}
+test_omp_inbox_hook_in_a_sandbox_reports_a_turn_that_ended_on_an_error() {
+  command -v node >/dev/null || return 0
+  _omp_sandbox
+  _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
+  _omp_sandbox_turn_end '[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"error","errorMessage":"Connection error.","content":[]}]' \
+    || { echo "the hook failed"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" error || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_error "$SBX/state/session.json")" "Connection error." || { rm -rf "$SBX"; return 1; }
+  _omp_sandbox_turn_end '[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"stop","content":[]}]' \
+    || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" idle || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
+  rm -rf "$SBX"
+}

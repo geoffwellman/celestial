@@ -60,10 +60,12 @@ for a in "\$@"; do
 done
 [ "\$tty" = -T ] || exit 98
 [ "\${!#}" = "cd '/cel' && exec './bin/cel' 'relay'" ] || exit 99
+[ ! -e "$T/outage" ] || exit 75
 sid="\$(jq -r --arg t "\${dest%@*}" 'select(.token == \$t) | .sandbox' "$D/access-tokens.log" | tail -1)"
 if [ -e "$T/flood-all" ] || [ -e "$T/flood-\$sid" ]; then exec python3 "$T/flood.py"; fi
 cd "$D/sb/\$sid/root/cel" || exit 96
 echo \$\$ >"$T/relay.pid"
+echo \$\$ >"$T/relay-\$sid.pid"
 CEL_ROOT="$D/sb/\$sid/root/cel" CEL_RELAY_LISTEN=127.0.0.1:0 exec ./bin/cel relay
 EOF
   chmod +x "$T/ssh"
@@ -334,5 +336,55 @@ PY
   got="$(_ask "$tok")" || { echo "the requests failed after the backlog"; kill "$holder"; _mr_down; return 1; }
   jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null || { echo "after the backlog: $got"; kill "$holder"; _mr_down; return 1; }
   kill "$holder"
+  _mr_down
+}
+
+# A TURN THAT ENDED ON A LOST LINK: an agent sandbox's link goes down for
+# longer than its runtime's own retries (pi: 4 tries over 14 s), and the turn
+# ends on a connection error. The lifecycle wakes that agent once its link is
+# back - by mail, which the relay carries in for the agent's inbox wake - and
+# not while the link is down, nor an agent whose turn ended some other way.
+_turn() { # <cel root> <state> [error text] - a stand-in runtime's turn report
+  if [ "$2" = error ]; then "$1/bin/cel" agent note 4242 error "" "$3"; else "$1/bin/cel" agent note 4242 "$2" ""; fi
+}
+test_model_link_outage_wakes_an_agent_whose_turn_ended_on_a_lost_link_once_the_link_is_back() {
+  _mr || { echo "setup failed"; _mr_down; return 1; }
+  local a b ia ib ra rb ta got
+  a="$(_cel sandbox create --provider daytona --owner w1 --purpose agent --agent w1 --workspace demo --models m1 --max-requests 9 --max-tokens 9000 --image cel-agent-test 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  b="$(_cel sandbox create --provider daytona --owner w2 --purpose agent --agent w2 --workspace demo --models m1 --max-requests 9 --max-tokens 9000 --image cel-agent-test 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  ia="$(jq -r .id <<<"$a")"; ib="$(jq -r .id <<<"$b")"; ta="$(jq -r .token <<<"$a")"
+  ra="$D/sb/$(jq -r .provider_id <<<"$a")/root/cel"; rb="$D/sb/$(jq -r .provider_id <<<"$b")/root/cel"
+  _wait 20 _link_state "$ia" up && _wait 20 _link_state "$ib" up && _relay_listens "$ia" && _relay_listens "$ib" \
+    || { echo "the links did not come up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  # w1's runtime reports that its turn ended on a lost link; w2's ended idle.
+  _turn "$ra" error "Connection error." || { echo "w1's turn that ended on an error was refused"; _mr_down; return 1; }
+  _turn "$rb" idle || { echo "w2's idle turn was refused"; _mr_down; return 1; }
+  _wait 20 bash -c '"$1" sandbox status "$2" | jq -e ".session.agent_status == \"error\"" >/dev/null' _ "$CEL_ROOT/bin/cel" "$ia" \
+    || { echo "the relay did not bring w1's turn up: $(_cel sandbox status "$ia" | jq -c .session)"; _mr_down; return 1; }
+  _wait 20 bash -c '"$1" sandbox status "$2" | jq -e ".session.agent_status == \"idle\"" >/dev/null' _ "$CEL_ROOT/bin/cel" "$ib" \
+    || { echo "the relay did not bring w2's turn up"; _mr_down; return 1; }
+  # The link drops for longer than the default retries, and stays down.
+  : >"$T/outage"
+  kill "$(cat "$T/relay-$ia.pid")" "$(cat "$T/relay-$ib.pid")"
+  _wait 10 _link_state "$ia" down && _wait 10 _link_state "$ib" down \
+    || { echo "the drop was not seen"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  sleep 20
+  ! grep -rqs "carry on with the task" "$T/inbox" || { echo "an agent was woken while its link was down"; _mr_down; return 1; }
+  # The link is back: each sandbox's new relay carries its mail down.
+  rm -f "$T/outage"
+  _wait 90 _link_state "$ia" up && _wait 90 _link_state "$ib" up && _relay_listens "$ia" 2 && _relay_listens "$ib" 2 \
+    || { echo "the links did not come back:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 40 grep -rqs "carry on with the task" "$ra/inbox" \
+    || { echo "w1 was not woken: $(ls -R "$ra/inbox" 2>/dev/null)"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  sleep 3
+  assert_eq "$(grep -rho "carry on with the task" "$ra/inbox" | wc -l)" 1 || { echo "w1 was woken more than once"; _mr_down; return 1; }
+  ! grep -rqs "carry on with the task" "$rb/inbox" || { echo "w2's turn ended idle, and it was woken"; _mr_down; return 1; }
+  # The agent carries on: its next model request goes through the link it was woken on.
+  _relay_listens "$ia" 2 || { echo "w1's relay is not listening"; _mr_down; return 1; }
+  got="$(_ask "$ta")" || { echo "the request failed after the wake"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null \
+    || { echo "after the wake: $got"; _mr_down; return 1; }
   _mr_down
 }
