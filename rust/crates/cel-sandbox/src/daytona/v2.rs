@@ -1,7 +1,8 @@
 //! DAYTONA V2 (docs/sandboxes.md "Daytona"): the platform API at
 //! `DAYTONA_V2_API_URL` (default https://api.daytona.com) and each sandbox's
 //! toolbox API at `{toolbox_proxy_url}/{sandbox id}`, with the key
-//! `DAYTONA_V2_API_KEY`. Endpoints, pinned from the published documents
+//! `DAYTONA_V2_API_KEY`, or the v0 key `DAYTONA_API_KEY` (daytona.rs `key_of`).
+//! Endpoints, pinned from the published documents
 //! (https://www.daytona.com/llms.txt and the `.md` pages it lists, read
 //! 2026-12-16: api/daytona/sandboxes, api/daytona/usage, api/daytona/images,
 //! api/daytona/organizations, api/daytona/api-keys, api/toolbox/processes,
