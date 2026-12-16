@@ -59,8 +59,8 @@ RUN curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${
 # The agent CLI of runtime `pi`, pinned as agents.yaml pins it: an exact
 # version, its tarball checked against the integrity the registry published
 # for it, installed without its install scripts.
-ARG PI_VERSION=1.4.0
-ARG PI_INTEGRITY=sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==
+ARG PI_VERSION=1.9.1
+ARG PI_INTEGRITY=sha512-IAzHs+gTRro5W8vYKXeiP2MX6XgfjcTdTO/bflQQRRdlYz5j3cQHAS1wpJne1/kBCOyTxnGMxqmk5DpQHZkmLw==
 RUN cd /tmp \
  && npm pack --silent "@earendil-works/pi-coding-agent@${PI_VERSION}" >/tmp/pack.name \
  && got="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "/tmp/$(cat /tmp/pack.name)")" \
@@ -72,8 +72,8 @@ RUN cd /tmp \
 # The agent CLI `cel agent start … --sandbox` starts (runtime `claude`): an exact
 # version, its tarball checked against the integrity the registry published
 # for it before anything of it is installed.
-ARG CLAUDE_CODE_VERSION=2.1.334
-ARG CLAUDE_CODE_INTEGRITY=sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==
+ARG CLAUDE_CODE_VERSION=2.1.345
+ARG CLAUDE_CODE_INTEGRITY=sha512-mwifXFrbs/WOR1o1l8ID+yRf4WJX8NHnsJa9ptIXQ6fa0x3V2daTM+reUH+1TweENbxwLVa05UwdPDbCiiL3cg==
 RUN cd /tmp \
  && npm pack --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" >/tmp/pack.name \
  && got="sha512-$(node -e 'process.stdout.write(require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "/tmp/$(cat /tmp/pack.name)")" \
