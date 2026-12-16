@@ -53,6 +53,10 @@ it says so and names whoever holds the slot; while it holds it, anything else
 waiting sees it named the same way. When both layers are current nothing
 waits: the skip is decided before the slot is taken.
 
+## Room for a build
+
+A build must leave the filesystem holding `$HOME` at or above the box's free-space floor (`FREE_FLOOR_GB`, read as `CEL_BOX_FREE_FLOOR_GB`: 20 GiB when unset, whole GiB of 2^30 bytes, 0 turns the check off), or it is not started. The check is made before the build slot is taken, for the size the build takes: the size of the current image it replaces, or 6 GiB for a product's first image (`IMAGE_BUILD_GB_DEFAULT` in lib/image.sh, a guess; the image a build makes is measured from then on). Below the floor `cel image build` prints one line, `cel image: <product> <variant> not built - ...; current stays <tag> (<digest>), a later run builds it` (or says no image is current yet), keeps the current image, and exits 75. The steward starts no rebuild the disk has no room for: the next tick checks again and says so once per tag. A build that finds no room when it starts, because the disk filled after the steward checked, is not an attempt and is not recorded as a failed rebuild; the next tick plans it again.
+
 ## The recipe
 
 `<ws>/.cel/images/<product>.yaml`, landed by PR like any other change. The

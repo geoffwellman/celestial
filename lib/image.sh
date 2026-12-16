@@ -17,6 +17,9 @@
 # A layer whose tag already exists (and, for dependencies, was built on the
 # current tools layer) is skipped, and says why; a changed lockfile is a new
 # <lock8>, so only the dependencies layer builds. Nothing is pushed anywhere.
+# ROOM: a build that would leave the disk below the box's free-space floor
+# (FREE_FLOOR_GB, boxguard_build_room) is not started, before the build slot is
+# taken: the current image stays in use, and a later run builds it.
 #
 # CURRENT AND PREVIOUS: a new dependencies image becomes the product's
 # current one only after it passes the smoke test (_image_smoke), and the
@@ -58,6 +61,14 @@ _CEL_IMAGE=1
 
 IMAGE_VARIANTS="code platform"
 IMAGE_WARM_KINDS="cargo bun npm pip"
+# A PRODUCT IMAGE'S SIZE WHEN THERE IS NO CURRENT IMAGE TO MEASURE (a product's
+# first image): the sandbox base is about 3 GB, and the tools layer, Chromium on
+# platform and the warmed stores add the rest. A guess, named here; a build that
+# replaces an image is sized by that image (its Size, docker image inspect).
+IMAGE_BUILD_GB_DEFAULT=6
+# cel image build's exit when the disk has no room for it (EX_TEMPFAIL: not built
+# now; a later run may build it). The steward's rebuild reads it as no attempt.
+IMAGE_NO_ROOM_EXIT=75
 
 _image_usage() {
   cat <<'EOF'
@@ -66,7 +77,9 @@ cel image build <product> [--variant code|platform] [--workspace <ws>]
     box's build slot, from <ws>/.cel/images/<product>.yaml (variant: code)
     - a layer already built from the same inputs is skipped, and says why;
     a new image becomes current only once it passes the smoke test, and the
-    current one becomes previous
+    current one becomes previous; a build that would leave the disk below the
+    free-space floor (FREE_FLOOR_GB, 20 GiB when unset) is not started: it says
+    so, keeps the current image, and exits 75 (a later run builds it)
 cel image rollback <product> [--variant code|platform] [--workspace <ws>]
     swap the product's current and previous images (variant: code)
 (docs/agent-images.md)
@@ -865,6 +878,8 @@ _image_swap() { # <product> <variant>   (under the lock)
 # current, with how long the change took to be seen and the build to promote
 # it (the timing a real host's steward cycle and build give), or not, with
 # the build's last line.
+# A rebuild the disk has no room for is not started and not marked: the next tick
+# checks again (said once per tag), so it is built once there is room.
 image_steward_tick() {
   local ws wsdir recipe product variant rec
   IMG_CANDIDATE_SECS="$(_image_secs CEL_IMAGE_CANDIDATE_MAX_SECS 86400)" || return 0
@@ -896,7 +911,7 @@ _image_mark_put() { # <mark file> <jq filter> [jq args...] - the mark rewritten 
 # One product image's rebuild, for the tick: how the last one it started
 # ended (said once), then the default branch fetched and compared.
 _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
-  local ws="$1" wsdir="$2" p="$3" v="$4" rec="$5" mark cur m tag code out dir ref want repo commit landed now log exitf what
+  local ws="$1" wsdir="$2" p="$3" v="$4" rec="$5" mark cur m tag code out dir ref want repo commit landed now log exitf what room
   mark="$(_image_rebuild_mark "$p" "$v")"
   cur="$(jq -r .current.tag <<<"$rec")"
   now="$(date +%s)"
@@ -911,6 +926,10 @@ _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
         "$p" "$v" "$(_image_short "$(jq -c .current <<<"$rec")")" "$(( ${promoted:-$now} - $(jq -r .landed <<<"$m") ))" \
         "$(( seen - $(jq -r .landed <<<"$m") ))" "$(( ${promoted:-$now} - seen ))"
       _image_mark_put "$mark" '.said = true' || true
+    elif [ "$code" = "$IMAGE_NO_ROOM_EXIT" ]; then
+      # It found no room when it started (the disk filled after this tick checked
+      # it): not an attempt, so the next tick plans it again.
+      rm -f -- "$mark"
     elif [ -n "$code" ]; then
       printf 'image: %s %s: the rebuild as %s ended (exit %s) and it is not current: %s - current stays %s (its log: %s)\n' \
         "$p" "$v" "$tag" "$code" "$(grep -v '^$' "$(jq -r '.log // ""' <<<"$m")" 2>/dev/null | tail -n 1)" "$cur" "$(jq -r '.log // ""' <<<"$m")"
@@ -955,6 +974,16 @@ _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
     _image_mark_put "$mark" --arg t "$want" --arg c "$commit" --argjson l "${landed:-$now}" --argjson s "$now" \
       '{tag: $t, commit: $c, landed: $l, seen: $s}' || true
     printf 'image: %s %s: %s on %s at %s (%s -> %s): a build of it is already running\n' "$p" "$v" "$what" "$repo" "${commit:0:12}" "$cur" "$want"
+    return 0
+  fi
+  # NO ROOM FOR IT: not started and not marked, so the next tick checks again; the
+  # build checks the same way when it starts (_image_room). Said once per tag.
+  if ! room="$(_image_room "$rec")"; then
+    [ "$(jq -r '.deferred // empty' "$mark" 2>/dev/null)" = "$want" ] || {
+      printf 'image: %s %s: %s on %s at %s (%s -> %s) is not rebuilt now - %s; the next tick tries again\n' \
+        "$p" "$v" "$what" "$repo" "${commit:0:12}" "$cur" "$want" "$room"
+      _image_mark_put "$mark" --arg t "$want" '.deferred = $t' || true
+    }
     return 0
   fi
   rm -f -- "$exitf"
@@ -1055,8 +1084,17 @@ _image_plan_inputs() {
   IMG_DEPS="cel/$IMG_PRODUCT-$IMG_VARIANT:${IMG_RECIPE_SHA:0:8}-${IMG_LOCK_SHA:0:8}"
 }
 
+# THE ROOM CHECK FOR A PRODUCT'S BUILD (boxguard_build_room): the size it takes is
+# the current image's, the image it replaces, else IMAGE_BUILD_GB_DEFAULT.
+# <record JSON> -> as boxguard_build_room says it.
+_image_room() {
+  local d
+  d="$(_sandbox_docker)" || d=""
+  boxguard_build_room "$(image_build_bytes "$d" "$(jq -r '.current.digest // empty' <<<"$1")" "$IMAGE_BUILD_GB_DEFAULT")"
+}
+
 _image_build() {
-  local j2 omp gh n k v have product variant rec
+  local j2 omp gh n k v have product variant rec room kept
   _image_target build "$@"
   product="$IMG_PRODUCT" variant="$IMG_VARIANT"
   _image_plan_recipe
@@ -1101,8 +1139,8 @@ _image_build() {
   else
     IMG_DEPS_WHY="no image yet for recipe ${IMG_RECIPE_SHA:0:8} and lockfiles ${IMG_LOCK_SHA:0:8} ($IMG_REPO ${IMG_REF#origin/} at ${IMG_COMMIT:0:12})"
   fi
+  rec="$(_image_record_read "$product" "$variant")" || exit 1
   if [ "$deps_ok" = 1 ]; then
-    rec="$(_image_record_read "$product" "$variant")" || exit 1
     case "$(jq -r '.Id' <<<"$j2")" in
       "$(jq -r '.current.digest // empty' <<<"$rec")")
         printf 'cel image: %s is current\n' "$(_image_short "$(jq -c .current <<<"$rec")")"
@@ -1114,6 +1152,15 @@ _image_build() {
     esac
   fi
 
+  # THE ROOM CHECK, before the build slot is taken: a build that would leave the
+  # disk below the floor is not started. The current image stays in use, and a
+  # later run builds it.
+  if ! room="$(_image_room "$rec")"; then
+    kept="no image is current yet"
+    [ -z "$(jq -r '.current.digest // empty' <<<"$rec")" ] || kept="current stays $(_image_short "$(jq -c .current <<<"$rec")")"
+    printf 'cel image: %s %s not built - %s; %s, a later run builds it\n' "$product" "$variant" "$room" "$kept"
+    return "$IMAGE_NO_ROOM_EXIT"
+  fi
   printf 'cel image: %s %s - taking the box build slot\n' "$product" "$variant"
   CEL_BUILD_SLOT_LABEL="image $product $variant" cmd_build_slot -- _image_build_layers
 }

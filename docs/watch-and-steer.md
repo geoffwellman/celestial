@@ -57,7 +57,7 @@
   there is no image age filter. `--dry-run` reports the same policy without
   deleting. The steward sweeps on a six-hour cadence
   (`CEL_STEWARD_BOX_WINDOW`) and `cel doctor` warns below a free-space floor
-  (`CEL_BOX_FREE_FLOOR_GB`, default 20; every `CEL_BOX_*` variable is
+  (`CEL_BOX_FREE_FLOOR_GB`, whole GiB, default 20, the floor the image builds keep too; every `CEL_BOX_*` variable is
   still read under its one-day name, `CEL_HOST_*`, until v0.7), naming the largest reclaimable class
   and the command that clears it. `cel box diag` is the
   same question asked by an alert: at most two bounded lines - docker's own

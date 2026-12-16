@@ -200,13 +200,6 @@ _box_age_days() { # <path> -> whole days, 0 when absent
   printf '%s' $(( (now - newest) / 86400 ))
 }
 
-_box_free_bytes() { # free bytes on the filesystem holding $HOME
-  local n
-  n="$(df -P -B1 "$HOME" 2>/dev/null | awk 'NR==2{print $4}')" || n=""
-  case "$n" in ''|*[!0-9]*) return 1;; esac
-  printf '%s' "$n"
-}
-
 # ------------------------------------------------------------------- removing
 
 # THE ONLY DELETION IN THIS FILE, and it checks the policy again rather than
@@ -863,11 +856,10 @@ cmd_box() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
 # look up is half a diagnosis.
 box_doctor_line() {
   local floor free json largest remedy
-  floor="$(cel_box_env FREE_FLOOR_GB)" || floor=""
-  floor="${floor:-20}"
-  case "$floor" in ''|*[!0-9]*) return 0;; esac
-  free="$(_box_free_bytes)" || return 0
-  [ "$free" -lt $(( floor * 1000000000 )) ] || return 0
+  floor="$(boxguard_free_floor_gb)"
+  [ "$floor" -gt 0 ] || return 0
+  free="$(boxguard_free_bytes)" || return 0
+  [ "$free" -lt $(( floor * BOXGUARD_GIB )) ] || return 0
   json="$(box_space_json 2>/dev/null)" || return 0
   largest="$(printf '%s' "$json" | jq -r '
     ((.paths | map({name: .class, bytes: .reclaimable}))
@@ -881,7 +873,7 @@ box_doctor_line() {
   case "${largest% *}" in
     "reviewer panes") remedy="cel gc closes every reviewer whose PR is merged or closed; cel box space shows the rest" ;;
   esac
-  printf 'box: %s free (floor %sG) - largest reclaimable is %s; %s' \
-    "$(box_human "$free")" "$floor" \
+  printf 'box: %s free (floor %s GiB) - largest reclaimable is %s; %s' \
+    "$(boxguard_gib "$free")" "$floor" \
     "$(printf '%s' "${largest% *}") $(box_human "${largest##* }")" "$remedy"
 }

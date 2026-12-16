@@ -2,7 +2,7 @@
 # THE BOX SURVIVES MEMORY PRESSURE: nothing heavy starts when the box cannot
 # afford it, and an OOM-killed user manager comes back.
 #
-# Four guards live here, all small and all overridable by env for the suite:
+# Five guards live here, all small and all overridable by env for the suite:
 #   - the admission floor: MemAvailable under a floor, or under twice it while
 #     the kernel shows real memory stalls (PSI), or - only where PSI cannot be
 #     read - with swap mostly used (boxguard_admit);
@@ -10,6 +10,7 @@
 #     stops idle agents sooner (boxguard_pressure);
 #   - one heavy build at a time across the box (cel box build-slot -- <cmd>);
 #   - a system-level watchdog for the user manager (cel steward guard), which also restarts a stopped steward timer.
+#   - the free-space floor for the disk (FREE_FLOOR_GB): a build that would leave less free than it is not started (boxguard_build_room); cel doctor's disk line reads the same floor.
 [ -n "${_CEL_BOXGUARD:-}" ] && return 0
 _CEL_BOXGUARD=1
 # shellcheck source=lib/common.sh
@@ -63,6 +64,43 @@ boxguard_read() {
 }
 
 _boxguard_gb() { awk -v mb="$1" 'BEGIN { printf "%.1f", mb / 1024 }'; }
+
+# ── the free-space floor ─────────────────────────────────────────────────────
+# THE BOX'S FREE-SPACE FLOOR, one setting for every check that reads it:
+# FREE_FLOOR_GB (cel_box_env: CEL_BOX_FREE_FLOOR_GB, else CEL_HOST_FREE_FLOOR_GB),
+# in whole GiB (2^30 bytes), read in base 10 (a leading zero is not octal).
+# Unset, or not a whole number, it is 20; 0 turns the checks off. cel doctor's
+# disk line (box_doctor_line) and both image builds read it here, and nowhere else.
+BOXGUARD_GIB=1073741824
+BOXGUARD_FREE_FLOOR_GB_DEFAULT=20
+boxguard_free_floor_gb() {
+  local v
+  v="$(cel_box_env FREE_FLOOR_GB)" || v=""
+  case "$v" in '' | *[!0-9]*) v=$BOXGUARD_FREE_FLOOR_GB_DEFAULT ;; esac
+  printf '%s' "$((10#$v))"
+}
+# Free bytes on the filesystem holding $HOME; fails when they cannot be read.
+boxguard_free_bytes() {
+  local n
+  n="$(df -P -B1 "$HOME" 2>/dev/null | awk 'NR==2{print $4}')" || n=""
+  case "$n" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s' "$n"
+}
+# A byte count in GiB, to one decimal: "4.0 GiB".
+boxguard_gib() { awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }
+# THE ROOM CHECK for a build that will take <bytes>: it goes ahead only when the
+# free space it leaves stays at or above the floor. 0 to go ahead; else 1 with
+# the reason in one line. Free space that cannot be read never holds a build back.
+boxguard_build_room() { # <bytes the build takes>
+  local size="$1" floor free
+  floor="$(boxguard_free_floor_gb)"
+  [ "$floor" -gt 0 ] || return 0
+  free="$(boxguard_free_bytes)" || return 0
+  [ $((free - size)) -lt $((floor * BOXGUARD_GIB)) ] || return 0
+  printf '%s free, and building it (about %s) would leave less than the %s GiB floor (CEL_BOX_FREE_FLOOR_GB)' \
+    "$(boxguard_gib "$free")" "$(boxguard_gib "$size")" "$floor"
+  return 1
+}
 
 # PSI, when the kernel has it: /proc/pressure/memory `avg60` is the share of
 # the last minute tasks stalled on memory (`some` = at least one task, `full` =

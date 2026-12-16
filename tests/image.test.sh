@@ -10,6 +10,7 @@
 # (CEL_BOX_DOCKER), lists each tag for `image ls --format`, and says which
 # containers use an image (`ps --filter ancestor=`) from $IM_DIR/in-use. The
 # box's own docker is never called.
+# A stub df stands in for the free space (IM_FREE, or the first of free-seq's lines each call takes), so no floor depends on the box's disk.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/assert.sh"
 
@@ -95,6 +96,24 @@ case "$1" in
 esac
 EOS
   chmod +x "$T/bin/docker"
+  mkdir -p "$T/dfbin"
+  cat >"$T/dfbin/df" <<'EOS'
+#!/bin/sh
+# The free space the suite reports: the first line of $IM_DIR/free-seq while
+# there is one (each call takes its first), else IM_FREE. The box's disk is
+# never read.
+case "$*" in
+  "-P -B1 "*)
+    v="$IM_FREE"
+    if [ -s "$IM_DIR/free-seq" ]; then
+      v="$(head -n 1 "$IM_DIR/free-seq")"
+      tail -n +2 "$IM_DIR/free-seq" >"$IM_DIR/free-seq.new" && mv -f "$IM_DIR/free-seq.new" "$IM_DIR/free-seq"
+    fi
+    printf 'Filesystem 1B-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "$v" ;;
+  *) exec /usr/bin/df "$@" ;;
+esac
+EOS
+  chmod +x "$T/dfbin/df"
   printf '{"Id":"sha256:%064d","Tag":"cel-sandbox-base:local","Size":1,"Config":{"Labels":{"cel.keep":"true"},"Env":[]}}\n' 1 >"$T/images/cel-sandbox-base_local.json"
 
   printf 'name: imgdemo\nrepos:\n  - name: fixture\n' >"$T/ws/workspace.yaml"
@@ -116,7 +135,9 @@ warm:
 EOF
 }
 
-_im_env() { env IM_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BUILD_SLOT_DIR="$T/slot" \
+# The free space is IM_FREE bytes (see the df stub in _im_fixture) and the floor IM_FLOOR GiB, 0 (off) unless a test sets it.
+_im_env() { env IM_DIR="$T" PATH="$T/dfbin:$PATH" IM_FREE="${IM_FREE:-1000000000000}" CEL_BOX_FREE_FLOOR_GB="${IM_FLOOR:-0}" \
+  CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BUILD_SLOT_DIR="$T/slot" \
   CEL_BUILD_SLOTS=1 CEL_BUILD_SLOT_POLL=0.1 CEL_CONFIG_FILE="$T/none.yaml" "$@"; }
 _im() { # <args...> -> IM_OUT (stdout and stderr), IM_RC
   IM_RC=0
@@ -345,6 +366,60 @@ test_image_build_takes_the_build_slot_and_names_it() {
   wait "$wp"
   assert_contains "$err" ": image fixture code)" || return 1
   assert_eq "$(_im_builds)" 2
+}
+
+# A BUILD THAT WOULD LEAVE THE DISK BELOW THE FLOOR IS NOT STARTED: one line says
+# so, the current image stays in use, nothing is built, and the build exits 75
+# (not built now; a later run builds it). The skip is decided before the build
+# slot is taken.
+test_image_build_below_the_floor_is_skipped_in_one_line_and_the_current_image_stays() {
+  _im_fixture
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local cur; cur="$(_im_rec | jq -r .current.tag)"
+  [ -n "$cur" ] && [ "$cur" != null ] || { echo "no current image after the first build"; return 1; }
+  _im_bump serde
+  IM_FLOOR=1000000 _im fixture
+  assert_eq "$IM_RC" 75 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(grep -c 'not built' <<<"$IM_OUT")" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "cel image: fixture code not built - " || return 1
+  assert_contains "$IM_OUT" "would leave less than the 1000000 GiB floor (CEL_BOX_FREE_FLOOR_GB); current stays cel/fixture-code:" || return 1
+  assert_contains "$IM_OUT" ", a later run builds it" || return 1
+  case "$IM_OUT" in *"build slot"*) echo "the skipped build took the slot: $IM_OUT"; return 1 ;; esac
+  assert_eq "$(_im_builds)" 2 || return 1
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$cur" || return 1
+  assert_eq "$(_im_rec | jq -c '.candidates // []')" "[]" || return 1
+  # with room, the next run builds it, and the image it replaces becomes previous
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "it is current now" || return 1
+  assert_eq "$(_im_rec | jq -r .previous.tag)" "$cur" || return 1
+}
+
+# With no current image there is nothing to keep: the skip says none is current.
+test_image_build_below_the_floor_with_no_current_image_says_so_and_builds_nothing() {
+  _im_fixture
+  IM_FLOOR=1000000 _im fixture
+  assert_eq "$IM_RC" 75 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "cel image: fixture code not built - " || return 1
+  assert_contains "$IM_OUT" "; no image is current yet, a later run builds it" || return 1
+  assert_eq "$(_im_builds)" 0 || return 1
+}
+
+# THE FLOOR IS WHOLE GiB AND HOLDS EXACTLY AT ITS EDGE. The build's size is the
+# current image it replaces (1.5 GB, as the stub gives it): a build that leaves
+# exactly 20 GiB goes ahead, and one byte less is skipped.
+test_image_build_floor_is_whole_gib_and_holds_exactly_at_its_edge() {
+  _im_fixture
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_bump edge
+  IM_FLOOR=20 IM_FREE=$((20 * 1073741824 + 1500000000 - 1)) _im fixture
+  assert_eq "$IM_RC" 75 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "would leave less than the 20 GiB floor (CEL_BOX_FREE_FLOOR_GB)" || { printf '%s\n' "$IM_OUT"; return 1; }
+  IM_FLOOR=20 IM_FREE=$((20 * 1073741824 + 1500000000)) _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "it is current now" || return 1
 }
 
 # The deps Dockerfile template is part of the tag: editing it is a new tag.
@@ -1001,6 +1076,61 @@ test_image_steward_never_undoes_a_rollback_of_its_own_rebuild() {
   assert_eq "$(_im_builds)" "$builds" || { echo "the steward rebuilt the image rolled back from"; return 1; }
   assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
 }
+
+# A REBUILD THE DISK HAS NO ROOM FOR IS NOT STARTED AND NOT MARKED: the tick says
+# so once and starts nothing, and the next tick with room starts it and promotes it.
+test_image_steward_defers_a_rebuild_below_the_floor_until_there_is_room() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first builds
+  first="$(_im_rec | jq -r .current.tag)"
+  _im_land serde
+  IM_FLOOR=1000000 _im_tick
+  assert_contains "$IM_OUT" "is not rebuilt now - " || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "; the next tick tries again" || { printf '%s\n' "$IM_OUT"; return 1; }
+  builds="$(_im_builds)"
+  IM_FLOOR=1000000 _im_tick
+  assert_eq "$IM_OUT" "" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_builds)" "$builds" || { echo "a deferred rebuild was started"; return 1; }
+  _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  assert_eq "$(cat "$XDG_DATA_HOME/cel/images/fixture/code.build.exit")" 0 || return 1
+  assert_eq "$(_im_rec | jq -r .previous.tag)" "$first" || return 1
+}
+
+# THE DISK CAN FILL BETWEEN A TICK'S CHECK AND THE BUILD IT STARTED (the build
+# checks again when it starts). That build is not a failed rebuild: nothing is
+# said as ended, the record keeps its current image, and the next tick plans it again.
+test_image_steward_build_that_finds_no_room_when_it_starts_is_not_a_failed_rebuild() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first; first="$(_im_rec | jq -r .current.tag)"
+  _im_land serde
+  # the tick's check is the first call to df and finds room; the build's, the second, does not
+  printf '%s\n' 1000000000000 10000000000 >"$T/free-seq"
+  IM_FLOOR=20 _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  assert_eq "$(cat "$XDG_DATA_HOME/cel/images/fixture/code.build.exit")" 75 || { cat "$XDG_DATA_HOME/cel/images/fixture/code.build.log"; return 1; }
+  assert_contains "$(cat "$XDG_DATA_HOME/cel/images/fixture/code.build.log")" "not built - " || return 1
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
+  # the next tick, still without room, says it is not rebuilt now and says no rebuild ended
+  IM_FLOOR=20 IM_FREE=10000000000 _im_tick
+  assert_contains "$IM_OUT" "is not rebuilt now - " || { printf '%s\n' "$IM_OUT"; return 1; }
+  case "$IM_OUT" in *"ended (exit"*) echo "a build that found no room was recorded as a failed rebuild: $IM_OUT"; return 1 ;; esac
+  # with room, it is rebuilt and promoted
+  _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  _im_tick
+  assert_contains "$IM_OUT" "is current - promoted" || { printf '%s\n' "$IM_OUT"; return 1; }
+}
+
 test_image_steward_never_undoes_a_rollback_of_a_hand_build() {
   _im_fixture
   _im_registry

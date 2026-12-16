@@ -263,6 +263,36 @@ test_doctor_line_fires_below_the_floor_and_names_the_remedy() {
   rm -rf "$T"
 }
 
+# The free space df reports under the suite (FAKE_FREE_BYTES), never the box's
+# own disk: box_doctor_line reads free space through df.
+_box_fake_df() {
+  cat >"$BOX_STUB_BIN/df" <<'EOS'
+#!/bin/sh
+case "$*" in
+  "-P -B1 "*) printf 'Filesystem 1B-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "$FAKE_FREE_BYTES" ;;
+  *) exec /usr/bin/df "$@" ;;
+esac
+EOS
+  chmod +x "$BOX_STUB_BIN/df"
+  export PATH="$BOX_STUB_BIN:$PATH" FAKE_FREE_BYTES=1000000000000
+}
+
+# THE FLOOR IS WHOLE GiB (2^30 bytes), the one the image builds keep: free space
+# one byte under 20 GiB is below it (20 decimal GB, which is less, would not be),
+# and exactly 20 GiB is not. The line states free space in the same units.
+test_doctor_line_floor_is_whole_gib_and_holds_exactly_at_it() {
+  _box_fixture
+  _box_stub_docker
+  _box_fake_df
+  local line
+  export FAKE_FREE_BYTES=$((20 * 1073741824 - 1))
+  line="$(CEL_BOX_FREE_FLOOR_GB=20 box_doctor_line)"
+  assert_contains "$line" "box: 20.0 GiB free (floor 20 GiB)" || { printf '%s\n' "$line"; return 1; }
+  export FAKE_FREE_BYTES=$((20 * 1073741824))
+  assert_eq "$(CEL_BOX_FREE_FLOOR_GB=20 box_doctor_line)" "" || return 1
+  rm -rf "$T"
+}
+
 # ------------------------------------------------------------- the reviewers
 # Idle reviewer panes are reported alongside the disk rows.
 _box_reviewer_rows() {
