@@ -566,6 +566,7 @@ test("Skip this PR sends the card's own skip option and clears the call, with or
   await screen.findByRole("region", { name: "Calls that need you" })
   const skip = within(need("widget#32")).getByRole("button", { name: "Skip this PR" })
   expect(skip).toHaveAccessibleDescription(/Clears this call without teaching the checker anything/)
+  expect(skip).toHaveAttribute("data-agent-confirm", "Clears widget#32 with no label: skip records none")
   await user.click(skip)
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 4, label: "widget#32: Skip this PR" })

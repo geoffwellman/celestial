@@ -1054,6 +1054,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
     created_at: iso(it.created_at), updated_at: iso(it.updated_at), url: isStr(it.url) ? it.url : null,
   });
+  // the unfinished items of one read, each once: the working list and its archive as the Backlog lists them (the rail's count)
+  const DONE_STATUS = new Set(['accepted', 'landed', 'dropped']);
+  const openCount = (read) => {
+    const seen = new Set();
+    let n = 0;
+    for (const it of [...read.open, ...read.done, ...(read.archived || [])]) {
+      if (!isObj(it) || !isStr(it.id) || !isStr(it.product)) continue;
+      const k = `${it.product}/${it.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (!DONE_STATUS.has(it.status)) n += 1;
+    }
+    return n;
+  };
   const backlogFeed = async (wss) => {
     const now = Date.now();
     const per = await Promise.all(wss.map(async (ws) => {
@@ -1079,9 +1093,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
       const links = await prLinks(ws, list);
       return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done, archived,
+        known: c && c.v ? { open: openCount(c.v), at: new Date(c.good).toISOString() } : null,
         archiveFailed: read.archiveFailed === true,
         items: list.map((it) => ({ ...blItem(ws, it, reviews, links), ...(it.archived === true ? { archived: true } : {}) })) };
     }));
+    // the rail's count: the last good read's unfinished items, kept however old that read is - the Backlog screen above
+    // still answers unavailable past CEL_DASH_BACKLOG_STALE_MS, which is its own rule. Null only when a workspace was never read.
+    const known = per.map((p) => p.known);
+    const counted = known.every(Boolean)
+      ? { open: known.reduce((n, k) => n + k.open, 0), at: known.map((k) => k.at).sort()[0] ?? null }
+      : { open: null, at: null };
     return {
       at: new Date(now).toISOString(),
       workspaces: wss.map((w) => w.name),
@@ -1092,6 +1113,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
         ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`),
         ...per.filter((p) => p.archiveFailed).map((p) => `archive:${p.ws.name}`)],
+      counted,
     };
   };
   // THE OWNER'S WRITES TO A BACKLOG (the Backlog screen): rank, sign off and drop, each ONE `cel backlog` verb as the

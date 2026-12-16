@@ -22,6 +22,7 @@ import {
 } from "../checkpoint"
 import { clock, plural } from "../format"
 import { NeedsYou } from "../riskCalls"
+import type { DecisionsState } from "../decisions"
 
 // The record page (factory plan 3.8). Every number here is the feed's, which
 // is tools/checkpoint/gate.py's - the same as `cel checkpoint gate` prints:
@@ -498,7 +499,7 @@ function Bands({ rules }: { rules: string }) {
   )
 }
 
-export function Risk({ ws }: { ws: string }) {
+export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const feed = useCheckpoint(ws)
   const [pick, setPick] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>("all")
@@ -545,7 +546,7 @@ export function Risk({ ws }: { ws: string }) {
   const body = () => {
     if (!data) return <p className="empty">{feed.error ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "Reading the checkpoint's calls."}</p>
     // the calls that need you are every product's in the filter, whichever product is picked
-    const needs = <NeedsYou ws={ws} rows={data.calls} />
+    const needs = <NeedsYou ws={ws} rows={data.calls} feed={inbox} />
     if (!product)
       return (
         <>

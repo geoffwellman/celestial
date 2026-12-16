@@ -302,6 +302,37 @@ test_reask_without_urgent_keeps_it_urgent() {
   rm -rf "$T"
 }
 
+# --option <n> --label <text> --if-recommended <n>: the answer the owner was shown as the recommendation. A re-ask
+# that moved the recommendation (options unchanged, so the label still matches) is refused under the lock, nothing
+# recorded, the question open, and cel says what it recommends now. The matching recommendation is answered.
+test_answer_if_recommended_refuses_a_question_that_recommends_something_else() {
+  _decide_fixture
+  local id out
+  id="$(_ask_as alpha-orch alpha --title "pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 2)"
+  _ask_as alpha-orch alpha --title "pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 1 >/dev/null
+  out="$(cmd_decide answer "$id" --option 2 --label glossy --if-recommended 2 --by ana 2>&1)" && { echo "answered a recommendation that moved"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: the question changed - it recommended option 2, and now recommends option 1 \"flat\"" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null | grep -c 'ANSWER')" "0" || { rm -rf "$T"; return 1; }
+  # the answer the owner was shown now: option 1 is the recommendation, with its own label
+  cmd_decide answer "$id" --option 1 --label flat --if-recommended 1 --by ana >/dev/null 2>&1 || { echo "the matching recommendation was refused"; rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)" '"pick a style": flat ' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# --if-recommended is the check on a recommendation answer, so it goes with --option and --label: given without them it is
+# refused, nothing recorded.
+test_answer_if_recommended_needs_the_option_and_label_it_checks() {
+  _decide_fixture
+  local id out; id="$(_ask_as alpha-orch alpha --title "q" --option "a::x" --option "b::y" --recommend 1)"
+  out="$(cmd_decide answer "$id" --option 1 --if-recommended 1 --by ana 2>&1)" && { echo "a check with no label was recorded"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: --if-recommended goes with --option <n> --label <text>" || { rm -rf "$T"; return 1; }
+  out="$(cmd_decide answer "$id" --text a --if-recommended 1 --by ana 2>&1)" && { echo "a check went with text"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: --if-recommended goes with --option <n> --label <text>" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # --- the asker closes its own question ---------------------------------------
 # A question settled in chat, made moot by a merge, or replaced by a newer one
 # can be closed by the orchestrator that asked it, not only by the owner.

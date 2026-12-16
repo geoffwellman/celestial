@@ -599,7 +599,7 @@ cel decide - the owner's one queue of decisions, across every workspace
       each ask under it, then the newest one's card; --json gives each
       group: {key, count, ids} and keeps them together. A notice reads
       NOTICE (<kind>), a to-do TO-DO; to-dos group apart from both.
-  cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text>]> [--by who]
+  cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text> [--if-recommended <n>]]> [--by who]
   cel decide answer <id>... --recommended [--by who]
       "go with the recommendation": answers with the option the asker
       recommended. A card with no recommendation (and a to-do) is refused,
@@ -614,6 +614,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       yes); a decide-first question or a to-do is refused.
       --label is the label shown beside option <n>: when a re-ask has moved
       the options since, the answer is refused and the question stays open.
+      --if-recommended <n> goes with --option <n> --label: the answer is
+      refused when the question no longer recommends option <n>, as the
+      dashboard's "go with the recommendation" sends it. A re-ask can move the
+      recommendation and leave the options, and so the label, as they were.
       A to-do is answered task (made a task of it, named --name, else its
       action or title), not_for_me (--reason, and --text if there is more)
       or done, and its asker gets `TO-DO "<title>": ...`.
@@ -1056,8 +1060,20 @@ _decide_label_changed() { # <id> <n> <label now, or empty> <label given> -> the 
   printf 'cel decide answer: the question changed - option %s of %s is %s, not "%s" - look again and choose' "$2" "$1" "$now" "$4"
 }
 
+# A re-ask moved the recommendation the owner was shown (the options, and so the label, may be unchanged): cel says
+# what it recommends now and records nothing. <option it was recommended as> <record as it is now>
+_decide_rec_changed() {
+  local now_n now_label now_said
+  now_n="$(jq -r '.recommended // empty' <<< "$2")"
+  now_label=""; [ -z "$now_n" ] || now_label="$(jq -r --argjson n "$now_n" 'if $n >= 1 then (.options[$n - 1].label // empty) else empty end' <<< "$2")"
+  if [ -z "$now_n" ]; then now_said="recommends nothing"
+  elif [ -n "$now_label" ]; then now_said="recommends option $now_n \"$now_label\""
+  else now_said="recommends option $now_n, which is gone"; fi
+  printf 'cel decide answer: the question changed - it recommended option %s, and now %s - look again and choose' "$1" "$now_said"
+}
+
 _decide_close_locked() {
-  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" n="${7:-}" label="${8:-}" ws id asker cur now
+  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" n="${7:-}" label="${8:-}" ifrec="${9:-}" ws id asker cur now now_rec
   [ -n "$extra" ] || extra='{}'
   ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
   # still open NOW, under the lock: whoever got here first answered it
@@ -1067,6 +1083,12 @@ _decide_close_locked() {
   if [ -n "$label" ]; then
     now="$(jq -r --argjson n "$n" '.options[$n - 1].label // ""' <<< "$cur")"
     [ "$now" = "$label" ] || { c_err "$(_decide_label_changed "$id" "$n" "$now" "$label")" >&2; return 1; }
+  fi
+  # and, for a recommendation the owner was shown, still recommending that option: a re-ask can move the recommendation
+  # with the options, and so the label, unchanged
+  if [ -n "$ifrec" ]; then
+    now_rec="$(jq -r '.recommended // empty' <<< "$cur")"
+    [ "$now_rec" = "$ifrec" ] || { c_err "$(_decide_rec_changed "$ifrec" "$cur")" >&2; return 1; }
   fi
   _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
     --arg by "$by" --arg k "$field" --arg v "$value" --argjson x "$extra" \
@@ -1082,7 +1104,7 @@ _decide_answer() {
     [ "$ra" != --recommended ] || { _decide_answer_recommended "$@"; return; }
   done
   [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>|--option <n> [--label <text>]> [--by who]"
-  local id="$1" ans="" by="" label="" free=0 voice="" a; shift
+  local id="$1" ans="" by="" label="" free=0 voice="" ifrec="" a; shift
   # An answer the owner gave in Focus Flow is recorded by the decide bridge's
   # own pass, in-process (_decide_answer_as_owner) - never from a command line.
   for a in "$@"; do
@@ -1111,10 +1133,15 @@ _decide_answer() {
       # the talk the owner answered in (lib/decide.sh _decide_voice)
       --voice) voice="${2:-}"; [ -n "$voice" ] || die "cel decide answer: --voice takes the talk's id"; shift 2 ;;
       --label) label="${2:-}"; [ -n "$label" ] || die "cel decide answer: --label takes the label shown beside the option"; shift 2 ;;
+      --if-recommended) ifrec="${2:-}"; case "$ifrec" in *[!0-9]*|"") die "cel decide answer: --if-recommended takes the option number the page showed as recommended" ;; esac; shift 2 ;;
       *) die "cel decide answer: unknown argument '$1'" ;;
     esac
   done
   [ -z "$label" ] || [ "$free" -eq 2 ] || die "cel decide answer: --label goes with --option <n> - the label shown beside that number"
+  if [ -n "$ifrec" ]; then
+    { [ "$free" -eq 2 ] && [ -n "$label" ] && [ -z "$voice" ]; } \
+      || die "cel decide answer: --if-recommended goes with --option <n> --label <text>, and never by voice; nothing recorded"
+  fi
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
@@ -1124,7 +1151,10 @@ _decide_answer() {
     _decide_answer_record "$rec" "$by" "$free" "$ans" " by voice in talk $voice" "$(jq -nc --arg t "$voice" '{via: "voice", talk: $t}')" "$label"
     return
   fi
-  _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")" "$label"
+  local extra; extra="$(_decide_via_json "$via")"
+  # an answer that went with the recommendation says so, as the recommendation verb records it
+  [ -z "$ifrec" ] || extra="$(jq -c '. + {recommended: true}' <<< "$extra")"
+  _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$extra" "$label" "$ifrec"
 }
 
 # SEVERAL CARDS AT ONCE (defer, drop and answer --recommended take many ids).
@@ -1502,8 +1532,8 @@ _decide_todo_record() { # <record> <by> <outcome json> <" via ..."> <extra-json>
     "$(jq -c --argjson x "$5" '. + $x' <<< "$o")"
 }
 
-_decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json> [option label]
-  local rec="$1" by="$2" free="$3" ans="$4" label="${7:-}" id
+_decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json> [option label] [recommendation it was shown]
+  local rec="$1" by="$2" free="$3" ans="$4" label="${7:-}" ifrec="${8:-}" id
   id="$(jq -r .id <<< "$rec")"
   # All digits is an option number only when that option exists; otherwise
   # it is the answer itself ("2026"). --text says so outright.
@@ -1521,7 +1551,7 @@ _decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" 
     esac
   fi
   local title; title="$(jq -r .title <<< "$rec")"
-  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by$5)" "$6" "$ans" "$label"
+  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by$5)" "$6" "$ans" "$label" "$ifrec"
 }
 
 _decide_drop() {

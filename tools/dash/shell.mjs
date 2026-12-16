@@ -10,7 +10,6 @@ import { cpus, hostname, homedir, loadavg } from 'node:os';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const DONE = new Set(['accepted', 'landed', 'dropped']);
 const DATA_DIR = process.env.XDG_DATA_HOME || join(homedir(), '.local/share');
 const SANDBOX_DIR = join(DATA_DIR, 'cel/sandbox');
 
@@ -90,6 +89,16 @@ export function createShell({ v2, now = () => new Date() }) {
     if (!at) return { n: null, age: null };
     return { n: count(feed), age: Math.max(0, Math.round((nowMs - Date.parse(at)) / 1000)) };
   };
+  // The Backlog's count is the last good read's unfinished items, kept however old that read is: the Backlog screen goes
+  // unavailable past its own stale rule (v2 backlogFeed), but the rail keeps the last count with its age, never ? once read.
+  // Null only when a workspace's backlog was never read. Fresh (every product read) carries no age.
+  const backlogCount = (feed, nowMs) => {
+    const known = feed?.counted;
+    if (!known || known.open == null) return { n: null, age: null };
+    const fresh = Array.isArray(feed.products) && feed.products.every((p) => p.state === 'read');
+    if (fresh || !known.at) return { n: known.open, age: null };
+    return { n: known.open, age: Math.max(0, Math.round((nowMs - Date.parse(known.at)) / 1000)) };
+  };
   const counts = async (ws, nowMs) => {
     const [runs, backlog, decisions] = await Promise.all([
       feedOf(v2, 'runs', ws),
@@ -99,7 +108,7 @@ export function createShell({ v2, now = () => new Date() }) {
     // what a feed is still reading: the rail asks again soon instead of showing it unknown for a whole poll
     const loading = [runs, backlog, decisions].flatMap((f) => f?.loading ?? []);
     const r = reading(runs, (f) => f.runs.filter((x) => x.status !== 'done').length, nowMs);
-    const b = reading(backlog, (f) => f.items.filter((i) => !DONE.has(i.status)).length, nowMs);
+    const b = backlogCount(backlog, nowMs);
     const k = reading(decisions, (f) => (Array.isArray(f.items)
       ? f.items.filter((d) => String(d.group_key ?? '').startsWith('checkpoint-labels:')).length
       : null), nowMs);

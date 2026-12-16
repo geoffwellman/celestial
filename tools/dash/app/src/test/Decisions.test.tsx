@@ -745,7 +745,7 @@ test("R takes the recommendation at once and the next card opens", async () => {
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget#31")
   await user.keyboard("r")
   await waitFor(() => expect(posts).toHaveLength(1))
-  expect(posts[0].body).toEqual({ id: "1001", action: "recommended" })
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 1, label: "Split it", ifRecommended: 1 })
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
   expect(screen.getByText("Answered with the recommendation: widget#31: migration renames a column")).toBeInTheDocument()
 })
@@ -758,7 +758,7 @@ test("a group takes the recommended label for each member; a card with no recomm
   await user.keyboard("r")
   await waitFor(() => expect(posts).toHaveLength(2))
   expect(posts.map((p) => p.body)).toEqual([
-    { id: "1003", action: "answer", option: 1, label: "Upgrade" },
+    { id: "1003", action: "answer", option: 1, label: "Upgrade", ifRecommended: 1 },
     { id: "1004", action: "answer", option: 2, label: "Upgrade" },
   ])
   cleanup()
@@ -929,7 +929,12 @@ test("go with the recommendation on two selected cards: each is answered with it
   await user.click(chosen("rec one"))
   await user.click(within(bar()).getByRole("button", { name: "Go with the recommendation" }))
   await waitFor(() => expect(batches()).toHaveLength(1))
-  expect(batches()[0].body).toEqual({ items: [{ id: "1201", action: "recommended" }, { id: "1202", action: "recommended" }] })
+  expect(batches()[0].body).toEqual({
+    items: [
+      { id: "1201", action: "answer", option: 2, label: "Hold", ifRecommended: 2 },
+      { id: "1202", action: "answer", option: 1, label: "Upgrade", ifRecommended: 1 },
+    ],
+  })
   expect(entries()).toEqual(["no rec"])
 })
 
@@ -947,3 +952,69 @@ test("a selected card with no recommendation makes going with the recommendation
   expect(screen.queryByText("2 selected")).toBeNull()
   expect(batches()).toHaveLength(0)
 })
+
+// The recommendation the owner was shown travels with the answer: a re-ask that moved it since is refused by cel, the
+// card keeps the words cel gave, and it shows the recommendation it has now.
+test("R sends the recommendation it showed; a re-ask since is refused and the card shows what it recommends now", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(within(card()).getByRole("radio", { name: "Split it recommended" })).toBeInTheDocument()
+  feed = decisionsFeed({ items: [{ ...decisionList()[0], recommended: 2 }, ...decisionList().slice(1)] })
+  reply = { status: 409, text: 'the question changed - it recommended option 1, and now recommends option 2 "Merge as it is" - look again and choose' }
+  await user.keyboard("r")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 1, label: "Split it", ifRecommended: 1 })
+  expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: the question changed - it recommended option 1, and now recommends option 2")
+  await waitFor(() => expect(within(card()).getByRole("radio", { name: "Merge as it is recommended" })).toBeInTheDocument())
+  expect(within(card()).queryByRole("radio", { name: "Split it recommended" })).toBeNull()
+})
+
+test("Go with the recommendation from the bar sends what each card showed; a card re-asked since is refused and shows its new recommendation", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({ items: [pick("1401", "rec two", 2), pick("1402", "rec one", 1)] })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  await user.click(chosen("rec two"))
+  await user.click(chosen("rec one"))
+  // rec two is re-asked to recommend Upgrade before the owner clicks
+  feed = decisionsFeed({ items: [pick("1401", "rec two", 1), pick("1402", "rec one", 1)] })
+  batchRefusal = { "1401": 'the question changed - it recommended option 2, and now recommends option 1 "Upgrade" - look again and choose' }
+  await user.click(within(bar()).getByRole("button", { name: "Go with the recommendation" }))
+  await waitFor(() => expect(batches()).toHaveLength(1))
+  expect(batches()[0].body).toEqual({
+    items: [
+      { id: "1401", action: "answer", option: 2, label: "Hold", ifRecommended: 2 },
+      { id: "1402", action: "answer", option: 1, label: "Upgrade", ifRecommended: 1 },
+    ],
+  })
+  expect(await screen.findByText(/rec two: the question changed - it recommended option 2, and now recommends option 1/)).toBeInTheDocument()
+  await waitFor(() => expect(within(card()).getByRole("radio", { name: "Upgrade recommended" })).toBeInTheDocument())
+})
+
+// The server takes at most 100 answers a request, so 101 picked cards go as a batch of 100 and then one; the second waits
+// for the first to land, and the count sent shows meanwhile.
+test("more than 100 picked cards go in batches of 100, with the count sent shown as each batch lands", async () => {
+  const user = userEvent.setup()
+  const titles = Array.from({ length: 101 }, (_, i) => `case ${String(i).padStart(3, "0")}`)
+  feed = decisionsFeed({ items: titles.map((t, i) => pick(`${1500 + i}`, t)) })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const t of titles) await user.click(chosen(t))
+  expect(screen.getByText("101 selected")).toBeInTheDocument()
+  // the second request is held until the test lets it go
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  const { promise: held, resolve: release } = Promise.withResolvers<void>()
+  let decideBulk = 0
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide-bulk" && ++decideBulk === 2) await held
+    return inner(url, init)
+  })
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  expect(await screen.findByText("Put off until tomorrow: 100 of 101 sent")).toBeInTheDocument()
+  expect(batches()).toHaveLength(1)
+  release()
+  await waitFor(() => expect(batches()).toHaveLength(2))
+  expect(batches()[0].body.items).toHaveLength(100)
+  expect(batches()[1].body).toEqual({ items: [{ id: "1600", action: "defer", value: "tomorrow" }] })
+  expect(await screen.findByText("Put off until tomorrow: 101 done")).toBeInTheDocument()
+}, 60000)

@@ -2,7 +2,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { useEffect } from "react"
 import type { Home, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
-import { useDecisions, type Decision } from "../decisions"
+import { type Decision, type DecisionsState } from "../decisions"
 import { plural } from "../format"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import { Backlog } from "./Backlog"
@@ -23,11 +23,10 @@ type Tab = (typeof TABS)[number]["value"]
 const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested" }
 
 // What waits on the owner for this product: its routed cards, and the asks its lead and orchestrator filed.
-function Overview({ row, home }: { row: ProductRow; home: Home }) {
-  const decisions = useDecisions(row.ws)
+function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: DecisionsState }) {
   const backlog = useBacklog(row.ws)
   const key = productKey(row)
-  const waiting = decisions.data?.items?.filter((d: Decision) => !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
+  const waiting = inbox.data?.items?.filter((d: Decision) => d.workspace === row.ws && !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
   const building = backlog.data?.items?.filter((i: Item) => productKey(i) === key && i.status === "building")
   const landable = home.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.review === "APPROVED")
   return (
@@ -47,7 +46,7 @@ function Overview({ row, home }: { row: ProductRow; home: Home }) {
             <p className="meta">Nothing is waiting on you for {row.name}.</p>
           )
         ) : (
-          <p className="meta">{decisions.data?.loading.length ? "Reading decisions." : "Decisions could not be read, so what waits on you is unknown."}</p>
+          <p className="meta">{inbox.data?.loading.length ? "Reading decisions." : "Decisions could not be read, so what waits on you is unknown."}</p>
         )}
       </section>
       <section className="card" aria-labelledby="product-building-h">
@@ -205,7 +204,7 @@ function Settings({ row }: { row: ProductRow }) {
 }
 
 // A product's page: its tabs, each showing only that product's data. The tab is in the URL.
-export function Product({ ws, home }: { ws: string; home: Home | null }) {
+export function Product({ ws, home, inbox }: { ws: string; home: Home | null; inbox: DecisionsState }) {
   const { query } = useLocation()
   const key = query.get("product") ?? ""
   const tab: Tab = TABS.find((t) => t.value === query.get("tab"))?.value ?? "overview"
@@ -266,7 +265,7 @@ export function Product({ ws, home }: { ws: string; home: Home | null }) {
             </TabsTab>
           ))}
         </TabsList>
-        <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} inbox={inbox} />}</TabsPanel>
         <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="pulls">{tab === "pulls" && <PullRequests row={row} home={home} />}</TabsPanel>

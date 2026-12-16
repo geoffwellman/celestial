@@ -130,6 +130,20 @@ export function groupAnswer(entry: Entry, label: string) {
   return { bodies, unsure }
 }
 
+// "Go with the recommendation" for one card, or for each card of a group: the option its lead recommends, named by the label
+// the page shows and sent with the recommendation the page shows (ifRecommended), so cel refuses it once the question has
+// moved on. A group member's own recommendation, when it has one, is checked the same way; a member with none sends no check.
+export function recommendedAnswers(entry: Entry, rec: { n: number; label: string }): { bodies: Answer[]; unsure: Decision[] } {
+  if (entry.members.length === 1) return { bodies: [{ id: entry.lead.id, action: "answer", option: rec.n, label: rec.label, ifRecommended: rec.n }], unsure: [] }
+  const group = groupAnswer(entry, rec.label)
+  const own = new Map(entry.members.map((m) => [m.id, m.recommended]))
+  const bodies = group.bodies.map((b) => {
+    const n = own.get(b.id)
+    return n && b.action === "answer" ? { ...b, ifRecommended: n } : b
+  })
+  return { bodies, unsure: group.unsure }
+}
+
 // What the Inbox counts as waiting on him, in the rail and on its tabs alike: its Asks and its To-dos, each group
 // one entry. Routine notices are not waiting on him, and a card put off is not in the list.
 export function entriesWaiting(items: Decision[]): number {
@@ -258,15 +272,14 @@ export function useDecisions(ws: string): DecisionsState {
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }
 
-// An option goes by its number with the label the page showed for it, which
-// the server checks still sits there. An owner to-do is answered task (made a
-// task of it), not_for_me (`value` the reason) or done.
+// An option goes by its number with the label the page showed for it, which the server checks still sits there. Going
+// with the recommendation sends the recommendation the page showed too (ifRecommended): cel refuses it once the question
+// has moved on. An owner to-do is answered task (made a task of it), not_for_me (`value` the reason) or done.
 export type TodoOutcome = "task" | "not_for_me" | "done"
 export type Answer =
-  | { id: string; action: "answer"; option: number; label: string }
+  | { id: string; action: "answer"; option: number; label: string; ifRecommended?: number }
   | { id: string; action: "answer" | "drop"; value: string }
-  // "go with the recommendation"; or put off until later, tomorrow, next-week, a time or landed:<repo>#<n>
-  | { id: string; action: "recommended" }
+  // put off until later, tomorrow, next-week, a time or landed:<repo>#<n>
   | { id: string; action: "defer"; value: string }
   | { id: string; action: "todo"; outcome: TodoOutcome; value?: string }
 
