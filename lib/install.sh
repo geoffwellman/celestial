@@ -609,13 +609,37 @@ sandbox_image_state() { # -> current | stale | missing | no-docker | none (no Do
     || { printf missing; return 0; }
   if [ "$have" = "$(sha256sum "$df" | cut -d' ' -f1)" ]; then printf current; else printf stale; fi
 }
+# BUILDING IT NEEDS ROOM. The image is about 3 GB, and more while its layers
+# build; on 2026-12-16 it was pruned at 1 GB free and the next update would
+# have built it straight back into a nearly full disk. Below the floor
+# (CEL_BOX_IMAGE_MIN_FREE_GB, 10 when unset; 0 turns the check off) the build
+# is skipped with one warning, the rest of the update goes on, a later update
+# builds it, and doctor says what it needs. Free space is the filesystem
+# holding $HOME, as the box's own floor reads it; one that cannot be read
+# never holds a build back.
+SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT=10
+sandbox_image_room() { # -> 0 when there is room to build it; else 1, saying why
+  local floor free
+  floor="$(cel_box_env IMAGE_MIN_FREE_GB)" || floor=""
+  case "$floor" in '' | *[!0-9]*) floor=$SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT ;; esac
+  [ "$floor" -gt 0 ] || return 0
+  free="$(df -P -B1 "$HOME" 2>/dev/null | awk 'NR==2{print $4}')" || free=""
+  case "$free" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$free" -lt $((floor * 1000000000)) ] || return 0
+  printf '%s GB free, and building it needs %s GB (CEL_BOX_IMAGE_MIN_FREE_GB)' "$((free / 1000000000))" "$floor"
+  return 1
+}
 sandbox_image_ensure() {
-  local state d sum old log rc=0
+  local state d sum old log room rc=0
   state="$(sandbox_image_state)"
   case "$state" in
     none | current) return 0 ;;
     no-docker) c_ok "sandbox image: no usable Docker here - $SANDBOX_BASE_IMAGE not built (only the local-docker provider needs it)"; return 0 ;;
   esac
+  if ! room="$(sandbox_image_room)"; then
+    c_warn "sandbox image: $SANDBOX_BASE_IMAGE not built - $room; $([ "$state" = stale ] && printf 'the previous image stays in use, and ')a later cel update builds it"
+    return 0
+  fi
   d="$(_sandbox_docker)" || return 0
   # shellcheck source=lib/boxguard.sh
   . "${BASH_SOURCE[0]%/*}/boxguard.sh"   # cmd_build_slot

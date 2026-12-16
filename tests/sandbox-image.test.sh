@@ -36,9 +36,9 @@ EOS
   chmod +x "$T/bin/docker"
 }
 
-_si_run() { # <fn> -> output; rc in SI_RC
+_si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GB), 0 (off) unless a test sets it.
   SI_RC=0
-  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" \
+  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_IMAGE_MIN_FREE_GB="${SI_FLOOR:-0}" \
     CEL_BUILD_SLOT_DIR="$T/slot" bash -c '
       set -euo pipefail
       source "$1/lib/install.sh"
@@ -115,6 +115,36 @@ test_sandbox_image_skipped_with_one_note_without_docker() {
   rm -rf "$T"
 }
 
+# A BUILD NEEDS ROOM: below the free-space floor the build is skipped with one
+# warning and no failure (the update goes on), and a later update with room
+# builds it. No box has a petabyte free, so that floor is always above it.
+test_sandbox_image_not_built_below_the_free_space_floor_and_built_by_a_later_update() {
+  _si_fixture
+  SI_FLOOR=1000000 _si_run sandbox_image_ensure
+  assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_contains "$SI_OUT" "cel-sandbox-base:local not built - " || return 1
+  assert_contains "$SI_OUT" "building it needs 1000000 GB (CEL_BOX_IMAGE_MIN_FREE_GB); a later cel update builds it" || return 1
+  assert_eq "$(_si_builds)" 0 || return 1
+  _si_run sandbox_image_ensure
+  assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_eq "$(_si_builds)" 1 || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_image_a_stale_image_below_the_floor_stays_in_use() {
+  _si_fixture
+  _si_run sandbox_image_ensure
+  local before; before="$(cat "$T/image")"
+  printf 'FROM scratch\nLABEL x=3\n' >"$T/root/docker/sandbox-base/Dockerfile"
+  SI_FLOOR=1000000 _si_run sandbox_image_ensure
+  assert_eq "$SI_RC" 0 || return 1
+  assert_contains "$SI_OUT" "the previous image stays in use, and a later cel update builds it" || return 1
+  assert_eq "$(_si_builds)" 1 || return 1
+  assert_eq "$(cat "$T/image")" "$before" || return 1
+  if grep -q '^rmi ' "$T/docker.log"; then echo "removed the image it kept"; return 1; fi
+  rm -rf "$T"
+}
+
 test_sandbox_image_under_the_suite_never_calls_the_box_docker() {
   _si_fixture
   local out
@@ -132,7 +162,7 @@ test_sandbox_image_doctor_line_says_missing_then_current() {
   _si_fixture
   mkdir -p "$T/data"
   local out
-  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" bash -c '
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=0 bash -c '
     set -euo pipefail
     source "$1/lib/doctor.sh"; CEL_ROOT="$2"
     mkdir -p "$CEL_ROOT/systemd"; : >"$CEL_ROOT/systemd/cel-sandbox-proxy.service"
@@ -140,12 +170,26 @@ test_sandbox_image_doctor_line_says_missing_then_current() {
     _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
   assert_contains "$out" "cel-sandbox-base:local missing - run: cel update (builds cel-sandbox-base:local)" || return 1
   _si_run sandbox_image_ensure
-  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" bash -c '
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=0 bash -c '
     set -euo pipefail
     source "$1/lib/doctor.sh"; CEL_ROOT="$2"
     systemctl() { echo inactive; }
     _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
   assert_contains "$out" "cel-sandbox-base:local present and current" || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_image_doctor_says_a_missing_image_needs_room() {
+  _si_fixture
+  mkdir -p "$T/data" "$T/root/systemd"; : >"$T/root/systemd/cel-sandbox-proxy.service"
+  local out
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=1000000 bash -c '
+    set -euo pipefail
+    source "$1/lib/doctor.sh"; CEL_ROOT="$2"
+    systemctl() { echo inactive; }
+    _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
+  assert_contains "$out" "cel-sandbox-base:local missing - not built: " || { printf '%s\n' "$out"; return 1; }
+  assert_contains "$out" "building it needs 1000000 GB (CEL_BOX_IMAGE_MIN_FREE_GB); free space, then run: cel update" || return 1
   rm -rf "$T"
 }
 
