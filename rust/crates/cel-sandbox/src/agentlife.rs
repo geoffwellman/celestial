@@ -4,8 +4,10 @@
 //!
 //! * IDLE STOP: the reaper stops it after `sandbox.idle_stop_min` (5) when
 //!   all of these hold: its runtime is idle at its prompt (the turn state
-//!   its hooks report, with a heartbeat from its inbox wake no older than
-//!   HEARTBEAT_STALE); nothing went through it for that long (no model
+//!   its hooks report, idle or error - an error turn is at its prompt too,
+//!   but a lost-link turn whose wake is still owed (`lost_link_owed`) is
+//!   not, for up to LOST_LINK_HOLD after it ended - with a heartbeat from
+//!   its inbox wake no older than HEARTBEAT_STALE); nothing went through it for that long (no model
 //!   request, mail, attach or exec: `last_active_at`); no `cel sandbox
 //!   attach` and no `cel sandbox exec` runs on this host (each holds the
 //!   sandbox while it runs, by pid and process start time, so one that
