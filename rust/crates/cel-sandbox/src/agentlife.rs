@@ -1489,9 +1489,12 @@ pub struct Mail {
     pub kind: &'static str,
 }
 
-/// Sends a [`Mail`] by the host's `cel inbox`.
+/// Sends a [`Mail`] by the host's `cel inbox`: a process, so it runs off the
+/// async pass, as the other sends there do.
 pub async fn send_mail(m: Mail) -> Result<()> {
-    tell_kind(&m.to, &m.ws, &m.msg, &m.fp, m.kind)
+    tokio::task::spawn_blocking(move || tell_kind(&m.to, &m.ws, &m.msg, &m.fp, m.kind))
+        .await
+        .map_err(|e| Error(e.to_string()))?
 }
 
 /// Wakes the agent whose turn died on the lost link, once for that turn, while
@@ -1531,16 +1534,31 @@ where
         fp: format!("sandbox-lost-link-wake-{id}-{seen}"),
         kind: "status",
     };
-    match send(mail).await {
-        Ok(()) => {
-            let _ = receipt::update(id, |x| {
-                x.life.error_wake_for = seen;
-                Ok(())
-            });
+    // Claimed on the receipt, under its lock, before the mail goes out: a second
+    // caller (the link coming up, or a relay pass) finds the turn claimed and
+    // sends nothing. A send that fails gives the claim back, so the next pass
+    // tries again.
+    let mut claim = None;
+    let _ = receipt::update(id, |x| {
+        if x.life.error_wake_for != seen && x.session.as_ref().is_some_and(|s| s.seen_at == seen) {
+            claim = Some(x.life.error_wake_for);
+            x.life.error_wake_for = seen;
         }
-        Err(e) => eprintln!(
-            "cel sandbox-lifecycle: {id}: its agent was not woken after the lost link: {e}"
-        ),
+        Ok(())
+    });
+    let Some(was) = claim else {
+        return;
+    };
+    if let Err(e) = send(mail).await {
+        eprintln!(
+            "cel sandbox-lifecycle: {id}: its agent was not woken after the lost link, tried again on the next pass: {e}"
+        );
+        let _ = receipt::update(id, |x| {
+            if x.life.error_wake_for == seen {
+                x.life.error_wake_for = was;
+            }
+            Ok(())
+        });
     }
 }
 
@@ -2202,6 +2220,41 @@ mod tests {
         let sent = sent.into_inner();
         assert_eq!(sent.len(), 2, "tried again after the refusal, and not after it landed");
         assert!(!sent[0].1 && sent[1].1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_wake_is_claimed_on_the_receipt_before_it_is_sent_and_a_second_caller_sends_nothing() {
+        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = receipt::tests::tmp_home();
+        running_agent("sbx-claim");
+        let sent = RefCell::new(Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // The turn is recorded while the link is down: no wake yet.
+        rt.block_on(note_turn(
+            "sbx-claim",
+            Some(error_note(N - 120)),
+            N,
+            false,
+            keep(&sent, false),
+        ))
+        .unwrap();
+        assert!(sent.borrow().is_empty());
+        // The first caller (the link coming up) sends the wake: the receipt
+        // already says the turn is claimed when the mail goes out.
+        let claimed_in_send = RefCell::new(None);
+        rt.block_on(wake_for_lost_link_with("sbx-claim", N, true, |m| {
+            *claimed_in_send.borrow_mut() =
+                Some(receipt::load("sbx-claim").unwrap().life.error_wake_for);
+            sent.borrow_mut().push((m, true));
+            std::future::ready(Ok(()))
+        }));
+        assert_eq!(*claimed_in_send.borrow(), Some(N));
+        // The second caller (a relay pass on the same turn) finds it claimed: no mail.
+        rt.block_on(wake_for_lost_link_with("sbx-claim", N, true, keep(&sent, false)));
+        assert_eq!(sent.borrow().len(), 1);
         std::fs::remove_dir_all(d).unwrap();
     }
 }
