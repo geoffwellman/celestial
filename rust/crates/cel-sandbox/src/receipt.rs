@@ -316,8 +316,8 @@ pub struct Life {
     /// (agentlife::wake_for_lost_link_with): one wake per error.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub error_wake_for: u64,
-    /// Lost-link wakes (or the one word to root) in a row, with no working turn
-    /// between (agentlife::lost_link_due). A turn that is not an error clears it.
+    /// Lost-link wakes (or the one word to root) in a row, with no turn that
+    /// ended idle between (agentlife::lost_link_due). Only an idle turn clears it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub error_wakes: u32,
     /// Mail wakes that failed in a row, the last one's time (unix seconds),
