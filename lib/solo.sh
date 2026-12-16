@@ -987,9 +987,17 @@ solo_approvals_json() { # <wsdir> <repo> <pr>
                elif $plain == "approved" and $x.ok then "approved" else "pending" end)}'
 }
 
+# <ref>... answered together. The time of a long list went to doing each ref
+# from the start: its workspace and product lookups, then the forge reads, one
+# ref after another. Now each distinct repo is resolved once; a repo with
+# several refs has its open PRs' views and reviews read in ONE forge query
+# (forge_prefetch_open; the per-PR read answers what that holds not); and the
+# refs are worked eight at a time (CEL_APPROVALS_JOBS). Every answer is still
+# solo_approvals_json's - the one rule - and a ref that fails is `unknown` or
+# `n/a` on its own line, never a drop of the rest.
 cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   local usage="usage: cel pr approvals <repo>#<pr>... [--workspace NAME] [--json]"
-  local workspace="" json=0 ref out all='[]'
+  local workspace="" json=0 ref all
   local -a refs=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1000,13 +1008,62 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     esac
   done
   [ "${#refs[@]}" -gt 0 ] || die "$usage"
+  local jobs="${CEL_APPROVALS_JOBS:-8}" tmp key r i n=0
+  [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || jobs=8
+  tmp="$(mktemp -d)" || die "cel pr approvals: no temporary folder"
+  # Each repo once. A ref names its repo before the #; a bare number names the
+  # product's one repo. A ref whose repo does not resolve, or whose number is
+  # not one, is said as such; the others are still answered.
+  local -A rwsdir=() rrepo=() rcount=() rseen=()
+  local -a keys=()
   for ref in "${refs[@]}"; do
-    # A ref that is not a solo product's PR is said as such; the others are
-    # still answered.
-    out="$(_solo_resolve "$ref" "$workspace" 2>/dev/null && solo_approvals_json "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR")" \
-      || out="$(_solo_approvals_unknown "$ref" "not a pull request of a solo product in this workspace" "" "n/a")"
-    all="$(jq -c --argjson o "$out" '. + [$o]' <<<"$all")"
+    case "$ref" in *#*) key="${ref%%#*}"; n="${ref#*#}" ;; *) key=""; n="$ref" ;; esac
+    keys+=("k:$key")
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    if [ -z "${rseen[k:$key]:-}" ]; then
+      rseen["k:$key"]=1
+      r="$(_solo_resolve "${key:+$key#}1" "$workspace" 2>/dev/null && printf '%s\t%s' "$SOLO_WSDIR" "$SOLO_REPO")" || r=""
+      if [ -n "$r" ]; then rwsdir["k:$key"]="${r%%$'\t'*}"; rrepo["k:$key"]="${r#*$'\t'}"; fi
+    fi
+    [ -z "${rrepo[k:$key]:-}" ] || rcount["${rrepo[k:$key]}"]=$(( ${rcount["${rrepo[k:$key]}"]:-0} + 1 ))
   done
+  # One read of the open PRs for each repo that has several refs, the repos
+  # at once. The yaml and review-policy reads are warmed here too, so the
+  # workers only read what is cached.
+  local pf="$tmp/prefetch" wsd="" rp
+  for ref in "${!rrepo[@]}"; do wsd="${rwsdir[$ref]}"; break; done
+  for rp in "${!rcount[@]}"; do
+    review_extra_entries "$wsd" "$rp" >/dev/null 2>&1 || true
+    [ "${rcount[$rp]}" -ge 2 ] || continue
+    _solo_forge forge_prefetch_open "$wsd" "$rp" "$pf" &
+  done
+  wait
+  [ ! -d "$pf" ] || _FORGE_PREFETCH="$pf"
+  local -a outs=()
+  i=0
+  for ref in "${refs[@]}"; do
+    i=$((i + 1)); key="${keys[$((i - 1))]}"; outs+=("$tmp/$i.json")
+    case "$ref" in *#*) n="${ref#*#}" ;; *) n="$ref" ;; esac
+    (
+      out=""
+      if [ -n "${rrepo[$key]:-}" ] && [[ "$n" =~ ^[0-9]+$ ]]; then
+        out="$(solo_approvals_json "${rwsdir[$key]}" "${rrepo[$key]}" "$n" 2>/dev/null)" || out=""
+      fi
+      if [ -z "$out" ]; then out="$(_solo_approvals_unknown "$ref" "not a pull request of a solo product in this workspace" "" "n/a")"
+      elif ! printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        out="$(_solo_approvals_unknown "$ref" "the answer for $ref could not be read")"
+      fi
+      printf '%s' "$out" > "$tmp/$i.json"
+    ) &
+    [ "$(jobs -rp | wc -l)" -lt "$jobs" ] || wait -n || true
+  done
+  wait
+  for ((i = 1; i <= ${#refs[@]}; i++)); do
+    [ -s "$tmp/$i.json" ] || _solo_approvals_unknown "${refs[$((i - 1))]}" "the answer for ${refs[$((i - 1))]} could not be read" > "$tmp/$i.json"
+  done
+  all="$(jq -sc . "${outs[@]}")"
+  unset _FORGE_PREFETCH
+  rm -rf -- "$tmp"
   if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   printf '%s' "$all" | jq -r '.[] | "\(.ref)\(if .head then " at " + .head[0:12] else "" end): \(.state)\(if .reason then " - " + .reason else "" end)",
     (.reviewers[] | "  \(.alias)\(if .focus then " (" + (if .kind == "qa" then "qa " else "" end) + .focus + ")" else "" end)  \(.state)  \(if .required then "required: " else "advisory: " end)\(.why)")'
