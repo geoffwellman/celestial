@@ -1,8 +1,8 @@
 @layer ui-sdk;
 @import "@ui-sdk/core/web.css";
 
-/* THE THEME: the mock's palette, type and spacing on UI SDK's tokens. Dark is the default; a light scheme
-   (prefers-color-scheme: light) keeps the same layout in a palette that passes the same contrast checks. */
+/* THE THEME: the mock's palette, type and spacing on UI SDK's tokens. Dark is the default whatever the browser prefers;
+   the light scheme (html[data-scheme="light"], chosen in the top bar) keeps the same layout in a palette that passes the same contrast checks. */
 :root {
   color-scheme: dark;
   --ui-background: #0f1115;
@@ -36,29 +36,27 @@
   --side: 14.5rem;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --ui-background: #f6f7f9;
-    --ui-foreground: #14171d;
-    --ui-muted: #e9ecf1;
-    --ui-muted-foreground: #566070;
-    --ui-border: #d5dae2;
-    --ui-input: #7a8494;
-    --ui-primary: #2f55d4;
-    --ui-primary-foreground: #ffffff;
-    --ui-destructive: #b42a2a;
-    --ui-ring: #2f55d4;
-    --ui-ring-border: #566070;
-    --rail: #eceef2;
-    --panel: #ffffff;
-    --panel2: #f0f2f5;
-    --accent: #2f55d4;
-    --ok: #126b40;
-    --warn: #7a5a00;
-    --bad: #b42a2a;
-    --info: #186a85;
-  }
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --ui-background: #f6f7f9;
+  --ui-foreground: #14171d;
+  --ui-muted: #e9ecf1;
+  --ui-muted-foreground: #566070;
+  --ui-border: #d5dae2;
+  --ui-input: #7a8494;
+  --ui-primary: #2f55d4;
+  --ui-primary-foreground: #ffffff;
+  --ui-destructive: #b42a2a;
+  --ui-ring: #2f55d4;
+  --ui-ring-border: #566070;
+  --rail: #eceef2;
+  --panel: #ffffff;
+  --panel2: #f0f2f5;
+  --accent: #2f55d4;
+  --ok: #126b40;
+  --warn: #7a5a00;
+  --bad: #b42a2a;
+  --info: #186a85;
 }
 
 * {

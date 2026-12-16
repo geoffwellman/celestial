@@ -169,11 +169,14 @@ const main = async () => {
       await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     };
+    // the scheme is the app's own stored choice (dark unless light was picked), read at boot: load the app once so the origin holds it
+    await send('Page.navigate', { url: base + '/' });
+    await until(`document.querySelector('.top')`);
     for (const v of VIEWS) {
       if (ONLY && !ONLY.includes(v.view)) continue;
       for (const scheme of ['light', 'dark']) {
         await fit(v.height ?? 1000, v.width ?? WIDTH);
-        await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+        await ev(`localStorage.setItem('cel-dash-scheme', '${scheme}')`);
         await send('Page.navigate', { url: base + v.path });
         if (!(await until(v.ready))) { out.views.push({ view: v.view, scheme, error: 'never drawn' }); continue; }
         if (v.open) {

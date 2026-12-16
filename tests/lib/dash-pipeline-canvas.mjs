@@ -85,12 +85,12 @@ const main = async () => {
     out.fits = await ev(`(() => { const s = document.querySelector('.cv-scroll'); return s.scrollWidth <= s.clientWidth || s.scrollWidth + ' wide in ' + s.clientWidth; })()`);
     out.contrast = {};
     for (const scheme of ['light', 'dark']) {
-      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await ev(`document.documentElement.dataset.scheme = '${scheme}'`);
       await sleep(300);
       out.contrast[scheme] = await contrast();
       await shot(`canvas-${scheme}.png`);
     }
-    await send('Emulation.setEmulatedMedia', { features: [] });
+    await ev(`document.documentElement.dataset.scheme = 'dark'`);
     if (edit) {
       const rule = chip('steps.review.next[0]');
       await ev(`${rule}.focus()`);

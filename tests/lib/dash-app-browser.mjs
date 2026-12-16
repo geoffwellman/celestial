@@ -77,12 +77,12 @@ const main = async () => {
     out.current = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
     out.inboxCount = await ev(`[...document.querySelectorAll('[aria-label=Screens] a')].find((a) => a.textContent.startsWith('Inbox')).querySelector('.count').textContent`);
     for (const scheme of ['light', 'dark']) {
-      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await ev(`document.documentElement.dataset.scheme = '${scheme}'`);
       await sleep(300);
       out[scheme] = await ev('getComputedStyle(document.body).backgroundColor');
       await shot(`app-home-${scheme}.png`);
     }
-    await send('Emulation.setEmulatedMedia', { features: [] });
+    await ev(`document.documentElement.dataset.scheme = 'dark'`);
 
     // the rail from the keyboard: Skip, the search, then the pages; the arrows move along them; Enter opens one
     await step('Tab');
@@ -123,11 +123,11 @@ const main = async () => {
     const cardTitle = () => ev(`document.querySelector('section[aria-label="Selected decision"] h2').textContent`);
     const schemes = async (name, full = false) => {
       for (const scheme of ['light', 'dark']) {
-        await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+        await ev(`document.documentElement.dataset.scheme = '${scheme}'`);
         await sleep(300);
         await shot(`app-${name}-${scheme}.png`, full);
       }
-      await send('Emulation.setEmulatedMedia', { features: [] });
+      await ev(`document.documentElement.dataset.scheme = 'dark'`);
     };
     const dec = { loaded: await until(`document.querySelector('[role=listbox] [role=option]')`) };
     dec.entries = await ev(`[...document.querySelectorAll('[role=listbox] [role=option] .title')].map((e) => e.textContent)`);
