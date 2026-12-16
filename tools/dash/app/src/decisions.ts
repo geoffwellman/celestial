@@ -150,6 +150,23 @@ export function recommendedAnswers(entry: Entry, rec: { n: number; label: string
   return { bodies, unsure }
 }
 
+// Why R leaves a group unanswered, each cause counted: a member with no option of that label, one with it more than once,
+// one whose own recommendation is another option. "" when nothing is unsure.
+export function recommendRefusal(entry: Entry, rec: { label: string }, unsure: Decision[]): string {
+  const of = entry.members.length
+  const count = (m: Decision) => m.options.filter((o) => o.label === rec.label).length
+  const none = unsure.filter((m) => count(m) === 0).length
+  const several = unsure.filter((m) => count(m) > 1).length
+  const another = unsure.length - none - several
+  const has = (n: number) => (n === 1 ? "has" : "have")
+  const parts = [
+    none ? `${none} of ${of} ${has(none)} no option "${rec.label}"` : "",
+    several ? `${several} of ${of} ${has(several)} it more than once` : "",
+    another ? `${another} of ${of} ${another === 1 ? "recommends" : "recommend"} another option` : "",
+  ].filter(Boolean)
+  return parts.length ? `Not answered together: ${parts.join("; ")} - answer them one by one.` : ""
+}
+
 // What the Inbox counts as waiting on him, in the rail and on its tabs alike: its Asks and its To-dos, each group
 // one entry. Routine notices are not waiting on him, and a card put off is not in the list.
 export function entriesWaiting(items: Decision[]): number {

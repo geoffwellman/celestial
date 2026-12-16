@@ -790,12 +790,12 @@ test("R on a group whose member recommends another option answers none of it: th
   await open()
   await user.keyboard("j")
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("react 20 upgrade")
-  expect(screen.queryByText(/recommends another option - answer them one by one/)).toBeNull()
+  expect(screen.queryByText(/answer them one by one/)).toBeNull()
   await user.keyboard("r")
   await new Promise((r) => setTimeout(r, 300))
   expect(posts).toHaveLength(0)
   // and the card says why, in one line, instead of doing nothing
-  expect(within(card()).getByText("A card in this group recommends another option - answer them one by one.")).toBeInTheDocument()
+  expect(within(card()).getByText("Not answered together: 1 of 2 recommends another option - answer them one by one.")).toBeInTheDocument()
   cleanup()
   // a member recommending the same option is answered with its own check
   feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 2 } : d)) })
@@ -807,6 +807,41 @@ test("R on a group whose member recommends another option answers none of it: th
     { id: "1003", action: "answer", option: 1, label: "Upgrade", ifRecommended: 1 },
     { id: "1004", action: "answer", option: 2, label: "Upgrade", ifRecommended: 2 },
   ])
+})
+
+// The reason names what each member that held R back has: a member with the label twice is not "no option with it".
+test("R's refusal names each cause: a member with the recommended label twice, and one with none", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({
+    items: decisionList().map((d) => (d.id === "1004" ? { ...d, options: [{ label: "Upgrade" }, { label: "Upgrade" }], recommended: 1 } : d)),
+  })
+  await open()
+  await user.keyboard("j")
+  await user.keyboard("r")
+  await new Promise((r) => setTimeout(r, 300))
+  expect(posts).toHaveLength(0)
+  expect(within(card()).getByText("Not answered together: 1 of 2 has it more than once - answer them one by one.")).toBeInTheDocument()
+  cleanup()
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, options: [{ label: "Hold" }, { label: "Wait" }] } : d)) })
+  await open()
+  await user.keyboard("j")
+  await user.keyboard("r")
+  await new Promise((r) => setTimeout(r, 300))
+  expect(posts).toHaveLength(0)
+  expect(within(card()).getByText('Not answered together: 1 of 2 has no option "Upgrade" - answer them one by one.')).toBeInTheDocument()
+})
+
+test("R's refusal goes when the group changes under it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 1 } : d)) })
+  await open()
+  await user.keyboard("j")
+  await user.keyboard("r")
+  expect(await within(card()).findByText(/Not answered together/)).toBeInTheDocument()
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 2 } : d)) })
+  await act(() => vi.advanceTimersByTimeAsync(9000))
+  await waitFor(() => expect(within(card()).queryByText(/Not answered together/)).toBeNull())
 })
 
 test("1 to 9 answer with that option at once; a number with no option does nothing", async () => {
@@ -1000,7 +1035,7 @@ test("Select several: a group whose member recommends another option is refused 
   await user.click(chosen("widget: react 20 upgrade"))
   expect(within(bar()).getByRole("button", { name: "Go with the recommendation" })).toBeDisabled()
   expect(
-    screen.getByText("1 selected group has a card in it that recommends another option, or has no option with the recommended label."),
+    screen.getByText("1 selected group has a card in it that recommends another option, has no option with the recommended label, or has it more than once."),
   ).toBeInTheDocument()
 })
 

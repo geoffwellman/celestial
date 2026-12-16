@@ -26,6 +26,7 @@ import {
   happenedOf,
   noticeLabel,
   productOf,
+  recommendRefusal,
   recommendedAnswers,
   send,
   sendBatch,
@@ -137,8 +138,10 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   const unsure = grouped ? grouped.unsure : []
   const missing = choice ? unsure.filter((m) => !m.options.some((o) => o.label === choice.label)).length : 0
   const of = entry.members.length
-  // why R did nothing on this group, until the next try
+  // why R did nothing on this group, until the next try or until the group changes under it
   const [refused, setRefused] = useState("")
+  const membersKey = entry.members.map((m) => `${m.id}:${m.recommended ?? ""}:${m.options.map((o) => o.label).join("|")}`).join(",")
+  useEffect(() => setRefused(""), [membersKey])
   const why = [
     missing ? `${missing} of ${of} asks ${missing === 1 ? "has" : "have"} no option "${choice?.label}"` : "",
     unsure.length - missing ? `${unsure.length - missing} of ${of} ${unsure.length - missing === 1 ? "has" : "have"} it more than once` : "",
@@ -166,12 +169,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
       return answer(entry, r.bodies, "Answered with the recommendation")
     }
     // the group stays put, and the card says why instead of doing nothing
-    const another = r.unsure.some((m) => m.recommended && m.options[m.recommended - 1]?.label !== rec.label)
-    setRefused(
-      another
-        ? "A card in this group recommends another option - answer them one by one."
-        : "A card in this group has no option with the recommended label - answer them one by one.",
-    )
+    setRefused(recommendRefusal(entry, rec, r.unsure))
   }
   // 1-9 answer at once with that option
   const pickNumber = (n: number) => {
@@ -603,7 +601,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       ? `${noRecommendation} selected ${noRecommendation === 1 ? "card has" : "cards have"} no recommendation, so going with the recommendation is unavailable for the selection.`
       : "",
     unsureRecommendation
-      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "group has" : "groups have"} a card in it that recommends another option, or has no option with the recommended label.`
+      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "group has" : "groups have"} a card in it that recommends another option, has no option with the recommended label, or has it more than once.`
       : "",
   ].filter(Boolean)
   // the picked cards go in requests of at most BATCH_MAX answers each (the server's limit; a group's members count), one after
