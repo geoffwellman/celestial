@@ -51,14 +51,23 @@ function wakeNote(state: string): void {
 // Report only state observed by the runtime, never guessed from screen text.
 // In a sandbox it is reported too: the relay brings it up, and the sandbox
 // lifecycle stops only a runtime idle at its prompt (docs/sandboxes.md).
-function rexNote(state, ctx): void {
+function rexNote(state, ctx, error = ""): void {
   if (process.env.CEL_SESSION_BACKEND !== "rex" && !SANDBOX) return;
   try {
     const native = ctx?.sessionManager?.getSessionFile?.() || "";
-    execFileSync(celBin(), ["agent", "note", String(process.pid), state, native], {
-      timeout: 3000, stdio: "ignore",
-    });
+    const args = ["agent", "note", String(process.pid), state, native];
+    if (error) args.push(error);
+    execFileSync(celBin(), args, { timeout: 3000, stdio: "ignore" });
   } catch { /* status observation must not break the runtime or inbox */ }
+}
+// The error a turn ended on, or "": the last assistant message's stop reason
+// is pi's "error", and its message says what failed. A sandbox reports it as
+// its turn's state, so the host can tell a lost link from a turn that finished.
+function turnError(e): string {
+  const msgs = Array.isArray(e?.messages) ? e.messages : [];
+  const last = msgs.findLast((m) => m && m.role === "assistant");
+  if (!last || last.stopReason !== "error") return "";
+  return String(last.errorMessage || "the turn ended on an error");
 }
 // CEL_INBOX_WS/CEL_INBOX_ME are exported by `cel agent start` for core and orchestrators;
 // CEL_WORKSPACE is a directory, so it is never passed as a mailbox name.
@@ -478,8 +487,11 @@ export default function celestialInbox(pi): void {
   // records, and that note can miss its 3s (a loaded box) - the reviewer
   // then never publishes its capability and is never retired. This turn's
   // note has just recorded it.
-  onMain("agent_end", (_e, ctx) => {
-    lastCtx = ctx; nativeTurnActive = false; rexNote("idle", ctx); waking = false;
+  onMain("agent_end", (e, ctx) => {
+    lastCtx = ctx; nativeTurnActive = false;
+    const failed = turnError(e);
+    if (SANDBOX && failed) rexNote("error", ctx, failed); else rexNote("idle", ctx);
+    waking = false;
     if (!shutDown) ensureWatcher(ctx);
     if (!shutDown && !reviewerRetirement) startRetirement(ctx);
     if (owed && lastCtx) scheduleWake(lastCtx);

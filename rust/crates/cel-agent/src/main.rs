@@ -31,7 +31,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage (inside a sandbox):
   cel inbox read|watch|wait|count|send ...
-  cel agent note <pid> <state> <native-session>
+  cel agent note <pid> <state> <native-session> [error message]
   cel agent wake <pid> <watching|deaf|off>
   cel hooks write <runtime>
   cel version [--json]";
@@ -218,23 +218,29 @@ fn wake(pid: &str, state: &str) -> i32 {
     }
 }
 
-/// `cel agent note <pid> <state> <native-session>`: the turn state a
-/// runtime hook reports, written whole (a temporary file renamed over it).
+/// `cel agent note <pid> <state> <native-session>`: the turn state a runtime
+/// hook reports, written whole (a temporary file renamed over it). An `error`
+/// turn - one that ended on an error - also takes its message:
+/// `cel agent note <pid> error <native-session> <message>`.
 fn sessions(args: &[String]) -> i32 {
     if let [verb, pid, state] = args {
         if verb == "wake" {
             return wake(pid, state);
         }
     }
-    let [verb, pid, state, native] = args else {
-        if args.first().map(String::as_str) == Some("note") {
-            return die("agent note: pid state native-session");
+    let (verb, pid, state, native, error) = match args {
+        [verb, pid, state, native] => (verb, pid, state, native, None),
+        [verb, pid, state, native, msg] => (verb, pid, state, native, Some(msg)),
+        _ => {
+            if args.first().map(String::as_str) == Some("note") {
+                return die("agent note: pid state native-session [error message]");
+            }
+            if args.first().map(String::as_str) == Some("wake") {
+                return die("agent wake: pid watching|deaf|off");
+            }
+            eprintln!("{USAGE}");
+            return 2;
         }
-        if args.first().map(String::as_str) == Some("wake") {
-            return die("agent wake: pid watching|deaf|off");
-        }
-        eprintln!("{USAGE}");
-        return 2;
     };
     if verb != "note" {
         eprintln!("{USAGE}");
@@ -243,9 +249,22 @@ fn sessions(args: &[String]) -> i32 {
     let Ok(pid) = pid.parse::<u32>() else {
         return 1;
     };
-    if !matches!(state.as_str(), "idle" | "working" | "blocked") {
+    if !matches!(state.as_str(), "idle" | "working" | "blocked" | "error") {
         return 1;
     }
+    // Only an error turn says what went wrong, and it must say it.
+    let error = match (state.as_str(), error) {
+        ("error", Some(msg)) => match error_text(msg) {
+            Some(text) => Some(text),
+            None => return 1,
+        },
+        ("error", None) => return 1,
+        (_, Some(_)) => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+        (_, None) => None,
+    };
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -258,6 +277,9 @@ fn sessions(args: &[String]) -> i32 {
     if !native.is_empty() {
         v.set("agent_session", Value::str(native));
     }
+    if let Some(text) = &error {
+        v.set("agent_error", Value::str(text));
+    }
     let dir = root().join("state");
     let f = dir.join("session.json");
     let tmp = dir.join(format!(".session.{}.tmp", std::process::id()));
@@ -269,6 +291,19 @@ fn sessions(args: &[String]) -> i32 {
         return 1;
     }
     0
+}
+
+/// The longest error message kept, in characters; a longer one is cut.
+const ERROR_MAX: usize = 300;
+
+/// A turn's error message as kept: its words on one line, cut to
+/// [`ERROR_MAX`] characters. None when it says nothing.
+fn error_text(msg: &str) -> Option<String> {
+    let one = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.is_empty() {
+        return None;
+    }
+    Some(one.chars().take(ERROR_MAX).collect())
 }
 
 /// `relay-in --dir D --ws W <batch-file>` (mail coming down: the batch is
@@ -508,6 +543,18 @@ mod tests {
         );
         let e = super::relay_root(Some("cel".into())).unwrap_err();
         assert!(e.contains("absolute"), "{e}");
+    }
+
+    #[test]
+    fn an_error_turn_keeps_its_message_on_one_line_and_cut_to_the_limit() {
+        use super::{error_text, ERROR_MAX};
+        assert_eq!(
+            error_text("  Connection\n\terror.  ").as_deref(),
+            Some("Connection error.")
+        );
+        assert_eq!(error_text(" \n\t "), None);
+        let long = "x".repeat(ERROR_MAX + 50);
+        assert_eq!(error_text(&long).unwrap().chars().count(), ERROR_MAX);
     }
 
     #[test]

@@ -185,6 +185,7 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
     );
     st.opened += 1;
     set(id, st, "up", None);
+    crate::agentlife::wake_for_lost_link(id, st.since);
     let addr = proxy_addr();
     // Streams a second past which the sandbox is flooding the host (Opens).
     let limit: u32 = std::env::var("CEL_SANDBOX_LINK_OPENS_PER_SEC")

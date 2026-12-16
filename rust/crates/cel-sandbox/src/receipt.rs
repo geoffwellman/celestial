@@ -312,6 +312,10 @@ pub struct Life {
     /// mail wakes it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woke_for: Option<String>,
+    /// The `seen_at` of the error turn a lost-link wake was sent for
+    /// (agentlife::wake_for_lost_link): one wake per error.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub error_wake_for: u64,
     /// Mail wakes that failed in a row, the last one's time (unix seconds),
     /// and whether root was told; all cleared by a wake that works.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -488,13 +492,30 @@ pub struct Wake {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SessionNote {
-    /// idle, working or blocked.
+    /// idle, working, blocked, or error (its turn ended on an error).
     pub agent_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
     /// When the hook reported it (unix seconds, the sandbox's clock).
     #[serde(default)]
     pub ts: u64,
+    /// The message of an error turn: what ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// When the relay first brought this turn up (unix seconds, this host's
+    /// clock): since when an error has stood.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seen_at: u64,
+}
+
+impl SessionNote {
+    /// The same turn report: what the sandbox said, not when this host saw it.
+    pub fn same_turn(&self, other: &SessionNote) -> bool {
+        self.agent_status == other.agent_status
+            && self.agent_session == other.agent_session
+            && self.ts == other.ts
+            && self.error == other.error
+    }
 }
 
 pub fn path(id: &str) -> PathBuf {

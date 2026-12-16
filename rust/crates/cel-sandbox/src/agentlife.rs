@@ -1430,6 +1430,73 @@ pub fn ready(r: &Receipt) -> bool {
     res.ready_ms == 0 && beat && link
 }
 
+/// What a connection failure says in a turn's error: the link, not the
+/// provider, failed before any answer came back.
+const LINK_ERRORS: [&str; 8] = [
+    "connection error",
+    "fetch failed",
+    "econnrefused",
+    "econnreset",
+    "etimedout",
+    "connection refused",
+    "connection reset",
+    "socket hang up",
+];
+
+/// Does a turn's error message say its connection failed (the link was lost)?
+pub fn is_connection_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    LINK_ERRORS.iter().any(|k| m.contains(k))
+}
+
+/// The `seen_at` of the error turn that a link coming up at `link_up` wakes
+/// its agent for: an agent sandbox whose turn ended on a lost connection,
+/// first seen before this link came up, and not yet woken for. None when
+/// there is nothing to wake for.
+pub fn lost_link_wake(r: &Receipt, link_up: u64) -> Option<u64> {
+    if !is_agent(r) || r.state != State::Running {
+        return None;
+    }
+    let s = r.session.as_ref()?;
+    let lost = s.agent_status == "error" && s.error.as_deref().is_some_and(is_connection_error);
+    let due = lost && s.seen_at > 0 && link_up > s.seen_at && r.life.error_wake_for != s.seen_at;
+    due.then_some(s.seen_at)
+}
+
+/// A link that came up at `link_up` wakes the agent whose turn died on the
+/// lost link, once for that error: mail that the relay carries down and the
+/// agent's inbox wake delivers, which carries the turn on. A turn that ended
+/// some other way is never woken.
+pub fn wake_for_lost_link(id: &str, link_up: u64) {
+    let Ok(r) = receipt::load(id) else {
+        return;
+    };
+    let (Some(seen), Some(to)) = (lost_link_wake(&r, link_up), r.agent.as_deref()) else {
+        return;
+    };
+    let said = r
+        .session
+        .as_ref()
+        .and_then(|s| s.error.as_deref())
+        .unwrap_or_default();
+    let msg = format!(
+        "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
+        util::rfc3339_of(seen)
+    );
+    let fp = format!("sandbox-lost-link-wake-{id}-{seen}");
+    match tell_kind(to, &r.workspace, &msg, &fp, "status") {
+        Ok(()) => {
+            let _ = receipt::update(id, |x| {
+                x.life.error_wake_for = seen;
+                Ok(())
+            });
+        }
+        Err(e) => eprintln!(
+            "cel sandbox-lifecycle: {id}: its agent was not woken after the lost link: {e}"
+        ),
+    }
+}
+
 /// Mail waits for an agent the owner stopped: root is told how the owner
 /// resumes it, once for that stop (`life.stop_mail_told`). Mail never
 /// resumes it - whoever it says it is from: `--from` and `--kind` are any
@@ -1596,6 +1663,8 @@ mod tests {
             agent_status: "idle".into(),
             agent_session: None,
             ts: N - 600,
+            error: None,
+            seen_at: 0,
         });
         r
     }
@@ -1890,5 +1959,62 @@ mod tests {
             let e = rt.block_on(wake(&r.id, "mail")).unwrap_err();
             assert!(e.0.contains("until the owner resumes it"), "{e}");
         });
+    }
+
+    /// A running agent sandbox whose turn ended on `msg`, first seen at N.
+    fn errored(msg: &str) -> Receipt {
+        let mut r = idle_box();
+        r.session = Some(SessionNote {
+            agent_status: "error".into(),
+            agent_session: None,
+            ts: N - 20,
+            error: Some(msg.into()),
+            seen_at: N,
+        });
+        r
+    }
+
+    #[test]
+    fn a_connection_error_is_a_lost_link_and_nothing_else_is() {
+        assert!(is_connection_error("Connection error."));
+        assert!(is_connection_error("fetch failed"));
+        assert!(is_connection_error("connect ECONNREFUSED 127.0.0.1:8318"));
+        assert!(is_connection_error("read ECONNRESET"));
+        assert!(!is_connection_error("401 invalid api key"));
+        assert!(!is_connection_error("429 rate limit reached"));
+        assert!(!is_connection_error("the context window overflowed"));
+        assert!(!is_connection_error(""));
+    }
+
+    #[test]
+    fn a_link_back_after_its_turn_died_on_it_wakes_the_agent_once() {
+        let r = errored("Connection error.");
+        assert_eq!(lost_link_wake(&r, N + 60), Some(N));
+        // A link that was already up when the error was seen says nothing about it.
+        assert_eq!(lost_link_wake(&r, N - 5), None);
+        let mut woke = r;
+        woke.life.error_wake_for = N;
+        assert_eq!(lost_link_wake(&woke, N + 60), None);
+    }
+
+    #[test]
+    fn a_turn_that_did_not_die_on_the_link_is_never_woken() {
+        assert_eq!(
+            lost_link_wake(&errored("401 invalid api key"), N + 60),
+            None
+        );
+        let mut idle = errored("Connection error.");
+        idle.session.as_mut().unwrap().agent_status = "idle".into();
+        assert_eq!(lost_link_wake(&idle, N + 60), None);
+        let mut job = errored("Connection error.");
+        job.purpose = "job".into();
+        assert_eq!(lost_link_wake(&job, N + 60), None);
+        let mut stopped = errored("Connection error.");
+        stopped.state = State::Stopped;
+        assert_eq!(lost_link_wake(&stopped, N + 60), None);
+        // When the error was seen is unknown: no order to prove, so no wake.
+        let mut unseen = errored("Connection error.");
+        unseen.session.as_mut().unwrap().seen_at = 0;
+        assert_eq!(lost_link_wake(&unseen, N + 60), None);
     }
 }

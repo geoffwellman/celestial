@@ -78,6 +78,20 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
       rows="$(jq --argjson r "$row" '. + [$r]' <<<"$rows")"
     fi
   done
+  # A sandboxed agent's Rex window carries only its launch state: the turn its
+  # runtime reports is in the sandbox's receipt (the relay brings it in). Read
+  # it there, so a turn that ended on an error shows as one, with its message
+  # and since when, and never as working.
+  if jq -e 'any(.[]; (.sandbox // "") != "")' <<<"$rows" >/dev/null; then
+    local sboxes
+    sboxes="$("$CEL_ROOT/bin/cel" sandbox list --all)" || return 1
+    rows="$(jq -c --argjson s "$sboxes" 'map(. as $row
+      | ([$s[] | select(.id == $row.sandbox and .state == "running" and .session != null) | .session][0]) as $t
+      | if (.sandbox // "") == "" or $t == null then $row
+        else $row + {agent_status: $t.agent_status}
+          + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.seen_at // 0)}} else {} end)
+        end)' <<<"$rows")" || return 1
+  fi
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
@@ -2945,7 +2959,7 @@ cmd_sessions() {
       esac ;;
     --json) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;;
     owed) shift; _rex_owed_cmd "$@" ;;
-    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' -r ;;
+    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (if (.agent_error | type) == "object" then "error since \(.agent_error.since | todate): \(.agent_error.message | gsub("[\\t\\n\\r]"; " "))" else (.agent_status // "unknown") end), .pane_id ] | @tsv' -r ;;
     *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;
   esac
 }
