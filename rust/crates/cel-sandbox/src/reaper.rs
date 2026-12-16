@@ -1221,38 +1221,19 @@ pub(crate) mod tests {
     /// fetched, when they are in the host checkout.
     #[test]
     fn a_record_the_race_wrote_over_is_repaired_once_as_the_hosts_stop() {
-        with_fake(|d, rt| {
-            let shapes = [
-                (
-                    "sbx-s5",
-                    "stopped while idle: its runtime idle at its prompt, nothing through it for 13 minutes (by cel)",
-                    false,
-                ),
-                (
-                    "sbx-s6",
-                    "stopped by cel sandbox stop (by widget)",
-                    true,
-                ),
-            ];
-            for (id, note, with_repo) in shapes {
+        let shapes = [
+            (
+                "sbx-s5",
+                "stopped while idle: its runtime idle at its prompt, nothing through it for 13 minutes",
+                false,
+            ),
+            ("sbx-s6", "stopped by cel sandbox stop", true),
+        ];
+        for (id, note, with_repo) in shapes {
+            with_fake(|d, rt| {
                 let (p, pid, r) = fake_agent(rt, id, false);
                 rt.block_on(p.stop(&pid)).unwrap();
-                let mut x = r.clone();
-                x.state = State::Stopped;
-                x.note = Some(note.into());
-                x.life.stopped_by = "owner".into();
-                x.life.stopped_at = r.created_at;
-                x.life.provider_stop = Some(ProviderStop {
-                    by: "fake".into(),
-                    at: r.created_at,
-                });
-                x.life.saved = Some(Saved {
-                    at: r.created_at,
-                    error: Some(
-                        "stopped by fake itself: nothing was saved before it stopped".into(),
-                    ),
-                    ..Saved::default()
-                });
+                let mut x = raced(&r, note);
                 if with_repo {
                     x.life.host_repo = Some(host_checkout(d, id).display().to_string());
                 }
@@ -1285,7 +1266,200 @@ pub(crate) mod tests {
                     once,
                     "a second pass changes nothing"
                 );
+            });
+        }
+    }
+
+    /// Each host note the pre-b150 host wrote over a race's record is put
+    /// right, all in one pass, and the host is said to have stopped each.
+    #[test]
+    fn each_host_note_the_race_left_is_put_right_in_one_pass() {
+        let notes = [
+            "stopped by cel sandbox stop",
+            "stopped by cel sandbox stop; its work is not all saved (branch work)",
+            "stopped by stop --all",
+            "stopped while idle",
+            "stopped while idle: its runtime idle at its prompt, nothing through it for 13 minutes",
+            "stopped at its cap: USD 2.00 of 2.00",
+            "stopped at its maximum lifetime of 3 days; kept, never destroyed for it",
+        ];
+        with_fake(|_, rt| {
+            let mut ids = Vec::new();
+            for (n, note) in notes.iter().enumerate() {
+                let id = format!("sbx-n{n}");
+                let (p, pid, r) = fake_agent(rt, &id, false);
+                rt.block_on(p.stop(&pid)).unwrap();
+                let x = raced(&r, note);
+                receipt::update(&id, |y| {
+                    *y = x.clone();
+                    Ok(())
+                })
+                .unwrap();
+                ids.push(id);
+            }
+            rt.block_on(pass(&Opts {
+                owner: None,
+                only: None,
+            }));
+            for (id, note) in ids.iter().zip(notes) {
+                let x = receipt::load(id).unwrap();
+                assert!(x.life.provider_stop.is_none(), "{note}: {x:?}");
+                assert_eq!(x.life.stopped_by, "host", "{note}: {x:?}");
             }
         });
+    }
+
+    /// An owner's stop at the dashboard that reaches its end of life stays his:
+    /// the expiry keeps it, and no pass puts a host's note over it or makes it
+    /// cel's, however many passes run.
+    #[test]
+    fn a_dashboard_stop_that_reaches_its_end_of_life_stays_the_owners_over_two_passes() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-d1", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            let stopped = record_provider_stop(&r.id, "fake", &i, util::now(), false)
+                .unwrap()
+                .expect("the dashboard's stop is recorded");
+            receipt::update(&r.id, |x| {
+                x.expires_at = 1;
+                Ok(())
+            })
+            .unwrap();
+            reap(rt, &r.id);
+            reap(rt, &r.id);
+            let x = receipt::load(&r.id).unwrap();
+            assert!(agentlife::owner_stopped(&x), "{x:?}");
+            assert!(x.life.provider_stop.is_some(), "{x:?}");
+            assert_eq!(x.life.stopped_by, "owner", "{x:?}");
+            assert_eq!(x.note, stopped.note, "{x:?}");
+        });
+    }
+
+    /// A dashboard stop whose note another write rewrote is no race's: the
+    /// note is not one the race left, so no pass puts it right.
+    #[test]
+    fn a_provider_stop_whose_note_another_write_rewrote_is_not_repaired() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-d2", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            record_provider_stop(&r.id, "fake", &i, util::now(), false).unwrap();
+            receipt::update(&r.id, |x| {
+                x.note = Some("stopped for a test (by widget)".into());
+                Ok(())
+            })
+            .unwrap();
+            reap(rt, &r.id);
+            let x = receipt::load(&r.id).unwrap();
+            assert!(agentlife::owner_stopped(&x), "{x:?}");
+            assert!(x.life.provider_stop.is_some(), "{x:?}");
+            assert_eq!(
+                x.note.as_deref(),
+                Some("stopped for a test (by widget)"),
+                "{x:?}"
+            );
+        });
+    }
+
+    /// The note the pre-b150 expiry path wrote over every provider stop that
+    /// reached its end of life: an owner's stop wears it too, so it is no
+    /// race's, and the repair leaves it the owner's.
+    #[test]
+    fn an_owners_stop_the_old_expiry_kept_is_not_repaired() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-d3", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            record_provider_stop(&r.id, "fake", &i, util::now(), false).unwrap();
+            let note = format!(
+                "kept, stopped: its work is not all saved (stopped by fake itself: nothing was saved before it stopped) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
+                id = r.id
+            );
+            receipt::update(&r.id, |x| {
+                x.note = Some(note.clone());
+                Ok(())
+            })
+            .unwrap();
+            reap(rt, &r.id);
+            let x = receipt::load(&r.id).unwrap();
+            assert!(agentlife::owner_stopped(&x), "{x:?}");
+            assert!(x.life.provider_stop.is_some(), "{x:?}");
+            assert_eq!(x.note.as_deref(), Some(note.as_str()), "{x:?}");
+        });
+    }
+
+    /// The repair runs once: after the first pass of this build, a receipt
+    /// that wears the race's record again is the owner's, and is left alone.
+    #[test]
+    fn the_legacy_repair_runs_once_a_later_race_shape_is_left_alone() {
+        with_fake(|_, rt| {
+            let (_, _, plain) = fake_agent(rt, "sbx-o1", false);
+            reap(rt, &plain.id);
+            let (p, pid, r) = fake_agent(rt, "sbx-o2", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let x = raced(&r, "stopped by cel sandbox stop");
+            receipt::update(&r.id, |y| {
+                *y = x.clone();
+                Ok(())
+            })
+            .unwrap();
+            reap(rt, &r.id);
+            let after = receipt::load(&r.id).unwrap();
+            assert!(after.life.provider_stop.is_some(), "{after:?}");
+            assert_eq!(after.life.stopped_by, "owner", "{after:?}");
+        });
+    }
+
+    /// A stop that did not answer in time may have stopped the sandbox: its
+    /// mark holds until its window ends, so the pass that finds the provider's
+    /// stop books none of it as the owner's.
+    #[test]
+    fn a_host_stop_that_does_not_answer_keeps_its_mark_until_its_window_ends() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-t1", false);
+            std::env::set_var("CEL_SANDBOX_DEADLINE_SECS", "1");
+            std::env::set_var("CEL_SANDBOX_FAKE_STOP_SECS", "3");
+            std::env::set_var("CEL_SANDBOX_FAKE_FAIL", "status");
+            let timed_out = rt.block_on(host_stop(
+                &p,
+                &r,
+                &pid,
+                "stopped by cel sandbox stop (by test)",
+                None,
+            ));
+            assert!(timed_out.is_err(), "a stop that did not answer is an error");
+            std::env::remove_var("CEL_SANDBOX_FAKE_FAIL");
+            let held = receipt::load(&r.id).unwrap();
+            assert!(held.life.host_stop.is_some(), "its mark is kept: {held:?}");
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            let booked = record_provider_stop(&r.id, "fake", &i, util::now(), false).unwrap();
+            assert!(
+                booked.is_none(),
+                "inside its window the provider's stop is cel's: {booked:?}"
+            );
+            let x = receipt::load(&r.id).unwrap();
+            assert!(!agentlife::owner_stopped(&x), "{x:?}");
+        });
+    }
+
+    /// The record the race wrote over `r`, as the pre-b150 host left it under
+    /// `note`: the owner's mark, the provider's stop and its save at one time.
+    fn raced(r: &Receipt, note: &str) -> Receipt {
+        let mut x = r.clone();
+        x.state = State::Stopped;
+        x.note = Some(note.into());
+        x.life.stopped_by = "owner".into();
+        x.life.stopped_at = r.created_at;
+        x.life.provider_stop = Some(ProviderStop {
+            by: "fake".into(),
+            at: r.created_at,
+        });
+        x.life.saved = Some(Saved {
+            at: r.created_at,
+            error: Some("stopped by fake itself: nothing was saved before it stopped".into()),
+            ..Saved::default()
+        });
+        x
     }
 }

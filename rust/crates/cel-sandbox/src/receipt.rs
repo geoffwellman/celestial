@@ -716,6 +716,7 @@ pub(crate) mod tests {
         for k in [
             "CEL_SANDBOX_FAKE_DIR",
             "CEL_SANDBOX_FAKE_STOP_SECS",
+            "CEL_SANDBOX_DEADLINE_SECS",
             "CEL_SANDBOX_FAKE_FAIL",
             "DOCKER_HOST",
         ] {
