@@ -1770,6 +1770,64 @@ td.meta {
   white-space: pre-wrap;
 }
 
+/* the mock's two columns: the transcript and drafts beside the talks about the product, the spend under them */
+.talk {
+  grid-template-columns: minmax(0, 1.6fr) minmax(16rem, 1fr);
+  grid-template-areas:
+    "head head"
+    "tool tool"
+    "note note"
+    "main talks"
+    "sent budg";
+  align-items: start;
+}
+
+.talk > .screen-head {
+  grid-area: head;
+}
+
+.talk > .toolbar {
+  grid-area: tool;
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.talk > .notice {
+  grid-area: note;
+}
+
+.talk > .tk-columns {
+  grid-area: main;
+}
+
+.talk > [aria-labelledby="tk-talks-h"] {
+  grid-area: talks;
+}
+
+.talk > [aria-labelledby="tk-sent-h"] {
+  grid-area: sent;
+}
+
+.talk > .tk-budget {
+  grid-area: budg;
+}
+
+@media (max-width: 1100px) {
+  .talk {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "head"
+      "tool"
+      "note"
+      "main"
+      "talks"
+      "sent"
+      "budg";
+  }
+}
+
 .tk-budget [data-slot="meter"] {
   width: min(28rem, 100%);
 }
