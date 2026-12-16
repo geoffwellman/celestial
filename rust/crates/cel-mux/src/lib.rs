@@ -251,6 +251,8 @@ struct Shared {
     nudge: Notify,
     /// Bytes read off the link.
     got: AtomicU64,
+    /// Set once the peer's hello (the magic) has been read.
+    said: watch::Sender<bool>,
 }
 
 /// Why a stream's task stopped early.
@@ -295,6 +297,7 @@ impl Shared {
             urgent: AtomicU8::new(0),
             nudge: Notify::new(),
             got: AtomicU64::new(0),
+            said: watch::channel(false).0,
         });
         let w = tokio::spawn(write_link(write, out_rx, s.clone()));
         let r = tokio::spawn(read_link(read, s.clone(), live));
@@ -346,6 +349,32 @@ impl Shared {
             Err(_) => CLOSED.into(),
         };
         why
+    }
+
+    /// Waits until the peer's hello has been read (true), or the link ends first (false).
+    async fn said_hello(&self) -> bool {
+        let mut said = self.said.subscribe();
+        let mut dead = self.dead.subscribe();
+        loop {
+            if *said.borrow() {
+                return true;
+            }
+            if dead.borrow().is_some() {
+                return false;
+            }
+            tokio::select! {
+                r = said.changed() => {
+                    if r.is_err() {
+                        return false;
+                    }
+                }
+                r = dead.changed() => {
+                    if r.is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
     }
 
     async fn send(&self, f: Frame) -> Result<(), Fault> {
@@ -767,6 +796,7 @@ async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>, mut live: Option<
             return "the other end of the relay link is not a cel-mux relay of this version"
                 .to_string();
         }
+        s.said.send_replace(true);
         loop {
             match listen(&mut live, &s, Frame::read_from(&mut r)).await {
                 Err(why) => return why,
@@ -914,6 +944,12 @@ impl Acceptor {
     /// Waits for the link to end; why it did.
     pub async fn closed(&self) -> String {
         self.shared.closed().await
+    }
+
+    /// Waits until the peer's hello has been read (true), or the link ends
+    /// before it (false): a link that only opened is not yet a relay.
+    pub async fn said_hello(&self) -> bool {
+        self.shared.said_hello().await
     }
 }
 

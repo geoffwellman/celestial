@@ -595,15 +595,17 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         );
     }
 
-    // 3. The agent's last turn state.
-    if let Some(note) = session_note(p, pid).await {
-        if r.session.as_ref() != Some(&note) {
-            receipt::update(&r.id, |x| {
-                x.session = Some(note);
-                Ok(())
-            })?;
-        }
-    }
+    // 3. The agent's last turn state, when this host first saw it, and its
+    // lost-link wake (agentlife::note_turn).
+    let note = session_note(p, pid).await;
+    crate::agentlife::note_turn(
+        &r.id,
+        note,
+        util::now(),
+        crate::link::is_up(&r.id),
+        crate::agentlife::send_mail,
+    )
+    .await?;
     // 4. The inbox wake, and this pass. A wake that could not be read this
     // pass keeps the last one: only a wake.json that is not there clears it.
     let now = util::now();
@@ -700,13 +702,16 @@ fn parse_count(o: &ExecOut, k: &str) -> usize {
         .unwrap_or(0) as usize
 }
 
+/// The longest error message a relay keeps (cel-agent cuts it the same way).
+const ERROR_KEEP: usize = 300;
+
 /// `$CEL_ROOT/state/session.json`, as `cel agent note` wrote it; None
-/// when there is none or it is not one.
+/// when there is none or it is not one. An error turn keeps its message.
 async fn session_note(p: &Any, pid: &str) -> Option<SessionNote> {
     let b = p.get(pid, "/cel/state/session.json", NOTE_MAX).await.ok()?;
     let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
     let status = v["agent_status"].as_str()?;
-    if !matches!(status, "idle" | "working" | "blocked") {
+    if !matches!(status, "idle" | "working" | "blocked" | "error") {
         return None;
     }
     Some(SessionNote {
@@ -715,6 +720,11 @@ async fn session_note(p: &Any, pid: &str) -> Option<SessionNote> {
             .as_str()
             .map(|s| s.chars().take(1024).collect()),
         ts: v["ts"].as_u64().unwrap_or(0),
+        error: v["agent_error"]
+            .as_str()
+            .filter(|_| status == "error")
+            .map(|s| s.chars().take(ERROR_KEEP).collect()),
+        seen_at: 0,
     })
 }
 
@@ -925,6 +935,59 @@ mod tests {
         assert!(read().is_err());
         std::fs::write(state.join("wake.json"), r#"{"state":"asleep","ts":8}"#).unwrap();
         assert!(read().is_err());
+        std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_turn_that_ended_on_an_error_keeps_its_message_and_only_that_one() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let fake = d.join("fake");
+        let pid = "fake-sbx-turn";
+        let state = fake.join(pid).join("root/cel/state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            fake.join(pid).join("meta.json"),
+            r#"{"labels":{},"state":"running"}"#,
+        )
+        .unwrap();
+        std::env::set_var("CEL_SANDBOX_FAKE_DIR", &fake);
+        let p = Any::open("fake").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let read = || rt.block_on(session_note(&p, pid));
+        let write = |s: String| std::fs::write(state.join("session.json"), s).unwrap();
+        write(r#"{"agent_status":"error","agent_error":"Connection error.","ts":9}"#.into());
+        let n = read().unwrap();
+        assert_eq!(n.agent_status, "error");
+        assert_eq!(n.error.as_deref(), Some("Connection error."));
+        assert_eq!(n.ts, 9);
+        // A message on a turn that did not end on an error is not kept.
+        write(r#"{"agent_status":"idle","agent_error":"Connection error.","ts":10}"#.into());
+        assert_eq!(read().unwrap().error, None);
+        // A long message is cut to what the receipt keeps.
+        write(format!(
+            r#"{{"agent_status":"error","agent_error":"{}","ts":11}}"#,
+            "x".repeat(400)
+        ));
+        assert_eq!(read().unwrap().error.unwrap().chars().count(), ERROR_KEEP);
+        // Not a turn state at all: no note.
+        write(r#"{"agent_status":"asleep","ts":12}"#.into());
+        assert!(read().is_none());
+        // The same turn seen again is the same turn: what this host first saw is kept.
+        write(r#"{"agent_status":"error","agent_error":"Connection error.","ts":9}"#.into());
+        let a = read().unwrap();
+        assert!(a.same_turn(&SessionNote {
+            seen_at: 500,
+            ..a.clone()
+        }));
+        assert!(!a.same_turn(&SessionNote {
+            ts: 10,
+            ..a.clone()
+        }));
         std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
         std::fs::remove_dir_all(d).unwrap();
     }

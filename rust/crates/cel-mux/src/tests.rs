@@ -911,3 +911,18 @@ async fn stress(clients: usize, rounds: usize, sizes: &'static [usize]) {
 async fn stress_many_streams_at_the_limit_carry_their_bytes_intact() {
     stress(STREAMS_MAX, 4, &[0, 1, 700, 9_000, 300_000]).await;
 }
+
+#[tokio::test]
+async fn said_hello_is_true_once_the_peer_says_hello_and_false_when_the_link_ends_first() {
+    let (a, mut peer) = raw_peer();
+    let said = tokio::spawn({
+        let a = a.clone();
+        async move { a.said_hello().await }
+    });
+    peer.write_all(&pledged(&[]).await).await.unwrap();
+    assert!(said.await.unwrap());
+    // A link that ends before any hello never says one.
+    let (b, closed) = raw_peer();
+    drop(closed);
+    assert!(!b.said_hello().await);
+}

@@ -78,6 +78,33 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
       rows="$(jq --argjson r "$row" '. + [$r]' <<<"$rows")"
     fi
   done
+  # A sandboxed agent's Rex window carries only its launch state: the turn its
+  # runtime reports is in the sandbox's receipt (the relay brings it in). Read
+  # it there, from the receipt itself as the host's other readers do (run.sh,
+  # doctor.sh): a turn that ended on an error shows as one, with its message
+  # and the time it ended (the hook's ts), and a sandbox whose turn is not known
+  # - stopped, no receipt, one that cannot be read - shows as unknown, never as
+  # the launch's working. One unreadable receipt never empties the roster.
+  if jq -e 'any(.[]; (.sandbox // "") != "")' <<<"$rows" >/dev/null; then
+    local sbdir sboxes='[]' sid one
+    sbdir="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/receipts"
+    while IFS= read -r sid; do
+      [[ "$sid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+      one="$(jq -c 'select(type == "object") | {id, state, purpose, agent, session}' "$sbdir/$sid.json" 2>/dev/null)" || continue
+      [ -n "$one" ] && sboxes="$(jq -c --argjson o "$one" '. + [$o]' <<<"$sboxes")"
+    done < <(jq -r '[.[].sandbox // empty | strings] | unique | .[]' <<<"$rows")
+    # Only the agent's own sandbox, alive (running or stopped: the test run.sh's
+    # mail-path check makes), speaks for its row; a destroyed one, or another
+    # agent's, leaves the row as Rex has it.
+    rows="$(jq -c --argjson s "$sboxes" 'map(. as $row
+      | ([$s[] | select(.id == $row.sandbox and .purpose == "agent" and .agent == $row.name
+          and (.state == "running" or .state == "stopped"))][0]) as $own
+      | (if $own.state == "running" then $own.session else null end) as $t
+      | if $own == null then $row
+        else $row + {agent_status: ($t.agent_status // "unknown")}
+          + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.ts // 0)}} else {} end)
+        end)' <<<"$rows")" || return 1
+  fi
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
@@ -1168,7 +1195,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
     --arg window "$window" --arg host "$host" --arg product "$product" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
-    '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
+    '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:(if $sandbox != "" then "unknown" else "working" end)}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
       | if $product != "" then .product=$product else . end
       | if $window != "" then .rex_window=$window else . end
@@ -2945,7 +2972,7 @@ cmd_sessions() {
       esac ;;
     --json) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;;
     owed) shift; _rex_owed_cmd "$@" ;;
-    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' -r ;;
+    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (if (.agent_error | type) == "object" then "error since \(.agent_error.since | todate): \(.agent_error.message | gsub("[\\t\\n\\r]"; " "))" else (.agent_status // "unknown") end), .pane_id ] | @tsv' -r ;;
     *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;
   esac
 }

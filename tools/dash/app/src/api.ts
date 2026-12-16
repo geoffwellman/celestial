@@ -53,6 +53,11 @@ export async function sendControl(url: string, body?: string, keepalive = false)
   }
 }
 
+export interface AgentError {
+  message: string
+  since: string | null
+}
+
 export interface Agent {
   name: string
   ws: string
@@ -70,6 +75,7 @@ export interface Agent {
   repo?: string
   focus?: string
   title?: string
+  error?: AgentError | null
 }
 
 export interface Product {
@@ -77,8 +83,8 @@ export interface Product {
   name: string
   mode: string
   repos: string[]
-  agent: { name: string; status: string; model: string | null; since: string | null; unread: number } | null
-  lanes: { name: string; lane: string; status: string }[]
+  agent: { name: string; status: string; model: string | null; since: string | null; unread: number; error?: AgentError | null } | null
+  lanes: { name: string; lane: string; status: string; error?: AgentError | null }[]
   worktrees: number | null
   agents: { total: number; working: number; blocked: number }
   prs: { open: number; approved: number; changes: number; draft: number; conflicting: number }

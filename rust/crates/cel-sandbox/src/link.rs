@@ -76,7 +76,7 @@ pub fn linkable(r: &Receipt) -> bool {
 /// A link's state, as `cel sandbox status` shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Status {
-    /// `connecting`, `up` or `down`.
+    /// `connecting`, `up` (its relay has said hello) or `down`.
     pub state: String,
     /// When it entered that state (unix seconds).
     pub since: u64,
@@ -92,6 +92,11 @@ pub struct Status {
 /// The state `run` last wrote for `id`, if any.
 pub fn status(id: &str) -> Option<Status> {
     serde_json::from_slice(&std::fs::read(paths::link(id)).ok()?).ok()
+}
+
+/// Is sandbox `id`'s link up: its relay has said hello.
+pub fn is_up(id: &str) -> bool {
+    status(id).is_some_and(|s| s.state == "up")
 }
 
 fn save(id: &str, s: &Status) {
@@ -183,8 +188,20 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
         secs("CEL_SANDBOX_LINK_PING_SECS", 15.0),
         secs("CEL_SANDBOX_LINK_DEAD_SECS", 45.0),
     );
+    // The link is up once the sandbox's relay has said hello: it listens before
+    // it says so, and a link that only opened proves nothing yet. A link that
+    // ends before then is said to have ended.
+    if !mux.said_hello().await {
+        let why = mux.closed().await;
+        drop(keep);
+        logger.abort();
+        return Ok(why);
+    }
     st.opened += 1;
     set(id, st, "up", None);
+    // A turn that died on the lost link is woken now, if its error was seen
+    // already (relay.rs wakes it when it sees the error on a live link).
+    crate::agentlife::wake_for_lost_link(id).await;
     let addr = proxy_addr();
     // Streams a second past which the sandbox is flooding the host (Opens).
     let limit: u32 = std::env::var("CEL_SANDBOX_LINK_OPENS_PER_SEC")

@@ -5565,9 +5565,11 @@ _run_sandbox_mail() { # <host restart command>; reads _run_sandbox_of's answer
        elif $wake.state != "watching" then ["hooks", "its inbox wake says \($wake.state // "nothing")"]
        elif $now - ($wake.seen_at | num) > 600 then ["hooks", "its inbox wake has not reported for \(($now - ($wake.seen_at | num)) / 60 | floor) minutes"]
        elif $mail > (.created_at | num) and $now - $mail > 600
-         and ($turn == null or ($turn.agent_status == "idle" and ($turn.ts | num) + 60 < $mail)) then
+         and ($turn == null or (($turn.agent_status == "idle" or $turn.agent_status == "error") and ($turn.ts | num) + 60 < $mail)) then
          ["mail", "mail carried to it \($now - $mail | ago) ago is unread: "
-           + if $turn == null then "its runtime has reported no turn" else "its runtime has sat idle since before it came" end]
+           + if $turn == null then "its runtime has reported no turn"
+             elif $turn.agent_status == "error" then "its last turn ended on an error before it came"
+             else "its runtime has sat idle since before it came" end]
        else
          ["ok", "its mail relay passed \($now - $relayed | ago) ago, its inbox wake is watching, and no mail to it has sat unread"]
        end) as [$verdict, $why]

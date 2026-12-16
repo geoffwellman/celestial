@@ -533,13 +533,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return undefined;
   };
   const laneBase = (w, product) => join(w.path, '.cel', 'solo', product, 'lane-');
+  // A turn's error time, as the feed's other times: ISO, from unix seconds.
+  const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
   const soloProducts = (w) => w.products.filter((p) => p.mode === 'solo').map((p) => p.name);
   const identities = async (wss) => {
     const ag = await agents();
     const mains = []; const lanes = []; const reviewers = []; const rest = []; const keys = [];
     for (const a of ag) {
       const cwd = a.cwd;
-      const me = { name: a.name, status: a.status, pane: a.pane, backend: a.backend, runtime: a.runtime || null, cwd };
+      const me = { name: a.name, status: a.status, pane: a.pane, backend: a.backend, runtime: a.runtime || null, cwd, error: a.error ? { message: a.error.message, since: isoSecs(a.error.since) } : null };
       if (!me.name) continue;
       // a pane whose directory was deleted is no live lane (lib/mode.sh)
       const lane = [];
@@ -805,7 +807,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (appr && appr.unavailable) unavailable.push('approvals');
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
-    const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
     const agentsOut = [];
     const products = [];
     for (const ws of wss) {
@@ -824,12 +825,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           role: o.lane ? 'lane' : o.product ? 'product agent' : 'workspace agent', ...(o.lane ? { lane: o.lane } : {}),
           status: o.status || 'unknown', runtime: o.runtime || null, backend: o.backend || null,
           model: d.model && d.model !== '-' ? d.model : null, since: isoSecs(d.since), unread: Number(d.unread) || 0,
-          ...(o.branch ? { branch: o.branch } : {}), ...(o.pr ? { pr: o.pr, repo: o.repo } : {}) });
+          ...(o.branch ? { branch: o.branch } : {}), ...(o.pr ? { pr: o.pr, repo: o.repo } : {}), ...(o.error ? { error: o.error } : {}) });
       }
       for (const r of f.reviewers.filter((x) => x.ws === ws.name)) {
         agentsOut.push({ name: r.name, ws: ws.name, product: productOfRepo(r.repo), role: r.kind === 'qa' ? 'QA' : 'reviewer',
           status: r.status || 'unknown', runtime: r.runtime || null, backend: r.backend || null, repo: r.repo, pr: r.pr,
-          ...(r.focus ? { focus: r.focus } : {}), ...(r.title ? { title: r.title } : {}) });
+          ...(r.focus ? { focus: r.focus } : {}), ...(r.title ? { title: r.title } : {}), ...(r.error ? { error: r.error } : {}) });
       }
       for (const p of ws.products) {
         const u = units.find((x) => x.name === p.name) || null;
@@ -840,9 +841,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const prs = f.prs.filter((x) => x.ws === ws.name && repos.includes(x.repo));
         products.push({ ws: ws.name, name: p.name, mode: p.mode, repos,
           // `down` only when the roster was read and it is not on it
-          agent: main ? { name: main.name, status: main.status, model: main.model, since: main.since, unread: main.unread }
+          agent: main ? { name: main.name, status: main.status, model: main.model, since: main.since, unread: main.unread, ...(main.error ? { error: main.error } : {}) }
             : d ? { name: d.name, status: id ? 'down' : 'unknown', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
-          lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status })),
+          lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status, ...(a.error ? { error: a.error } : {}) })),
           worktrees: u && Number.isFinite(Number(u.solo_worktrees)) ? Number(u.solo_worktrees) : null,
           agents: { total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length },
           prs: { open: prs.length, approved: prs.filter((x) => x.review === 'APPROVED').length,

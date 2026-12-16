@@ -1,9 +1,9 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { useEffect } from "react"
-import type { Home, Product as ProductRow } from "../api"
+import type { AgentError, Home, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
 import { type Decision, type DecisionsState } from "../decisions"
-import { plural } from "../format"
+import { plural, resetAt } from "../format"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import { Backlog } from "./Backlog"
 import { PipelinePanel } from "./Pipelines"
@@ -149,6 +149,13 @@ function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
   )
 }
 
+// A roster row's state: its status, or, for a turn that ended on an error, that
+// error and when the turn ended. Never a status that reads as working for it.
+function stateOf(a: { status: string; error?: AgentError | null }) {
+  if (!a.error) return a.status
+  return a.error.since ? `error since ${resetAt(a.error.since)}: ${a.error.message}` : `error: ${a.error.message}`
+}
+
 function Agents({ row, home }: { row: ProductRow; home: Home }) {
   const agents = home.agents.filter((a) => a.ws === row.ws && a.product === row.name)
   // never "no agents" for a roster not read yet: it is reading, or it could not be read
@@ -170,7 +177,7 @@ function Agents({ row, home }: { row: ProductRow; home: Home }) {
           <tr key={`${a.ws}/${a.name}`}>
             <th scope="row">{a.name}</th>
             <td>{a.role}</td>
-            <td>{a.status}</td>
+            <td>{stateOf(a)}</td>
             <td>{a.model ?? a.runtime ?? "-"}</td>
           </tr>
         ))}
@@ -195,9 +202,9 @@ function Settings({ row }: { row: ProductRow }) {
         <dt>Repos</dt>
         <dd>{row.repos.length ? row.repos.join(", ") : "none declared"}</dd>
         <dt>Product agent</dt>
-        <dd>{row.agent ? `${row.agent.name}, ${row.agent.status}${row.agent.model ? `, ${row.agent.model}` : ""}` : "none running"}</dd>
+        <dd>{row.agent ? `${row.agent.name}, ${stateOf(row.agent)}${row.agent.model ? `, ${row.agent.model}` : ""}` : "none running"}</dd>
         <dt>Lanes</dt>
-        <dd>{row.lanes.length ? row.lanes.map((l) => `${l.name} (${l.status})`).join(", ") : "none"}</dd>
+        <dd>{row.lanes.length ? row.lanes.map((l) => `${l.name} (${stateOf(l)})`).join(", ") : "none"}</dd>
       </dl>
     </>
   )
