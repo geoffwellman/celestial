@@ -1545,6 +1545,8 @@ pub(crate) mod tests {
                 agent_status: "idle".into(),
                 agent_session: None,
                 ts: now - 600,
+                error: None,
+                seen_at: now - 30,
             });
             Ok(())
         })
