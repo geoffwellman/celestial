@@ -2,6 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { PageHelp } from "../pageHelp"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
@@ -249,12 +250,16 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const archivedCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + (p.archived ?? 0), 0)
   // an archive that could not be read is named by the feed: its count is unknown, not zero
   const archiveUnread = products.some((p) => (product === "all" || productKey(p) === product) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
-  const statusChoices = [
-    { value: "open", label: "Open items" },
-    { value: "done", label: `Done items (${doneCount})` },
-    { value: "archived", label: `Archived items (${archiveUnread ? "unknown" : archivedCount})` },
-    ...STATUSES.map((s) => ({ value: s, label: s })),
+  const openCount = (data?.items ?? []).filter(
+    (i) => i.archived !== true && !DONE_STATUSES.includes(i.status) && (product === "all" || productKey(i) === product),
+  ).length
+  // the chips above the list: Open, Done and Archived, with their counts; the single statuses are one chip's menu
+  const statusChips = [
+    { value: "open", label: data ? `Open ${openCount}` : "Open" },
+    { value: "done", label: `Done ${doneCount}` },
+    { value: "archived", label: `Archived ${archiveUnread ? "unknown" : archivedCount}` },
   ]
+  const singleStatus = STATUSES.map((s) => ({ value: s, label: s }))
   // the archive is apart from the working list: Open and Done show what is in it, Archived what moved out
   const statusOk = (i: Item) =>
     status === "archived"
@@ -373,6 +378,9 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           <h1 tabIndex={-1}>Backlog</h1>
           <PageHelp page="Backlog">
             <p>Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, the lead's verdict and what has happened to it.</p>
+            <p>
+              <b>Alt and the up and down arrows rank the selected item.</b> Ranking, signing off and dropping go through <code>cel backlog</code>, which refuses anyone who is not the product's lead or an owner. Judging stays the lead's.
+            </p>
           </PageHelp>
           <p>
             Each product's backlog, in rank order.
@@ -380,69 +388,82 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           </p>
         </header>
       )}
-      <div className="toolbar">
+      <div className="bl-chips">
         {!onlyProduct && (
-          <Select
-            items={productChoices}
+          <SegmentedControl
+            aria-label="Product"
+            className="chips"
             value={product}
             onValueChange={(value) => {
-              if (value) setChosen(value)
+              if (value) setChosen(String(value))
             }}
           >
-            <SelectLabel>Product</SelectLabel>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {productChoices.map((c) => (
-                <SelectItem key={c.value} value={c.value}>
-                  {c.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {productChoices.map((c) => (
+              <SegmentedControlItem key={c.value} value={c.value}>
+                {c.label}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
         )}
+        <SegmentedControl
+          aria-label="Status"
+          className="chips"
+          value={statusChips.some((c) => c.value === status) ? status : null}
+          onValueChange={(value) => {
+            if (value) setStatus(String(value))
+          }}
+        >
+          {statusChips.map((c) => (
+            <SegmentedControlItem key={c.value} value={c.value}>
+              {c.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
         <Select
-          items={statusChoices}
-          value={status}
+          items={singleStatus}
+          value={singleStatus.some((c) => c.value === status) ? status : null}
           onValueChange={(value) => {
             if (value) setStatus(value)
           }}
         >
-          <SelectLabel>Status</SelectLabel>
-          <SelectTrigger>
-            <SelectValue />
+          <SelectLabel className="vh">Stage</SelectLabel>
+          <SelectTrigger className="chip-select">
+            <SelectValue placeholder="One stage" />
           </SelectTrigger>
           <SelectContent>
-            {statusChoices.map((c) => (
+            {singleStatus.map((c) => (
               <SelectItem key={c.value} value={c.value}>
                 {c.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        <form
+          role="search"
+          className="bl-search"
+          onSubmit={(e) => {
+            e.preventDefault()
+            setWords(query)
+            setPicked(null)
+          }}
+        >
+          <label htmlFor="bl-q" className="vh">
+            Search the backlog and its archive, by id or words
+          </label>
+          <input id="bl-q" type="search" placeholder="Search by id or words" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </form>
+      </div>
+      {onlyProduct && (
         <p className="banner">
           <b>Alt and the up and down arrows rank the selected item.</b> Ranking, signing off and dropping go through <code>cel backlog</code>, which refuses anyone who is not the product's lead or an owner. Judging stays the lead's.
         </p>
-      </div>
+      )}
       <div role="status" className="notice">
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
         {said && <p>{said}</p>}
       </div>
-      <form
-        role="search"
-        className="bl-search"
-        onSubmit={(e) => {
-          e.preventDefault()
-          setWords(query)
-          setPicked(null)
-        }}
-      >
-        <label htmlFor="bl-q">Search the backlog and its archive, by id or words</label>
-        <input id="bl-q" type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </form>
       {searching && search.error && <p className="meta">The search did not answer ({search.error}).</p>}
       {body()}
     </div>
