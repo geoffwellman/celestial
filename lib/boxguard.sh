@@ -256,8 +256,11 @@ _boxguard_pid_start() { # <pid> -> its kernel start time (stat field 22)
   read -ra f <<<"${stat##*) }"
   [[ "${f[19]:-}" =~ ^[0-9]+$ ]] && printf '%s' "${f[19]}"
 }
+# Written whole or not at all, under a hidden name first: `wait-*` and
+# `slot-*.holder` never match it, so no reader sees (or, finding it unreadable,
+# removes) a record half written.
 _boxguard_slot_record() { # <file> <pid> <label>
-  local start tmp="$1.$2.tmp"
+  local start tmp="${1%/*}/.${1##*/}.$2.tmp"
   start="$(_boxguard_pid_start "$2")" || return 0
   ( umask 077
     printf '%s\t%s\t%s\t%s\t%s\n' "$2" "$start" "$(date +%s)" "${PWD//[$'\t\n']/ }" "$3" >"$tmp" && mv -f "$tmp" "$1"
