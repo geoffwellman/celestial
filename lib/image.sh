@@ -1102,8 +1102,18 @@ _image_build() {
   _image_plan_inputs
 
   IMG_D="$(_sandbox_docker)" || _image_fail "no usable Docker here"
-  j2="$(_image_inspect "$IMG_D" "$SANDBOX_BASE_IMAGE")" \
-    || _image_fail "the sandbox base image $SANDBOX_BASE_IMAGE is missing - cel update builds it"
+  # A base the floor held back (sandbox_image_room) is a skip for room, as this
+  # build's own: the room line and IMAGE_NO_ROOM_EXIT, never "run cel update",
+  # which will not build it either until there is room.
+  if ! j2="$(_image_inspect "$IMG_D" "$SANDBOX_BASE_IMAGE")"; then
+    room="$(sandbox_image_room)" && _image_fail "the sandbox base image $SANDBOX_BASE_IMAGE is missing - cel update builds it"
+    rec="$(_image_record_read "$product" "$variant")" || exit 1
+    kept="no image is current yet"
+    [ -z "$(jq -r '.current.digest // empty' <<<"$rec")" ] || kept="current stays $(_image_short "$(jq -c .current <<<"$rec")")"
+    printf 'cel image: %s %s not built - the sandbox base image %s is not built either: %s; %s; once there is room, cel update builds the base and a later run builds this\n' \
+      "$product" "$variant" "$SANDBOX_BASE_IMAGE" "$room" "$kept"
+    return "$IMAGE_NO_ROOM_EXIT"
+  fi
   IMG_BASE_ID="$(jq -r '.Id' <<<"$j2")"
   omp="$(_image_pin agents omp)" || _image_fail "agents.yaml has no omp release for $(uname -m)"
   gh="$(_image_pin base_tools gh)" || _image_fail "agents.yaml has no gh release for $(uname -m)"
