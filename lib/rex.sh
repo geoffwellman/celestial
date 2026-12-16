@@ -1602,17 +1602,18 @@ _rex_sandbox_hold() { # <receipt> -> nothing when it may go on; else why it is h
     why="cel sandbox status printed no state"
   else
     IFS=$'\t' read -r st pst < <(jq -r '[(.state // ""), (.provider_state // "")] | @tsv' <<<"$out")
-    if [ "$st" = stopped ] || [ "$pst" = stopped ]; then
-      printf 'its sandbox %s is stopped: a restore or restart does not resume it - mail to %s, or cel sandbox attach %s, resumes it' \
-        "$sbx" "$agent" "$sbx"
-      return 0
-    fi
-    # Gone for good: nothing to read, nothing to mail - a new sandbox is made, not this one resumed.
+    # Gone for good first (a destroyed receipt can still carry a provider's
+    # stopped): nothing to mail - a new sandbox is made, not this one resumed.
     case "$st" in
       destroyed|failed|lost)
         printf 'its sandbox %s is %s: a restore does not relaunch it - cel agent start ... --sandbox makes a new one' "$sbx" "$st"
         return 0 ;;
     esac
+    if [ "$st" = stopped ] || [ "$pst" = stopped ]; then
+      printf 'its sandbox %s is stopped: a restore or restart does not resume it - mail to %s, or cel sandbox attach %s, resumes it' \
+        "$sbx" "$agent" "$sbx"
+      return 0
+    fi
     case "$pst" in
       running|starting) return 0 ;;
       unknown:*) why="its provider said: ${pst#unknown: }" ;;

@@ -37,46 +37,86 @@ pub fn is_tty(fd: c_int) -> bool {
 }
 
 /// The terminal settings before raw mode, in words a signal handler can read,
-/// and the descriptor they restore to: -1 while none are kept.
+/// and the descriptor they restore to: -1 while none are kept. Only the
+/// outermost raw mode keeps them: under a standing window the local-docker
+/// attach puts descriptor 0 (by then the window's pty) in raw mode again, in
+/// this same process, and that must not replace the owner's terminal here.
 static SAVED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
 static SAVED_FD: AtomicI32 = AtomicI32::new(-1);
 
-/// The terminal as it was, put back when dropped.
-pub struct Raw(Option<Termios>);
+/// A terminal as it was, put back when dropped.
+pub struct Raw {
+    saved: Option<Termios>,
+    fd: c_int,
+    /// Whether this one keeps SAVED (the outermost), and so clears it.
+    keeps: bool,
+}
 
 impl Drop for Raw {
     fn drop(&mut self) {
-        if let Some(t) = &self.0 {
+        if let Some(t) = &self.saved {
             // SAFETY: a termios read from this descriptor.
-            unsafe { tcsetattr(0, TCSANOW, t) };
-            SAVED_FD.store(-1, Ordering::SeqCst);
+            unsafe { tcsetattr(self.fd, TCSANOW, t) };
+            if self.keeps {
+                SAVED_FD.store(-1, Ordering::SeqCst);
+            }
         }
     }
 }
 
 /// Puts stdin's terminal in raw mode, when it is one.
 pub fn raw() -> Raw {
-    if !is_tty(0) {
-        return Raw(None);
+    raw_on(0)
+}
+
+/// Puts the terminal `fd` is in raw mode, when it is one.
+pub(crate) fn raw_on(fd: c_int) -> Raw {
+    let none = Raw {
+        saved: None,
+        fd,
+        keeps: false,
+    };
+    if !is_tty(fd) {
+        return none;
     }
     let mut t = Termios([0; 16]);
     // SAFETY: `t` is at least as large as the C struct.
-    if unsafe { tcgetattr(0, &mut t) } != 0 {
-        return Raw(None);
+    if unsafe { tcgetattr(fd, &mut t) } != 0 {
+        return none;
     }
     let saved = t;
     // SAFETY: as above.
     unsafe {
         cfmakeraw(&mut t);
-        if tcsetattr(0, TCSANOW, &t) != 0 {
-            return Raw(None);
+        if tcsetattr(fd, TCSANOW, &t) != 0 {
+            return none;
         }
     }
-    for (word, s) in SAVED.iter().zip(saved.0) {
-        word.store(s, Ordering::SeqCst);
+    let keeps = SAVED_FD.load(Ordering::SeqCst) < 0;
+    if keeps {
+        for (word, s) in SAVED.iter().zip(saved.0) {
+            word.store(s, Ordering::SeqCst);
+        }
+        SAVED_FD.store(fd, Ordering::SeqCst);
     }
-    SAVED_FD.store(0, Ordering::SeqCst);
-    Raw(Some(saved))
+    Raw {
+        saved: Some(saved),
+        fd,
+        keeps,
+    }
+}
+
+/// The descriptor a signal would restore the saved settings to (-1: none), and
+/// a terminal's settings, for tests.
+#[cfg(test)]
+pub(crate) fn saved_fd() -> c_int {
+    SAVED_FD.load(Ordering::SeqCst)
+}
+#[cfg(test)]
+pub(crate) fn settings_of(fd: c_int) -> Option<[u32; 16]> {
+    let mut t = Termios([0; 16]);
+    // SAFETY: `t` is at least as large as the C struct.
+    (unsafe { tcgetattr(fd, &mut t) } == 0).then_some(t.0)
 }
 
 /// Names the descriptor that a signal restores the saved settings to, once the

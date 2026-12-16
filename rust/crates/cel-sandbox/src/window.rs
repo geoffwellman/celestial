@@ -494,6 +494,46 @@ extern "C" {
 mod tests {
     use super::*;
 
+    /// The local-docker attach puts descriptor 0 (the window's pty) in raw
+    /// mode again inside the window's process. That nested raw mode must not
+    /// replace the owner's terminal as the one a signal restores, nor clear it
+    /// when it ends.
+    #[test]
+    fn a_nested_raw_mode_leaves_the_owners_terminal_as_the_one_restored() {
+        use std::os::fd::AsRawFd;
+        let (_m1, owner) = open_pty().unwrap();
+        let (_m2, slave) = open_pty().unwrap();
+        let (owner, slave) = (owner.as_raw_fd(), slave.as_raw_fd());
+        let before = tty::settings_of(owner).unwrap();
+        let outer = tty::raw_on(owner);
+        assert_eq!(tty::saved_fd(), owner);
+        let inner = tty::raw_on(slave);
+        assert_eq!(
+            tty::saved_fd(),
+            owner,
+            "the nested raw mode took the saved terminal"
+        );
+        drop(inner);
+        assert_eq!(
+            tty::saved_fd(),
+            owner,
+            "the nested raw mode's end cleared it"
+        );
+        assert_ne!(
+            tty::settings_of(owner).unwrap(),
+            before,
+            "the owner's terminal is raw"
+        );
+        tty::restore_at_signal();
+        assert_eq!(
+            tty::settings_of(owner).unwrap(),
+            before,
+            "a signal put back the owner's settings"
+        );
+        drop(outer);
+        assert_eq!(tty::saved_fd(), -1);
+    }
+
     #[test]
     fn a_stopped_sandbox_is_waited_for_and_a_running_one_attached() {
         assert_eq!(next(Some(State::Stopped)), Next::Wait);
