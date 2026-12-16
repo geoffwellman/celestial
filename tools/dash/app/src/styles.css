@@ -2877,6 +2877,27 @@ td.meta {
   }
 }
 
+/* the account and workspace tables, and usage, sit on the mock's card surface with its row rhythm */
+.accounts > section[aria-labelledby="ac-accounts-h"],
+.accounts > section[aria-labelledby="ac-ws-h"],
+.accounts > section[aria-labelledby="ac-usage-h"] {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.accounts > section > h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  margin-bottom: calc(var(--ui-spacing) * 2);
+}
+
+.accounts table th,
+.accounts table td {
+  padding: 7px 8px;
+}
+
 /* the Skills screen: a search and filter bar, the list beside the selected skill's text, the sets below */
 .skills .sk-bar,
 .skills .sk-row,
