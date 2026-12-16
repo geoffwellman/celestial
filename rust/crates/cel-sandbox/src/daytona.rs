@@ -468,12 +468,15 @@ pub fn usd_per_sec(v: &Value) -> f64 {
 }
 
 /// Whether `pid` may go into an API path and the attach's messages.
-/// daytona.io's OpenAPI gives the sandbox id no pattern (it is a UUID), so
-/// this is letters, digits and `-`, not starting with `-`.
+/// daytona.io (v0) ids are UUIDs; Daytona v2's are `sbx_<base62>-<region>`
+/// (`sbx_H1zCBvVvYofQnUS2AkpcKZ-us-east-ash-1`). So letters, digits, `-`
+/// and `_`, not starting with `-`: none of them is special to ssh or a path.
 fn ssh_id_ok(pid: &str) -> bool {
     !pid.is_empty()
         && !pid.starts_with('-')
-        && pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && pid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The SSH token: the ssh user name, so one plain word (daytona.io mints 32
@@ -2055,7 +2058,18 @@ mod tests {
             assert!(!ssh_token_ok(bad), "{bad}");
         }
         assert!(ssh_id_ok("3f2a9c1e-7b4d-4e8a-9f00-1c2d3e4f5a6b"));
-        for bad in ["", "-oProxyCommand=sh", "a b", "x@y", "x#y", "x_y", "x/y"] {
+        // a real Daytona v2 id (2026-12-16): the model link refused it, so no lane on v2 reached its model
+        assert!(ssh_id_ok("sbx_H1zCBvVvYofQnUS2AkpcKZ-us-east-ash-1"));
+        for bad in [
+            "",
+            "-oProxyCommand=sh",
+            "a b",
+            "x@y",
+            "x#y",
+            "x/y",
+            "x.y",
+            "x:y",
+        ] {
             assert!(!ssh_id_ok(bad), "{bad}");
         }
     }

@@ -67,7 +67,9 @@ import http.server
 import json
 import os
 import re
+import random
 import signal
+import string
 import subprocess
 import sys
 import threading
@@ -152,7 +154,9 @@ def policy_of(lp):
 
 
 def new_sandbox(body):
-    sid = str(uuid.uuid4())
+    # ids as Daytona v2 mints them (sbx_<22 base62>-<region>, seen live 2026-12-16), not UUIDs:
+    # a UUID-only check passed here while every real v2 sandbox was refused its model link
+    sid = "sbx_" + "".join(random.choices(string.ascii_letters + string.digits, k=22)) + "-us-east-ash-1"
     s = fixture("sandbox.json")
     for k in ("deleted_at", "desktop", "error", "forked_from", "imported_from", "mac_boot_mode",
               "reservation_id", "spot_evicted_at", "stopped_at", "user"):
