@@ -1482,7 +1482,7 @@ fn lost_link_dwell() -> u64 {
 /// left like any other, and its sandbox idle-stops.
 pub const LOST_LINK_HOLD: u64 = 30 * 60;
 
-/// Wakes in a row for lost-link turns, with no working turn between: once this
+/// Wakes in a row for lost-link turns, with no turn that ended idle between: once this
 /// many have been sent, the next such turn is not woken; root is told once.
 pub const LOST_LINK_WAKES_MAX: u32 = 3;
 
@@ -1601,7 +1601,7 @@ where
             to: "root".into(),
             ws: r.workspace.clone(),
             msg: format!(
-                "Lane {} (sandbox {id}, workspace {}): its model calls keep failing on a connection error. It was woken {LOST_LINK_WAKES_MAX} times in a row for turns that ended on one, with no working turn between, and it is left at its prompt: it will not be woken again for this. The runtime said: {said}",
+                "Lane {} (sandbox {id}, workspace {}): its model calls keep failing on a connection error. It was woken {LOST_LINK_WAKES_MAX} times in a row for turns that ended on one, with no turn that ended well between, and it is left at its prompt: it will not be woken again for this. The runtime said: {said}",
                 r.agent.clone().unwrap_or_default(),
                 r.workspace,
             ),
@@ -2393,7 +2393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_link_turn_is_woken_three_times_in_a_row_then_root_is_told_once_and_a_working_turn_starts_over(
+    fn a_lost_link_turn_is_woken_three_times_in_a_row_then_root_is_told_once_and_an_idle_turn_starts_over(
     ) {
         let _g = receipt::tests::ENV
             .lock()
