@@ -132,16 +132,22 @@ export function groupAnswer(entry: Entry, label: string) {
 
 // "Go with the recommendation" for one card, or for each card of a group: the option its lead recommends, named by the label
 // the page shows and sent with the recommendation the page shows (ifRecommended), so cel refuses it once the question has
-// moved on. A group member's own recommendation, when it has one, is checked the same way; a member with none sends no check.
+// moved on. A group member that recommends that same option is checked the same way; one with no recommendation is answered
+// plainly (not recorded as going with a recommendation); one that recommends another option is unsure - answering it with the
+// lead's option would record a recommendation it never made - and the group is not answered together.
 export function recommendedAnswers(entry: Entry, rec: { n: number; label: string }): { bodies: Answer[]; unsure: Decision[] } {
   if (entry.members.length === 1) return { bodies: [{ id: entry.lead.id, action: "answer", option: rec.n, label: rec.label, ifRecommended: rec.n }], unsure: [] }
   const group = groupAnswer(entry, rec.label)
   const own = new Map(entry.members.map((m) => [m.id, m.recommended]))
-  const bodies = group.bodies.map((b) => {
+  const bodies: Answer[] = []
+  const unsure = [...group.unsure]
+  for (const b of group.bodies) {
     const n = own.get(b.id)
-    return n && b.action === "answer" ? { ...b, ifRecommended: n } : b
-  })
-  return { bodies, unsure: group.unsure }
+    if (!n || b.action !== "answer" || !("option" in b)) bodies.push(b)
+    else if (n === b.option) bodies.push({ ...b, ifRecommended: n })
+    else unsure.push(entry.members.find((m) => m.id === b.id)!)
+  }
+  return { bodies, unsure }
 }
 
 // What the Inbox counts as waiting on him, in the rail and on its tabs alike: its Asks and its To-dos, each group
