@@ -3634,3 +3634,70 @@ main a:not([data-slot]) {
   font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
+
+/* Risk's gate card: the title, three small rings in a row, one line of totals; the numbers sit in a fold below the calls */
+.ck-gate.panel {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 4);
+}
+.ck-gate h2 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.ck-rings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--ui-spacing) * 4);
+  align-items: start;
+}
+.ck-gate .ring-wrap {
+  justify-items: start;
+  gap: calc(var(--ui-spacing) * 1);
+}
+.ck-gate .ring-wrap .ring-note {
+  text-align: start;
+  font-size: 0.75rem;
+}
+.ck-gate [data-slot="meter"].ring {
+  --ring: 3.25rem;
+  grid-template-columns: var(--ring) minmax(0, 1fr);
+  grid-template-rows: var(--ring);
+  justify-items: start;
+  align-items: center;
+  column-gap: calc(var(--ui-spacing) * 3);
+}
+.ck-gate .ring [data-slot="meter-track"] {
+  order: 0;
+  grid-column: 1;
+  grid-row: 1;
+}
+.ck-gate .ring [data-slot="meter-value"] {
+  order: 0;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+.ck-gate .ring [data-slot="meter-label"] {
+  order: 1;
+  grid-column: 2;
+  grid-row: 1;
+}
+.ck-totals {
+  margin: 0;
+}
+.ck-fold {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+}
+.ck-numbers {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  padding-top: calc(var(--ui-spacing) * 3);
+}
+@media (max-width: 900px) {
+  .ck-rings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
