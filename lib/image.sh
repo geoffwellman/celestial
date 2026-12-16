@@ -1110,7 +1110,7 @@ _image_build() {
     rec="$(_image_record_read "$product" "$variant")" || exit 1
     kept="no image is current yet"
     [ -z "$(jq -r '.current.digest // empty' <<<"$rec")" ] || kept="current stays $(_image_short "$(jq -c .current <<<"$rec")")"
-    printf 'cel image: %s %s not built - the sandbox base image %s is not built either: %s; %s, a later run builds it\n' \
+    printf 'cel image: %s %s not built - the sandbox base image %s is not built either: %s; %s; once there is room, cel update builds the base and a later run builds this\n' \
       "$product" "$variant" "$SANDBOX_BASE_IMAGE" "$room" "$kept"
     return "$IMAGE_NO_ROOM_EXIT"
   fi

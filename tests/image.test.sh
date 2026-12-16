@@ -416,7 +416,7 @@ test_image_build_whose_base_the_floor_held_back_says_the_room_line_and_exits_75(
   assert_eq "$IM_RC" 75 || { printf '%s\n' "$IM_OUT"; return 1; }
   assert_contains "$IM_OUT" "cel image: fixture code not built - the sandbox base image cel-sandbox-base:local is not built either: " || return 1
   assert_contains "$IM_OUT" "would leave less than the 1000000 GiB floor" || return 1
-  assert_contains "$IM_OUT" "; no image is current yet, a later run builds it" || return 1
+  assert_contains "$IM_OUT" "; no image is current yet; once there is room, cel update builds the base and a later run builds this" || return 1
   if [[ "$IM_OUT" == *"cel update builds it"* ]]; then echo "sent to cel update: $IM_OUT"; return 1; fi
   assert_eq "$(_im_builds)" 0 || return 1
 }
@@ -424,7 +424,7 @@ test_image_build_whose_base_the_floor_held_back_says_the_room_line_and_exits_75(
 test_image_build_whose_base_is_missing_with_room_still_says_cel_update_builds_it() {
   _im_fixture
   rm -f "$T/images/cel-sandbox-base_local.json"
-  _im fixture
+  IM_FLOOR=20 _im fixture
   assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
   assert_contains "$IM_OUT" "the sandbox base image cel-sandbox-base:local is missing - cel update builds it" || return 1
 }
