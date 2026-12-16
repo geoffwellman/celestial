@@ -1009,7 +1009,7 @@ rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
 # under the product's record lock (_rex_product_open). Without one the agent
 # opens a session of its own - or comes back into the one it has (above). An
 # agent in a sandbox (cel agent start --sandbox) names its
-# sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
+# sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id> --window`, the
 # agent's runtime being inside, so no runtime line and no native session here.
 # The launch takes the value and clears it, in the caller's scope and in the
 # environment too: a sandbox named for one launch never reaches the next one
@@ -1063,7 +1063,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     printf '[ -f %q ] || exit 1\n' "$file"
     _rex_launch_env "$name" "$cwd"
     if [ -n "$sandbox" ]; then
-      printf 'exec %q sandbox attach %q\n' "$CEL_ROOT/bin/cel" "$sandbox"
+      printf 'exec %q sandbox attach %q --window\n' "$CEL_ROOT/bin/cel" "$sandbox"
     else
       _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
     fi
@@ -1579,9 +1579,17 @@ _rex_generation_unlock() {
 
 _rex_one_line() { tr '\t\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-300; }
 
+# A sandbox cel reports stopped (its receipt's state, or its provider's word). A
+# launch's recorded line does not start it again: `cel agent start --sandbox`
+# resumes a stopped sandbox, and only mail to the agent, or a person's attach, may.
+_rex_sandbox_stopped() { # <sandbox id> -> 0 when stopped
+  "$CEL_ROOT/bin/cel" sandbox status "$1" 2>/dev/null \
+    | jq -e '.state == "stopped" or .provider_state == "stopped"' >/dev/null
+}
+
 # Why a dead launch cannot come back through its own recorded line; empty when it can.
 _rex_resume_veto() { # <receipt>
-  local f="$1" role repo pr ws cwd want have
+  local f="$1" role repo pr ws cwd want have sbx
   if ! jq -e '.relaunch | type == "array" and length > 1 and all(.[]; type == "string")' "$f" >/dev/null 2>&1; then
     role="$(jq -r '.role // ""' "$f")"
     case "$role" in
@@ -1597,6 +1605,15 @@ _rex_resume_veto() { # <receipt>
           "$(jq -r '.team // "<feature>"' "$f")" "$(jq -r '.name // ""' "$f")" "$(jq -r '.team // "<feature>"' "$f")" ;;
       *) printf 'its launch predates recorded relaunch lines - resume it by hand once (cel agent start ... --restart), which records one' ;;
     esac
+    return 0
+  fi
+  # A sandboxed lane's line resumes its sandbox when it is stopped, which a
+  # restore or a retry must not do: it waits for mail to the agent or a person's
+  # attach (docs/sandboxes.md).
+  sbx="$(jq -r '.sandbox // ""' "$f")"
+  if [ -n "$sbx" ] && _rex_sandbox_stopped "$sbx"; then
+    printf 'its sandbox %s is stopped: a restore does not resume it - mail to %s, or cel sandbox attach %s, resumes it' \
+      "$sbx" "$(basename "$f" .json)" "$sbx"
     return 0
   fi
   want="$(jq -r '.agent_session.value // ""' "$f")"
