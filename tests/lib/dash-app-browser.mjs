@@ -181,6 +181,11 @@ const main = async () => {
     const bl = { loaded: await until(`${items}.length`) };
     bl.items = await ev(`[...${items}].map((o) => o.querySelector('.meta').textContent + ' ' + o.querySelector('b').textContent)`);
     bl.banner = await ev(`document.querySelector('.backlog .banner').textContent`);
+    // a list longer than its box scrolls; its rows keep their height (the live backlog's 74 rows once
+    // squeezed to one line each and drew over each other): cap the box below the fixture's rows
+    bl.rowsFit = await ev(`(() => { const l = document.querySelector('.backlog .ld-list'); l.style.maxHeight = '120px';
+      const fit = [...${items}].every((o) => o.scrollHeight <= o.clientHeight + 1); const scrolls = l.scrollHeight > l.clientHeight;
+      l.style.maxHeight = ''; return fit && scrolls; })()`);
     await schemes('backlog', true);
     await ev(`[...${items}].find((o) => o.querySelector('b').textContent === 'Sign-in remembers the last workspace').click()`);
     await until(`${itemDetail}.querySelector('h2').textContent.includes('Sign-in remembers the last workspace')`);

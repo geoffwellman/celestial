@@ -315,6 +315,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .backlog.loaded)" "true"
   assert_eq "$(j -c .backlog.items)" '["widget (alpha) · rank 1 Sign-in remembers the last workspace","widget (alpha) · rank 3 Dark mode for the settings page","widget (alpha) · rank 4 Retire the legacy importer","gadget (alpha) · rank 1 Offline queue for uploads"]'
   assert_contains "$(j .backlog.banner)" "Alt and the up and down arrows rank the selected item."
+  assert_eq "$(j .backlog.rowsFit)" "true"
   assert_eq "$(j .backlog.detail)" "b1 · Sign-in remembers the last workspace"
   assert_eq "$(j .backlog.detailFocus)" "true"
   assert_eq "$(j -c .backlog.detailButtons)" '["Sign off","Move up","Move down","Drop"]'

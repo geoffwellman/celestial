@@ -3198,6 +3198,8 @@ td.meta {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  /* the list is capped and scrolls: a row keeps its height instead of shrinking to the listbox item's 30px floor */
+  flex-shrink: 0;
   gap: 2px;
   padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
   border-bottom: 1px solid var(--ui-border);
