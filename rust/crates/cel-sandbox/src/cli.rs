@@ -1990,9 +1990,7 @@ mod tests {
             })
             .unwrap();
             let a = parse("attach", &s(&["sbx-window-stopped", "--window"])).unwrap();
-            let err = rt
-                .block_on(attach(&a))
-                .expect_err("the window is refused");
+            let err = rt.block_on(attach(&a)).expect_err("the window is refused");
             assert!(err.to_string().contains("is stopped"), "{err}");
             let calls = std::fs::read_to_string(d.join("fake").join("calls.log")).unwrap();
             assert!(!calls.lines().any(|l| l.starts_with("resume ")), "{calls}");
