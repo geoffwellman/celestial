@@ -132,6 +132,10 @@ command in a child.
   (refused on a card with none). `defer`, `drop` and `answer --recommended`
   take several ids: each is its own write under the mailbox lock and its own
   line, one refusal stops no other, and the exit status is 1 if any failed.
+  `cel decide answer <id> --option <n> --label <text> --if-recommended <n>` is
+  the dashboard's "go with the recommendation": refused, nothing recorded,
+  when a re-ask has moved the card's recommendation or its option label since
+  the answerer saw them, and cel says what it recommends now.
   New record kinds `defer` and `return` only add; no field is renamed.
 - **For a script that files or reads records itself** (`cel decide`, the
   risk checkpoint, `cel fleet`, the steward's bash sweeps) there are four
