@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
@@ -370,8 +371,11 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
       {!onlyProduct && (
         <header className="screen-head">
           <h1 tabIndex={-1}>Backlog</h1>
+          <PageHelp page="Backlog">
+            <p>Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, the lead's verdict and what has happened to it.</p>
+          </PageHelp>
           <p>
-            Each product's backlog in rank order: its status, who builds it, the PRs linked to it with their review, the lead's verdict and what has happened to it.
+            Each product's backlog, in rank order.
             {data && ` Updated ${clock(data.at)}.`}
           </p>
         </header>

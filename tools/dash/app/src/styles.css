@@ -159,7 +159,8 @@ a {
 
 /* Give work: the one composer in the top bar, a single rounded bar as in the mock */
 .give {
-  flex: 1 0 100%;
+  /* shares the row with the update chip, when there is one */
+  flex: 1 1 24rem;
   min-width: 0;
   position: relative;
 }
@@ -3582,4 +3583,54 @@ main a:not([data-slot]) {
   .give {
     order: 3;
   }
+}
+
+/* the page's title row: the h1, its `?`, then its one short line */
+.screen-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: calc(var(--ui-spacing) * 2);
+}
+
+.screen-head > p {
+  flex-basis: 100%;
+}
+
+.page-help[data-slot="popover-trigger"] {
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--ui-muted-foreground);
+}
+
+.page-help-body[data-slot="popover-content"] {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  max-width: 32rem;
+  padding: calc(var(--ui-spacing) * 3);
+}
+
+/* the rail's workspace picker, above Products */
+.rail > .rail-panel > [data-slot="select-trigger"],
+.rail .rail-panel > [data-slot="select-label"] {
+  margin-inline: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings [data-slot="segmented-control"] {
+  margin-inline: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings .build {
+  margin: 0;
+  padding: 0 calc(var(--ui-spacing) * 2);
+  font-family: var(--ui-font-mono);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }

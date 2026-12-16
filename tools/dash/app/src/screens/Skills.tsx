@@ -1,4 +1,5 @@
 import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog"
+import { PageHelp } from "../pageHelp"
 import { Button } from "@ui-sdk/react/button"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/react/dialog"
@@ -306,9 +307,12 @@ export function Skills() {
     <div className="screen skills" ref={root}>
       <header className="screen-head">
         <h1 tabIndex={-1}>Skills</h1>
-        <p>
-          Every skill the agents on this box load, where each is on or off, and the sets you turn on per workspace. Agents pick a change up at their next start.
-        </p>
+        <PageHelp page="Skills">
+          <p>
+            Every skill the agents on this box load, where each is on or off, and the sets you turn on per workspace. Agents pick a change up at their next start.
+          </p>
+        </PageHelp>
+        <p>Every skill the agents on this box load.</p>
       </header>
       <div role="status" className="notice" hidden={said.length === 0}>
         {said.map((l) => (

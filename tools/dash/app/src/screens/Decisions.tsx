@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field"
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
@@ -872,10 +873,17 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
     <div className="screen decisions" ref={root}>
       <header className="screen-head">
         <h1 tabIndex={-1}>Inbox</h1>
+        <PageHelp page="the Inbox">
+          <p>
+            An ask says what happened, the choice, what each option does, the recommendation, and what happens if you ignore it.
+          </p>
+          <p>
+            R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option, and the next card opens at once. j and k
+            move.
+          </p>
+        </PageHelp>
         <p>
-          One at a time. An ask says what happened, the choice, what each option does, the recommendation, and what happens if you ignore
-          it. R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option, and the next card opens at once. j and k
-          move.
+          One at a time.
           {feed.data && ` Updated ${clock(feed.data.at)}.`}
         </p>
       </header>

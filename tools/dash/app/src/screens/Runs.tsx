@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
@@ -877,9 +878,14 @@ function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunR
       {!product && (
         <header className="screen-head">
           <h1 tabIndex={-1}>Runs</h1>
+          <PageHelp page="Runs">
+            <p>
+              Every run moving through a product's pipeline: where it is, what it has cost, and whether it waits on you. Open one for its step
+              strip and the working agent's terminal.
+            </p>
+          </PageHelp>
           <p>
-            Every run moving through a product's pipeline: where it is, what it has cost, and whether it waits on you. Open one for its step
-            strip and the working agent's terminal.
+            Every run moving through a product's pipeline.
             {data && ` Updated ${clock(data.at)}.`}
           </p>
         </header>

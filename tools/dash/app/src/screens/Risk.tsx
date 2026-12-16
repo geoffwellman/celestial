@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { ListDetail, type Row as ListRow } from "../listDetail"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import {
@@ -639,8 +640,16 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     <div className="screen risk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Risk checkpoint</h1>
+        <PageHelp page="the risk checkpoint">
+          <p>
+            The checkpoint's call (land, ask or block) on every PR head, against what you did. {rules} are starting values, tuned from these calls.
+          </p>
+          <p>
+            It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          </p>
+        </PageHelp>
         <p>
-          The checkpoint's call (land, ask or block) on every PR head, against what you did. {rules} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          The checkpoint's call on every PR head, against what you did.
           {data && ` Updated ${clock(data.at)}.`}
         </p>
       </header>
