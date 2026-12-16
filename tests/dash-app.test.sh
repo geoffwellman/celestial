@@ -603,11 +603,11 @@ SH
   _da_down
 }
 
-# THE RAIL'S COUNTS AND HOST CARD (/api/v2/shell), from the real server: the
-# backlog count is the items its screen lists as open, read through the same
-# feed; a feed that cannot be read is null, never 0; the host card has the
-# box's load, RAM, sandboxes and spend.
-test_dash_app_shell_feed_counts_what_the_screens_show_and_null_when_unread() {
+# THE RAIL'S COUNTS AND HOST CARD (/api/v2/shell), from the real server: the backlog count is the items its screen lists as
+# open, read through the same feed. A backlog never read is null, never 0; once read, its count stays on the rail with its age
+# when the Backlog itself goes stale (past CEL_DASH_BACKLOG_STALE_MS) - never ? again. The host card has the box's load, RAM,
+# sandboxes and spend.
+test_dash_app_shell_feed_counts_what_the_screens_show_and_keeps_the_last_read_with_its_age() {
   export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=600
   _da_boot
   local out i
@@ -622,15 +622,20 @@ if [ "$1 $2" = "backlog list" ]; then
 fi
 printf '[]'
 SH
+  touch "$T/bin/backlog-fails"
   ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")"; }
   j() { printf '%s' "$out" | jq -r "$@"; }
+  ask; sleep 1; ask
+  assert_eq "$(j '.counts.backlog')" null || { echo "a backlog never read counted as $(j '.counts.backlog')"; _da_down; return 1; }
+  rm -f "$T/bin/backlog-fails"
   for i in $(seq 1 20); do ask; [ "$(j '.counts.backlog')" != null ] && break; sleep 0.3; done
   assert_eq "$(j '.counts.backlog')" 2 || { echo "$out"; _da_down; return 1; }
   assert_eq "$(j -c '[.box.load, .box.ram_pct, .box.sandboxes, .box.spend_usd] | map(type)')" '["number","number","number","number"]' \
     || { echo "$out"; _da_down; return 1; }
   touch "$T/bin/backlog-fails"
-  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.counts.backlog')" = null ] && break; done
-  assert_eq "$(j '.counts.backlog')" null || { echo "an unread backlog counted as $(j '.counts.backlog')"; _da_down; return 1; }
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.ages.backlog')" != null ] && break; done
+  assert_eq "$(j '.counts.backlog')" 2 || { echo "a backlog read once counted as $(j '.counts.backlog') once stale: $out"; _da_down; return 1; }
+  assert_eq "$(j '.ages.backlog | type')" number || { echo "$out"; _da_down; return 1; }
   _da_down
 }
 
