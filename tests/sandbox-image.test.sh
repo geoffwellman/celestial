@@ -219,6 +219,21 @@ test_sandbox_image_rust_pins_are_the_toolchain_files() {
   assert_eq "$(grep -oE ' -[ct] [A-Za-z0-9_][^ ]*' <<<"$inst" | grep -c .)" "$n" || return 1
 }
 
+# THE IMAGE'S AGENT CLIS ARE agents.yaml'S. Daytona builds the Dockerfile's
+# text alone, so it carries its own copy of each runtime's pin; held to
+# agents.yaml here so the two cannot drift (the image sat at pi 1.4.0 and
+# claude 2.1.334 while agents.yaml pinned 1.9.1 and 2.1.345).
+test_sandbox_image_agent_cli_pins_are_agents_yamls() {
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" rt arg want got
+  for rt in pi:PI_VERSION claude:CLAUDE_CODE_VERSION; do
+    arg="${rt#*:}"; rt="${rt%%:*}"
+    want="$(yq -r ".agents.$rt.version" "$CEL_ROOT/agents.yaml")"
+    [ -n "$want" ] && [ "$want" != null ] || { echo "agents.yaml pins no $rt version"; return 1; }
+    got="$(sed -n "s/^ARG $arg=//p" "$df")"
+    [ "$got" = "$want" ] || { echo "the image's $rt is $got, agents.yaml pins $want"; return 1; }
+  done
+}
+
 test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {
   if ! docker info >/dev/null 2>&1; then
     echo "skipped: Docker is not usable here (docker info failed)"; return 0
