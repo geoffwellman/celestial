@@ -655,7 +655,8 @@ sandbox_image_ensure() {
 # costs a few minutes of one sandbox - said here, checked against the
 # month's ceiling by the refresh and booked in the spend ledger. Under the
 # suite only a Daytona on loopback (the tests' fake) is ever asked: the URL
-# of the API a new sandbox goes to (v2 once its key is configured, else v0).
+# of the API a new sandbox goes to (v2 whenever a Daytona key is configured,
+# v0 only when CEL_SANDBOX_DAYTONA_API=v0 pins it).
 SANDBOX_SNAPSHOT_UNIT=cel-sandbox-image-refresh
 sandbox_snapshot_log() { printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/image-refresh.log"; }
 sandbox_snapshot_follow() {
