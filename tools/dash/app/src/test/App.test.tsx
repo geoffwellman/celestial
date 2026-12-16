@@ -92,6 +92,24 @@ test("home shows only the cards that have something in them, each with its rows"
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
 })
 
+// The second top row is gone: the workspace picker is in the rail above Products, and the colour scheme, Classic and the build are in its Settings group.
+test("the workspace picker, colour scheme and Classic live in the rail, not in a second top row", async () => {
+  await ready()
+  const rail = document.querySelector("aside.rail") as HTMLElement
+  const top = document.querySelector("header.top") as HTMLElement
+  const picker = within(rail).getByRole("combobox", { name: "Workspace" })
+  expect(within(top).queryByRole("combobox", { name: "Workspace" })).toBeNull()
+  expect(within(top).queryByRole("radio")).toBeNull()
+  expect(within(top).queryByRole("link", { name: "Classic dashboard" })).toBeNull()
+  // above Products
+  const products = within(rail).getByRole("heading", { name: "Products" })
+  expect(picker.compareDocumentPosition(products) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const settings = within(rail).getByRole("region", { name: "Settings" })
+  expect(within(settings).getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
+  expect(within(settings).getByRole("radio", { name: "Dark" })).toBeInTheDocument()
+  expect(within(settings).getByRole("radio", { name: "Light" })).toBeInTheDocument()
+})
+
 // The home's Inbox link says what the rail's Inbox count says: a group of asks is one entry, and its lead's card stands for it.
 test("the home's Inbox link is the rail's Inbox count", async () => {
   await ready()

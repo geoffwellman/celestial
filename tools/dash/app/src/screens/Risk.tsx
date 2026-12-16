@@ -1,5 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { ListDetail, type Row as ListRow } from "../listDetail"
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import {
   SegmentedControl,
@@ -277,87 +279,104 @@ function Ring({ label, value, need, note }: { label: string; value: number; need
   )
 }
 
+// The card at the top: the three rings, small, toward the point where the checkpoint may land low-risk PRs itself, and one
+// line of totals. The numbers behind them are in the fold below the calls (GateNumbers).
 function Gate({ p }: { p: ProductRecord }) {
   const g = p.gate
   const need = p.needs
   return (
-    <section className="ck-gate" aria-label="Gate progress">
-      <div className="panel ck-card">
+    <section className="panel ck-gate" aria-label="Gate progress">
+      <h2>Before it may land low-risk PRs itself</h2>
+      <div className="ck-rings">
         <Ring
           label="Matching calls"
           value={g.matches}
           need={need.matches}
           note={`Calls that matched what you did, since the last reset. An outcome labels its call ${p.outcome_days} days after the PR lands; until then only your answer does.`}
         />
-        <p className="meta">
-          {p.reset
-            ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
-            : `No unsafe miss in the last ${p.window_days} days, so no reset.`}
-        </p>
-        <dl className="ck-facts" aria-label="Matches by where their label came from">
-          <div>
-            <dt>From your answers</dt>
-            <dd>{g.matches_owner}</dd>
-          </div>
-          <div>
-            <dt>From outcomes</dt>
-            <dd>
-              {g.matches_outcome} <span className="meta">(they count toward matches only, from {p.outcome_days} days after a PR lands)</span>
-            </dd>
-          </div>
-        </dl>
-      </div>
-      <div className="panel ck-card">
         <Ring label="Risky PRs caught" value={g.score_decided_caught} need={need.score_decided_caught} note="Risky PRs the score caught, where no hard floor fired." />
-        <p className="meta">
-          Floor-caught risky PRs: {g.floor_caught} (reported, not counted: a floor catches them by construction).
-        </p>
-      </div>
-      <div className="panel ck-card">
         <Ring label="Correct blocks" value={g.correct_blocks} need={need.correct_blocks} note="Blocks you said were right." />
-        <p className="meta">
-          Risky catches and correct blocks come from your answers only: an outcome cannot show a block was right.
-        </p>
       </div>
-      <div className="panel ck-card ck-wide">
-        <dl className="ck-facts">
-          <div>
-            <dt>Unsafe misses, last {p.window_days} days</dt>
-            <dd>
-              {p.window.unsafe_misses} <span className="meta">(each one resets the count)</span>
-            </dd>
-          </div>
-          <div>
-            <dt>Cautious misses in the last 50</dt>
-            <dd data-over={g.cautious_misses_last_50 > need.cautious_misses_last_50 || undefined}>
-              {g.cautious_misses_last_50} <span className="meta">(limit {need.cautious_misses_last_50})</span>
-            </dd>
-          </div>
-          <div>
-            <dt>Decide first while away</dt>
-            <dd>
-              on <span className="meta">({T0})</span>
-            </dd>
-          </div>
-          <div>
-            <dt>Rules version</dt>
-            <dd>{p.rules}</dd>
-          </div>
-          <div>
-            <dt>Product overlay</dt>
-            <dd>{g.overlay ? "declared" : <>none <span className="meta">(it cannot leave record-only)</span></>}</dd>
-          </div>
-          <div>
-            <dt>Unlabelled</dt>
-            <dd>{p.unlabelled}</dd>
-          </div>
-          <div>
-            <dt>Gate</dt>
-            <dd>{g.met ? "met" : "not met"}</dd>
-          </div>
-        </dl>
-      </div>
+      <p className="meta ck-totals">
+        Gate {g.met ? "met" : "not met"} · {plural(g.matches_owner, "match", "matches")} from your answers, {g.matches_outcome} from outcomes ·{" "}
+        {p.unlabelled} unlabelled · {p.window.unsafe_misses} unsafe {p.window.unsafe_misses === 1 ? "miss" : "misses"} in {p.window_days} days · rules {p.rules}
+      </p>
     </section>
+  )
+}
+
+// The numbers behind the rings, in a fold below the calls: where the matches came from, the last reset, what the floors caught,
+// the misses and the other facts the gate reads.
+function GateNumbers({ p }: { p: ProductRecord }) {
+  const g = p.gate
+  const need = p.needs
+  return (
+    <Collapsible className="panel ck-fold" aria-label="The numbers behind the gate">
+      <CollapsibleTrigger className="ck-fold-trigger">The numbers behind the gate</CollapsibleTrigger>
+      <CollapsiblePanel keepMounted>
+        <section className="ck-numbers" aria-label="Gate numbers">
+          <p className="meta">
+            {p.reset
+              ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
+              : `No unsafe miss in the last ${p.window_days} days, so no reset.`}
+          </p>
+          <dl className="ck-facts" aria-label="Matches by where their label came from">
+            <div>
+              <dt>From your answers</dt>
+              <dd>{g.matches_owner}</dd>
+            </div>
+            <div>
+              <dt>From outcomes</dt>
+              <dd>
+                {g.matches_outcome} <span className="meta">(they count toward matches only, from {p.outcome_days} days after a PR lands)</span>
+              </dd>
+            </div>
+          </dl>
+          <p className="meta">
+            Floor-caught risky PRs: {g.floor_caught} (reported, not counted: a floor catches them by construction).
+          </p>
+          <p className="meta">
+            Risky catches and correct blocks come from your answers only: an outcome cannot show a block was right.
+          </p>
+          <dl className="ck-facts">
+            <div>
+              <dt>Unsafe misses, last {p.window_days} days</dt>
+              <dd>
+                {p.window.unsafe_misses} <span className="meta">(each one resets the count)</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Cautious misses in the last 50</dt>
+              <dd data-over={g.cautious_misses_last_50 > need.cautious_misses_last_50 || undefined}>
+                {g.cautious_misses_last_50} <span className="meta">(limit {need.cautious_misses_last_50})</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Decide first while away</dt>
+              <dd>
+                on <span className="meta">({T0})</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Rules version</dt>
+              <dd>{p.rules}</dd>
+            </div>
+            <div>
+              <dt>Product overlay</dt>
+              <dd>{g.overlay ? "declared" : <>none <span className="meta">(it cannot leave record-only)</span></>}</dd>
+            </div>
+            <div>
+              <dt>Unlabelled</dt>
+              <dd>{p.unlabelled}</dd>
+            </div>
+            <div>
+              <dt>Gate</dt>
+              <dd>{g.met ? "met" : "not met"}</dd>
+            </div>
+          </dl>
+        </section>
+      </CollapsiblePanel>
+    </Collapsible>
   )
 }
 
@@ -621,6 +640,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
             </p>
           )}
         </section>
+        <GateNumbers p={product} />
         <div className="ck-columns">
           <Against p={product} />
           <Bands rules={product.rules} />
@@ -639,8 +659,16 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     <div className="screen risk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Risk checkpoint</h1>
+        <PageHelp page="the risk checkpoint">
+          <p>
+            The checkpoint's call (land, ask or block) on every PR head, against what you did. {rules} are starting values, tuned from these calls.
+          </p>
+          <p>
+            It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          </p>
+        </PageHelp>
         <p>
-          The checkpoint's call (land, ask or block) on every PR head, against what you did. {rules} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          The checkpoint's call on every PR head, against what you did.
           {data && ` Updated ${clock(data.at)}.`}
         </p>
       </header>

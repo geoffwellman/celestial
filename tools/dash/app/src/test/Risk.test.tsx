@@ -64,6 +64,8 @@ const open = async (path = "/risk") => {
   return screen.findByRole("listbox", { name: "Calls" })
 }
 const calls = () => screen.getByRole("listbox", { name: "Calls" })
+// the fold below the calls keeps its text in the page while closed
+const numbers = () => screen.getByRole("region", { name: "Gate numbers", hidden: true })
 const prs = () => within(calls()).getAllByRole("option").map((o) => o.querySelector("b")!.textContent)
 const rowOf = (pr: string) => within(calls()).getByRole("option", { name: new RegExp(`^${pr}`) })
 const detail = () => screen.getByRole("region", { name: "Selected call" })
@@ -86,7 +88,13 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(blocks).toHaveAttribute("aria-valuenow", "1")
   expect(blocks).toHaveAttribute("aria-valuemax", "5")
   expect(screen.getAllByRole("meter")).toHaveLength(3)
-  const gate = screen.getByRole("region", { name: "Gate progress" })
+  // one card: its title and the three rings, then one line of totals; the numbers behind them are in the fold below the calls
+  const card = screen.getByRole("region", { name: "Gate progress" })
+  expect(within(card).getByRole("heading", { name: "Before it may land low-risk PRs itself" })).toBeInTheDocument()
+  expect(within(card).getAllByRole("meter")).toHaveLength(3)
+  expect(card).toHaveTextContent("Gate not met")
+  expect(card).not.toHaveTextContent("Floor-caught")
+  const gate = numbers()
   expect(gate).toHaveTextContent("it called land on widget#29, you said ask (an unsafe miss)")
   expect(gate).toHaveTextContent("Floor-caught risky PRs: 1 (reported, not counted")
   expect(gate).toHaveTextContent("Cautious misses in the last 501 (limit 5)")
@@ -135,7 +143,7 @@ test("a reset by a rules change names the call the replay missed", async () => {
   const reset: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" }
   feed = checkpointFeed({ products: [checkpointProduct({ reset, resets: [reset] })] })
   await open()
-  expect(screen.getByRole("region", { name: "Gate progress" })).toHaveTextContent(
+  expect(numbers()).toHaveTextContent(
     "rules r2 were replayed on your labelled calls and missed widget#30 (an unsafe miss)"
   )
 })
@@ -343,9 +351,18 @@ test("a product with no calls yet says so; the top bar's workspace narrows the f
   expect(await screen.findByRole("combobox", { name: "Product" })).toHaveTextContent("gadget")
 })
 
+test("the numbers behind the gate are in a fold, closed until asked for", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(numbers()).not.toBeVisible()
+  await user.click(screen.getByRole("button", { name: "The numbers behind the gate" }))
+  expect(numbers()).toBeVisible()
+  expect(numbers()).toHaveTextContent("Floor-caught risky PRs: 1")
+})
+
 test("an agent finds every control by name, filters and opens a call; nothing it can press writes", async () => {
   await open()
-  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
   for (const label of ["Product", "Show calls", "Matching calls", "Risky PRs caught", "Correct blocks", "Calls"]) {
@@ -376,8 +393,8 @@ test("outcome labels and your answers are counted and shown apart", async () => 
     calls: checkpointCalls().map((r) => (r.kind === "call" && r.pr === 30 ? { ...r, source: "outcome", by: null, via: "outcome", note: null } : r)),
   })
   await open()
-  const gate = screen.getByRole("region", { name: "Gate progress" })
-  expect(gate).toHaveTextContent("51 of 50")
+  expect(screen.getByRole("region", { name: "Gate progress" })).toHaveTextContent("51 of 50")
+  const gate = numbers()
   expect(gate).toHaveTextContent("From your answers1")
   expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only, from 14 days after a PR lands)")
   expect(gate).toHaveTextContent("Risky catches and correct blocks come from your answers only")
@@ -461,10 +478,9 @@ test("below the rings, every product's calls that need you, each with the card's
   expect(within(a).getByRole("img", { name: "Screenshot from widget#32" })).toHaveAttribute("src", "https://example.invalid/shots/deploy.png")
   expect(within(a).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://example.invalid/log.txt")
   expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")
-  // the rings come first, then these, then the calls
-  const order = [screen.getByRole("region", { name: "Gate progress" }), section, calls()].map((e) => e)
-  expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  // the rings come first, then these, then the calls, then the numbers behind the gate
+  const order = [screen.getByRole("region", { name: "Gate progress" }), section, calls(), numbers()]
+  for (let i = 0; i < order.length - 1; i++) expect(order[i].compareDocumentPosition(order[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 test("a card is about the call at the head its title names, not a newer call on the same PR", async () => {

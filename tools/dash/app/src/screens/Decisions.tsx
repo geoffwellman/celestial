@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field"
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
@@ -136,6 +137,8 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   const unsure = grouped ? grouped.unsure : []
   const missing = choice ? unsure.filter((m) => !m.options.some((o) => o.label === choice.label)).length : 0
   const of = entry.members.length
+  // why R did nothing on this group, until the next try
+  const [refused, setRefused] = useState("")
   const why = [
     missing ? `${missing} of ${of} asks ${missing === 1 ? "has" : "have"} no option "${choice?.label}"` : "",
     unsure.length - missing ? `${unsure.length - missing} of ${of} ${unsure.length - missing === 1 ? "has" : "have"} it more than once` : "",
@@ -158,7 +161,17 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   const goRecommended = () => {
     if (!rec || blocked || d.todo || d.routine) return
     const r = recommendedAnswers(entry, rec)
-    if (!r.unsure.length) return answer(entry, r.bodies, "Answered with the recommendation")
+    if (!r.unsure.length) {
+      setRefused("")
+      return answer(entry, r.bodies, "Answered with the recommendation")
+    }
+    // the group stays put, and the card says why instead of doing nothing
+    const another = r.unsure.some((m) => m.recommended && m.options[m.recommended - 1]?.label !== rec.label)
+    setRefused(
+      another
+        ? "A card in this group recommends another option - answer them one by one."
+        : "A card in this group has no option with the recommended label - answer them one by one.",
+    )
   }
   // 1-9 answer at once with that option
   const pickNumber = (n: number) => {
@@ -431,6 +444,11 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
             <Button onClick={apart}>Answer them one by one</Button>
           </p>
         )}
+        {refused && (
+          <p className="reason" role="status">
+            {refused}
+          </p>
+        )}
         {draft.error && (
           <p className="error" role="alert">
             Not sent: {draft.error}
@@ -585,7 +603,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       ? `${noRecommendation} selected ${noRecommendation === 1 ? "card has" : "cards have"} no recommendation, so going with the recommendation is unavailable for the selection.`
       : "",
     unsureRecommendation
-      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "card has" : "cards have"} no option with the recommended label.`
+      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "group has" : "groups have"} a card in it that recommends another option, or has no option with the recommended label.`
       : "",
   ].filter(Boolean)
   // the picked cards go in requests of at most BATCH_MAX answers each (the server's limit; a group's members count), one after
@@ -872,10 +890,17 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
     <div className="screen decisions" ref={root}>
       <header className="screen-head">
         <h1 tabIndex={-1}>Inbox</h1>
+        <PageHelp page="the Inbox">
+          <p>
+            An ask says what happened, the choice, what each option does, the recommendation, and what happens if you ignore it.
+          </p>
+          <p>
+            R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option, and the next card opens at once. j and k
+            move.
+          </p>
+        </PageHelp>
         <p>
-          One at a time. An ask says what happened, the choice, what each option does, the recommendation, and what happens if you ignore
-          it. R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option, and the next card opens at once. j and k
-          move.
+          One at a time.
           {feed.data && ` Updated ${clock(feed.data.at)}.`}
         </p>
       </header>

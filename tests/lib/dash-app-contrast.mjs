@@ -120,9 +120,10 @@ const VIEWS = [
   skillsOpen(1365, 768),
   skillsOpen(1512, 900),
   skillsOpen(1920, 1080),
+  // the open dialog only: a page's ? popover is a role=dialog too, hidden until it opens, and comes first in the page
   { view: 'skills-add', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
     open: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a skill').click()`,
-    opened: `document.querySelector('[role=dialog]')`, scope: '[role=dialog]' },
+    opened: `document.querySelector('[role=dialog]:not([hidden])')`, scope: '[role=dialog]:not([hidden])' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
 ];
 

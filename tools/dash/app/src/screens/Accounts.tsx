@@ -1,4 +1,5 @@
 import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog"
+import { PageHelp } from "../pageHelp"
 import { Button } from "@ui-sdk/react/button"
 import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
@@ -264,8 +265,11 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     <div className="screen accounts">
       <header className="screen-head">
         <h1 tabIndex={-1}>Accounts</h1>
+        <PageHelp page="Accounts">
+          <p>The Claude and ChatGPT accounts on this box, the pools they are grouped into, and which pool each workspace's agents bill.</p>
+        </PageHelp>
         <p>
-          The Claude and ChatGPT accounts on this box, the pools they are grouped into, and which pool each workspace's agents bill.
+          Accounts, pools, and which pool each workspace bills.
           {feed && ` Updated ${clock(feed.at)}.`}
         </p>
       </header>

@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { PageHelp } from "../pageHelp"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
@@ -157,10 +158,15 @@ export function Talk({ ws }: { ws: string }) {
     <div className="screen talk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
-        <p>
+        <PageHelp page="Talk">
+          <p>
           Talk an idea through by voice with a product's lead, its orchestrator, or core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. The orchestrator's voice reads the same product - its backlog, its pull requests with their review and CI, what is in flight and your decision cards about it - and changes nothing itself. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - and changes nothing itself. What you ask for, the voice reads back; when you say yes it goes to the agent you are talking to at once, and what the agent answers is spoken here while the talk is open. When you end, the transcript and anything not yet sent go to that agent: a lead turns drafts into proposed items and ranks them, the orchestrator and core act on your requests with the authority they already have, and each replies here.
+          </p>
+          <p>
           Whichever you talk to, the voice recalls the product's recent talks and their replies.
-        </p>
+          </p>
+        </PageHelp>
+        <p>Talk an idea through by voice.</p>
       </header>
       <div className="toolbar">
         {choices.length > 0 && (

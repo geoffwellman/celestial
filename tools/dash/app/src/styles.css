@@ -159,7 +159,8 @@ a {
 
 /* Give work: the one composer in the top bar, a single rounded bar as in the mock */
 .give {
-  flex: 1 0 100%;
+  /* shares the row with the update chip, when there is one */
+  flex: 1 1 24rem;
   min-width: 0;
   position: relative;
 }
@@ -1448,7 +1449,7 @@ td.meta {
 
 .ck-gate {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(var(--ui-spacing) * 4);
 }
 
@@ -3582,4 +3583,173 @@ main a:not([data-slot]) {
   .give {
     order: 3;
   }
+}
+
+/* the page's title row: the h1, its `?`, then its one short line */
+.screen-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: calc(var(--ui-spacing) * 2);
+}
+
+.screen-head > p {
+  flex-basis: 100%;
+}
+
+.page-help[data-slot="popover-trigger"] {
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--ui-muted-foreground);
+}
+
+.page-help-body[data-slot="popover-content"] {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  max-width: 32rem;
+  padding: calc(var(--ui-spacing) * 3);
+}
+
+/* the rail's workspace picker, above Products */
+.rail > .rail-panel > [data-slot="select-trigger"],
+.rail .rail-panel > [data-slot="select-label"] {
+  margin-inline: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings [data-slot="segmented-control"] {
+  margin-inline: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings .build {
+  margin: 0;
+  padding: 0 calc(var(--ui-spacing) * 2);
+  font-family: var(--ui-font-mono);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+/* Risk's gate card: the title, three small rings in a row, one line of totals; the numbers sit in a fold below the calls */
+.ck-gate.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 4);
+}
+.ck-gate h2 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.ck-rings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--ui-spacing) * 4);
+  align-items: start;
+}
+.ck-gate .ring-wrap {
+  justify-items: start;
+  gap: calc(var(--ui-spacing) * 1);
+}
+.ck-gate .ring-wrap .ring-note {
+  text-align: start;
+  font-size: 0.75rem;
+}
+.ck-gate [data-slot="meter"].ring {
+  --ring: 3.25rem;
+  grid-template-columns: var(--ring) minmax(0, 1fr);
+  grid-template-rows: var(--ring);
+  justify-items: start;
+  align-items: center;
+  column-gap: calc(var(--ui-spacing) * 3);
+  min-width: 0;
+  width: 100%;
+}
+.ck-gate .ring [data-slot="meter-track"] {
+  order: 0;
+  grid-column: 1;
+  grid-row: 1;
+}
+.ck-gate .ring [data-slot="meter-value"] {
+  order: 0;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+.ck-gate .ring [data-slot="meter-label"] {
+  order: 1;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ck-totals {
+  margin: 0;
+}
+.ck-fold {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+}
+.ck-numbers {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  padding-top: calc(var(--ui-spacing) * 3);
+}
+@media (max-width: 900px) {
+  .ck-rings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Backlog: filters as chips above the list, and the list runs its full height like the Inbox's */
+.backlog .bl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+}
+.backlog .chips[data-slot="segmented-control"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 1.5);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.backlog .chips [data-slot="segmented-control-item"],
+.backlog .chip-select[data-slot="select-trigger"] {
+  min-height: 0;
+  padding: 2px calc(var(--ui-spacing) * 3);
+  /* the input edge, not the faint border: a radio or select's box is what shows it is one (3:1) */
+  border: 1px solid var(--ui-input);
+  border-radius: 999px;
+  background: none;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+}
+  /* the checked chip is also told by weight: 200 heavier than its unchecked peers, the states rule's cue */
+.backlog .chips [data-slot="segmented-control-item"][data-checked],
+.backlog .chip-select[data-slot="select-trigger"][data-popup-open] {
+  border-color: var(--ui-foreground);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+  font-weight: 700;
+}
+.backlog .bl-search input {
+  width: min(100%, 14rem);
+  padding: 2px calc(var(--ui-spacing) * 3);
+  border-radius: 999px;
+  font-size: 0.75rem;
+}
+.backlog .bl-search input::placeholder {
+  color: var(--ui-muted-foreground);
+}
+.backlog .ld-list {
+  max-height: none;
 }

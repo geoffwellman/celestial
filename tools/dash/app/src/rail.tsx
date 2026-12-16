@@ -1,8 +1,11 @@
 import { Button } from "@ui-sdk/react/button"
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { NavigationMenu, NavigationMenuItem, NavigationMenuLink, NavigationMenuList } from "@ui-sdk/react/navigation-menu"
+import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
-import type { Home, Product } from "./api"
+import { meta, type Home, type Product } from "./api"
+import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
 import { ageShort, plural } from "./format"
 import { useMedia, PHONE } from "./media"
@@ -25,7 +28,8 @@ interface Page {
   hot?: boolean
 }
 
-// Skills and Accounts are the Settings group until its own screen exists.
+// Skills and Accounts are the Settings group until its own screen exists; the
+// colour scheme, Classic and the build sit under them.
 const SETTINGS = [
   { path: "/skills", label: "Skills" },
   { path: "/accounts", label: "Accounts" },
@@ -100,6 +104,8 @@ export function Rail({
   home,
   shell,
   onAction,
+  workspaces,
+  onWorkspace,
   unseen = null,
   unseenAt = null,
   inbox = null,
@@ -109,6 +115,9 @@ export function Rail({
   home: Home | null
   shell: ShellData | null
   onAction: (action: "give" | "land") => void
+  // the workspace picker: "all" and each workspace, and what choosing one does
+  workspaces: { value: string; label: string }[]
+  onWorkspace: (value: string) => void
   // the rows of Activity after the last look; unknown (null) until the feed has answered, no count at 0
   unseen?: number | null
   // when `unseen` is the last count this browser read rather than a live one: its time, shown as an age
@@ -118,6 +127,8 @@ export function Rail({
 }) {
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
+  const [scheme, setScheme] = useState<Scheme>(readScheme)
+  const build = meta("cel-build")
   const { query } = useLocation()
   const products = home?.products ?? []
   const openProduct = products.find((p) => productKey(p) === query.get("product")) ?? null
@@ -158,6 +169,25 @@ export function Rail({
         {phone && <CollapsibleTrigger className="menu-toggle">Menu · {here}</CollapsibleTrigger>}
         <CollapsiblePanel className="rail-panel">
           <Pages label="Screens" pages={pages} done={done} />
+          <Select
+            items={workspaces}
+            value={ws}
+            onValueChange={(value) => {
+              if (value) onWorkspace(value)
+            }}
+          >
+            <SelectLabel>Workspace</SelectLabel>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {workspaces.map((w) => (
+                <SelectItem key={w.value} value={w.value}>
+                  {w.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <section className="rail-products" aria-label="Products in the rail">
             <h2>Products</h2>
             {products.length ? (
@@ -189,6 +219,27 @@ export function Rail({
           <section className="rail-settings" aria-labelledby="rail-settings-h">
             <h2 id="rail-settings-h">Settings</h2>
             <Pages label="Settings" pages={settings} done={done} />
+            <SegmentedControl
+              aria-label="Colour scheme"
+              value={scheme}
+              onValueChange={(value) => {
+                if (value !== "dark" && value !== "light") return
+                chooseScheme(value)
+                setScheme(value)
+              }}
+            >
+              <SegmentedControlIndicator />
+              <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
+              <SegmentedControlItem value="light">Light</SegmentedControlItem>
+            </SegmentedControl>
+            <Button className="navlink" render={<a href="/classic" />}>
+              Classic dashboard
+            </Button>
+            {build && (
+              <p className="build meta" title="The plane build this dashboard runs">
+                {build}
+              </p>
+            )}
           </section>
           <HostCard box={shell?.box ?? null} />
         </CollapsiblePanel>

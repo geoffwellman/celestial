@@ -98,8 +98,8 @@ const main = async () => {
     // g then h jumps home, focus on its heading
     await key('g'); await step('h');
     await until(`document.querySelector('section[aria-labelledby=home-needs-h] li')`);
-    // the workspace picker from the keyboard keeps focus where it was
-    await ev(`[...document.querySelectorAll('header.top [role=combobox]')].find((c) => c.textContent.includes('All workspaces')).focus()`);
+    // the workspace picker (in the rail, above Products) from the keyboard keeps focus where it was
+    await ev(`[...document.querySelectorAll('aside.rail [role=combobox]')].find((c) => c.textContent.includes('All workspaces')).focus()`);
     await step('Enter');
     out.listbox = await ev(`[...document.querySelectorAll('[role=listbox] [role=option]')].map((o) => o.textContent)`);
     await key('ArrowDown');
@@ -180,7 +180,8 @@ const main = async () => {
     const itemDetail = `document.querySelector('section[aria-label="Selected item"]')`;
     const bl = { loaded: await until(`${items}.length`) };
     bl.items = await ev(`[...${items}].map((o) => o.querySelector('.meta').textContent + ' ' + o.querySelector('b').textContent)`);
-    bl.banner = await ev(`document.querySelector('.backlog .banner').textContent`);
+    // the ranking keys are in the page's ? now, kept in the page while it is closed
+    bl.banner = await ev(`document.querySelector('.backlog .page-help-body').textContent`);
     // a list longer than its box scrolls; its rows keep their height (the live backlog's 74 rows once
     // squeezed to one line each and drew over each other): cap the box below the fixture's rows
     bl.rowsFit = await ev(`(() => { const l = document.querySelector('.backlog .ld-list'); l.style.maxHeight = '120px';

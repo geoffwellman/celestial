@@ -79,16 +79,16 @@ test("each product's items in rank order, the first selected, with its status, b
 test("filters by product and status; the top bar's workspace narrows the feed", async () => {
   const user = userEvent.setup()
   await open()
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
+  // the filters are chips above the list: Product and Status, with one status in a menu of its own
+  await user.click(screen.getByRole("combobox", { name: "Stage" }))
   await user.click(await screen.findByRole("option", { name: "proposed" }))
   expect(titles()).toEqual(["Dark mode for the settings page"])
+  expect(within(screen.getByRole("radiogroup", { name: "Status" })).queryByRole("radio", { checked: true })).toBeNull()
 
-  await user.click(screen.getByRole("combobox", { name: "Product" }))
-  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
+  await user.click(within(screen.getByRole("radiogroup", { name: "Product" })).getByRole("radio", { name: "gadget (beta)" }))
   expect(screen.getByText("gadget's backlog has no proposed items.")).toBeInTheDocument()
 
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  await user.click(await screen.findByRole("option", { name: "Open items" }))
+  await user.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: /^Open/ }))
   expect(titles()).toEqual(["Offline queue for uploads"])
   expect(within(list()).queryByText(/Dark mode/)).toBeNull()
 
@@ -117,8 +117,7 @@ test("the selected item's why, criteria with evidence, linked PRs and verdict sh
   // nothing was sent by looking
   expect(acts).toEqual([])
 
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
+  await user.click(screen.getByRole("radio", { name: "Done 1" }))
   await user.click(rowOf("Export the report as CSV"))
   const verdict = within(detail()).getByRole("region", { name: "Verdict" })
   expect(verdict).toHaveTextContent("accepted by widget-lead")
@@ -252,12 +251,12 @@ test("an agent finds every control by name, filters and opens an item; nothing i
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Status", "Backlog items"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  for (const label of ["Product", "Status", "Stage", "Backlog items"]) expect(labels, `${label} is missing from the snapshot`).toContain(label)
   const items = components.find((e) => e.label === "Backlog items")!
   expect(items.items).toHaveLength(3)
   for (const title of ["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
     expect(items.items!.some((i) => i.label.includes(title)), `${title} is not offered to the agent`).toBe(true)
-  let result = await agent.act({ steps: [{ ref: "Status", action: "setValue", args: ["ready"] }] })
+  let result = await agent.act({ steps: [{ ref: "Stage", action: "setValue", args: ["ready"] }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(titles()).toEqual(["Offline queue for uploads"])
   const pick = items.items!.find((i) => i.label.includes("Offline queue"))!
@@ -290,8 +289,7 @@ test("criteria are ticked once the lead accepted the item, with their evidence; 
   const criteria = () => within(detail()).getByRole("region", { name: "Criteria" })
   expect(within(criteria()).getByRole("checkbox", { name: "a1: not judged yet" })).not.toBeChecked()
   expect(criteria()).toHaveTextContent("Ticked when the lead accepts it.")
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
+  await user.click(screen.getByRole("radio", { name: "Done 1" }))
   await user.click(rowOf("Export the report as CSV"))
   expect(within(criteria()).getByRole("checkbox", { name: "a1: met" })).toBeChecked()
   expect(criteria()).toHaveTextContent("The report downloads as CSV Evidence: test")
@@ -318,15 +316,13 @@ test("Open, Done and Archived are three lists; the archive is apart from the wor
   })
   await open()
   expect(titles()).not.toContain("Old idea that was dropped")
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  expect(await screen.findByRole("option", { name: "Archived items (1)" })).toBeInTheDocument()
-  await user.click(screen.getByRole("option", { name: "Archived items (1)" }))
+  expect(screen.getByRole("radio", { name: "Archived 1" })).toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "Archived 1" }))
   expect(titles()).toEqual(["Old idea that was dropped"])
   expect(within(detail()).getByRole("region", { name: "History" })).toHaveTextContent("Moved to the archive")
   // an archived item is not changed from here
   for (const name of ["Sign off", "Move up", "Move down", "Drop"]) expect(on(name)).toBeDisabled()
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  await user.click(await screen.findByRole("option", { name: "Done items (1)" }))
+  await user.click(screen.getByRole("radio", { name: "Done 1" }))
   expect(titles()).toEqual(["Export the report as CSV"])
 })
 
@@ -414,11 +410,9 @@ test("the product page's Backlog tab can act too", async () => {
 })
 
 test("an archive that could not be read is named, and its count reads unknown rather than zero", async () => {
-  const user = userEvent.setup()
   feed = backlogFeed({ unavailable: ["archive:alpha"] })
   await open()
   expect(await screen.findByText("Couldn't read alpha's archive, so its archived items may be missing or out of date.")).toBeInTheDocument()
-  await user.click(screen.getByRole("combobox", { name: "Status" }))
-  expect(await screen.findByRole("option", { name: "Archived items (unknown)" })).toBeInTheDocument()
-  expect(screen.queryByRole("option", { name: "Archived items (0)" })).toBeNull()
+  expect(screen.getByRole("radio", { name: "Archived unknown" })).toBeInTheDocument()
+  expect(screen.queryByRole("radio", { name: "Archived 0" })).toBeNull()
 })

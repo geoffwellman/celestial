@@ -628,6 +628,16 @@ test("a decision this login may not answer is shown, never sent", async () => {
   }
 })
 
+test("the Inbox opens on one short line; the how-to text and the keys are behind the ?", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(screen.getByText(/^One at a time\./)).toBeInTheDocument()
+  expect(screen.getByText(/R takes the recommendation/)).not.toBeVisible()
+  await user.click(screen.getByRole("button", { name: "About the Inbox" }))
+  expect(await screen.findByText(/R takes the recommendation, D puts it off, X says it is not for you, 1 to 9 pick an option/)).toBeVisible()
+  expect(screen.getByText(/An ask says what happened, the choice, what each option does/)).toBeVisible()
+})
+
 test("j and k move through the list, Enter goes to the choice, Enter on it chooses", async () => {
   const user = userEvent.setup()
   await open()
@@ -640,6 +650,9 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
   await user.keyboard("k")
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
 
+  // the title's ? is the first stop after the heading, then the page's controls as before
+  await user.tab()
+  expect(screen.getByRole("button", { name: "About the Inbox" })).toHaveFocus()
   await user.tab()
   await user.tab()
   await user.tab()
@@ -777,9 +790,12 @@ test("R on a group whose member recommends another option answers none of it: th
   await open()
   await user.keyboard("j")
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("react 20 upgrade")
+  expect(screen.queryByText(/recommends another option - answer them one by one/)).toBeNull()
   await user.keyboard("r")
   await new Promise((r) => setTimeout(r, 300))
   expect(posts).toHaveLength(0)
+  // and the card says why, in one line, instead of doing nothing
+  expect(within(card()).getByText("A card in this group recommends another option - answer them one by one.")).toBeInTheDocument()
   cleanup()
   // a member recommending the same option is answered with its own check
   feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 2 } : d)) })
@@ -974,6 +990,18 @@ test("a selected card with no recommendation makes going with the recommendation
   await user.keyboard("{Escape}")
   expect(screen.queryByText("2 selected")).toBeNull()
   expect(batches()).toHaveLength(0)
+})
+
+test("Select several: a group whose member recommends another option is refused for the recommendation, and the reason names both causes", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, recommended: 1 } : d)) })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  await user.click(chosen("widget: react 20 upgrade"))
+  expect(within(bar()).getByRole("button", { name: "Go with the recommendation" })).toBeDisabled()
+  expect(
+    screen.getByText("1 selected group has a card in it that recommends another option, or has no option with the recommended label."),
+  ).toBeInTheDocument()
 })
 
 // The recommendation the owner was shown travels with the answer: a re-ask that moved it since is refused by cel, the
