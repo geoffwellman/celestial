@@ -264,9 +264,9 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # Home is cards, and only ones with something in them: the asks, the approved PR, the stuck one; no PR table
   assert_eq "$(j -c '.cards[0:3]')" '["Needs you","Ready to land","Stuck"]'
   assert_eq "$(j .table)" "0"
-  # the rail: Home current, the Inbox count from the decisions waiting, the other counts from the shell feed
+  # the rail: Home current; the Inbox count is its entries (the six asks group into four), the other counts from the shell feed
   assert_eq "$(j .current)" "Home"
-  assert_eq "$(j .inboxCount)" "3"
+  assert_eq "$(j .inboxCount)" "4"
   [ "$(j .light)" != "$(j .dark)" ] || { echo "dark scheme painted the light background"; _da_down; return 1; }
   assert_eq "$(j .backlogH1)" "Backlog"
   assert_eq "$(j .backlogCurrent)" "Backlog 4"
