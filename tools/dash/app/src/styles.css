@@ -366,6 +366,7 @@ a {
 
 .rail .navlink[data-current] {
   border-inline-end-color: var(--ui-foreground);
+  border-radius: var(--ui-radius) 0 0 var(--ui-radius);
   color: var(--ui-foreground);
   font-weight: 600;
 }
@@ -3197,12 +3198,10 @@ td.meta {
   color: var(--ui-foreground);
 }
 
-main a {
-  text-decoration: none;
-}
-
-main a:hover {
+main a:not([data-slot]) {
+  color: var(--accent);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .screen.product {
