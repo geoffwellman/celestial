@@ -43,6 +43,7 @@ export const SCREENS = {
   '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]')" },
   '/risk': { name: 'Risk checkpoint', first: "!!document.querySelector('table[aria-labelledby=ck-calls-h] tbody tr') || /Couldn't read|No calls|nothing to show/i.test(document.querySelector('#main')?.innerText || '')" },
   '/accounts': { name: 'Accounts', first: "!!document.querySelector('section[aria-label^=\"Pool \"]')" },
+  '/hosts': { name: 'Hosts & spend', first: "!!document.querySelector('section[aria-labelledby=hosts-box-h] dl')" },
   '/skills': { name: 'Skills', first: "/installed skills/.test(document.querySelector('section[aria-label=\"Skills list\"]')?.innerText || '')" },
   '/talk': { name: 'Talk', first: "/USD/.test(document.querySelector('section[aria-labelledby=tk-budget-h]')?.innerText || '')" },
 };

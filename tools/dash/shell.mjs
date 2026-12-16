@@ -6,9 +6,10 @@
 // checkpoint-labels:<product>). The counts come from the v2 handler the pages
 // already call, so they share its caches. A source that cannot be read is null,
 // never zero.
-import { cpus, hostname, homedir, loadavg } from 'node:os';
+import { homedir } from 'node:os';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { boxFacts } from './box-facts.mjs';
 
 const DATA_DIR = process.env.XDG_DATA_HOME || join(homedir(), '.local/share');
 const SANDBOX_DIR = join(DATA_DIR, 'cel/sandbox');
@@ -26,18 +27,6 @@ async function feedOf(v2, name, ws) {
   await v2({ method: 'GET', url: `/api/v2/${name}${query}`, headers: {} }, res);
   if (status !== 200) return null;
   try { return JSON.parse(body); } catch { return null; }
-}
-
-// the box's memory in use, as the kernel's MemAvailable reads it
-function ramPct() {
-  try {
-    const meminfo = readFileSync('/proc/meminfo', 'utf8');
-    const total = Number(/^MemTotal:\s+(\d+)/m.exec(meminfo)?.[1]);
-    const avail = Number(/^MemAvailable:\s+(\d+)/m.exec(meminfo)?.[1]);
-    return total > 0 && avail >= 0 ? Math.round((1 - avail / total) * 100) : null;
-  } catch {
-    return null;
-  }
 }
 
 // sandboxes not destroyed or failed: the doctor's count, from the same receipts
@@ -70,7 +59,7 @@ function spendThisMonth(now) {
 
 // `v2` is the v2 handler (v2.mjs `handle`); the shell asks it for the same
 // feeds the pages ask for, in process.
-export function createShell({ v2, now = () => new Date() }) {
+export function createShell({ v2, now = () => new Date(), box = boxFacts }) {
   // A count is a fresh read only from a feed that read everything it covers. A feed still reading, or one that could
   // not be read, gives a count only when it carries its last good answer with the time that answer was read: the
   // count then comes with that age (a `stale` product's `as_of`). Anything else is null, shown as unknown.
@@ -123,17 +112,19 @@ export function createShell({ v2, now = () => new Date() }) {
     const url = new URL(req.url, 'http://localhost');
     if (req.method !== 'GET' || url.pathname !== '/api/v2/shell') return false;
     const ws = url.searchParams.get('ws') || 'all';
+    const facts = box({ now: now().getTime(), monitor: false });
     const body = {
       at: now().toISOString(),
       ws,
       ...(await counts(ws, now().getTime())),
       box: {
-        host: hostname(),
-        load: Math.round(loadavg()[0] * 100) / 100,
-        cores: cpus().length,
-        ram_pct: ramPct(),
+        host: facts.host,
+        load: facts.load.one,
+        cores: facts.cores,
+        ram_pct: facts.memory?.used_pct ?? null,
         sandboxes: sandboxCount(),
         spend_usd: spendThisMonth(now()),
+        disk: facts.disk,
       },
     };
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));

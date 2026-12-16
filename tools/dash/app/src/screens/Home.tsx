@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { KIND_LABEL, hrefOfRow, markSeen, newsOf, useMarked, type NewsFeed } from "../activity"
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
+import { diskLevelText, gibText } from "../hosts"
 import { productKey } from "../backlog"
 import { entriesOf, entriesWaiting, type DecisionsState } from "../decisions"
 import { age, ago, clock, plural, resetAt } from "../format"
@@ -123,6 +124,9 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskLines.some((l) => l.who === u.who))
   const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
   const risk = shell?.counts.risk ?? 0
+  // the disk line shows whenever free space is under the box floor (or under 10 GiB), and links to Hosts & spend
+  const disk = shell?.box.disk ?? null
+  const diskLow = disk?.free != null && (disk.level === "warn" || disk.level === "bad")
   // routine notices stay on Activity: Home's card is what happened, not what was reported about it
   const fresh = newsOf(news.data, mark).fresh
   const seen = fresh.filter((i) => i.kind !== "notice")
@@ -142,7 +146,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
     needs: asks.length > 0,
     land: landable.length > 0,
     stuck: stuckPrs.length + blocked.length + stuckRuns.length > 0,
-    risk: riskLines.length + usage.length + pools.length + risk > 0,
+    risk: riskLines.length + usage.length + pools.length + risk + (diskLow ? 1 : 0) > 0,
     running: running.length + working.length > 0,
     since: seen.length > 0,
   }
@@ -254,6 +258,12 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     <span className="meta">has no usable account</span>
                   </li>
                 ))}
+                {disk && diskLow && disk.free != null && (
+                  <li>
+                    <Link href={hrefFor("/hosts", ws)}>Disk: {gibText(disk.free)} free</Link>{" "}
+                    <span className="meta">{diskLevelText(disk.level, disk.floor_gib)}</span>
+                  </li>
+                )}
                 {risk > 0 && (
                   <li>
                     <Link href={hrefFor(RISK_CHECKS.path, ws, RISK_CHECKS.open)}>{plural(risk, "risk call")} to check</Link>

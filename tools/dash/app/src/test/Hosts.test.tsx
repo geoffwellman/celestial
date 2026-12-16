@@ -1,0 +1,192 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import type { Home } from "../api"
+import type { HostsFeed } from "../hosts"
+import { Hosts } from "../screens/Hosts"
+import { accountsFeed } from "./fixture"
+
+const GIB = 1073741824
+
+const hostsFeed = (over: Partial<HostsFeed> = {}): HostsFeed => ({
+  at: "2026-12-17T09:00:00Z",
+  box: {
+    host: "box-1",
+    at: "2026-12-17T09:00:00Z",
+    load: { one: 1.5, five: 2.25, fifteen: 3 },
+    cores: 8,
+    memory: { total: 16 * GIB, available: 6 * GIB, used: 10 * GIB, used_pct: 63 },
+    swap: { total: 4 * GIB, used: 1 * GIB, used_pct: 25 },
+    disks: [{ label: "/", path: "/", free: 60 * GIB, total: 200 * GIB, used_pct: 70 }],
+    disk: { free: 60 * GIB, total: 200 * GIB, used_pct: 70, floor_gib: 20, level: "ok" },
+    monitor: {
+      receipts: "ok",
+      last_pass: { at: 1, age_s: 120, status: "target-met" },
+      stale: false,
+      fall: { at: 1, age_s: 120, span_s: 3000, gib_per_h: 1.2 },
+      target_gib: 20,
+      writers: [{ name: "Images", size: 5664000000, reclaimable: 4755000000, count: 5 }],
+      writers_at: 1,
+      writers_age_s: 120,
+    },
+  },
+  sandboxes: {
+    running: [{ id: "sbx-1", provider: "daytona", owner: "celestial-orch", workspace: "plane", purpose: "agent", since_s: 1 }],
+    kept: 3,
+    month_usd: 4.1,
+    ceiling_usd: 100,
+    offloads_today: { count: 2, why: "memory pressure" },
+  },
+  week: {
+    since: "2026-12-10T00:00:00Z",
+    rows: [
+      { host: "dev", kind: "this box", steps: 212, agent_hours: 418, spend_usd: null },
+      { host: "daytona", kind: "sandbox provider", steps: 9, agent_hours: 6, spend_usd: 4.1 },
+    ],
+    runs_read: 3,
+    runs_unread: 0,
+  },
+  loading: [],
+  ...over,
+})
+
+type Balances = NonNullable<Home["usage"]>["balances"]
+
+const homeWith = (balances: Balances): Home => ({
+  at: "2026-12-17T09:00:00Z",
+  workspaces: [],
+  registry: [],
+  products: [],
+  agents: [{ name: "a", ws: "plane", product: null, role: "lane", status: "working", runtime: null, backend: null }],
+  prs: [],
+  needsYou: null,
+  usage: {
+    summary: { at_risk: [], orch: { serving: 0, of: 0 }, below_floor: 0, funded: 0, funded_by: [] },
+    groups: [],
+    balances,
+    reading: null,
+  },
+  box: { host: "box-1" },
+  loading: [],
+  unavailable: [],
+})
+
+let hosts: HostsFeed = hostsFeed()
+const asked: string[] = []
+
+beforeEach(() => {
+  hosts = hostsFeed()
+  asked.length = 0
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      asked.push(String(url))
+      if (String(url).startsWith("/api/v2/hosts")) return Response.json(hosts)
+      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+      return new Response("not in this test", { status: 503 })
+    })
+  )
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const card = (name: string) => screen.getByRole("region", { name })
+
+test("the box card's rows are one line each, healthy when every signal reads fine; the detail says the rest", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const box = await waitFor(() => card("box-1 · this box"))
+  expect(asked).toContain("/api/v2/hosts")
+  expect(box).toHaveTextContent("healthy")
+  expect(box).toHaveTextContent("Load1.5 · 8 cores")
+  expect(box).toHaveTextContent("Memory63% · 6.0 GiB available")
+  expect(box).toHaveTextContent("Swap25%")
+  expect(box).toHaveTextContent("Disk free60 GiB · 70% used")
+  const detail = card("This box in detail")
+  expect(detail).toHaveTextContent("1, 5 and 15 minutes: 1.5 · 2.25 · 3, as of")
+  expect(detail).toHaveTextContent("10 GiB used of 16 GiB (63%), 6.0 GiB available")
+  expect(detail).toHaveTextContent("1.0 GiB used of 4.0 GiB (25%)")
+  expect(detail).toHaveTextContent("/: 60 GiB free, 70% used")
+  expect(detail).toHaveTextContent("falling 1.2 GiB an hour over the last hour")
+  expect(detail).toHaveTextContent("Biggest Docker users")
+  expect(detail).toHaveTextContent("Docker only: the monitor names nothing else.")
+  expect(within(detail).getByRole("cell", { name: "Images" })).toBeTruthy()
+  expect(within(detail).getByRole("cell", { name: "5.7 GB" })).toBeTruthy()
+})
+
+test("the box's health is its worst signal, and the tag says which one set it", async () => {
+  hosts = hostsFeed({ box: { ...hostsFeed().box!, swap: { total: 4 * GIB, used: 4 * GIB, used_pct: 100 }, load: { one: 16.9, five: 10, fifteen: 9 } } })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const box = await waitFor(() => card("box-1 · this box"))
+  expect(box).toHaveTextContent("swap full")
+  expect(box).not.toHaveTextContent("healthy")
+})
+
+test("a signal that could not be read makes the box unknown, never healthy; a disk under its floor says so in words", async () => {
+  hosts = hostsFeed({ box: { ...hostsFeed().box!, memory: null } })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const unknown = await waitFor(() => card("box-1 · this box"))
+  expect(unknown).toHaveTextContent("memory unknown")
+  expect(unknown).not.toHaveTextContent("healthy")
+  cleanup()
+  const disk = { free: 15 * GIB, total: 200 * GIB, used_pct: 93, floor_gib: 20, level: "warn" as const }
+  hosts = hostsFeed({
+    box: { ...hostsFeed().box!, disk, disks: [{ label: "/", path: "/", free: 15 * GIB, total: 200 * GIB, used_pct: 93 }], monitor: null },
+  })
+  render(<Hosts ws="all" home={null} />)
+  const box = await waitFor(() => card("box-1 · this box"))
+  expect(box).toHaveTextContent("disk under the floor")
+  expect(box).toHaveTextContent("Disk free15 GiB · 93% used")
+  const detail = card("This box in detail")
+  expect(detail).toHaveTextContent("/: 15 GiB free, 93% used · under the 20 GiB floor")
+  expect(detail).toHaveTextContent("Falling?")
+  expect(detail).toHaveTextContent("Biggest Docker users?")
+})
+
+test("sandboxes show who runs, the month's spend against its ceiling, and today's offloads", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await waitFor(() => card("Sandboxes"))
+  expect(sb).toHaveTextContent("celestial-orch · plane")
+  expect(sb).toHaveTextContent("$4.10 of $100.00")
+  expect(sb).toHaveTextContent("Kept3 not destroyed")
+  expect(sb).toHaveTextContent("2 · memory pressure")
+})
+
+test("a sandbox list that could not be read is said, not shown as none running", async () => {
+  hosts = hostsFeed({ sandboxes: null, week: null })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await waitFor(() => card("Sandboxes"))
+  expect(sb).toHaveTextContent("The sandboxes could not be read.")
+  expect(sb).not.toHaveTextContent("None running")
+  expect(card("Where work ran this week")).toHaveTextContent("The week could not be read.")
+})
+
+test("the week lists each host's steps, agent hours and spend; this box's spend is a dash", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const week = await waitFor(() => card("Where work ran this week"))
+  const rows = within(week).getAllByRole("row").slice(1)
+  const cells = rows.map((r) => within(r).getAllByRole("cell").map((c) => c.textContent))
+  expect(cells).toEqual([
+    ["dev", "this box", "212", "418", "—"],
+    ["daytona", "sandbox provider", "9", "6", "$4.10"],
+  ])
+})
+
+test("model accounts show OpenRouter's money left, say pools hold no dollars, and link to Accounts", async () => {
+  const balances = [{ provider: "openrouter", workspaces: ["plane"], remaining: 49.5, vetoed: false }]
+  render(<Hosts ws="all" home={homeWith(balances)} />)
+  const acc = await waitFor(() => card("Model accounts"))
+  expect(acc).toHaveTextContent("OpenRouter$49.50 left")
+  expect(card("This box in detail")).toHaveTextContent("Subscription pools have usable accounts and window use, not a dollar balance.")
+  expect(within(acc).getByRole("link", { name: "Open Accounts" })).toHaveAttribute("href", "/accounts")
+})
+
+test("keyboard: Tab from the top of the screen reaches the Accounts link", async () => {
+  const user = userEvent.setup()
+  render(<Hosts ws="all" home={homeWith([])} />)
+  await waitFor(() => card("Model accounts"))
+  await user.tab()
+  expect(screen.getByRole("link", { name: "Open Accounts" })).toHaveFocus()
+})

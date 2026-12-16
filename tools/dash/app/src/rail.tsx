@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import { meta, type Home, type Product } from "./api"
+import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
 import { ageShort, plural } from "./format"
@@ -73,18 +74,26 @@ export function healthOf(p: Product): Health {
   return "ok"
 }
 
-function HostCard({ box }: { box: ShellData["box"] | null }) {
+// THIS BOX, on every page: the name opens Hosts & spend. Disk is free space under / in GiB and its use; amber below
+// the box floor and red below 10 GiB, with the level in words too.
+export function HostCard({ ws, box }: { ws: string; box: ShellData["box"] | null }) {
   return (
     <section className="host" aria-label="This box">
       {box ? (
         <>
-          <h2>{box.host}</h2>
+          <h2>
+            <Link href={hrefFor("/hosts", ws)}>{box.host}</Link>
+          </h2>
           <p>
             load {box.load} · {plural(box.cores, "core")}
           </p>
           <p>
             RAM {box.ram_pct == null ? "?" : `${box.ram_pct}%`} · {plural(box.sandboxes, "sandbox", "sandboxes")} · $
             {box.spend_usd.toFixed(2)} this month
+          </p>
+          <p className="disk" data-level={box.disk.level}>
+            Disk {box.disk.free == null ? "?" : gibText(box.disk.free)} free · {pctText(box.disk.used_pct)} used
+            {diskLevelText(box.disk.level, box.disk.floor_gib) && ` · ${diskLevelText(box.disk.level, box.disk.floor_gib)}`}
           </p>
         </>
       ) : (
@@ -252,7 +261,7 @@ export function Rail({
               )}
             </div>
           </section>
-          <HostCard box={shell?.box ?? null} />
+          <HostCard ws={ws} box={shell?.box ?? null} />
         </CollapsiblePanel>
       </Collapsible>
     </aside>

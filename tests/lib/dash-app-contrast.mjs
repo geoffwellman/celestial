@@ -114,6 +114,8 @@ const VIEWS = [
   { view: 'land-all', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li')`,
     open: LAND_ALL_OPEN, opened: `document.querySelector('.action-dialog')`, scope: '.action-dialog' },
   { view: 'accounts', path: '/accounts', ready: `document.querySelector('.ac-pool')` },
+  { view: 'hosts', path: '/hosts', ready: `document.querySelector('section[aria-labelledby=hosts-box-h] dl')`, geometry: true },
+  { view: 'hosts-1280', path: '/hosts', width: 1280, height: 900, ready: `document.querySelector('section[aria-labelledby=hosts-box-h] dl')`, geometry: true },
   { view: 'accounts-apply', path: '/accounts', ready: `document.querySelector('.ac-pool')`,
     open: `[...document.querySelectorAll('.ac-actions button')].find((b) => b.textContent === 'Apply').click()`,
     opened: `document.querySelector('[role=alertdialog]')`, scope: '[role=alertdialog]' },
@@ -129,6 +131,51 @@ const VIEWS = [
     opened: `document.querySelector('[role=dialog]:not([hidden])')`, scope: '[role=dialog]:not([hidden])' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
 ];
+
+// The Hosts cards' geometry as laid out: no two cards overlap, no content of a card sticks out of it, and the page does not scroll sideways.
+const GEOM = `(() => {
+  const cards = [...document.querySelectorAll('.hosts-cards > .card')];
+  const rects = cards.map((c) => c.getBoundingClientRect());
+  const name = (c) => c.getAttribute('aria-labelledby') || c.tagName;
+  const overlaps = [];
+  for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) {
+    const a = rects[i], b = rects[j];
+    if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlaps.push([name(cards[i]), name(cards[j])]);
+  }
+  const spills = [];
+  cards.forEach((c, i) => {
+    const r = rects[i];
+    for (const el of c.querySelectorAll('*')) {
+      const e = el.getBoundingClientRect();
+      if (e.width === 0 && e.height === 0) continue;
+      if (e.right > r.right + 0.5 || e.left < r.left - 0.5) { spills.push(name(c) + ' ' + el.tagName + '.' + (el.getAttribute('class') || '') + ' slot=' + (el.getAttribute('data-slot') || '') + ' left=' + e.left.toFixed(0) + ' right=' + e.right.toFixed(0) + ' card=' + r.left.toFixed(0) + '-' + r.right.toFixed(0)); break; }
+    }
+  });
+  // a row is a label and its value: one line each (a row at most 1.6 line-heights tall), and the three cards even
+  const tall = [];
+  for (const c of cards) for (const dt of c.querySelectorAll('dt')) {
+    const dd = dt.nextElementSibling;
+    if (!dd || dd.tagName !== 'DD') continue;
+    const cs = getComputedStyle(dd);
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
+    const h = Math.max(dt.getBoundingClientRect().height, dd.getBoundingClientRect().height);
+    if (h > 1.6 * lh) tall.push(name(c) + ' ' + dt.textContent + ' ' + h.toFixed(1) + 'px of ' + lh.toFixed(1));
+  }
+  const heights = rects.map((r) => r.height);
+  const root = document.documentElement;
+  // the week table stays inside its section: no cell or table sticks out of it
+  const week = document.querySelector('.hosts-week');
+  let weekSpills = 0;
+  if (week) {
+    const wr = week.getBoundingClientRect();
+    for (const el of week.querySelectorAll('*')) {
+      const e = el.getBoundingClientRect();
+      if (e.width === 0 && e.height === 0) continue;
+      if (e.right > wr.right + 0.5 || e.left < wr.left - 0.5) weekSpills += 1;
+    }
+  }
+  return { cards: cards.length, overlaps, spills, rows_tall: tall, card_height_spread: Math.max(...heights) - Math.min(...heights), week_spills: weekSpills, page_overflow_x: root.scrollWidth - root.clientWidth };
+})()`;
 
 const main = async () => {
   const bin = process.env.CEL_TEST_CHROME || findChrome();
@@ -191,6 +238,7 @@ const main = async () => {
         // read before the page is stretched to its full height, so the pane and the list are as a user sees them
         const render = await ev(`({ feedAt: window.__feedAt ?? null, rowsAt: window.__rowsAt ?? null })`);
         const layout = v.layout ? await ev(skillsLayout(loadedByName())) : undefined;
+        const geometry = v.geometry ? await ev(GEOM) : undefined;
         const { height } = (await send('Page.getLayoutMetrics')).result.cssContentSize;
         await fit(Math.min(Math.ceil(height), 8000), v.width ?? WIDTH);
         await sleep(300);
@@ -201,7 +249,7 @@ const main = async () => {
         // the focus reads need keyboard-focus modality: presses Tab until a script focus in the view matches :focus-visible, or the view is refused
         dropped = 0;
         const { presses, probe } = await keyboardMode(ev, tab, { scope: v.scope });
-        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, probe, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }) });
+        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, probe, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }), ...(geometry === undefined ? {} : { geometry }) });
         else out.views.push({ view: v.view, scheme, error: 'keyboard mode not set' });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');

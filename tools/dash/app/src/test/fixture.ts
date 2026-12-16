@@ -686,7 +686,7 @@ export const shellFeed = (over: Partial<ShellData> = {}): ShellData => ({
   counts: { runs: 2, backlog: 4, risk: 3 },
   ages: { runs: null, backlog: null, risk: null },
   loading: [],
-  box: { host: "box-1", load: 1.2, cores: 8, ram_pct: 43, sandboxes: 1, spend_usd: 4.1 },
+  box: { host: "box-1", load: 1.2, cores: 8, ram_pct: 43, sandboxes: 1, spend_usd: 4.1, disk: { free: 80 * 1073741824, used_pct: 75, floor_gib: 20, level: "ok" } },
   ...over,
 })
 

@@ -17,6 +17,8 @@ export interface ShellData {
     ram_pct: number | null
     sandboxes: number
     spend_usd: number
+    // the free space under / in bytes, its use, the floor it is held to, and its level (see hosts.ts)
+    disk: { free: number | null; used_pct: number | null; floor_gib: number; level: "ok" | "warn" | "bad" | "unknown" }
   }
 }
 

@@ -17,6 +17,8 @@ import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
+import { boxFacts } from './box-facts.mjs';
+import { createHosts } from './hosts.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -195,7 +197,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the cheap feeds follow the page; the ones that spawn (services: `cel
   // services` per workspace, usage: `cel quota`) or chew the sample ring
   // (lanes) are kept longer
-  const SLOW_FEEDS = /^(services|usage|lanes):/;
+  const SLOW_FEEDS = /^(services|usage|lanes|hosts):/;
   const FEED_TTL = (key) => (key && SLOW_FEEDS.test(key) ? Number(process.env.CEL_DASH_SLOW_FEED_TTL_MS) || 30000 : Number(process.env.CEL_DASH_FEED_TTL_MS) || 5000);
   const due = (k, f) => (f.t ? Date.now() - f.t >= FEED_TTL(k) : Date.now() - (f.tried || 0) >= DEGRADED_RETRY());
   // peek: any last value at once, however degraded (the snapshot's contract);
@@ -2222,10 +2224,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return [400, 'unknown action'];
   };
 
+  // The Hosts & spend screen's feed (hosts.mjs): the sandboxes and the week per host, cached as one
+  // feed (a slow one: each refresh runs `cel pipeline run show` for the week's runs). The box's own
+  // figures are read again on each ask (box-facts.mjs).
+  const hostsOf = createHosts({ sources: {
+    sandboxList: async () => { const v = jsonOf(await celBox(['sandbox', 'list'], '', 60000)); return Array.isArray(v) ? v : null; },
+    ceiling: async () => { const out = await run('yq', ['-r', '.sandbox.monthly_ceiling_usd // ""', process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml')], 8000); return out !== null && out.trim() !== '' && Number.isFinite(Number(out)) ? Number(out) : null; },
+    runs: async () => (await runsFeed(await workspaces())).runs,
+    show: async (r) => { const ws = (await workspaces()).find((w) => w.name === r.ws); return ws ? jsonOf(await celIn(ws, ['pipeline', 'run', 'show', r.product, r.id, '--json'])) : null; },
+  } });
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'news', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines']);
+  const FEED_NAMES = new Set(['since', 'news', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines', 'hosts']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -2275,6 +2286,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'checkpoint': return { v: await checkpointFeed(wss), at: Date.now() };
       // each workspace's `cel backlog list`, kept 15 s; the reviews file read each ask
       case 'backlog': return { v: await backlogFeed(wss), at: Date.now() };
+      // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
+      case 'hosts': {
+        // the last answer at once (a refresh past its TTL starts behind it); the first read is started, not waited for
+        const h = await feed('hosts:all', () => hostsOf(), 'now');
+        if (!h) feed('hosts:all', () => hostsOf()).catch(() => {});
+        const box = boxFacts();
+        if (!h || h.v === undefined) return { v: { at: null, box, sandboxes: null, week: null, loading: ['hosts'] }, at: Date.now() };
+        return { v: { ...h.v, box, loading: [] }, at: h.at };
+      }
       // each workspace's `cel pipeline` reads, kept RUNS_TTL
       case 'runs': return { v: await runsFeed(wss), at: Date.now() };
       // each workspace's pipeline files as `cel pipeline validate` judges them, kept RUNS_TTL

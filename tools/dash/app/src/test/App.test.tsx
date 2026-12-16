@@ -508,3 +508,17 @@ test("a long Home row keeps its whole text: its title, and the name of its answe
   const row = within(card("Needs you")).getByRole("link", { name: `Answer: ${long}` }).closest("li") as HTMLElement
   expect(row.firstElementChild).toHaveAttribute("title", expect.stringContaining(long))
 })
+
+// Home's At risk shows the disk line under the box floor, linking to Hosts & spend; above it, no line.
+test("At risk shows the disk line under the floor, linking to Hosts, and no line above it", async () => {
+  const GIB = 1073741824
+  shell = shellFeed({ box: { ...shellFeed().box, disk: { free: 15 * GIB, used_pct: 93, floor_gib: 20, level: "warn" } } })
+  await ready()
+  const risk = card("At risk")
+  expect(within(risk).getByRole("link", { name: "Disk: 15 GiB free" })).toHaveAttribute("href", "/hosts")
+  expect(risk).toHaveTextContent("under the 20 GiB floor")
+  shell = shellFeed({ box: { ...shellFeed().box, disk: { free: 80 * GIB, used_pct: 75, floor_gib: 20, level: "ok" } } })
+  cleanup()
+  await ready()
+  expect(within(card("At risk")).queryByRole("link", { name: /^Disk:/ })).toBeNull()
+})
