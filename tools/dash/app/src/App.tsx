@@ -136,6 +136,7 @@ function Shell() {
         <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} unseen={unseen} />
         <div className="content">
           <header className="top">
+            <GiveWork ws={ws} input={give} />
             <Select
               items={workspaces}
               value={ws}
@@ -158,7 +159,6 @@ function Shell() {
                 ))}
               </SelectContent>
             </Select>
-            <GiveWork ws={ws} input={give} />
             {update && <span className="update">{update}</span>}
             {build && (
               <span className="build" title="The plane build this dashboard runs">
