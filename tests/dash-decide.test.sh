@@ -127,6 +127,28 @@ test_dash_option_with_a_stale_label_is_refused() {
   _dd_down
 }
 
+# Go with the recommendation sends the option, its label AND the recommendation the page showed (ifRecommended). A
+# re-ask that moved the recommendation - the options, and so the label, unchanged - is refused by cel, nothing is
+# recorded, the card stays open, and the feed the page reads next already says what it recommends now.
+test_dash_recommendation_answer_is_refused_after_a_reask_and_the_feed_shows_the_new_one() {
+  _dd_boot
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" \
+    --title "pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 1 >/dev/null 2>&1
+  local body code
+  body="$(curl -s -m 20 -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" \
+    -w '\n%{http_code}' -d "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\",\"ifRecommended\":2}" \
+    "http://127.0.0.1:$DASH_PORT/api/decide")"
+  code="$(printf '%s' "$body" | tail -n1)"
+  assert_eq "$code" "409" || { _dd_down; return 1; }
+  assert_contains "$body" 'the question changed - it recommended option 2, and now recommends option 1 "flat"' || { _dd_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" "$ID" || { _dd_down; return 1; }
+  assert_eq "$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=all" | jq -r --arg id "$ID" '.items[] | select(.id == $id) | .recommended')" "1" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1,\"label\":\"flat\",\"ifRecommended\":1}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"pick a style": flat'
+  assert_eq "$(jq -r 'select(.kind == "resolution") | [.answer, .recommended, .via] | join(" ")' "$T/inbox/alpha.jsonl")" "flat true dashboard"
+  _dd_down
+}
+
 # ...and a re-ask that lands AFTER the server's own check, while its `cel
 # decide answer` runs, is refused there: the label goes along (--label) and
 # is checked again under the mailbox lock. Held here, so the re-ask lands in
@@ -258,7 +280,7 @@ test_dash_bulk_accept_sends_only_listed_ids_and_keeps_refusals() {
 }
 
 # The batch takes each card's own action - defer until a time, the recommendation, or a drop with its reason - and
-# every card's result comes back on its own: a card with no recommendation is refused, the rest are done.
+# every card's result comes back on its own: a card that no longer recommends what the page showed is refused, the rest are done.
 test_dash_batch_takes_each_cards_action_and_reports_each() {
   _dd_boot
   local a b c d
@@ -267,7 +289,7 @@ test_dash_batch_takes_each_cards_action_and_reports_each() {
   c="$(_dd_ask alpha --title "q-c" --option "one::x")"
   d="$(_dd_ask alpha --title "q-d" --option "one::x")"
   local url="http://127.0.0.1:$DASH_PORT/api/decide-bulk"
-  local body="{\"items\":[{\"id\":\"$a\",\"action\":\"defer\",\"value\":\"tomorrow\"},{\"id\":\"$b\",\"action\":\"recommended\"},{\"id\":\"$c\",\"action\":\"recommended\"},{\"id\":\"$d\",\"action\":\"drop\",\"value\":\"not for me\"}]}"
+  local body="{\"items\":[{\"id\":\"$a\",\"action\":\"defer\",\"value\":\"tomorrow\"},{\"id\":\"$b\",\"action\":\"answer\",\"option\":1,\"label\":\"one\",\"ifRecommended\":1},{\"id\":\"$c\",\"action\":\"answer\",\"option\":1,\"label\":\"one\",\"ifRecommended\":1},{\"id\":\"$d\",\"action\":\"drop\",\"value\":\"not for me\"}]}"
   local out; out="$(curl -s -m 30 -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" -d "$body" "$url")"
   assert_eq "$(printf '%s' "$out" | jq -r --arg a "$a" '.results[] | select(.id == $a) | .ok')" "true"
   assert_eq "$(printf '%s' "$out" | jq -r --arg b "$b" '.results[] | select(.id == $b) | .ok')" "true"
@@ -587,7 +609,7 @@ test_dash_defers_a_card_and_takes_the_recommendation_through_cel_decide() {
   assert_eq "$(jq -r '.items | length' <<< "$feed")" 0
   assert_eq "$(jq -r '.deferred[0].title + " " + .deferred[0].deferred_kind' <<< "$feed")" "pick a style time"
   # a deferred card can still be answered, here with its recommendation
-  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"recommended\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\",\"ifRecommended\":2}" -H "x-cel-csrf: $TOKEN")" "200"
   assert_eq "$(jq -r 'select(.kind == "resolution") | [.answer, .recommended, .via] | join(" ")' "$T/inbox/alpha.jsonl")" "glossy true dashboard"
   feed="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha")"
   assert_eq "$(jq -r '(.items | length) + (.deferred | length)' <<< "$feed")" 0

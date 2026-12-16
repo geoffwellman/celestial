@@ -25,6 +25,7 @@ import {
   happenedOf,
   noticeLabel,
   productOf,
+  recommendedAnswers,
   send,
   sendBatch,
   urgencyOf,
@@ -150,13 +151,12 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
     answer(entry, each((m) => ({ id: m.id, action: "todo", outcome, ...(value ? { value } : {}) })), verb)
   // put off until later, tomorrow, next-week, an exact time or the day a PR lands: cel decide defer
   const putOff = (until: string, verb: string) => answer(entry, each((m) => ({ id: m.id, action: "defer", value: until })), verb)
-  // the recommendation in one move: a lone card takes its asker's own (cel decide answer --recommended); a group
-  // answers each member with the label the lead recommends, and stays put when one of them has no such option
+  // the recommendation in one move: each card answers with the option its lead recommends, sent with the recommendation the
+  // page shows, so cel refuses it if the question has moved on; a group stays put when one of its members has no such option
   const goRecommended = () => {
     if (!rec || blocked || d.todo || d.routine) return
-    if (entry.members.length === 1) return answer(entry, [{ id: d.id, action: "recommended" }], "Answered with the recommendation")
-    const g = groupAnswer(entry, rec.label)
-    if (!g.unsure.length) return answer(entry, g.bodies, "Answered with the recommendation")
+    const r = recommendedAnswers(entry, rec)
+    if (!r.unsure.length) return answer(entry, r.bodies, "Answered with the recommendation")
   }
   // 1-9 answer at once with that option
   const pickNumber = (n: number) => {
@@ -563,15 +563,15 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       return next
     })
   // a card's recommendation is its lead's recommended option: none for a to-do or a notice
-  const recommendedOf = (e: Entry) => {
+  const recommendationOf = (e: Entry) => {
     const d = e.lead
     if (d.todo || d.routine || !d.recommended || !d.options[d.recommended - 1]) return null
-    return d.options[d.recommended - 1].label
+    return { n: d.recommended, label: d.options[d.recommended - 1].label }
   }
-  const noRecommendation = picks.filter((e) => !recommendedOf(e)).length
+  const noRecommendation = picks.filter((e) => !recommendationOf(e)).length
   const unsureRecommendation = picks.filter((e) => {
-    const label = recommendedOf(e)
-    return !!label && e.members.length > 1 && groupAnswer(e, label).unsure.length > 0
+    const rec = recommendationOf(e)
+    return !!rec && e.members.length > 1 && recommendedAnswers(e, rec).unsure.length > 0
   }).length
   const toDoPicked = picks.some((e) => e.lead.todo)
   const dropOk = picks.length > 0 && !toDoPicked
@@ -792,9 +792,10 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
                 <Button
                   disabled={!recommendOk}
                   onClick={() =>
-                    void sendPicks("Answered with the recommendation", (e) =>
-                      e.members.length === 1 ? [{ id: e.lead.id, action: "recommended" }] : groupAnswer(e, recommendedOf(e) ?? "").bodies,
-                    )
+                    void sendPicks("Answered with the recommendation", (e) => {
+                      const rec = recommendationOf(e)
+                      return rec ? recommendedAnswers(e, rec).bodies : []
+                    })
                   }
                 >
                   Go with the recommendation

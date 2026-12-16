@@ -557,12 +557,12 @@ const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
 // last list read, and that workspace's `me:`, read now. A list read is taken
 // only for an id the last one did not name.
 // `defer` puts a card off until `value` (later, tomorrow, next-week, an ISO time or landed:<repo>#<n>);
-// `recommended` answers with the option its asker recommended: both as cel decide does them.
+// `answer` with `ifRecommended` also says the recommendation the page showed: cel refuses it when the question recommends another option.
 const DEFER_UNTIL = /^(later|tomorrow|next-week|landed:[^\s#]{1,100}#\d{1,9}|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:?\d\d)?)?)$/;
-const decideOne = async ({ id, action, value, option, label, outcome }) => {
+const decideOne = async ({ id, action, value, option, label, outcome, ifRecommended }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
-  if (!['answer', 'drop', 'todo', 'defer', 'recommended'].includes(action)) return { code: 400, error: 'action must be answer, drop, todo, defer or recommended' };
+  if (!['answer', 'drop', 'todo', 'defer'].includes(action)) return { code: 400, error: 'action must be answer, drop, todo or defer' };
   if (action === 'defer' && !DEFER_UNTIL.test(v)) return { code: 400, error: 'defer until later, tomorrow, next-week, a time or landed:<repo>#<number>' };
   const todo = action === 'todo';
   if (todo && !TODO_OUTCOMES.includes(outcome)) return { code: 400, error: 'outcome must be task, not_for_me or done' };
@@ -570,29 +570,35 @@ const decideOne = async ({ id, action, value, option, label, outcome }) => {
   if (todo && v.length > 2000) return { code: 400, error: 'a reason or task name is at most 2000 characters' };
   const byIndex = action === 'answer' && option !== undefined && option !== null;
   if (byIndex && !(Number.isInteger(option) && option >= 1 && option <= 99)) return { code: 400, error: 'bad option' };
-  if (!todo && !byIndex && action !== 'recommended' && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
+  // the label the page showed for that number, when it sends one: cel checks it again under the mailbox lock
+  const shown = byIndex && label !== undefined && label !== null ? String(label) : null;
+  // the recommendation the page showed, when it goes with the recommendation: only with the option and label it goes with
+  const ifRec = ifRecommended === undefined || ifRecommended === null ? null : ifRecommended;
+  if (ifRec !== null && !(byIndex && shown !== null && Number.isInteger(ifRec) && ifRec >= 1 && ifRec <= 99)) return { code: 400, error: 'a recommendation is checked with the option and label the page showed' };
+  if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
   const key = String(id);
   if (!decisionAt.has(key)) {
     if ((await readDecisions()) === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
     if (!decisionAt.has(key)) return { code: 409, error: 'not recorded: already answered, or no such decision' };
   }
   const at = decisionAt.get(key);
-  if (todo !== (at.todo === true) && action !== 'drop' && action !== 'defer' && action !== 'recommended') {
+  if (todo !== (at.todo === true) && action !== 'drop' && action !== 'defer') {
     return { code: 409, error: at.todo === true ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
   }
   const by = (at.ws && wsOf(at.ws) ? await meRead(wsOf(at.ws)) : at.me) || 'dashboard';
-  // the label the page showed for that number, when it sends one: cel checks it again under the mailbox lock
-  const shown = byIndex && label !== undefined && label !== null ? String(label) : null;
   const args = action === 'drop'
     ? ['decide', 'drop', key, '--why', v, '--by', by]
     : action === 'defer' ? ['decide', 'defer', key, '--until', v, '--by', by]
-    : action === 'recommended' ? ['decide', 'answer', key, '--recommended', '--by', by]
     : todo ? ['decide', 'answer', key, outcome,
       ...(outcome === 'task' && v ? ['--name', v] : []), ...(outcome === 'not_for_me' ? ['--reason', v] : []), '--by', by]
-      : byIndex ? ['decide', 'answer', key, '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
+      : byIndex ? ['decide', 'answer', key, '--option', String(option), ...(shown !== null ? ['--label', shown] : []), ...(ifRec !== null ? ['--if-recommended', String(ifRec)] : []), '--by', by]
         : ['decide', 'answer', key, '--text', v, '--by', by];
   const r = await runSaid(join(CEL_ROOT, 'bin/cel'), args, 30000);
-  if (!r.ok) return { code: 409, error: r.said || 'cel decide did not answer - the answer may or may not have been recorded; look again' };
+  if (!r.ok) {
+    // a refusal can mean the question moved on: the next read is a fresh one, never the list read before it
+    delete cache.decisions;
+    return { code: 409, error: r.said || 'cel decide did not answer - the answer may or may not have been recorded; look again' };
+  }
   decisionAt.delete(key);
   dropServed(key);
   return { code: 200 };
@@ -974,10 +980,9 @@ const server = createServer(async (req, res) => {
       const r = await decideOne(parsed || {});
       res.writeHead(r.code).end(r.error || 'ok');
     } else if (req.method === 'POST' && req.url === '/api/decide-bulk') {
-      // one batch, each card with its own action: answer (an option, sent with the label the page showed, or
-      // text), defer (value: until), drop (value: why) or recommended - the page sends ids with what it
-      // showed, never "whatever is recommended now", which a re-ask could have changed in between. Each goes through
-      // decideOne in turn; a refused one stays open and is reported with its own reason.
+      // one batch, each card with its own action: answer (an option, sent with the label the page showed and, when it goes
+      // with the recommendation, the recommendation it showed - cel refuses either once the question has moved on), defer
+      // (value: until) or drop (value: why). Each goes through decideOne in turn; a refused one stays open, with its reason.
       let parsed;
       try { parsed = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return; }
       const items = parsed && Array.isArray(parsed.items) ? parsed.items : null;
@@ -985,7 +990,7 @@ const server = createServer(async (req, res) => {
       const results = [];
       for (const it of items) {
         const one = String((it && it.id) || '');
-        const r = await decideOne({ id: it && it.id, action: (it && it.action) || 'answer', value: it && it.value, option: it && it.option, label: it && it.label });
+        const r = await decideOne({ id: it && it.id, action: (it && it.action) || 'answer', value: it && it.value, option: it && it.option, label: it && it.label, ifRecommended: it && it.ifRecommended });
         results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));
