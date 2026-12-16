@@ -33,6 +33,12 @@ pub fn tmp() -> PathBuf {
 pub fn receipts() -> PathBuf {
     root().join("receipts")
 }
+
+/// Written once the first pass of this build has put right the receipts the
+/// race wrote over (reaper.rs), so no later pass repairs anything.
+pub fn race_repair_done() -> PathBuf {
+    root().join("race-repair.done")
+}
 /// The spend ledger, append-only under `flock`.
 pub fn spend() -> PathBuf {
     root().join("spend.jsonl")

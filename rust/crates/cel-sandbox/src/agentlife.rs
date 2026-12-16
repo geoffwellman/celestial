@@ -973,7 +973,10 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
     }
     let x = receipt::update(&r.id, |x| {
         x.state = State::Stopped;
-        x.note = Some(note.clone());
+        // An owner's stop keeps its note: the expiry writes none over it.
+        if !owner_stopped(x) {
+            x.note = Some(note.clone());
+        }
         if asked {
             x.life.destroy_pending_at = now.max(1);
         }

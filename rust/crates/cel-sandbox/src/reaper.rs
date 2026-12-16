@@ -50,7 +50,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 use crate::agentlife::{self, Go};
-use crate::provider::{deadline, Any, Destroyed, Info, END_MARGIN};
+use crate::provider::{deadline, no_answer, Any, Destroyed, Info, END_MARGIN};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
 
@@ -155,11 +155,10 @@ pub async fn pass(opts: &Opts) -> Report {
         rep.errors.push(e.0);
     }
     let mine = |owner: &str| opts.owner.as_deref().is_none_or(|o| o == owner);
-    let receipts: Vec<Receipt> = all
+    let receipts: Vec<Receipt> = repair_legacy_once(all)
         .into_iter()
         .filter(|r| mine(&r.owner))
         .filter(|r| opts.only.as_deref().is_none_or(|o| o == r.id))
-        .map(repair_race_record)
         .collect();
     let now = util::now();
 
@@ -690,7 +689,8 @@ pub fn host_stop_window() -> u64 {
 /// receipt says what this host did: Stopped, when, `note` (why and who asked),
 /// `stopped_by` `host`, and `saved`, the save this host made, where it made
 /// one. The owner's stop from before this one stays his, its note too. A stop
-/// the provider refuses withdraws its mark.
+/// the provider refuses withdraws its mark. One that did not answer keeps it
+/// until its window ends: the provider may have stopped it.
 pub async fn host_stop(
     p: &Any,
     r: &Receipt,
@@ -707,16 +707,20 @@ pub async fn host_stop(
         Ok(())
     })?;
     if let Err(e) = p.stop(pid).await {
-        if let Err(w) = receipt::update(&r.id, |x| {
-            if x.life.host_stop.as_ref().is_some_and(|h| h.at == began) {
-                x.life.host_stop = None;
+        // A refusal is no stop: its mark is withdrawn. A call that did not answer
+        // may have stopped it, so its mark holds until its window ends.
+        if !no_answer(&e) {
+            if let Err(w) = receipt::update(&r.id, |x| {
+                if x.life.host_stop.as_ref().is_some_and(|h| h.at == began) {
+                    x.life.host_stop = None;
+                }
+                Ok(())
+            }) {
+                eprintln!(
+                    "cel sandbox: {}: its stop mark was not withdrawn: {w}",
+                    r.id
+                );
             }
-            Ok(())
-        }) {
-            eprintln!(
-                "cel sandbox: {}: its stop mark was not withdrawn: {w}",
-                r.id
-            );
         }
         return Err(e);
     }
@@ -743,26 +747,59 @@ pub async fn host_stop(
     })
 }
 
-/// A receipt the race wrote over (see [`host_stop`]): stopped, with the
-/// provider's stop on it, and a note that is not the provider's own - the
-/// host's note was written over the record's.
-fn is_race_record(r: &Receipt) -> bool {
-    r.state == State::Stopped
-        && r.life.provider_stop.as_ref().is_some_and(|p| {
-            r.note
-                .as_deref()
-                .is_some_and(|n| !n.starts_with(&format!("stopped by {} itself", p.by)))
-        })
+/// The host's notes the race left over a provider's stop, as the pre-b150 host
+/// wrote them: a stop's own note, or one with the tail `stop_saved` adds ("; its
+/// work is not all saved (...)"). The expiry's note (`before_destroy`) is not
+/// one: an owner's stop that reached its end of life wears it too.
+fn is_race_host_note(note: &str) -> bool {
+    let why = note
+        .split_once("; its work is not all saved (")
+        .map_or(note, |(w, _)| w);
+    why == "stopped by cel sandbox stop"
+        || why == "stopped by stop --all"
+        || why == "stopped while idle"
+        || (why.starts_with(
+            "stopped while idle: its runtime idle at its prompt, nothing through it for ",
+        ) && why.ends_with(" minutes"))
+        || (why.starts_with("stopped at its cap: USD ") && why.contains(" of "))
+        || (why.starts_with("stopped at its maximum lifetime of ")
+            && why.ends_with(" days; kept, never destroyed for it"))
 }
 
-/// Puts a receipt the race wrote over right, once: its provider stop and the
-/// owner's mark come off, `stopped_by` is `host`, and `life.saved` says what is
-/// known. The save's own result was written over, so whether all its work is
-/// saved is not known and is not claimed; the refs it fetched into its host
-/// checkout are said. Any other receipt is returned as it is.
-fn repair_race_record(r: Receipt) -> Receipt {
+/// A receipt the race wrote over (see [`host_stop`]), as the pre-b150 host left
+/// it: the owner's mark, the provider's stop and its "nothing saved" at the one
+/// time the provider's stop was found, and then the host's own note written over
+/// the record's. An owner's stop never has one of those notes.
+fn is_race_record(r: &Receipt) -> bool {
+    let (Some(p), Some(saved), Some(note)) = (
+        r.life.provider_stop.as_ref(),
+        r.life.saved.as_ref(),
+        r.note.as_deref(),
+    ) else {
+        return false;
+    };
+    let nothing_saved = format!(
+        "stopped by {} itself: nothing was saved before it stopped",
+        p.by
+    );
+    r.state == State::Stopped
+        && r.life.stopped_by == "owner"
+        && !saved.complete
+        && saved.error.as_deref() == Some(nothing_saved.as_str())
+        && saved.at == p.at
+        && r.life.stopped_at == p.at
+        && is_race_host_note(note)
+}
+
+/// Puts a receipt the race wrote over right: its provider stop and the owner's
+/// mark come off, `stopped_by` is `host`, and `life.saved` says what is known.
+/// The save's own result was written over, so whether all its work is saved is
+/// not known and is not claimed; the refs it fetched into its host checkout are
+/// said. Any other receipt is returned as it is. The flag is false when a
+/// receipt the race wrote over could not be put right.
+fn repair_race_record(r: Receipt) -> (Receipt, bool) {
     if !is_race_record(&r) {
-        return r;
+        return (r, true);
     }
     let refs = saved_refs(&r);
     let known = if !refs.is_empty() {
@@ -798,15 +835,44 @@ fn repair_race_record(r: Receipt) -> Receipt {
         }
         Ok(())
     }) {
-        Ok(x) => x,
+        Ok(x) => (x, true),
         Err(e) => {
             eprintln!(
                 "cel sandbox: {}: its stop record was not put right: {e}",
                 r.id
             );
-            r
+            (r, false)
         }
     }
+}
+
+/// The one-time repair: the first pass of this build puts right, over every
+/// receipt, the ones the race wrote over before this build, and then writes its
+/// done mark, so no later pass repairs anything. A receipt that wears the race's
+/// record after that is not the race's, and is left alone.
+fn repair_legacy_once(all: Vec<Receipt>) -> Vec<Receipt> {
+    let done = crate::paths::race_repair_done();
+    if done.exists() {
+        return all;
+    }
+    let mut put = true;
+    let out: Vec<Receipt> = all
+        .into_iter()
+        .map(|r| {
+            let (r, ok) = repair_race_record(r);
+            put &= ok;
+            r
+        })
+        .collect();
+    if put {
+        if let Some(dir) = done.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&done, b"") {
+            eprintln!("cel sandbox: the race repair's done mark was not written: {e}");
+        }
+    }
+    out
 }
 
 /// The refs a save of sandbox `r` fetched into its host checkout, under its
