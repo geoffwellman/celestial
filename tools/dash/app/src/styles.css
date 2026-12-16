@@ -3260,6 +3260,18 @@ td.meta {
   .ld-list {
     max-height: none;
   }
+
+  /* Backlog and Runs set two columns at a higher specificity; on a phone they stack like every list */
+  .backlog .ld,
+  .runs .ld {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .backlog .ld-list,
+  .runs .ld-list {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--ui-border);
+  }
 }
 
 /* A product's tab row scrolls on its own when it is wider than the page (a phone), so the page never runs sideways */

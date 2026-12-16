@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
@@ -375,4 +375,36 @@ test("the rail's Risk opens the Risk page, which lists the calls waiting for him
   expect(screen.getByRole("link", { name: /^Risk/ })).toHaveAttribute("aria-current", "page")
   expect(screen.getByRole("link", { name: /^Inbox/ })).not.toHaveAttribute("aria-current")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Risk checkpoint")
+})
+
+test("the page is dark until Light is chosen in the top bar; the choice is kept for the next visit, and a browser that blocks storage still switches", async () => {
+  localStorage.clear()
+  delete document.documentElement.dataset.scheme
+  const user = userEvent.setup()
+  const first = render(<App />)
+  expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true")
+  await user.click(screen.getByRole("radio", { name: "Light" }))
+  expect(document.documentElement.dataset.scheme).toBe("light")
+  expect(localStorage.getItem("cel-dash-scheme")).toBe("light")
+  first.unmount()
+
+  render(<App />)
+  expect(screen.getByRole("radio", { name: "Light" })).toHaveAttribute("aria-checked", "true")
+  cleanup()
+
+  const blocked = () => {
+    throw new DOMException("storage is blocked", "SecurityError")
+  }
+  const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked)
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked)
+  try {
+    render(<App />)
+    expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true")
+    await user.click(screen.getByRole("radio", { name: "Light" }))
+    expect(document.documentElement.dataset.scheme).toBe("light")
+  } finally {
+    getItem.mockRestore()
+    setItem.mockRestore()
+    localStorage.clear()
+  }
 })

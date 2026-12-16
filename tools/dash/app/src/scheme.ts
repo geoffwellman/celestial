@@ -4,8 +4,14 @@ export type Scheme = "dark" | "light"
 
 export const SCHEME_KEY = "cel-dash-scheme"
 
+// A browser that blocks storage throws on any localStorage access; the page then stays dark and a
+// choice lasts until the page is reloaded.
 export function readScheme(): Scheme {
-  return localStorage.getItem(SCHEME_KEY) === "light" ? "light" : "dark"
+  try {
+    return localStorage.getItem(SCHEME_KEY) === "light" ? "light" : "dark"
+  } catch {
+    return "dark"
+  }
 }
 
 export function applyScheme(scheme: Scheme): void {
@@ -13,6 +19,10 @@ export function applyScheme(scheme: Scheme): void {
 }
 
 export function chooseScheme(scheme: Scheme): void {
-  localStorage.setItem(SCHEME_KEY, scheme)
+  try {
+    localStorage.setItem(SCHEME_KEY, scheme)
+  } catch {
+    // kept for this page only
+  }
   applyScheme(scheme)
 }
