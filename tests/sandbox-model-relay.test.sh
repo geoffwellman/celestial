@@ -40,6 +40,8 @@ _mr() { # -> T, SB, D, PPORT; fake Daytona, stand-in ssh and proxy, the lifecycl
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  # The one key is the v0 key, which Daytona v2 takes too: this suite's sandboxes are made on v0, pinned there.
+  export CEL_SANDBOX_DAYTONA_API=v0
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _MR_PIDS="$!"

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # THE LIVE DAYTONA V2 END-TO-END TEST (docs/sandboxes.md "Daytona v2").
 # MANUAL, AND IT SPENDS MONEY: never run by the gate (tests/run.sh runs
-# tests/*.test.sh only). Run it on the box whose lifecycle key file holds
-# DAYTONA_V2_API_KEY, only with the owner's go:
+# tests/*.test.sh only). Run it on the box whose lifecycle key file holds a key
+# for v2 (DAYTONA_V2_API_KEY, or the one DAYTONA_API_KEY), only with the owner's go:
 #
 #   bash tests/manual/daytona-v2-e2e.sh --model <id> [--max-usd N] [--ttl MIN]
 #
-# It refuses, before anything is made, without DAYTONA_V2_API_KEY (a new
-# sandbox would go to v0), without --model (or E2E_MODEL: a model the box's
-# gateway serves, which the sandbox's capped token may use), and when the
+# It refuses, before anything is made, without a key for v2 (DAYTONA_V2_API_KEY,
+# or DAYTONA_API_KEY), when a new sandbox would not go to v2 (a v0 pin), without
+# --model (or E2E_MODEL: a model the box's gateway serves, which the sandbox's
+# capped token may use), and when the
 # run's worst case - the small size (2 cores, 8 GiB at most, 20 GiB disk) at
 # v2's published prices for its whole --ttl (default 30 minutes), doubled -
 # is over --max-usd (default 5). It needs the lifecycle unit running this
@@ -49,7 +50,7 @@ die() { say "FAIL: $*"; exit 1; }
 # --- refusals, before anything is made ------------------------------------
 st="$(cel sandbox image status --provider daytona)" || die "cel sandbox image status failed"
 [ "$(jq -r '.keys.v2.configured' <<<"$st")" = true ] \
-  || die "no DAYTONA_V2_API_KEY (in $(jq -r '.keys.v2.var' <<<"$st")'s place: ~/.local/share/cel/sandbox/keys/lifecycle.env, or the environment): a sandbox would go to v0"
+  || die "no Daytona key for v2 (DAYTONA_V2_API_KEY, or DAYTONA_API_KEY, which reaches v2 too: the lifecycle unit's key file ~/.local/share/cel/sandbox/keys/lifecycle.env, or the environment): a sandbox would go to v0"
 [ "$(jq -r .api <<<"$st")" = v2 ] || die "a new sandbox would not go to v2"
 [ -n "$model" ] || die "name the model for the call through the relay: --model <id> (or E2E_MODEL)"
 [[ "$ttl" =~ ^[1-9][0-9]*$ ]] || die "--ttl wants whole minutes"

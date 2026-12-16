@@ -666,8 +666,9 @@ test_doctor_sandbox_lines_survive_a_fresh_sandbox_dir() {
 }
 
 # Doctor says which Daytona API each key reaches and where a new sandbox is
-# made: v2 once its key is there, v0 kept for the v0 sandboxes still live -
-# and warns of live sandboxes whose API has no key. Never a key's value.
+# made: v2 once any key is there (the v0 key reaches v2 too), v0 when the owner
+# pins it (CEL_SANDBOX_DAYTONA_API=v0) - and warns of live sandboxes whose API
+# has no key. Never a key's value.
 test_doctor_says_which_daytona_api_each_key_reaches() {
   local t out; t="$(mktemp -d)"
   mkdir -p "$t/data/cel/sandbox/keys" "$t/data/cel/sandbox/receipts" "$t/bin"
@@ -682,25 +683,43 @@ test_doctor_says_which_daytona_api_each_key_reaches() {
   out="$(_dk)"
   assert_contains "$out" "daytona: no key (DAYTONA_V2_API_KEY or DAYTONA_API_KEY in $kf) - the daytona provider is off" || { rm -rf "$t"; return 1; }
   assert_contains "$out" "1 sandboxes live on Daytona v0 and no DAYTONA_API_KEY" || { rm -rf "$t"; return 1; }
-  # v0 alone: new sandboxes go there.
+  assert_contains "$out" "1 sandboxes live on Daytona v2 and no key for it (DAYTONA_V2_API_KEY or DAYTONA_API_KEY)" || { rm -rf "$t"; return 1; }
+  # The owner's one key: DAYTONA_API_KEY alone serves v2, where new sandboxes
+  # are made, and reaches v0 for the one v0 sandbox still live.
   printf 'DAYTONA_API_KEY=dtn_secret_v0\n' >"$kf"
   out="$(_dk)"
-  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there (1 live" || { rm -rf "$t"; return 1; }
-  # Both: new ones on v2, v0 kept for the one still live there.
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) is used for Daytona v2 at https://api.daytona.com: new sandboxes are made there (1 live); it also reaches v0 at https://app.daytona.io/api for the 1 v0 sandboxes still live" || { rm -rf "$t"; return 1; }
+  case "$out" in *dtn_secret*|*"live on Daytona"*) echo "doctor printed a key or a false warning: $out"; rm -rf "$t"; return 1 ;; esac
+  # The same key pinned to v0: the new ones go there, and the pin is named.
+  out="$(CEL_SANDBOX_DAYTONA_API=v0 _dk)"
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there (1 live), pinned there by CEL_SANDBOX_DAYTONA_API=v0; it also reaches v2 at https://api.daytona.com for the 1 v2 sandboxes still live" || { rm -rf "$t"; return 1; }
+  # A pin to v0 with no v0 key is said, not left to refuse at create.
+  printf 'DAYTONA_V2_API_KEY=dtn_secret_v2\n' >"$kf"
+  out="$(CEL_SANDBOX_DAYTONA_API=v0 _dk)"
+  assert_contains "$out" "daytona: CEL_SANDBOX_DAYTONA_API=v0 pins new sandboxes to v0, which has no DAYTONA_API_KEY - new sandboxes are refused until it is in $kf" || { rm -rf "$t"; return 1; }
+  # Both keys: new ones on v2 with its own key, v0 kept for the one still live.
   printf 'DAYTONA_API_KEY=dtn_secret_v0\nDAYTONA_V2_API_KEY="dtn_secret_v2"\n' >"$kf"
   out="$(_dk)"
   assert_contains "$out" "daytona key DAYTONA_V2_API_KEY ($kf) reaches Daytona v2 at https://api.daytona.com: new sandboxes are made there (1 live)" || { rm -rf "$t"; return 1; }
   assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: only the 1 v0 sandboxes still live - keep it until they end" || { rm -rf "$t"; return 1; }
   case "$out" in *dtn_secret*|*"live on Daytona"*) echo "doctor printed a key or a false warning: $out"; rm -rf "$t"; return 1 ;; esac
-  # v2 alone: the v0 sandbox still live is warned of.
+  # Both keys pinned to v0: the v0 key takes the new ones; the v2 key keeps its sandbox.
+  out="$(CEL_SANDBOX_DAYTONA_API=v0 _dk)"
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there (1 live), pinned there by CEL_SANDBOX_DAYTONA_API=v0" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "daytona key DAYTONA_V2_API_KEY ($kf) reaches Daytona v2 at https://api.daytona.com: only the 1 v2 sandboxes still live - keep it until they end" || { rm -rf "$t"; return 1; }
+  # v2's own key alone: the v0 sandbox still live is warned of.
   printf 'DAYTONA_V2_API_KEY=dtn_secret_v2\n' >"$kf"
   out="$(_dk)"
   assert_contains "$out" "1 sandboxes live on Daytona v0 and no DAYTONA_API_KEY" || { rm -rf "$t"; return 1; }
-  # The last line wins, as for the unit: a v2 key emptied below is no key.
+  # The last line wins, as for the unit: an emptied v2 key falls to the v0 key,
+  # which reaches v2 too, so no warning for v2.
   printf "DAYTONA_V2_API_KEY='dtn_secret_v2'\nDAYTONA_API_KEY=dtn_secret_v0\nDAYTONA_V2_API_KEY=\n" >"$kf"
   out="$(_dk)"
-  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) reaches Daytona v0 at https://app.daytona.io/api: new sandboxes are made there" || { rm -rf "$t"; return 1; }
-  assert_contains "$out" "1 sandboxes live on Daytona v2 and no DAYTONA_V2_API_KEY" || { rm -rf "$t"; return 1; }
+  assert_contains "$out" "daytona key DAYTONA_API_KEY ($kf) is used for Daytona v2 at https://api.daytona.com: new sandboxes are made there (1 live)" || { rm -rf "$t"; return 1; }
+  case "$out" in *"live on Daytona v2"*) echo "a v2 warning with a key for v2: $out"; rm -rf "$t"; return 1 ;; esac
+  # A pin naming neither API is said.
+  out="$(CEL_SANDBOX_DAYTONA_API=v9 _dk)"
+  assert_contains "$out" "daytona: CEL_SANDBOX_DAYTONA_API=v9 is not v0 or v2" || { rm -rf "$t"; return 1; }
   # A key file that cannot be read is said so, never taken for no key.
   chmod 000 "$kf"
   out="$(_dk)"

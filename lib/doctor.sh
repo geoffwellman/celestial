@@ -1265,10 +1265,11 @@ _doctor_path_lookup() { # <bin> <PATH> -> the first executable of that name
 # lifecycle unit's key file (or this shell's environment, which the runtime
 # reads first) reaches, where a new sandbox is made, and the live sandboxes
 # each API still holds - a v0 one stays on v0 until it ends, so its key is
-# needed until then. Read from the files alone: no call to Daytona, and never
-# a key's value.
+# needed until then. The owner's DAYTONA_API_KEY alone reaches v2 too, and
+# CEL_SANDBOX_DAYTONA_API=v0 pins new sandboxes to v0 (daytona.rs new_api).
+# Read from the files alone: no call to Daytona, and never a key's value.
 _doctor_daytona_keys() { # <sandbox dir>
-  local d="$1" kf="$1/keys/lifecycle.env" v0=0 v2=0 live0=0 live2=0 f src0 src2 url0 url2 new
+  local d="$1" kf="$1/keys/lifecycle.env" v0=0 v2=0 own2=0 live0=0 live2=0 f src0 src2 url0 url2 new pin
   if [ -e "$kf" ] && [ ! -r "$kf" ]; then
     c_warn "daytona: $kf cannot be read - the daytona provider refuses until it can (no key is assumed)"
     return 0
@@ -1292,7 +1293,9 @@ _doctor_daytona_keys() { # <sandbox dir>
   }
   src0="$(_dk_src DAYTONA_API_KEY)"; src2="$(_dk_src DAYTONA_V2_API_KEY)"
   [ -z "$src0" ] || v0=1
-  [ -z "$src2" ] || v2=1
+  [ -z "$src2" ] || own2=1
+  # v2's key is its own, else the v0 key (daytona.rs key_of).
+  if [ "$own2" = 1 ] || [ "$v0" = 1 ]; then v2=1; fi
   for f in "$d"/receipts/*.json; do
     [ -f "$f" ] || continue
     grep -q '"provider":"daytona"' "$f" || continue
@@ -1300,24 +1303,41 @@ _doctor_daytona_keys() { # <sandbox dir>
     if grep -q '"api":"v2"' "$f"; then live2=$((live2 + 1)); else live0=$((live0 + 1)); fi
   done
   url0="${DAYTONA_API_URL:-https://app.daytona.io/api}"; url2="${DAYTONA_V2_API_URL:-https://api.daytona.com}"
+  pin="${CEL_SANDBOX_DAYTONA_API:-}"
+  # Where a new sandbox is made (daytona.rs new_api): v0 when pinned, else v2 once a key is there.
+  new=v0
+  if [ "$v2" = 1 ]; then new=v2; fi
+  if [ "$pin" = v0 ]; then new=v0; fi
   if [ "$v0$v2" = 00 ]; then
     c_ok "daytona: no key (DAYTONA_V2_API_KEY or DAYTONA_API_KEY in $kf) - the daytona provider is off"
   fi
-  new=v0; [ "$v2" = 0 ] || new=v2
-  if [ "$v2" = 1 ]; then
-    c_ok "daytona key DAYTONA_V2_API_KEY ($src2) reaches Daytona v2 at $url2: new sandboxes are made there ($live2 live)"
-  fi
-  if [ "$v0" = 1 ] && [ "$new" = v0 ]; then
-    c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: new sandboxes are made there ($live0 live; DAYTONA_V2_API_KEY in $kf moves new ones to v2)"
-  elif [ "$v0" = 1 ]; then
+  if [ "$v0" = 1 ] && [ "$own2" = 0 ] && [ "$new" = v2 ]; then
+    c_ok "daytona key DAYTONA_API_KEY ($src0) is used for Daytona v2 at $url2: new sandboxes are made there ($live2 live); it also reaches v0 at $url0 for the $live0 v0 sandboxes still live"
+  elif [ "$v0" = 1 ] && [ "$own2" = 0 ]; then
+    c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: new sandboxes are made there ($live0 live), pinned there by CEL_SANDBOX_DAYTONA_API=v0; it also reaches v2 at $url2 for the $live2 v2 sandboxes still live"
+  elif [ "$v0" = 1 ] && [ "$new" = v2 ]; then
     c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: only the $live0 v0 sandboxes still live - keep it until they end"
+  elif [ "$v0" = 1 ]; then
+    c_ok "daytona key DAYTONA_API_KEY ($src0) reaches Daytona v0 at $url0: new sandboxes are made there ($live0 live), pinned there by CEL_SANDBOX_DAYTONA_API=v0"
+  fi
+  if [ "$own2" = 1 ] && [ "$new" = v2 ]; then
+    c_ok "daytona key DAYTONA_V2_API_KEY ($src2) reaches Daytona v2 at $url2: new sandboxes are made there ($live2 live)"
+  elif [ "$own2" = 1 ]; then
+    c_ok "daytona key DAYTONA_V2_API_KEY ($src2) reaches Daytona v2 at $url2: only the $live2 v2 sandboxes still live - keep it until they end"
   fi
   if [ "$v0" = 0 ] && [ "$live0" -gt 0 ]; then
     c_warn "daytona: $live0 sandboxes live on Daytona v0 and no DAYTONA_API_KEY - they cannot be reached or reaped until it is back in $kf"
   fi
   if [ "$v2" = 0 ] && [ "$live2" -gt 0 ]; then
-    c_warn "daytona: $live2 sandboxes live on Daytona v2 and no DAYTONA_V2_API_KEY - they cannot be reached or reaped until it is back in $kf"
+    c_warn "daytona: $live2 sandboxes live on Daytona v2 and no key for it (DAYTONA_V2_API_KEY or DAYTONA_API_KEY) - they cannot be reached or reaped until it is back in $kf"
   fi
+  if [ "$pin" = v0 ] && [ "$v0" = 0 ]; then
+    c_warn "daytona: CEL_SANDBOX_DAYTONA_API=v0 pins new sandboxes to v0, which has no DAYTONA_API_KEY - new sandboxes are refused until it is in $kf"
+  fi
+  case "$pin" in
+    ""|v0|v2) ;;
+    *) c_warn "daytona: CEL_SANDBOX_DAYTONA_API=$pin is not v0 or v2 - new sandboxes are refused until it is corrected" ;;
+  esac
   return 0
 }
 
