@@ -943,6 +943,25 @@ test_build_slot_wait_names_the_live_holder_by_name_only() {
   rm -rf "$T"
 }
 
+# A record is never seen half written: until it is whole, no file a reader's
+# `wait-*` or `slot-*.holder` matches exists (a counter finding an unreadable
+# one removes it, and the waiter then waits unrecorded).
+test_build_slot_record_is_never_visible_half_written() {
+  T="$(mktemp -d)"
+  mkdir -p "$T/slots"
+  local seen
+  seen="$(
+    mv() { compgen -G "$T/slots/wait-*" || true; compgen -G "$T/slots/slot-*.holder" || true; command mv "$@"; }
+    _boxguard_slot_record "$T/slots/wait-$$" "$$" "image fixture code"
+    _boxguard_slot_record "$T/slots/slot-0.holder" "$$" "other build"
+  )"
+  assert_eq "$seen" "$T/slots/wait-$$" || { echo "visible before whole: $seen"; rm -rf "$T"; return 1; }
+  assert_eq "$(cut -f5 "$T/slots/wait-"*)" "image fixture code" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cut -f5 "$T/slots/slot-0.holder")" "other build" || { rm -rf "$T"; return 1; }
+  assert_eq "$(ls -A "$T/slots" | grep -c tmp)" 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A long wait keeps naming its holder (F34c): the first line at once, then a
 # reminder every CEL_BUILD_SLOT_REPEAT seconds, asked again. A caller that
 # keeps the command's output gets them on the descriptor it names instead.
