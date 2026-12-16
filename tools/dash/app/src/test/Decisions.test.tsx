@@ -990,3 +990,31 @@ test("Go with the recommendation from the bar sends what each card showed; a car
   expect(await screen.findByText(/rec two: the question changed - it recommended option 2, and now recommends option 1/)).toBeInTheDocument()
   await waitFor(() => expect(within(card()).getByRole("radio", { name: "Upgrade recommended" })).toBeInTheDocument())
 })
+
+// The server takes at most 100 answers a request, so 101 picked cards go as a batch of 100 and then one; the second waits
+// for the first to land, and the count sent shows meanwhile.
+test("more than 100 picked cards go in batches of 100, with the count sent shown as each batch lands", async () => {
+  const user = userEvent.setup()
+  const titles = Array.from({ length: 101 }, (_, i) => `case ${String(i).padStart(3, "0")}`)
+  feed = decisionsFeed({ items: titles.map((t, i) => pick(`${1500 + i}`, t)) })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const t of titles) await user.click(chosen(t))
+  expect(screen.getByText("101 selected")).toBeInTheDocument()
+  // the second request is held until the test lets it go
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  const { promise: held, resolve: release } = Promise.withResolvers<void>()
+  let decideBulk = 0
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide-bulk" && ++decideBulk === 2) await held
+    return inner(url, init)
+  })
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  expect(await screen.findByText("Put off until tomorrow: 100 of 101 sent")).toBeInTheDocument()
+  expect(batches()).toHaveLength(1)
+  release()
+  await waitFor(() => expect(batches()).toHaveLength(2))
+  expect(batches()[0].body.items).toHaveLength(100)
+  expect(batches()[1].body).toEqual({ items: [{ id: "1600", action: "defer", value: "tomorrow" }] })
+  expect(await screen.findByText("Put off until tomorrow: 101 done")).toBeInTheDocument()
+}, 60000)

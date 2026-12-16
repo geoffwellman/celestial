@@ -51,6 +51,8 @@ const TABS: { value: Tab; label: string; heading: string }[] = [
 type Older = "any" | "7" | "14"
 // the names a `?group=` filter's groups go by in the words the screen shows
 const GROUP_LABELS: Record<string, string> = { "checkpoint-labels": "risk checks" }
+// the most answers one request to POST /api/decide-bulk takes (the server refuses more); a group's members each count
+const BATCH_MAX = 100
 
 // What a person has started on one card, kept by the card's key so a feed
 // refresh, a re-ask or a look at another card never loses it.
@@ -586,22 +588,29 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "card has" : "cards have"} no option with the recommended label.`
       : "",
   ].filter(Boolean)
-  // the picked cards go in one request, each with its own action: the ones that went leave; a refused one stays,
-  // selected, with the reason cel gave
+  // the picked cards go in requests of at most BATCH_MAX answers each (the server's limit; a group's members count), one after
+  // another, with the count sent shown as each lands. The ones that went leave; a refused one stays, selected, with the reason cel gave
   const sendPicks = async (verb: string, plan: (e: Entry) => Answer[]) => {
     const groups = picks.map((e) => ({ entry: e, bodies: plan(e) }))
     const bodies = groups.flatMap((g) => g.bodies)
     setClosed((c) => ({ ...c, ...Object.fromEntries(bodies.map((b) => [b.id, true as const])) }))
     setMarked(new Set())
     setPicking(false)
-    const { results, text } = await sendBatch(bodies)
+    const results = new Map<string, { ok: boolean; text: string }>()
+    setSaid(`${verb}: 0 of ${bodies.length} sent`)
+    for (let at = 0; at < bodies.length; at += BATCH_MAX) {
+      const part = bodies.slice(at, at + BATCH_MAX)
+      const reply = await sendBatch(part)
+      for (const b of part) results.set(b.id, reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent" })
+      setSaid(`${verb}: ${at + part.length} of ${bodies.length} sent`)
+    }
     const failedIds = new Set<string>()
     const refused: { entry: Entry; why: string }[] = []
     for (const g of groups) {
       const failed = g.bodies.filter((b) => !results.get(b.id)?.ok)
       if (!failed.length) continue
       for (const b of failed) failedIds.add(b.id)
-      refused.push({ entry: g.entry, why: results.get(failed[0].id)?.text || text || "not sent" })
+      refused.push({ entry: g.entry, why: results.get(failed[0].id)?.text || "not sent" })
     }
     setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !failedIds.has(id))) as Record<string, true>)
     setDrafts((all) => ({ ...all, ...Object.fromEntries(refused.map((r) => [r.entry.key, { ...all[r.entry.key], error: r.why }])) }))
