@@ -36,9 +36,9 @@ EOS
   chmod +x "$T/bin/docker"
 }
 
-_si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GB), 0 (off) unless a test sets it.
+_si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GB), 0 (off) unless a test sets it; the image's size SI_BUILD (GB, 3).
   SI_RC=0
-  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_IMAGE_MIN_FREE_GB="${SI_FLOOR:-0}" \
+  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_IMAGE_MIN_FREE_GB="${SI_FLOOR:-0}" CEL_BOX_IMAGE_BUILD_GB="${SI_BUILD:-3}" \
     CEL_BUILD_SLOT_DIR="$T/slot" bash -c '
       set -euo pipefail
       source "$1/lib/install.sh"
@@ -115,19 +115,44 @@ test_sandbox_image_skipped_with_one_note_without_docker() {
   rm -rf "$T"
 }
 
-# A BUILD NEEDS ROOM: below the free-space floor the build is skipped with one
-# warning and no failure (the update goes on), and a later update with room
-# builds it. No box has a petabyte free, so that floor is always above it.
+# A BUILD NEEDS ROOM: when the build would leave the disk below the floor it
+# is skipped with one warning and no failure (the update goes on), and a later
+# update with room builds it - that run with the check ON (a 1 GB floor and a
+# 0 GB image, which any box and runner has), so the comparison itself is
+# exercised. No box has a petabyte free, so that floor is always above it.
 test_sandbox_image_not_built_below_the_free_space_floor_and_built_by_a_later_update() {
   _si_fixture
   SI_FLOOR=1000000 _si_run sandbox_image_ensure
   assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
   assert_contains "$SI_OUT" "cel-sandbox-base:local not built - " || return 1
-  assert_contains "$SI_OUT" "building it needs 1000000 GB (CEL_BOX_IMAGE_MIN_FREE_GB); a later cel update builds it" || return 1
+  assert_contains "$SI_OUT" "would leave less than the 1000000 GB floor (CEL_BOX_IMAGE_MIN_FREE_GB); a later cel update builds it" || return 1
   assert_eq "$(_si_builds)" 0 || return 1
-  _si_run sandbox_image_ensure
+  SI_FLOOR=1 SI_BUILD=0 _si_run sandbox_image_ensure
   assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
   assert_eq "$(_si_builds)" 1 || return 1
+  rm -rf "$T"
+}
+
+# The floor holds AFTER the build: free space that clears the floor but not the
+# floor plus the image is not room.
+test_sandbox_image_the_floor_counts_the_images_own_size() {
+  _si_fixture
+  SI_FLOOR=1 SI_BUILD=1000000 _si_run sandbox_image_ensure
+  assert_eq "$SI_RC" 0 || return 1
+  assert_contains "$SI_OUT" "building it (about 1000000 GB) would leave less than the 1 GB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_eq "$(_si_builds)" 0 || return 1
+  rm -rf "$T"
+}
+
+# Whole GB in base 10: a leading zero is not octal (08 would be an arithmetic
+# error, 010 eight).
+test_sandbox_image_a_floor_with_a_leading_zero_is_read_in_base_10() {
+  _si_fixture
+  SI_FLOOR=0999999 _si_run sandbox_image_room
+  assert_eq "$SI_RC" 1 || return 1
+  assert_contains "$SI_OUT" "less than the 999999 GB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  SI_FLOOR=08 _si_run sandbox_image_room
+  if [[ "$SI_OUT" == *"value too great"* ]]; then echo "$SI_OUT"; return 1; fi
   rm -rf "$T"
 }
 
@@ -189,7 +214,7 @@ test_sandbox_image_doctor_says_a_missing_image_needs_room() {
     systemctl() { echo inactive; }
     _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
   assert_contains "$out" "cel-sandbox-base:local missing - not built: " || { printf '%s\n' "$out"; return 1; }
-  assert_contains "$out" "building it needs 1000000 GB (CEL_BOX_IMAGE_MIN_FREE_GB); free space, then run: cel update" || return 1
+  assert_contains "$out" "would leave less than the 1000000 GB floor (CEL_BOX_IMAGE_MIN_FREE_GB); free space, then run: cel update" || return 1
   rm -rf "$T"
 }
 
