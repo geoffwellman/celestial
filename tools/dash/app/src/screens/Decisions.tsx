@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field"
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/react/radio"
@@ -25,8 +26,9 @@ import {
   noticeLabel,
   productOf,
   send,
+  sendBatch,
   urgencyOf,
-  useDecisions,
+  type DecisionsState,
   type Answer,
   type TodoOutcome,
   type Decision,
@@ -501,8 +503,7 @@ const OLDER: Record<Older, { label: string; secs: number }> = {
 }
 const ALL = "all"
 
-export function Decisions({ ws }: { ws: string }) {
-  const feed = useDecisions(ws)
+export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const names = (useHome(ws).data?.products ?? []).map((p) => p.name)
   const where = useLocation()
   const [tab, setTab] = useState<Tab>(() => {
@@ -516,6 +517,9 @@ export function Decisions({ ws }: { ws: string }) {
   // closed from this page: gone at once, never "closed elsewhere"
   const [closed, setClosed] = useState<Record<string, true>>({})
   const [apart, setApart] = useState<ReadonlySet<string>>(new Set())
+  // the select mode: cards picked on the Asks or To-dos list, answered together in one batch
+  const [picking, setPicking] = useState(false)
+  const [marked, setMarked] = useState<ReadonlySet<string>>(new Set())
   const [said, setSaid] = useState("")
   const known = useRef(new Map<string, Entry>())
   const card = useRef<HTMLElement>(null)
@@ -548,10 +552,78 @@ export function Decisions({ ws }: { ws: string }) {
   const gone = kept && working(drafts[kept.key]) && !kept.members.every((m) => closed[m.id]) ? kept : undefined
   const current = gone ?? visible.find((e) => e.key === selected) ?? visible[0]
   const index = current ? visible.indexOf(current) : -1
+  const picksTab = tab === "asks" || tab === "todos"
+  const pickable = (e: Entry) => e.members.every((m) => m.answerable !== false)
+  const picks = picksTab ? visible.filter((e) => marked.has(e.key)) : []
+  const toggle = (e: Entry) =>
+    setMarked((s) => {
+      const next = new Set(s)
+      if (next.has(e.key)) next.delete(e.key)
+      else next.add(e.key)
+      return next
+    })
+  // a card's recommendation is its lead's recommended option: none for a to-do or a notice
+  const recommendedOf = (e: Entry) => {
+    const d = e.lead
+    if (d.todo || d.routine || !d.recommended || !d.options[d.recommended - 1]) return null
+    return d.options[d.recommended - 1].label
+  }
+  const noRecommendation = picks.filter((e) => !recommendedOf(e)).length
+  const unsureRecommendation = picks.filter((e) => {
+    const label = recommendedOf(e)
+    return !!label && e.members.length > 1 && groupAnswer(e, label).unsure.length > 0
+  }).length
+  const toDoPicked = picks.some((e) => e.lead.todo)
+  const dropOk = picks.length > 0 && !toDoPicked
+  const recommendOk = picks.length > 0 && noRecommendation === 0 && unsureRecommendation === 0
+  // why an action is not offered for the cards picked
+  const reasons = [
+    toDoPicked ? "Not for me needs a reason for each to-do, so answer to-dos one at a time." : "",
+    noRecommendation
+      ? `${noRecommendation} selected ${noRecommendation === 1 ? "card has" : "cards have"} no recommendation, so going with the recommendation is unavailable for the selection.`
+      : "",
+    unsureRecommendation
+      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "card has" : "cards have"} no option with the recommended label.`
+      : "",
+  ].filter(Boolean)
+  // the picked cards go in one request, each with its own action: the ones that went leave; a refused one stays,
+  // selected, with the reason cel gave
+  const sendPicks = async (verb: string, plan: (e: Entry) => Answer[]) => {
+    const groups = picks.map((e) => ({ entry: e, bodies: plan(e) }))
+    const bodies = groups.flatMap((g) => g.bodies)
+    setClosed((c) => ({ ...c, ...Object.fromEntries(bodies.map((b) => [b.id, true as const])) }))
+    setMarked(new Set())
+    setPicking(false)
+    const { results, text } = await sendBatch(bodies)
+    const failedIds = new Set<string>()
+    const refused: { entry: Entry; why: string }[] = []
+    for (const g of groups) {
+      const failed = g.bodies.filter((b) => !results.get(b.id)?.ok)
+      if (!failed.length) continue
+      for (const b of failed) failedIds.add(b.id)
+      refused.push({ entry: g.entry, why: results.get(failed[0].id)?.text || text || "not sent" })
+    }
+    setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !failedIds.has(id))) as Record<string, true>)
+    setDrafts((all) => ({ ...all, ...Object.fromEntries(refused.map((r) => [r.entry.key, { ...all[r.entry.key], error: r.why }])) }))
+    if (refused.length) setSelected(refused[0].entry.key)
+    setSaid(`${verb}: ${groups.length - refused.length} done${refused.length ? `; not done: ${refused.map((r) => `${r.entry.lead.title}: ${r.why}`).join("; ")}` : ""}`)
+    feed.refresh()
+  }
 
   useEffect(() => {
     for (const e of every) known.current.set(e.key, e)
   })
+  // Esc leaves the select mode and clears what it picked
+  useEffect(() => {
+    if (!picking) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || keysAreTaken(event.target)) return
+      setPicking(false)
+      setMarked(new Set())
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [picking])
 
   // a link to one card (a run's banner): that card, in the tab that holds it, once the feed has it
   const asked = where.query.get("card")
@@ -638,6 +710,11 @@ export function Decisions({ ws }: { ws: string }) {
         if (value) setSelected(value)
       }}
       onKeyDown={(event) => {
+        if (event.key === " " && picking && picksTab && current && pickable(current)) {
+          event.preventDefault()
+          toggle(current)
+          return
+        }
         if (event.key !== "Enter") return
         const into = card.current
         const radio = into?.querySelector<HTMLElement>("[role=radio][aria-checked=true]") ?? into?.querySelector<HTMLElement>("[role=radio]")
@@ -649,8 +726,24 @@ export function Decisions({ ws }: { ws: string }) {
       }}
     >
       {entries.map((e) => (
-        <ListboxItem key={e.key} value={e.key} label={e.lead.title}>
+        <ListboxItem
+          key={e.key}
+          value={e.key}
+          label={e.lead.title}
+          onClick={(event) => {
+            if (!picksTab || !(picking || event.shiftKey || event.ctrlKey || event.metaKey) || !pickable(e)) return
+            event.preventDefault()
+            setPicking(true)
+            toggle(e)
+          }}
+        >
+          {picking && picksTab && (
+            <Checkbox checked={marked.has(e.key)} disabled={!pickable(e)} tabIndex={-1} aria-hidden="true">
+              <CheckboxIndicator>✓</CheckboxIndicator>
+            </Checkbox>
+          )}
           <EntryLine e={e} ws={ws} back={tab === "deferred"} />
+          {marked.has(e.key) && <span className="vh">, selected</span>}
         </ListboxItem>
       ))}
     </Listbox>
@@ -680,6 +773,39 @@ export function Decisions({ ws }: { ws: string }) {
                 .join(", ")}
               . They ask nothing of you: close each in one click.
             </p>
+          )}
+          {picking && picksTab && (
+            <section className="picks" aria-label="Picked cards">
+              <p>
+                <b>{picks.length} selected</b>
+              </p>
+              <div className="actions">
+                <Button
+                  disabled={!picks.length}
+                  onClick={() => void sendPicks("Put off until tomorrow", (e) => e.members.map((m) => ({ id: m.id, action: "defer", value: "tomorrow" })))}
+                >
+                  Put off until tomorrow
+                </Button>
+                <Button disabled={!dropOk} onClick={() => void sendPicks("Withdrawn", (e) => e.members.map((m) => ({ id: m.id, action: "drop", value: "not for me" })))}>
+                  Not for me
+                </Button>
+                <Button
+                  disabled={!recommendOk}
+                  onClick={() =>
+                    void sendPicks("Answered with the recommendation", (e) =>
+                      e.members.length === 1 ? [{ id: e.lead.id, action: "recommended" }] : groupAnswer(e, recommendedOf(e) ?? "").bodies,
+                    )
+                  }
+                >
+                  Go with the recommendation
+                </Button>
+              </div>
+              {reasons.map((r) => (
+                <p key={r} className="meta">
+                  {r}
+                </p>
+              ))}
+            </section>
           )}
           {entries.length ? listOf(`${t.value}-h`, entries) : <p className="empty">{counts[t.value] ? "None of them matches these filters." : empty[t.value]}</p>}
         </div>
@@ -745,7 +871,7 @@ export function Decisions({ ws }: { ws: string }) {
       </header>
       {group && (
         <p className="filter">
-          Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/decisions", ws)}>Show everything in the Inbox</Link>
+          Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/inbox", ws)}>Show everything in the Inbox</Link>
         </p>
       )}
       <div className="toolbar">
@@ -775,6 +901,16 @@ export function Decisions({ ws }: { ws: string }) {
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
+        {picksTab && (
+          <Button
+            onClick={() => {
+              setPicking(!picking)
+              setMarked(new Set())
+            }}
+          >
+            {picking ? "Done selecting" : "Select several"}
+          </Button>
+        )}
       </div>
       <div role="status" className="notice">
         {lines.map((l) => (
@@ -788,6 +924,8 @@ export function Decisions({ ws }: { ws: string }) {
           if (!next) return
           setTab(next as Tab)
           setSelected(null)
+          setPicking(false)
+          setMarked(new Set())
         }}
       >
         <TabsList aria-label="Inbox views">

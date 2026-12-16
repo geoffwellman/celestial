@@ -257,6 +257,29 @@ test_dash_bulk_accept_sends_only_listed_ids_and_keeps_refusals() {
   _dd_down
 }
 
+# The batch takes each card's own action - defer until a time, the recommendation, or a drop with its reason - and
+# every card's result comes back on its own: a card with no recommendation is refused, the rest are done.
+test_dash_batch_takes_each_cards_action_and_reports_each() {
+  _dd_boot
+  local a b c d
+  a="$(_dd_ask alpha --title "q-a" --option "one::x" --option "two::y" --recommend 2)"
+  b="$(_dd_ask alpha --title "q-b" --option "one::x" --recommend 1)"
+  c="$(_dd_ask alpha --title "q-c" --option "one::x")"
+  d="$(_dd_ask alpha --title "q-d" --option "one::x")"
+  local url="http://127.0.0.1:$DASH_PORT/api/decide-bulk"
+  local body="{\"items\":[{\"id\":\"$a\",\"action\":\"defer\",\"value\":\"tomorrow\"},{\"id\":\"$b\",\"action\":\"recommended\"},{\"id\":\"$c\",\"action\":\"recommended\"},{\"id\":\"$d\",\"action\":\"drop\",\"value\":\"not for me\"}]}"
+  local out; out="$(curl -s -m 30 -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" -d "$body" "$url")"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg a "$a" '.results[] | select(.id == $a) | .ok')" "true"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg b "$b" '.results[] | select(.id == $b) | .ok')" "true"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg c "$c" '.results[] | select(.id == $c) | .ok')" "false"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg c "$c" '.results[] | select(.id == $c) | (.error | length > 0)')" "true"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg d "$d" '.results[] | select(.id == $d) | .ok')" "true"
+  # the deferred card is not in the open list; the refused one stays open; the dropped and answered ones are closed
+  local open; open="$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .title | sort | tr '\n' ',')"
+  assert_eq "$open" "pick a style,q-c,"
+  _dd_down
+}
+
 # One click closes a stale decision with a fixed reason, through the same
 # guarded path a typed drop takes.
 test_dash_one_click_close_sends_the_fixed_reason() {

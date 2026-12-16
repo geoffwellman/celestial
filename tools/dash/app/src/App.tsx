@@ -3,7 +3,8 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { useEffect, useRef, useState } from "react"
-import { newsOf, useMarked, useNews } from "./activity"
+import { entriesWaiting, useDecisions } from "./decisions"
+import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
 import { Link, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
@@ -93,6 +94,12 @@ function Shell() {
   const news = useNews(ws)
   const marked = useMarked()
   const unseen = news.data ? newsOf(news.data, marked).fresh.length : null
+  // while the news feed has not answered, the rail shows the count this browser last read, with its time
+  const lastSeen = unseen === null ? lastUnseen(ws) : null
+  useEffect(() => {
+    if (news.data && unseen !== null) rememberUnseen(ws, unseen, news.data.at)
+  }, [ws, news.data, unseen])
+  const inbox = useDecisions(ws)
   const productPage = path === PRODUCT_PATH
   const screen = SCREENS.find((s) => s.path === path) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
@@ -101,6 +108,11 @@ function Shell() {
   const [landing, setLanding] = useState(false)
   const [scheme, setScheme] = useState<Scheme>(readScheme)
   useGoKeys(ws)
+  // the Inbox's old address: its query carries over, replaced not pushed
+  const search = query.toString()
+  useEffect(() => {
+    if (path === "/decisions") navigate(`/inbox${search ? `?${search}` : ""}`, true)
+  }, [path, search])
   const openProduct = feed.data?.products.find((p) => productKey(p) === query.get("product")) ?? null
 
   const productParam = query.get("product")
@@ -133,7 +145,16 @@ function Shell() {
         Skip to content
       </a>
       <div className="body">
-        <Rail ws={ws} path={path} home={feed.data} shell={shell.data} onAction={action} unseen={unseen} />
+        <Rail
+          ws={ws}
+          path={path}
+          home={feed.data}
+          shell={shell.data}
+          onAction={action}
+          unseen={unseen ?? lastSeen?.count ?? null}
+          unseenAt={unseen === null ? (lastSeen?.at ?? null) : null}
+          inbox={inbox.data?.items ? entriesWaiting(inbox.data.items) : null}
+        />
         <div className="content">
           <header className="top">
             <GiveWork ws={ws} input={give} />
@@ -192,8 +213,8 @@ function Shell() {
               <Activity feed={news} ws={ws} home={feed.data} />
             ) : screen.path === "/backlog" ? (
               <Backlog ws={ws} />
-            ) : screen.path === "/decisions" ? (
-              <Decisions ws={ws} />
+            ) : screen.path === "/inbox" ? (
+              <Decisions ws={ws} feed={inbox} />
             ) : screen.path === "/risk" ? (
               <Risk ws={ws} />
             ) : screen.path === "/runs" ? (

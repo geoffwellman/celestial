@@ -19,11 +19,13 @@ const OPTION: Record<Call, string> = {
   block: "Block - it should not have merged",
 }
 const DO: Record<Call, string> = { land: "land", ask: "ask a person about", block: "block" }
+// the card's own fourth option (tools/checkpoint/labels.py): it records no label, so it teaches the checker nothing
+const SKIP = "Skip this PR"
 
 interface Answer {
   name: string
-  // the label the answer gives the call
-  label: Call
+  // the label the answer gives the call; skip gives none
+  label: Call | "skip"
   teaches: string
 }
 
@@ -38,6 +40,7 @@ function answersFor(call: Call | null): Answer[] {
     },
     { name: "Too cautious", label: "land", teaches: "The checker learns a PR like this one may merge without anyone looking." },
     { name: "Should have stopped it", label: "block", teaches: "The checker learns a PR like this one should have been stopped." },
+    { name: SKIP, label: "skip", teaches: "Clears this call without teaching the checker anything." },
   ]
 }
 
@@ -57,8 +60,8 @@ interface Item {
 }
 
 // The option of that decision that gives <label> to this PR: its own ("widget#12: Land - it was fine"), or the same words
-const optionFor = (d: Decision, ref: string, label: Call) => {
-  const want = OPTION[label].toLowerCase()
+const optionFor = (d: Decision, ref: string, label: Call | "skip") => {
+  const want = (label === "skip" ? SKIP : OPTION[label]).toLowerCase()
   const at = d.options.findIndex((o) => o.label.toLowerCase() === `${ref}: ${want}`.toLowerCase() || o.label.toLowerCase() === want)
   return at < 0 ? null : { n: at + 1, label: d.options[at].label }
 }

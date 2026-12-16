@@ -119,7 +119,7 @@ const main = async () => {
     await step('Tab');
     // the decisions screen on the fixture feed: the list, the selected card,
     // j and Enter from the keyboard, the board, both schemes
-    await send('Page.navigate', { url: base + '/decisions' });
+    await send('Page.navigate', { url: base + '/inbox' });
     const cardTitle = () => ev(`document.querySelector('section[aria-label="Selected decision"] h2').textContent`);
     const schemes = async (name, full = false) => {
       for (const scheme of ['light', 'dark']) {

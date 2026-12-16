@@ -65,7 +65,7 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/activity', '/backlog', '/risk', '/accounts', '/skills', '/talk', '/product']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/inbox', '/decisions', '/activity', '/backlog', '/risk', '/accounts', '/skills', '/talk', '/product']);
 // a product's page by its path too: /product/<ws>/<name> or /product/<name> (names as workspace.yaml allows them)
 const PRODUCT_PATH_FORM = /^\/product\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?\/?$/;
 const isAppRoute = (path) => APP_ROUTES.has(path) || PRODUCT_PATH_FORM.test(path);
@@ -974,10 +974,10 @@ const server = createServer(async (req, res) => {
       const r = await decideOne(parsed || {});
       res.writeHead(r.code).end(r.error || 'ok');
     } else if (req.method === 'POST' && req.url === '/api/decide-bulk') {
-      // "accept all recommended": the page shows the exact list first, then
-      // sends ids WITH the option it showed - never "whatever is recommended
-      // now", which a re-ask could have changed in between. Each goes through
-      // decideOne in turn; a refused one stays open and is reported.
+      // one batch, each card with its own action: answer (an option, sent with the label the page showed, or
+      // text), defer (value: until), drop (value: why) or recommended - the page sends ids with what it
+      // showed, never "whatever is recommended now", which a re-ask could have changed in between. Each goes through
+      // decideOne in turn; a refused one stays open and is reported with its own reason.
       let parsed;
       try { parsed = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return; }
       const items = parsed && Array.isArray(parsed.items) ? parsed.items : null;
@@ -985,7 +985,7 @@ const server = createServer(async (req, res) => {
       const results = [];
       for (const it of items) {
         const one = String((it && it.id) || '');
-        const r = await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label });
+        const r = await decideOne({ id: it && it.id, action: (it && it.action) || 'answer', value: it && it.value, option: it && it.option, label: it && it.label });
         results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));

@@ -39,7 +39,7 @@ function Overview({ row, home }: { row: ProductRow; home: Home }) {
             <ul>
               {waiting.map((d) => (
                 <li key={d.id}>
-                  <Link href={hrefFor("/decisions", row.ws, { card: d.id })}>{d.title}</Link>
+                  <Link href={hrefFor("/inbox", row.ws, { card: d.id })}>{d.title}</Link>
                 </li>
               ))}
             </ul>

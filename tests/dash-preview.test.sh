@@ -82,7 +82,7 @@ _dp_down() { _dp_stop >/dev/null 2>&1 || true; [ -n "${T:-}" ] && rm -rf "$T"; T
 # Every screen and feed of the dashboard, as served, against its fixture.
 _dp_check_feeds() { # <world>
   local w="$1" p out
-  for p in / /runs /pipelines /decisions /backlog /risk /talk; do
+  for p in / /runs /pipelines /inbox /decisions /backlog /risk /talk; do
     assert_eq "$(_dp_get "$p")" 200 || return 1
     assert_contains "$(cat "$T/body")" 'id="root"' || return 1
   done

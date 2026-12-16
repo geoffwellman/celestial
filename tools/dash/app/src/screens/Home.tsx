@@ -161,7 +161,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
           )}
           <div className="grid home-cards">
             {cards.needs && (
-              <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/decisions", ws), label: `All ${asks.length} in Inbox` }} more={Math.max(0, asks.length - SHOWN)}>
+              <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/inbox", ws), label: `All ${asks.length} in Inbox` }} more={Math.max(0, asks.length - SHOWN)}>
                 {asks.slice(0, SHOWN).map((a) => (
                   <li key={a.id}>
                     <span>
@@ -172,7 +172,7 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
                         {a.age_secs != null ? `, asked ${age(a.age_secs)}${a.age_secs < 90 ? "" : " ago"}` : ""}
                       </span>
                     </span>
-                    <Button render={<Link href={hrefFor("/decisions", ws, { card: a.id })} />}>
+                    <Button render={<Link href={hrefFor("/inbox", ws, { card: a.id })} />}>
                       Answer<span className="vh">: {a.title}</span>
                     </Button>
                   </li>

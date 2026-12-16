@@ -39,14 +39,14 @@ export const SCREENS = {
   '/': { name: 'Factory', first: "!!document.querySelector('section[aria-labelledby=products-h] tbody tr')" },
   '/pipelines': { name: 'Pipelines', first: "!!document.querySelector('section[aria-labelledby=pipe-step-h]')" },
   '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]')" },
-  '/decisions': { name: 'Decisions', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
+  '/inbox': { name: 'Inbox', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
   '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]')" },
   '/risk': { name: 'Risk checkpoint', first: "!!document.querySelector('table[aria-labelledby=ck-calls-h] tbody tr') || /Couldn't read|No calls|nothing to show/i.test(document.querySelector('#main')?.innerText || '')" },
   '/accounts': { name: 'Accounts', first: "!!document.querySelector('section[aria-label^=\"Pool \"]')" },
   '/skills': { name: 'Skills', first: "/installed skills/.test(document.querySelector('section[aria-label=\"Skills list\"]')?.innerText || '')" },
   '/talk': { name: 'Talk', first: "/USD/.test(document.querySelector('section[aria-labelledby=tk-budget-h]')?.innerText || '')" },
 };
-const NAV = ['Pipelines', 'Runs', 'Decisions', 'Backlog', 'Risk checkpoint', 'Accounts', 'Skills', 'Talk'];
+const NAV = ['Pipelines', 'Runs', 'Inbox', 'Backlog', 'Risk checkpoint', 'Accounts', 'Skills', 'Talk'];
 
 // Runs in every page before its own script: wraps fetch (the page's requests,
 // timed), keeps the last DOM change, and holds the helpers the actions use.
@@ -98,20 +98,20 @@ export const ACTIONS = [
       return !!el && (el.getAttribute('aria-checked') === 'true' || el.getAttribute('data-state') === 'checked'); })()` },
   { id: 'factory.see-decisions-link', screen: '/', kind: 'client', req: null,
     act: `const el = window.__find('See what needs you'); if (!el) return null; const t0 = performance.now(); el.click(); return t0;`,
-    done: "location.pathname === '/decisions'" },
-  { id: 'decisions.choose', screen: '/decisions', kind: 'write', req: { method: 'POST', url: '/api/decide' },
+    done: "location.pathname === '/inbox'" },
+  { id: 'decisions.choose', screen: '/inbox', kind: 'write', req: { method: 'POST', url: '/api/decide' },
     act: `const card = () => document.querySelector('section[aria-label="Selected decision"]');
       for (let i = 0; i < 6 && !window.__find('Choose this', card()); i++) { const n = window.__find('Next', card()); if (!n) break; n.click(); await new Promise((r) => setTimeout(r, 200)); }
       const el = window.__find('Choose this', card()); if (!el || el.disabled) return null;
       window.__title0 = card()?.querySelector('h2')?.textContent; const t0 = performance.now(); el.click(); return t0;`,
     done: "(document.querySelector('section[aria-label=\"Selected decision\"] h2')?.textContent ?? '') !== window.__title0" },
-  { id: 'decisions.no-longer-needed', screen: '/decisions', kind: 'write', req: { method: 'POST', url: '/api/decide' },
+  { id: 'decisions.no-longer-needed', screen: '/inbox', kind: 'write', req: { method: 'POST', url: '/api/decide' },
     act: `const card = () => document.querySelector('section[aria-label="Selected decision"]');
       for (let i = 0; i < 6 && !window.__find('No longer needed', card()); i++) { const n = window.__find('Next', card()); if (!n) break; n.click(); await new Promise((r) => setTimeout(r, 200)); }
       const el = window.__find('No longer needed', card()); if (!el || el.disabled) return null;
       window.__title0 = card()?.querySelector('h2')?.textContent; const t0 = performance.now(); el.click(); return t0;`,
     done: "(document.querySelector('section[aria-label=\"Selected decision\"] h2')?.textContent ?? '') !== window.__title0" },
-  { id: 'decisions.next', screen: '/decisions', kind: 'client', req: null,
+  { id: 'decisions.next', screen: '/inbox', kind: 'client', req: null,
     act: `const card = document.querySelector('section[aria-label="Selected decision"]'); window.__title0 = card?.querySelector('h2')?.textContent;
       const el = window.__find('Next', card); if (!el) return null; const t0 = performance.now(); el.click(); return t0;`,
     done: "(document.querySelector('section[aria-label=\"Selected decision\"] h2')?.textContent ?? '') !== window.__title0" },

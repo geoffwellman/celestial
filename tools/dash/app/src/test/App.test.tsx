@@ -15,6 +15,7 @@ let news = newsFeed()
 let decisions = decisionsFeed()
 let runs = runsFeed()
 const asked: string[] = []
+let newsHeld = false
 
 beforeEach(() => {
   feed = home()
@@ -23,13 +24,15 @@ beforeEach(() => {
   decisions = decisionsFeed()
   runs = runsFeed()
   asked.length = 0
+  newsHeld = false
+  localStorage.clear()
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
-      if (String(url).startsWith("/api/v2/news")) return Response.json(news)
+      if (String(url).startsWith("/api/v2/news")) return newsHeld ? new Promise<Response>(() => {}) : Response.json(news)
       if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
@@ -92,8 +95,8 @@ test("home shows only the cards that have something in them, each with its rows"
 test("each card links to its page, filtered to what the card shows", async () => {
   await ready()
   const href = (region: string, name: string | RegExp) => within(card(region)).getByRole("link", { name }).getAttribute("href")
-  expect(href("Needs you", "All 4 in Inbox")).toBe("/decisions")
-  expect(href("Needs you", /^Answer: widget#31/)).toBe("/decisions?card=1001")
+  expect(href("Needs you", "All 4 in Inbox")).toBe("/inbox")
+  expect(href("Needs you", /^Answer: widget#31/)).toBe("/inbox?card=1001")
   expect(href("Ready to land", "widget#7 Add the widget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   expect(href("Stuck", "widget#8 Fix the gadget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=stuck")
   expect(href("Stuck", "widget-pr-8-review")).toBe("/product?product=alpha%2Fwidget&tab=agents")
@@ -156,7 +159,7 @@ test("Since you last looked leaves routine notices to Activity, whose link still
 test("the workspace filter is carried into each card's link", async () => {
   history.replaceState(null, "", "/?ws=alpha")
   await ready()
-  expect(within(card("Needs you")).getByRole("link", { name: "All 4 in Inbox" })).toHaveAttribute("href", "/decisions?ws=alpha")
+  expect(within(card("Needs you")).getByRole("link", { name: "All 4 in Inbox" })).toHaveAttribute("href", "/inbox?ws=alpha")
   expect(within(card("Ready to land")).getByRole("link", { name: "widget#7 Add the widget" })).toHaveAttribute("href", "/product?ws=alpha&product=alpha%2Fwidget&tab=pulls&show=approved")
 })
 
@@ -257,11 +260,11 @@ test("an agent can find every control by name and use them", async () => {
   let result = await agent.act({ steps: [{ ref: "Workspace", action: "setValue", args: [found[0].items![0].value] }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(location.search).toBe("?ws=beta")
-  await waitFor(() => expect(asked.at(-1)).toBe("/api/v2/home?ws=beta"))
+  await waitFor(() => expect(asked).toContain("/api/v2/home?ws=beta"))
 
   result = await agent.act({ steps: [{ ref: "Inbox", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(location.pathname + location.search).toBe("/decisions?ws=beta")
+  expect(location.pathname + location.search).toBe("/inbox?ws=beta")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Inbox")
   expect(await screen.findByRole("listbox", { name: "Waiting on you" })).toBeInTheDocument()
   expect(asked).toContain("/api/v2/decisions?ws=beta")
@@ -299,7 +302,7 @@ test("the keyboard reaches the rail and the header, moves the rail with arrows, 
   await user.tab()
   expect(within(card("Needs you")).getAllByRole("link", { name: /^Answer/ })[0]).toHaveFocus()
   await user.keyboard("{Enter}")
-  expect(location.pathname + location.search).toBe("/decisions?card=1001")
+  expect(location.pathname + location.search).toBe("/inbox?card=1001")
 })
 
 test("the workspace picker works from the keyboard and keeps focus", async () => {
@@ -407,4 +410,45 @@ test("the page is dark until Light is chosen in the top bar; the choice is kept 
     setItem.mockRestore()
     localStorage.clear()
   }
+})
+
+test("the Inbox is at /inbox; /decisions opens it with its query, replacing that entry", async () => {
+  history.replaceState(null, "", "/inbox?card=1001")
+  const first = render(<App />)
+  expect(await screen.findByRole("tablist", { name: "Inbox views" })).toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Inbox")
+  expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveAttribute("href", "/inbox")
+  expect(location.pathname + location.search).toBe("/inbox?card=1001")
+  first.unmount()
+
+  history.replaceState(null, "", "/decisions?card=1002")
+  const before = history.length
+  render(<App />)
+  await waitFor(() => expect(location.pathname + location.search).toBe("/inbox?card=1002"))
+  expect(history.length).toBe(before)
+  expect(await screen.findByRole("tablist", { name: "Inbox views" })).toBeInTheDocument()
+})
+
+test("the rail's Inbox count is the entries the Inbox lists: a group counts once, each to-do once", async () => {
+  const ask = (n: number) => ({ id: `90${n}`, workspace: "alpha", title: `ask ${n}`, asker: "widget-orch", age_secs: 60, group_key: "react-20", options: [{ label: "Upgrade" }, { label: "Hold" }], recommended: 1 })
+  const todo = (n: number) => ({ id: `80${n}`, workspace: "alpha", title: `to-do ${n}`, asker: "steward", age_secs: 60, todo: true, options: [] })
+  decisions = decisionsFeed({ items: [ask(1), ask(2), ask(3), todo(1), todo(2)] })
+  feed = home({ needsYou: { total: 5, urgent: 0, by: [{ ws: "alpha", n: 5, urgent: 0 }] } })
+  history.replaceState(null, "", "/inbox")
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("Inbox 3"))
+  expect(await screen.findByRole("tab", { name: /^Asks/ })).toHaveTextContent("Asks 1")
+  expect(screen.getByRole("tab", { name: /^To-dos/ })).toHaveTextContent("To-dos 2")
+})
+
+test("Activity's rail count is the count this browser last read, with its age, until the news feed answers; never ?", async () => {
+  // the feed answers now: two rows after the last look, and this browser keeps that count
+  const first = render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Activity/ })).toHaveTextContent("Activity 2"))
+  first.unmount()
+  // a restart: the feed has not answered yet, and the count shows with the time it was read
+  newsHeld = true
+  localStorage.setItem("cel-dash.activity-unseen:all", JSON.stringify({ count: 4, at: new Date(Date.now() - 120_000).toISOString() }))
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole("link", { name: /^Activity/ })).toHaveTextContent("Activity 4 · 2m"))
 })

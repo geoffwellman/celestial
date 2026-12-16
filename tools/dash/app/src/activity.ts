@@ -78,6 +78,25 @@ export function newsOf(data: NewsFeed | null, mark: string | null) {
   return { items, seen, fresh }
 }
 
+// The rail's Activity count is the last one this browser read for the workspace filter, with the time it was read,
+// until the news feed answers again: a restart's first paint shows it with its age, never unknown.
+const UNSEEN_KEY = (ws: string) => `cel-dash.activity-unseen:${ws}`
+export function rememberUnseen(ws: string, count: number, at: string) {
+  try {
+    localStorage.setItem(UNSEEN_KEY(ws), JSON.stringify({ count, at }))
+  } catch {
+    // no storage (private window): the count is simply not kept
+  }
+}
+export function lastUnseen(ws: string): { count: number; at: string } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(UNSEEN_KEY(ws)) ?? "null")
+    return v && Number.isInteger(v.count) && typeof v.at === "string" && !Number.isNaN(Date.parse(v.at)) ? v : null
+  } catch {
+    return null
+  }
+}
+
 // The product a row is about: its own, or the one that declares its repo.
 export function productOf(row: NewsRow, products: Product[]): string | null {
   if (row.product) return `${row.ws}/${row.product}`
@@ -93,9 +112,9 @@ export function hrefOfRow(row: NewsRow, ws: string, products: Product[]): { href
   if (row.url) return { href: row.url, external: true }
   if (row.item && row.product) return { href: hrefFor("/backlog", ws, { item: `${row.ws}/${row.product}/${row.item}` }), external: false }
   if (row.run && row.product) return { href: hrefFor("/runs", ws, { run: `${row.ws}/${row.product}/${row.run}` }), external: false }
-  if (row.card) return { href: hrefFor("/decisions", ws, { card: row.card }), external: false }
+  if (row.card) return { href: hrefFor("/inbox", ws, { card: row.card }), external: false }
   const product = productOf(row, products)
   if (row.repo && product) return { href: hrefFor(PRODUCT_PATH, ws, { product, tab: "pulls" }), external: false }
-  if (row.kind === "incident" || row.kind === "ask") return { href: hrefFor("/decisions", ws), external: false }
+  if (row.kind === "incident" || row.kind === "ask") return { href: hrefFor("/inbox", ws), external: false }
   return null
 }
