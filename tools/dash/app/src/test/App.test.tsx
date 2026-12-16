@@ -58,7 +58,7 @@ test("home shows only the cards that have something in them, each with its rows"
   const needs = card("Needs you")
   expect(needs).toHaveTextContent("widget#31: migration renames a column")
   expect(needs).not.toHaveTextContent("widget#30 landed")
-  expect(within(needs).getAllByRole("link", { name: /^Answer/ })).toHaveLength(4)
+  expect(within(needs).getAllByRole("link", { name: /^Answer/ })).toHaveLength(3)
 
   expect(card("Ready to land")).toHaveTextContent("widget#7 Add the widget")
   expect(card("Ready to land")).not.toHaveTextContent("widget#8")
@@ -92,10 +92,32 @@ test("home shows only the cards that have something in them, each with its rows"
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
 })
 
+// The home's Inbox link says what the rail's Inbox count says: a group of asks is one entry, and its lead's card stands for it.
+test("the home's Inbox link is the rail's Inbox count", async () => {
+  await ready()
+  const rail = /\d+/.exec(screen.getByRole("link", { name: /^Inbox/ }).textContent ?? "")?.[0]
+  expect(rail).toBe("3")
+  expect(within(card("Needs you")).getByRole("link", { name: `All ${rail} in Inbox` })).toBeInTheDocument()
+})
+
+// Home, Product and Risk show the Inbox App already reads: one decisions read for the whole dashboard, not one per screen.
+test("the Inbox is read once; the screens that show decisions use that read", async () => {
+  await ready()
+  expect(asked.filter((u) => u.startsWith("/api/v2/decisions"))).toHaveLength(1)
+})
+
+// The old /decisions address opens the Inbox; the home does not mount on the way, so its reads never start.
+test("the old /decisions address shows the Inbox without the home's reads", async () => {
+  history.replaceState(null, "", "/decisions")
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Waiting on you" })
+  expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).startsWith("/api/v2/runs"))).toBe(false)
+})
+
 test("each card links to its page, filtered to what the card shows", async () => {
   await ready()
   const href = (region: string, name: string | RegExp) => within(card(region)).getByRole("link", { name }).getAttribute("href")
-  expect(href("Needs you", "All 4 in Inbox")).toBe("/inbox")
+  expect(href("Needs you", "All 3 in Inbox")).toBe("/inbox")
   expect(href("Needs you", /^Answer: widget#31/)).toBe("/inbox?card=1001")
   expect(href("Ready to land", "widget#7 Add the widget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   expect(href("Stuck", "widget#8 Fix the gadget")).toBe("/product?product=alpha%2Fwidget&tab=pulls&show=stuck")
@@ -159,7 +181,7 @@ test("Since you last looked leaves routine notices to Activity, whose link still
 test("the workspace filter is carried into each card's link", async () => {
   history.replaceState(null, "", "/?ws=alpha")
   await ready()
-  expect(within(card("Needs you")).getByRole("link", { name: "All 4 in Inbox" })).toHaveAttribute("href", "/inbox?ws=alpha")
+  expect(within(card("Needs you")).getByRole("link", { name: "All 3 in Inbox" })).toHaveAttribute("href", "/inbox?ws=alpha")
   expect(within(card("Ready to land")).getByRole("link", { name: "widget#7 Add the widget" })).toHaveAttribute("href", "/product?ws=alpha&product=alpha%2Fwidget&tab=pulls&show=approved")
 })
 
@@ -298,7 +320,7 @@ test("the keyboard reaches the rail and the header, moves the rail with arrows, 
 
   // the first card's link, then its Answer buttons, in the page's order; Enter on one opens that card in the Inbox
   await user.tab()
-  expect(screen.getByRole("link", { name: "All 4 in Inbox" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: "All 3 in Inbox" })).toHaveFocus()
   await user.tab()
   expect(within(card("Needs you")).getAllByRole("link", { name: /^Answer/ })[0]).toHaveFocus()
   await user.keyboard("{Enter}")

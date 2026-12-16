@@ -203,12 +203,12 @@ function Shell() {
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />
           <main id="main" ref={main}>
-            {path === "/pipelines" ? (
+            {path === "/decisions" ? null : path === "/pipelines" ? (
               <PipelinesRedirect ws={ws} />
             ) : productPage ? (
-              <Product ws={ws} home={feed.data} />
+              <Product ws={ws} home={feed.data} inbox={inbox} />
             ) : screen.path === "/" ? (
-              <Home feed={feed} ws={ws} shell={shell.data} news={news} />
+              <Home feed={feed} ws={ws} shell={shell.data} news={news} inbox={inbox} />
             ) : screen.path === "/activity" ? (
               <Activity feed={news} ws={ws} home={feed.data} />
             ) : screen.path === "/backlog" ? (
@@ -216,7 +216,7 @@ function Shell() {
             ) : screen.path === "/inbox" ? (
               <Decisions ws={ws} feed={inbox} />
             ) : screen.path === "/risk" ? (
-              <Risk ws={ws} />
+              <Risk ws={ws} inbox={inbox} />
             ) : screen.path === "/runs" ? (
               <Runs ws={ws} />
             ) : screen.path === "/accounts" ? (

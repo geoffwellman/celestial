@@ -4,7 +4,7 @@ import { KIND_LABEL, hrefOfRow, markSeen, newsOf, useMarked, type NewsFeed } fro
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
 import { productKey } from "../backlog"
-import { useDecisions } from "../decisions"
+import { entriesOf, entriesWaiting, type DecisionsState } from "../decisions"
 import { age, ago, clock, plural, resetAt } from "../format"
 import { LandAll } from "../landAll"
 import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor } from "../router"
@@ -80,15 +80,17 @@ function PrLink({ ws, p, show }: { ws: string; p: PullRequest; show: string }) {
   return href ? <Link href={href}>{label}</Link> : <a href={p.url} target="_blank" rel="noreferrer">{label}</a>
 }
 
-export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string; shell?: ShellData | null; news: { data: NewsFeed | null; error: string | null } }) {
+export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: string; shell?: ShellData | null; news: { data: NewsFeed | null; error: string | null }; inbox: DecisionsState }) {
   const d = feed.data
-  const decisions = useDecisions(ws)
   const runs = useRuns(ws)
   const accounts = useAccounts()
   const mark = useMarked()
   const [landing, setLanding] = useState<PullRequest[] | null>(null)
 
-  const asks = (Array.isArray(decisions.data?.items) ? decisions.data.items : []).filter((x) => !x.routine)
+  const asks = (Array.isArray(inbox.data?.items) ? inbox.data.items : []).filter((x) => !x.routine)
+  // the Inbox's own count, as the rail counts it: a group is one entry, and its lead's card is the row that stands for it
+  const waiting = entriesWaiting(asks)
+  const rows = entriesOf(asks).map((e) => e.lead)
   const landable = (d?.prs ?? []).filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING")
   const stuckPrs = (d?.prs ?? []).filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED"))
   const blocked = (d?.agents ?? []).filter((a) => a.status === "blocked")
@@ -119,12 +121,12 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
 
   // What could not be read is unknown: said, and never drawn as an empty card.
   const unknown: string[] = []
-  if (decisions.error || decisions.data?.items === null) unknown.push("Decisions could not be read, so what needs you is unknown.")
+  if (inbox.error || inbox.data?.items === null) unknown.push("Decisions could not be read, so what needs you is unknown.")
   if (runs.error) unknown.push("Runs could not be read, so what is running or stuck may be incomplete.")
   if (accounts.error) unknown.push("Accounts could not be read, so pools with no usable account are unknown.")
   if (news.error && !news.data) unknown.push("What happened since you last looked could not be read.")
   const settled =
-    !!d && !d.loading.length && !!decisions.data && !decisions.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!news.data
+    !!d && !d.loading.length && !!inbox.data && !inbox.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!news.data
   // quiet is a claim about everything: only once every feed answered and nothing was unreadable
   const quiet = settled && !unknown.length && !d?.unavailable.length
 
@@ -161,8 +163,8 @@ export function Home({ feed, ws, shell = null, news }: { feed: Feed; ws: string;
           )}
           <div className="grid home-cards">
             {cards.needs && (
-              <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/inbox", ws), label: `All ${asks.length} in Inbox` }} more={Math.max(0, asks.length - SHOWN)}>
-                {asks.slice(0, SHOWN).map((a) => (
+              <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/inbox", ws), label: `All ${waiting} in Inbox` }} more={Math.max(0, waiting - SHOWN)}>
+                {rows.slice(0, SHOWN).map((a) => (
                   <li key={a.id}>
                     <span>
                       {a.urgent && <b className="urgent">Urgent </b>}

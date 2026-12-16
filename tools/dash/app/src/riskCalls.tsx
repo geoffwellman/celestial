@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { useState } from "react"
 import type { Call, CallRecord, Row } from "./checkpoint"
-import { send, useDecisions, type Decision } from "./decisions"
+import { send, type Decision, type DecisionsState } from "./decisions"
 import { age } from "./format"
 import { Linked } from "./linked"
 
@@ -78,8 +78,7 @@ function setOff(row: CallRecord | null) {
   return top ? { file: "", what: top.detail || top.signal, why: "", others } : null
 }
 
-export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
-  const feed = useDecisions(ws)
+export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: DecisionsState }) {
   const [closed, setClosed] = useState<Record<string, true>>({})
   const [said, setSaid] = useState("")
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -208,7 +207,7 @@ export function NeedsYou({ ws, rows }: { ws: string; rows: Row[] }) {
                         <Button
                           disabled={!usable}
                           aria-describedby={id}
-                          data-agent-confirm={`Records "${a.name}" for ${it.ref}: label ${a.label}`}
+                          data-agent-confirm={a.label === "skip" ? `Clears ${it.ref} with no label: skip records none` : `Records "${a.name}" for ${it.ref}: label ${a.label}`}
                           onClick={() => void answer(it, a)}
                         >
                           {a.name}
