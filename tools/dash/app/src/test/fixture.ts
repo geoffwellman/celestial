@@ -480,7 +480,8 @@ export const run = (over: Partial<Run> = {}): Run => ({
 export const runRow = (over: Partial<RunRow> = {}): RunRow => ({
   ws: "alpha", product: "widget", id: "261208-090000-a1b2", status: "running", at: "review", cost_usd: 1.12,
   created_at: "2026-12-08T09:00:00+00:00", updated_at: "2026-12-08T09:42:00+00:00", input: { request: "Export the report as CSV" },
-  said: "running, review is running (round 2)", card: null, ...over,
+  said: "running, review is running (round 2)", card: null,
+  steps: ["returned", "returned", "running", "pending", "pending", "pending"], start: "owner", active_secs: 3180, budget_usd: 6, ...over,
 })
 
 export const runsFeed = (over: Partial<RunsFeed> = {}): RunsFeed => ({
@@ -499,13 +500,15 @@ export const runsFeed = (over: Partial<RunsFeed> = {}): RunsFeed => ({
   ],
   loading: [],
   unavailable: [],
+  refusal: null,
+  recurring: [],
   ...over,
 })
 
 export const pane = (over: Partial<Pane> = {}): Pane => ({
   at: "2026-12-08T09:52:00.000Z", step: "review", agent: "widget-orch", live: true, backend: "rex",
   text: "reading widget#7 at 9b7d3e0\n<b>not markup</b>", earlier: 0,
-  open: { app: "Rex", command: "rex focus -s session:fake0001 block:fake0003" }, ...over,
+  open: { app: "Rex", command: "rex focus -s session:fake0001 block:fake0003", target: "rex/session:fake0001/block:fake0003" }, ...over,
 })
 
 // What `cel shared list --json` gives (docs/shared-agents.md "Listing"):

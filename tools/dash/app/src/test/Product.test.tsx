@@ -101,7 +101,7 @@ test("the Backlog tab lists only this product's items, with no product picker", 
 
 test("the Runs tab shows this product's runs and asks for its own workspace's", async () => {
   await openProduct("alpha/widget", "runs")
-  expect(await screen.findByRole("option", { name: /261208-091000-c3d4/ })).toBeInTheDocument()
+  expect(await screen.findByRole("link", { name: /Add a dark mode/ })).toBeInTheDocument()
   expect(asked).toContain("/api/v2/runs?ws=alpha")
   expect(screen.queryByRole("region", { name: "Shared agents" })).toBeNull()
 })
@@ -109,14 +109,14 @@ test("the Runs tab shows this product's runs and asks for its own workspace's", 
 test("the Runs tab of a product with no run says so, and shows no run of another product", async () => {
   await openProduct("beta/gadget", "runs")
   expect(await screen.findByText(/No runs yet\./)).toBeInTheDocument()
-  expect(screen.queryByRole("option", { name: /261208-091000-c3d4/ })).toBeNull()
+  expect(screen.queryByRole("link", { name: /Add a dark mode/ })).toBeNull()
 })
 
 test("picking a run on the Runs tab in All workspaces keeps the page in All workspaces", async () => {
   const user = userEvent.setup()
   await openProduct("alpha/widget", "runs")
-  await user.click(await screen.findByRole("option", { name: /261208-091000-c3d4/ }))
-  await screen.findByRole("region", { name: "Selected run" })
+  await user.click(await screen.findByRole("link", { name: /Add a dark mode/ }))
+  await screen.findByRole("heading", { level: 1, name: /^Run 261208-091000-c3d4/ })
   const q = new URLSearchParams(location.search)
   expect([location.pathname, q.get("ws"), q.get("product"), q.get("tab"), q.get("run")]).toEqual(["/product", null, "alpha/widget", "runs", "alpha/widget/261208-091000-c3d4"])
   expect(screen.getByRole("combobox", { name: "Workspace" })).toHaveTextContent("All workspaces")
@@ -126,8 +126,8 @@ test("picking a run on the Runs tab in one workspace keeps that workspace", asyn
   const user = userEvent.setup()
   history.replaceState(null, "", "/product?ws=alpha&product=alpha%2Fwidget&tab=runs")
   render(<App />)
-  await user.click(await screen.findByRole("option", { name: /261208-091000-c3d4/ }))
-  await screen.findByRole("region", { name: "Selected run" })
+  await user.click(await screen.findByRole("link", { name: /Add a dark mode/ }))
+  await screen.findByRole("heading", { level: 1, name: /^Run 261208-091000-c3d4/ })
   expect(new URLSearchParams(location.search).get("ws")).toBe("alpha")
 })
 

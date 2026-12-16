@@ -120,7 +120,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [], readOnly,
         products: Array.isArray(products) ? products.filter((p) => p && p.name) : [] });
     }
-    if (cfg.wsdir && !out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: [] });
+    // the dashboard's own workspace, when the registry does not list it; a config with no name is named by its folder, never "undefined"
+    const selfName = cfg.name || String(cfg.wsdir || '').split('/').filter(Boolean).pop() || '';
+    if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ name: selfName, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: [] });
     // each workspace's main agents by the names their panes and mailboxes
     // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the
@@ -1374,6 +1376,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
   });
   const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
+  // a valid pipeline's recurring jobs as `cel pipeline validate --json` gives them: none when its file is not valid
+  const jobsOf = (p) => (isObj(p) && Array.isArray(p.recurring) ? p.recurring : []).filter((j) => isObj(j) && isStr(j.id))
+    .map((j) => ({ id: j.id, about: isStr(j.about) ? j.about : null, trigger: isStr(j.trigger) ? j.trigger : '', runs_on: j.runs_on,
+      profile: isStr(j.profile) ? j.profile : null, budget_usd: Number.isFinite(j.budget_usd) ? j.budget_usd : null }));
   // the workspace's pipeline files as `cel pipeline validate --json` judges
   // them: each product's file, valid or not and how many problems
   const filesOf = async (ws) => {
@@ -1381,17 +1387,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!Array.isArray(files)) return null;
     const dir = join(ws.path, '.cel', 'pipelines') + '/';
     return files.filter((f) => isObj(f) && isStr(f.file) && f.file.startsWith(dir) && f.file.endsWith('.yaml'))
-      .map((f) => ({ product: f.file.slice(dir.length, -'.yaml'.length), valid: f.valid === true, problems: ckArr(f.problems).length }));
+      .map((f) => ({ product: f.file.slice(dir.length, -'.yaml'.length), valid: f.valid === true, problems: ckArr(f.problems).length, jobs: jobsOf(f.pipeline) }));
+  };
+  // why cel refused a workspace's last runs read, as one sentence (kept per workspace until its read works); '' when cel gave none
+  const runWhy = new Map();
+  const refusalOf = (r) => {
+    if (Array.isArray(jsonOf(r))) return '';
+    const lines = String(r.err || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const skew = lines.map((l) => /runtime is (\S+), checkout is (\S+)/.exec(l)).find(Boolean);
+    if (skew) return `cel needs updating: runtime is ${skew[1]}, checkout is ${skew[2]}. Run cel update.`;
+    return (lines[0] || '').replace(/^cel: /, '').slice(0, 200);
   };
   // THE ONE PIPELINE READ per workspace: pipelines and runs both take it (one `pipeline validate`), kept 15 s and read again when a pipeline file moved
   const filesRead = (ws) => slow(`pfiles:${ws.name}`, 15000, () => filesOf(ws), () => stampOf(pipelineFilesOf([ws])));
   const runsOf = async (ws) => {
     const [list, files] = await Promise.all([
-      celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']).then(jsonOf),
+      celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']),
       filesRead(ws),
     ]);
-    if (!Array.isArray(list) || !files) return null;
-    return { runs: list.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)), files };
+    const parsed = jsonOf(list);
+    if (!Array.isArray(parsed) || !files) { runWhy.set(ws.name, refusalOf(list)); return null; }
+    runWhy.delete(ws.name);
+    return { runs: parsed.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)), files };
   };
   // each product of the workspace (and each with a file or a run), with its
   // pipeline: valid, invalid, none - or null while the files are not read
@@ -1407,21 +1424,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(slow(`runs:${ws.name}`, keyedTtl(evs, RUNS_TTL(), 'CEL_DASH_RUNS_TTL_MS'), () => runsOf(ws), () => stampOf(evs)), FAST_WAIT());
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
-    const products = []; const runs = [];
+    const products = []; const runs = []; const recurring = [];
     for (const p of per) {
       products.push(...productsOf(p.ws, p.state, p.v ? p.v.files : [], p.v ? p.v.runs.map((r) => r.product) : []));
+      for (const f of p.v ? p.v.files : []) recurring.push(...f.jobs.map((j) => ({ ws: p.ws.name, product: f.product, ...j })));
       for (const r of p.v ? p.v.runs : []) {
         runs.push({ ws: p.ws.name, product: r.product, id: r.id, status: isStr(r.status) ? r.status : 'unreadable', at: isStr(r.at) ? r.at : null,
           cost_usd: Number.isFinite(r.cost_usd) ? r.cost_usd : null, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
-          input: isObj(r.input) ? r.input : {}, said: isStr(r.said) ? r.said : isStr(r.error) ? r.error : '', card: isStr(r.card) ? r.card : null });
+          input: isObj(r.input) ? r.input : {}, said: isStr(r.said) ? r.said : isStr(r.error) ? r.error : '', card: isStr(r.card) ? r.card : null,
+          steps: Array.isArray(r.steps) ? r.steps.filter(isStr) : [], start: isStr(r.start) ? r.start : '',
+          active_secs: Number.isFinite(r.active_secs) ? r.active_secs : null, budget_usd: Number.isFinite(r.budget_usd) ? r.budget_usd : null });
       }
     }
     // live runs first, then finished ones, each newest first
     runs.sort((a, b) => Number(LIVE(b)) - Number(LIVE(a)) || (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+    // one refusal named once, when every unavailable workspace was refused for the same reason; else each is named
+    const why = per.filter((p) => p.state === 'unavailable').map((p) => runWhy.get(p.ws.name) || '');
     return {
       at: new Date().toISOString(), workspaces: wss.map((w) => w.name), latest: RUNS_LATEST, products, runs,
       loading: per.filter((p) => p.state === 'loading').map((p) => `runs:${p.ws.name}`),
       unavailable: per.filter((p) => p.state === 'unavailable').map((p) => `runs:${p.ws.name}`),
+      refusal: why.length && why[0] && why.every((w) => w === why[0]) ? why[0] : null,
+      recurring,
     };
   };
   // One run: `cel pipeline run show --json`, kept RUNS_TTL/2; a run nobody
@@ -1504,10 +1528,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     let open = null;
     if (row.backend === 'rex' && m) {
       out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
-      open = { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}` };
+      open = { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}`, target: row.pane };
     } else if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) {
       out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
-      open = { app: 'Herdr', command: `herdr pane focus ${row.pane}` };
+      open = { app: 'Herdr', command: `herdr pane focus ${row.pane}`, target: row.pane };
     } else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
     if (out === null) return { open, note: `${row.name}'s terminal did not answer just now.` };
     try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { open, note: `${row.name}'s terminal is not shown: its redaction could not be loaded.` }; }
@@ -1524,6 +1548,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!step) return { code: 404, error: 'the run has no such step' };
     const base = { at: new Date().toISOString(), step: step.id, agent: isStr(step.agent) ? step.agent : null,
       live: e.run.status === 'running' && e.run.at === step.id && step.state === 'running' };
+    // a failed step has no terminal left: what its last round wrote, redacted
+    if (step.state === 'failed') return { code: 200, v: { ...base, earlier: 0, ...(await failedOutput(q, step.id)) } };
     if (step.kind !== 'agent') {
       return { code: 200, v: { ...base, note: step.kind === 'script' ? `A command runs this step on the host (${step.run}): it has no agent terminal.`
         : 'A decision runs this step in the steward: it has no agent terminal.' } };
@@ -1656,6 +1682,37 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     feedDrop();
     logAct(q.ws.name, `dashboard: started ${q.product} run ${v.id}, asked by the owner`);
     return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id: v.id, at: isStr(v.at) ? v.at : null })];
+  };
+  // The owner stops a run (`cel pipeline run stop`, the owner's alone: cel refuses an
+  // agent): [status, JSON or text], cel's own words either way. The record says so; a
+  // step running is stopped on the steward's next pass.
+  const runStop = async (body) => {
+    const q = await pipelineOf(String((body && body.ws) || ''), body && body.product);
+    if (q.error) return [q.code, q.error];
+    const id = body && typeof body.id === 'string' ? body.id : '';
+    if (!RUN_ID.test(id)) return [400, 'a run is named by its id'];
+    const r = await celIn(q.ws, ['pipeline', 'run', 'stop', q.product, id, '--json']);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* answered below */ }
+    if (!isObj(v)) return [502, 'cel pipeline run stop did not answer'];
+    if (isStr(v.refused)) return [403, v.refused];
+    if (isStr(v.error)) return [409, v.error];
+    if (v.stopped !== true) return [502, 'cel pipeline run stop did not answer'];
+    delete flights[`runs:${q.ws.name}`];
+    feedDrop();
+    logAct(q.ws.name, `dashboard: stopped ${q.product} run ${id}`);
+    return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id, said: isStr(v.said) ? v.said : '' })];
+  };
+  // A FAILED STEP'S OUTPUT: `cel pipeline run output` gives the last lines its last round
+  // wrote, on stdout and on stderr; they are redacted as a pane's are, and say so when
+  // there is none.
+  const failedOutput = async (q, step) => {
+    const v = jsonOf(await celIn(q.ws, ['pipeline', 'run', 'output', q.product, q.id, step, '--json']));
+    if (!isObj(v)) return { note: `${step}'s output could not be read just now.` };
+    const raw = [v.stdout, v.stderr].filter((x) => isStr(x) && x !== '').join('\n');
+    if (!raw) return { note: `${step} wrote no output in its last round.` };
+    try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { note: `${step}'s output is not shown: its redaction could not be loaded.` }; }
+    return { text: redactor(raw) };
   };
   // Whether the owner may start a run of a product's pipeline from his ask:
   // its saved file is valid and its `start` names owner, as `cel pipeline
@@ -3161,6 +3218,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         let body;
         try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
         const [code, text] = await pipelineStart(body);
+        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
+      // the owner stops a run from the Runs screen (the owner's alone: cel refuses an agent)
+      if (name === 'run/stop') {
+        let body;
+        try { body = await readBody(req, 8000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await runStop(body);
         res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }

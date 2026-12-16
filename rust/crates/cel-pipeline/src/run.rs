@@ -546,11 +546,20 @@ impl Event {
                 via: opt("via"),
             },
             "card" => Event::Card { card: s("card")? },
-            "stopped" => Event::Stopped {
-                card: s("card")?,
-                via: opt("via"),
-                note: opt("note"),
-            },
+            "stopped" => {
+                // the dashboard's stop answers no card, so its record names none;
+                // a card's answer still names the card it was given on
+                let card = if opt("via").as_deref() == Some("dashboard") {
+                    opt("card").unwrap_or_default()
+                } else {
+                    s("card")?
+                };
+                Event::Stopped {
+                    card,
+                    via: opt("via"),
+                    note: opt("note"),
+                }
+            }
             "acknowledged" => Event::Acknowledged {
                 from: o
                     .get("from")

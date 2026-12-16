@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { sendControl } from "./api"
+import type { RunsOn } from "./pipelines"
 
 // The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
 // run list --latest --json` and which products have a pipeline file), GET
@@ -20,6 +21,13 @@ export interface RunRow {
   input: Record<string, unknown>
   said: string
   card: string | null
+  // each step's state word in pipeline order (cel's: pending, queued, running, returned, failed, skipped)
+  steps: string[]
+  // "owner", or the agent that started the run
+  start: string
+  active_secs: number | null
+  // the budget the run has now, with any the owner has granted
+  budget_usd: number | null
 }
 
 export interface RunsProduct {
@@ -38,6 +46,21 @@ export interface RunsFeed {
   runs: RunRow[]
   loading: string[]
   unavailable: string[]
+  // set when every unavailable workspace's read was refused by cel with the same reason (its own words, one sentence), else null
+  refusal: string | null
+  // the recurring jobs of each readable product's pipeline, from the same read as its products
+  recurring: RecurringJob[]
+}
+
+export interface RecurringJob {
+  ws: string
+  product: string
+  id: string
+  about: string | null
+  trigger: string
+  runs_on: RunsOn
+  profile: string | null
+  budget_usd: number | null
 }
 
 export interface Field {
@@ -154,7 +177,7 @@ export interface Pane {
   text?: string
   earlier?: number
   note?: string
-  open?: { app: string; command: string } | null
+  open?: { app: string; command: string; target?: string } | null
 }
 
 export interface SharedJob {
@@ -303,6 +326,32 @@ export async function mail(r: RunRef, step: string, text: string): Promise<{ ok:
   try {
     const sent = await sendControl("/api/v2/act", JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }))
     return { ok: sent.ok, text: sent.text || `${sent.status}` }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// The owner stops a run through cel (`cel pipeline run stop`, which refuses an agent): cel's own words either way.
+export async function stopRunOf(r: RunRef): Promise<{ ok: boolean; text: string }> {
+  try {
+    const sent = await sendControl("/api/v2/run/stop", JSON.stringify({ ws: r.ws, product: r.product, id: r.id }))
+    if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
+    const parsed: unknown = JSON.parse(sent.text)
+    const said = typeof parsed === "object" && parsed !== null && "said" in parsed ? parsed.said : undefined
+    return { ok: true, text: typeof said === "string" && said ? said : `Stopped run ${r.id}.` }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// The owner's ask again, as a new run of the same product (`cel pipeline run start`, which refuses an agent).
+export async function startFreshOf(r: RunRef, ask: string): Promise<{ ok: boolean; text: string }> {
+  try {
+    const sent = await sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: r.ws, product: r.product, request: ask }))
+    if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
+    const parsed: unknown = JSON.parse(sent.text)
+    const id = typeof parsed === "object" && parsed !== null && "id" in parsed ? parsed.id : undefined
+    return { ok: true, text: typeof id === "string" ? `Started a fresh run, ${id}, with the same ask.` : "Started a fresh run with the same ask." }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }

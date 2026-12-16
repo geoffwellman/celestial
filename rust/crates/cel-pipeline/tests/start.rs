@@ -561,3 +561,82 @@ fn a_run_the_owner_starts_parks_at_its_budget_and_goes_through_the_checkpoint_li
     );
     assert_eq!(drive(&wp.0, &peers), o);
 }
+
+// THE OWNER STOPS A RUN FROM THE DASHBOARD (`cel pipeline run stop`): an
+// agent is refused and its record is left as it was; the owner's stop ends
+// the run, and its record says so: a `stopped` event by owner, via the
+// dashboard, with no card.
+#[test]
+fn an_agent_is_refused_a_stop_and_the_owners_stop_ends_the_run() {
+    let ws = Ws::new("stop");
+    let products = vec!["widget".to_string()];
+    let mut doc = pipeline();
+    doc["start"] = json!(["owner"]);
+    let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
+    let before = std::fs::read_to_string(run.events_path()).unwrap();
+
+    let why = cel_pipeline::engine::owners_stop(&run, t0(), Some("widget-orch")).unwrap_err();
+    assert!(
+        why.starts_with(&format!(
+            "stopping widget run {} is the owner's, and this is an agent (widget-orch)",
+            run.id()
+        )),
+        "{why}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.events_path()).unwrap(),
+        before,
+        "a refused stop wrote to the record"
+    );
+    assert_ne!(
+        run.state().unwrap().status(),
+        "done",
+        "a refused stop ended the run"
+    );
+
+    let said = cel_pipeline::engine::owners_stop(&run, t0(), None).unwrap();
+    assert!(said.contains("the owner ended widget run"), "{said}");
+    assert_eq!(run.state().unwrap().status(), "done");
+    let stopped = std::fs::read_to_string(run.events_path())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|e| e["event"] == "stopped")
+        .expect("the owner's stop writes a stopped event");
+    assert_eq!(
+        (&stopped["by"], &stopped["card"], &stopped["via"]),
+        (&json!("owner"), &json!(""), &json!("dashboard"))
+    );
+}
+
+// A FAILED STEP'S OUTPUT (`cel pipeline run output`): the last lines its
+// last round wrote, stdout and stderr. Read by the owner alone: an agent is
+// refused, and reads nothing.
+#[test]
+fn an_agent_reads_no_step_output_and_the_owner_reads_its_last_round() {
+    let ws = Ws::new("output");
+    let products = vec!["widget".to_string()];
+    let mut doc = pipeline();
+    doc["start"] = json!(["owner"]);
+    let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
+    let dir = cel_pipeline::steps::round_dir(&run, "build", 0);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stdout"), "a\nb\nc\n").unwrap();
+    std::fs::write(dir.join("stderr"), "boom\n").unwrap();
+
+    let why = cel_pipeline::engine::owners_output(&run, "build", Some("widget-orch")).unwrap_err();
+    assert!(why.contains("this is an agent (widget-orch)"), "{why}");
+
+    let v = cel_pipeline::engine::owners_output(&run, "build", None).unwrap();
+    assert_eq!(
+        (&v["step"], &v["round"], &v["stdout"], &v["stderr"]),
+        (
+            &json!("build"),
+            &json!(0),
+            &json!("a\nb\nc"),
+            &json!("boom")
+        )
+    );
+    let why = cel_pipeline::engine::owners_output(&run, "nope", None).unwrap_err();
+    assert_eq!(why, "the run has no step nope");
+}

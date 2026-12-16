@@ -1,0 +1,5 @@
+### Added
+- Dashboard Runs: each run's row has Stop and Start fresh, and the run page has them too. Stop ends a run through the new owner-only `cel pipeline run stop` (no card; its record says so, by owner, via the dashboard). Start fresh starts the run's ask again as a new run, through the owner's start.
+- A failed step shows why it failed and the output of its last round, redacted, read through the new owner-only `cel pipeline run output`. The run opens on the failed step.
+- Attach (the step's Rex or Herdr command) is a Copy button in its popover, naming the agent and its window or pane. The dashboard still opens no terminal.
+- The Runs list is one full-width table, one row per run: product, ask, steps as dots, state, who started it, cost against budget, active time, and Stop and Start fresh. Active, Needs you and Landed chips and a product menu narrow it. A run opens its own page in place of the list. Recurring jobs (read-only) and the shared agents (one line each, details on a click) sit below it, and Start a run focuses Give work.
