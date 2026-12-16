@@ -22,6 +22,9 @@ test_sandbox_run_starts_the_agent_in_a_sandbox_behind_a_rex_window() {
   assert_eq "$(jq -r .sandbox "$rec")" "$id" || { _srun_down; return 1; }
   # The window is `cel sandbox attach`, which sits in the agent's tmux session.
   _until "grep -q '^attach-session -t agent' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  # Its window holds as `window`: an open window is recorded, and is not use.
+  "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -e '(.life.holds // []) | any(.kind == "window")' >/dev/null \
+    || { echo "the window holds nothing as window:"; "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -c .life; _srun_down; return 1; }
   root="$RT/fake/fake-$id/root/cel"
   # cel-agent is its `cel`; the checkout is there on its branch; the token is the runtime's alone.
   cmp -s "$root/bin/cel" "$XDG_DATA_HOME/cel/bin/current/cel-agent" || { echo "bin/cel is not the host's cel-agent"; _srun_down; return 1; }
@@ -68,6 +71,29 @@ test_sandbox_run_reconnect_reuses_the_sandbox_and_never_makes_a_second() {
   assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }
   # Its Rex relaunch line says --sandbox, so a restore reconnects too.
   jq -e '.relaunch | index("--sandbox") != null' "$rec" >/dev/null || { echo "the relaunch line lost --sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RESTORE OR A RETRY OF A LANE'S RECORDED LINE NEVER RESUMES ITS SANDBOX: the
+# line says --sandbox, and `cel agent start --sandbox` resumes a stopped one. Mail
+# to the agent, or a person's attach, resumes it (docs/sandboxes.md).
+test_sandbox_run_a_restore_leaves_a_lane_whose_sandbox_is_stopped_stopped() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  [[ "$(_rex_resume_veto "$rec")" != *"is stopped"* ]] || { echo "a running sandbox is said to be stopped"; _srun_down; return 1; }
+  # Its window ends, and the sandbox stops (idle, or by its owner).
+  kill "$pid"
+  _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox stop "$id" >/dev/null || { _srun_down; return 1; }
+  # The restore's own decision on the launch: held, and it says why - it is not relaunched.
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "sandbox $id is stopped" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" stopped || { _srun_down; return 1; }
   _srun_down
 }
 

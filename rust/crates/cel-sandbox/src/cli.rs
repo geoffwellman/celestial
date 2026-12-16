@@ -1916,6 +1916,7 @@ fn summary_line(l: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::receipt::tests::{fake_agent, with_fake};
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -1941,5 +1942,25 @@ mod tests {
         assert_eq!(result_name("out/r.txt").unwrap(), "out__r.txt");
         assert!(result_name("/etc/passwd").is_err());
         assert!(result_name("../x").is_err());
+    }
+
+    /// A standing Rex window never resumes its sandbox: a stopped lane is
+    /// refused, and the provider is never asked to start it.
+    #[test]
+    fn a_standing_window_never_resumes_a_stopped_sandbox() {
+        with_fake(|d, rt| {
+            fake_agent(rt, "sbx-window-stopped", false);
+            receipt::update("sbx-window-stopped", |x| {
+                x.state = State::Stopped;
+                Ok(())
+            })
+            .unwrap();
+            let a = parse("attach", &s(&["sbx-window-stopped", "--window"])).unwrap();
+            let err = rt.block_on(attach(&a)).err().expect("the window is refused");
+            assert!(err.to_string().contains("is stopped"), "{err}");
+            let calls = std::fs::read_to_string(d.join("fake").join("calls.log")).unwrap();
+            assert!(!calls.lines().any(|l| l.starts_with("resume ")), "{calls}");
+            assert_eq!(receipt::load("sbx-window-stopped").unwrap().state, State::Stopped);
+        });
     }
 }

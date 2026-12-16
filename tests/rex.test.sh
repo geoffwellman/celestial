@@ -818,7 +818,7 @@ test_rex_launch_clears_the_sandbox_it_was_given() {
   [ -z "${_REX_SANDBOX+set}" ] || { echo "the launch left _REX_SANDBOX=$_REX_SANDBOX behind"; unset _REX_SANDBOX; _rext_down; return 1; }
   ! env | grep -q '^_REX_SANDBOX=' || { echo 'the launch left _REX_SANDBOX in the environment'; _rext_down; return 1; }
   for ((i=0;i<50;i++)); do [ -s "$CEL_REX_STATE/attached" ] && break; sleep 0.1; done
-  assert_eq "$(cat "$CEL_REX_STATE/attached" 2>/dev/null)" "sandbox attach sb-one" || { _rext_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/attached" 2>/dev/null)" "sandbox attach sb-one --window" || { _rext_down; return 1; }
   _rex_launch plain-agent omp "$RT/ws/repos/widget" plain-agent "" > "$RT/out" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { cat "$RT/out"; _rext_down; return 1; }
   _rext_wait_runtime || { echo 'the next launch did not start its runtime here'; _rext_down; return 1; }

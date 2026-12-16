@@ -1886,6 +1886,29 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_window_is_not_use_and_a_persons_attach_is() {
+        // The window's hold, alive: idle, as if the window were not open.
+        let mut x = idle_box();
+        x.life.holds.push(Hold {
+            kind: "window".into(),
+            pid: 7,
+            start: 1,
+            since: N,
+        });
+        let u = verdict(&x);
+        assert!(u.idle && !u.in_use, "{u:?}");
+        // A person's attach beside it, alive: in use.
+        x.life.holds.push(Hold {
+            kind: "attach".into(),
+            pid: 8,
+            start: 1,
+            since: N,
+        });
+        let u = verdict(&x);
+        assert!(!u.idle && u.in_use && u.why.contains("attach"), "{u:?}");
+    }
+
+    #[test]
     fn no_heartbeat_is_never_idle_and_quiet_alone_is_not_in_use() {
         for f in [
             |r: &mut Receipt| r.wake = None,
