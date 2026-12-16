@@ -84,6 +84,9 @@ test_sandbox_run_a_restore_leaves_a_lane_whose_sandbox_is_stopped_stopped() {
   id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
   rec="$CEL_REX_STATE/widget-orch.json"
   pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  # The runtime reported its native session and it is saved: the line would resume that conversation.
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
   [[ "$(_rex_resume_veto "$rec")" != *"is stopped"* ]] || { echo "a running sandbox is said to be stopped"; _srun_down; return 1; }
   # Its window ends, and the sandbox stops (idle, or by its owner).
   kill "$pid"
