@@ -880,7 +880,9 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         _ => None,
     };
     let r = if let Some(i) = seen.filter(|i| i.state == "stopped") {
-        reaper::record_provider_stop(&r.id, &r.provider, &i, util::now(), false)?;
+        if reaper::record_provider_stop(&r.id, &r.provider, &i, util::now(), false)?.is_none() {
+            bail!("sandbox {} is being stopped by this host now: it stays stopped once that stop is recorded (cel sandbox status {} shows it)", r.id, r.id);
+        }
         let r = receipt::load(&r.id)?;
         if stop {
             return ok(to_json(&r));
@@ -893,9 +895,10 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
         }
+        let note = format!("stopped by cel sandbox stop (by {})", util::caller());
         let r = if crate::agentlife::is_agent(&r) {
             // Its branches saved first; a failed save never blocks a stop.
-            crate::agentlife::stop(&p, &r, &pid, "stopped by cel sandbox stop").await?
+            crate::agentlife::stop(&p, &r, &pid, &note).await?
         } else {
             // The run so far is booked first: the meter sees no more of it.
             if p.capabilities().billed {
@@ -903,9 +906,8 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
                     eprintln!("cel sandbox stop: its cost so far was not booked: {e}");
                 }
             }
-            p.stop(&pid).await?;
+            let r = reaper::host_stop(&p, &r, &pid, &note, None).await?;
             receipt::update(&r.id, |x| {
-                x.state = State::Stopped;
                 x.last_active_at = util::now();
                 Ok(())
             })?
@@ -977,9 +979,10 @@ async fn stop_all(a: &Args) -> Out {
         if !p.capabilities().billed {
             continue;
         }
+        let note = format!("stopped by stop --all (by {})", util::caller());
         let done = if crate::agentlife::is_agent(&r) {
             // Its work saved first, as for every stop (it books the cost).
-            crate::agentlife::stop(&p, &r, &pid, "stopped by stop --all")
+            crate::agentlife::stop(&p, &r, &pid, &note)
                 .await
                 .map(|_| ())
         } else {
@@ -989,15 +992,9 @@ async fn stop_all(a: &Args) -> Out {
                     r.id
                 );
             }
-            match p.stop(&pid).await {
-                Ok(()) => receipt::update(&r.id, |x| {
-                    x.state = State::Stopped;
-                    x.note = Some("stopped by stop --all".into());
-                    Ok(())
-                })
-                .map(|_| ()),
-                Err(e) => Err(e),
-            }
+            reaper::host_stop(&p, &r, &pid, &note, None)
+                .await
+                .map(|_| ())
         };
         match done {
             Ok(()) => {
@@ -1288,7 +1285,8 @@ async fn save(a: &Args) -> Out {
             p.resume(&pid).await?;
             // Started for its save only: no host checkout is inferred.
             let s = crate::agentlife::save(&p, &r, &pid, false).await;
-            p.stop(&pid).await?;
+            let note = format!("stopped again after its save (by {})", util::caller());
+            crate::reaper::host_stop(&p, &r, &pid, &note, Some(&s)).await?;
             s
         }
         st => bail!("sandbox {id} is {}", st.as_str()),

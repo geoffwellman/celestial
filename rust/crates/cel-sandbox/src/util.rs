@@ -40,6 +40,27 @@ pub fn human_shell() -> bool {
             .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
 }
 
+/// Who asks for a stop, as a receipt's note names it: the owner from his own
+/// shell ([`human_shell`]), else the agent its launch named (`CEL_INBOX_ME`,
+/// the identity cel_inbox sends mail as), else root for core (`CEL_ROLE` core,
+/// as cel_inbox reads it), else `cel`: a unit or a script of this host with no
+/// name.
+pub fn caller() -> String {
+    if human_shell() {
+        return "the owner".into();
+    }
+    if let Some(me) = std::env::var("CEL_INBOX_ME").ok().filter(|v| !v.is_empty()) {
+        let name = cel_inbox::alias_norm(&me);
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    if std::env::var("CEL_ROLE").as_deref() == Ok("core") {
+        return "root".into();
+    }
+    "cel".into()
+}
+
 /// Seconds since the epoch, or the test clock ([`clock_override`]).
 pub fn now() -> u64 {
     if let Some(n) = clock_override() {

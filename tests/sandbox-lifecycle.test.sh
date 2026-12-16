@@ -119,6 +119,7 @@ test_sandbox_life_idle_stop_only_when_all_four_hold() {
   _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
   grep -q "^stop fake-$id" "$T/fake/calls.log" || { echo "the provider's stop was not used"; _lc_down; return 1; }
   assert_contains "$(_field "$id" note)" "stopped while idle" || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "(by cel)" || { _lc_down; return 1; }
   # sandbox.idle_stop_min sets the quiet time: 10 minutes, then 5, here.
   id="$(_agent)" || { _lc_down; return 1; }
   printf 'sandbox:\n  idle_stop_min: 10\n' >"$CEL_CONFIG_FILE"
@@ -699,6 +700,7 @@ test_sandbox_life_an_owner_stop_is_final_but_for_the_owner_himself() {
   _human sandbox stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
   assert_eq "$(_field "$id" life.stopped_by)" owner || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "(by the owner)" || { _cel sandbox status "$id"; _lc_down; return 1; }
   [ "$(_field "$id" life.saved.at)" -gt 0 ] || { echo "it was not saved before the stop"; _lc_down; return 1; }
   rc=0; out="$(_cel sandbox resume "$id" </dev/null 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "a unit's resume resumed it"; _lc_down; return 1; }
@@ -718,7 +720,7 @@ test_sandbox_life_an_owner_stop_is_final_but_for_the_owner_himself() {
   assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
   assert_eq "$(_field "$id" life.stopped_by)" null || { _lc_down; return 1; }
   _cel sandbox stop "$id" </dev/null >/dev/null 2>&1 || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" life.stopped_by)" null || { echo "an agent's stop was taken for the owner's"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { echo "an agent's stop was not recorded as cel's"; _lc_down; return 1; }
   _cel sandbox resume "$id" </dev/null >/dev/null 2>"$T/r.err" || { cat "$T/r.err"; _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
   _lc_down
@@ -748,6 +750,52 @@ test_sandbox_life_stop_all_saves_an_agent_sandbox_first() {
   _cel sandbox stop --all >"$T/out" 2>"$T/err" || { cat "$T/out" "$T/err"; _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
   [ "$(_field "$id" life.saved.at)" -gt 0 ] || { echo "stop --all did not save it first"; _cel sandbox status "$id"; _lc_down; return 1; }
+  _lc_down
+}
+
+# A stop cel makes is cel's, not the owner's: the receipt says the host stopped
+# it, when, and who asked, and mail to its agent resumes it.
+test_sandbox_life_a_stop_cel_makes_is_cels_and_mail_resumes_it() {
+  _lc || return 1
+  local id rc st
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  CEL_INBOX_ME=widget _cel sandbox stop "$id" </dev/null >/dev/null 2>&1 || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  [ "$(_field "$id" life.stopped_at)" -gt 0 ] || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "(by widget)" || { _lc_down; return 1; }
+  st="$(_cel sandbox status "$id")"
+  rc=0; ( source "$CEL_ROOT/lib/run.sh"; jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null ) || rc=$?
+  assert_eq "$rc" 1 || { echo "a stop cel made was taken for the owner's: $st"; _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake up and read this' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
+  _lc_down
+}
+
+# A provider stop found while cel's own stop is in flight is cel's too: a
+# reaper pass that lands in that window records nothing, the receipt says the
+# host stopped it, and mail resumes it.
+test_sandbox_life_a_provider_stop_found_during_cels_stop_is_cels() {
+  _lc || return 1
+  local id sp rc
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  env CEL_SANDBOX_FAKE_STOP_SECS=8 "$CEL_ROOT/bin/cel" sandbox stop "$id" </dev/null >"$T/stop.out" 2>"$T/stop.err" &
+  sp=$!
+  _until "[ \"\$(jq -r .state '$T/fake/fake-$id/meta.json')\" = stopped ]" || { wait "$sp"; _lc_down; return 1; }
+  # The provider says stopped and cel's stop is still in flight: a reaper pass looks now.
+  _reap "$(date +%s)"
+  rc=0; wait "$sp" || rc=$?
+  [ "$rc" = 0 ] || { cat "$T/stop.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake up' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
   _lc_down
 }
 

@@ -426,6 +426,12 @@ async fn within<T>(
     }
 }
 
+/// True for the error [`within`] gives a call that did not answer in time: the
+/// call may still have done its work.
+pub fn no_answer(e: &Error) -> bool {
+    e.0.contains(" no answer within ")
+}
+
 macro_rules! each {
     ($self:ident, $p:ident => $e:expr) => {
         match $self {

@@ -12,6 +12,7 @@
 //! receipt comes first. `CEL_SANDBOX_FAKE_FAIL=<op>` makes that op fail;
 //! `CEL_SANDBOX_FAKE_BOOTS=<image>` makes a create boot that image whatever
 //! was asked, as a provider running another image would.
+//! `CEL_SANDBOX_FAKE_STOP_SECS=<s>` keeps a stop in flight for that long after the provider reports the sandbox stopped, as a real one is.
 //!
 //! It refuses to run without `CEL_SANDBOX_FAKE_DIR`, so it can never be
 //! mistaken for a real provider.
@@ -337,7 +338,15 @@ impl Provider for Fake {
         self.fail("stop")?;
         let mut m = self.meta(pid)?;
         m.state = "stopped".into();
-        self.save(pid, &m)
+        self.save(pid, &m)?;
+        // A stop in flight after the provider reports it stopped, as a real one is: `CEL_SANDBOX_FAKE_STOP_SECS` makes it take that long.
+        if let Some(s) = std::env::var("CEL_SANDBOX_FAKE_STOP_SECS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            tokio::time::sleep(Duration::from_secs_f64(s)).await;
+        }
+        Ok(())
     }
 
     async fn resume(&self, pid: &str) -> Result<()> {

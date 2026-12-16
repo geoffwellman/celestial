@@ -906,15 +906,14 @@ pub async fn stop(p: &Any, r: &Receipt, pid: &str, why: &str) -> Result<Receipt>
     stop_saved(p, r, pid, why, &s).await
 }
 
-/// The stop after its save `s`: its cost so far booked, the provider's
-/// stop, the receipt saying why (and what is not saved).
+/// The stop after its save `s`: its cost so far booked, then this host's stop
+/// of it (reaper::host_stop), the receipt saying why (and what is not saved).
 pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -> Result<Receipt> {
     if p.capabilities().billed {
         if let Err(e) = crate::reaper::record_cost(p, r, pid).await {
             eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
         }
     }
-    p.stop(pid).await?;
     let note = if s.complete {
         why.to_string()
     } else {
@@ -923,11 +922,7 @@ pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -
             s.unsaved.join("; ")
         )
     };
-    receipt::update(&r.id, |x| {
-        x.state = State::Stopped;
-        x.note = Some(note);
-        Ok(())
-    })
+    crate::reaper::host_stop(p, r, pid, &note, Some(s)).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -947,17 +942,9 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
         return Ok(Go::Destroy);
     };
     let asked = r.state == State::DestroyRequested;
-    let saved = if i.state == "running" {
-        let s = save(p, r, &i.provider_id, true).await;
-        if !s.complete {
-            if p.capabilities().billed {
-                if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
-                    eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
-                }
-            }
-            p.stop(&i.provider_id).await?;
-        }
-        s
+    let running = i.state == "running";
+    let saved = if running {
+        save(p, r, &i.provider_id, true).await
     } else {
         r.life.saved.clone().unwrap_or_else(|| Saved {
             error: Some("it was stopped without a save".into()),
@@ -973,12 +960,23 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
         saved.unsaved.join("; ")
     };
     let note = format!(
-        "kept, stopped: its work is not all saved ({what}) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
+        "kept, stopped (by cel, at its end of life): its work is not all saved ({what}) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
         id = r.id
     );
+    if running {
+        if p.capabilities().billed {
+            if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
+                eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
+            }
+        }
+        crate::reaper::host_stop(p, r, &i.provider_id, &note, Some(&saved)).await?;
+    }
     let x = receipt::update(&r.id, |x| {
         x.state = State::Stopped;
-        x.note = Some(note.clone());
+        // An owner's stop keeps its note: the expiry writes none over it.
+        if !owner_stopped(x) {
+            x.note = Some(note.clone());
+        }
         if asked {
             x.life.destroy_pending_at = now.max(1);
         }
@@ -1028,7 +1026,7 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
             r,
             &i.provider_id,
             &format!(
-                "stopped at its maximum lifetime of {days} days; kept, never destroyed for it"
+                "stopped at its maximum lifetime of {days} days; kept, never destroyed for it (by cel)"
             ),
         )
         .await?;
@@ -1853,5 +1851,44 @@ mod tests {
         assert!(!owner_stopped(&x) && x.state == State::Running);
         std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Mail wakes what cel stopped, and only the owner's stop is final. A stop
+    /// cel made resumes by mail even where the provider's own stop was found
+    /// while it was in flight (the race a host's stop now keeps out of the
+    /// record). The owner's stop - from his own shell, or one the provider
+    /// made on its own - refuses the wake, and says how he resumes it.
+    #[test]
+    fn mail_wakes_what_cel_stopped_and_only_the_owners_stop_is_final() {
+        use crate::reaper::tests::{saved_now, stop_met_by_a_record};
+        use crate::receipt::tests::{fake_agent, with_fake};
+        with_fake(|_, rt| {
+            let note = "stopped by cel sandbox stop (by test)";
+            // cel's stop, with the provider's stop found while it was in flight
+            let (p, pid, r) = fake_agent(rt, "sbx-w1", true);
+            std::env::set_var("CEL_SANDBOX_FAKE_STOP_SECS", "1");
+            stop_met_by_a_record(rt, &p, &r, &pid, note, &saved_now());
+            std::env::remove_var("CEL_SANDBOX_FAKE_STOP_SECS");
+            let x = rt
+                .block_on(wake(&r.id, "mail"))
+                .unwrap_or_else(|e| panic!("mail did not resume what cel stopped: {e}"));
+            assert_eq!(x.state, State::Running, "{x:?}");
+            // the provider's own stop, found and recorded: his, and final
+            let (p, pid, r) = fake_agent(rt, "sbx-w2", true);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            crate::reaper::record_provider_stop(&r.id, "fake", &i, util::now(), false)
+                .unwrap()
+                .expect("the provider's stop is recorded");
+            let e = rt.block_on(wake(&r.id, "mail")).unwrap_err();
+            assert!(e.0.contains("until the owner resumes it"), "{e}");
+            // his stop from his own shell: refused the same way
+            let (p, pid, r) = fake_agent(rt, "sbx-w3", true);
+            rt.block_on(stop_saved(&p, &r, &pid, note, &saved_now()))
+                .unwrap();
+            mark_owner_stop(&r.id).unwrap();
+            let e = rt.block_on(wake(&r.id, "mail")).unwrap_err();
+            assert!(e.0.contains("until the owner resumes it"), "{e}");
+        });
     }
 }

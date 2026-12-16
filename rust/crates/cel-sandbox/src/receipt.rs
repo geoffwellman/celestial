@@ -334,12 +334,21 @@ pub struct Life {
     /// His stop is final: nothing of ours resumes it (agentlife::owner_stopped);
     /// his start at the provider's dashboard does (reaper::provider_start),
     /// and so does `cel sandbox resume --owner` from his own shell. Cleared
-    /// by his resume.
+    /// by his resume. `host` when this host stopped it (reaper::host_stop):
+    /// cel's own stop, which mail resumes as before.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stopped_by: String,
-    /// When the owner stopped it (unix seconds).
+    /// When the owner, or this host, stopped it (unix seconds).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stopped_at: u64,
+    /// A stop this host is making at its provider, begun (reaper::host_stop):
+    /// when, and the note it will carry. Set under the receipt's lock before
+    /// the provider is asked, so a provider stop found while it is in flight is
+    /// this host's, not the owner's (reaper::record_provider_stop leaves the
+    /// receipt alone for the window). Withdrawn when the provider refuses the
+    /// stop; the stop's own record clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_stop: Option<HostStop>,
     /// The stop (its `stopped_at`, or its provider stop's time) root was
     /// told mail is waiting for: once a stop.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -380,6 +389,15 @@ pub struct ProviderStop {
     pub by: String,
     /// When this host found it (unix seconds).
     pub at: u64,
+}
+
+/// A stop this host is making at its provider (`life.host_stop`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostStop {
+    /// When it began (unix seconds).
+    pub at: u64,
+    /// The note it carries: why, and who asked.
+    pub why: String,
 }
 
 /// A start at the provider this host did not make, not put to the owner.
@@ -677,6 +695,90 @@ pub(crate) mod tests {
             relayed_at: 0,
             life: Life::default(),
         }
+    }
+
+    /// Runs `f` with the fake provider in a fresh home (its sandboxes under
+    /// `fake` there): the test lock held, a runtime to drive the provider's
+    /// calls with, and the fake's knobs cleared again after.
+    pub fn with_fake<T>(f: impl FnOnce(&std::path::Path, &tokio::runtime::Runtime) -> T) -> T {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        std::env::set_var("CEL_SANDBOX_FAKE_DIR", d.join("fake"));
+        std::env::set_var(
+            "DOCKER_HOST",
+            format!("unix://{}", d.join("no-docker.sock").display()),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = f(&d, &rt);
+        for k in [
+            "CEL_SANDBOX_FAKE_DIR",
+            "CEL_SANDBOX_FAKE_STOP_SECS",
+            "CEL_SANDBOX_DEADLINE_SECS",
+            "CEL_SANDBOX_FAKE_FAIL",
+            "DOCKER_HOST",
+        ] {
+            std::env::remove_var(k);
+        }
+        fs::remove_dir_all(d).unwrap();
+        out
+    }
+
+    /// A running agent sandbox `id` at the fake provider (under [`with_fake`]),
+    /// its receipt written: its agent `w1`, and a life not near its end. With
+    /// `runtime`, its folder also holds what a wake starts its runtime with: a
+    /// launch script, and a tmux whose `has-session` finds no session and
+    /// whose `new-session` starts one.
+    pub fn fake_agent(
+        rt: &tokio::runtime::Runtime,
+        id: &str,
+        runtime: bool,
+    ) -> (crate::provider::Any, String, Receipt) {
+        let p = crate::provider::Any::open("fake").unwrap();
+        let now = util::now();
+        let mut r = sample(id);
+        r.purpose = "agent".into();
+        r.agent = Some("w1".into());
+        r.state = State::Running;
+        r.created_at = now;
+        r.last_active_at = now;
+        let pid = rt
+            .block_on(p.create(&crate::provider::Spec {
+                id: id.into(),
+                owner: "alice".into(),
+                workspace: "ws".into(),
+                image: None,
+                env: vec![
+                    ("CEL_ROOT".into(), "/cel".into()),
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                ],
+                ttl_secs: 0,
+                idle_secs: 0,
+                size: None,
+                keep: true,
+            }))
+            .unwrap();
+        r.provider_id = Some(pid.clone());
+        create(&r).unwrap();
+        if runtime {
+            use std::os::unix::fs::PermissionsExt;
+            let root = PathBuf::from(std::env::var_os("CEL_SANDBOX_FAKE_DIR").unwrap())
+                .join(&pid)
+                .join("root");
+            fs::create_dir_all(root.join("cel/state")).unwrap();
+            fs::create_dir_all(root.join("cel/bin")).unwrap();
+            fs::write(root.join("cel/state/launch.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+            let tmux = root.join("cel/bin/tmux");
+            fs::write(
+                &tmux,
+                "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 1 ;;\n  *) exit 0 ;;\nesac\n",
+            )
+            .unwrap();
+            fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (p, pid, r)
     }
 
     #[test]

@@ -188,12 +188,17 @@ pub async fn check(
             // stopped like one of ours, to resume. One still stopping may be
             // this host's own stop under way, so it is only not used.
             (State::Running, "stopped") if word != "stopping" => {
-                let x = reaper::record_provider_stop(&r.id, provider, &i, now, true)?;
+                let Some(x) = reaper::record_provider_stop(&r.id, provider, &i, now, true)? else {
+                    return no(format!(
+                        "the repo's sandbox {} is being stopped by this host: it is not used until that stop is recorded",
+                        r.id
+                    ));
+                };
                 if !i.lifetime_stop {
-                    return no(agentlife::owner_stop_text(&receipt::load(&r.id)?));
+                    return no(agentlife::owner_stop_text(&x));
                 }
                 if stopped.is_none() {
-                    stopped = x;
+                    stopped = Some(x);
                 }
             }
             (State::Stopped, "stopped") if word == "stopped" => {
