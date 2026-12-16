@@ -123,7 +123,9 @@ PY
   # The lifecycle unit leads its own process group (setsid execs it in
   # place: a background job is no group leader, so $! is the unit itself),
   # and the links it starts - stand-in ssh, relays, floods - stay in it.
+  # A lost-link turn is woken once it has stood for 1 s here (60 s by default: agentlife's unit tests cover the dwell).
   CEL_SANDBOX_SSH="$T/ssh" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$PPORT" CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 \
+    CEL_SANDBOX_LOST_LINK_DWELL_SECS=1 \
     setsid "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
   _MR_PIDS="$_MR_PIDS $!"
 }

@@ -1450,18 +1450,33 @@ pub fn is_connection_error(msg: &str) -> bool {
     LINK_ERRORS.iter().any(|k| m.contains(k))
 }
 
+/// How long a lost-link turn must have stood, since its runtime reported it,
+/// before its wake is sent: pi retries a connection error by itself first, and
+/// a turn still reporting one after that is one pi gave up on. Seconds.
+/// `CEL_SANDBOX_LOST_LINK_DWELL_SECS` sets it (the suite sets it short).
+const LOST_LINK_DWELL: u64 = 60;
+
+fn lost_link_dwell() -> u64 {
+    std::env::var("CEL_SANDBOX_LOST_LINK_DWELL_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LOST_LINK_DWELL)
+}
+
 /// The `seen_at` of the error turn that a live link wakes its agent for: an
 /// agent sandbox that is running and not owner-stopped, whose turn ended on a
-/// lost connection, first seen by this host, and not yet woken for. None when
-/// there is nothing to wake for. The error may be seen before the link came
-/// back or after it: the turn is due once the link is up either way.
-pub fn lost_link_wake(r: &Receipt, link_up: bool) -> Option<u64> {
+/// lost connection, first seen by this host, not yet woken for, and that has
+/// stood for the dwell at `now`. None when there is nothing to wake for. The
+/// error may be seen before the link came back or after it: the turn is due
+/// once the link is up either way.
+pub fn lost_link_wake(r: &Receipt, now: u64, link_up: bool) -> Option<u64> {
     if !link_up || !is_agent(r) || r.state != State::Running || owner_stopped(r) {
         return None;
     }
     let s = r.session.as_ref()?;
     let lost = s.agent_status == "error" && s.error.as_deref().is_some_and(is_connection_error);
-    let due = lost && s.seen_at > 0 && r.life.error_wake_for != s.seen_at;
+    let stood = now >= s.ts.saturating_add(lost_link_dwell());
+    let due = lost && stood && s.seen_at > 0 && r.life.error_wake_for != s.seen_at;
     due.then_some(s.seen_at)
 }
 
@@ -1486,11 +1501,12 @@ pub async fn send_mail(m: Mail) -> Result<()> {
 /// wake delivers, which carries the turn on. A turn that ended some other way
 /// is never woken.
 pub async fn wake_for_lost_link(id: &str) {
-    wake_for_lost_link_with(id, crate::link::is_up(id), send_mail).await;
+    wake_for_lost_link_with(id, util::now(), crate::link::is_up(id), send_mail).await;
 }
 
-/// [`wake_for_lost_link`], with whether the link is up and the sender given.
-pub async fn wake_for_lost_link_with<F, Fut>(id: &str, link_up: bool, send: F)
+/// [`wake_for_lost_link`], with the clock, whether the link is up, and the
+/// sender given.
+pub async fn wake_for_lost_link_with<F, Fut>(id: &str, now: u64, link_up: bool, send: F)
 where
     F: FnOnce(Mail) -> Fut,
     Fut: Future<Output = Result<()>>,
@@ -1498,7 +1514,7 @@ where
     let Ok(r) = receipt::load(id) else {
         return;
     };
-    let Some(seen) = lost_link_wake(&r, link_up) else {
+    let Some(seen) = lost_link_wake(&r, now, link_up) else {
         return;
     };
     let (Some(s), Some(to)) = (r.session.as_ref(), r.agent.clone()) else {
@@ -1529,8 +1545,9 @@ where
 }
 
 /// One pass's word on an agent sandbox's turn: `note` is what its runtime
-/// reports now. A turn this host has not recorded yet is kept, seen at `now`,
-/// and a lost-link turn is woken for then.
+/// reports now, or None when it reports nothing this pass. A turn this host has
+/// not recorded yet is kept, seen at `now`. Every pass then checks the lost-link
+/// wake: its dwell is time, not a change in the note.
 pub async fn note_turn<F, Fut>(
     id: &str,
     note: Option<SessionNote>,
@@ -1542,20 +1559,18 @@ where
     F: FnOnce(Mail) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let Some(note) = note else {
-        return Ok(());
-    };
-    if receipt::load(id)?.session.is_some_and(|old| old.same_turn(&note)) {
-        return Ok(());
+    if let Some(note) = note {
+        if !receipt::load(id)?.session.is_some_and(|old| old.same_turn(&note)) {
+            receipt::update(id, |x| {
+                x.session = Some(SessionNote {
+                    seen_at: now,
+                    ..note
+                });
+                Ok(())
+            })?;
+        }
     }
-    receipt::update(id, |x| {
-        x.session = Some(SessionNote {
-            seen_at: now,
-            ..note
-        });
-        Ok(())
-    })?;
-    wake_for_lost_link_with(id, link_up, send).await;
+    wake_for_lost_link_with(id, now, link_up, send).await;
     Ok(())
 }
 
@@ -1703,6 +1718,7 @@ pub async fn wake_on_mail() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use crate::receipt::tests::sample;
     use crate::receipt::{SessionNote, Wake};
 
@@ -2023,17 +2039,53 @@ mod tests {
         });
     }
 
-    /// A running agent sandbox whose turn ended on `msg`, first seen at N.
+    /// A running agent sandbox whose turn ended on `msg`, first seen at N, and
+    /// that ended two minutes before: past pi's own retries.
     fn errored(msg: &str) -> Receipt {
         let mut r = idle_box();
         r.session = Some(SessionNote {
             agent_status: "error".into(),
             agent_session: None,
-            ts: N - 20,
+            ts: N - 120,
             error: Some(msg.into()),
             seen_at: N,
         });
         r
+    }
+
+    /// The error note a runtime reports for a turn that ended at `ts`.
+    fn error_note(ts: u64) -> SessionNote {
+        SessionNote {
+            agent_status: "error".into(),
+            agent_session: None,
+            ts,
+            error: Some("Connection error.".into()),
+            seen_at: 0,
+        }
+    }
+
+    /// A sender that keeps each mail it is handed, and whether it landed; it
+    /// refuses every mail when `refuse`.
+    fn keep(
+        sent: &RefCell<Vec<(Mail, bool)>>,
+        refuse: bool,
+    ) -> impl FnOnce(Mail) -> std::future::Ready<Result<()>> + '_ {
+        move |m| {
+            sent.borrow_mut().push((m, !refuse));
+            std::future::ready(if refuse {
+                Err(Error::new("the inbox refused it"))
+            } else {
+                Ok(())
+            })
+        }
+    }
+
+    /// An agent sandbox on disk: running, its agent w1, with no turn reported yet.
+    fn running_agent(id: &str) {
+        let mut r = idle_box();
+        r.id = id.into();
+        r.session = None;
+        receipt::create(&r).unwrap();
     }
 
     #[test]
@@ -2053,33 +2105,103 @@ mod tests {
         // The error may be seen before the link came back or after it: either
         // way the turn is due once the link is up, and not while it is down.
         let r = errored("Connection error.");
-        assert_eq!(lost_link_wake(&r, false), None);
-        assert_eq!(lost_link_wake(&r, true), Some(N));
+        assert_eq!(lost_link_wake(&r, N, false), None);
+        assert_eq!(lost_link_wake(&r, N, true), Some(N));
         // Woken for that turn already: never again for it.
         let mut woke = r;
         woke.life.error_wake_for = N;
-        assert_eq!(lost_link_wake(&woke, true), None);
+        assert_eq!(lost_link_wake(&woke, N, true), None);
+    }
+
+    #[test]
+    fn a_turn_that_has_not_stood_for_the_dwell_is_not_woken_yet() {
+        // pi retries a connection error by itself first: the turn is due only
+        // once it has stood for the dwell since the runtime reported it.
+        let mut r = errored("Connection error.");
+        r.session.as_mut().unwrap().ts = N - 10;
+        assert_eq!(lost_link_wake(&r, N, true), None);
+        assert_eq!(lost_link_wake(&r, N + LOST_LINK_DWELL - 11, true), None);
+        assert_eq!(lost_link_wake(&r, N + LOST_LINK_DWELL - 10, true), Some(N));
     }
 
     #[test]
     fn a_turn_that_did_not_die_on_the_link_is_never_woken() {
-        assert_eq!(lost_link_wake(&errored("401 invalid api key"), true), None);
+        assert_eq!(lost_link_wake(&errored("401 invalid api key"), N, true), None);
         let mut idle = errored("Connection error.");
         idle.session.as_mut().unwrap().agent_status = "idle".into();
-        assert_eq!(lost_link_wake(&idle, true), None);
+        assert_eq!(lost_link_wake(&idle, N, true), None);
         let mut job = errored("Connection error.");
         job.purpose = "job".into();
-        assert_eq!(lost_link_wake(&job, true), None);
+        assert_eq!(lost_link_wake(&job, N, true), None);
         let mut stopped = errored("Connection error.");
         stopped.state = State::Stopped;
-        assert_eq!(lost_link_wake(&stopped, true), None);
+        assert_eq!(lost_link_wake(&stopped, N, true), None);
         // The owner's stop is final, also while the sandbox still runs until it lands.
         let mut owner = errored("Connection error.");
         owner.life.stopped_by = "owner".into();
-        assert_eq!(lost_link_wake(&owner, true), None);
+        assert_eq!(lost_link_wake(&owner, N, true), None);
         // An error this host never saw has no turn to wake for.
         let mut unseen = errored("Connection error.");
         unseen.session.as_mut().unwrap().seen_at = 0;
-        assert_eq!(lost_link_wake(&unseen, true), None);
+        assert_eq!(lost_link_wake(&unseen, N, true), None);
+    }
+
+    #[test]
+    fn a_pass_wakes_a_lost_link_turn_once_the_dwell_runs_out_even_with_no_change_in_the_note() {
+        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = receipt::tests::tmp_home();
+        running_agent("sbx-dwell");
+        let sent = RefCell::new(Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let pass = |now: u64, note: Option<SessionNote>| {
+            rt.block_on(note_turn("sbx-dwell", note, now, true, keep(&sent, false)))
+                .unwrap();
+        };
+        // The turn is first seen at N, and ended 10 s before: the dwell has not run out.
+        pass(N, Some(error_note(N - 10)));
+        pass(N + 30, Some(error_note(N - 10)));
+        assert!(sent.borrow().is_empty(), "woken before the dwell ran out");
+        // The same note on a later pass, the dwell run out: woken, once. Later
+        // passes, with the note read or not, never wake it again.
+        pass(N + 60, Some(error_note(N - 10)));
+        pass(N + 90, None);
+        pass(N + 120, Some(error_note(N - 10)));
+        let sent = sent.into_inner();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1, "the wake did not land");
+        assert_eq!(sent[0].0.to, "w1");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_wake_that_failed_is_tried_again_on_a_later_pass_and_lands_once() {
+        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = receipt::tests::tmp_home();
+        running_agent("sbx-retry");
+        let sent = RefCell::new(Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let pass = |now: u64, refuse: bool| {
+            rt.block_on(note_turn(
+                "sbx-retry",
+                Some(error_note(N - 120)),
+                now,
+                true,
+                keep(&sent, refuse),
+            ))
+            .unwrap();
+        };
+        // The turn is due at once (it ended two minutes ago); the inbox refuses the wake.
+        pass(N, true);
+        // The next passes, the same turn: the wake is tried again, and lands once.
+        pass(N + 5, false);
+        pass(N + 10, false);
+        let sent = sent.into_inner();
+        assert_eq!(sent.len(), 2, "tried again after the refusal, and not after it landed");
+        assert!(!sent[0].1 && sent[1].1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
