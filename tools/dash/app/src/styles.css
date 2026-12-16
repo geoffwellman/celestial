@@ -1449,7 +1449,7 @@ td.meta {
 
 .ck-gate {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(var(--ui-spacing) * 4);
 }
 
@@ -3638,6 +3638,7 @@ main a:not([data-slot]) {
 /* Risk's gate card: the title, three small rings in a row, one line of totals; the numbers sit in a fold below the calls */
 .ck-gate.panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(var(--ui-spacing) * 3);
   padding: calc(var(--ui-spacing) * 4);
 }
@@ -3666,6 +3667,8 @@ main a:not([data-slot]) {
   justify-items: start;
   align-items: center;
   column-gap: calc(var(--ui-spacing) * 3);
+  min-width: 0;
+  width: 100%;
 }
 .ck-gate .ring [data-slot="meter-track"] {
   order: 0;
@@ -3684,6 +3687,8 @@ main a:not([data-slot]) {
   order: 1;
   grid-column: 2;
   grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ck-totals {
   margin: 0;
@@ -3728,18 +3733,22 @@ main a:not([data-slot]) {
   color: var(--ui-muted-foreground);
   font-size: 0.75rem;
 }
+  /* the checked chip is also told by weight: 200 heavier than its unchecked peers, the states rule's cue */
 .backlog .chips [data-slot="segmented-control-item"][data-checked],
 .backlog .chip-select[data-slot="select-trigger"][data-popup-open] {
   border-color: var(--ui-foreground);
   background: var(--ui-muted);
   color: var(--ui-foreground);
-  font-weight: 600;
+  font-weight: 700;
 }
 .backlog .bl-search input {
   width: min(100%, 14rem);
   padding: 2px calc(var(--ui-spacing) * 3);
   border-radius: 999px;
   font-size: 0.75rem;
+}
+.backlog .bl-search input::placeholder {
+  color: var(--ui-muted-foreground);
 }
 .backlog .ld-list {
   max-height: none;
