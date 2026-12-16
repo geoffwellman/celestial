@@ -80,15 +80,27 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   done
   # A sandboxed agent's Rex window carries only its launch state: the turn its
   # runtime reports is in the sandbox's receipt (the relay brings it in). Read
-  # it there: a turn that ended on an error shows as one, with its message and
-  # the time it ended (the hook's ts), and a sandbox whose turn is not known
-  # shows as unknown, never as the launch's working.
+  # it there, from the receipt itself as the host's other readers do (run.sh,
+  # doctor.sh): a turn that ended on an error shows as one, with its message
+  # and the time it ended (the hook's ts), and a sandbox whose turn is not known
+  # - stopped, no receipt, one that cannot be read - shows as unknown, never as
+  # the launch's working. One unreadable receipt never empties the roster.
   if jq -e 'any(.[]; (.sandbox // "") != "")' <<<"$rows" >/dev/null; then
-    local sboxes
-    sboxes="$("$CEL_ROOT/bin/cel" sandbox list --all)" || return 1
+    local sbdir sboxes='[]' sid one
+    sbdir="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/receipts"
+    while IFS= read -r sid; do
+      [[ "$sid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+      one="$(jq -c 'select(type == "object") | {id, state, purpose, agent, session}' "$sbdir/$sid.json" 2>/dev/null)" || continue
+      [ -n "$one" ] && sboxes="$(jq -c --argjson o "$one" '. + [$o]' <<<"$sboxes")"
+    done < <(jq -r '[.[].sandbox // empty | strings] | unique | .[]' <<<"$rows")
+    # Only the agent's own sandbox, alive (running or stopped: the test run.sh's
+    # mail-path check makes), speaks for its row; a destroyed one, or another
+    # agent's, leaves the row as Rex has it.
     rows="$(jq -c --argjson s "$sboxes" 'map(. as $row
-      | ([$s[] | select(.id == $row.sandbox and .state == "running") | .session][0]) as $t
-      | if (.sandbox // "") == "" then $row
+      | ([$s[] | select(.id == $row.sandbox and .purpose == "agent" and .agent == $row.name
+          and (.state == "running" or .state == "stopped"))][0]) as $own
+      | (if $own.state == "running" then $own.session else null end) as $t
+      | if $own == null then $row
         else $row + {agent_status: ($t.agent_status // "unknown")}
           + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.ts // 0)}} else {} end)
         end)' <<<"$rows")" || return 1
