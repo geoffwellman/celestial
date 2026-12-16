@@ -1387,10 +1387,12 @@ _doctor_sandbox_lines() {
   alerts="$(grep -c . "$d/alerts.jsonl" 2>/dev/null || true)"
   [ "${alerts:-0}" -eq 0 ] || c_warn "sandbox alerts: ${alerts} kept-and-alerted records in $d/alerts.jsonl - inspect them"
   _doctor_daytona_keys "$d"
+  local room
+  room="$(sandbox_image_room)" || true
   case "$(sandbox_image_state)" in
     current) c_ok "sandbox image: $SANDBOX_BASE_IMAGE present and current" ;;
-    stale) c_warn "sandbox image: $SANDBOX_BASE_IMAGE built from an older Dockerfile - run: cel update (builds $SANDBOX_BASE_IMAGE)" ;;
-    missing) c_warn "sandbox image: $SANDBOX_BASE_IMAGE missing - run: cel update (builds $SANDBOX_BASE_IMAGE)" ;;
+    stale) c_warn "sandbox image: $SANDBOX_BASE_IMAGE built from an older Dockerfile - $([ -n "$room" ] && printf 'not rebuilt: %s; free space, then ' "$room")run: cel update (builds $SANDBOX_BASE_IMAGE)" ;;
+    missing) c_warn "sandbox image: $SANDBOX_BASE_IMAGE missing - $([ -n "$room" ] && printf 'not built: %s; free space, then ' "$room")run: cel update (builds $SANDBOX_BASE_IMAGE)" ;;
     no-docker) c_ok "sandbox image: no usable Docker here (only the local-docker provider needs it)" ;;
   esac
   return 0
