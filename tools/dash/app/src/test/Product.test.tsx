@@ -176,6 +176,27 @@ test("the Settings tab shows what the app reads of the product and says it canno
   expect(screen.getByText("This product's own settings, as the app reads them from the workspace. It cannot change them yet.")).toBeInTheDocument()
 })
 
+test("a lane whose turn ended on an error shows the error and when, on the Agents tab and in Settings, never as working", async () => {
+  const user = userEvent.setup()
+  const error = { message: "Connection error.", since: "2026-12-16T01:02:03.000Z" }
+  feed = {
+    ...home(),
+    agents: home().agents.map((a) => (a.name === "widget-docs" ? { ...a, status: "error", error } : a)),
+    products: home().products.map((p) =>
+      p.name === "widget" ? { ...p, lanes: [{ name: "widget-docs", lane: "docs", status: "error", error }] } : p,
+    ),
+  }
+  await openProduct("alpha/widget")
+  await user.click(screen.getByRole("tab", { name: "Agents" }))
+  const table = await screen.findByRole("table", { name: "Agents" })
+  const row = within(table).getByRole("rowheader", { name: "widget-docs" }).closest("tr")!
+  expect(row).toHaveTextContent("error since")
+  expect(row).toHaveTextContent("Connection error.")
+  expect(row).not.toHaveTextContent("working")
+  await user.click(screen.getByRole("tab", { name: "Settings" }))
+  expect(await screen.findByText(/widget-docs \(error since .*: Connection error\.\)/)).toBeInTheDocument()
+})
+
 test("a product not on this box says so plainly", async () => {
   await openProduct("alpha/nothing")
   expect(await screen.findByText("No product alpha/nothing on this box.")).toBeInTheDocument()

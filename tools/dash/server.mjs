@@ -123,6 +123,8 @@ const { cache, cached } = createCached();
 //     receipt does; Herdr records none), else null;
 //   herdrWs - the Herdr sidebar workspace its pane sits in, whose label is
 //     the name a person knows it by (null for Rex).
+//   error - a turn that ended on an error (cel agent list's agent_error): its
+//     message and when it ended (unix seconds); null for any other turn.
 // One read every 8 s at most, about a third of a second on this box (Herdr
 // answers in milliseconds; Rex receipts are each proven live). Past that,
 // an ask gets the last good list at once and the read runs behind it
@@ -134,6 +136,7 @@ const agentRow = (a) => {
     cwd: String(a.cwd || ''), backend, pane: a.pane_id || null,
     workspace: backend === 'rex' && typeof a.workspace === 'string' && a.workspace ? a.workspace : null,
     herdrWs: backend === 'herdr' ? a.workspace_id || null : null,
+    error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
   };
 };
 const agents = () => cached('agents', 8000, async () => {

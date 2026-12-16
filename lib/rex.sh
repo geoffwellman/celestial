@@ -80,16 +80,17 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   done
   # A sandboxed agent's Rex window carries only its launch state: the turn its
   # runtime reports is in the sandbox's receipt (the relay brings it in). Read
-  # it there, so a turn that ended on an error shows as one, with its message
-  # and since when, and never as working.
+  # it there: a turn that ended on an error shows as one, with its message and
+  # the time it ended (the hook's ts), and a sandbox whose turn is not known
+  # shows as unknown, never as the launch's working.
   if jq -e 'any(.[]; (.sandbox // "") != "")' <<<"$rows" >/dev/null; then
     local sboxes
     sboxes="$("$CEL_ROOT/bin/cel" sandbox list --all)" || return 1
     rows="$(jq -c --argjson s "$sboxes" 'map(. as $row
-      | ([$s[] | select(.id == $row.sandbox and .state == "running" and .session != null) | .session][0]) as $t
-      | if (.sandbox // "") == "" or $t == null then $row
-        else $row + {agent_status: $t.agent_status}
-          + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.seen_at // 0)}} else {} end)
+      | ([$s[] | select(.id == $row.sandbox and .state == "running") | .session][0]) as $t
+      | if (.sandbox // "") == "" then $row
+        else $row + {agent_status: ($t.agent_status // "unknown")}
+          + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.ts // 0)}} else {} end)
         end)' <<<"$rows")" || return 1
   fi
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
@@ -1182,7 +1183,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
     --arg window "$window" --arg host "$host" --arg product "$product" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
-    '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
+    '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:(if $sandbox != "" then "unknown" else "working" end)}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
       | if $product != "" then .product=$product else . end
       | if $window != "" then .rex_window=$window else . end

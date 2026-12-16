@@ -332,6 +332,38 @@ test_v2_solo_fleet_knows_agents_lanes_and_reviewers_by_identity() {
   _v2_down
 }
 
+# A solo lane whose turn ended on an error: the fleet and the product show the
+# error and when the turn ended, and its status is error, never working. The
+# lane's Rex window reads the turn its sandbox reports, as the relay brings it in.
+test_v2_solo_lane_whose_turn_ended_on_an_error_shows_the_error_not_working() {
+  _v2_boot; _v2_solo_fixture
+  local sb ended when f h
+  export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock"
+  sb="$("$CEL_ROOT/bin/cel" sandbox create --provider fake --owner alice --workspace bundle --purpose agent --agent thor-games-docs 2>"$T/err" | jq -r .id)" \
+    || { echo "create failed: $(cat "$T/err")"; _v2_down; return 1; }
+  # The lane's Rex window, as lib/rex.sh records it: this test's own process stands in for its terminal.
+  mkdir -p "$T/rex"
+  jq -n --arg sb "$sb" --arg dir "$SOLO/lane-docs" --arg ws "$T/bundle" --arg start "$(awk '{print $22}' "/proc/$$/stat")" --argjson pid "$$" \
+    '{name: "thor-games-docs", agent: "pi", cwd: $dir, role: "solo", workspace: $ws, repo: "", pr: "",
+      pane_id: "rex/s1/b2", backend: "rex", rex_session: "s1", rex_block: "b2", rex_scope: "session",
+      pid: $pid, pid_start: $start, agent_status: "working", sandbox: $sb}' >"$T/rex/thor-games-docs.json"
+  # The turn its sandbox reports: it ended ten minutes ago, and the relay first saw it a minute and a half later.
+  ended=$(( $(date +%s) - 600 ))
+  jq --argjson e "$ended" '.session = {agent_status: "error", ts: $e, error: "Connection error.", seen_at: ($e + 90)}' \
+    "$XDG_DATA_HOME/cel/sandbox/receipts/$sb.json" >"$T/receipt.json" && mv "$T/receipt.json" "$XDG_DATA_HOME/cel/sandbox/receipts/$sb.json" \
+    || { echo "the receipt was not written"; _v2_down; return 1; }
+  when="$(date -u -d "@$ended" +%Y-%m-%dT%H:%M:%S)"
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -r '.orchestrators[] | select(.name == "thor-games-docs") | "\(.status) \(.error.message) \(.error.since[0:19])"')" "error Connection error. $when" \
+    || { _v2_down; return 1; }
+  # the home feed's roster row and product lane carry the same error
+  h="$(_v2_get "$(_v2_url 'home?ws=bundle')")"
+  assert_eq "$(printf '%s' "$h" | jq -r '.agents[] | select(.name == "thor-games-docs") | .status')" "error" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -r '.products[] | select(.name == "Thor Games") | .lanes[] | select(.name == "thor-games-docs") | "\(.status) \(.error.message) \(.error.since[0:19])"')" "error Connection error. $when" \
+    || { _v2_down; return 1; }
+  _v2_down
+}
+
 # A restart changes who is running: the roster is read fresh after it, not
 # served from the warm answer read before it (here and server.mjs's beneath).
 test_v2_restart_forgets_the_warm_roster() {

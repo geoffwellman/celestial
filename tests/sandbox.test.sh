@@ -1154,12 +1154,13 @@ SH
   rm -rf "$T"
 }
 
-# THE AGENT LIST SHOWS A TURN'S END: a sandboxed agent's Rex window reads
-# the turn its sandbox reports, so a turn that ended on an error shows as error,
-# with its message and since when - never as working.
+# THE AGENT LIST SHOWS A TURN'S END: a sandboxed agent's Rex window reads the
+# turn its sandbox reports. A turn that ended on an error shows as error, with
+# its message and the time it ended (the hook's ts, not when this host saw it),
+# never as working; a sandbox whose turn is not seen yet shows as unknown.
 test_sandbox_agent_list_shows_a_turn_that_ended_on_an_error_not_as_working() {
   _sbx || return 1
-  local id since out row old_path="$PATH"
+  local id ended out row old_path="$PATH"
   id="$(_cel sandbox create --provider fake --owner w1 --workspace demo --purpose agent --agent w1 2>"$T/err" | jq -r .id)" \
     || { echo "create failed: $(cat "$T/err")"; rm -rf "$T"; return 1; }
   [ -n "$id" ] && [ "$id" != null ] || { echo "create gave no id"; rm -rf "$T"; return 1; }
@@ -1177,27 +1178,32 @@ SH
       pane_id: "rex/s1/b1", backend: "rex", rex_session: "s1", rex_block: "b1", rex_scope: "session",
       pid: $pid, pid_start: $start, agent_status: "working", sandbox: $sb}' >"$T/rex/w1.json"
   export CEL_REX_STATE="$T/rex" PATH="$T/herdr:$PATH"
-  # The turn its sandbox reports, as the relay brings it into the receipt.
-  since=1797000000
+  # The turn its sandbox reports, as the relay brings it into the receipt: it
+  # ended at `ended`, and this host first saw it 90 seconds later.
+  ended=1797000000
   _set_turn() { jq "$@" "$SB/receipts/$id.json" >"$SB/receipts/$id.json.t" && mv "$SB/receipts/$id.json.t" "$SB/receipts/$id.json"; }
-  _set_turn --argjson s "$since" '.session = {agent_status: "error", ts: ($s - 10), error: "Connection error.", seen_at: $s}' \
+  _set_turn --argjson e "$ended" '.session = {agent_status: "error", ts: $e, error: "Connection error.", seen_at: ($e + 90)}' \
     || { echo "the receipt was not written"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   out="$("$CEL_ROOT/bin/cel" agent list --json 2>&1)" || { echo "$out"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   row="$(jq -c '.result.agents[] | select(.name == "w1")' <<<"$out")"
   assert_eq "$(jq -r .agent_status <<<"$row")" error || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r .agent_error.message <<<"$row")" "Connection error." || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r .agent_error.since <<<"$row")" "$since" || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .agent_error.since <<<"$row")" "$ended" || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   out="$("$CEL_ROOT/bin/cel" agent list 2>&1)" || { echo "$out"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
-  assert_contains "$out" "error since $(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ): Connection error." \
+  assert_contains "$out" "error since $(date -u -d "@$ended" +%Y-%m-%dT%H:%M:%SZ): Connection error." \
     || { echo "the table: $out"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   # A new turn, then an idle one: the list follows them, and no error stays.
-  _set_turn --argjson s "$since" '.session = {agent_status: "working", ts: ($s + 60), seen_at: ($s + 60)}' || return 1
+  _set_turn --argjson e "$ended" '.session = {agent_status: "working", ts: ($e + 60), seen_at: ($e + 60)}' || return 1
   row="$("$CEL_ROOT/bin/cel" agent list --json | jq -c '.result.agents[] | select(.name == "w1")')"
   assert_eq "$(jq -r .agent_status <<<"$row")" working || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
-  _set_turn --argjson s "$since" '.session = {agent_status: "idle", ts: ($s + 120), seen_at: ($s + 120)}' || return 1
+  _set_turn --argjson e "$ended" '.session = {agent_status: "idle", ts: ($e + 120), seen_at: ($e + 120)}' || return 1
   row="$("$CEL_ROOT/bin/cel" agent list --json | jq -c '.result.agents[] | select(.name == "w1")')"
   assert_eq "$(jq -r .agent_status <<<"$row")" idle || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   assert_eq "$(jq -c 'has("agent_error")' <<<"$row")" false || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
+  # A sandbox whose turn is not seen yet is unknown, not the working its launch recorded.
+  _set_turn 'del(.session)' || return 1
+  row="$("$CEL_ROOT/bin/cel" agent list --json | jq -c '.result.agents[] | select(.name == "w1")')"
+  assert_eq "$(jq -r .agent_status <<<"$row")" unknown || { echo "the row: $row"; PATH="$old_path"; unset CEL_REX_STATE; rm -rf "$T"; return 1; }
   PATH="$old_path"; unset CEL_REX_STATE
   rm -rf "$T"
 }
