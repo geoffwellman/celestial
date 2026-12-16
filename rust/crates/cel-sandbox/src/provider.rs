@@ -443,8 +443,8 @@ macro_rules! each {
 }
 
 impl Any {
-    /// A provider for a new sandbox. On `daytona` that is Daytona v2 when
-    /// its key (`DAYTONA_V2_API_KEY`) is configured, else v0.
+    /// A provider for a new sandbox. On `daytona` that is Daytona v2 once a
+    /// Daytona key is configured, else v0 (`daytona::new_api`).
     pub fn open(name: &str) -> Result<Any> {
         match name {
             "fake" => Ok(Any::Fake(Fake::open()?)),

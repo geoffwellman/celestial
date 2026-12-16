@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # THE LIVE DAYTONA END-TO-END TEST. MANUAL, AND IT SPENDS MONEY: never run by
 # the gate (tests/run.sh runs tests/*.test.sh only). Run it on the box whose
-# lifecycle key file holds DAYTONA_API_KEY, only with the owner's go:
+# lifecycle key file holds DAYTONA_API_KEY, only with the owner's go. Its sandbox is
+# made on v0 (CEL_SANDBOX_DAYTONA_API=v0, below): that key reaches v2 too.
 #
 #   bash tests/manual/daytona-e2e.sh [--max-usd N] [--ttl MIN] [--snapshot NAME]
 #
@@ -29,6 +30,8 @@
 #      one labelled with that owner at Daytona, no reaper errors.
 # Whatever fails, the sandbox is handed to the reaper on the way out.
 set -euo pipefail
+# The owner's one key reaches v2 too: this proof is of v0, so it pins new sandboxes there.
+export CEL_SANDBOX_DAYTONA_API=v0
 
 max_usd=20 ttl=30 snapshot=daytona-small
 while [ $# -gt 0 ]; do

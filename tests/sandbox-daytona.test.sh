@@ -18,10 +18,17 @@ _dt() { # -> T, SB, D (fake Daytona state); the fake Daytona up and the runtime 
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  # The one key is the v0 key, which Daytona v2 takes too: this suite's sandboxes are made on v0, pinned there.
+  export CEL_SANDBOX_DAYTONA_API=v0
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
   export DAYTONA_API_URL="http://127.0.0.1:$(cat "$D/port")"
+  # The same key reaches Daytona v2, where the reaper looks as well: its stand-in is up, with no sandboxes.
+  D2="$T/daytona-v2"; mkdir -p "$D2"
+  FAKE_DAYTONA_V2_KEY="$FAKE_DAYTONA_KEY" python3 "$CEL_ROOT/tests/lib/fake_daytona_v2.py" "$D2" 2>"$T/fake2.err" &
+  _wait_file "$D2/port" || { echo "the fake Daytona v2 did not start"; cat "$T/fake2.err"; return 1; }
+  export DAYTONA_V2_API_URL="http://127.0.0.1:$(cat "$D2/port")"
   # The key, where the owner puts it: the lifecycle unit's key file.
   mkdir -p "$SB/keys" && chmod 700 "$SB/keys"
   ( umask 077; printf '# provider keys\nDAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" )

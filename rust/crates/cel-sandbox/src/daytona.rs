@@ -1,10 +1,12 @@
 //! THE `daytona` PROVIDER, in two APIs (docs/sandboxes.md "Daytona"). A new
-//! sandbox is made through Daytona v2 (api.daytona.com; [`v2`]) when its key,
-//! `DAYTONA_V2_API_KEY`, is configured, else through v0 (daytona.io), and its
-//! receipt records which (`api`); every later operation on it goes to that
-//! API ([`Api::of`]), so a v0 sandbox alive when v2's key arrives keeps
-//! working until it ends. The two share this file's HTTP (curl, the key on
-//! stdin), its deadlines, retries, ssh and running-time meter.
+//! sandbox is made through Daytona v2 (api.daytona.com; [`v2`]) once a Daytona
+//! key is configured - `DAYTONA_V2_API_KEY`, or the v0 key `DAYTONA_API_KEY`
+//! alone, which v2 accepts too - and through v0 (daytona.io) when
+//! `CEL_SANDBOX_DAYTONA_API=v0` pins it there. Its receipt records which API
+//! (`api`); every later operation on it goes to that API ([`Api::of`]), so a
+//! v0 sandbox alive when v2 starts taking new ones keeps working until it
+//! ends. The two share this file's HTTP (curl, the key on stdin), its
+//! deadlines, retries, ssh and running-time meter.
 //!
 //! V0 is daytona.io's HTTPS API: the platform API at `DAYTONA_API_URL`
 //! (default https://app.daytona.io/api) and each sandbox's toolbox API at
@@ -197,9 +199,15 @@ impl Api {
 
     /// Where the owner puts its key: a line of the lifecycle unit's key file.
     pub fn key_var(self) -> &'static str {
+        self.key_vars()[0]
+    }
+
+    /// The variables its key is read from, in order: its own, then for v2 the
+    /// v0 key, which the owner's one key is (see [`new_api`]).
+    fn key_vars(self) -> &'static [&'static str] {
         match self {
-            Api::V0 => "DAYTONA_API_KEY",
-            Api::V2 => "DAYTONA_V2_API_KEY",
+            Api::V0 => &["DAYTONA_API_KEY"],
+            Api::V2 => &["DAYTONA_V2_API_KEY", "DAYTONA_API_KEY"],
         }
     }
 
@@ -251,27 +259,45 @@ pub fn key_file() -> PathBuf {
     paths::keys().join("lifecycle.env")
 }
 
-/// The API's key from the environment (the lifecycle unit's
-/// EnvironmentFile), else from that same file, read as systemd reads it for
-/// the unit: of the lines `VAR=value` (blanks around the value and one pair
-/// of quotes taken off), the last one wins - an empty last one leaves no key.
-/// `cel doctor` reads it the same way (lib/doctor.sh). A key file that
-/// exists but cannot be read is an error, never taken for no key.
-fn find_key(api: Api) -> Result<Option<String>> {
-    let var = api.key_var();
-    if let Some(k) = std::env::var(var).ok().filter(|k| !k.is_empty()) {
-        return Ok(Some(k));
-    }
-    let text = match fs::read_to_string(key_file()) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+/// The lifecycle unit's key file's text: none when there is no file. A file
+/// that exists but cannot be read is an error, never taken for no key.
+fn key_file_text() -> Result<String> {
+    match fs::read_to_string(key_file()) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => bail!(
             "cannot read the lifecycle unit's key file {}: {}",
             key_file().display(),
             e.kind()
         ),
-    };
-    Ok(key_in(&text, var))
+    }
+}
+
+/// The API's key and the variable it was read from: the first of its
+/// [`Api::key_vars`] that is set, each from the environment (the lifecycle
+/// unit's EnvironmentFile, which the runtime reads first) and then from the
+/// key file, read as systemd reads it for the unit ([`key_in`]). `cel doctor`
+/// reads it the same way (lib/doctor.sh).
+fn key_of(api: Api) -> Result<Option<(&'static str, String)>> {
+    for &var in api.key_vars() {
+        if let Some(k) = std::env::var(var).ok().filter(|k| !k.is_empty()) {
+            return Ok(Some((var, k)));
+        }
+        if let Some(k) = key_in(&key_file_text()?, var) {
+            return Ok(Some((var, k)));
+        }
+    }
+    Ok(None)
+}
+
+fn find_key(api: Api) -> Result<Option<String>> {
+    Ok(key_of(api)?.map(|(_, k)| k))
+}
+
+/// The variable an API's key is read from, when it is configured: its own,
+/// or for v2 the v0 key.
+pub fn key_source(api: Api) -> Result<Option<&'static str>> {
+    Ok(key_of(api)?.map(|(v, _)| v))
 }
 
 /// `var`'s value in a key file's text: the last line that sets it wins.
@@ -308,14 +334,25 @@ pub fn configured() -> Result<bool> {
     Ok(false)
 }
 
-/// The API a new sandbox is made through: v2 once its key is configured,
-/// else v0. An unreadable key file is an error, never taken for v0.
+/// The environment variable that pins new sandboxes to one API: `v0` makes
+/// them v0's; `v2`, or unset, is the rule of [`new_api`].
+pub const PIN_VAR: &str = "CEL_SANDBOX_DAYTONA_API";
+
+/// The API a new sandbox is made through: v0 when [`PIN_VAR`] pins it there,
+/// else v2 once any Daytona key is configured (the owner's v0 key reaches v2
+/// too), else v0. An unreadable key file is an error, never taken for v0, and
+/// so is a pin naming neither API.
 pub fn new_api() -> Result<Api> {
-    Ok(if configured_api(Api::V2)? {
-        Api::V2
-    } else {
-        Api::V0
-    })
+    let pin = std::env::var(PIN_VAR).ok().filter(|v| !v.is_empty());
+    match pin.as_deref() {
+        Some("v0") => Ok(Api::V0),
+        None | Some("v2") => Ok(if configured_api(Api::V2)? {
+            Api::V2
+        } else {
+            Api::V0
+        }),
+        Some(other) => bail!("{PIN_VAR}={other:?}: a Daytona API is v0 or v2"),
+    }
 }
 
 fn env_num<T: std::str::FromStr>(k: &str, d: T) -> T {
@@ -648,10 +685,10 @@ impl Daytona {
 
     /// The adapter for one API, with that API's key, URL, image and region.
     pub fn open_api(ver: Api) -> Result<Daytona> {
-        let var = ver.key_var();
-        let Some(key) = find_key(ver)? else {
+        let Some((var, key)) = key_of(ver)? else {
             bail!(
-                "no {var}: the owner puts it in {} (the lifecycle unit's key file){}",
+                "no {}: the owner puts it in {} (the lifecycle unit's key file){}",
+                ver.key_vars().join(" or "),
                 key_file().display(),
                 match ver {
                     Api::V0 => "",
@@ -2189,6 +2226,116 @@ mod tests {
             None
         );
         assert_eq!(key_in("X=1\n", "DAYTONA_API_KEY"), None);
+    }
+
+    /// The environment's Daytona variables cleared, so only this test's own
+    /// key file (under its data home) says what is set.
+    fn no_daytona_env() {
+        for v in [
+            "DAYTONA_API_KEY",
+            "DAYTONA_V2_API_KEY",
+            "CEL_SANDBOX_DAYTONA_API",
+        ] {
+            std::env::remove_var(v);
+        }
+    }
+
+    /// With only DAYTONA_API_KEY in the key file, the owner's one key reaches
+    /// v2: new sandboxes are made there with it, and a v0 receipt still opens
+    /// v0 with the same key.
+    #[test]
+    fn one_key_makes_new_sandboxes_on_v2_and_a_v0_receipt_still_opens_v0() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        no_daytona_env();
+        fs::create_dir_all(paths::keys()).unwrap();
+        fs::write(key_file(), "DAYTONA_API_KEY=dtn_one\n").unwrap();
+        assert_eq!(new_api().unwrap(), Api::V2);
+        assert_eq!(find_key(Api::V2).unwrap().as_deref(), Some("dtn_one"));
+        assert_eq!(Daytona::open().unwrap().ver(), Api::V2);
+        let mut r = crate::receipt::tests::sample("sbx-v0");
+        r.provider = "daytona".into();
+        r.api = Some("v0".into());
+        assert_eq!(
+            Daytona::open_api(Api::of(&r).unwrap()).unwrap().ver(),
+            Api::V0
+        );
+        no_daytona_env();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// With both keys in the key file each API reads its own variable, and
+    /// v0 never reads the v2 one: a v0 receipt is refused, not reached with
+    /// another API's key.
+    #[test]
+    fn each_api_reads_its_own_key_and_v0_never_reads_the_v2_one() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        no_daytona_env();
+        fs::create_dir_all(paths::keys()).unwrap();
+        fs::write(
+            key_file(),
+            "DAYTONA_API_KEY=dtn_one\nDAYTONA_V2_API_KEY=dtn_two\n",
+        )
+        .unwrap();
+        assert_eq!(find_key(Api::V2).unwrap().as_deref(), Some("dtn_two"));
+        assert_eq!(find_key(Api::V0).unwrap().as_deref(), Some("dtn_one"));
+        assert_eq!(new_api().unwrap(), Api::V2);
+        fs::write(key_file(), "DAYTONA_V2_API_KEY=dtn_two\n").unwrap();
+        assert_eq!(find_key(Api::V0).unwrap(), None);
+        assert!(Daytona::open_api(Api::V0).is_err());
+        no_daytona_env();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The environment is read before the key file, variable by variable: a
+    /// DAYTONA_API_KEY in the environment serves v2 when no v2 key is set,
+    /// and a v2 key in the environment beats the file's.
+    #[test]
+    fn the_environment_is_read_before_the_key_file() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        no_daytona_env();
+        fs::create_dir_all(paths::keys()).unwrap();
+        fs::write(key_file(), "DAYTONA_API_KEY=dtn_file\n").unwrap();
+        std::env::set_var("DAYTONA_API_KEY", "dtn_env");
+        assert_eq!(find_key(Api::V2).unwrap().as_deref(), Some("dtn_env"));
+        std::env::set_var("DAYTONA_V2_API_KEY", "dtn_env_v2");
+        assert_eq!(find_key(Api::V2).unwrap().as_deref(), Some("dtn_env_v2"));
+        no_daytona_env();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// `CEL_SANDBOX_DAYTONA_API=v0` pins new sandboxes to v0 whatever keys
+    /// are configured. `v2` and unset are the rule. Any other word is refused,
+    /// and the refusal names the variable. A v0 pin with no v0 key is refused.
+    #[test]
+    fn the_pin_makes_new_sandboxes_v0_and_a_bad_pin_is_refused_by_name() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        no_daytona_env();
+        fs::create_dir_all(paths::keys()).unwrap();
+        fs::write(
+            key_file(),
+            "DAYTONA_API_KEY=dtn_one\nDAYTONA_V2_API_KEY=dtn_two\n",
+        )
+        .unwrap();
+        std::env::set_var("CEL_SANDBOX_DAYTONA_API", "v0");
+        assert_eq!(new_api().unwrap(), Api::V0);
+        assert_eq!(Daytona::open().unwrap().ver(), Api::V0);
+        std::env::set_var("CEL_SANDBOX_DAYTONA_API", "v2");
+        assert_eq!(new_api().unwrap(), Api::V2);
+        std::env::set_var("CEL_SANDBOX_DAYTONA_API", "v9");
+        let e = new_api().unwrap_err().0;
+        assert!(
+            e.contains("CEL_SANDBOX_DAYTONA_API") && e.contains("v9"),
+            "{e}"
+        );
+        std::env::set_var("CEL_SANDBOX_DAYTONA_API", "v0");
+        fs::write(key_file(), "DAYTONA_V2_API_KEY=dtn_two\n").unwrap();
+        assert!(Daytona::open().is_err());
+        no_daytona_env();
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

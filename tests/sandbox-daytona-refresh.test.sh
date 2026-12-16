@@ -37,6 +37,8 @@ _dr() {
   mkdir -p "$D" "$T/sbin"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" CEL_OFFLOAD_POLL_MS=100
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  # The one key is the v0 key, which Daytona v2 takes too: this suite's snapshots and sandboxes are v0's, pinned there.
+  export CEL_SANDBOX_DAYTONA_API=v0
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_BOOT_SECS \
     CEL_SANDBOX_DAYTONA_RETRIES CEL_SANDBOX_DAYTONA_IMAGE
   local b; for b in claude pi cargo; do _tool "$b" ok; done

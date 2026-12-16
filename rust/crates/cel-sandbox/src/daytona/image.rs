@@ -667,9 +667,11 @@ pub fn status() -> Result<Value> {
     let failed = read_json(&failed_file(api)).filter(|f| f["sha256"] == sha.as_str());
     let mut keys = serde_json::Map::new();
     for a in Api::ALL {
+        // The variable that holds its key: the API's own, or for v2 the v0 key.
+        let source = super::key_source(a)?;
         keys.insert(
             a.label().to_string(),
-            json!({"var": a.key_var(), "configured": super::configured_api(a)?, "url": a.url()}),
+            json!({"var": source.unwrap_or(a.key_var()), "configured": source.is_some(), "url": a.url()}),
         );
     }
     Ok(json!({
@@ -932,6 +934,7 @@ mod tests {
         for v in [
             "CEL_SANDBOX_DAYTONA_IMAGE",
             "CEL_SANDBOX_DAYTONA_V2_IMAGE",
+            "CEL_SANDBOX_DAYTONA_API",
             "DAYTONA_API_KEY",
             "DAYTONA_V2_API_KEY",
             "DAYTONA_API_URL",
@@ -1023,6 +1026,7 @@ mod tests {
         for v in [
             "CEL_SANDBOX_DAYTONA_IMAGE",
             "CEL_SANDBOX_DAYTONA_V2_IMAGE",
+            "CEL_SANDBOX_DAYTONA_API",
             "DAYTONA_API_KEY",
             "DAYTONA_V2_API_KEY",
             "DAYTONA_API_URL",
@@ -1073,6 +1077,19 @@ mod tests {
         assert_eq!(s["keys"]["v2"]["var"], "DAYTONA_V2_API_KEY");
         assert_eq!(s["keys"]["v2"]["url"], "https://api.daytona.com");
         assert_eq!(s["keys"]["v0"]["url"], "https://app.daytona.io/api");
+        // The owner's one key, the v0 one, serves v2 too: status reads v2
+        // with it, and names the variable that holds it.
+        fs::write(keys.join("lifecycle.env"), "DAYTONA_API_KEY=k0\n").unwrap();
+        let s = status().unwrap();
+        assert_eq!(
+            (
+                s["api"].as_str(),
+                s["keys"]["v2"]["var"].as_str(),
+                s["keys"]["v2"]["configured"].as_bool()
+            ),
+            (Some("v2"), Some("DAYTONA_API_KEY"), Some(true))
+        );
+        assert_eq!(s["keys"]["v0"]["var"], "DAYTONA_API_KEY");
         match had {
             Some(v) => std::env::set_var("CEL_ROOT", v),
             None => std::env::remove_var("CEL_ROOT"),

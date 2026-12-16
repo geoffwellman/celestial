@@ -19,6 +19,8 @@ _di() { # -> T, SB, D (fake Daytona state), SUM (the Dockerfile's sha256); the f
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  # The one key is the v0 key, which Daytona v2 takes too: this suite's snapshots are v0's, pinned there.
+  export CEL_SANDBOX_DAYTONA_API=v0
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES CEL_SANDBOX_DAYTONA_IMAGE
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
@@ -463,6 +465,8 @@ test_daytona_image_push_records_the_commit_and_setup_it_was_built_from() {
 test_daytona_image_step_on_v2_names_an_image_and_its_record() {
   _di || return 1
   local c s out
+  # The pin above is the v0 fixture's: this test is v2's own key, so v2 is what a new one is made on.
+  unset CEL_SANDBOX_DAYTONA_API
   c="$(printf '3%.0s' $(seq 40))"; s="$(printf '4%.0s' $(seq 64))"
   printf '# provider keys\nDAYTONA_V2_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env"
   _state_default "$SB/daytona-v2-agent-image.json" "cel-agent-$SUM" "$SUM" "$c" "$s"

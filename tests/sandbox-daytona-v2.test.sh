@@ -15,7 +15,9 @@ _cel() { "$CEL_ROOT/bin/cel" "$@"; }
 _wait_file() { local i; for i in $(seq 1 100); do [ -s "$1" ] && return 0; sleep 0.1; done; return 1; }
 
 # -> T, SB, D2 (the fake v2's state); the fake up, its key in the key file.
-# [v0] starts the fake v0 too (D0) and puts only ITS key in the file.
+# [v0] starts the fake v0 too (D0) and puts only ITS key in the file; [one]
+# starts it too and puts the owner's ONE key there, DAYTONA_API_KEY, which both
+# stand-ins accept (v2 reads it for the new sandboxes, as the owner's does).
 _d2() {
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D2="$T/v2"; D0="$T/v0"
@@ -33,14 +35,18 @@ _d2() {
   _wait_file "$D2/port" || { echo "the fake Daytona v2 did not start"; cat "$T/fake2.err"; return 1; }
   export DAYTONA_V2_API_URL="http://127.0.0.1:$(cat "$D2/port")"
   mkdir -p "$SB/keys" && chmod 700 "$SB/keys"
-  if [ "${1:-}" = v0 ]; then
+  # The owner's one key is accepted by both stand-ins: v0 takes it too.
+  if [ "${1:-}" = one ]; then FAKE_DAYTONA_KEY="$FAKE_DAYTONA_V2_KEY"; fi
+  if [ "${1:-}" = v0 ] || [ "${1:-}" = one ]; then
     python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D0" 2>"$T/fake0.err" &
     _wait_file "$D0/port" || { echo "the fake Daytona v0 did not start"; cat "$T/fake0.err"; return 1; }
     export DAYTONA_API_URL="http://127.0.0.1:$(cat "$D0/port")"
-    ( umask 077; printf 'DAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" )
-  else
-    ( umask 077; printf 'DAYTONA_V2_API_KEY=%s\n' "$FAKE_DAYTONA_V2_KEY" >"$SB/keys/lifecycle.env" )
   fi
+  case "${1:-}" in
+    v0) ( umask 077; printf 'DAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" ) ;;
+    one) ( umask 077; printf 'DAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_V2_KEY" >"$SB/keys/lifecycle.env" ) ;;
+    *) ( umask 077; printf 'DAYTONA_V2_API_KEY=%s\n' "$FAKE_DAYTONA_V2_KEY" >"$SB/keys/lifecycle.env" ) ;;
+  esac
 }
 _v2key() { ( umask 077; printf 'DAYTONA_V2_API_KEY=%s\n' "$FAKE_DAYTONA_V2_KEY" >>"$SB/keys/lifecycle.env" ); }
 _c2() { jq -c "select($1)" "$D2/requests.log" 2>/dev/null | grep -c . || true; }
@@ -159,7 +165,8 @@ test_v2_an_exec_past_its_timeout_is_killed_with_all_it_started() {
 test_v2_a_v0_sandbox_alive_at_the_switch_keeps_working_on_v0_until_it_ends() {
   _d2 v0 || return 1
   local id0 pid0 id2 pid2 out
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --ttl 60 2>"$T/err")" || { echo "v0 create failed: $(cat "$T/err")"; return 1; }
+  # Made by the pin: the way back to v0 (docs/sandboxes.md), as the one key now reaches v2.
+  out="$(env CEL_SANDBOX_DAYTONA_API=v0 "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose job --ttl 60 2>"$T/err")" || { echo "v0 create failed: $(cat "$T/err")"; return 1; }
   id0="$(jq -r .id <<<"$out")"; pid0="$(jq -r .provider_id <<<"$out")"
   assert_eq "$(jq -r .api <<<"$out")" v0 || return 1
   assert_eq "$(jq -r '.size // "none"' <<<"$out")" none || return 1
@@ -187,6 +194,41 @@ test_v2_a_v0_sandbox_alive_at_the_switch_keeps_working_on_v0_until_it_ends() {
   assert_eq "$(jq -r '.destroyed | sort | join(",")' <<<"$out")" "$(printf '%s\n' "$id0" "$id2" | sort | paste -sd,)" || { echo "reap: $out"; return 1; }
   assert_eq "$(_c0 ".method == \"DELETE\" and .path == \"/sandbox/$pid0\"")" 1 || return 1
   assert_eq "$(_c2 ".method == \"DELETE\" and .path == \"/sandboxes/$pid2\"")" 1 || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+# THE OWNER'S ONE KEY (docs/sandboxes.md "Daytona v2"): with only DAYTONA_API_KEY
+# configured, a new sandbox is made on v2 with it (the v2 stand-in's POST
+# /sandboxes), recorded as v2, and v0 is asked nothing. The pin
+# CEL_SANDBOX_DAYTONA_API=v0 makes the next one on v0 with the same key, and a
+# pin naming neither API is refused by name before anything is asked.
+test_v2_the_one_daytona_key_makes_new_sandboxes_on_v2_and_the_pin_makes_v0() {
+  _d2 one || return 1
+  local out id pid id0 pid0 rc
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --ttl 60 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  assert_eq "$(jq -r .api <<<"$out")" v2 || return 1
+  jq -e '.api == "v2"' "$SB/receipts/$id.json" >/dev/null || { echo "receipt:"; cat "$SB/receipts/$id.json"; return 1; }
+  assert_eq "$(_c2 '.method == "POST" and .path == "/sandboxes"')" 1 || { echo "the v2 stand-in was not asked"; return 1; }
+  assert_eq "$(_c0 '.method == "POST"')" 0 || { echo "v0 was asked to make one"; return 1; }
+  assert_eq "$(_cel sandbox exec "$id" -- echo two | jq -r .stdout)" two || return 1
+  # The pin: the next one is made on v0, with the same key.
+  out="$(env CEL_SANDBOX_DAYTONA_API=v0 "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose job --ttl 60 2>"$T/err")" \
+    || { echo "pinned create failed: $(cat "$T/err")"; return 1; }
+  id0="$(jq -r .id <<<"$out")"; pid0="$(jq -r .provider_id <<<"$out")"
+  assert_eq "$(jq -r .api <<<"$out")" v0 || return 1
+  assert_eq "$(_c0 '.method == "POST" and .path == "/sandbox"')" 1 || { echo "the pinned sandbox was not made on v0"; return 1; }
+  assert_eq "$(_c2 '.method == "POST" and .path == "/sandboxes"')" 1 || { echo "the pinned sandbox went to v2"; return 1; }
+  # Each receipt's later calls stay on its own API.
+  assert_eq "$(_cel sandbox exec "$id0" -- echo zero | jq -r .stdout)" zero || return 1
+  assert_eq "$(_c2 "(.path | contains(\"$pid0\"))")" 0 || { echo "the v0 sandbox was asked of v2"; return 1; }
+  # A pin that names neither API is refused by name, and nothing is asked.
+  rc=0; env CEL_SANDBOX_DAYTONA_API=v9 "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose job >/dev/null 2>"$T/e" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$(cat "$T/e")" "CEL_SANDBOX_DAYTONA_API" || return 1
+  assert_eq "$(_c0 '.method == "POST" and .path == "/sandbox"')/$(_c2 '.method == "POST" and .path == "/sandboxes"')" 1/1 || { echo "a refused pin reached Daytona"; return 1; }
   _no_key_anywhere || return 1
   rm -rf "$T"
 }
@@ -401,15 +443,20 @@ test_v2_image_refresh_builds_tests_and_only_then_makes_it_the_default() {
 }
 
 # The live proof (tests/manual/daytona-v2-e2e.sh) refuses before anything is
-# made: without the v2 key (a sandbox would go to v0), and without a model
-# for its call through the relay.
-test_v2_the_live_proof_refuses_without_the_v2_key_or_a_model() {
-  _d2 v0 || return 1
+# made: without a key for v2 (DAYTONA_V2_API_KEY, or the one DAYTONA_API_KEY,
+# which reaches v2 too), with a v0 pin (a new sandbox would not go to v2), and
+# without a model for its call through the relay.
+test_v2_the_live_proof_refuses_without_a_key_for_v2_a_v0_pin_or_a_model() {
+  _d2 || return 1
   local rc out
+  : >"$SB/keys/lifecycle.env"
   rc=0; out="$(/bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" --model m 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "no DAYTONA_V2_API_KEY" || return 1
+  assert_contains "$out" "no Daytona key for v2" || return 1
   _v2key
+  rc=0; out="$(env CEL_SANDBOX_DAYTONA_API=v0 /bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" --model m 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "a new sandbox would not go to v2" || return 1
   rc=0; out="$(E2E_MODEL='' /bin/bash "$CEL_ROOT/tests/manual/daytona-v2-e2e.sh" 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "name the model" || return 1
