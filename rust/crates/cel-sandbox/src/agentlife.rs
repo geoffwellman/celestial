@@ -1646,7 +1646,10 @@ where
     Fut: Future<Output = Result<()>>,
 {
     if let Some(note) = note {
-        if !receipt::load(id)?.session.is_some_and(|old| old.same_turn(&note)) {
+        if !receipt::load(id)?
+            .session
+            .is_some_and(|old| old.same_turn(&note))
+        {
             // A turn that is not an error starts the lost-link count over.
             let fresh = note.agent_status != "error";
             receipt::update(id, |x| {
@@ -1809,9 +1812,9 @@ pub async fn wake_on_mail() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use crate::receipt::tests::sample;
     use crate::receipt::{SessionNote, Wake};
+    use std::cell::RefCell;
 
     const N: u64 = 1_800_000_000;
 
@@ -2212,12 +2215,18 @@ mod tests {
         r.session.as_mut().unwrap().ts = N - 10;
         assert_eq!(lost_link_due(&r, N, true), None);
         assert_eq!(lost_link_due(&r, N + LOST_LINK_DWELL - 11, true), None);
-        assert_eq!(lost_link_due(&r, N + LOST_LINK_DWELL - 10, true), Some((N, Due::Wake)));
+        assert_eq!(
+            lost_link_due(&r, N + LOST_LINK_DWELL - 10, true),
+            Some((N, Due::Wake))
+        );
     }
 
     #[test]
     fn a_turn_that_did_not_die_on_the_link_is_never_woken() {
-        assert_eq!(lost_link_due(&errored("401 invalid api key"), N, true), None);
+        assert_eq!(
+            lost_link_due(&errored("401 invalid api key"), N, true),
+            None
+        );
         let mut idle = errored("Connection error.");
         idle.session.as_mut().unwrap().agent_status = "idle".into();
         assert_eq!(lost_link_due(&idle, N, true), None);
@@ -2239,7 +2248,9 @@ mod tests {
 
     #[test]
     fn a_pass_wakes_a_lost_link_turn_once_the_dwell_runs_out_even_with_no_change_in_the_note() {
-        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = receipt::tests::ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let d = receipt::tests::tmp_home();
         running_agent("sbx-dwell");
         let sent = RefCell::new(Vec::new());
@@ -2268,7 +2279,9 @@ mod tests {
 
     #[test]
     fn a_wake_that_failed_is_tried_again_on_a_later_pass_and_lands_once() {
-        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = receipt::tests::ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let d = receipt::tests::tmp_home();
         running_agent("sbx-retry");
         let sent = RefCell::new(Vec::new());
@@ -2291,14 +2304,20 @@ mod tests {
         pass(N + 5, false);
         pass(N + 10, false);
         let sent = sent.into_inner();
-        assert_eq!(sent.len(), 2, "tried again after the refusal, and not after it landed");
+        assert_eq!(
+            sent.len(),
+            2,
+            "tried again after the refusal, and not after it landed"
+        );
         assert!(!sent[0].1 && sent[1].1);
         std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
     fn a_wake_is_claimed_on_the_receipt_before_it_is_sent_and_a_second_caller_sends_nothing() {
-        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = receipt::tests::ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let d = receipt::tests::tmp_home();
         running_agent("sbx-claim");
         let sent = RefCell::new(Vec::new());
@@ -2326,7 +2345,12 @@ mod tests {
         }));
         assert_eq!(*claimed_in_send.borrow(), Some(N));
         // The second caller (a relay pass on the same turn) finds it claimed: no mail.
-        rt.block_on(wake_for_lost_link_with("sbx-claim", N, true, keep(&sent, false)));
+        rt.block_on(wake_for_lost_link_with(
+            "sbx-claim",
+            N,
+            true,
+            keep(&sent, false),
+        ));
         assert_eq!(sent.borrow().len(), 1);
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -2334,7 +2358,9 @@ mod tests {
     #[test]
     fn a_lost_link_turn_is_woken_three_times_in_a_row_then_root_is_told_once_and_a_working_turn_starts_over(
     ) {
-        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = receipt::tests::ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let d = receipt::tests::tmp_home();
         running_agent("sbx-cap");
         let sent = RefCell::new(Vec::new());
@@ -2421,10 +2447,20 @@ mod tests {
     fn a_lost_link_turn_is_held_for_the_hold_window_and_then_left_to_idle_stop() {
         let ts = errored("Connection error.").session.unwrap().ts;
         let inside = ts + LOST_LINK_HOLD - 1;
-        let u = judge_use(&fresh_at(errored("Connection error."), inside), inside, 900, |h| h.pid != 0);
+        let u = judge_use(
+            &fresh_at(errored("Connection error."), inside),
+            inside,
+            900,
+            |h| h.pid != 0,
+        );
         assert!(!u.idle, "{u:?}");
         let after = ts + LOST_LINK_HOLD;
-        let u = judge_use(&fresh_at(errored("Connection error."), after), after, 900, |h| h.pid != 0);
+        let u = judge_use(
+            &fresh_at(errored("Connection error."), after),
+            after,
+            900,
+            |h| h.pid != 0,
+        );
         assert!(u.idle, "{u:?}");
     }
 }
