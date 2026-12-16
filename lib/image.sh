@@ -928,8 +928,9 @@ _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
       _image_mark_put "$mark" '.said = true' || true
     elif [ "$code" = "$IMAGE_NO_ROOM_EXIT" ]; then
       # It found no room when it started (the disk filled after this tick checked
-      # it): not an attempt, so the next tick plans it again.
-      rm -f -- "$mark"
+      # it): not an attempt, so the next tick plans it again. Only what made it a
+      # started rebuild goes; the notes the mark holds (said once) stay.
+      _image_mark_put "$mark" 'del(.tag, .commit, .landed, .seen, .log, .exit, .said)' || true
     elif [ -n "$code" ]; then
       printf 'image: %s %s: the rebuild as %s ended (exit %s) and it is not current: %s - current stays %s (its log: %s)\n' \
         "$p" "$v" "$tag" "$code" "$(grep -v '^$' "$(jq -r '.log // ""' <<<"$m")" 2>/dev/null | tail -n 1)" "$cur" "$(jq -r '.log // ""' <<<"$m")"
@@ -1153,13 +1154,16 @@ _image_build() {
   fi
 
   # THE ROOM CHECK, before the build slot is taken: a build that would leave the
-  # disk below the floor is not started. The current image stays in use, and a
-  # later run builds it.
-  if ! room="$(_image_room "$rec")"; then
-    kept="no image is current yet"
-    [ -z "$(jq -r '.current.digest // empty' <<<"$rec")" ] || kept="current stays $(_image_short "$(jq -c .current <<<"$rec")")"
-    printf 'cel image: %s %s not built - %s; %s, a later run builds it\n' "$product" "$variant" "$room" "$kept"
-    return "$IMAGE_NO_ROOM_EXIT"
+  # disk below the floor is not started, and the current image stays in use (a
+  # later run builds it). With both layers present nothing is built, only the
+  # candidate's smoke test and promotion, which add almost no disk: no check then.
+  if [ "$tools_ok" = 0 ] || [ "$deps_ok" = 0 ]; then
+    if ! room="$(_image_room "$rec")"; then
+      kept="no image is current yet"
+      [ -z "$(jq -r '.current.digest // empty' <<<"$rec")" ] || kept="current stays $(_image_short "$(jq -c .current <<<"$rec")")"
+      printf 'cel image: %s %s not built - %s; %s, a later run builds it\n' "$product" "$variant" "$room" "$kept"
+      return "$IMAGE_NO_ROOM_EXIT"
+    fi
   fi
   printf 'cel image: %s %s - taking the box build slot\n' "$product" "$variant"
   CEL_BUILD_SLOT_LABEL="image $product $variant" cmd_build_slot -- _image_build_layers

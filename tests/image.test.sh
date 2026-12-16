@@ -422,6 +422,27 @@ test_image_build_floor_is_whole_gib_and_holds_exactly_at_its_edge() {
   assert_contains "$IM_OUT" "it is current now" || return 1
 }
 
+# BOTH LAYERS PRESENT, THE BUILD ONLY PROMOTES A CANDIDATE: that adds almost no
+# disk, so no room is needed for it. A built candidate whose smoke test now passes
+# is promoted even below the floor, and no layer is built again.
+test_image_build_that_only_promotes_a_built_candidate_goes_ahead_below_the_floor() {
+  _im_fixture
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local cur; cur="$(_im_rec | jq -r .current.tag)"
+  _im_bump candidate
+  printf 'install\nerror: the candidate fails its smoke test\n' >"$T/smoke-fail"
+  _im fixture
+  assert_contains "$IM_OUT" "failed the smoke test" || { printf '%s\n' "$IM_OUT"; return 1; }
+  rm -f "$T/smoke-fail"
+  local builds; builds="$(_im_builds)"
+  IM_FLOOR=1000000 _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "it is current now" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_builds)" "$builds" || { echo "the promotion built a layer again"; return 1; }
+  assert_eq "$(_im_rec | jq -r .previous.tag)" "$cur" || return 1
+}
+
 # The deps Dockerfile template is part of the tag: editing it is a new tag.
 test_image_dependencies_template_is_in_the_tag_hash() {
   _im_fixture
@@ -1129,6 +1150,28 @@ test_image_steward_build_that_finds_no_room_when_it_starts_is_not_a_failed_rebui
   _im_rebuilt || return 1
   _im_tick
   assert_contains "$IM_OUT" "is current - promoted" || { printf '%s\n' "$IM_OUT"; return 1; }
+}
+
+# A NO-ROOM START IS NOT AN ATTEMPT, AND THE NOTES ITS MARK HOLDS ARE KEPT: a fetch
+# that failed is said once, and a start that found no room does not say it again.
+test_image_steward_no_room_start_keeps_the_said_once_fetch_note() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_land serde
+  printf '%s\n' 1000000000000 10000000000 >"$T/free-seq"
+  IM_FLOOR=20 _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  assert_eq "$(cat "$XDG_DATA_HOME/cel/images/fixture/code.build.exit")" 75 || return 1
+  local mark="$XDG_DATA_HOME/cel/images/fixture/code.rebuild"
+  jq '.unfetched = true' "$mark" >"$mark.new" && mv -f "$mark.new" "$mark"
+  git -C "$T/ws/repos/fixture" remote set-url origin "$T/nowhere"
+  IM_FLOOR=20 IM_FREE=10000000000 _im_tick
+  case "$IM_OUT" in *"could not be fetched"*) echo "the said-once fetch note was said again: $IM_OUT"; return 1 ;; esac
+  assert_contains "$IM_OUT" "is not rebuilt now - " || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(jq -r .unfetched "$mark")" true || return 1
 }
 
 test_image_steward_never_undoes_a_rollback_of_a_hand_build() {
