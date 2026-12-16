@@ -149,7 +149,7 @@ const main = async () => {
     // ---- a second talk, and the page leaves for good (a link out of the app)
     await click(nav('Talk'));
     await start();
-    await click(`[...document.querySelectorAll('header.top a')].find((a) => a.textContent.trim() === 'Classic dashboard')`);
+    await click(`[...document.querySelectorAll('aside.rail a')].find((a) => a.textContent.trim() === 'Classic dashboard')`);
     out.left = await until(`location.pathname === '/classic'`);
     // the server heard the page's closing word: both talks are ended there
     let talks = [];

@@ -3721,7 +3721,8 @@ main a:not([data-slot]) {
 .backlog .chip-select[data-slot="select-trigger"] {
   min-height: 0;
   padding: 2px calc(var(--ui-spacing) * 3);
-  border: 1px solid var(--ui-border);
+  /* the input edge, not the faint border: a radio or select's box is what shows it is one (3:1) */
+  border: 1px solid var(--ui-input);
   border-radius: 999px;
   background: none;
   color: var(--ui-muted-foreground);
@@ -3730,7 +3731,9 @@ main a:not([data-slot]) {
 .backlog .chips [data-slot="segmented-control-item"][data-checked],
 .backlog .chip-select[data-slot="select-trigger"][data-popup-open] {
   border-color: var(--ui-foreground);
+  background: var(--ui-muted);
   color: var(--ui-foreground);
+  font-weight: 600;
 }
 .backlog .bl-search input {
   width: min(100%, 14rem);
