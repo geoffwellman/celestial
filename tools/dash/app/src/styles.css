@@ -1839,7 +1839,9 @@ td.meta {
   display: grid;
   gap: calc(var(--ui-spacing) * 2);
   padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  background: var(--panel);
   border: 1px solid var(--ui-border);
+  border-radius: 10px;
 }
 
 .shared h2 {
@@ -1885,7 +1887,7 @@ td.meta {
 
 .shared-agent table.small th,
 .shared-agent table.small td {
-  padding: 4px 8px;
+  padding: 6px 8px;
   font-size: 0.8125rem;
 }
 
@@ -1901,6 +1903,25 @@ td.meta {
 
 .shared-agent td .meta {
   white-space: normal;
+}
+
+.runs .ld {
+  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);
+  gap: 0;
+  margin-top: calc(var(--ui-spacing) * 4);
+}
+
+.runs .ld-list {
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.runs .ld-row {
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+}
+
+.runs .ld-detail {
+  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5);
 }
 
 .run-head > div {
