@@ -1232,9 +1232,8 @@ td.meta {
 }
 
 .backlog .banner {
-  padding: 2px 8px;
-  border: 1px solid var(--ui-border);
-  font-size: 0.8125rem;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
 }
 
 .backlog code {
@@ -1246,12 +1245,67 @@ td.meta {
   margin-top: calc(var(--ui-spacing) * 4);
 }
 
+.backlog .ld {
+  grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr);
+  gap: 0;
+}
+
+.backlog .ld-list {
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.backlog .ld-row {
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+}
+
+.backlog .ld-detail {
+  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5.5);
+}
+
+.backlog .bl-title-h {
+  font-size: 1.125rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.backlog [aria-labelledby="bl-criteria-h"] {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 3.5);
+  background: var(--panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+
+.backlog .bl-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+}
+
+.backlog .bl-search label {
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.backlog .bl-search input {
+  width: min(100%, 22rem);
+  padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2.5);
+  background: var(--panel);
+  color: var(--ui-foreground);
+  border: 1px solid var(--ui-input);
+  border-radius: 8px;
+  font: inherit;
+}
+
 .bl-status,
 .bl-review {
   display: inline-block;
-  padding: 0 6px;
-  border: 1px solid currentColor;
-  font-size: 0.75rem;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
@@ -1277,6 +1331,7 @@ td.meta {
 
 .bl-status[data-status="proposed"],
 .bl-status[data-status="dropped"] {
+  border-color: currentColor;
   border-style: dashed;
   color: var(--ui-muted-foreground);
 }
