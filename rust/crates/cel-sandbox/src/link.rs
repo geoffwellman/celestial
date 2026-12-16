@@ -201,7 +201,7 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
     set(id, st, "up", None);
     // A turn that died on the lost link is woken now, if its error was seen
     // already (relay.rs wakes it when it sees the error on a live link).
-    crate::agentlife::wake_for_lost_link(id);
+    crate::agentlife::wake_for_lost_link(id).await;
     let addr = proxy_addr();
     // Streams a second past which the sandbox is flooding the host (Opens).
     let limit: u32 = std::env::var("CEL_SANDBOX_LINK_OPENS_PER_SEC")

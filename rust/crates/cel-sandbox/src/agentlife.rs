@@ -39,10 +39,11 @@
 //!   is recorded.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::{Any, Info};
-use crate::receipt::{self, Hold, Receipt, Resume, Saved, State};
+use crate::receipt::{self, Hold, Receipt, Resume, Saved, SessionNote, State};
 use crate::{bail, boxconfig, paths, relay, util, Error, Result};
 
 /// The idle time when `sandbox.idle_stop_min` is not set (seconds).
@@ -1464,29 +1465,57 @@ pub fn lost_link_wake(r: &Receipt, link_up: bool) -> Option<u64> {
     due.then_some(s.seen_at)
 }
 
+/// A message the lost-link check sends: to the agent it wakes, or to root.
+pub struct Mail {
+    pub to: String,
+    pub ws: String,
+    pub msg: String,
+    pub fp: String,
+    pub kind: &'static str,
+}
+
+/// Sends a [`Mail`] by the host's `cel inbox`.
+pub async fn send_mail(m: Mail) -> Result<()> {
+    tell_kind(&m.to, &m.ws, &m.msg, &m.fp, m.kind)
+}
+
 /// Wakes the agent whose turn died on the lost link, once for that turn, while
 /// its link is up. Called when the link comes up (link.rs) and when the relay
-/// first sees the turn's error (relay.rs), so whichever of the two comes second
+/// sees the turn (relay.rs, [`note_turn`]), so whichever of the two comes second
 /// does it. The wake is mail that the relay carries down and the agent's inbox
 /// wake delivers, which carries the turn on. A turn that ended some other way
 /// is never woken.
-pub fn wake_for_lost_link(id: &str) {
+pub async fn wake_for_lost_link(id: &str) {
+    wake_for_lost_link_with(id, crate::link::is_up(id), send_mail).await;
+}
+
+/// [`wake_for_lost_link`], with whether the link is up and the sender given.
+pub async fn wake_for_lost_link_with<F, Fut>(id: &str, link_up: bool, send: F)
+where
+    F: FnOnce(Mail) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
     let Ok(r) = receipt::load(id) else {
         return;
     };
-    let Some(seen) = lost_link_wake(&r, crate::link::is_up(id)) else {
+    let Some(seen) = lost_link_wake(&r, link_up) else {
         return;
     };
-    let (Some(s), Some(to)) = (r.session.as_ref(), r.agent.as_deref()) else {
+    let (Some(s), Some(to)) = (r.session.as_ref(), r.agent.clone()) else {
         return;
     };
     let said = s.error.as_deref().unwrap_or_default();
-    let msg = format!(
-        "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
-        util::rfc3339_of(s.ts)
-    );
-    let fp = format!("sandbox-lost-link-wake-{id}-{seen}");
-    match tell_kind(to, &r.workspace, &msg, &fp, "status") {
+    let mail = Mail {
+        to,
+        ws: r.workspace.clone(),
+        msg: format!(
+            "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
+            util::rfc3339_of(s.ts)
+        ),
+        fp: format!("sandbox-lost-link-wake-{id}-{seen}"),
+        kind: "status",
+    };
+    match send(mail).await {
         Ok(()) => {
             let _ = receipt::update(id, |x| {
                 x.life.error_wake_for = seen;
@@ -1497,6 +1526,37 @@ pub fn wake_for_lost_link(id: &str) {
             "cel sandbox-lifecycle: {id}: its agent was not woken after the lost link: {e}"
         ),
     }
+}
+
+/// One pass's word on an agent sandbox's turn: `note` is what its runtime
+/// reports now. A turn this host has not recorded yet is kept, seen at `now`,
+/// and a lost-link turn is woken for then.
+pub async fn note_turn<F, Fut>(
+    id: &str,
+    note: Option<SessionNote>,
+    now: u64,
+    link_up: bool,
+    send: F,
+) -> Result<()>
+where
+    F: FnOnce(Mail) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let Some(note) = note else {
+        return Ok(());
+    };
+    if receipt::load(id)?.session.is_some_and(|old| old.same_turn(&note)) {
+        return Ok(());
+    }
+    receipt::update(id, |x| {
+        x.session = Some(SessionNote {
+            seen_at: now,
+            ..note
+        });
+        Ok(())
+    })?;
+    wake_for_lost_link_with(id, link_up, send).await;
+    Ok(())
 }
 
 /// Mail waits for an agent the owner stopped: root is told how the owner
