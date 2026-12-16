@@ -70,10 +70,25 @@ pub fn raw() -> Raw {
 
 /// stdout's terminal size, when it is a terminal.
 pub fn size() -> Option<Size> {
+    size_of(1)
+}
+
+/// The size of the terminal `fd` is, when it is one.
+pub fn size_of(fd: c_int) -> Option<Size> {
     let mut s = Size::default();
     // SAFETY: TIOCGWINSZ writes one `struct winsize`.
-    let rc = unsafe { ioctl(1, TIOCGWINSZ, &mut s as *mut Size) };
+    let rc = unsafe { ioctl(fd, TIOCGWINSZ, &mut s as *mut Size) };
     (rc == 0 && s.rows > 0 && s.cols > 0).then_some(s)
+}
+
+/// Copies the terminal settings of `from` onto `to`; nothing when `from` is not a terminal.
+pub fn copy_settings(from: c_int, to: c_int) {
+    let mut t = Termios([0; 16]);
+    // SAFETY: `t` is at least as large as the C struct.
+    if unsafe { tcgetattr(from, &mut t) } == 0 {
+        // SAFETY: a termios read from `from`.
+        unsafe { tcsetattr(to, TCSANOW, &t) };
+    }
 }
 
 /// What the sandbox's program writes reaches this terminal byte for byte,

@@ -208,6 +208,112 @@ test_sandbox_run_the_memory_restart_runs_the_line_of_a_running_sandbox() {
   _srun_down
 }
 
+# THE STANDING WINDOW WAITS WHEN ITS SANDBOX STOPS, AND IS ATTACHED AGAIN WHEN
+# IT RUNS - THE WINDOW NEVER RESUMES IT: the attach ends (its process ends, as a
+# provider's stop ends it), the window stays up and waits on the receipt, the
+# lane stays on the agent list while it waits, and the owner's resume brings it back.
+# The attach a window runs is its terminal's stand-in (the fake tmux's `sleep 300`), below it in the tree.
+_win_attach_pids() { # <window pid> -> the pids of the attach, wherever the window's launch put it
+  local c
+  for c in $(ps -o pid= --ppid "$1"); do
+    ps -o args= -p "$c" | grep -qx 'sleep 300' && echo "$c"
+    _win_attach_pids "$c"
+  done
+}
+_win_stop() { # <window pid>: its attach ends, then the window itself
+  local p
+  for p in $(_win_attach_pids "$1"); do kill "$p" 2>/dev/null; done
+  kill "$1" 2>/dev/null
+}
+test_sandbox_run_a_standing_window_waits_while_its_sandbox_is_stopped_and_attaches_again() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out id rec pid n p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  n="$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")"
+  "$CEL_ROOT/bin/cel" sandbox stop "$id" >/dev/null || { _srun_down; return 1; }
+  # The attach ends with its sandbox's stop.
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  sleep 3
+  _rex_live "$rec" || { echo "the window ended with its sandbox's stop"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")" "$n" || { echo "the window attached to a stopped sandbox"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" stopped || { _srun_down; return 1; }
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "the window resumed its sandbox"; _srun_down; return 1; }
+  # The lane is still on the agent list while its window waits.
+  rex_agent_list | jq -e '[.result.agents[].name] | index("widget-orch") != null' >/dev/null \
+    || { echo "the lane left the agent list while its window waits"; _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox resume "$id" >/dev/null || { _srun_down; return 1; }
+  _until "[ \$(grep -c '^attach-session' '$TMUX_FAKE_DIR/tmux.log') -gt $n ]" || { echo "the window did not attach again"; _srun_down; return 1; }
+  _rex_live "$rec" || { echo "the window is gone"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$RT/fake/calls.log")" 1 || { echo "the window resumed its sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# AN ATTACH THAT ENDS WHILE ITS SANDBOX RUNS (a dropped connection) IS ATTACHED
+# AGAIN, AFTER A BOUNDED WAIT, AND THE WINDOW STAYS.
+test_sandbox_run_a_standing_window_attaches_again_when_its_attach_drops_while_running() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out rec pid n p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  n="$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")"
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  _until "[ \$(grep -c '^attach-session' '$TMUX_FAKE_DIR/tmux.log') -gt $n ]" || { echo "the window did not attach again"; _srun_down; return 1; }
+  _rex_live "$rec" || { echo "the window ended"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A WINDOW WHOSE SANDBOX IS DESTROYED ENDS, WITH ITS LINE SAYING SO.
+test_sandbox_run_a_standing_window_ends_when_its_sandbox_is_destroyed() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out id rec pid p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox destroy "$id" --discard >/dev/null 2>&1 || { echo "destroy failed"; _srun_down; return 1; }
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  _until "! _rex_live '$rec'" || { echo "the window did not end with its destroyed sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# TYPING IN THE WINDOW IS USE: bytes on its stdin stamp the sandbox's
+# last_active_at (once per 30 seconds); an open window nobody types in is not.
+test_sandbox_run_typing_in_a_standing_window_is_use_and_an_idle_one_is_not() {
+  _srun_setup || return 1
+  local out id before after wpid
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  # An open window with nothing typed in: no stamp.
+  { sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 2
+  before="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  sleep 3
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  assert_eq "$after" "$before" || { echo "an untouched window counted as use"; _srun_down; return 1; }
+  # Typed in: a stamp.
+  { sleep 2; printf x; sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 1
+  before="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  sleep 4
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  [ "$after" -gt "$before" ] || { echo "typing did not count as use ($before -> $after)"; _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_reconnect_raises_caps_never_lowers_them_and_keeps_the_token() {
   _srun_setup || return 1
   local out id rec sha

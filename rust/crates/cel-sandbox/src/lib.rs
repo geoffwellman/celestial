@@ -42,5 +42,6 @@ pub mod spend;
 pub mod terminfo;
 pub mod tty;
 pub mod util;
+pub mod window;
 
 pub use error::{Error, Result};

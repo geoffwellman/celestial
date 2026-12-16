@@ -150,10 +150,12 @@ test_sandbox_life_a_long_exec_or_an_attached_client_blocks_the_idle_stop() {
   _lc_down
 }
 
-# The window's terminal, as a stand-in: it runs until its keep file goes.
+# The window's terminal, as a stand-in: it runs until its keep file goes. A window
+# whose terminal ends while its sandbox runs attaches again, so the window itself
+# is ended here, as its owner would end it.
 _window_end() { # <window pid>
   rm -f "$T/keep"
-  [ -z "$1" ] || wait "$1" 2>/dev/null || true
+  [ -z "$1" ] || { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null || true; }
 }
 
 test_sandbox_life_a_lane_at_its_prompt_with_its_window_open_idle_stops() {
