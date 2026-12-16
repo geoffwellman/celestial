@@ -269,7 +269,11 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .inboxCount)" "4"
   # Home's card rows: one line each, cut with an ellipsis, the whole text in the title
   assert_eq "$(j '.homeRows.rows > 0')" "true"
-  assert_eq "$(j -c '.homeRows | [.multiline, .uncut, .untitled]')" "[0,0,0]"
+  assert_eq "$(j -c '.homeRows | [.multiline, .uncut, .untitled, .metas > 0, .hiddenMeta]')" "[0,0,0,true,0]"
+  # Needs you: a long title runs to a second line and never a third
+  assert_eq "$(j -c '.homeRows | [.needs > 0, .needsTwo > 0, .needsOverTwo]')" "[true,true,0]"
+  # and on a phone (360 wide) each row's status is still on screen beside a long title, nothing scrolls sideways
+  assert_eq "$(j -c '.homePhone | [.loaded, .rows > 0, .hidden, .sideways]')" '[true,true,[],false]'
   [ "$(j .light)" != "$(j .dark)" ] || { echo "dark scheme painted the light background"; _da_down; return 1; }
   assert_eq "$(j .backlogH1)" "Backlog"
   assert_eq "$(j .backlogCurrent)" "Backlog 4"

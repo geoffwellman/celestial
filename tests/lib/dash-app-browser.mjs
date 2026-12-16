@@ -76,12 +76,19 @@ const main = async () => {
     out.table = await ev(`document.querySelectorAll('main table').length`);
     out.current = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
     out.inboxCount = await ev(`[...document.querySelectorAll('[aria-label=Screens] a')].find((a) => a.textContent.startsWith('Inbox')).querySelector('.count').textContent`);
-    // Home's card rows are one line each: no row's first line is taller than a line, each is cut with an ellipsis, and its whole text is its title
-    out.homeRows = await ev(`(() => { const els = [...document.querySelectorAll('.home-card .rows > li > :first-child:not([data-slot=button])')];
+    // Home's card rows are one line each - Needs you's titles up to two, clamped - each title cut with an ellipsis, and its
+    // whole text is its title; the status beside it is on screen (never squeezed to nothing) and has its own whole text as its title
+    out.homeRows = await ev(`(() => { const all = [...document.querySelectorAll('.home-card .rows > li > :first-child:not([data-slot=button])')];
+      const els = all.filter((el) => !el.parentElement.classList.contains('two-line'));
+      const twos = all.filter((el) => el.parentElement.classList.contains('two-line'));
+      const metas = [...document.querySelectorAll('.home-card .rows > li > .meta')];
+      const lines = (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight === 'normal' ? 1.2 * parseFloat(getComputedStyle(el).fontSize) : getComputedStyle(el).lineHeight);
       const oneLine = (el) => el.getBoundingClientRect().height <= 1.8 * parseFloat(getComputedStyle(el).fontSize);
       const cut = (el) => getComputedStyle(el).whiteSpace === 'nowrap' && getComputedStyle(el).textOverflow === 'ellipsis';
       return { rows: els.length, multiline: els.filter((el) => !oneLine(el)).length, uncut: els.filter((el) => !cut(el)).length,
-        untitled: els.filter((el) => el.title.trim() !== el.textContent.trim()).length }; })()`);
+        untitled: [...all, ...metas].filter((el) => el.title.trim() !== el.textContent.trim()).length,
+        metas: metas.length, hiddenMeta: metas.filter((m) => m.getBoundingClientRect().width < Math.min(m.scrollWidth, 40)).length,
+        needs: twos.length, needsOverTwo: twos.filter((el) => lines(el) > 2.2).length, needsTwo: twos.filter((el) => lines(el) > 1.5).length }; })()`);
     for (const scheme of ['light', 'dark']) {
       await ev(`document.documentElement.dataset.scheme = '${scheme}'`);
       await sleep(300);
@@ -269,6 +276,20 @@ const main = async () => {
     await shot('app-run-1280.png');
     await send('Emulation.clearDeviceMetricsOverride');
     out.runs = runs;
+    // Home on a phone (360 wide): a row's status beside a long title is cut, never squeezed to nothing - the age and
+    // workspace a Needs you row carries stay on screen, where no hover title can be reached
+    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+    await send('Page.navigate', { url: base + '/' });
+    const phoneRows = `document.querySelectorAll('.home-card .rows > li')`;
+    const phone = { loaded: await until(`[...${phoneRows}].some((li) => li.querySelector(':scope > .meta'))`) };
+    await sleep(300);
+    Object.assign(phone, await ev(`(() => { const rows = [...${phoneRows}].filter((li) => li.querySelector(':scope > .meta'));
+      const shown = (m) => m.getBoundingClientRect().width >= Math.min(m.scrollWidth, 40);
+      return { rows: rows.length, hidden: rows.filter((li) => !shown(li.querySelector(':scope > .meta'))).map((li) => li.textContent.slice(0, 60)),
+        sideways: document.scrollingElement.scrollWidth > document.scrollingElement.clientWidth }; })()`));
+    await shot('app-home-360.png');
+    await send('Emulation.clearDeviceMetricsOverride');
+    out.homePhone = phone;
     // an old room bookmark on / opens that room on the classic page
     const appErrors = [...out.errors];
     // typed over the open app (a hash change, no reload)

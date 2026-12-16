@@ -371,7 +371,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           />
         )}
         {empty.length > 0 && (
-          <p className="empty">{`${plural(empty.length, "product")} with no ${status} items: ${empty.map((p) => p.name).join(", ")}.`}</p>
+          <p className="empty">{`${plural(empty.length, "product")} with no ${status} items: ${empty.map((p) => `${p.name}${ws === "all" ? ` (${p.ws})` : ""}`).join(", ")}.`}</p>
         )}
       </>
     )

@@ -79,6 +79,15 @@ function setOff(row: CallRecord | null) {
   return top ? { file: "", what: top.detail || top.signal, why: "", others } : null
 }
 
+// The card's one line of what changed: the first sentence of the "What changed:" paragraph the checkpoint writes into the
+// card (tools/checkpoint/labels.py), else the card's first paragraph. The whole text is in More.
+export function whatChanged(text: string): { label: boolean; line: string } {
+  const para = text.split(/\n\s*\n/).find((p) => p.startsWith("What changed:"))
+  if (!para) return { label: false, line: text.split(/\n\s*\n/)[0] ?? "" }
+  const body = para.slice("What changed:".length).trim()
+  return { label: true, line: /^.*?[.!?](?=\s|$)/s.exec(body)?.[0] ?? body }
+}
+
 export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: DecisionsState }) {
   const [closed, setClosed] = useState<Record<string, true>>({})
   const [said, setSaid] = useState("")
@@ -147,7 +156,12 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
             const locked = it.d.answerable === false
             // every touch of the call's floors, and the line each one-line summary shows in full
             const touches = (it.row?.evidence.floors ?? []).flatMap((f) => (f.evidence ?? []).map((e) => ({ floor: f.title || f.case, file: e.file, what: e.what })))
+            // no floor named a file: what the score found, each point
+            const points = touches.length ? [] : (it.row?.evidence.points ?? []).map((p) => p.detail || p.signal).filter(Boolean)
             const setTitle = set ? `${set.why ? `${set.why} - ` : ""}${set.file ? `${set.file} - ` : ""}${set.what}` : ""
+            const full = it.d.happened || it.d.context || ""
+            const what = whatChanged(full)
+            const more = !!full || (!!set && set.others.length > 0) || touches.length > 0 || points.length > 0 || it.media.length > 0
             return (
               <li key={it.key} className="ck-need" aria-label={it.ref}>
                 <h3>
@@ -163,9 +177,10 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
-                {(it.d.happened || it.d.context) && (
-                  <p className="ck-explain ck-line" title={it.d.happened || it.d.context || ""}>
-                    <Linked text={it.d.happened || it.d.context || ""} />
+                {what.line && (
+                  <p className="ck-what ck-line" title={what.line}>
+                    {what.label && <b>What changed: </b>}
+                    {what.line}
                   </p>
                 )}
                 {set && (
@@ -207,6 +222,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     )
                   })}
                 </div>
+                {more && (
                 <Collapsible>
                   <CollapsibleTrigger className="ck-more">More</CollapsibleTrigger>
                   <CollapsiblePanel className="ck-more-panel">
@@ -222,6 +238,13 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                           <li key={n}>
                             <b>{t.floor}</b> <code>{t.file}</code> - {t.what}
                           </li>
+                        ))}
+                      </ul>
+                    )}
+                    {points.length > 0 && (
+                      <ul className="ck-touches" aria-label="What the score found">
+                        {points.map((p, n) => (
+                          <li key={n}>{p}</li>
                         ))}
                       </ul>
                     )}
@@ -242,6 +265,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     )}
                   </CollapsiblePanel>
                 </Collapsible>
+                )}
               </li>
             )
           })}

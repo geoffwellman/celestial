@@ -3348,14 +3348,50 @@ main a:not([data-slot]) {
   white-space: nowrap;
 }
 
+/* the status beside it is cut first: it gives way far faster than the title, down to a few words' width, and only then
+   does the title shrink - so the title keeps the room, and the status never goes to nothing (a long title once squeezed
+   it away, and on a phone it has no hover title). At most 40% of the row, cut with an ellipsis */
 .home-card .rows > li > .meta {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 60%;
+  flex: 0 100 auto;
+  min-width: min(4.5em, 40%);
+  max-width: 40%;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Needs you: the title takes up to two lines beside its Answer button (clamped with an ellipsis - one line of a real ask
+   says nothing), the status (workspace, age) a small line of its own under it - a question he can't read is not one
+   he'll answer */
+.home-card .rows > li.two-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
+}
+.home-card .rows > li.two-line > :first-child {
+  grid-column: 1;
+  grid-row: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.home-card .rows > li.two-line > .meta {
+  grid-column: 1;
+  grid-row: 2;
+  max-width: none;
+  margin: 0;
+  display: block;
+  font-size: 0.85em;
+}
+.home-card .rows > li.two-line > [data-slot="button"] {
+  grid-column: 2;
+  grid-row: 1;
 }
 
 .home-card .rows .meta {

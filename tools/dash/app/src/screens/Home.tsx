@@ -46,10 +46,10 @@ const SHOWN = 5
 // One card: its heading, the link to the page it is about, and its rows. `more` says how many rows are not shown.
 function Card({ id, title, see, children, more }: { id: string; title: string; see?: { href: string; label: string }; children: ReactNode; more?: number }) {
   const rows = useRef<HTMLUListElement>(null)
-  // A row's first line is one line cut with an ellipsis (styles.css). Its whole text is its title, read from what the
-  // row draws, so the part cut off stays there for a pointer and for a screen reader.
+  // A row's title and the status beside it are each one line cut with an ellipsis (styles.css). Each one's whole text
+  // is its title, read from what the row draws, so the part cut off stays there for a pointer and for a screen reader.
   useLayoutEffect(() => {
-    for (const line of rows.current?.querySelectorAll<HTMLElement>(':scope > li > :first-child:not([data-slot="button"])') ?? []) line.title = line.textContent ?? ""
+    for (const line of rows.current?.querySelectorAll<HTMLElement>(':scope > li > :first-child:not([data-slot="button"]), :scope > li > .meta') ?? []) line.title = line.textContent ?? ""
   })
   return (
     <section className="card home-card" aria-labelledby={`${id}-h`}>
@@ -173,15 +173,15 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
             {cards.needs && (
               <Card id="home-needs" title="Needs you" see={{ href: hrefFor("/inbox", ws), label: `All ${waiting} in Inbox` }} more={Math.max(0, waiting - SHOWN)}>
                 {rows.slice(0, SHOWN).map((a) => (
-                  <li key={a.id}>
+                  <li key={a.id} className="two-line">
                     <span>
                       {a.urgent && <b className="urgent">Urgent </b>}
                       {a.title}
-                      <span className="meta">
-                        {a.workspace}
-                        {a.age_secs != null ? `, asked ${age(a.age_secs)}${a.age_secs < 90 ? "" : " ago"}` : ""}
-                      </span>
-                    </span>
+                    </span>{" "}
+                    <span className="meta">
+                      {a.workspace}
+                      {a.age_secs != null ? `, asked ${age(a.age_secs)}${a.age_secs < 90 ? "" : " ago"}` : ""}
+                    </span>{" "}
                     <Button render={<Link href={hrefFor("/inbox", ws, { card: a.id })} />}>
                       Answer<span className="vh">: {a.title}</span>
                     </Button>
@@ -210,7 +210,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                 {[
                   ...stuckPrs.map((p) => (
                     <li key={`pr/${p.ws}/${prRef(p)}`}>
-                      <PrLink ws={ws} p={p} show="stuck" />
+                      <PrLink ws={ws} p={p} show="stuck" />{" "}
                       <span className="meta">{p.mergeable === "CONFLICTING" ? "conflicts with its base" : "changes requested"}</span>
                     </li>
                   )),
@@ -218,7 +218,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     const href = productHref(ws, a, "agents")
                     return (
                       <li key={`agent/${a.name}`}>
-                        {href ? <Link href={href}>{a.name}</Link> : a.name}
+                        {href ? <Link href={href}>{a.name}</Link> : a.name}{" "}
                         <span className="meta">blocked</span>
                       </li>
                     )
@@ -227,7 +227,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     <li key={`run/${runKey(r)}`}>
                       <Link href={hrefFor("/runs", ws, { run: runKey(r) })}>
                         {r.product} run {r.id}
-                      </Link>
+                      </Link>{" "}
                       <span className="meta">{r.status}{r.said ? `, ${r.said}` : ""}</span>
                     </li>
                   )),
@@ -238,26 +238,20 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
               <Card id="home-risk" title="At risk" see={{ href: hrefFor("/accounts", ws), label: "Open Accounts" }}>
                 {riskLines.map((l) => (
                   <li key={l.key}>
-                    <span>
-                      {l.who}
-                      <span className="meta">{l.said}</span>
-                    </span>
+                    <span>{l.who}</span>{" "}
+                    <span className="meta">{l.said}</span>
                   </li>
                 ))}
                 {usage.map((u) => (
                   <li key={`${u.who}/${u.window}`}>
-                    <span>
-                      {u.who}
-                      <span className="meta">{u.window} on pace to run out before it resets</span>
-                    </span>
+                    <span>{u.who}</span>{" "}
+                    <span className="meta">{u.window} on pace to run out before it resets</span>
                   </li>
                 ))}
                 {pools.map((p) => (
                   <li key={`pool/${p.name}`}>
-                    <span>
-                      Pool {p.name}
-                      <span className="meta">has no usable account</span>
-                    </span>
+                    <span>Pool {p.name}</span>{" "}
+                    <span className="meta">has no usable account</span>
                   </li>
                 ))}
                 {risk > 0 && (
@@ -274,7 +268,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     <li key={`run/${runKey(r)}`}>
                       <Link href={hrefFor("/runs", ws, { run: runKey(r) })}>
                         {r.product} run {r.id}
-                      </Link>
+                      </Link>{" "}
                       <span className="meta">{r.said}</span>
                     </li>
                   )),
@@ -282,7 +276,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     const href = productHref(ws, a, "agents")
                     return (
                       <li key={`agent/${a.name}`}>
-                        {href ? <Link href={href}>{a.name}</Link> : a.name}
+                        {href ? <Link href={href}>{a.name}</Link> : a.name}{" "}
                         <span className="meta">working{a.branch ? ` on ${a.branch}` : ""}</span>
                       </li>
                     )
@@ -298,10 +292,10 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     <li key={`${i.ts}/${n}`}>
                       <span>
                         {to ? to.external ? <a href={to.href} target="_blank" rel="noreferrer">{i.text}</a> : <Link href={to.href}>{i.text}</Link> : i.text}
-                        <span className="meta">
-                          {KIND_LABEL[i.kind] ?? i.kind}, {ago(i.ts)}
-                          {Date.now() - new Date(i.ts).getTime() < 90_000 ? "" : " ago"}
-                        </span>
+                      </span>{" "}
+                      <span className="meta">
+                        {KIND_LABEL[i.kind] ?? i.kind}, {ago(i.ts)}
+                        {Date.now() - new Date(i.ts).getTime() < 90_000 ? "" : " ago"}
                       </span>
                     </li>
                   )

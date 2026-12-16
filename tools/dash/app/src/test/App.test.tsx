@@ -72,7 +72,7 @@ test("home shows only the cards that have something in them, each with its rows"
 
   const risk = card("At risk")
   // one line per thing at risk: the account's healthy 5-hour window and its plan renewal stay on Accounts
-  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["one@example.invalidWeek on pace for 130%", "3 risk calls to check"])
+  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["one@example.invalid Week on pace for 130%", "3 risk calls to check"])
   expect(risk).toHaveTextContent("3 risk calls to check")
 
   const running = card("Running now")
@@ -172,10 +172,10 @@ test("At risk names each risk in one line: a window on pace or used up with its 
   render(<App />)
   const risk = await screen.findByRole("region", { name: "At risk" }, { timeout: 3000 })
   expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-    `g@example.invalidWeek on pace for 150% - resets ${resetAt(resets)}`,
-    "credits@example.invalidExtra usage used up",
-    "gone@example.invalidneeds logging in again",
-    "odd@example.invalidcould not be read: the API timed out",
+    `g@example.invalid Week on pace for 150% - resets ${resetAt(resets)}`,
+    "credits@example.invalid Extra usage used up",
+    "gone@example.invalid needs logging in again",
+    "odd@example.invalid could not be read: the API timed out",
   ])
   expect(risk).not.toHaveTextContent("plan renewal")
 })
