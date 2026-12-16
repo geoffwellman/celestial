@@ -189,7 +189,8 @@ pub fn judge_use(r: &Receipt, now: u64, idle_secs: u64, alive: impl Fn(&Hold) ->
         && now.saturating_sub(r.relayed_at) <= HEARTBEAT_STALE;
     let status = r.session.as_ref().map(|s| s.agent_status.as_str());
     let turn = heartbeat && matches!(status, Some("working" | "blocked"));
-    let in_use = held.is_some() || quiet < window || turn;
+    let owed = lost_link_owed(r, now);
+    let in_use = held.is_some() || quiet < window || turn || owed;
     let why = if idle_secs == 0 {
         "the idle stop is off (sandbox.idle_stop_min 0)".to_string()
     } else if let Some(k) = held {
@@ -198,7 +199,9 @@ pub fn judge_use(r: &Receipt, now: u64, idle_secs: u64, alive: impl Fn(&Hold) ->
         format!("used {} s ago", quiet)
     } else if !heartbeat {
         "no current heartbeat from its runtime".to_string()
-    } else if status != Some("idle") {
+    } else if owed {
+        "a lost model link's turn is owed its wake".to_string()
+    } else if !matches!(status, Some("idle" | "error")) {
         format!(
             "its runtime is {}",
             status.unwrap_or("not reporting its turn")
@@ -1463,6 +1466,11 @@ fn lost_link_dwell() -> u64 {
         .unwrap_or(LOST_LINK_DWELL)
 }
 
+/// How long a lost-link turn holds its sandbox running for its wake, counted
+/// from the turn's end: the link can come back within it. Past it the turn is
+/// left like any other, and its sandbox idle-stops.
+pub const LOST_LINK_HOLD: u64 = 30 * 60;
+
 /// Wakes in a row for lost-link turns, with no working turn between: once this
 /// many have been sent, the next such turn is not woken; root is told once.
 pub const LOST_LINK_WAKES_MAX: u32 = 3;
@@ -1475,25 +1483,45 @@ pub enum Due {
     Tell,
 }
 
-/// The `seen_at` of the error turn that is due, and what is due for it: an
-/// agent sandbox that is running and not owner-stopped, whose turn ended on a
-/// lost connection, first seen by this host, not yet dealt with, and that has
-/// stood for the dwell at `now`. The error may be seen before the link came back
-/// or after it: the wake is due once the link is up either way. None when
-/// nothing is due.
-pub fn lost_link_due(r: &Receipt, now: u64, link_up: bool) -> Option<(u64, Due)> {
+/// The `seen_at` of the error turn of a running agent sandbox, not owner-stopped,
+/// whose turn ended on a lost connection this host has seen. None otherwise.
+pub fn lost_link_turn(r: &Receipt) -> Option<u64> {
     if !is_agent(r) || r.state != State::Running || owner_stopped(r) {
         return None;
     }
     let s = r.session.as_ref()?;
     let lost = s.agent_status == "error" && s.error.as_deref().is_some_and(is_connection_error);
+    (lost && s.seen_at > 0).then_some(s.seen_at)
+}
+
+/// Is a lost-link turn's wake still owed, so its sandbox stays running for the
+/// link to bring it back: the turn is not yet woken for, root has not yet been
+/// told of the capped run, and the hold has not run out. Past the hold the turn
+/// is left like any other.
+pub fn lost_link_owed(r: &Receipt, now: u64) -> bool {
+    let (Some(seen), Some(s)) = (lost_link_turn(r), r.session.as_ref()) else {
+        return false;
+    };
+    r.life.error_wake_for != seen
+        && r.life.error_wakes <= LOST_LINK_WAKES_MAX
+        && now < s.ts.saturating_add(LOST_LINK_HOLD)
+}
+
+/// The `seen_at` of the error turn that is due, and what is due for it: a turn
+/// lost_link_turn names that has stood for the dwell at `now` and is not dealt
+/// with yet. The wake is due once the link is up; root's one word is due once
+/// the wakes in a row are spent, whether the link is up or not. None when
+/// nothing is due.
+pub fn lost_link_due(r: &Receipt, now: u64, link_up: bool) -> Option<(u64, Due)> {
+    let seen = lost_link_turn(r)?;
+    let s = r.session.as_ref()?;
     let stood = now >= s.ts.saturating_add(lost_link_dwell());
-    if !(lost && stood && s.seen_at > 0 && r.life.error_wake_for != s.seen_at) {
+    if !(stood && r.life.error_wake_for != seen) {
         return None;
     }
     match r.life.error_wakes {
-        n if n < LOST_LINK_WAKES_MAX => link_up.then_some((s.seen_at, Due::Wake)),
-        LOST_LINK_WAKES_MAX => Some((s.seen_at, Due::Tell)),
+        n if n < LOST_LINK_WAKES_MAX => link_up.then_some((seen, Due::Wake)),
+        LOST_LINK_WAKES_MAX => Some((seen, Due::Tell)),
         _ => None,
     }
 }
@@ -2349,5 +2377,54 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// `r` with its heartbeat and relay fresh at `now`, and its last model use long ago.
+    fn fresh_at(mut r: Receipt, now: u64) -> Receipt {
+        r.wake.as_mut().unwrap().seen_at = now - 30;
+        r.relayed_at = now - 30;
+        r.last_active_at = now - 1200;
+        r
+    }
+
+    #[test]
+    fn an_error_turn_idle_stops_after_the_idle_window_like_any_other_turn() {
+        // A turn that ended on something other than the lost link, or whose
+        // wake is spent, is at its prompt: it idle-stops.
+        assert!(verdict(&errored("401 invalid api key")).idle);
+        let mut spent = errored("Connection error.");
+        spent.life.error_wake_for = N;
+        assert!(verdict(&spent).idle);
+    }
+
+    #[test]
+    fn a_lost_link_turn_is_held_until_its_wake_is_spent_or_capped() {
+        // Its wake is still owed: the sandbox stays running for the link to bring it back.
+        let owed = errored("Connection error.");
+        let u = verdict(&owed);
+        assert!(!u.idle && u.in_use && u.why.contains("wake"), "{u:?}");
+        // Woken for that turn: at its prompt, it idle-stops.
+        let mut woke = errored("Connection error.");
+        woke.life.error_wake_for = N;
+        assert!(verdict(&woke).idle);
+        // Root is still to be told once for the capped turn: held until then.
+        let mut capping = errored("Connection error.");
+        capping.life.error_wakes = LOST_LINK_WAKES_MAX;
+        assert!(!verdict(&capping).idle);
+        // Root has been told: nothing is owed, and it idle-stops.
+        let mut capped = errored("Connection error.");
+        capped.life.error_wakes = LOST_LINK_WAKES_MAX + 1;
+        assert!(verdict(&capped).idle);
+    }
+
+    #[test]
+    fn a_lost_link_turn_is_held_for_the_hold_window_and_then_left_to_idle_stop() {
+        let ts = errored("Connection error.").session.unwrap().ts;
+        let inside = ts + LOST_LINK_HOLD - 1;
+        let u = judge_use(&fresh_at(errored("Connection error."), inside), inside, 900, |h| h.pid != 0);
+        assert!(!u.idle, "{u:?}");
+        let after = ts + LOST_LINK_HOLD;
+        let u = judge_use(&fresh_at(errored("Connection error."), after), after, 900, |h| h.pid != 0);
+        assert!(u.idle, "{u:?}");
     }
 }
