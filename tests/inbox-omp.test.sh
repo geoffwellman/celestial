@@ -938,3 +938,40 @@ test_omp_inbox_hook_in_a_sandbox_reports_a_turn_that_ended_on_an_error() {
   assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" idle || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
   rm -rf "$SBX"
 }
+
+# A RETRIED TURN: pi retries a failed attempt by itself, and the retry starts with
+# agent_start, not before_agent_start. The retry must show working, never the error
+# it is retrying, so a relay never reads a turn that is being carried on as dead.
+_omp_sandbox_fire() { # <event> <payload JSON> - one pi event, as the hook gets it
+  _omp_sandbox_env HOOK="$SBX/state/hooks/inbox.omp.ts" EVENT="$1" PAYLOAD="$2" node --no-warnings - <<'JS'
+(async () => {
+  const handlers = {};
+  const pi = { on: (ev, fn) => { (handlers[ev] ||= []).push(fn); }, sendMessage: () => {}, sendUserMessage: () => {} };
+  const ctx = {
+    cwd: process.env.CEL_ROOT, hasUI: false, isIdle: () => true,
+    ui: { notify: () => {}, getEditorText: () => '', setEditorText: () => {} },
+    sessionManager: { getSessionFile: () => '' },
+  };
+  const fire = async (ev, e) => { for (const fn of handlers[ev] || []) await fn({ type: ev, ...e }, ctx); };
+  const mod = await import(process.env.HOOK);
+  mod.default(pi);
+  await fire(process.env.EVENT, JSON.parse(process.env.PAYLOAD));
+  await fire('session_shutdown', {});
+  process.exit(0);
+})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
+JS
+}
+test_omp_inbox_hook_in_a_sandbox_shows_a_retried_turn_as_working() {
+  command -v node >/dev/null || return 0
+  _omp_sandbox
+  _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
+  _omp_sandbox_fire agent_end '{"messages":[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"error","errorMessage":"Connection error.","content":[]}]}' \
+    || { echo "the hook failed on the error"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" error || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
+  _omp_sandbox_fire agent_start '{}' || { echo "the hook failed on the retry"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" working || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
+  _omp_sandbox_fire agent_end '{"messages":[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"stop","content":[]}]}' \
+    || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .agent_status "$SBX/state/session.json")" idle || { cat "$SBX/state/session.json"; rm -rf "$SBX"; return 1; }
+  rm -rf "$SBX"
+}

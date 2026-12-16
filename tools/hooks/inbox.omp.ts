@@ -504,7 +504,8 @@ export default function celestialInbox(pi): void {
   };
   onMain("session_start", (_e, ctx) => { rexNote("idle", ctx); shutDown = false; stopped = false; nativeTurnActive = false; lastCtx = ctx; startWatcher(ctx); heartbeat(); wakeForBacklog(ctx); startRetirement(ctx); });
   onMain("session_tree", (_e, ctx) => { lastCtx = ctx; });
-  onMain("agent_start", (_e, ctx) => { lastCtx = ctx; nativeTurnActive = true; resumed(ctx); });
+  // A retry is started by pi itself (agent.continue), which fires agent_start but not before_agent_start: it is working too.
+  onMain("agent_start", (_e, ctx) => { lastCtx = ctx; nativeTurnActive = true; resumed(ctx); rexNote("working", ctx); });
   onMain("before_agent_start", (_e, ctx) => {
     nativeTurnActive = true;
     lastCtx = ctx;
