@@ -397,6 +397,27 @@ test_dash_answers_an_owner_todo_task_not_for_me_or_done() {
   _dd_down
 }
 
+# A batch's "not for me" on an owner to-do is refused in the page's own words - a to-do's not for me needs its reason, one
+# at a time - and the to-do stays open; the question in the same batch is still dropped.
+test_dash_batch_refuses_a_drop_on_an_owner_todo() {
+  _dd_boot
+  local t out
+  t="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide todo --workspace alpha --title "Sign the hosting terms" \
+    --happened "Production payments need three steps in the payment dashboard that only the account owner can take." 2>/dev/null)"
+  [ -n "$t" ] || { echo "the to-do was not filed"; _dd_down; return 1; }
+  out="$(curl -s -m 30 -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" \
+    -d "{\"items\":[{\"id\":\"$t\",\"action\":\"drop\",\"value\":\"not for me\"},{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"moot\"}]}" \
+    "http://127.0.0.1:$DASH_PORT/api/decide-bulk")"
+  assert_eq "$(printf '%s' "$out" | jq -r --arg t "$t" '.results[] | select(.id == $t) | .ok')" "false" || { _dd_down; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r --arg t "$t" '.results[] | select(.id == $t) | .error')" \
+    "Not for me needs a reason for each to-do, so answer to-dos one at a time." || { _dd_down; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r --arg id "$ID" '.results[] | select(.id == $id) | .ok')" "true" || { _dd_down; return 1; }
+  local open; open="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha")"
+  assert_eq "$(jq -r --arg t "$t" '[.items[] | select(.id == $t)] | length' <<< "$open")" "1" || { _dd_down; return 1; }
+  assert_eq "$(jq -r --arg id "$ID" '[.items[] | select(.id == $id)] | length' <<< "$open")" "0" || { _dd_down; return 1; }
+  _dd_down
+}
+
 # The card shows the context text itself, links clickable, plus
 # blocks and age - the owner decides from the card, not from a click away.
 test_cel113_card_renders_context_blocks_and_age() {

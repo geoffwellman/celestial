@@ -585,6 +585,8 @@ const decideOne = async ({ id, action, value, option, label, outcome, ifRecommen
   if (todo !== (at.todo === true) && action !== 'drop' && action !== 'defer') {
     return { code: 409, error: at.todo === true ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
   }
+  // a to-do's not for me needs its reason, so a batch's drop of one is refused in the page's own words
+  if (action === 'drop' && at.todo === true) return { code: 409, error: 'Not for me needs a reason for each to-do, so answer to-dos one at a time.' };
   const by = (at.ws && wsOf(at.ws) ? await meRead(wsOf(at.ws)) : at.me) || 'dashboard';
   const args = action === 'drop'
     ? ['decide', 'drop', key, '--why', v, '--by', by]
