@@ -1463,21 +1463,39 @@ fn lost_link_dwell() -> u64 {
         .unwrap_or(LOST_LINK_DWELL)
 }
 
-/// The `seen_at` of the error turn that a live link wakes its agent for: an
+/// Wakes in a row for lost-link turns, with no working turn between: once this
+/// many have been sent, the next such turn is not woken; root is told once.
+pub const LOST_LINK_WAKES_MAX: u32 = 3;
+
+/// What a lost-link turn is due: its wake, once the link is up, or root's one
+/// word once the wakes in a row are spent.
+#[derive(Debug, PartialEq)]
+pub enum Due {
+    Wake,
+    Tell,
+}
+
+/// The `seen_at` of the error turn that is due, and what is due for it: an
 /// agent sandbox that is running and not owner-stopped, whose turn ended on a
-/// lost connection, first seen by this host, not yet woken for, and that has
-/// stood for the dwell at `now`. None when there is nothing to wake for. The
-/// error may be seen before the link came back or after it: the turn is due
-/// once the link is up either way.
-pub fn lost_link_wake(r: &Receipt, now: u64, link_up: bool) -> Option<u64> {
-    if !link_up || !is_agent(r) || r.state != State::Running || owner_stopped(r) {
+/// lost connection, first seen by this host, not yet dealt with, and that has
+/// stood for the dwell at `now`. The error may be seen before the link came back
+/// or after it: the wake is due once the link is up either way. None when
+/// nothing is due.
+pub fn lost_link_due(r: &Receipt, now: u64, link_up: bool) -> Option<(u64, Due)> {
+    if !is_agent(r) || r.state != State::Running || owner_stopped(r) {
         return None;
     }
     let s = r.session.as_ref()?;
     let lost = s.agent_status == "error" && s.error.as_deref().is_some_and(is_connection_error);
     let stood = now >= s.ts.saturating_add(lost_link_dwell());
-    let due = lost && stood && s.seen_at > 0 && r.life.error_wake_for != s.seen_at;
-    due.then_some(s.seen_at)
+    if !(lost && stood && s.seen_at > 0 && r.life.error_wake_for != s.seen_at) {
+        return None;
+    }
+    match r.life.error_wakes {
+        n if n < LOST_LINK_WAKES_MAX => link_up.then_some((s.seen_at, Due::Wake)),
+        LOST_LINK_WAKES_MAX => Some((s.seen_at, Due::Tell)),
+        _ => None,
+    }
 }
 
 /// A message the lost-link check sends: to the agent it wakes, or to root.
@@ -1517,45 +1535,67 @@ where
     let Ok(r) = receipt::load(id) else {
         return;
     };
-    let Some(seen) = lost_link_wake(&r, now, link_up) else {
+    let Some((seen, due)) = lost_link_due(&r, now, link_up) else {
         return;
     };
-    let (Some(s), Some(to)) = (r.session.as_ref(), r.agent.clone()) else {
+    let Some(s) = r.session.as_ref() else {
         return;
     };
     let said = s.error.as_deref().unwrap_or_default();
-    let mail = Mail {
-        to,
-        ws: r.workspace.clone(),
-        msg: format!(
-            "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
-            util::rfc3339_of(s.ts)
-        ),
-        fp: format!("sandbox-lost-link-wake-{id}-{seen}"),
-        kind: "status",
+    let mail = match due {
+        Due::Wake => {
+            let Some(to) = r.agent.clone() else {
+                return;
+            };
+            Mail {
+                to,
+                ws: r.workspace.clone(),
+                msg: format!(
+                    "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
+                    util::rfc3339_of(s.ts)
+                ),
+                fp: format!("sandbox-lost-link-wake-{id}-{seen}"),
+                kind: "status",
+            }
+        }
+        Due::Tell => Mail {
+            to: "root".into(),
+            ws: r.workspace.clone(),
+            msg: format!(
+                "Lane {} (sandbox {id}, workspace {}): its model calls keep failing on a connection error. It was woken {LOST_LINK_WAKES_MAX} times in a row for turns that ended on one, with no working turn between, and it is left at its prompt: it will not be woken again for this. The runtime said: {said}",
+                r.agent.clone().unwrap_or_default(),
+                r.workspace,
+            ),
+            fp: format!("sandbox-lost-link-capped-{id}-{seen}"),
+            kind: "escalation",
+        },
     };
     // Claimed on the receipt, under its lock, before the mail goes out: a second
     // caller (the link coming up, or a relay pass) finds the turn claimed and
     // sends nothing. A send that fails gives the claim back, so the next pass
     // tries again.
+    let count = r.life.error_wakes;
     let mut claim = None;
     let _ = receipt::update(id, |x| {
-        if x.life.error_wake_for != seen && x.session.as_ref().is_some_and(|s| s.seen_at == seen) {
-            claim = Some(x.life.error_wake_for);
+        let same = x.session.as_ref().is_some_and(|s| s.seen_at == seen);
+        if same && x.life.error_wake_for != seen && x.life.error_wakes == count {
+            claim = Some((x.life.error_wake_for, x.life.error_wakes));
             x.life.error_wake_for = seen;
+            x.life.error_wakes = count + 1;
         }
         Ok(())
     });
-    let Some(was) = claim else {
+    let Some((was_for, was_count)) = claim else {
         return;
     };
     if let Err(e) = send(mail).await {
         eprintln!(
-            "cel sandbox-lifecycle: {id}: its agent was not woken after the lost link, tried again on the next pass: {e}"
+            "cel sandbox-lifecycle: {id}: the lost-link mail was not sent, tried again on the next pass: {e}"
         );
         let _ = receipt::update(id, |x| {
             if x.life.error_wake_for == seen {
-                x.life.error_wake_for = was;
+                x.life.error_wake_for = was_for;
+                x.life.error_wakes = was_count;
             }
             Ok(())
         });
@@ -1579,7 +1619,12 @@ where
 {
     if let Some(note) = note {
         if !receipt::load(id)?.session.is_some_and(|old| old.same_turn(&note)) {
+            // A turn that is not an error starts the lost-link count over.
+            let fresh = note.agent_status != "error";
             receipt::update(id, |x| {
+                if fresh {
+                    x.life.error_wakes = 0;
+                }
                 x.session = Some(SessionNote {
                     seen_at: now,
                     ..note
@@ -2123,12 +2168,12 @@ mod tests {
         // The error may be seen before the link came back or after it: either
         // way the turn is due once the link is up, and not while it is down.
         let r = errored("Connection error.");
-        assert_eq!(lost_link_wake(&r, N, false), None);
-        assert_eq!(lost_link_wake(&r, N, true), Some(N));
+        assert_eq!(lost_link_due(&r, N, false), None);
+        assert_eq!(lost_link_due(&r, N, true), Some((N, Due::Wake)));
         // Woken for that turn already: never again for it.
         let mut woke = r;
         woke.life.error_wake_for = N;
-        assert_eq!(lost_link_wake(&woke, N, true), None);
+        assert_eq!(lost_link_due(&woke, N, true), None);
     }
 
     #[test]
@@ -2137,31 +2182,31 @@ mod tests {
         // once it has stood for the dwell since the runtime reported it.
         let mut r = errored("Connection error.");
         r.session.as_mut().unwrap().ts = N - 10;
-        assert_eq!(lost_link_wake(&r, N, true), None);
-        assert_eq!(lost_link_wake(&r, N + LOST_LINK_DWELL - 11, true), None);
-        assert_eq!(lost_link_wake(&r, N + LOST_LINK_DWELL - 10, true), Some(N));
+        assert_eq!(lost_link_due(&r, N, true), None);
+        assert_eq!(lost_link_due(&r, N + LOST_LINK_DWELL - 11, true), None);
+        assert_eq!(lost_link_due(&r, N + LOST_LINK_DWELL - 10, true), Some((N, Due::Wake)));
     }
 
     #[test]
     fn a_turn_that_did_not_die_on_the_link_is_never_woken() {
-        assert_eq!(lost_link_wake(&errored("401 invalid api key"), N, true), None);
+        assert_eq!(lost_link_due(&errored("401 invalid api key"), N, true), None);
         let mut idle = errored("Connection error.");
         idle.session.as_mut().unwrap().agent_status = "idle".into();
-        assert_eq!(lost_link_wake(&idle, N, true), None);
+        assert_eq!(lost_link_due(&idle, N, true), None);
         let mut job = errored("Connection error.");
         job.purpose = "job".into();
-        assert_eq!(lost_link_wake(&job, N, true), None);
+        assert_eq!(lost_link_due(&job, N, true), None);
         let mut stopped = errored("Connection error.");
         stopped.state = State::Stopped;
-        assert_eq!(lost_link_wake(&stopped, N, true), None);
+        assert_eq!(lost_link_due(&stopped, N, true), None);
         // The owner's stop is final, also while the sandbox still runs until it lands.
         let mut owner = errored("Connection error.");
         owner.life.stopped_by = "owner".into();
-        assert_eq!(lost_link_wake(&owner, N, true), None);
+        assert_eq!(lost_link_due(&owner, N, true), None);
         // An error this host never saw has no turn to wake for.
         let mut unseen = errored("Connection error.");
         unseen.session.as_mut().unwrap().seen_at = 0;
-        assert_eq!(lost_link_wake(&unseen, N, true), None);
+        assert_eq!(lost_link_due(&unseen, N, true), None);
     }
 
     #[test]
@@ -2255,6 +2300,54 @@ mod tests {
         // The second caller (a relay pass on the same turn) finds it claimed: no mail.
         rt.block_on(wake_for_lost_link_with("sbx-claim", N, true, keep(&sent, false)));
         assert_eq!(sent.borrow().len(), 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_lost_link_turn_is_woken_three_times_in_a_row_then_root_is_told_once_and_a_working_turn_starts_over(
+    ) {
+        let _g = receipt::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = receipt::tests::tmp_home();
+        running_agent("sbx-cap");
+        let sent = RefCell::new(Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let pass = |now: u64, note: Option<SessionNote>| {
+            rt.block_on(note_turn("sbx-cap", note, now, true, keep(&sent, false)))
+                .unwrap();
+        };
+        // Four error turns in a row, each ended long enough ago to be due: three
+        // wakes, then root is told once, and the fourth turn gets nothing more.
+        pass(N, Some(error_note(N - 120)));
+        pass(N + 100, Some(error_note(N - 20)));
+        pass(N + 200, Some(error_note(N + 80)));
+        pass(N + 300, Some(error_note(N + 180)));
+        pass(N + 400, Some(error_note(N + 280)));
+        // A working turn starts the count over: the next error turn is woken again.
+        pass(
+            N + 450,
+            Some(SessionNote {
+                agent_status: "idle".into(),
+                agent_session: None,
+                ts: N + 440,
+                error: None,
+                seen_at: 0,
+            }),
+        );
+        pass(N + 500, Some(error_note(N + 380)));
+        let sent = sent.into_inner();
+        let got: Vec<(&str, &str)> = sent.iter().map(|(m, _)| (m.to.as_str(), m.kind)).collect();
+        assert_eq!(
+            got,
+            [
+                ("w1", "status"),
+                ("w1", "status"),
+                ("w1", "status"),
+                ("root", "escalation"),
+                ("w1", "status"),
+            ]
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }
