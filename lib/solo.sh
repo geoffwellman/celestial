@@ -1008,9 +1008,12 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     esac
   done
   [ "${#refs[@]}" -gt 0 ] || die "$usage"
-  local jobs="${CEL_APPROVALS_JOBS:-8}" tmp key r i n=0
+  local jobs="${CEL_APPROVALS_JOBS:-8}" tmp key r i n=0 _FORGE_PREFETCH=""
   [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || jobs=8
   tmp="$(mktemp -d)" || die "cel pr approvals: no temporary folder"
+  # Stopped part way (the dashboard's limit, a TERM): the workers and their
+  # forge reads stop with it, and the folder goes.
+  trap 'kill $(jobs -pr) 2>/dev/null; rm -rf -- "$tmp"; exit 143' TERM INT
   # Each repo once. A ref names its repo before the #; a bare number names the
   # product's one repo. A ref whose repo does not resolve, or whose number is
   # not one, is said as such; the others are still answered.
@@ -1062,7 +1065,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     [ -s "$tmp/$i.json" ] || _solo_approvals_unknown "${refs[$((i - 1))]}" "the answer for ${refs[$((i - 1))]} could not be read" > "$tmp/$i.json"
   done
   all="$(jq -sc . "${outs[@]}")"
-  unset _FORGE_PREFETCH
+  trap - TERM INT
   rm -rf -- "$tmp"
   if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   printf '%s' "$all" | jq -r '.[] | "\(.ref)\(if .head then " at " + .head[0:12] else "" end): \(.state)\(if .reason then " - " + .reason else "" end)",

@@ -134,6 +134,11 @@
 #     _forge_forgejo_base_required.
 [ -n "${_CEL_FORGE:-}" ] && return 0
 _CEL_FORGE=1
+# _FORGE_PREFETCH answers a PR's view and reviews in place of the forge (see
+# forge_prefetch_open): only cel pr approvals may set it, in its own scope. One
+# inherited from the caller would let them stand in for the forge in cel pr
+# land, so it is dropped here, and _forge_prefetched refuses an exported one.
+unset _FORGE_PREFETCH
 # shellcheck source=lib/common.sh
 . "${BASH_SOURCE[0]%/*}/common.sh"
 # shellcheck source=lib/workspace.sh
@@ -191,20 +196,27 @@ forge_pr_create() { # <wsdir> <repo> <head> <base> <title> <body-file>
 
 # ONE READ FOR MANY PRs. A caller that wants the view and the reviews of many
 # open PRs of a repo (cel pr approvals) reads them once with
-# forge_prefetch_open and sets _FORGE_PREFETCH to the directory it used (a
-# shell variable, never exported): forge_pr_view and forge_pr_reviews then
+# forge_prefetch_open and sets _FORGE_PREFETCH, a local shell variable never
+# exported, to the directory it used: forge_pr_view and forge_pr_reviews then
 # answer a PR the read holds from it - the same JSON the per-PR read gives,
 # shaped by the same jq - and ask the forge as before for any other PR (closed,
 # or beyond the read's limit). A backend with no such read (Forgejo's list
-# carries no reviews) holds nothing, and every PR is read one by one.
+# carries no reviews; its pr_facts exits 2) holds nothing, and every PR is read
+# one by one. A read that fails says so once: every PR is then read one by one.
 forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 when the open PRs were read and held
-  local out
-  out="$(_forge_call pr_facts "$1" "$2" 2>/dev/null)" && [ -n "$out" ] || return 1
+  local out rc=0
+  out="$(_forge_call pr_facts "$1" "$2" 2>/dev/null)" || rc=$?
+  [ "$rc" != 2 ] || return 1
+  if [ "$rc" != 0 ] || [ -z "$out" ]; then
+    printf 'forge: the one read of %s open pull requests failed - each is read on its own\n' "$2" >&2
+    return 1
+  fi
   mkdir -p -- "$3" || return 1
   printf '%s' "$out" > "$3/${2//\//_}.json"
 }
 _forge_prefetched() { # <view|reviews> <wsdir> <repo> <number>
   [ -n "${_FORGE_PREFETCH:-}" ] || return 1
+  [[ "${_FORGE_PREFETCH@a}" != *x* ]] || return 1
   local f="$_FORGE_PREFETCH/${3//\//_}.json" o
   [ -s "$f" ] || return 1
   o="$(jq -c --arg n "${4:-}" --arg k "$1" '.[$n][$k] // empty' "$f" 2>/dev/null)" || return 1
@@ -1045,8 +1057,9 @@ _forge_forgejo_pr_reviews() { # <wsdir> <desc> <number>
                          head_sha: (.commit_id | _s), submitted_at: (.submitted_at | _s)}]}'
 }
 
-# No batch read: Forgejo's list holds no reviews. Every PR is read one by one.
-_forge_forgejo_pr_facts() { return 1; }
+# No batch read: Forgejo's list holds no reviews. Every PR is read one by one
+# (2: none to read, not a failed read).
+_forge_forgejo_pr_facts() { return 2; }
 
 _forge_forgejo_pr_files() { # <wsdir> <desc> <number>
   _forge_number_ok pr_files "${3:-}" || return 1
