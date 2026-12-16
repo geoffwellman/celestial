@@ -149,6 +149,9 @@ const main = async () => {
     // ---- a second talk, and the page leaves for good (a link out of the app)
     await click(nav('Talk'));
     await start();
+    // the Classic link sits in the rail's Settings, closed until opened
+    if (await ev(`document.querySelector('#rail-settings-panel').hidden`)) await click(`document.querySelector('.rail-settings-line')`);
+    await until(`!document.querySelector('#rail-settings-panel').hidden`);
     await click(`[...document.querySelectorAll('aside.rail a')].find((a) => a.textContent.trim() === 'Classic dashboard')`);
     out.left = await until(`location.pathname === '/classic'`);
     // the server heard the page's closing word: both talks are ended there

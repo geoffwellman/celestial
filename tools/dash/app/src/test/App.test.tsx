@@ -5,7 +5,7 @@ import { beforeEach, expect, test, vi } from "vitest"
 import type { Home, UsageWindow } from "../api"
 import { App } from "../App"
 import { resetAt } from "../format"
-import { accountsFeed, checkpointFeed, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
+import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 const agent = createAgent({ allow: () => true })
@@ -88,6 +88,7 @@ test("home shows only the cards that have something in them, each with its rows"
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull()
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("3")
   expect(screen.getByRole("link", { name: /^Home/ })).toHaveAttribute("aria-current", "page")
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
 })
@@ -104,10 +105,12 @@ test("the workspace picker, colour scheme and Classic live in the rail, not in a
   // above Products
   const products = within(rail).getByRole("heading", { name: "Products" })
   expect(picker.compareDocumentPosition(products) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  const settings = within(rail).getByRole("region", { name: "Settings" })
-  expect(within(settings).getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
-  expect(within(settings).getByRole("radio", { name: "Dark" })).toBeInTheDocument()
-  expect(within(settings).getByRole("radio", { name: "Light" })).toBeInTheDocument()
+  // closed until it is opened: the colour scheme, Classic and the version sit under the Settings line
+  expect(within(rail).queryByRole("radio", { name: "Dark" })).toBeNull()
+  await userEvent.click(within(rail).getByRole("button", { name: "Settings" }))
+  expect(within(rail).getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
+  expect(within(rail).getByRole("radio", { name: "Dark" })).toBeInTheDocument()
+  expect(within(rail).getByRole("radio", { name: "Light" })).toBeInTheDocument()
 })
 
 // The home's Inbox link says what the rail's Inbox count says: a group of asks is one entry, and its lead's card stands for it.
@@ -285,6 +288,7 @@ test("a server that does not answer is said", async () => {
 
 test("an agent can find every control by name and use them", async () => {
   await ready()
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }))
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
@@ -425,6 +429,7 @@ test("the page is dark until Light is chosen in the top bar; the choice is kept 
   delete document.documentElement.dataset.scheme
   const user = userEvent.setup()
   const first = render(<App />)
+  await user.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true")
   await user.click(screen.getByRole("radio", { name: "Light" }))
   expect(document.documentElement.dataset.scheme).toBe("light")
@@ -432,6 +437,7 @@ test("the page is dark until Light is chosen in the top bar; the choice is kept 
   first.unmount()
 
   render(<App />)
+  await user.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.getByRole("radio", { name: "Light" })).toHaveAttribute("aria-checked", "true")
   cleanup()
 
@@ -442,6 +448,7 @@ test("the page is dark until Light is chosen in the top bar; the choice is kept 
   const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked)
   try {
     render(<App />)
+    await user.click(screen.getByRole("button", { name: "Settings" }))
     expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true")
     await user.click(screen.getByRole("radio", { name: "Light" }))
     expect(document.documentElement.dataset.scheme).toBe("light")
@@ -491,4 +498,13 @@ test("Activity's rail count is the count this browser last read, with its age, u
   localStorage.setItem("cel-dash.activity-unseen:all", JSON.stringify({ count: 4, at: new Date(Date.now() - 120_000).toISOString() }))
   render(<App />)
   await waitFor(() => expect(screen.getByRole("link", { name: /^Activity/ })).toHaveTextContent("Activity 4 · 2m"))
+})
+
+// A Home row's first line is one line cut with an ellipsis (styles.css): the whole text is its title, and the answer's name holds all of it
+test("a long Home row keeps its whole text: its title, and the name of its answer", async () => {
+  const long = `Decide whether the export keeps every column of the monthly report, including the ${"ones nobody reads, ".repeat(6).trim()}`
+  decisions = decisionsFeed({ items: decisionList().map((d) => (d.id === "1001" ? { ...d, title: long } : d)) })
+  await ready()
+  const row = within(card("Needs you")).getByRole("link", { name: `Answer: ${long}` }).closest("li") as HTMLElement
+  expect(row.firstElementChild).toHaveAttribute("title", expect.stringContaining(long))
 })

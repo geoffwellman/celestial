@@ -1632,6 +1632,38 @@ test_v2_a_saved_backlog_older_than_the_stale_cap_is_unavailable() {
   _v2_down
 }
 _v2_backlog_unavailable() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("backlog:alpha") != null' >/dev/null; }
+# A saved backlog past its stale limit is loading, not unavailable, while the live read that would refresh it has not
+# failed: the read is still running. Only a live read that fails makes it unavailable.
+_v2_backlog_slow_fixture() {
+  cat >"$T/backlog" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+while [ -f "$T/backlog-slow" ]; do sleep 0.2; done
+[ -f "$T/backlog-down" ] && exit 1
+case "\$*" in
+  *--done*) printf '[]' ;;
+  *--archived*) printf '[]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
+esac
+EOF
+  chmod +x "$T/backlog"
+}
+_v2_backlog_alpha_state() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.products[] | select(.ws == "alpha") | .state][0] // "none"'; }
+_v2_backlog_alpha_is() { [ "$(_v2_backlog_alpha_state)" = "$1" ]; }
+test_v2_a_saved_backlog_past_the_stale_cap_is_loading_while_its_live_read_runs() {
+  _v2_boot; _v2_backlog_slow_fixture
+  local d="$T/state/dash-saved" at; at="$(_v2_ago 7200)"
+  mkdir -p "$d"
+  jq -n --arg at "$at" '{at: $at, v: {open: [{id: "b9", product: "widget", title: "old", status: "ready", rank: 1}], done: []}}' > "$d/backlog.alpha.json"
+  touch "$T/backlog-slow"
+  _v2_wait_for 40 _v2_backlog_alpha_is loading || { echo "the slow read did not show loading: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
+  sleep 1
+  _v2_backlog_alpha_is loading || { echo "loading became $(_v2_backlog_alpha_state) while the read ran"; _v2_down; return 1; }
+  rm -f "$T/backlog-slow"; touch "$T/backlog-down"
+  _v2_wait_for 60 _v2_backlog_unavailable || { echo "the failed read did not show unavailable: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
+  _v2_down
+}
+
 
 # A linked PR cel gave no url for (a link made by `cel backlog link` keeps url null) gets its forge's own address: a
 # GitHub repo's pull page, a Forgejo repo's pulls page, both under the repo's declared url.

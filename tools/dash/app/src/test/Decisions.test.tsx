@@ -174,7 +174,7 @@ test.each([
   {
     name: "a member with the label twice",
     members: [{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Upgrade", "Upgrade"] }],
-    reason: "1 of 2 has it more than once: answer them one by one.",
+    reason: '1 of 2 has "Upgrade" more than once: answer them one by one.',
   },
 ])("a group with $name is never answered together, and never with text", async ({ members, reason }) => {
   const user = userEvent.setup()
@@ -820,7 +820,7 @@ test("R's refusal names each cause: a member with the recommended label twice, a
   await user.keyboard("r")
   await new Promise((r) => setTimeout(r, 300))
   expect(posts).toHaveLength(0)
-  expect(within(card()).getByText("Not answered together: 1 of 2 has it more than once - answer them one by one.")).toBeInTheDocument()
+  expect(within(card()).getByText('Not answered together: 1 of 2 has "Upgrade" more than once - answer them one by one.')).toBeInTheDocument()
   cleanup()
   feed = decisionsFeed({ items: decisionList().map((d) => (d.id === "1004" ? { ...d, options: [{ label: "Hold" }, { label: "Wait" }] } : d)) })
   await open()
@@ -1035,7 +1035,7 @@ test("Select several: a group whose member recommends another option is refused 
   await user.click(chosen("widget: react 20 upgrade"))
   expect(within(bar()).getByRole("button", { name: "Go with the recommendation" })).toBeDisabled()
   expect(
-    screen.getByText("1 selected group has a card in it that recommends another option, has no option with the recommended label, or has it more than once."),
+    screen.getByText("1 selected group has a card in it that recommends another option, has no option with the recommended label, or has that label more than once."),
   ).toBeInTheDocument()
 })
 

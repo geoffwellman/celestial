@@ -28,8 +28,8 @@ interface Page {
   hot?: boolean
 }
 
-// Skills and Accounts are the Settings group until its own screen exists; the
-// colour scheme, Classic and the build sit under them.
+// Skills and Accounts are the Settings group until its own screen exists; they stay in view. The colour scheme,
+// Classic and the build fold under the Settings line below them, closed until opened.
 const SETTINGS = [
   { path: "/skills", label: "Skills" },
   { path: "/accounts", label: "Accounts" },
@@ -128,6 +128,7 @@ export function Rail({
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
   const [scheme, setScheme] = useState<Scheme>(readScheme)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const build = meta("cel-build")
   const { query } = useLocation()
   const products = home?.products ?? []
@@ -216,30 +217,40 @@ export function Rail({
               <p className="meta">{home ? "No products yet." : "Reading the products."}</p>
             )}
           </section>
-          <section className="rail-settings" aria-labelledby="rail-settings-h">
-            <h2 id="rail-settings-h">Settings</h2>
+          <section className="rail-settings">
             <Pages label="Settings" pages={settings} done={done} />
-            <SegmentedControl
-              aria-label="Colour scheme"
-              value={scheme}
-              onValueChange={(value) => {
-                if (value !== "dark" && value !== "light") return
-                chooseScheme(value)
-                setScheme(value)
-              }}
+            <button
+              type="button"
+              className="navlink rail-settings-line"
+              aria-expanded={settingsOpen}
+              aria-controls="rail-settings-panel"
+              onClick={() => setSettingsOpen(!settingsOpen)}
             >
-              <SegmentedControlIndicator />
-              <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
-              <SegmentedControlItem value="light">Light</SegmentedControlItem>
-            </SegmentedControl>
-            <Button className="navlink" render={<a href="/classic" />}>
-              Classic dashboard
-            </Button>
-            {build && (
-              <p className="build meta" title="The plane build this dashboard runs">
-                {build}
-              </p>
-            )}
+              Settings <span aria-hidden="true">{settingsOpen ? "▴" : "▾"}</span>
+            </button>
+            <div id="rail-settings-panel" className="rail-settings-panel" hidden={!settingsOpen}>
+              <SegmentedControl
+                aria-label="Colour scheme"
+                value={scheme}
+                onValueChange={(value) => {
+                  if (value !== "dark" && value !== "light") return
+                  chooseScheme(value)
+                  setScheme(value)
+                }}
+              >
+                <SegmentedControlIndicator />
+                <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
+                <SegmentedControlItem value="light">Light</SegmentedControlItem>
+              </SegmentedControl>
+              <Button className="navlink" render={<a href="/classic" />}>
+                Classic dashboard
+              </Button>
+              {build && (
+                <p className="build meta" title="The plane build this dashboard runs">
+                  {build}
+                </p>
+              )}
+            </div>
           </section>
           <HostCard box={shell?.box ?? null} />
         </CollapsiblePanel>

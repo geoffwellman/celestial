@@ -1391,3 +1391,31 @@ test_solo_approvals_one_ref_reads_only_that_pr() {
   ! grep -q '^pr list' "$GH_LOG" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A signal ends cel pr approvals mid-run: its own process exits with the signal's code (INT 130, TERM 143) and the
+# temporary folder it made is gone. The run is a real process on a stand-in gh that waits, so the signal lands while
+# gh is still being asked.
+_approvals_signalled() { # <INT|TERM> <exit code>
+  _batch_fixture 0
+  mv "$T/gh" "$T/gh.fast"
+  cat > "$T/gh" <<STUB
+#!/usr/bin/env bash
+echo "\$@" >> "$GH_LOG"
+sleep 30
+exec "$T/gh.fast" "\$@"
+STUB
+  chmod +x "$T/gh"
+  mkdir -p "$T/tmp"; : > "$GH_LOG"
+  # a background job of a non-interactive shell starts with INT and QUIT ignored, and a process cannot trap an ignored
+  # signal: perl resets INT and TERM to the default a terminal run has, then execs bash
+  ( cd "$T" && TMPDIR="$T/tmp" exec /usr/bin/perl -e '$SIG{INT} = $SIG{TERM} = "DEFAULT"; exec @ARGV' /bin/bash -c "source \"$CEL_ROOT/lib/common.sh\"; source \"$CEL_ROOT/lib/solo.sh\"; cmd_solo_approvals widget#7 --json" ) >/dev/null 2>&1 &
+  local pid=$! i
+  for i in $(seq 1 100); do [ -s "$GH_LOG" ] && break; sleep 0.1; done
+  [ -s "$GH_LOG" ] || { echo "the run never asked gh"; kill -"$1" "$pid"; wait "$pid"; rm -rf "$T"; return 1; }
+  kill -"$1" "$pid"
+  local rc=0; wait "$pid" || rc=$?
+  assert_eq "$rc" "$2" || { rm -rf "$T"; return 1; }
+  assert_eq "$(ls -A "$T/tmp" | wc -l)" 0 || { ls -A "$T/tmp"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_solo_approvals_int_exits_130_and_removes_its_folder() { _approvals_signalled INT 130; }
+test_solo_approvals_term_exits_143_and_removes_its_folder() { _approvals_signalled TERM 143; }

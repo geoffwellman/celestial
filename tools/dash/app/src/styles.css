@@ -388,8 +388,7 @@ a {
   color: var(--ui-background);
 }
 
-.rail-products h2,
-.rail-settings h2 {
+.rail-products h2 {
   margin: 0 0 calc(var(--ui-spacing) * 1);
   padding: 0 calc(var(--ui-spacing) * 2);
   color: var(--ui-muted-foreground);
@@ -3340,11 +3339,13 @@ main a:not([data-slot]) {
   padding-top: 0;
 }
 
-/* a row's title wraps rather than clipping: a clipped title can't be read, and its urgent prefix is the point */
+/* a row's first line is one line, cut with an ellipsis: the whole text is its title (Home.tsx Card), so nothing is lost */
 .home-card .rows > li > :first-child:not([data-slot="button"]) {
   flex: 1 1 auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .home-card .rows > li > .meta {
@@ -3485,6 +3486,26 @@ main a:not([data-slot]) {
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
+/* the first two lines of a call card are one line each, cut with an ellipsis; the whole text is in More and in the line's title */
+.ck-need .ck-line {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ck-need .ck-more {
+  align-self: flex-start;
+}
+.ck-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 2);
+}
+.ck-touches {
+  margin: 0;
+  padding-inline-start: calc(var(--ui-spacing) * 4);
+  overflow-wrap: anywhere;
+}
 .ck-answers {
   display: flex;
   flex-wrap: wrap;
@@ -3621,6 +3642,14 @@ main a:not([data-slot]) {
 .rail-settings {
   display: grid;
   gap: calc(var(--ui-spacing) * 2);
+}
+
+.rail-settings-panel {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+}
+.rail-settings-panel[hidden] {
+  display: none;
 }
 
 .rail-settings [data-slot="segmented-control"] {

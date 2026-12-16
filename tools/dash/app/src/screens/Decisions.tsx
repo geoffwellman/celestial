@@ -144,7 +144,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   useEffect(() => setRefused(""), [membersKey])
   const why = [
     missing ? `${missing} of ${of} asks ${missing === 1 ? "has" : "have"} no option "${choice?.label}"` : "",
-    unsure.length - missing ? `${unsure.length - missing} of ${of} ${unsure.length - missing === 1 ? "has" : "have"} it more than once` : "",
+    unsure.length - missing ? `${unsure.length - missing} of ${of} ${unsure.length - missing === 1 ? "has" : "have"} "${choice?.label}" more than once` : "",
   ].filter(Boolean)
 
   const choose = () => {
@@ -601,7 +601,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       ? `${noRecommendation} selected ${noRecommendation === 1 ? "card has" : "cards have"} no recommendation, so going with the recommendation is unavailable for the selection.`
       : "",
     unsureRecommendation
-      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "group has" : "groups have"} a card in it that recommends another option, has no option with the recommended label, or has it more than once.`
+      ? `${unsureRecommendation} selected ${unsureRecommendation === 1 ? "group has" : "groups have"} a card in it that recommends another option, has no option with the recommended label, or has that label more than once.`
       : "",
   ].filter(Boolean)
   // the picked cards go in requests of at most BATCH_MAX answers each (the server's limit; a group's members count), one after
