@@ -609,24 +609,35 @@ sandbox_image_state() { # -> current | stale | missing | no-docker | none (no Do
     || { printf missing; return 0; }
   if [ "$have" = "$(sha256sum "$df" | cut -d' ' -f1)" ]; then printf current; else printf stale; fi
 }
-# BUILDING IT NEEDS ROOM. The image is about 3 GB, and more while its layers
-# build; on 2026-12-16 it was pruned at 1 GB free and the next update would
-# have built it straight back into a nearly full disk. Below the floor
-# (CEL_BOX_IMAGE_MIN_FREE_GB, 10 when unset; 0 turns the check off) the build
-# is skipped with one warning, the rest of the update goes on, a later update
-# builds it, and doctor says what it needs. Free space is the filesystem
-# holding $HOME, as the box's own floor reads it; one that cannot be read
+# BUILDING IT NEEDS ROOM. On 2026-12-16 the image was pruned at 1 GB free and
+# the next update would have built it straight back into a nearly full disk.
+# The build goes ahead only when the disk keeps the floor AFTER it: free
+# space less the image's size (CEL_BOX_IMAGE_BUILD_GB, 3 when unset; more
+# while its layers build) must stay at or above CEL_BOX_IMAGE_MIN_FREE_GB (10
+# when unset; 0 turns the check off). Otherwise the build is skipped with one
+# warning, the rest of the update goes on, a later update builds it, and
+# doctor says what it needs. Values are whole GB (10^9 bytes), read in base 10
+# (a leading zero is not octal); one that is not a whole number is the
+# default. Free space is the filesystem holding $HOME; one that cannot be read
 # never holds a build back.
 SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT=10
+SANDBOX_IMAGE_BUILD_GB_DEFAULT=3
+_sandbox_image_gb() { # <knob> <default> -> whole GB in base 10
+  local v
+  v="$(cel_box_env "$1")" || v=""
+  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
+  printf '%s' "$((10#$v))"
+}
 sandbox_image_room() { # -> 0 when there is room to build it; else 1, saying why
-  local floor free
-  floor="$(cel_box_env IMAGE_MIN_FREE_GB)" || floor=""
-  case "$floor" in '' | *[!0-9]*) floor=$SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT ;; esac
+  local floor size free
+  floor="$(_sandbox_image_gb IMAGE_MIN_FREE_GB "$SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT")"
   [ "$floor" -gt 0 ] || return 0
+  size="$(_sandbox_image_gb IMAGE_BUILD_GB "$SANDBOX_IMAGE_BUILD_GB_DEFAULT")"
   free="$(df -P -B1 "$HOME" 2>/dev/null | awk 'NR==2{print $4}')" || free=""
   case "$free" in '' | *[!0-9]*) return 0 ;; esac
-  [ "$free" -lt $((floor * 1000000000)) ] || return 0
-  printf '%s GB free, and building it needs %s GB (CEL_BOX_IMAGE_MIN_FREE_GB)' "$((free / 1000000000))" "$floor"
+  [ "$free" -lt $(((floor + size) * 1000000000)) ] || return 0
+  printf '%s GB free, and building it (about %s GB) would leave less than the %s GB floor (CEL_BOX_IMAGE_MIN_FREE_GB)' \
+    "$((free / 1000000000))" "$size" "$floor"
   return 1
 }
 sandbox_image_ensure() {
