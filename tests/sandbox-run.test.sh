@@ -22,6 +22,9 @@ test_sandbox_run_starts_the_agent_in_a_sandbox_behind_a_rex_window() {
   assert_eq "$(jq -r .sandbox "$rec")" "$id" || { _srun_down; return 1; }
   # The window is `cel sandbox attach`, which sits in the agent's tmux session.
   _until "grep -q '^attach-session -t agent' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  # Its window holds as `window`: an open window is recorded, and is not use.
+  "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -e '(.life.holds // []) | any(.kind == "window")' >/dev/null \
+    || { echo "the window holds nothing as window:"; "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -c .life; _srun_down; return 1; }
   root="$RT/fake/fake-$id/root/cel"
   # cel-agent is its `cel`; the checkout is there on its branch; the token is the runtime's alone.
   cmp -s "$root/bin/cel" "$XDG_DATA_HOME/cel/bin/current/cel-agent" || { echo "bin/cel is not the host's cel-agent"; _srun_down; return 1; }
@@ -68,6 +71,349 @@ test_sandbox_run_reconnect_reuses_the_sandbox_and_never_makes_a_second() {
   assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }
   # Its Rex relaunch line says --sandbox, so a restore reconnects too.
   jq -e '.relaunch | index("--sandbox") != null' "$rec" >/dev/null || { echo "the relaunch line lost --sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RESTORE OR A RETRY OF A LANE'S RECORDED LINE NEVER RESUMES ITS SANDBOX: the
+# line says --sandbox, and `cel agent start --sandbox` resumes a stopped one. Mail
+# to the agent, or a person's attach, resumes it (docs/sandboxes.md).
+test_sandbox_run_a_restore_leaves_a_lane_whose_sandbox_is_stopped_stopped() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  # The runtime reported its native session and it is saved: the line would resume that conversation.
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  [[ "$(_rex_resume_veto "$rec")" != *"is stopped"* ]] || { echo "a running sandbox is said to be stopped"; _srun_down; return 1; }
+  # Its window ends, and the sandbox stops (idle, or by its owner).
+  kill "$pid"
+  _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox stop "$id" >/dev/null || { _srun_down; return 1; }
+  # The restore's own decision on the launch: held, and it says why - it is not relaunched.
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "sandbox $id is stopped" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" stopped || { _srun_down; return 1; }
+  _srun_down
+}
+
+# THE STATUS READ FAILS CLOSED: a sandbox whose state cannot be read is held,
+# with its own wording (not "is stopped"). The fake provider's injected status
+# failure leaves the sandbox running; a relaunch must not go on for want of an answer.
+test_sandbox_run_a_sandbox_whose_status_fails_is_held_with_its_own_wording() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  out="$(export CEL_SANDBOX_FAKE_FAIL=status; _rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "relaunch not held: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id's state could not be read" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *"is stopped"* ]] || { echo "said stopped: $out"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .provider_state)" running || { _srun_down; return 1; }
+  _srun_down
+}
+
+# A STATUS READ THAT NEVER ANSWERS IS HELD WITHIN ITS BOUND (CEL_REX_SANDBOX_STATUS_SECS,
+# 1 here). The provider's read of the sandbox is a pipe nothing writes until three
+# seconds on: an unbounded check waits for it and then relaunches. The writer is
+# itself bounded, so a check that does not stop waiting still ends the test.
+test_sandbox_run_a_sandbox_whose_status_hangs_is_held_within_the_bound() {
+  _srun_setup || return 1
+  local out id rec pid start m
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  m="$RT/fake/fake-$id/meta.json"
+  rm -f "$m" && mkfifo "$m" || { _srun_down; return 1; }
+  ( sleep 3; /usr/bin/timeout -k 1 10 /bin/sh -c 'printf "{}" > "$1"' _ "$m" ) >/dev/null 2>&1 &
+  out="$(export CEL_REX_SANDBOX_STATUS_SECS=1; _rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "relaunch not held: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "did not answer within 1s" || { echo "$out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RUNNING SANDBOX IS NOT HELD: its status answers running, and the same
+# relaunch goes on (no held row).
+test_sandbox_run_a_running_sandbox_is_not_held_by_its_status_read() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .provider_state)" running || { _srun_down; return 1; }
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_eq "$out" "" || { echo "a running sandbox was held: [$out]"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE MEMORY RESTART NEVER RESUMES A STOPPED SANDBOX: a live agent whose
+# sandbox is stopped is refused in one row, and its recorded line does not run.
+# Its window's liveness is taken as given: a stopped sandbox ends its window at
+# its own pace, and the sandbox check is what is under test.
+test_sandbox_run_the_memory_restart_refuses_a_stopped_sandbox_and_runs_nothing() {
+  _srun_setup || return 1
+  local out id rec m
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  jq -e '(.pane_id // "") != ""' "$rec" >/dev/null || { echo "its receipt names no terminal"; _srun_down; return 1; }
+  m="$RT/fake/fake-$id/meta.json"
+  jq '.state = "stopped"' "$m" >"$m.t" && mv "$m.t" "$m"
+  out="$(_rex_live() { return 0; }; _rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "${out%%$'\t'*}" refused || { echo "not refused: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id is stopped" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *LINE-RAN* ]] || { echo "the recorded line ran: $out"; _srun_down; return 1; }
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "the sandbox was resumed"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE MEMORY RESTART REFUSES WHAT IT CANNOT READ: the same refusal when the
+# sandbox's state cannot be read, with that wording and no relaunch.
+test_sandbox_run_the_memory_restart_refuses_a_sandbox_whose_state_cannot_be_read() {
+  _srun_setup || return 1
+  local out id rec
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  out="$(export CEL_SANDBOX_FAKE_FAIL=status; _rex_live() { return 0; }; _rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "${out%%$'\t'*}" refused || { echo "not refused: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id's state could not be read" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *LINE-RAN* ]] || { echo "the recorded line ran: $out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RUNNING SANDBOX'S LINE IS RUN BY THE MEMORY RESTART: nothing holds it.
+test_sandbox_run_the_memory_restart_runs_the_line_of_a_running_sandbox() {
+  _srun_setup || return 1
+  local out
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  out="$(_rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "$out" LINE-RAN || { echo "$out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE STANDING WINDOW WAITS WHEN ITS SANDBOX STOPS, AND IS ATTACHED AGAIN WHEN
+# IT RUNS - THE WINDOW NEVER RESUMES IT: the attach ends (its process ends, as a
+# provider's stop ends it), the window stays up and waits on the receipt, the
+# lane stays on the agent list while it waits, and the owner's resume brings it back.
+# The attach a window runs is its terminal's stand-in (the fake tmux's `sleep 300`), below it in the tree.
+_win_attach_pids() { # <window pid> -> the pids of the attach, wherever the window's launch put it
+  local c
+  for c in $(ps -o pid= --ppid "$1"); do
+    ps -o args= -p "$c" | grep -qx 'sleep 300' && echo "$c"
+    _win_attach_pids "$c"
+  done
+}
+_win_stop() { # <window pid>: its attach ends, then the window itself
+  local p
+  for p in $(_win_attach_pids "$1"); do kill "$p" 2>/dev/null; done
+  kill "$1" 2>/dev/null
+}
+test_sandbox_run_a_standing_window_waits_while_its_sandbox_is_stopped_and_attaches_again() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out id rec pid n p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  n="$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")"
+  "$CEL_ROOT/bin/cel" sandbox stop "$id" >/dev/null || { _srun_down; return 1; }
+  # The attach ends with its sandbox's stop.
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  sleep 3
+  _rex_live "$rec" || { echo "the window ended with its sandbox's stop"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")" "$n" || { echo "the window attached to a stopped sandbox"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" stopped || { _srun_down; return 1; }
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "the window resumed its sandbox"; _srun_down; return 1; }
+  # The lane is still on the agent list while its window waits.
+  rex_agent_list | jq -e '[.result.agents[].name] | index("widget-orch") != null' >/dev/null \
+    || { echo "the lane left the agent list while its window waits"; _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox resume "$id" >/dev/null || { _srun_down; return 1; }
+  _until "[ \$(grep -c '^attach-session' '$TMUX_FAKE_DIR/tmux.log') -gt $n ]" || { echo "the window did not attach again"; _srun_down; return 1; }
+  _rex_live "$rec" || { echo "the window is gone"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$RT/fake/calls.log")" 1 || { echo "the window resumed its sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# AN ATTACH THAT ENDS WHILE ITS SANDBOX RUNS (a dropped connection) IS ATTACHED
+# AGAIN, AFTER A BOUNDED WAIT, AND THE WINDOW STAYS.
+test_sandbox_run_a_standing_window_attaches_again_when_its_attach_drops_while_running() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out rec pid n p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  n="$(grep -c '^attach-session' "$TMUX_FAKE_DIR/tmux.log")"
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  _until "[ \$(grep -c '^attach-session' '$TMUX_FAKE_DIR/tmux.log') -gt $n ]" || { echo "the window did not attach again"; _srun_down; return 1; }
+  _rex_live "$rec" || { echo "the window ended"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A WINDOW WHOSE SANDBOX IS DESTROYED ENDS, WITH ITS LINE SAYING SO.
+test_sandbox_run_a_standing_window_ends_when_its_sandbox_is_destroyed() {
+  export CEL_SANDBOX_WINDOW_POLL_SECS=1 CEL_SANDBOX_WINDOW_RETRY_MAX_SECS=2
+  _srun_setup || return 1
+  local out id rec pid p
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"
+  _until "grep -q '^attach-session' '$TMUX_FAKE_DIR/tmux.log'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox destroy "$id" --discard >/dev/null 2>&1 || { echo "destroy failed"; _srun_down; return 1; }
+  for p in $(_win_attach_pids "$pid"); do kill "$p"; done
+  _until "! _rex_live '$rec'" || { echo "the window did not end with its destroyed sandbox"; _srun_down; return 1; }
+  _srun_down
+}
+
+# TYPING IN THE WINDOW IS USE: bytes on its stdin stamp the sandbox's
+# last_active_at (once per 30 seconds); an open window nobody types in is not.
+test_sandbox_run_typing_in_a_standing_window_is_use_and_an_idle_one_is_not() {
+  _srun_setup || return 1
+  local out id before after wpid
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  # An open window with nothing typed in: no stamp.
+  { sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 2
+  before="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  sleep 3
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  assert_eq "$after" "$before" || { echo "an untouched window counted as use"; _srun_down; return 1; }
+  # Typed in: a stamp.
+  { sleep 2; printf x; sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 1
+  before="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  sleep 4
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  [ "$after" -gt "$before" ] || { echo "typing did not count as use ($before -> $after)"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A WINDOW ON A PSEUDO-TERMINAL, AS UNDER REX: the host terminal is the one
+# `script` makes, and the window runs in the foreground with that terminal as its
+# stdin and stdout. The attach program is a stand-in that records its terminal
+# size at start and on each WINCH ($RT/size.out, one line per read). A background
+# step resizes the host terminal, signals the window with SIGWINCH, and ends it
+# with SIGTERM. $RT/term says whether the host terminal's settings are what they
+# were before the window ran (restored | changed).
+_win_pty_run() { # <sandbox id>
+  cat > "$RT/size.sh" <<SH
+#!/bin/sh
+trap 'stty size >> "$RT/size.out"' WINCH
+stty size >> "$RT/size.out"
+while [ ! -e "$RT/stop" ]; do sleep 0.2; done
+SH
+  cat > "$RT/run.sh" <<SH
+#!/bin/sh
+t=\$(tty)
+stty rows 30 cols 100
+before=\$(stty -g)
+(
+  i=0; while [ ! -s "$RT/size.out" ] && [ \$i -lt 50 ]; do sleep 0.2; i=\$((i + 1)); done
+  stty -F "\$t" rows 40 cols 120
+  sleep 1
+  kill -WINCH "\$(cat "$RT/wpid")"
+  sleep 2
+  kill -TERM "\$(cat "$RT/wpid")"
+) &
+sh -c 'echo \$\$ > "$RT/wpid"; exec setsid "$CEL_ROOT/bin/cel" sandbox attach "$1" --window -- sh "$RT/size.sh"' 2>"$RT/err"
+after=\$(stty -g)
+if [ "\$before" = "\$after" ]; then echo restored > "$RT/term"; else echo changed > "$RT/term"; fi
+touch "$RT/stop"
+SH
+  script -qfc "sh $RT/run.sh" /dev/null </dev/null >/dev/null 2>&1
+}
+
+# A HOST RESIZE REACHES THE ATTACH PROGRAM: the window sizes the sandbox's
+# terminal before it signals the program, so the program reads the new size
+# when it is told of the resize (not the old one, one resize behind).
+test_sandbox_run_a_host_resize_reaches_the_attach_program_at_once() {
+  _srun_setup || return 1
+  local out id
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  _win_pty_run "$id"
+  assert_eq "$(head -1 "$RT/size.out")" "30 100" || { cat "$RT/size.out"; _srun_down; return 1; }
+  assert_eq "$(tail -1 "$RT/size.out")" "40 120" || { echo "the program was not told of the new size:"; cat "$RT/size.out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A WINDOW KILLED MID-ATTACH RESTORES THE HOST TERMINAL: SIGTERM ends it with
+# the owner's terminal as it was (SIGKILL cannot be caught, so it may not).
+test_sandbox_run_a_window_ended_by_sigterm_mid_attach_restores_the_host_terminal() {
+  _srun_setup || return 1
+  local out id
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  _win_pty_run "$id"
+  assert_eq "$(cat "$RT/term")" restored || { echo "the host terminal was left changed"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE FIRST SECOND OF AN ATTACH IS NOT USE: the terminal's own queries and
+# replies arrive as soon as tmux attaches, so keys in that second stamp nothing;
+# keys after it do.
+test_sandbox_run_keys_in_the_first_second_of_an_attach_are_not_use() {
+  _srun_setup || return 1
+  local out id base mid after wpid
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  sleep 1
+  base="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  { printf x; sleep 3; printf y; sleep 60; } | "$CEL_ROOT/bin/cel" sandbox attach "$id" --window >/dev/null 2>&1 &
+  wpid=$!
+  sleep 2
+  mid="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  assert_eq "$mid" "$base" || { echo "a key in the first second counted as use ($base -> $mid)"; _win_stop "$wpid"; _srun_down; return 1; }
+  sleep 3
+  after="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .last_active_at)"
+  _win_stop "$wpid"
+  [ "$after" -gt "$mid" ] || { echo "a key after the first second did not count ($mid -> $after)"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A DESTROYED SANDBOX IS HELD WITH ITS OWN LINE: a restore does not relaunch it,
+# and the line does not say its state could not be read or to mail it.
+test_sandbox_run_a_destroyed_sandbox_is_held_with_its_own_line() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox destroy "$id" --discard >/dev/null 2>&1 || { echo "destroy failed"; _srun_down; return 1; }
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "its sandbox $id is destroyed: a restore does not relaunch it" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *"could not be read"* ]] || { echo "said it could not be read: $out"; _srun_down; return 1; }
+  [[ "$out" != *"mail to"* ]] || { echo "told to mail it: $out"; _srun_down; return 1; }
   _srun_down
 }
 

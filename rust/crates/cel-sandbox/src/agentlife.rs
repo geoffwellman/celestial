@@ -7,11 +7,14 @@
 //!   its hooks report, idle or error - an error turn is at its prompt too,
 //!   but a lost-link turn whose wake is still owed (`lost_link_owed`) is
 //!   not, for up to LOST_LINK_HOLD after it ended - with a heartbeat from
-//!   its inbox wake no older than HEARTBEAT_STALE); nothing went through it for that long (no model
-//!   request, mail, attach or exec: `last_active_at`); no `cel sandbox
-//!   attach` and no `cel sandbox exec` runs on this host (each holds the
-//!   sandbox while it runs, by pid and process start time, so one that
-//!   crashed holds nothing). No heartbeat, or a stale one, is never idle.
+//!   its inbox wake no older than HEARTBEAT_STALE); nothing went through it
+//!   for that long (no model request, mail, attach or exec: `last_active_at`,
+//!   which an untouched standing window does not move, but keys typed in it
+//!   do); no `cel sandbox attach` and no
+//!   `cel sandbox exec` runs on this host (each holds the sandbox while it
+//!   runs, by pid and process start time, so one that crashed holds nothing),
+//!   except a lane's standing Rex window, which holds as `window` and is not
+//!   use. No heartbeat, or a stale one, is never idle.
 //! * IN USE, its life and its token's are extended by EXTEND_BY whenever
 //!   less than EXTEND_WHEN_LEFT is left - on positive evidence only (a
 //!   hold, a request within the idle time, a turn running with a fresh
@@ -123,6 +126,11 @@ pub fn alive(h: &Hold) -> bool {
     h.start != 0 && proc_start(h.pid) == Some(h.start)
 }
 
+/// The hold a lane's standing Rex window takes (`cel sandbox attach --window`):
+/// the receipt shows the window open, but it is not use - the idle stop goes on
+/// under it, and it extends nothing.
+pub const WINDOW_HOLD: &str = "window";
+
 /// The sandbox held by this process while the guard lives.
 pub struct HoldGuard {
     id: String,
@@ -177,11 +185,12 @@ pub fn judge_use(r: &Receipt, now: u64, idle_secs: u64, alive: impl Fn(&Hold) ->
     } else {
         IDLE_DEFAULT
     };
+    // A standing window is shown, never counted: the idle stop goes on under it.
     let held = r
         .life
         .holds
         .iter()
-        .find(|h| alive(h))
+        .find(|h| h.kind != WINDOW_HOLD && alive(h))
         .map(|h| h.kind.clone());
     let quiet = now.saturating_sub(r.last_active_at);
     let heartbeat = r.wake.as_ref().is_some_and(|w| {
@@ -1883,6 +1892,29 @@ mod tests {
         assert!(!u.idle && u.in_use && u.why.contains("exec"), "{u:?}");
         x.life.holds[0].pid = 0;
         assert!(verdict(&x).idle);
+    }
+
+    #[test]
+    fn a_standing_window_is_not_use_and_a_persons_attach_is() {
+        // The window's hold, alive: idle, as if the window were not open.
+        let mut x = idle_box();
+        x.life.holds.push(Hold {
+            kind: "window".into(),
+            pid: 7,
+            start: 1,
+            since: N,
+        });
+        let u = verdict(&x);
+        assert!(u.idle && !u.in_use, "{u:?}");
+        // A person's attach beside it, alive: in use.
+        x.life.holds.push(Hold {
+            kind: "attach".into(),
+            pid: 8,
+            start: 1,
+            since: N,
+        });
+        let u = verdict(&x);
+        assert!(!u.idle && u.in_use && u.why.contains("attach"), "{u:?}");
     }
 
     #[test]

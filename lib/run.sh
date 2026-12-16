@@ -2020,7 +2020,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # agent's arguments - each one naming a host file or folder carries it in,
 # as a host launch would use it, unless it would carry the host's keys.
 # The runtime runs in the sandbox's tmux session `agent`; the Rex window is
-# `cel sandbox attach <id>`.
+# `cel sandbox attach <id> --window`.
 _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
 # A SANDBOX THAT IS THE OWNER'S TO RESUME, from its `cel sandbox status`:
@@ -4990,7 +4990,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
         printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s%s%s ...), %s started in its tmux session\n' \
           "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" \
           "${sandbox_image:+ --image $sandbox_image}" "${sandbox_size:+ --size $sandbox_size}" "$runtime"
-        rex_launch_plan "$agent_name" "$cwd" "$label" "cel sandbox attach <id>"
+        rex_launch_plan "$agent_name" "$cwd" "$label" "cel sandbox attach <id> --window"
         return 0
       fi
       # The exact line the private script runs, secret words masked.

@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::daytona::Api;
 use crate::provider::{Any, Size, Spec};
 use crate::receipt::{self, Caps, Receipt, State, Usage};
+use crate::window::{self, Next};
 use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 
 const USAGE: &str = "usage: cel sandbox <op> ...
@@ -18,8 +19,9 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--host-repo PATH]   (the host checkout its branches are saved into before it stops or goes)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
-  attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session;
-           a stopped agent sandbox is resumed and its runtime started again first)
+  attach   <id> [--workdir /cel] [--window] [-- <argv...>]   (a terminal; default: the agent's tmux session;
+           a stopped agent sandbox is resumed and its runtime started again first; --window is a lane's
+           standing Rex window: never resumes a sandbox, waits while it is stopped, typing in it is use)
   terminfo <id>                 (this terminal's $TERM compiled into the sandbox's /cel/state/terminfo)
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
@@ -75,6 +77,7 @@ const SWITCHES: &[&str] = &[
     "--discard",
     "--candidate",
     "--auto",
+    "--window",
 ];
 
 /// `--owner` is a switch to `resume` (the owner himself), a value elsewhere.
@@ -239,8 +242,7 @@ fn open(id: &str) -> Result<(Receipt, Any, String)> {
 }
 
 /// Work may go on in this sandbox: it is running and under its hard cap.
-/// Marks it active for the reaper's idle rule.
-fn admit(r: &Receipt) -> Result<()> {
+fn ready_for_work(r: &Receipt) -> Result<()> {
     if r.state != State::Running {
         bail!("sandbox {} is {}", r.id, r.state.as_str());
     }
@@ -254,6 +256,13 @@ fn admit(r: &Receipt) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// Work goes on in this sandbox (`ready_for_work`), and it is active for the
+/// reaper's idle rule.
+fn admit(r: &Receipt) -> Result<()> {
+    ready_for_work(r)?;
     receipt::update(&r.id, |x| {
         x.last_active_at = util::now();
         Ok(())
@@ -690,11 +699,15 @@ async fn create(a: &Args) -> Out {
 /// A terminal in the sandbox, on this one; by default the agent's tmux
 /// session. A stopped agent sandbox is resumed first, and its runtime
 /// started again if its tmux session is gone. It holds the sandbox while it
-/// runs (no idle stop). Prints nothing of its own; the exit status is the
-/// program's.
+/// runs (no idle stop). `--window` is a lane's standing Rex window
+/// (attach_window): it never resumes a sandbox, and a stopped one is refused
+/// at its start. Prints nothing else of its own; the exit status is the program's.
 async fn attach(a: &Args) -> Out {
-    a.only(&["workdir"])?;
+    a.only(&["workdir", "window"])?;
     let id = a.id()?;
+    if a.has("window") {
+        return attach_window(a, id).await;
+    }
     let r = receipt::load(id)?;
     if r.state == State::Stopped && crate::agentlife::is_agent(&r) {
         crate::agentlife::wake(id, "attach").await?;
@@ -710,6 +723,13 @@ async fn attach(a: &Args) -> Out {
     if !p.capabilities().attach {
         bail!("{} sandboxes have no terminal to attach to", r.provider);
     }
+    let code = attach_program(a, &p, &pid).await?;
+    Ok((Value::Null, if code == 0 { 0 } else { 1 }))
+}
+
+/// The sandbox program the terminal runs (the agent's tmux session by default),
+/// with this host's TERM compiled into the sandbox first; its exit status.
+async fn attach_program(a: &Args, p: &Any, pid: &str) -> Result<i64> {
     let argv: Vec<String> = if a.rest.is_empty() {
         ["tmux", "attach-session", "-t", "agent"]
             .iter()
@@ -720,7 +740,7 @@ async fn attach(a: &Args) -> Out {
     };
     // This terminal, given to the sandbox first: a resumed sandbox made
     // before its image knew the terminal gets it too.
-    let t = crate::terminfo::install(&p, &pid).await;
+    let t = crate::terminfo::install(p, pid).await;
     if let crate::terminfo::Term::Fallback(term, why) = &t {
         eprintln!(
             "cel sandbox attach: TERM {term}: {why} - the terminal is {} in the sandbox",
@@ -728,10 +748,89 @@ async fn attach(a: &Args) -> Out {
         );
     }
     let argv = crate::terminfo::wrap(&argv, &t);
-    let code = p
-        .attach(&pid, &argv, a.one("workdir").unwrap_or("/cel"))
-        .await?;
-    Ok((Value::Null, if code == 0 { 0 } else { 1 }))
+    p.attach(pid, &argv, a.one("workdir").unwrap_or("/cel"))
+        .await
+}
+
+/// A lane's standing Rex window (`cel sandbox attach <id> --window`): attaches
+/// while its sandbox runs. When an attach ends and the sandbox is stopped, it
+/// says so once and waits on the receipt (no provider call, nothing resumed,
+/// started or woken, no hold: a waiting window is not use), attaching again
+/// once the sandbox runs. When it ends while the sandbox still runs (a detach,
+/// a dropped connection) it says so and attaches again after a bounded backoff.
+/// A destroyed, failed, lost or missing sandbox ends the window with a line.
+async fn attach_window(a: &Args, id: &str) -> Out {
+    let r = receipt::load(id)?;
+    if !crate::agentlife::is_agent(&r) {
+        bail!("--window is an agent sandbox's Rex window: sandbox {id} is not an agent's");
+    }
+    if r.state == State::Stopped {
+        bail!("sandbox {id} is stopped: its window does not start it - mail to its agent, or cel sandbox attach {id}, starts it again");
+    }
+    let poll = Duration::from_secs(window::poll_secs());
+    let retry_max = window::retry_max_secs();
+    let state_now = || receipt::load(id).ok().map(|r| r.state);
+    let (mut waiting, mut attempt, mut code) = (false, 0u32, 0i64);
+    loop {
+        match window::next(state_now()) {
+            Next::End(what) => {
+                eprintln!(
+                    "cel sandbox attach --window: sandbox {id} is {what}: this window ends. Its agent's cel agent start line opens a new window"
+                );
+                return Ok((Value::Null, if code == 0 { 0 } else { 1 }));
+            }
+            Next::Wait => {
+                if !waiting {
+                    eprintln!(
+                        "cel sandbox attach --window: sandbox {id} is stopped: this window waits, and attaches again once it runs. Mail to its agent, or cel sandbox attach {id}, resumes it - the window does not"
+                    );
+                    waiting = true;
+                }
+                tokio::time::sleep(poll).await;
+                continue;
+            }
+            Next::Attach => {}
+        }
+        if waiting {
+            eprintln!("cel sandbox attach --window: sandbox {id} runs again: attaching");
+            waiting = false;
+        }
+        let started = std::time::Instant::now();
+        code = match attach_once(a, id).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("cel sandbox attach --window: {e}");
+                1
+            }
+        };
+        if started.elapsed() >= Duration::from_secs(retry_max) {
+            attempt = 0;
+        }
+        if window::next(state_now()) == Next::Attach {
+            let wait = window::backoff(attempt, retry_max);
+            eprintln!(
+                "cel sandbox attach --window: the attach ended while sandbox {id} runs (a detach or a dropped connection): attaching again in {}s",
+                wait.as_secs()
+            );
+            tokio::time::sleep(wait).await;
+            attempt = attempt.saturating_add(1);
+        }
+    }
+}
+
+/// One attach of a window to its running sandbox, holding it as `window` (not use)
+/// while the attach runs, with the owner's keys relayed (window.rs); the program's exit status.
+async fn attach_once(a: &Args, id: &str) -> Result<i64> {
+    let (r, p, pid) = open(id)?;
+    if r.state == State::Running && r.life.provider_start.is_some() {
+        bail!("{}", crate::agentlife::provider_start_text(&r));
+    }
+    ready_for_work(&r)?;
+    let _held = crate::agentlife::hold(&r.id, crate::agentlife::WINDOW_HOLD)?;
+    if !p.capabilities().attach {
+        bail!("{} sandboxes have no terminal to attach to", r.provider);
+    }
+    window::run(id, || attach_program(a, &p, &pid)).await
 }
 
 /// This terminal's `$TERM` compiled into the sandbox (crate::terminfo), for
@@ -1916,6 +2015,7 @@ fn summary_line(l: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::receipt::tests::{fake_agent, with_fake};
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -1941,5 +2041,28 @@ mod tests {
         assert_eq!(result_name("out/r.txt").unwrap(), "out__r.txt");
         assert!(result_name("/etc/passwd").is_err());
         assert!(result_name("../x").is_err());
+    }
+
+    /// A standing Rex window never resumes its sandbox: a stopped lane is
+    /// refused, and the provider is never asked to start it.
+    #[test]
+    fn a_standing_window_never_resumes_a_stopped_sandbox() {
+        with_fake(|d, rt| {
+            fake_agent(rt, "sbx-window-stopped", false);
+            receipt::update("sbx-window-stopped", |x| {
+                x.state = State::Stopped;
+                Ok(())
+            })
+            .unwrap();
+            let a = parse("attach", &s(&["sbx-window-stopped", "--window"])).unwrap();
+            let err = rt.block_on(attach(&a)).expect_err("the window is refused");
+            assert!(err.to_string().contains("is stopped"), "{err}");
+            let calls = std::fs::read_to_string(d.join("fake").join("calls.log")).unwrap();
+            assert!(!calls.lines().any(|l| l.starts_with("resume ")), "{calls}");
+            assert_eq!(
+                receipt::load("sbx-window-stopped").unwrap().state,
+                State::Stopped
+            );
+        });
     }
 }

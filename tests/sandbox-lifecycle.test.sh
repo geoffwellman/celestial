@@ -150,6 +150,49 @@ test_sandbox_life_a_long_exec_or_an_attached_client_blocks_the_idle_stop() {
   _lc_down
 }
 
+# The window's terminal, as a stand-in: it runs until its keep file goes. A window
+# whose terminal ends while its sandbox runs attaches again, so the window itself
+# is ended here, as its owner would end it.
+_window_end() { # <window pid>
+  rm -f "$T/keep"
+  [ -z "$1" ] || { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null || true; }
+}
+
+test_sandbox_life_a_lane_at_its_prompt_with_its_window_open_idle_stops() {
+  _lc || return 1
+  local id n w
+  id="$(_agent)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"
+  # Its last activity is long ago: the window's attach must not make it active.
+  _rset "$id" '.last_active_at = 1000'
+  # The window as the launch runs it (--window): a terminal open until its keep file goes.
+  touch "$T/keep"
+  printf 'while [ -f "%s" ]; do sleep 0.2; done\n' "$T/keep" >"$T/window.sh"
+  "$CEL_ROOT/bin/cel" sandbox attach "$id" --window -- sh "$T/window.sh" </dev/null >/dev/null 2>"$T/window.err" &
+  w=$!
+  _until "[ \"\$(jq -r '.life.holds[0].kind // \"\"' '$SB/receipts/$id.json')\" = window ]" || { _window_end "$w"; _lc_down; return 1; }
+  assert_eq "$(jq -r .last_active_at "$SB/receipts/$id.json")" 1000 || { _window_end "$w"; _lc_down; return 1; }
+  _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _window_end "$w"; _lc_down; return 1; }
+  grep -q "^stop fake-$id" "$T/fake/calls.log" || { echo "the provider's stop was not used"; _window_end "$w"; _lc_down; return 1; }
+  _window_end "$w"
+  _lc_down
+}
+
+test_sandbox_life_a_standing_window_never_resumes_a_stopped_sandbox() {
+  _lc || return 1
+  local id n rc=0
+  id="$(_agent)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  "$CEL_ROOT/bin/cel" sandbox attach "$id" --window </dev/null >/dev/null 2>"$T/window.err" || rc=$?
+  [ "$rc" != 0 ] || { echo "the window was admitted to a stopped sandbox"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/window.err")" "sandbox $id is stopped" || { cat "$T/window.err"; _lc_down; return 1; }
+  if grep -q "^resume " "$T/fake/calls.log"; then echo "the window resumed the sandbox"; _lc_down; return 1; fi
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _lc_down
+}
+
 test_sandbox_life_an_active_sandbox_gets_its_ttls_extended() {
   _lc || return 1
   local id quiet n exp tok

@@ -1100,7 +1100,7 @@ pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
 pub(crate) mod tests {
     use super::*;
     use crate::receipt::tests::{fake_agent, with_fake};
-    use crate::receipt::{ProviderStop, Saved};
+    use crate::receipt::{ProviderStop, Saved, SessionNote, Wake};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1527,5 +1527,49 @@ pub(crate) mod tests {
             ..Saved::default()
         });
         x
+    }
+
+    /// A lane at its prompt, idle past every idle time with its runtime
+    /// heartbeating: the four conditions the idle stop reads.
+    fn idle_at_prompt(id: &str) {
+        let now = util::now();
+        receipt::update(id, |x| {
+            x.last_active_at = now - 1200;
+            x.relayed_at = now - 30;
+            x.wake = Some(Wake {
+                state: "watching".into(),
+                ts: now,
+                seen_at: now - 30,
+            });
+            x.session = Some(SessionNote {
+                agent_status: "idle".into(),
+                agent_session: None,
+                ts: now - 600,
+                error: None,
+                seen_at: now - 30,
+            });
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// A standing Rex window is not use: a lane idle at its prompt whose only
+    /// attach is its window is stopped by a reaper pass, as with no window at
+    /// all. A person's own attach keeps the same lane running.
+    #[test]
+    fn an_idle_lane_whose_window_is_open_is_stopped_and_a_persons_attach_keeps_it() {
+        with_fake(|_, rt| {
+            fake_agent(rt, "sbx-window", false);
+            idle_at_prompt("sbx-window");
+            let _window = agentlife::hold("sbx-window", "window").unwrap();
+            reap(rt, "sbx-window");
+            assert_eq!(receipt::load("sbx-window").unwrap().state, State::Stopped);
+
+            fake_agent(rt, "sbx-person", false);
+            idle_at_prompt("sbx-person");
+            let _attach = agentlife::hold("sbx-person", "attach").unwrap();
+            reap(rt, "sbx-person");
+            assert_eq!(receipt::load("sbx-person").unwrap().state, State::Running);
+        });
     }
 }
