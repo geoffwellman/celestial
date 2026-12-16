@@ -118,7 +118,7 @@ function whyWaiting(run: Run) {
 function Banner({ run, ws }: { run: Run; ws: string }) {
   const card = run.status === "halted" ? run.halt_card : run.card
   const link = card ? (
-    <Button render={<Link href={hrefFor("/decisions", ws, { card })} />}>Open its decision card</Button>
+    <Button render={<Link href={hrefFor("/inbox", ws, { card })} />}>Open its decision card</Button>
   ) : (
     <p>Its decision card has not been filed yet; the run engine files it on its next pass.</p>
   )

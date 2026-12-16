@@ -37,9 +37,9 @@ test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_b
   # three other screens, then back and forward: still the one session, the
   # one voice talk on its one connection, talking (its lines) and listening
   # (the audio it was sent) more at every step
-  assert_eq "$(j -c '[.screens[0:3][] | .path]')" '["/backlog","/decisions","/"]'
+  assert_eq "$(j -c '[.screens[0:3][] | .path]')" '["/backlog","/inbox","/"]'
   assert_eq "$(j -c '[.screens[0:3][] | .h1]')" '["Backlog","Inbox","Home"]'
-  assert_eq "$(j .afterHistory.path)" "/decisions"
+  assert_eq "$(j .afterHistory.path)" "/inbox"
   assert_eq "$(j -c '[.started, .screens[0:3][], .afterHistory] | map([.sessions, .talks, .connections]) | unique')" '[[1,1,1]]'
   assert_eq "$(j -c '[.started, .screens[0:3][], .afterHistory] | [map(.lines), map(.audio)] | map(. as $a | [range(1; length) | $a[.] > $a[. - 1]] | all)')" '[true,true]'
   # the session control on every one of them: who, the microphone, the state,

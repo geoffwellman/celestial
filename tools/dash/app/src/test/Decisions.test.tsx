@@ -11,6 +11,8 @@ const agent = createAgent({ allow: (step) => !step.confirm || approve })
 
 let feed: DecisionsFeed | Error = decisionsFeed()
 let reply: { status: number; text: string } = { status: 200, text: "ok" }
+// the cards /api/decide-bulk refuses, by id, with the words cel gave; any other card in a batch is answered
+let batchRefusal: Record<string, string> = {}
 const asked: string[] = []
 const posts: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = []
 
@@ -21,6 +23,7 @@ beforeAll(() => {
 beforeEach(() => {
   feed = decisionsFeed()
   reply = { status: 200, text: "ok" }
+  batchRefusal = {}
   approve = false
   asked.length = 0
   posts.length = 0
@@ -31,6 +34,10 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posts.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) })
+        if (url === "/api/decide-bulk") {
+          const sent = JSON.parse(String(init.body)) as { items: { id: string }[] }
+          return Response.json({ results: sent.items.map((it) => (batchRefusal[it.id] ? { id: it.id, ok: false, error: batchRefusal[it.id] } : { id: it.id, ok: true })) })
+        }
         return new Response(reply.text, { status: reply.status })
       }
       asked.push(url)
@@ -47,7 +54,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const open = async (path = "/decisions") => {
+const open = async (path = "/inbox") => {
   history.replaceState(null, "", path)
   render(<App />)
   return screen.findByRole("listbox", { name: "Waiting on you" })
@@ -290,7 +297,7 @@ test("the age filter keeps the cards older than 7 or 14 days, and the product fi
   items[1] = { ...items[1], age_secs: 15 * 86400 }
   items[2] = { ...items[2], age_secs: 9 * 86400 }
   feed = decisionsFeed({ items })
-  history.replaceState(null, "", "/decisions")
+  history.replaceState(null, "", "/inbox")
   render(<App />)
   await screen.findByRole("listbox", { name: "Waiting on you" })
   await user.click(screen.getByRole("radio", { name: "Over 7 days" }))
@@ -451,7 +458,7 @@ test("a to-do's suggested action shows its command as code, and Later puts it of
   feed = decisionsFeed({
     items: [{ id: "5101", workspace: "alpha", title: "Add the key", asker: "widget-orch", age_secs: 300, options: [], todo: true, happened: "The provider key is only in your account, so only you can add it here.", action: "Run `cel secrets add provider` on the box" }],
   })
-  history.replaceState(null, "", "/decisions?tab=todos")
+  history.replaceState(null, "", "/inbox?tab=todos")
   render(<App />)
   await screen.findByRole("listbox", { name: "To-dos waiting on you" })
   expect(within(card()).getByText("cel secrets add provider").tagName).toBe("CODE")
@@ -479,10 +486,10 @@ test("the Inbox opened by the rail's Risk shows only the risk-check cards, and s
       },
     ],
   })
-  await open("/decisions?group=checkpoint-labels")
+  await open("/inbox?group=checkpoint-labels")
   expect(entries()).toEqual(["Checkpoint: label the change as risk"])
   expect(screen.getByText("Showing only the risk checks.")).toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "Show everything in the Inbox" })).toHaveAttribute("href", "/decisions")
+  expect(screen.getByRole("link", { name: "Show everything in the Inbox" })).toHaveAttribute("href", "/inbox")
 })
 
 test("a failed post says why and keeps the card, never success", async () => {
@@ -585,7 +592,7 @@ test("a decision closed elsewhere while you type stays on screen and sends nothi
 
 test("the top bar's workspace narrows the feed", async () => {
   feed = decisionsFeed({ items: decisionList().filter((d) => d.workspace === "beta") })
-  await open("/decisions?ws=beta")
+  await open("/inbox?ws=beta")
   expect(asked).toContain("/api/v2/decisions?ws=beta")
   expect(entries()).toEqual(["Pick a release name"])
   expect(within(screen.getByRole("listbox", { name: "Waiting on you" })).getByRole("option")).not.toHaveTextContent("beta ·")
@@ -593,7 +600,7 @@ test("the top bar's workspace narrows the feed", async () => {
 
 test("decisions that cannot be read are unknown, never nothing waiting", async () => {
   feed = decisionsFeed({ items: null, unavailable: ["decisions"] })
-  history.replaceState(null, "", "/decisions")
+  history.replaceState(null, "", "/inbox")
   render(<App />)
   expect(await screen.findByText("Decisions could not be read, so what waits on you is unknown.")).toBeInTheDocument()
   expect(screen.queryByText(/are waiting on you/)).toBeNull()
@@ -605,7 +612,7 @@ test("decisions that cannot be read are unknown, never nothing waiting", async (
 
 test("nothing waiting is said once the feed has been read", async () => {
   feed = decisionsFeed({ items: [] })
-  history.replaceState(null, "", "/decisions")
+  history.replaceState(null, "", "/inbox")
   render(<App />)
   expect(await screen.findByText("No asks are waiting on you.")).toBeInTheDocument()
 })
@@ -633,6 +640,7 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
   await user.keyboard("k")
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
 
+  await user.tab()
   await user.tab()
   await user.tab()
   await user.tab()
@@ -869,10 +877,73 @@ test("a card that came back shows its new age and when it was first asked", asyn
 
 test("the Asks tab opened by ?tab= and a link to a deferred card open where the card is", async () => {
   feed = decisionsFeed({ items: [], deferred: [{ ...decisionList()[1], deferred: true, deferred_back: "tomorrow" }] })
-  history.replaceState(null, "", "/decisions?card=1002")
+  history.replaceState(null, "", "/inbox?card=1002")
   render(<App />)
   // the tab exists as soon as the feed does; the link moves to it once it finds the card there
   const deferred = await screen.findByRole("tab", { name: "Deferred 1" })
   await waitFor(() => expect(deferred).toHaveAttribute("aria-selected", "true"))
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
+})
+
+// Cards for the select mode: a recommendation is the option number the asker recommends, none is left out.
+const pick = (id: string, title: string, recommended?: number) => ({
+  id,
+  workspace: "alpha",
+  title,
+  asker: "widget-orch",
+  age_secs: 600,
+  options: [{ label: "Upgrade" }, { label: "Hold" }],
+  ...(recommended ? { recommended } : {}),
+})
+const chosen = (title: string) => screen.getByRole("option", { name: new RegExp(`^${title}`) })
+const bar = () => screen.getByRole("region", { name: "Picked cards" })
+const batches = () => posts.filter((p) => p.url === "/api/decide-bulk")
+
+test("select three cards and put them off until tomorrow: one batch request with their three ids; the two that went leave, the refused one stays with its reason", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({ items: [pick("1101", "first ask"), pick("1102", "second ask"), pick("1103", "third ask")] })
+  batchRefusal = { "1103": "already answered" }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const title of ["first ask", "second ask", "third ask"]) await user.click(chosen(title))
+  expect(screen.getByText("3 selected")).toBeInTheDocument()
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  await waitFor(() => expect(batches()).toHaveLength(1))
+  expect(batches()[0].body).toEqual({
+    items: [
+      { id: "1101", action: "defer", value: "tomorrow" },
+      { id: "1102", action: "defer", value: "tomorrow" },
+      { id: "1103", action: "defer", value: "tomorrow" },
+    ],
+  })
+  expect(entries()).toEqual(["third ask"])
+  expect(await screen.findByText(/third ask: already answered/)).toBeInTheDocument()
+})
+
+test("go with the recommendation on two selected cards: each is answered with its own recommended option", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({ items: [pick("1201", "rec two", 2), pick("1202", "rec one", 1), pick("1203", "no rec")] })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  await user.click(chosen("rec two"))
+  await user.click(chosen("rec one"))
+  await user.click(within(bar()).getByRole("button", { name: "Go with the recommendation" }))
+  await waitFor(() => expect(batches()).toHaveLength(1))
+  expect(batches()[0].body).toEqual({ items: [{ id: "1201", action: "recommended" }, { id: "1202", action: "recommended" }] })
+  expect(entries()).toEqual(["no rec"])
+})
+
+test("a selected card with no recommendation makes going with the recommendation unavailable for the selection, and says why; Esc clears the selection", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({ items: [pick("1301", "rec card", 1), pick("1302", "no rec card")] })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  await user.click(chosen("rec card"))
+  expect(within(bar()).getByRole("button", { name: "Go with the recommendation" })).toBeEnabled()
+  await user.click(chosen("no rec card"))
+  expect(within(bar()).getByRole("button", { name: "Go with the recommendation" })).toBeDisabled()
+  expect(screen.getByText(/1 selected card has no recommendation/)).toBeInTheDocument()
+  await user.keyboard("{Escape}")
+  expect(screen.queryByText("2 selected")).toBeNull()
+  expect(batches()).toHaveLength(0)
 })

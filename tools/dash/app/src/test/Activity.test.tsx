@@ -89,11 +89,11 @@ test("each row opens what it is about: a PR, an item, a run or a decision card",
   await opened()
   const link = (text: string) => within(screen.getByRole("list", { name: "Activity" })).getByRole("link", { name: new RegExp(text) })
   expect(link("widget#6 merged")).toHaveAttribute("href", "https://example.invalid/pr/6")
-  expect(link("Pick a release name")).toHaveAttribute("href", "/decisions?card=1002")
+  expect(link("Pick a release name")).toHaveAttribute("href", "/inbox?card=1002")
   expect(link("Item added: b2")).toHaveAttribute("href", "/backlog?item=alpha%2Fwidget%2Fb2")
   expect(link("widget run finished")).toHaveAttribute("href", "/runs?run=alpha%2Fwidget%2F261208-080000-e5f6")
-  expect(link("gadget-orch is blocked")).toHaveAttribute("href", "/decisions")
-  expect(link("widget#30 landed")).toHaveAttribute("href", "/decisions?card=1005")
+  expect(link("gadget-orch is blocked")).toHaveAttribute("href", "/inbox")
+  expect(link("widget#30 landed")).toHaveAttribute("href", "/inbox?card=1005")
 })
 
 test("filters by kind and by product, in the address, and says when nothing matches", async () => {

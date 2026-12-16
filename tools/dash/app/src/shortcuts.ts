@@ -5,7 +5,7 @@ import { RISK_CHECKS, hrefFor, navigate } from "./router"
 // rail's Risk count, which opens the Inbox with the risk checks only.
 export const GO_KEYS: Record<string, { path: string; open?: Record<string, string> }> = {
   h: { path: "/" },
-  i: { path: "/decisions" },
+  i: { path: "/inbox" },
   a: { path: "/activity" },
   r: { path: "/runs" },
   b: { path: "/backlog" },

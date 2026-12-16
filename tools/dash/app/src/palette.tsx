@@ -21,7 +21,7 @@ import { usePoll } from "./runs"
 // words a screen answers to besides its name, so the rail's and the palette's names meet
 const KEYWORDS: Record<string, string[]> = {
   "/": ["home", "factory"],
-  "/decisions": ["inbox", "decisions", "needs you"],
+  "/inbox": ["inbox", "decisions", "needs you"],
   "/risk": ["risk checkpoint", "checkpoint"],
 }
 

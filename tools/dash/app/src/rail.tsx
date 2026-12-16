@@ -101,6 +101,8 @@ export function Rail({
   shell,
   onAction,
   unseen = null,
+  unseenAt = null,
+  inbox = null,
 }: {
   ws: string
   path: string
@@ -109,6 +111,10 @@ export function Rail({
   onAction: (action: "give" | "land") => void
   // the rows of Activity after the last look; unknown (null) until the feed has answered, no count at 0
   unseen?: number | null
+  // when `unseen` is the last count this browser read rather than a live one: its time, shown as an age
+  unseenAt?: string | null
+  // what the Inbox lists as waiting on him: its entries, a group once; unknown (null) until the Inbox has answered
+  inbox?: number | null
 }) {
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
@@ -118,8 +124,14 @@ export function Rail({
   const risk = path === RISK_CHECKS.path
   const pages: Page[] = [
     { label: "Home", href: hrefFor("/", ws), current: path === "/" },
-    { label: "Inbox", href: hrefFor("/decisions", ws), current: path === "/decisions" && !risk, count: home?.needsYou?.total ?? null, hot: (home?.needsYou?.total ?? 0) > 0 },
-    { label: "Activity", href: hrefFor("/activity", ws), current: path === "/activity", count: unseen === 0 ? undefined : unseen },
+    { label: "Inbox", href: hrefFor("/inbox", ws), current: path === "/inbox" && !risk, count: inbox, hot: (inbox ?? 0) > 0 },
+    {
+      label: "Activity",
+      href: hrefFor("/activity", ws),
+      current: path === "/activity",
+      count: unseen === 0 ? undefined : unseen,
+      age: unseen === 0 || !unseenAt ? null : Math.max(0, Math.round((Date.now() - Date.parse(unseenAt)) / 1000)),
+    },
     { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
     { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },
     // the risk checks waiting for his answer; none waiting shows no count

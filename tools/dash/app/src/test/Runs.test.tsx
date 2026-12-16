@@ -231,7 +231,7 @@ test("a halted run says what halted it once, in the banner, that only you acknow
   expect(document.querySelector(".run-legend")?.lastElementChild).toHaveTextContent(/^halted$/)
   expect(document.body.textContent?.split(problem).length).toBe(2)
   const link = within(banner).getByRole("link", { name: "Open its decision card" })
-  expect(link).toHaveAttribute("href", "/decisions?card=1002")
+  expect(link).toHaveAttribute("href", "/inbox?card=1002")
   const user = userEvent.setup()
   await user.click(link)
   expect(await screen.findByRole("heading", { level: 2, name: "Pick a release name" })).toBeInTheDocument()
@@ -246,7 +246,7 @@ test("a waiting or parked run gives the engine's reason and links its card; one 
   render(<App />)
   const banner = await screen.findByRole("region", { name: "Waiting on your decision" })
   expect(banner).toHaveTextContent("review's rule next[1] (scope_drift!=none) sent it to ask")
-  expect(within(banner).getByRole("link", { name: "Open its decision card" })).toHaveAttribute("href", "/decisions?ws=alpha&card=1765001")
+  expect(within(banner).getByRole("link", { name: "Open its decision card" })).toHaveAttribute("href", "/inbox?ws=alpha&card=1765001")
   expect(screen.queryAllByRole("textbox")).toEqual([screen.getByRole("textbox", { name: "What you want built or fixed" })])
 })
 

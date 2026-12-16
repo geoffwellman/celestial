@@ -48,7 +48,7 @@ const main = async () => {
     const ev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result.result.value;
     const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(`!!(${expr})`)) return true; await sleep(100); } return false; };
     const card = `document.querySelector('section[aria-label="Selected decision"]')`;
-    await send('Page.navigate', { url: base + '/decisions' });
+    await send('Page.navigate', { url: base + '/inbox' });
     out.loaded = await until(`${card} && ${card}.querySelector('h2')`);
     await sleep(300);
     out.title = await ev(`${card}.querySelector('h2').textContent`);

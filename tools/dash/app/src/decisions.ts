@@ -130,6 +130,13 @@ export function groupAnswer(entry: Entry, label: string) {
   return { bodies, unsure }
 }
 
+// What the Inbox counts as waiting on him, in the rail and on its tabs alike: its Asks and its To-dos, each group
+// one entry. Routine notices are not waiting on him, and a card put off is not in the list.
+export function entriesWaiting(items: Decision[]): number {
+  const open = items.filter((d) => !d.routine)
+  return entriesOf(open.filter((d) => !d.todo)).length + entriesOf(open.filter((d) => d.todo)).length
+}
+
 // The product a card is about: the one its route names, else the longest product name its asker is called after
 // (`widget-orch`, `widget-lead`, `widget-docs` are widget's). "" when it names none.
 export function productOf(d: Decision, names: readonly string[]): string {
@@ -271,5 +278,18 @@ export async function send(body: Answer): Promise<{ ok: boolean; text: string }>
     return { ok: sent.ok, text: sent.text || `${sent.status}` }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// Several cards in one request to POST /api/decide-bulk, each with its own action; the reply says each card's own
+// result. A request that did not go through says so for every card, with the words the server gave.
+export async function sendBatch(items: Answer[]): Promise<{ results: Map<string, { ok: boolean; text: string }>; text: string }> {
+  try {
+    const sent = await sendControl("/api/decide-bulk", JSON.stringify({ items }))
+    if (!sent.ok) return { results: new Map(), text: sent.text || `${sent.status}` }
+    const reply = JSON.parse(sent.text) as { results: { id: string; ok: boolean; error?: string }[] }
+    return { results: new Map(reply.results.map((r) => [r.id, { ok: r.ok, text: r.error ?? "" }])), text: "" }
+  } catch (error) {
+    return { results: new Map(), text: error instanceof Error ? error.message : String(error) }
   }
 }

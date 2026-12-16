@@ -118,9 +118,9 @@ const main = async () => {
     await go('Inbox');
     await shot('talk-control-decisions.png');
     await go('Home');
-    await travel('history.back()', '/decisions');
+    await travel('history.back()', '/inbox');
     await travel('history.back()', '/backlog');
-    await travel('history.forward()', '/decisions');
+    await travel('history.forward()', '/inbox');
     out.afterHistory = await look();
 
     // ---- its connection is cut, and it is picked up as the same talk

@@ -558,3 +558,17 @@ test("no call needing you says so, and an unreadable list is unknown, never none
   await open()
   expect(await screen.findByText("The calls that need you could not be read, so they are unknown.")).toBeInTheDocument()
 })
+
+test("Skip this PR sends the card's own skip option and clears the call, with or without a call in the record", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32"), riskCard("9004", "widget#90")] })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  const skip = within(need("widget#32")).getByRole("button", { name: "Skip this PR" })
+  expect(skip).toHaveAccessibleDescription(/Clears this call without teaching the checker anything/)
+  await user.click(skip)
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 4, label: "widget#32: Skip this PR" })
+  expect(screen.queryByRole("listitem", { name: "widget#32" })).toBeNull()
+  expect(within(need("widget#90")).getByRole("button", { name: "Skip this PR" })).toBeEnabled()
+})

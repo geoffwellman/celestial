@@ -77,10 +77,10 @@ const LAND_ALL_OPEN = `(async () => { const wait = (f) => new Promise((r) => { c
 const VIEWS = [
   { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li') && document.querySelector('section[aria-labelledby=home-since-h] li')` },
   { view: 'activity', path: '/activity', ready: `document.querySelector('.act-list .act-row')` },
-  { view: 'decisions', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')` },
-  { view: 'decisions-notices', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')`,
+  { view: 'decisions', path: '/inbox', ready: `document.querySelector('[role=listbox] [role=option]')` },
+  { view: 'decisions-notices', path: '/inbox', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.startsWith('Notices')).click()`, opened: `document.querySelector('[role=listbox][aria-labelledby=notices-h] [role=option]')` },
-  { view: 'decisions-defer', path: '/decisions', ready: `document.querySelector('[role=listbox] [role=option]')`,
+  { view: 'decisions-defer', path: '/inbox', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('.card button')].find((b) => b.textContent.startsWith('Later')).click()`, opened: `document.querySelector('.card .defer')` },
   { view: 'backlog', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')` },
   { view: 'backlog-detail', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')`,
