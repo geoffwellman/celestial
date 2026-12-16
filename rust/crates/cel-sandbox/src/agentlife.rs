@@ -1449,39 +1449,41 @@ pub fn is_connection_error(msg: &str) -> bool {
     LINK_ERRORS.iter().any(|k| m.contains(k))
 }
 
-/// The `seen_at` of the error turn that a link coming up at `link_up` wakes
-/// its agent for: an agent sandbox whose turn ended on a lost connection,
-/// first seen before this link came up, and not yet woken for. None when
-/// there is nothing to wake for.
-pub fn lost_link_wake(r: &Receipt, link_up: u64) -> Option<u64> {
-    if !is_agent(r) || r.state != State::Running {
+/// The `seen_at` of the error turn that a live link wakes its agent for: an
+/// agent sandbox that is running and not owner-stopped, whose turn ended on a
+/// lost connection, first seen by this host, and not yet woken for. None when
+/// there is nothing to wake for. The error may be seen before the link came
+/// back or after it: the turn is due once the link is up either way.
+pub fn lost_link_wake(r: &Receipt, link_up: bool) -> Option<u64> {
+    if !link_up || !is_agent(r) || r.state != State::Running || owner_stopped(r) {
         return None;
     }
     let s = r.session.as_ref()?;
     let lost = s.agent_status == "error" && s.error.as_deref().is_some_and(is_connection_error);
-    let due = lost && s.seen_at > 0 && link_up > s.seen_at && r.life.error_wake_for != s.seen_at;
+    let due = lost && s.seen_at > 0 && r.life.error_wake_for != s.seen_at;
     due.then_some(s.seen_at)
 }
 
-/// A link that came up at `link_up` wakes the agent whose turn died on the
-/// lost link, once for that error: mail that the relay carries down and the
-/// agent's inbox wake delivers, which carries the turn on. A turn that ended
-/// some other way is never woken.
-pub fn wake_for_lost_link(id: &str, link_up: u64) {
+/// Wakes the agent whose turn died on the lost link, once for that turn, while
+/// its link is up. Called when the link comes up (link.rs) and when the relay
+/// first sees the turn's error (relay.rs), so whichever of the two comes second
+/// does it. The wake is mail that the relay carries down and the agent's inbox
+/// wake delivers, which carries the turn on. A turn that ended some other way
+/// is never woken.
+pub fn wake_for_lost_link(id: &str) {
     let Ok(r) = receipt::load(id) else {
         return;
     };
-    let (Some(seen), Some(to)) = (lost_link_wake(&r, link_up), r.agent.as_deref()) else {
+    let Some(seen) = lost_link_wake(&r, crate::link::is_up(id)) else {
         return;
     };
-    let said = r
-        .session
-        .as_ref()
-        .and_then(|s| s.error.as_deref())
-        .unwrap_or_default();
+    let (Some(s), Some(to)) = (r.session.as_ref(), r.agent.as_deref()) else {
+        return;
+    };
+    let said = s.error.as_deref().unwrap_or_default();
     let msg = format!(
         "Your last turn ended on a lost model link at {} (the runtime said: {said}). The link is back: carry on with the task you were on.",
-        util::rfc3339_of(seen)
+        util::rfc3339_of(s.ts)
     );
     let fp = format!("sandbox-lost-link-wake-{id}-{seen}");
     match tell_kind(to, &r.workspace, &msg, &fp, "status") {
@@ -1987,34 +1989,37 @@ mod tests {
     }
 
     #[test]
-    fn a_link_back_after_its_turn_died_on_it_wakes_the_agent_once() {
+    fn a_turn_that_died_on_the_link_wakes_its_agent_once_the_link_is_up() {
+        // The error may be seen before the link came back or after it: either
+        // way the turn is due once the link is up, and not while it is down.
         let r = errored("Connection error.");
-        assert_eq!(lost_link_wake(&r, N + 60), Some(N));
-        // A link that was already up when the error was seen says nothing about it.
-        assert_eq!(lost_link_wake(&r, N - 5), None);
+        assert_eq!(lost_link_wake(&r, false), None);
+        assert_eq!(lost_link_wake(&r, true), Some(N));
+        // Woken for that turn already: never again for it.
         let mut woke = r;
         woke.life.error_wake_for = N;
-        assert_eq!(lost_link_wake(&woke, N + 60), None);
+        assert_eq!(lost_link_wake(&woke, true), None);
     }
 
     #[test]
     fn a_turn_that_did_not_die_on_the_link_is_never_woken() {
-        assert_eq!(
-            lost_link_wake(&errored("401 invalid api key"), N + 60),
-            None
-        );
+        assert_eq!(lost_link_wake(&errored("401 invalid api key"), true), None);
         let mut idle = errored("Connection error.");
         idle.session.as_mut().unwrap().agent_status = "idle".into();
-        assert_eq!(lost_link_wake(&idle, N + 60), None);
+        assert_eq!(lost_link_wake(&idle, true), None);
         let mut job = errored("Connection error.");
         job.purpose = "job".into();
-        assert_eq!(lost_link_wake(&job, N + 60), None);
+        assert_eq!(lost_link_wake(&job, true), None);
         let mut stopped = errored("Connection error.");
         stopped.state = State::Stopped;
-        assert_eq!(lost_link_wake(&stopped, N + 60), None);
-        // When the error was seen is unknown: no order to prove, so no wake.
+        assert_eq!(lost_link_wake(&stopped, true), None);
+        // The owner's stop is final, also while the sandbox still runs until it lands.
+        let mut owner = errored("Connection error.");
+        owner.life.stopped_by = "owner".into();
+        assert_eq!(lost_link_wake(&owner, true), None);
+        // An error this host never saw has no turn to wake for.
         let mut unseen = errored("Connection error.");
         unseen.session.as_mut().unwrap().seen_at = 0;
-        assert_eq!(lost_link_wake(&unseen, N + 60), None);
+        assert_eq!(lost_link_wake(&unseen, true), None);
     }
 }

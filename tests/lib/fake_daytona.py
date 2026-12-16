@@ -47,6 +47,7 @@ Faults, read from <state dir>/faults.json on each request:
     {"GET /sandbox/": {"status": 503, "times": 2}, "POST /process/session/": {"hang": 30}}
 a key matches a request whose "METHOD path" starts with it (the toolbox
 prefix /toolbox/<id> removed); `times` counts down (absent: forever).
+A toolbox download's key also names its `path` (`GET /files/download?path=/cel/state/session.json`), so a fault can name one file.
 Seeding a sandbox nobody recorded: POST /_fake/seed with its labels.
 Every create body is one JSON line in
 <state dir>/sandbox-posts.log.
@@ -294,6 +295,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if parts and parts[0] == "toolbox":
             sid, parts = parts[1], parts[2:]
         key = method + " /" + "/".join(parts)
+        if parts == ["files", "download"] and "path" in q:
+            key += "?path=" + q["path"]
         f = faults_for(key)
         if f:
             if "hang" in f:

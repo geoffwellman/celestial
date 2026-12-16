@@ -595,7 +595,8 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         );
     }
 
-    // 3. The agent's last turn state, and when this host first saw it.
+    // 3. The agent's last turn state, and when this host first saw it. A turn
+    // that ended on a lost link wakes its agent here when the link is up.
     if let Some(note) = session_note(p, pid).await {
         if !r.session.as_ref().is_some_and(|old| old.same_turn(&note)) {
             let seen_at = util::now();
@@ -603,6 +604,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
                 x.session = Some(SessionNote { seen_at, ..note });
                 Ok(())
             })?;
+            crate::agentlife::wake_for_lost_link(&r.id);
         }
     }
     // 4. The inbox wake, and this pass. A wake that could not be read this
