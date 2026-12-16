@@ -183,9 +183,17 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
         secs("CEL_SANDBOX_LINK_PING_SECS", 15.0),
         secs("CEL_SANDBOX_LINK_DEAD_SECS", 45.0),
     );
+    // Woken once the sandbox's relay has said hello: a link that only opened
+    // (ssh started, no relay up) proves nothing about a turn running on it.
+    let hello = mux.clone();
+    let woken = id.to_string();
+    tokio::spawn(async move {
+        if hello.said_hello().await {
+            crate::agentlife::wake_for_lost_link(&woken, util::now());
+        }
+    });
     st.opened += 1;
     set(id, st, "up", None);
-    crate::agentlife::wake_for_lost_link(id, st.since);
     let addr = proxy_addr();
     // Streams a second past which the sandbox is flooding the host (Opens).
     let limit: u32 = std::env::var("CEL_SANDBOX_LINK_OPENS_PER_SEC")
