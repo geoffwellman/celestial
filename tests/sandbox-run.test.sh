@@ -100,6 +100,114 @@ test_sandbox_run_a_restore_leaves_a_lane_whose_sandbox_is_stopped_stopped() {
   _srun_down
 }
 
+# THE STATUS READ FAILS CLOSED: a sandbox whose state cannot be read is held,
+# with its own wording (not "is stopped"). The fake provider's injected status
+# failure leaves the sandbox running; a relaunch must not go on for want of an answer.
+test_sandbox_run_a_sandbox_whose_status_fails_is_held_with_its_own_wording() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  out="$(export CEL_SANDBOX_FAKE_FAIL=status; _rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "relaunch not held: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id's state could not be read" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *"is stopped"* ]] || { echo "said stopped: $out"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .provider_state)" running || { _srun_down; return 1; }
+  _srun_down
+}
+
+# A STATUS READ THAT NEVER ANSWERS IS HELD WITHIN ITS BOUND (CEL_REX_SANDBOX_STATUS_SECS,
+# 1 here). The provider's read of the sandbox is a pipe nothing writes until three
+# seconds on: an unbounded check waits for it and then relaunches. The writer is
+# itself bounded, so a check that does not stop waiting still ends the test.
+test_sandbox_run_a_sandbox_whose_status_hangs_is_held_within_the_bound() {
+  _srun_setup || return 1
+  local out id rec pid start m
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  m="$RT/fake/fake-$id/meta.json"
+  rm -f "$m" && mkfifo "$m" || { _srun_down; return 1; }
+  ( sleep 3; /usr/bin/timeout -k 1 10 /bin/sh -c 'printf "{}" > "$1"' _ "$m" ) >/dev/null 2>&1 &
+  out="$(export CEL_REX_SANDBOX_STATUS_SECS=1; _rex_resume_check widget-orch "$pid" "$start")"
+  assert_contains "$out" "held" || { echo "relaunch not held: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "did not answer within 1s" || { echo "$out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RUNNING SANDBOX IS NOT HELD: its status answers running, and the same
+# relaunch goes on (no held row).
+test_sandbox_run_a_running_sandbox_is_not_held_by_its_status_read() {
+  _srun_setup || return 1
+  local out id rec pid start
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  pid="$(jq -r .pid "$rec")"; start="$(jq -r .pid_start "$rec")"
+  jq '.agent_session = {value: "sess-restore"}' "$rec" >"$rec.t" && mv -f "$rec.t" "$rec"
+  _run_sessions_record "$(jq -r .cwd "$rec")" sess-restore omp
+  kill "$pid"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .provider_state)" running || { _srun_down; return 1; }
+  out="$(_rex_resume_check widget-orch "$pid" "$start")"
+  assert_eq "$out" "" || { echo "a running sandbox was held: [$out]"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE MEMORY RESTART NEVER RESUMES A STOPPED SANDBOX: a live agent whose
+# sandbox is stopped is refused in one row, and its recorded line does not run.
+# Its window's liveness is taken as given: a stopped sandbox ends its window at
+# its own pace, and the sandbox check is what is under test.
+test_sandbox_run_the_memory_restart_refuses_a_stopped_sandbox_and_runs_nothing() {
+  _srun_setup || return 1
+  local out id rec m
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  jq -e '(.pane_id // "") != ""' "$rec" >/dev/null || { echo "its receipt names no terminal"; _srun_down; return 1; }
+  m="$RT/fake/fake-$id/meta.json"
+  jq '.state = "stopped"' "$m" >"$m.t" && mv "$m.t" "$m"
+  out="$(_rex_live() { return 0; }; _rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "${out%%$'\t'*}" refused || { echo "not refused: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id is stopped" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *LINE-RAN* ]] || { echo "the recorded line ran: $out"; _srun_down; return 1; }
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "the sandbox was resumed"; _srun_down; return 1; }
+  _srun_down
+}
+
+# THE MEMORY RESTART REFUSES WHAT IT CANNOT READ: the same refusal when the
+# sandbox's state cannot be read, with that wording and no relaunch.
+test_sandbox_run_the_memory_restart_refuses_a_sandbox_whose_state_cannot_be_read() {
+  _srun_setup || return 1
+  local out id rec
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  out="$(export CEL_SANDBOX_FAKE_FAIL=status; _rex_live() { return 0; }; _rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "${out%%$'\t'*}" refused || { echo "not refused: [$out]"; _srun_down; return 1; }
+  assert_contains "$out" "its sandbox $id's state could not be read" || { echo "$out"; _srun_down; return 1; }
+  [[ "$out" != *LINE-RAN* ]] || { echo "the recorded line ran: $out"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A RUNNING SANDBOX'S LINE IS RUN BY THE MEMORY RESTART: nothing holds it.
+test_sandbox_run_the_memory_restart_runs_the_line_of_a_running_sandbox() {
+  _srun_setup || return 1
+  local out
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  out="$(_rex_restart_recorded() { echo LINE-RAN; }; rex_memory_restart widget-orch)"
+  assert_eq "$out" LINE-RAN || { echo "$out"; _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_reconnect_raises_caps_never_lowers_them_and_keeps_the_token() {
   _srun_setup || return 1
   local out id rec sha

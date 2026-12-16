@@ -1579,17 +1579,48 @@ _rex_generation_unlock() {
 
 _rex_one_line() { tr '\t\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-300; }
 
-# A sandbox cel reports stopped (its receipt's state, or its provider's word). A
-# launch's recorded line does not start it again: `cel agent start --sandbox`
-# resumes a stopped sandbox, and only mail to the agent, or a person's attach, may.
-_rex_sandbox_stopped() { # <sandbox id> -> 0 when stopped
-  "$CEL_ROOT/bin/cel" sandbox status "$1" 2>/dev/null \
-    | jq -e '.state == "stopped" or .provider_state == "stopped"' >/dev/null
+# A SANDBOXED LANE'S RECORDED LINE NEVER RESUMES ITS SANDBOX WHEN THAT IS NOT
+# SAFE: `cel agent start --sandbox` resumes a stopped sandbox, and only mail to
+# the agent, or a person's attach, may. The sandbox's state is read from `cel
+# sandbox status`, BOUNDED by CEL_REX_SANDBOX_STATUS_SECS (5): a provider that
+# does not answer is "cannot tell", never "running". FAILS CLOSED: prints
+# nothing only when the sandbox is running or starting; otherwise the reason
+# it is held - stopped, or its state could not be read (a timeout, a non-zero
+# exit, a reply that is not a state, a provider answer that is not one). Used
+# by every relaunch (_rex_resume_veto) and by the memory restart.
+_rex_sandbox_hold() { # <receipt> -> nothing when it may go on; else why it is held
+  local f="$1" sbx agent secs="${CEL_REX_SANDBOX_STATUS_SECS:-5}" out rc=0 st pst why
+  sbx="$(jq -r '.sandbox // ""' "$f")"
+  [ -n "$sbx" ] || return 0
+  agent="$(basename "$f" .json)"
+  out="$(timeout -k 1 "$secs" "$CEL_ROOT/bin/cel" sandbox status "$sbx" 2>/dev/null </dev/null)" || rc=$?
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    why="cel sandbox status did not answer within ${secs}s"
+  elif [ "$rc" != 0 ]; then
+    why="cel sandbox status exited $rc"
+  elif ! jq -e 'type == "object"' <<<"$out" >/dev/null 2>&1; then
+    why="cel sandbox status printed no state"
+  else
+    IFS=$'\t' read -r st pst < <(jq -r '[(.state // ""), (.provider_state // "")] | @tsv' <<<"$out")
+    if [ "$st" = stopped ] || [ "$pst" = stopped ]; then
+      printf 'its sandbox %s is stopped: a restore or restart does not resume it - mail to %s, or cel sandbox attach %s, resumes it' \
+        "$sbx" "$agent" "$sbx"
+      return 0
+    fi
+    case "$pst" in
+      running|starting) return 0 ;;
+      unknown:*) why="its provider said: ${pst#unknown: }" ;;
+      "") why="it has no provider state (its receipt says ${st:-nothing})" ;;
+      *) why="its provider says $pst" ;;
+    esac
+  fi
+  printf 'its sandbox %s'"'"'s state could not be read (%s): a restore or restart does not risk resuming it - mail to %s, or cel sandbox attach %s, resumes it' \
+    "$sbx" "$why" "$agent" "$sbx"
 }
 
 # Why a dead launch cannot come back through its own recorded line; empty when it can.
 _rex_resume_veto() { # <receipt>
-  local f="$1" role repo pr ws cwd want have sbx
+  local f="$1" role repo pr ws cwd want have hold
   if ! jq -e '.relaunch | type == "array" and length > 1 and all(.[]; type == "string")' "$f" >/dev/null 2>&1; then
     role="$(jq -r '.role // ""' "$f")"
     case "$role" in
@@ -1607,15 +1638,11 @@ _rex_resume_veto() { # <receipt>
     esac
     return 0
   fi
-  # A sandboxed lane's line resumes its sandbox when it is stopped, which a
-  # restore or a retry must not do: it waits for mail to the agent or a person's
-  # attach (docs/sandboxes.md).
-  sbx="$(jq -r '.sandbox // ""' "$f")"
-  if [ -n "$sbx" ] && _rex_sandbox_stopped "$sbx"; then
-    printf 'its sandbox %s is stopped: a restore does not resume it - mail to %s, or cel sandbox attach %s, resumes it' \
-      "$sbx" "$(basename "$f" .json)" "$sbx"
-    return 0
-  fi
+  # A sandboxed lane's line resumes its sandbox when it is stopped or cannot be
+  # read, which a restore or a retry must not do: it waits for mail to the agent
+  # or a person's attach (docs/sandboxes.md).
+  hold="$(_rex_sandbox_hold "$f")"
+  if [ -n "$hold" ]; then printf '%s' "$hold"; return 0; fi
   want="$(jq -r '.agent_session.value // ""' "$f")"
   if [ -z "$want" ]; then
     printf 'its runtime never reported a native session, so a relaunch would start a fresh conversation'
@@ -1804,7 +1831,7 @@ _rex_restart_recorded() { # <name> <old-pid> <old-pid-start> [pane] [fresh]
 # runs, untouched) | failed<TAB><why> (nothing of it runs) | gone<TAB><why>
 # (stopped or retired since the steward looked: nothing was done).
 rex_memory_restart() { # <name> [fresh]
-  local name="$1" f pid start pane
+  local name="$1" f pid start pane hold
   f="$(_rex_file "$name")"
   if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
     printf 'gone\tit was stopped since (no live receipt)\n'; return 0
@@ -1814,6 +1841,9 @@ rex_memory_restart() { # <name> [fresh]
   if [ -z "$pane" ]; then
     printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n'; return 0
   fi
+  # A sandboxed lane's line would resume its sandbox were it stopped or unreadable: refused, nothing run.
+  hold="$(_rex_sandbox_hold "$f")"
+  if [ -n "$hold" ]; then printf 'refused\t%s\n' "$(_rex_one_line <<<"$hold")"; return 0; fi
   _rex_restart_recorded "$name" "$pid" "$start" "$pane" "${2:+fresh}"
 }
 
