@@ -65,7 +65,6 @@ sid="\$(jq -r --arg t "\${dest%@*}" 'select(.token == \$t) | .sandbox' "$D/acces
 if [ -e "$T/flood-all" ] || [ -e "$T/flood-\$sid" ]; then exec python3 "$T/flood.py"; fi
 cd "$D/sb/\$sid/root/cel" || exit 96
 echo \$\$ >"$T/relay.pid"
-echo \$\$ >"$T/relay-\$sid.pid"
 CEL_ROOT="$D/sb/\$sid/root/cel" CEL_RELAY_LISTEN=127.0.0.1:0 exec ./bin/cel relay
 EOF
   chmod +x "$T/ssh"
@@ -344,8 +343,10 @@ PY
 # ends on a connection error. The lifecycle wakes that agent once its link is
 # back - by mail, which the relay carries in for the agent's inbox wake - and
 # not while the link is down, nor an agent whose turn ended some other way.
+# CEL_ROOT is the sandbox's own folder, set for the call: the suite exports the
+# checkout's CEL_ROOT, and cel-agent takes that one first.
 _turn() { # <cel root> <state> [error text] - a stand-in runtime's turn report
-  if [ "$2" = error ]; then "$1/bin/cel" agent note 4242 error "" "$3"; else "$1/bin/cel" agent note 4242 "$2" ""; fi
+  if [ "$2" = error ]; then CEL_ROOT="$1" "$1/bin/cel" agent note 4242 error "" "$3"; else CEL_ROOT="$1" "$1/bin/cel" agent note 4242 "$2" ""; fi
 }
 test_model_link_outage_wakes_an_agent_whose_turn_ended_on_a_lost_link_once_the_link_is_back() {
   _mr || { echo "setup failed"; _mr_down; return 1; }
@@ -367,11 +368,12 @@ test_model_link_outage_wakes_an_agent_whose_turn_ended_on_a_lost_link_once_the_l
     || { echo "the relay did not bring w2's turn up"; _mr_down; return 1; }
   # The link drops for longer than the default retries, and stays down.
   : >"$T/outage"
-  kill "$(cat "$T/relay-$ia.pid")" "$(cat "$T/relay-$ib.pid")"
+  # Each relay keeps its pid in its own root (run/relay.pid): the drop is its death.
+  kill "$(cat "$ra/run/relay.pid")" "$(cat "$rb/run/relay.pid")"
   _wait 10 _link_state "$ia" down && _wait 10 _link_state "$ib" down \
     || { echo "the drop was not seen"; tail -5 "$T/life.log"; _mr_down; return 1; }
   sleep 20
-  ! grep -rqs "carry on with the task" "$T/inbox" || { echo "an agent was woken while its link was down"; _mr_down; return 1; }
+  ! grep -rqs "carry on with the task" "$T/inbox" || { echo "an agent was woken while its link was down:"; grep -h "model link" "$T/life.log" | tail -12; grep -rh "carry on" "$T/inbox" | cut -c1-200; _cel sandbox status "$ia" | jq -c '{session, error_wake_for: .life.error_wake_for, link: .model_link}'; _mr_down; return 1; }
   # The link is back: each sandbox's new relay carries its mail down.
   rm -f "$T/outage"
   _wait 90 _link_state "$ia" up && _wait 90 _link_state "$ib" up && _relay_listens "$ia" 2 && _relay_listens "$ib" 2 \
