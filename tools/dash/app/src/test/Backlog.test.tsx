@@ -237,7 +237,7 @@ test("reading, not answering, unreadable and empty each say so; never an empty b
 
   feed = backlogFeed({ items: backlogFeed().items.filter((i) => i.ws === "alpha"), unavailable: ["reviews:beta"] })
   const fourth = render(<App />)
-  expect(await screen.findByText("1 product with no open items: gadget.")).toBeInTheDocument()
+  expect(await screen.findByText("1 product with no open items: gadget (beta).")).toBeInTheDocument()
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read beta's PR reviews, so review verdicts are unknown.")
   fourth.unmount()
 
@@ -433,9 +433,10 @@ test("All products: the products with nothing under the chosen state are named i
   await open()
   // the readable products' items come first; the empty ones are not listed above them
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
-  expect(screen.getByText("2 products with no open items: sprocket, gizmo.")).toBeInTheDocument()
+  // under All workspaces each is named with its workspace, as the product chips are
+  expect(screen.getByText("2 products with no open items: sprocket (beta), gizmo (beta).")).toBeInTheDocument()
   // the unreadable workspace is named as unreadable, never as empty
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read gamma's backlog.")
   await user.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: "Done 1" }))
-  expect(screen.getByText("3 products with no done items: gadget, sprocket, gizmo.")).toBeInTheDocument()
+  expect(screen.getByText("3 products with no done items: gadget (beta), sprocket (beta), gizmo (beta).")).toBeInTheDocument()
 })

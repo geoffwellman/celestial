@@ -1664,6 +1664,22 @@ test_v2_a_saved_backlog_past_the_stale_cap_is_loading_while_its_live_read_runs()
   _v2_down
 }
 
+# A copy saved just before a restart (the usual case: cel update restarts the dashboard) is shown as read while its
+# refresh runs - never "Couldn't refresh" before a refresh has failed; once one fails it is stale, as of its time.
+test_v2_a_young_saved_backlog_is_read_while_its_refresh_runs_and_stale_once_it_fails() {
+  _v2_boot; _v2_backlog_slow_fixture
+  local d="$T/state/dash-saved" at; at="$(_v2_ago 30)"
+  mkdir -p "$d"
+  jq -n --arg at "$at" '{at: $at, v: {open: [{id: "b9", product: "widget", title: "old", status: "ready", rank: 1}], done: []}}' > "$d/backlog.alpha.json"
+  touch "$T/backlog-slow"
+  _v2_wait_for 40 _v2_backlog_alpha_is read || { echo "the young saved list while its refresh ran: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
+  sleep 1
+  _v2_backlog_alpha_is read || { echo "read became $(_v2_backlog_alpha_state) while the refresh ran"; _v2_down; return 1; }
+  rm -f "$T/backlog-slow"; touch "$T/backlog-down"
+  _v2_wait_for 60 _v2_backlog_alpha_is stale || { echo "the failed refresh did not show stale: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
+  _v2_down
+}
+
 
 # A linked PR cel gave no url for (a link made by `cel backlog link` keeps url null) gets its forge's own address: a
 # GitHub repo's pull page, a Forgejo repo's pulls page, both under the repo's declared url.

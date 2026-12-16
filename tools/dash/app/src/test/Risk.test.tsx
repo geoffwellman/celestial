@@ -488,6 +488,42 @@ test("below the rings, every product's calls that need you, each with the card's
   for (let i = 0; i < order.length - 1; i++) expect(order[i].compareDocumentPosition(order[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
+// The checkpoint writes the change's explanation as a "What changed:" paragraph after the PR's address and the call; the
+// card's one line is that paragraph's first sentence, not the card's first line.
+test("a call's one line is the first sentence of what changed; the whole text stays behind More", async () => {
+  const user = userEvent.setup()
+  const happened = [
+    "Open the PR at the head the check judged (dddddddddddd): https://example.invalid/pr/32",
+    'widget#32 "Sign-in rules". The check said block.',
+    "It merged without changes.",
+    "What changed: This PR renames and widens the sign-in code rule. It also adds an unhide endpoint.",
+  ].join("\n\n")
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32", { happened })] })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  const a = need("widget#32")
+  const line = a.querySelector(".ck-what") as HTMLElement
+  expect(line.textContent).toBe("What changed: This PR renames and widens the sign-in code rule.")
+  expect(a).not.toHaveTextContent("It also adds an unhide endpoint.")
+  await user.click(within(a).getByRole("button", { name: "More" }))
+  expect(a).toHaveTextContent("It also adds an unhide endpoint.")
+})
+
+// With no floor naming a file, the one line says the score's top point; More lists every point the score found.
+test("a call no floor named a file for lists what the score found behind More; a card with nothing more has no More", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9002", "widget#33"), riskCard("9003", "widget#77", { happened: undefined, context: undefined })] })
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  const b = need("widget#33")
+  await user.click(within(b).getByRole("button", { name: "More" }))
+  const found = within(b).getByRole("list", { name: "What the score found" })
+  expect(within(found).getAllByRole("listitem").map((l) => l.textContent)).toEqual(
+    (checkpointCalls().find((r) => r.kind === "call" && r.pr === 33) as CallRecord).evidence.points.map((p) => p.detail || p.signal),
+  )
+  expect(within(need("widget#77")).queryByRole("button", { name: "More" })).toBeNull()
+})
+
 test("a card is about the call at the head its title names, not a newer call on the same PR", async () => {
   const base = checkpointFeed()
   // a newer call on widget#32 (land, another head) came after the card asking about the block at dddddddddddd
@@ -507,13 +543,15 @@ test("each ring is described by its note, and Matching calls says when an outcom
   )
 })
 
-test("a card's text is shown whole, its paragraphs kept, and the PR address in it is a link", async () => {
+test("a card's text is shown whole behind More, its paragraphs kept, and the PR address in it is a link", async () => {
+  const user = userEvent.setup()
   const what = "What changed: " + "This PR moves one thing. ".repeat(60).trim()
   cards = decisionsFeed({
     items: [riskCard("9001", "widget#32", { happened: `Open the PR at the head the check judged: https://forge.example/widget/pulls/32.\n\n${what}` })],
   })
   await open()
   await screen.findByRole("region", { name: "Calls that need you" })
+  await user.click(within(need("widget#32")).getByRole("button", { name: "More" }))
   const text = need("widget#32").querySelector(".ck-explain") as HTMLElement
   expect(text.textContent).toBe(`Open the PR at the head the check judged: https://forge.example/widget/pulls/32.\n\n${what}`)
   const link = within(text).getByRole("link", { name: "https://forge.example/widget/pulls/32" })
