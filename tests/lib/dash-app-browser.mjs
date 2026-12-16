@@ -76,6 +76,12 @@ const main = async () => {
     out.table = await ev(`document.querySelectorAll('main table').length`);
     out.current = await ev(`document.querySelector('[aria-label=Screens] [aria-current=page]').textContent.trim()`);
     out.inboxCount = await ev(`[...document.querySelectorAll('[aria-label=Screens] a')].find((a) => a.textContent.startsWith('Inbox')).querySelector('.count').textContent`);
+    // Home's card rows are one line each: no row's first line is taller than a line, each is cut with an ellipsis, and its whole text is its title
+    out.homeRows = await ev(`(() => { const els = [...document.querySelectorAll('.home-card .rows > li > :first-child:not([data-slot=button])')];
+      const oneLine = (el) => el.getBoundingClientRect().height <= 1.8 * parseFloat(getComputedStyle(el).fontSize);
+      const cut = (el) => getComputedStyle(el).whiteSpace === 'nowrap' && getComputedStyle(el).textOverflow === 'ellipsis';
+      return { rows: els.length, multiline: els.filter((el) => !oneLine(el)).length, uncut: els.filter((el) => !cut(el)).length,
+        untitled: els.filter((el) => el.title.trim() !== el.textContent.trim()).length }; })()`);
     for (const scheme of ['light', 'dark']) {
       await ev(`document.documentElement.dataset.scheme = '${scheme}'`);
       await sleep(300);
@@ -115,6 +121,15 @@ const main = async () => {
     out.paletteCleared = await ev(`document.querySelector('.palette input')?.value`);
     await key('Escape');
     out.paletteClosed = await until(`!document.querySelector('.palette input')`);
+    // the rail's Settings line is closed until it is opened: Enter opens the colour scheme, Classic and the build under it, Enter again shuts it, and focus stays on the line
+    out.settingsClosed = await ev(`document.querySelector('#rail-settings-panel').hidden === true`);
+    await ev(`document.querySelector('.rail-settings-line').focus()`);
+    await key('Enter');
+    out.settingsOpen = await ev(`document.querySelector('#rail-settings-panel').hidden === false && document.querySelector('.rail-settings-line').getAttribute('aria-expanded') === 'true'`);
+    out.settingsHasClassic = await ev(`[...document.querySelectorAll('#rail-settings-panel a')].some((a) => a.textContent.trim() === 'Classic dashboard')`);
+    out.settingsFocusKept = await ev(`document.activeElement === document.querySelector('.rail-settings-line')`);
+    await key('Enter');
+    out.settingsShut = await ev(`document.querySelector('#rail-settings-panel').hidden === true`);
     await ev(`document.querySelector('h1').focus()`);
     await step('Tab');
     // the decisions screen on the fixture feed: the list, the selected card,

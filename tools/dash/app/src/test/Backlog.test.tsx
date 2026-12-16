@@ -237,7 +237,7 @@ test("reading, not answering, unreadable and empty each say so; never an empty b
 
   feed = backlogFeed({ items: backlogFeed().items.filter((i) => i.ws === "alpha"), unavailable: ["reviews:beta"] })
   const fourth = render(<App />)
-  expect(await screen.findByText("gadget's backlog has no open items.")).toBeInTheDocument()
+  expect(await screen.findByText("1 product with no open items: gadget.")).toBeInTheDocument()
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't read beta's PR reviews, so review verdicts are unknown.")
   fourth.unmount()
 
@@ -415,4 +415,27 @@ test("an archive that could not be read is named, and its count reads unknown ra
   expect(await screen.findByText("Couldn't read alpha's archive, so its archived items may be missing or out of date.")).toBeInTheDocument()
   expect(screen.getByRole("radio", { name: "Archived unknown" })).toBeInTheDocument()
   expect(screen.queryByRole("radio", { name: "Archived 0" })).toBeNull()
+})
+
+test("All products: the products with nothing under the chosen state are named in one line after the list; an unreadable one keeps its own line", async () => {
+  const user = userEvent.setup()
+  feed = backlogFeed({
+    workspaces: ["alpha", "beta", "gamma"],
+    products: [
+      { ws: "alpha", name: "widget", state: "read", as_of: null, done: 1 },
+      { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 },
+      { ws: "beta", name: "sprocket", state: "read", as_of: null, done: 0 },
+      { ws: "beta", name: "gizmo", state: "read", as_of: null, done: 0 },
+      { ws: "gamma", name: "flange", state: "unavailable", as_of: null, done: 0 },
+    ],
+    unavailable: ["backlog:gamma"],
+  })
+  await open()
+  // the readable products' items come first; the empty ones are not listed above them
+  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
+  expect(screen.getByText("2 products with no open items: sprocket, gizmo.")).toBeInTheDocument()
+  // the unreadable workspace is named as unreadable, never as empty
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read gamma's backlog.")
+  await user.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: "Done 1" }))
+  expect(screen.getByText("3 products with no done items: gadget, sprocket, gizmo.")).toBeInTheDocument()
 })

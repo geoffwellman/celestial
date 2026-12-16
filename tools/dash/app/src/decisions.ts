@@ -161,7 +161,7 @@ export function recommendRefusal(entry: Entry, rec: { label: string }, unsure: D
   const has = (n: number) => (n === 1 ? "has" : "have")
   const parts = [
     none ? `${none} of ${of} ${has(none)} no option "${rec.label}"` : "",
-    several ? `${several} of ${of} ${has(several)} it more than once` : "",
+    several ? `${several} of ${of} ${has(several)} "${rec.label}" more than once` : "",
     another ? `${another} of ${of} ${another === 1 ? "recommends" : "recommend"} another option` : "",
   ].filter(Boolean)
   return parts.length ? `Not answered together: ${parts.join("; ")} - answer them one by one.` : ""

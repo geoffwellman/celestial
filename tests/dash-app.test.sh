@@ -71,11 +71,11 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_down
 }
 
-# THE FULL VIEW PASS (dash-app-contrast.mjs over all 25 views, both schemes), in two halves: one node run each, merged into
+# THE FULL VIEW PASS (dash-app-contrast.mjs over all 26 views, both schemes), in two halves: one node run each, merged into
 # one output. A whole pass runs past the suite's per-test wall limit under load, and every view is still measured.
 _da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
   local out="$1" a b; shift
-  a="home,decisions,decisions-notices,decisions-defer,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
+  a="home,settings,decisions,decisions-notices,decisions-defer,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
   b="accounts,accounts-apply,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
   env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
   env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
@@ -90,7 +90,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home decisions decisions-notices decisions-defer backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
+  for v in home settings decisions decisions-notices decisions-defer backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -267,12 +267,17 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   # the rail: Home current; the Inbox count is its entries (the six asks group into four), the other counts from the shell feed
   assert_eq "$(j .current)" "Home"
   assert_eq "$(j .inboxCount)" "4"
+  # Home's card rows: one line each, cut with an ellipsis, the whole text in the title
+  assert_eq "$(j '.homeRows.rows > 0')" "true"
+  assert_eq "$(j -c '.homeRows | [.multiline, .uncut, .untitled]')" "[0,0,0]"
   [ "$(j .light)" != "$(j .dark)" ] || { echo "dark scheme painted the light background"; _da_down; return 1; }
   assert_eq "$(j .backlogH1)" "Backlog"
   assert_eq "$(j .backlogCurrent)" "Backlog 4"
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
   assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
+  # the rail's Settings line: closed by default; Enter opens the colour scheme, Classic and the build, Enter shuts them, focus stays on the line
+  assert_eq "$(j -c '[.settingsClosed, .settingsOpen, .settingsHasClassic, .settingsFocusKept, .settingsShut]')" "[true,true,true,true,true]"
   assert_eq "$(j -c '.walk[0:11]')" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",

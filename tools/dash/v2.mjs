@@ -963,7 +963,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // as a product with no items. A refresh that fails after a good read keeps
   // the old items, `stale` with the time of that read, for at most
   // CEL_DASH_BACKLOG_STALE_MS (default 5 min); past it the backlog is
-  // unavailable.
+  // unavailable once a live read has failed (a saved copy past it is loading until then).
   const BL_TTL = () => Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000;
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
   const blReads = {};
@@ -1075,7 +1075,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(backlogRead(ws), FAST_WAIT());
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
-        : c.saved ? (now - c.good > BL_STALE() ? 'unavailable' : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
+        : c.saved ? (now - c.good > BL_STALE() ? (c.failed ? 'unavailable' : 'loading') : 'stale') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
       const valid = (it) => isObj(it) && isStr(it.id) && isStr(it.product);
       const read = state === 'read' || state === 'stale' ? c.v : { open: [], done: [], archived: [] };
       // each item once: one in the working list is never shown again from the archive

@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { useState } from "react"
 import type { Call, CallRecord, Row } from "./checkpoint"
 import { send, type Decision, type DecisionsState } from "./decisions"
@@ -144,6 +145,9 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
             const set = setOff(it.row)
             const answers = answersFor(it.row?.call ?? null)
             const locked = it.d.answerable === false
+            // every touch of the call's floors, and the line each one-line summary shows in full
+            const touches = (it.row?.evidence.floors ?? []).flatMap((f) => (f.evidence ?? []).map((e) => ({ floor: f.title || f.case, file: e.file, what: e.what })))
+            const setTitle = set ? `${set.why ? `${set.why} - ` : ""}${set.file ? `${set.file} - ` : ""}${set.what}` : ""
             return (
               <li key={it.key} className="ck-need" aria-label={it.ref}>
                 <h3>
@@ -160,35 +164,19 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                   </span>
                 </h3>
                 {(it.d.happened || it.d.context) && (
-                  <p className="ck-explain">
+                  <p className="ck-explain ck-line" title={it.d.happened || it.d.context || ""}>
                     <Linked text={it.d.happened || it.d.context || ""} />
                   </p>
                 )}
                 {set && (
-                  <p className="ck-setoff">
+                  <p className="ck-setoff ck-line" title={setTitle}>
                     <b>What set it off:</b> {set.why ? `${set.why} - ` : ""}
                     {set.file ? <code>{set.file}</code> : null}
                     {set.file ? " - " : ""}
                     {set.what}
-                    {set.others.length > 0 && <span className="meta"> Also fired: {set.others.join("; ")}.</span>}
                   </p>
                 )}
                 {!set && it.row && <p className="ck-setoff meta">No single file set this call off.</p>}
-                {it.media.length > 0 && (
-                  <ul className="media">
-                    {it.media.map((m) => (
-                      <li key={m.url}>
-                        {m.inline && m.kind === "image" && (
-                          <img src={m.url} alt={`Screenshot from ${it.ref}`} loading="lazy" referrerPolicy="no-referrer" className="shot" />
-                        )}
-                        {m.inline && m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
-                        <a href={m.url} target="_blank" rel="noreferrer">
-                          {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                )}
                 {locked && <p className="locked">Only the people it is routed to, or an owner, can answer this one.</p>}
                 {errors[it.key] && (
                   <p className="error" role="alert">
@@ -219,6 +207,41 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     )
                   })}
                 </div>
+                <Collapsible>
+                  <CollapsibleTrigger className="ck-more">More</CollapsibleTrigger>
+                  <CollapsiblePanel className="ck-more-panel">
+                    {(it.d.happened || it.d.context) && (
+                      <p className="ck-explain">
+                        <Linked text={it.d.happened || it.d.context || ""} />
+                      </p>
+                    )}
+                    {set && set.others.length > 0 && <p className="meta">Also fired: {set.others.join("; ")}.</p>}
+                    {touches.length > 0 && (
+                      <ul className="ck-touches">
+                        {touches.map((t, n) => (
+                          <li key={n}>
+                            <b>{t.floor}</b> <code>{t.file}</code> - {t.what}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {it.media.length > 0 && (
+                      <ul className="media">
+                        {it.media.map((m) => (
+                          <li key={m.url}>
+                            {m.inline && m.kind === "image" && (
+                              <img src={m.url} alt={`Screenshot from ${it.ref}`} loading="lazy" referrerPolicy="no-referrer" className="shot" />
+                            )}
+                            {m.inline && m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
+                            <a href={m.url} target="_blank" rel="noreferrer">
+                              {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </CollapsiblePanel>
+                </Collapsible>
               </li>
             )
           })}

@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
-import { useState, type ReactNode } from "react"
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { KIND_LABEL, hrefOfRow, markSeen, newsOf, useMarked, type NewsFeed } from "../activity"
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
@@ -45,6 +45,12 @@ const SHOWN = 5
 
 // One card: its heading, the link to the page it is about, and its rows. `more` says how many rows are not shown.
 function Card({ id, title, see, children, more }: { id: string; title: string; see?: { href: string; label: string }; children: ReactNode; more?: number }) {
+  const rows = useRef<HTMLUListElement>(null)
+  // A row's first line is one line cut with an ellipsis (styles.css). Its whole text is its title, read from what the
+  // row draws, so the part cut off stays there for a pointer and for a screen reader.
+  useLayoutEffect(() => {
+    for (const line of rows.current?.querySelectorAll<HTMLElement>(':scope > li > :first-child:not([data-slot="button"])') ?? []) line.title = line.textContent ?? ""
+  })
   return (
     <section className="card home-card" aria-labelledby={`${id}-h`}>
       <header className="card-head">
@@ -55,7 +61,9 @@ function Card({ id, title, see, children, more }: { id: string; title: string; s
           </Link>
         )}
       </header>
-      <ul className="rows">{children}</ul>
+      <ul className="rows" ref={rows}>
+        {children}
+      </ul>
       {more ? (
         <p className="meta">
           and {more} more{see ? <>: <Link href={see.href}>{see.label}</Link></> : ""}

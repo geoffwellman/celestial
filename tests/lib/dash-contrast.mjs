@@ -120,10 +120,14 @@ function inPage({ scope, text, nonText }) {
     const el = n.parentElement;
     if (!el || done.has(el) || el.closest('svg, script, style, template, textarea') || exempt(el) || !seen(el)) continue;
     done.add(el);
+    // a point the element draws: the first line's part inside the element's own box, so text cut with an ellipsis
+    // (styles.css, Home rows) is measured where it shows, and nothing beyond the cut counts as seen
     const at = () => {
       const range = document.createRange(); range.selectNodeContents(n);
-      const r = [...range.getClientRects()].find((q) => q.width > 1 && q.height > 1);
-      return r ? [r.left + r.width / 2, r.top + r.height / 2] : [-1, -1];
+      const box = el.getBoundingClientRect();
+      const r = [...range.getClientRects()].map((q) => ({ l: Math.max(q.left, box.left), r: Math.min(q.right, box.right), t: Math.max(q.top, box.top), b: Math.min(q.bottom, box.bottom) }))
+        .find((q) => q.r - q.l > 1 && q.b - q.t > 1);
+      return r ? [(r.l + r.r) / 2, (r.t + r.b) / 2] : [-1, -1];
     };
     const p = reach(el, at);
     if (!p) { unseen.push(name(el)); continue; }

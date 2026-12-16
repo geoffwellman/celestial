@@ -453,6 +453,7 @@ const needs = () => screen.getByRole("region", { name: "Calls that need you" })
 const need = (ref: string) => within(needs()).getByRole("listitem", { name: ref })
 
 test("below the rings, every product's calls that need you, each with the card's content and the file that set it off", async () => {
+  const user = userEvent.setup()
   cards = decisionsFeed({
     items: [
       riskCard("9001", "widget#32", {
@@ -474,7 +475,11 @@ test("below the rings, every product's calls that need you, each with the card's
   const a = need("widget#32")
   expect(within(a).getByRole("link", { name: "widget#32" })).toHaveAttribute("href", "https://example.invalid/pr/32")
   expect(a).toHaveTextContent("The checker called widget#32; it merged without anyone looking.")
-  expect(a).toHaveTextContent("What set it off: CI, deploy, infrastructure - .github/workflows/deploy.yml - a CI workflow Also fired: a check failed at this head.")
+  expect(a).toHaveTextContent("What set it off: CI, deploy, infrastructure - .github/workflows/deploy.yml - a CI workflow")
+  expect(a).not.toHaveTextContent("Also fired")
+  // the card's full text, its other floors and its pictures sit behind More
+  await user.click(within(a).getByRole("button", { name: "More" }))
+  expect(a).toHaveTextContent("Also fired: a check failed at this head.")
   expect(within(a).getByRole("img", { name: "Screenshot from widget#32" })).toHaveAttribute("src", "https://example.invalid/shots/deploy.png")
   expect(within(a).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://example.invalid/log.txt")
   expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")
@@ -561,8 +566,8 @@ test("a call that cannot be answered is not offered: a card with no such option,
   })
   await open()
   await screen.findByRole("region", { name: "Calls that need you" })
-  for (const b of within(need("widget#33")).getAllByRole("button")) expect(b).toBeDisabled()
-  for (const b of within(need("widget#32")).getAllByRole("button")) expect(b).toBeDisabled()
+  for (const b of within(within(need("widget#33")).getByRole("group", { name: "Answer widget#33" })).getAllByRole("button")) expect(b).toBeDisabled()
+  for (const b of within(within(need("widget#32")).getByRole("group", { name: "Answer widget#32" })).getAllByRole("button")) expect(b).toBeDisabled()
   expect(need("widget#32")).toHaveTextContent("Only the people it is routed to, or an owner, can answer this one.")
 })
 
@@ -588,4 +593,44 @@ test("Skip this PR sends the card's own skip option and clears the call, with or
   expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 4, label: "widget#32: Skip this PR" })
   expect(screen.queryByRole("listitem", { name: "widget#32" })).toBeNull()
   expect(within(need("widget#90")).getByRole("button", { name: "Skip this PR" })).toBeEnabled()
+})
+
+// The card reads at a glance: its title, one line of what changed and one of what set it off, then the buttons. Every
+// touch and the full text sit behind More, shut until it is opened.
+test("a call card shows one line of what changed and one of what set it off; every touch sits behind More until it is opened", async () => {
+  const rows = checkpointCalls()
+  const base = rows.find((r): r is CallRecord => r.kind === "call" && r.pr === 32)!
+  const touched: CallRecord = {
+    ...base,
+    evidence: {
+      ...base.evidence,
+      floors: [
+        { ...base.evidence.floors[0], evidence: [{ file: "apps/ledger/charge.kt", what: "charging lines" }, { file: "packages/store/schema.ts", what: "a dropped column" }] },
+        ...base.evidence.floors.slice(1),
+      ],
+    },
+  }
+  feed = checkpointFeed({ calls: [touched, ...rows.filter((r) => r !== base)] })
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32")] })
+  const user = userEvent.setup()
+  await open()
+  const card = need("widget#32")
+  expect(within(card).getByRole("heading", { level: 3 })).toHaveTextContent("widget#32")
+  expect(card).toHaveTextContent("The checker called widget#32; it merged without anyone looking.")
+  expect(card).toHaveTextContent("What set it off: CI, deploy, infrastructure - apps/ledger/charge.kt - charging lines")
+  expect(within(card).getByRole("button", { name: "The call was right" })).toBeEnabled()
+  expect(card).not.toHaveTextContent("packages/store/schema.ts")
+  expect(card).not.toHaveTextContent("Also fired")
+  await user.click(within(card).getByRole("button", { name: "More" }))
+  expect(card).toHaveTextContent("packages/store/schema.ts - a dropped column")
+  expect(card).toHaveTextContent("Also fired: a check failed at this head.")
+})
+
+test("a call's answer buttons work without More being opened", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32")] })
+  await open()
+  await user.click(within(need("widget#32")).getByRole("button", { name: "The call was right" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 3, label: "widget#32: Block - it should not have merged" })
 })

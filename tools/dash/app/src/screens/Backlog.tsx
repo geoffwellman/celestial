@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, productKey, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr } from "../backlog"
-import { clock } from "../format"
+import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
 
@@ -342,10 +342,13 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     if (!data && !searching) return <p className="empty">{feed.error ? "Couldn't read the backlog, so what's in it is unknown." : "Reading the backlog."}</p>
     if (!products.length && !searching) return <p className="empty">No product here has a backlog yet.</p>
     if (searching && !list.length) return <p className="empty">{search.data ? `Nothing in a backlog or its archive matches ${words.trim()}.` : "Searching."}</p>
-    // Rows showing: a loaded product with none under this status still gets its note; loading and unavailable are already in the lines above.
-    const notes = searching
-      ? []
-      : filtered.filter((p) => list.length === 0 || (p.state !== "loading" && p.state !== "unavailable" && !hasRows(p)))
+    // All products: the readable ones with nothing under this status are named in one line after the list, so the first
+    // screen shows the products that hold items. A product whose backlog could not be read keeps its own line; a loading
+    // or unavailable product shows here only while nothing is listed.
+    const unread = (p: (typeof products)[number]) => p.state === "loading" || p.state === "unavailable"
+    const all = !searching && product === "all"
+    const notes = searching ? [] : filtered.filter((p) => (all ? unread(p) && list.length === 0 : list.length === 0 || (!unread(p) && !hasRows(p))))
+    const empty = all ? filtered.filter((p) => !unread(p) && !hasRows(p)) : []
     return (
       <>
         {notes.map((p) => (
@@ -366,6 +369,9 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
             detailLabel="Selected item"
             detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error }} rankMax={current ? rankMax(current) : 0} />}
           />
+        )}
+        {empty.length > 0 && (
+          <p className="empty">{`${plural(empty.length, "product")} with no ${status} items: ${empty.map((p) => p.name).join(", ")}.`}</p>
         )}
       </>
     )
