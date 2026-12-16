@@ -363,6 +363,11 @@ test_doctor_names_the_broken_part_of_a_sandboxed_lanes_mail_path() {
   _sbx_never "restart" || { _sbx_down; return 1; }
   _sbx_set 'del(.session)'; _sbx_doctor
   assert_contains "$_SBX_OUT" "mail carried to it 30 minutes ago is unread: its runtime has reported no turn" || { _sbx_down; return 1; }
+  # an errored turn that ended before its mail came is unread too: its runtime's
+  # last turn ended on an error, not idle
+  _sbx_set '.session = {agent_status: "error", error: "401 invalid api key", ts: ($n - 3600)}'; _sbx_doctor
+  assert_contains "$_SBX_OUT" "mail carried to it 30 minutes ago is unread: its last turn ended on an error before it came" || { printf '%s\n' "$_SBX_OUT"; _sbx_down; return 1; }
+  _sbx_never "restart" || { _sbx_down; return 1; }
   # a turn under way takes its mail in at its end; mail under 10 minutes old
   # is not late yet: both healthy
   _sbx_set '.session = {agent_status: "working", ts: ($n - 3600)}'; _sbx_doctor
