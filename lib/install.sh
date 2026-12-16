@@ -11,6 +11,8 @@ _CEL_INSTALL=1
 . "${BASH_SOURCE[0]%/*}/version.sh"
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"   # gateway_omp_dir, gateway_pi_dir
+# shellcheck source=lib/boxguard.sh
+. "${BASH_SOURCE[0]%/*}/boxguard.sh"   # the free-space floor and build room; the build slot
 
 # Verify a complete download before anything can execute it. A failing curl must
 # not be hidden by a successful shell on the other side of a pipeline.
@@ -611,34 +613,26 @@ sandbox_image_state() { # -> current | stale | missing | no-docker | none (no Do
 }
 # BUILDING IT NEEDS ROOM. On 2026-12-16 the image was pruned at 1 GB free and
 # the next update would have built it straight back into a nearly full disk.
-# The build goes ahead only when the disk keeps the floor AFTER it: free
-# space less the image's size (CEL_BOX_IMAGE_BUILD_GB, 3 when unset; more
-# while its layers build) must stay at or above CEL_BOX_IMAGE_MIN_FREE_GB (10
-# when unset; 0 turns the check off). Otherwise the build is skipped with one
-# warning, the rest of the update goes on, a later update builds it, and
-# doctor says what it needs. Values are whole GB (10^9 bytes), read in base 10
-# (a leading zero is not octal); one that is not a whole number is the
-# default. Free space is the filesystem holding $HOME; one that cannot be read
-# never holds a build back.
-SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT=10
+# The build goes ahead only when the disk keeps the box's free-space floor AFTER
+# it (boxguard_build_room: FREE_FLOOR_GB, whole GiB, 20 when unset; 0 turns it
+# off). The build takes the size of the image it replaces, or
+# SANDBOX_IMAGE_BUILD_GB_DEFAULT for a first build. Otherwise the build is skipped
+# with one warning, the rest of the update goes on, a later update builds it,
+# and doctor says what it needs. Free space is the filesystem holding $HOME; one
+# that cannot be read never holds a build back.
 SANDBOX_IMAGE_BUILD_GB_DEFAULT=3
-_sandbox_image_gb() { # <knob> <default> -> whole GB in base 10
-  local v
-  v="$(cel_box_env "$1")" || v=""
-  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
-  printf '%s' "$((10#$v))"
+image_build_bytes() { # <docker> <the image it replaces, or empty> <default GiB> -> bytes
+  local b=""
+  if [ -n "$1" ] && [ -n "$2" ]; then
+    b="$("$1" image inspect --format '{{json .}}' "$2" 2>/dev/null | jq -r '.Size // empty' 2>/dev/null)" || b=""
+  fi
+  case "$b" in '' | *[!0-9]*) b=$(($3 * BOXGUARD_GIB)) ;; esac
+  printf '%s' "$b"
 }
 sandbox_image_room() { # -> 0 when there is room to build it; else 1, saying why
-  local floor size free
-  floor="$(_sandbox_image_gb IMAGE_MIN_FREE_GB "$SANDBOX_IMAGE_MIN_FREE_GB_DEFAULT")"
-  [ "$floor" -gt 0 ] || return 0
-  size="$(_sandbox_image_gb IMAGE_BUILD_GB "$SANDBOX_IMAGE_BUILD_GB_DEFAULT")"
-  free="$(df -P -B1 "$HOME" 2>/dev/null | awk 'NR==2{print $4}')" || free=""
-  case "$free" in '' | *[!0-9]*) return 0 ;; esac
-  [ "$free" -lt $(((floor + size) * 1000000000)) ] || return 0
-  printf '%s GB free, and building it (about %s GB) would leave less than the %s GB floor (CEL_BOX_IMAGE_MIN_FREE_GB)' \
-    "$((free / 1000000000))" "$size" "$floor"
-  return 1
+  local d
+  d="$(_sandbox_docker)" || d=""
+  boxguard_build_room "$(image_build_bytes "$d" "$SANDBOX_BASE_IMAGE" "$SANDBOX_IMAGE_BUILD_GB_DEFAULT")"
 }
 sandbox_image_ensure() {
   local state d sum old log room rc=0
@@ -652,8 +646,6 @@ sandbox_image_ensure() {
     return 0
   fi
   d="$(_sandbox_docker)" || return 0
-  # shellcheck source=lib/boxguard.sh
-  . "${BASH_SOURCE[0]%/*}/boxguard.sh"   # cmd_build_slot
   sum="$(sha256sum "$CEL_ROOT/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
   old="$("$d" image inspect -f '{{.Id}}' "$SANDBOX_BASE_IMAGE" 2>/dev/null || true)"
   log="$(mktemp)"

@@ -6,12 +6,14 @@
 # new one builds, and skip with one note when Docker is not usable. A stub
 # docker (CEL_SANDBOX_DOCKER) stands in for the engine: it keeps one image in
 # a state file and logs every call. The box's own docker is never called.
+# The free space is a stub df too (FAKE_FREE_BYTES), so no floor depends on the box's disk.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/assert.sh"
 
-_si_fixture() { # -> T, with T/root/docker/sandbox-base/Dockerfile and T/bin/docker
+_SI_GIB=1073741824   # one GiB in bytes: the floors and sizes below are whole GiB
+_si_fixture() { # -> T, with T/root/docker/sandbox-base/Dockerfile, T/bin/docker and T/dfbin/df
   T="$(mktemp -d)"
-  mkdir -p "$T/root/docker/sandbox-base" "$T/bin"
+  mkdir -p "$T/root/docker/sandbox-base" "$T/bin" "$T/dfbin"
   printf 'FROM scratch\n' >"$T/root/docker/sandbox-base/Dockerfile"
   : >"$T/docker.log"
   cat >"$T/bin/docker" <<'EOS'
@@ -25,21 +27,31 @@ case "$1" in
     case "$4" in
       *Id*) sed -n 's/^id=//p' "$st" ;;
       *sha256*) sed -n 's/^sha=//p' "$st" ;;
+      *json*) printf '{"Size":%s}\n' "$(sed -n 's/^size=//p' "$st")" ;;
     esac ;;
   build)
     [ ! -e "$SI_DIR/FAILBUILD" ] || { echo "step 3/9 failed" >&2; exit 1; }
     sha=""; for a in "$@"; do case "$a" in cel.sandbox-base.sha256=*) sha="${a#*=}" ;; esac; done
-    printf 'sha=%s\nid=sha256:%s\n' "$sha" "$RANDOM$RANDOM" >"$st" ;;
+    printf 'sha=%s\nid=sha256:%s\nsize=%s\n' "$sha" "$RANDOM$RANDOM" "${SI_IMAGE_BYTES:-3221225472}" >"$st" ;;
   rmi) ;;
 esac
 EOS
-  chmod +x "$T/bin/docker"
+  cat >"$T/dfbin/df" <<'EOS'
+#!/bin/sh
+# The free space the suite reports (FAKE_FREE_BYTES), never the box's own disk.
+case "$*" in
+  "-P -B1 "*) printf 'Filesystem 1B-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "$FAKE_FREE_BYTES" ;;
+  *) exec /usr/bin/df "$@" ;;
+esac
+EOS
+  chmod +x "$T/bin/docker" "$T/dfbin/df"
+  export PATH="$T/dfbin:$PATH" FAKE_FREE_BYTES=1000000000000
 }
 
-_si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GB), 0 (off) unless a test sets it; the image's size SI_BUILD (GB, 3).
+_si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GiB), 0 (off) unless a test sets it; the free space FAKE_FREE_BYTES; a built image's size SI_IMAGE_BYTES.
   SI_RC=0
-  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_IMAGE_MIN_FREE_GB="${SI_FLOOR:-0}" CEL_BOX_IMAGE_BUILD_GB="${SI_BUILD:-3}" \
-    CEL_BUILD_SLOT_DIR="$T/slot" bash -c '
+  SI_OUT="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_FREE_FLOOR_GB="${SI_FLOOR:-0}" \
+    FAKE_FREE_BYTES="$FAKE_FREE_BYTES" SI_IMAGE_BYTES="${SI_IMAGE_BYTES:-}" CEL_BUILD_SLOT_DIR="$T/slot" bash -c '
       set -euo pipefail
       source "$1/lib/install.sh"
       CEL_ROOT="$2"
@@ -117,42 +129,78 @@ test_sandbox_image_skipped_with_one_note_without_docker() {
 
 # A BUILD NEEDS ROOM: when the build would leave the disk below the floor it
 # is skipped with one warning and no failure (the update goes on), and a later
-# update with room builds it - that run with the check ON (a 1 GB floor and a
-# 0 GB image, which any box and runner has), so the comparison itself is
-# exercised. No box has a petabyte free, so that floor is always above it.
+# update with room builds it. No box has a petabyte free, so that floor is
+# always above it.
 test_sandbox_image_not_built_below_the_free_space_floor_and_built_by_a_later_update() {
   _si_fixture
   SI_FLOOR=1000000 _si_run sandbox_image_ensure
   assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
   assert_contains "$SI_OUT" "cel-sandbox-base:local not built - " || return 1
-  assert_contains "$SI_OUT" "would leave less than the 1000000 GB floor (CEL_BOX_IMAGE_MIN_FREE_GB); a later cel update builds it" || return 1
+  assert_contains "$SI_OUT" "would leave less than the 1000000 GiB floor (CEL_BOX_FREE_FLOOR_GB); a later cel update builds it" || return 1
+  assert_eq "$(grep -c 'not built' <<<"$SI_OUT")" 1 || { printf '%s\n' "$SI_OUT"; return 1; }
   assert_eq "$(_si_builds)" 0 || return 1
-  SI_FLOOR=1 SI_BUILD=0 _si_run sandbox_image_ensure
-  assert_eq "$SI_RC" 0 || { printf '%s\n' "$SI_OUT"; return 1; }
+  SI_FLOOR=1 _si_run sandbox_image_ensure
+  assert_eq "$SI_RC" 0 || return 1
   assert_eq "$(_si_builds)" 1 || return 1
   rm -rf "$T"
 }
 
-# The floor holds AFTER the build: free space that clears the floor but not the
-# floor plus the image is not room.
-test_sandbox_image_the_floor_counts_the_images_own_size() {
+# THE FLOOR IS WHOLE GiB (2^30 bytes) AND HOLDS EXACTLY AT ITS EDGE: the first
+# build's 3 GiB estimate goes ahead when it leaves exactly the 20 GiB floor, and
+# is skipped one byte short of it (20 decimal GB would build at that byte).
+test_sandbox_image_the_free_space_floor_is_whole_gib_and_holds_exactly() {
   _si_fixture
-  SI_FLOOR=1 SI_BUILD=1000000 _si_run sandbox_image_ensure
+  FAKE_FREE_BYTES=$((23 * _SI_GIB - 1)) SI_FLOOR=20 _si_run sandbox_image_ensure
   assert_eq "$SI_RC" 0 || return 1
-  assert_contains "$SI_OUT" "building it (about 1000000 GB) would leave less than the 1 GB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_contains "$SI_OUT" "would leave less than the 20 GiB floor (CEL_BOX_FREE_FLOOR_GB)" || { printf '%s\n' "$SI_OUT"; return 1; }
   assert_eq "$(_si_builds)" 0 || return 1
+  FAKE_FREE_BYTES=$((23 * _SI_GIB)) SI_FLOOR=20 _si_run sandbox_image_ensure
+  assert_eq "$(_si_builds)" 1 || return 1
   rm -rf "$T"
 }
 
-# Whole GB in base 10: a leading zero is not octal (08 would be an arithmetic
-# error, 010 eight).
+# A BUILD THAT REPLACES AN IMAGE IS SIZED BY THAT IMAGE, not by the 3 GiB
+# first-build estimate: a stale 10 GiB image needs 30 GiB free to leave 20.
+test_sandbox_image_the_floor_counts_the_image_it_replaces() {
+  _si_fixture
+  SI_IMAGE_BYTES=$((10 * _SI_GIB)) _si_run sandbox_image_ensure
+  assert_eq "$(_si_builds)" 1 || return 1
+  printf 'FROM scratch\nLABEL x=3\n' >"$T/root/docker/sandbox-base/Dockerfile"
+  FAKE_FREE_BYTES=$((29 * _SI_GIB)) SI_FLOOR=20 _si_run sandbox_image_ensure
+  assert_contains "$SI_OUT" "building it (about 10.0 GiB) would leave less than the 20 GiB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_contains "$SI_OUT" "the previous image stays in use, and a later cel update builds it" || return 1
+  assert_eq "$(_si_builds)" 1 || return 1
+  FAKE_FREE_BYTES=$((30 * _SI_GIB)) SI_FLOOR=20 _si_run sandbox_image_ensure
+  assert_eq "$(_si_builds)" 2 || return 1
+  rm -rf "$T"
+}
+
+# Whole GiB in base 10: a leading zero is not octal (08 is eight, 010 ten).
 test_sandbox_image_a_floor_with_a_leading_zero_is_read_in_base_10() {
   _si_fixture
   SI_FLOOR=0999999 _si_run sandbox_image_room
   assert_eq "$SI_RC" 1 || return 1
-  assert_contains "$SI_OUT" "less than the 999999 GB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_contains "$SI_OUT" "less than the 999999 GiB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
+  # 12 GiB free and a 3 GiB image leave 9 GiB: under a floor of 10, not under one of 8
+  FAKE_FREE_BYTES=$((12 * _SI_GIB)) SI_FLOOR=010 _si_run sandbox_image_room
+  assert_eq "$SI_RC" 1 || { printf '%s\n' "$SI_OUT"; return 1; }
+  assert_contains "$SI_OUT" "less than the 10 GiB floor" || { printf '%s\n' "$SI_OUT"; return 1; }
   SI_FLOOR=08 _si_run sandbox_image_room
   if [[ "$SI_OUT" == *"value too great"* ]]; then echo "$SI_OUT"; return 1; fi
+  rm -rf "$T"
+}
+
+# THE SANDBOX IMAGE'S OWN FLOOR KNOB IS GONE: CEL_BOX_IMAGE_MIN_FREE_GB, set to a
+# floor that would skip the build, changes nothing - the box's floor is the one.
+test_sandbox_image_the_retired_image_floor_knob_is_not_read() {
+  _si_fixture
+  local out
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" CEL_BOX_IMAGE_MIN_FREE_GB=1000000 CEL_BUILD_SLOT_DIR="$T/slot" bash -c '
+    set -euo pipefail
+    source "$1/lib/install.sh"
+    CEL_ROOT="$2"
+    sandbox_image_ensure' _ "$CEL_ROOT" "$T/root" 2>&1)" || { printf '%s\n' "$out"; return 1; }
+  assert_eq "$(_si_builds)" 1 || { printf '%s\n' "$out"; return 1; }
   rm -rf "$T"
 }
 
@@ -187,7 +235,7 @@ test_sandbox_image_doctor_line_says_missing_then_current() {
   _si_fixture
   mkdir -p "$T/data"
   local out
-  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=0 bash -c '
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_FREE_FLOOR_GB=0 bash -c '
     set -euo pipefail
     source "$1/lib/doctor.sh"; CEL_ROOT="$2"
     mkdir -p "$CEL_ROOT/systemd"; : >"$CEL_ROOT/systemd/cel-sandbox-proxy.service"
@@ -195,7 +243,7 @@ test_sandbox_image_doctor_line_says_missing_then_current() {
     _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
   assert_contains "$out" "cel-sandbox-base:local missing - run: cel update (builds cel-sandbox-base:local)" || return 1
   _si_run sandbox_image_ensure
-  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=0 bash -c '
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_FREE_FLOOR_GB=0 bash -c '
     set -euo pipefail
     source "$1/lib/doctor.sh"; CEL_ROOT="$2"
     systemctl() { echo inactive; }
@@ -208,13 +256,13 @@ test_sandbox_image_doctor_says_a_missing_image_needs_room() {
   _si_fixture
   mkdir -p "$T/data" "$T/root/systemd"; : >"$T/root/systemd/cel-sandbox-proxy.service"
   local out
-  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_IMAGE_MIN_FREE_GB=1000000 bash -c '
+  out="$(SI_DIR="$T" CEL_SANDBOX_DOCKER="$T/bin/docker" XDG_DATA_HOME="$T/data" CEL_BOX_FREE_FLOOR_GB=1000000 bash -c '
     set -euo pipefail
     source "$1/lib/doctor.sh"; CEL_ROOT="$2"
     systemctl() { echo inactive; }
     _doctor_sandbox_lines' _ "$CEL_ROOT" "$T/root" 2>&1)"
   assert_contains "$out" "cel-sandbox-base:local missing - not built: " || { printf '%s\n' "$out"; return 1; }
-  assert_contains "$out" "would leave less than the 1000000 GB floor (CEL_BOX_IMAGE_MIN_FREE_GB); free space, then run: cel update" || return 1
+  assert_contains "$out" "would leave less than the 1000000 GiB floor (CEL_BOX_FREE_FLOOR_GB); free space, then run: cel update" || return 1
   rm -rf "$T"
 }
 
