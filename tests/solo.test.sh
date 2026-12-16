@@ -1293,3 +1293,101 @@ test_solo_owned_prs_one_listing_per_repo_per_tick() {
   assert_eq "$(grep -c '^pr list --repo someone/widget' "$GH_LOG")" 4 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# ---- cel pr approvals over many PRs (b152) ----
+# A forge stand-in with many PRs on widget: $T/prs/<n>.json holds
+# {head, decision, reviews, files, fail}. `pr view` reads one (or its reviews
+# only), `pr list` all the open ones, the files call one's files; every call
+# is logged in $GH_LOG.
+_batch_stub() {
+  mkdir -p "$T/prs"
+  cat > "$T/gh" <<STUB
+#!/usr/bin/env bash
+echo "\$@" >> "$GH_LOG"
+d="$T/prs"
+one() { jq -c --argjson n "\$1" '{number: \$n, author: {login: "fleetbot"}, reviewDecision: .decision, reviews: .reviews, isDraft: false,
+  mergeable: "MERGEABLE", state: "OPEN", headRefOid: .head, baseRefName: "main", statusCheckRollup: []}' "\$d/\$1.json"; }
+case "\$1 \$2" in
+  "api user") echo fleetbot;;
+  "pr view") f="\$d/\$3.json"; { [ -f "\$f" ] && [ "\$(jq -r '.fail // false' "\$f")" = false ]; } || { echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1; }
+             one "\$3";;
+  "pr list") printf '['; s=""; for f in "\$d"/*.json; do n="\$(basename "\$f" .json)"; [ "\$(jq -r '.fail // false' "\$f")" = false ] || continue
+               printf '%s' "\$s"; one "\$n"; s=","; done; printf ']\n';;
+  *) case "\$2" in
+       */pulls/*/files) n="\${2#*/pulls/}"; n="\${n%%/*}"; jq -c '[.files // [] | .[] | {filename: ., status: "modified"}] | [.]' "\$d/\$n.json";;
+       */protection) echo '{"required_status_checks":{"contexts":["suite"]}}';;
+       *) echo '{}';;
+     esac;;
+esac
+STUB
+  chmod +x "$T/gh"; export GH="$T/gh"
+}
+_batch_pr() { # <n> <head> <decision> <files-json> [reviews-json] [fail]
+  jq -nc --arg h "$2" --arg d "$3" --argjson f "$4" --argjson r "${5:-[]}" --argjson x "${6:-false}" \
+    '{head: $h, decision: $d, files: $f, reviews: $r, fail: $x}' > "$T/prs/$1.json"
+}
+# 1 approved on record, 2 approved by the forge, 3 changes, 4 nothing, 5 a verdict
+# for an old head (stale), 6 touches auth: plain approved, security missing,
+# 7 touches auth and security approved, 8 unreadable, 9..44 filler; nowhere#3 is no repo.
+_batch_fixture() { # <with-policy: 1|0>
+  _solo_setup
+  [ "$1" != 1 ] || _solo_policy
+  _batch_stub
+  local n auth='["lib/auth/session.ts","README.md"]' plain='["README.md"]'
+  _batch_pr 1 "$H" "" "$plain"; _batch_pr 2 "$H" APPROVED "$plain"; _batch_pr 3 "$H" CHANGES_REQUESTED "$plain"
+  _batch_pr 4 "$H" "" "$plain"; _batch_pr 5 "$H" "" "$plain"; _batch_pr 6 "$H" APPROVED "$auth"
+  _batch_pr 7 "$H" "" "$auth"; _batch_pr 8 "$H" "" "$plain" '[]' true
+  for n in $(seq 9 44); do _batch_pr "$n" "$H" "" "$plain"; done
+  local who
+  for n in 1 7; do ( cd "$T" && cmd_solo_review "widget#$n" approved --head "$H" --by "widget-pr-$n-review" ) >/dev/null; done
+  ( cd "$T" && cmd_solo_review widget#5 approved --head "$H" --by widget-pr-5-review ) >/dev/null
+  _batch_pr 5 "$B" "" "$plain" # then it moves on: that approval is for the old head
+  ( export CEL_ROLE=reviewer CEL_INBOX_ME="widget-pr-7-review-security"; cd "$T" && cmd_solo_review widget#7 approved --head "$H" --by "widget-pr-7-review-security" --focus security ) >/dev/null
+}
+_batch_refs() { local n; for n in $(seq 1 44) ; do printf 'widget#%s\n' "$n"; done; printf 'nowhere#3\nwidget#x\n'; }
+_one_by_one() { # the old path: one ref per call, joined
+  local r; for r in "$@"; do ( cd "$T" && cmd_solo_approvals "$r" --json ); done | jq -sc 'add'
+}
+test_solo_approvals_many_refs_answer_as_one_by_one_with_the_forge_policy() {
+  _batch_fixture 1
+  local -a refs; mapfile -t refs < <(_batch_refs)
+  local one batch; one="$(_one_by_one "${refs[@]}")"
+  : > "$GH_LOG"
+  batch="$(cd "$T" && cmd_solo_approvals "${refs[@]}" --json)" || { rm -rf "$T"; return 1; }
+  assert_eq "$batch" "$one" || { diff <(jq . <<<"$one") <(jq . <<<"$batch") | head -20; rm -rf "$T"; return 1; }
+  # the mixed set means what it says
+  assert_eq "$(jq -c '[.[] | select(.ref | test("^widget#[1-8]$")) | .state]' <<<"$batch")" \
+    '["approved","approved","changes","pending","pending","pending","approved","unknown"]' || { echo "$batch" | jq -c '.[0:8][] | [.ref,.state]'; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.[44].state, .[45].state' <<<"$batch" | tr '\n' ' ')" "n/a n/a " || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_solo_approvals_many_refs_answer_as_one_by_one_without_extra_reviewers() {
+  _batch_fixture 0
+  local -a refs; mapfile -t refs < <(_batch_refs)
+  local one batch; one="$(_one_by_one "${refs[@]}")"
+  batch="$(cd "$T" && cmd_solo_approvals "${refs[@]}" --json)" || { rm -rf "$T"; return 1; }
+  assert_eq "$batch" "$one" || { diff <(jq . <<<"$one") <(jq . <<<"$batch") | head -20; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.[0:8][] | .state]' <<<"$batch")" '["approved","approved","changes","pending","pending","approved","approved","unknown"]' \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The speed, counted in forge calls: 40 refs of one repo (no extra reviewers
+# declared) cost a few calls, never one or more per ref.
+test_solo_approvals_forty_refs_of_one_repo_cost_a_constant_number_of_forge_calls() {
+  _batch_fixture 0
+  local -a refs; mapfile -t refs < <(for n in $(seq 9 44); do printf 'widget#%s\n' "$n"; done; printf 'widget#1\nwidget#2\nwidget#3\nwidget#4\n')
+  : > "$GH_LOG"
+  local out; out="$(cd "$T" && cmd_solo_approvals "${refs[@]}" --json)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq length <<<"$out")" 40 || { rm -rf "$T"; return 1; }
+  local calls; calls="$(grep -vc '^api user' "$GH_LOG")"
+  [ "$calls" -le 3 ] || { echo "$calls forge calls for 40 refs (want at most 3):"; sort "$GH_LOG" | uniq -c | head; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# One ref's failure is its own: and a one-ref run asks for that PR alone.
+test_solo_approvals_one_ref_reads_only_that_pr() {
+  _batch_fixture 0
+  : > "$GH_LOG"
+  ( cd "$T" && cmd_solo_approvals widget#9 --json ) >/dev/null || { rm -rf "$T"; return 1; }
+  ! grep -q '^pr list' "$GH_LOG" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

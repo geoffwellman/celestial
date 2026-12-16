@@ -1,0 +1,2 @@
+### Fixed
+- `cel pr approvals` answers many PRs at once. It looks up each repo once, reads every open PR's head and reviews of a GitHub repo in one query, and works eight PRs at a time (`CEL_APPROVALS_JOBS`). The answers are the same as one-by-one reads, and a PR that fails is `unknown` on its own line. A run of 120 PRs no longer outlasts the dashboard's limit, so Home stops showing "Unavailable: review approvals".

@@ -134,6 +134,11 @@
 #     _forge_forgejo_base_required.
 [ -n "${_CEL_FORGE:-}" ] && return 0
 _CEL_FORGE=1
+# _FORGE_PREFETCH answers a PR's view and reviews in place of the forge (see
+# forge_prefetch_open): only cel pr approvals may set it, in its own scope. One
+# inherited from the caller would let them stand in for the forge in cel pr
+# land, so it is dropped here, and _forge_prefetched refuses an exported one.
+unset _FORGE_PREFETCH
 # shellcheck source=lib/common.sh
 . "${BASH_SOURCE[0]%/*}/common.sh"
 # shellcheck source=lib/workspace.sh
@@ -141,11 +146,11 @@ _CEL_FORGE=1
 # shellcheck source=lib/identity.sh
 . "${BASH_SOURCE[0]%/*}/identity.sh"   # cel_launch_identity: a write acts as its launch
 
-forge_pr_view()    { _forge_call pr_view "$@"; }
+forge_pr_view()    { _forge_prefetched view "$@" || _forge_call pr_view "$@"; }
 forge_pr_list()    { _forge_call pr_list "$@"; }
 forge_issue_list() { _forge_call issue_list "$@"; }
 forge_pr_checks()  { _forge_call pr_checks "$@"; }
-forge_pr_reviews() { _forge_call pr_reviews "$@"; }
+forge_pr_reviews() { _forge_prefetched reviews "$@" || _forge_call pr_reviews "$@"; }
 forge_pr_files()   { _forge_call pr_files "$@"; }
 forge_pr_merge()   { _forge_call pr_merge "$@"; }
 forge_pr_close()   { _forge_call pr_close "$@"; }
@@ -187,6 +192,36 @@ forge_pr_create() { # <wsdir> <repo> <head> <base> <title> <body-file>
   local draft=1
   [ "$(ws_policy "$1" pr_open)" != ready ] || draft=0
   _forge_call pr_create "$@" "$draft"
+}
+
+# ONE READ FOR MANY PRs. A caller that wants the view and the reviews of many
+# open PRs of a repo (cel pr approvals) reads them once with
+# forge_prefetch_open and sets _FORGE_PREFETCH, a local shell variable never
+# exported, to the directory it used: forge_pr_view and forge_pr_reviews then
+# answer a PR the read holds from it - the same JSON the per-PR read gives,
+# shaped by the same jq - and ask the forge as before for any other PR (closed,
+# or beyond the read's limit). A backend with no such read (Forgejo's list
+# carries no reviews; its pr_facts exits 2) holds nothing, and every PR is read
+# one by one. A read that fails says so once: every PR is then read one by one.
+forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 when the open PRs were read and held
+  local out rc=0
+  out="$(_forge_call pr_facts "$1" "$2" 2>/dev/null)" || rc=$?
+  [ "$rc" != 2 ] || return 1
+  if [ "$rc" != 0 ] || [ -z "$out" ]; then
+    printf 'forge: the one read of %s open pull requests failed - each is read on its own\n' "$2" >&2
+    return 1
+  fi
+  mkdir -p -- "$3" || return 1
+  printf '%s' "$out" > "$3/${2//\//_}.json"
+}
+_forge_prefetched() { # <view|reviews> <wsdir> <repo> <number>
+  [ -n "${_FORGE_PREFETCH:-}" ] || return 1
+  [[ "${_FORGE_PREFETCH@a}" != *x* ]] || return 1
+  local f="$_FORGE_PREFETCH/${3//\//_}.json" o
+  [ -s "$f" ] || return 1
+  o="$(jq -c --arg n "${4:-}" --arg k "$1" '.[$n][$k] // empty' "$f" 2>/dev/null)" || return 1
+  [ -n "$o" ] || return 1
+  printf '%s' "$o"
 }
 
 # Resolve the repo, then hand the operation to its provider's backend with
@@ -342,6 +377,14 @@ def gh_pr:
       created_at: (.createdAt | _s), updated_at: (.updatedAt | _s),
       merged_at: (.mergedAt | _s), closed_at: (.closedAt | _s), url: (.url | _s), body: (.body | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
+def gh_reviews:
+  if type == "object" then . else error("not a pull request") end
+  | { decision: ({APPROVED: "approved", CHANGES_REQUESTED: "changes_requested",
+                  REVIEW_REQUIRED: "review_required"}[.reviewDecision // ""] // "none"),
+      reviews: [(.reviews // [])[] | { author: (.author.login | _s),
+                                       state: (.state | _s | if . == null then null else ascii_downcase end),
+                                       head_sha: (.commit.oid | _s),
+                                       submitted_at: (.submittedAt | _s) }] };
 def gh_check:
   if .__typename == "StatusContext" or (.context != null and .name == null) then
     { name: (.context | _s),
@@ -505,14 +548,18 @@ _forge_github_pr_reviews() { # <wsdir> <slug> <number>
   _forge_number_ok pr_reviews "${3:-}" || return 1
   local out
   out="$(_forge_gh "$1" pr view "$3" --repo "$2" --json reviewDecision,reviews)" || return 1
+  printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' gh_reviews'
+}
+
+# Every open PR's view and reviews in one list query (gh pages it, 100 a
+# page), as {"<number>": {view, reviews}}: the shapes pr_view and pr_reviews
+# give. The files are not here: GraphQL does not say a renamed file's old name.
+_forge_github_pr_facts() { # <wsdir> <slug>
+  local out
+  out="$(_forge_gh "$1" pr list --repo "$2" --state open --limit 1000 --json "$_FORGE_GH_PR_FIELDS,reviewDecision,reviews")" || return 1
   printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"'
-    if type == "object" then . else error("not a pull request") end
-    | { decision: ({APPROVED: "approved", CHANGES_REQUESTED: "changes_requested",
-                    REVIEW_REQUIRED: "review_required"}[.reviewDecision // ""] // "none"),
-        reviews: [(.reviews // [])[] | { author: (.author.login | _s),
-                                         state: (.state | _s | if . == null then null else ascii_downcase end),
-                                         head_sha: (.commit.oid | _s),
-                                         submitted_at: (.submittedAt | _s) }] }'
+    if type == "array" then [.[] | {key: (.number | tostring), value: {view: gh_pr, reviews: gh_reviews}}] | from_entries
+    else error("not a list") end'
 }
 
 # GitHub lists at most 3000 files of a PR, and a list cut there looks
@@ -1009,6 +1056,10 @@ _forge_forgejo_pr_reviews() { # <wsdir> <desc> <number>
        reviews: [$r[] | {author: (.user.login | _s), state: fj_review_state,
                          head_sha: (.commit_id | _s), submitted_at: (.submitted_at | _s)}]}'
 }
+
+# No batch read: Forgejo's list holds no reviews. Every PR is read one by one
+# (2: none to read, not a failed read).
+_forge_forgejo_pr_facts() { return 2; }
 
 _forge_forgejo_pr_files() { # <wsdir> <desc> <number>
   _forge_number_ok pr_files "${3:-}" || return 1

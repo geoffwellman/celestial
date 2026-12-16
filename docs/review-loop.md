@@ -107,8 +107,11 @@ nothing and a verdict for an older head holds nothing up, but its `changes`
 at the head being merged blocks the land, as a red check does - a finding at
 that head is a finding whoever asked for it. The steward's "approved and
 green, land it" nudge and the dashboard's PR approval use the same rule;
-`cel pr approvals <repo>#<n> [--json]` shows each reviewer the PR needs and
-its word on the current head.
+`cel pr approvals <repo>#<n>... [--json]` shows each reviewer the PR needs and
+its word on the current head. Given several PRs of one repo it reads their
+views and reviews in one forge query (GitHub; Forgejo reads each PR) and works
+eight at a time (`CEL_APPROVALS_JOBS` sets how many); the answers are the same
+as asking for each PR alone.
 
 ## QA agents: the change run, not read
 
