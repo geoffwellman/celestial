@@ -99,7 +99,7 @@ const main = async () => {
     await key('g'); await step('h');
     await until(`document.querySelector('section[aria-labelledby=home-needs-h] li')`);
     // the workspace picker from the keyboard keeps focus where it was
-    await ev(`document.querySelector('header.top [role=combobox]').focus()`);
+    await ev(`[...document.querySelectorAll('header.top [role=combobox]')].find((c) => c.textContent.includes('All workspaces')).focus()`);
     await step('Enter');
     out.listbox = await ev(`[...document.querySelectorAll('[role=listbox] [role=option]')].map((o) => o.textContent)`);
     await key('ArrowDown');
