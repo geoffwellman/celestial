@@ -1873,3 +1873,112 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   rm -f "$CEL_SPAWN_LOG"
   _v2_down
 }
+
+# THE PROBE MUST NOT BE MOVED BY THE READ IT GUARDS (b167 review). `cel backlog list` writes its cache by
+# mktemp and mv into the product's folder, which moves that folder's mtime: a probe on the folder made every
+# read look like a change, so the backlog was read again after each re-read floor, for ever.
+test_v2_a_backlog_read_that_writes_its_cache_does_not_make_the_next_ask_read_again() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; : > "$d/backlog.yaml"
+  cat >"$T/backlog" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+tmp="\$(mktemp "$d/backlog.cache.json.tmp.XXXXXX")"; printf '{}' > "\$tmp"; mv -f "\$tmp" "$d/backlog.cache.json"
+case "\$*" in
+  *--done*|*--archived*) printf '[]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
+esac
+EOS
+  chmod +x "$T/backlog"
+  local i; for i in 1 2 3; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  local before; before="$(_v2_spawned 'backlog list')"
+  [ "$before" -gt 0 ] || _v2_fail "no backlog read was made at all"
+  for i in 1 2 3 4 5 6; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  [ "$(_v2_spawned 'backlog list')" = "$before" ] || _v2_fail "the backlog was read again $(( $(_v2_spawned 'backlog list') - before )) times with no file edited: its own cache write moved the probe"
+  # and a real edit of the working file is still picked up
+  sleep 0.3; sed -i 's/first item/second item/' "$T/backlog"; printf 'x\n' >> "$d/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# Nothing a read of cel's own writes may be under a path the dashboard probes: run the real reads in a workspace
+# that has a pipeline file, a run and a backlog, and see which paths moved.
+test_v2_the_reads_the_probes_guard_write_nowhere_a_probe_looks() {
+  _v2_boot || return 1
+  local w="$T/alpha" run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$w/.cel/pipelines" "$w/.cel/products/widget" "$run"
+  printf 'pipeline: widget\nversion: 1\nsteps: []\n' > "$w/.cel/pipelines/widget.yaml"
+  : > "$run/events.jsonl"
+  printf 'items: []\n' > "$w/.cel/products/widget/backlog.yaml"
+  local snap="find $w/.cel $T/inbox -printf '%p %T@ %s\n'" before after
+  before="$(eval "$snap" | sort)"
+  sleep 0.1
+  ( cd "$w" && "$CEL_ROOT/bin/cel" pipeline validate --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" pipeline run list --latest 20 --json >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --json --workspace alpha >/dev/null 2>&1; "$CEL_ROOT/bin/cel" backlog list --all --done --json --workspace alpha >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --archived --json --workspace alpha >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" decide list --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" decide list --json --deferred >/dev/null 2>&1 ) || true
+  after="$(eval "$snap" | sort)"
+  # what moved: paths whose line changed or that appeared; each must be the product folder's own cache (never probed)
+  local moved; moved="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed -n 's/^[<>] \([^ ]*\) .*/\1/p' | sort -u)"
+  local p; while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      "$w/.cel/products/widget"|"$w/.cel/products/widget/backlog.cache.json"*) ;;  # the product folder and its cache: never probed
+      *) _v2_fail "a read of cel's wrote to $p, which a dashboard probe looks at" ;;
+    esac
+  done <<<"$moved"
+  # and in a workspace with none of those folders yet, the one a probe watches in their place is left alone
+  local b="$T/bundle"; mkdir -p "$b/.cel"
+  local one two; one="$(stat -c '%Y.%y' "$b/.cel")"; sleep 0.1
+  ( cd "$b" && "$CEL_ROOT/bin/cel" pipeline validate --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" pipeline run list --latest 20 --json >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --json --workspace bundle >/dev/null 2>&1 ) || true
+  two="$(stat -c '%Y.%y' "$b/.cel")"
+  [ "$one" = "$two" ] || _v2_fail "a read in a workspace with no products, runs or pipelines yet wrote into its .cel folder"
+  _v2_down
+}
+
+# A CHANGE IS NEVER MISSED (b167 review): a file replaced by an mv keeps its older mtime, and a write just after a
+# read began can have an mtime no later than the clock the read began at. Both are a different file, and the next ask
+# reads it.
+test_v2_a_file_replaced_with_an_older_mtime_is_still_a_change() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  local i; for i in 1 2 3; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  sed -i 's/first item/second item/' "$T/backlog"
+  printf 'a longer file, from an older day\n' > "$T/older.yaml"; touch -d '2020-01-01' "$T/older.yaml"
+  sleep 0.3; mv "$T/older.yaml" "$d/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# THE CACHE'S PROBE IS A STAMP (b167 review): a read is made again whenever the stamp taken before the last read
+# differs, whichever way the files moved; and a read that fails is not started again on every ask.
+test_v2_cached_reads_again_on_a_different_stamp_and_holds_off_a_failed_read() {
+  local out
+  out="$(CEL_DASH_REREAD_FLOOR_MS=20 node --input-type=module -e "
+import { createCached } from '$CEL_ROOT/tools/dash/cached.mjs';
+const { cached } = createCached();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let stamp = 'a', calls = 0, fail = false;
+const fn = async () => { calls++; return fail ? undefined : 'v' + calls; };
+const ask = () => cached('k', 300000, fn, [], () => stamp);
+const out = {};
+out.first = await ask(); out.calls1 = calls;
+await ask(); out.calls_unchanged = calls;
+stamp = 'b'; await sleep(40);               // a different stamp, say an older file moved in: not an mtime past a clock
+out.second = await ask(); out.calls2 = calls;
+fail = true; stamp = 'c'; await sleep(40);
+for (let i = 0; i < 8; i++) { await ask(); await sleep(30); }
+out.calls_failing = calls - out.calls2;
+console.log(JSON.stringify(out));
+")"
+  assert_eq "$(jq -c '[.first, .calls1, .calls_unchanged, .second, .calls2]' <<<"$out")" '["v1",1,1,"v2",2]'
+  [ "$(jq -r .calls_failing <<<"$out")" -le 2 ] || { echo "a failing read was started $(jq -r .calls_failing <<<"$out") times in 8 asks"; return 1; }
+}

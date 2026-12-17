@@ -493,16 +493,14 @@ const readDecisions = async () => {
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-// `cel decide list` reads each workspace's inbox file (lib/decide.sh) and nothing else: those files' mtimes say
-// when the answer may have changed, so it is read again then and otherwise once a minute (a net for a change
-// no file shows), not every REFRESH_MS. While a talk is live it is read within seconds, as every feed is.
+// `cel decide list` reads each workspace's inbox file (lib/decide.sh) and nothing else, and writes nothing: those
+// files' stamp (path, mtime, size) says when the answer may have changed, so it is read again then, and otherwise
+// every five minutes (a net for a change no file shows), not every REFRESH_MS. While a talk is live it is read
+// within seconds, as every feed is.
 const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
-const inboxChangedAt = () => {
-  let m = 0;
-  try { for (const n of readdirSync(INBOX_DIR)) if (n.endsWith('.jsonl')) m = Math.max(m, statSync(join(INBOX_DIR, n)).mtimeMs); } catch { /* no inbox yet */ }
-  return m;
-};
-const decisions = () => cached('decisions', liveTtl(inboxChangedAt() > 0 ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxChangedAt);
+const inboxFilesNow = () => { try { return readdirSync(INBOX_DIR).filter((n) => n.endsWith('.jsonl')).sort().map((n) => join(INBOX_DIR, n)); } catch { return []; } };
+const inboxStamp = () => inboxFilesNow().map((f) => { try { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; } catch { return `${f}:-`; } }).join('|');
+const decisions = () => cached('decisions', liveTtl(inboxFilesNow().length ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxStamp);
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {

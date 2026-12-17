@@ -14,28 +14,30 @@
 // none, nothing is held off - the next ask tries again at once.
 export const createCached = () => {
   const cache = {};
-  // `changedAt` (b167): the newest mtime of the files the read comes from, stat only. A change since the
-  // last good read BEGAN makes that answer stale whatever its age: the read is made again and awaited, so
-  // the ask gets the change. Unchanged files leave the answer for its whole TTL, and nothing is spawned.
+  // `changedAt` (b167): a stamp of the files the read comes from, stat only, taken BEFORE each read and kept
+  // with it. An ask whose stamp differs finds the answer stale whatever its age (not more than once in the
+  // re-read floor): the read is made again and awaited, so the ask gets the change. A stamp, not a file's mtime
+  // against the clock, so a coarse file clock or an mv of an older file hides nothing. Unchanged files leave
+  // the answer for its whole TTL, and nothing is spawned. A read that failed is not tried again for min(ttl, 60 s).
   const cached = (key, ttlMs, fn, empty, changedAt = null) => {
-    const e = cache[key] || (cache[key] = { v: undefined, t: 0, good: 0, hold: 0, p: null, from: 0 });
+    const e = cache[key] || (cache[key] = { v: undefined, t: 0, good: 0, hold: 0, p: null, probe: null, bad: false });
     const answer = () => (e.v === undefined ? empty : e.v);
     const refresh = () => {
       if (!e.p) {
-        const failed = () => { if (e.v !== undefined) { e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
-        const from = Date.now();
+        const failed = () => { e.bad = true; if (e.v !== undefined) { e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
+        const probe = changedAt ? changedAt() : null;
         e.p = Promise.resolve().then(fn).then((v) => {
           if (v === undefined) { failed(); return answer(); }
-          e.t = Date.now(); e.good = e.t; e.from = from; e.v = v; e.hold = ttlMs; return v;
+          e.t = Date.now(); e.good = e.t; e.probe = probe; e.bad = false; e.v = v; e.hold = ttlMs; return v;
         }, (err) => { failed(); throw err; }).finally(() => { e.p = null; });
       }
       return e.p;
     };
     const due = Date.now() - e.t >= e.hold;
     if (e.v === undefined) return refresh();
-    if (changedAt && !e.p) {
-      const at = changedAt();
-      if (at > 0 && at >= e.from && Date.now() - e.t >= (Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000)) return refresh().catch(() => answer());
+    if (changedAt && !e.p && changedAt() !== e.probe) {
+      const floor = e.bad ? e.hold : Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000;
+      if (Date.now() - e.t >= floor) return refresh().catch(() => answer());
     }
     if (!due) return Promise.resolve(e.v);
     if (Date.now() - e.good >= 10 * ttlMs) return refresh().catch(() => answer());
