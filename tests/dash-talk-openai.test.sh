@@ -76,14 +76,14 @@ out.grant = [g.code, g.body.provider, g.body.label, g.body.connect.token, g.body
 out.url = g.body.connect.url.replace(/:[0-9]+/, ":PORT");
 out.asked = [seen.length, s.method, s.path, sess.type, sess.model, sess.audio.output.voice, sess.audio.input.transcription.model];
 out.prompt = sess.instructions.includes("the lead of the product \"widget\"");
-out.tools = [sess.tools.length, sess.tools[0].type, sess.tools[0].name, sess.tools.map((x) => x.name).includes("hand_off")];
+out.tools = [sess.tools.length, sess.tools[0].type, sess.tools[0].name, sess.tools.map((x) => x.name).includes("hand_off"), sess.tools.map((x) => x.name).includes("show_screen")];
 out.secretLife = s.body.expires_after;
 ')"
   assert_eq "$(jq -c .grant <<<"$out")" '[200,"openai","ChatGPT Realtime","ek_stand-in-secret","blocking","gpt-realtime-2.1"]'
   assert_eq "$(jq -r .url <<<"$out")" "ws://127.0.0.1:PORT/v1/realtime?model=gpt-realtime-2.1"
   assert_eq "$(jq -c .asked <<<"$out")" '[1,"POST","/v1/realtime/client_secrets","realtime","gpt-realtime-2.1","marin","gpt-4o-mini-transcribe"]'
   assert_eq "$(jq -r .prompt <<<"$out")" "true"
-  assert_eq "$(jq -c .tools <<<"$out")" '[13,"function","list_backlog",true]'
+  assert_eq "$(jq -c .tools <<<"$out")" '[14,"function","list_backlog",true,true]'
   assert_eq "$(jq -c .secretLife <<<"$out")" '{"anchor":"created_at","seconds":60}'
 }
 
