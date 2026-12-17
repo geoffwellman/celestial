@@ -405,12 +405,12 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
   const visualsAt = async (items) => {
     const budget = { left: LOOKUPS_PER_REFRESH };
     const byName = new Map((await workspaces()).map((w) => [w.name, w]));
-    return items.map((it) => {
+    return Promise.all(items.map(async (it) => {
       const ws = byName.get(it.ws);
       if (!ws || !it.head || recordsOf(ws).failed) return null;
       const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
-      return visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || branchOfPr(ws, it.repo, it.number, budget) }, dm);
-    });
+      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || branchOfPr(ws, it.repo, it.number, budget) }, dm);
+    }));
   };
   return { feed, media, visualsAt, settle };
 };
