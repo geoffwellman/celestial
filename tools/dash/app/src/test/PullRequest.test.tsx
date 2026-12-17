@@ -92,9 +92,9 @@ test("the PR page shows the QA video playable, before and after side by side, th
   expect(within(pair).getByRole("img", { name: "Before: widget-before.png" })).toBeInTheDocument()
   expect(within(pair).getByRole("img", { name: "After: widget-after.png" })).toBeInTheDocument()
   const criteria = screen.getByRole("region", { name: "Backlog item b91: criteria" })
-  expect(within(criteria).getByText("✓")).toBeInTheDocument()
-  expect(within(criteria).getByText("●")).toBeInTheDocument()
+  expect(within(criteria).queryByText("✓")).toBeNull()
   expect(within(criteria).getByText("Lists every account")).toBeInTheDocument()
+  expect(within(criteria).getByText(/builder says: evidenced/)).toBeInTheDocument()
   const risk = screen.getByRole("region", { name: /^Risk check/ })
   expect(within(risk).getByText("UI paths changed and no QA result")).toBeInTheDocument()
   expect(within(risk).getByText("tools/dash/app/src/screens/Accounts.tsx")).toBeInTheDocument()
@@ -160,4 +160,41 @@ test("the rail lists Pull requests with the open PRs count, and the address open
   const link = await screen.findByRole("link", { name: /^Pull requests/ })
   expect(link).toHaveTextContent(String(home().prs.length))
   expect(await screen.findByRole("link", { name: "widget#8" })).toBeInTheDocument()
+})
+
+test("a criterion is never a bare tick: with no lead verdict it says the builder's claim, and with one it shows the verdict", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "building", verdict: null, product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }, { id: "a2", text: "Shows the pool", evidence: null }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).queryByText("✓")).toBeNull()
+  expect(within(criteria).getByText(/builder says: evidenced/)).toBeInTheDocument()
+  expect(within(criteria).getByText(/Not evidenced yet/)).toBeInTheDocument()
+})
+
+test("a criterion shows the lead's verdict where the item has one", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "done", verdict: "accepted", product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).getByText(/lead accepted/)).toBeInTheDocument()
+  expect(within(criteria).queryByText(/builder says/)).toBeNull()
+  expect(within(criteria).getByText("✓")).toBeInTheDocument()
+})
+
+test("a rejected verdict is never ticked: its criteria show a cross and say the lead rejected them", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "done", verdict: "rejected", product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).queryByText("✓")).toBeNull()
+  expect(within(criteria).getByText("✗")).toBeInTheDocument()
+  expect(within(criteria).getByText(/lead rejected/)).toBeInTheDocument()
+  expect(within(criteria).getByText("Lists every account").closest("li")).toHaveAttribute("data-open", "true")
 })

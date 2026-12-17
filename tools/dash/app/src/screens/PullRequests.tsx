@@ -132,7 +132,7 @@ export function PullRequests({ ws }: { ws: string }) {
         </p>
       )}
       {GROUPS.map((g) => (
-        <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} view={view} ws={ws} asking={asking} onLand={setLanding} onAsk={askRebase} />
+        <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} view={view} ws={ws} asking={asking} onLand={setLanding} onAsk={askRebase} />
       ))}
       <LandAll
         open={landing !== null}
@@ -148,8 +148,17 @@ export function PullRequests({ ws }: { ws: string }) {
 
 type Handlers = { ws: string; asking: string | null; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
-function Group({ group, members, view, ...handlers }: { group: Group; members: PullCard[]; view: View } & Handlers) {
+function Group({ group, members, reading, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
+  // until the first read answers, a group is loading: it shows no count and no "None", since none is not known yet
+  if (reading) {
+    return (
+      <section aria-labelledby={id} className="pulls-group">
+        <h2 id={id}>{group}</h2>
+        <p className="meta" role="status">Loading.</p>
+      </section>
+    )
+  }
   return (
     <section aria-labelledby={id} className="pulls-group">
       <h2 id={id}>

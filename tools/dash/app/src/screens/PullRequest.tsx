@@ -213,13 +213,20 @@ function Criteria({ card, ws }: { card: PullCard; ws: string }) {
           {card.criteria.length ? (
             <ul className="pr-crit">
               {card.criteria.map((c) => (
-                <li key={c.id ?? c.text} data-open={c.evidence ? undefined : true}>
+                <li key={c.id ?? c.text} data-open={card.item?.verdict === "accepted" ? undefined : true}>
                   <span className="ck" aria-hidden="true">
-                    {c.evidence ? "✓" : "●"}
+                    {card.item?.verdict === "accepted" ? "✓" : card.item?.verdict === "rejected" ? "✗" : "○"}
                   </span>
-                  <span className="vh">{c.evidence ? "Evidenced: " : "Not evidenced yet: "}</span>
                   {c.text}
-                  {c.evidence && <span className="meta"> · {c.evidence}</span>}
+                  <span className="meta">
+                    {" · "}
+                    {card.item?.verdict
+                      ? `lead ${card.item.verdict}`
+                      : c.evidence
+                        ? "builder says: evidenced"
+                        : "Not evidenced yet"}
+                    {c.evidence && <> ({c.evidence})</>}
+                  </span>
                 </li>
               ))}
             </ul>
