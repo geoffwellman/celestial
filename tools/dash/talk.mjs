@@ -5,12 +5,20 @@
 //
 // A PROVIDER ADAPTER is what Talk needs of a live voice service; the Talk
 // screen and the lead handoff never see which one runs. Two implementations
-// today: Gemini Live (talk-gemini.mjs) and ChatGPT Realtime (talk-openai.mjs);
+// today: Gemini Live (talk-gemini.mjs), ChatGPT Realtime (talk-openai.mjs) and
+// Qwen realtime (talk-qwen.mjs, which the browser reaches through a relay on the
+// dashboard: its grant's connect.url is a path on this server);
 // the grant's `provider` picks one for a talk, else the box config's is used:
 //   name, label         - what the screen says is talking
-//   configured()        - whether its key is on this box; never the key
-//   missingLine         - what to do when it is not
-//   usdPerMinute, rateSource - the rate a granted minute is counted at, and where it came from
+//   configured(settings) - whether it can start a talk on this box (its key, and
+//                         what its `talk.<name>:` settings must give); never the key
+//   missingLine         - what to do when it is not; or a function of the settings
+//   usdPerMinute, rateSource - the rate a granted minute is counted at, and where it came from.
+//                         null: no published rate; the one in the provider's
+//                         `talk.<name>.usd_per_minute` is used, and none means
+//                         the provider is not configured
+//   relay(req, socket, head) - optional: takes the browser's WebSocket upgrade
+//                         for /api/talk/relay (server.mjs calls upgrade())
 //   defaultModel, defaultVoice - what a talk with it uses when the box config
 //                         names another provider's (optional; Gemini's are DEFAULTS)
 //   startMs             - how long a granted session can still be OPENED
@@ -589,8 +597,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       model: own && typeof doc.model === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.model) ? doc.model : p.defaultModel || DEFAULTS.model,
       voice: own && typeof doc.voice === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.voice) ? doc.voice : p.defaultVoice || DEFAULTS.voice,
     };
-    c.rate = num(own ? doc.usd_per_minute : undefined, p.usdPerMinute, 0, 100);
-    c.rateSource = own && doc.usd_per_minute !== undefined && c.rate !== p.usdPerMinute ? 'talk.usd_per_minute in the box config' : p.rateSource;
+    // a provider's own settings: `talk.<provider>:` in the box config
+    c.settings = doc[prov] && typeof doc[prov] === 'object' && !Array.isArray(doc[prov]) ? doc[prov] : {};
+    const mine = num(c.settings.usd_per_minute, 0, 0, 100);
+    // a provider with no published rate of its own (usdPerMinute null) is
+    // counted at the one in its settings, and at nothing until there is one
+    c.rate = mine > 0 ? mine : num(own ? doc.usd_per_minute : undefined, p.usdPerMinute ?? 0, 0, 100);
+    c.rateSource = p.usdPerMinute === null || p.usdPerMinute === undefined ? p.rateSource
+      : mine > 0 ? `talk.${prov}.usd_per_minute in the box config`
+        : own && doc.usd_per_minute !== undefined && c.rate !== p.usdPerMinute ? 'talk.usd_per_minute in the box config' : p.rateSource;
     return c;
   };
 
@@ -1695,12 +1710,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
 
   const json = (res, code, v) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(v));
   const refuse = (res, code, line) => json(res, code, { line });
+  // whether a voice can be started, and what to say when it cannot
+  const readyOf = (p, c) => p.configured(c.settings);
+  const missingOf = (p, c) => (typeof p.missingLine === 'function' ? p.missingLine(c.settings) : p.missingLine);
   const statusOf = async (c) => {
     const p = providers[c.provider];
     // every voice the owner can pick for a talk: whether it can start (and what
     // to do if not), its own spend line (rate and source) and its own last check
-    const voices = await Promise.all(Object.values(providers).map(async (x) => ({ name: x.name, label: x.label, configured: x.configured(), line: x.configured() ? null : x.missingLine, budget: budget(await config(x.name)), check: lastCheck(x.name) })));
-    return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check: lastCheck(p.name), voices };
+    const voices = await Promise.all(Object.values(providers).map(async (x) => { const xc = await config(x.name); return { name: x.name, label: x.label, configured: readyOf(x, xc), line: readyOf(x, xc) ? null : missingOf(x, xc), budget: budget(xc), check: lastCheck(x.name) }; }));
+    return { provider: p.name, label: p.label, configured: readyOf(p, c), line: readyOf(p, c) ? null : missingOf(p, c), budget: budget(c), check: lastCheck(p.name), voices };
   };
 
   const handle = async (req, res, readBody) => {
@@ -1750,7 +1768,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (typeof to !== 'string' || !Object.hasOwn(RECIPIENTS, to)) { refuse(res, 400, `A talk is with a product's lead, its orchestrator or core; ${String(JSON.stringify(to)).slice(0, 60)} is none of them.`); return true; }
       const r = RECIPIENTS[to];
       if (!r.open(found.p)) { refuse(res, 409, r.closed(found.p)); return true; }
-      if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
+      if (!readyOf(p, c)) { refuse(res, 503, missingOf(p, c)); return true; }
       await sweep();
       const need = c.minutes * c.rate;
       const id = randomBytes(4).toString('hex');
@@ -1766,7 +1784,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       save(s);
       let g;
       try {
-        g = await p.grant({ model: c.model, voice: c.voice, system: systemOf(s), tools: toolsOf(s) }, c.minutes);
+        g = await p.grant({ model: c.model, voice: c.voice, settings: c.settings, system: systemOf(s), tools: toolsOf(s) }, c.minutes);
       } catch (e) {
         record({ kind: 'refund', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: 0, usd: -need });
         rmSync(sessionFile(id), { force: true });
@@ -1902,11 +1920,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         c = await config(b.provider);
         p = providers[c.provider];
       }
-      if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
+      if (!readyOf(p, c)) { refuse(res, 503, missingOf(p, c)); return true; }
       const need = c.rate * 2;
       const over = reserve(c, need, { kind: 'check', provider: p.name });
       if (over) { refuse(res, 402, over); return true; }
-      const r = await p.check({ model: c.model, voice: c.voice, system: 'You are checking that this voice connection works. Answer in a few words.', tools: [] });
+      const r = await p.check({ model: c.model, voice: c.voice, settings: c.settings, system: 'You are checking that this voice connection works. Answer in a few words.', tools: [] });
       const kept = { at: new Date(now()).toISOString(), provider: p.name, model: c.model, ...r };
       ensureDir(DIR);
       writeFileSync(checkFile(p.name), JSON.stringify(kept), { mode: 0o600 });
@@ -1916,5 +1934,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     res.writeHead(404).end('not found');
     return true;
   };
-  return { handle, tool, config, sweep };
+  // A browser's WebSocket upgrade for a provider that is relayed through the
+  // dashboard (talk-qwen.mjs): the provider checks the grant's ticket. The
+  // caller (server.mjs) has already checked the dashboard's host and origin.
+  const upgrade = (req, socket, head) => {
+    if (new URL(req.url || '/', 'http://x').pathname !== '/api/talk/relay') return false;
+    for (const x of Object.values(providers)) if (x.relay && x.relay(req, socket, head)) return true;
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    socket.destroy();
+    return true;
+  };
+  return { handle, upgrade, tool, config, sweep };
 };

@@ -55,7 +55,7 @@ _tk_boot() {
   [ -z "${T:-}" ] || _tk_down
   local v
   for v in $(compgen -e); do
-    case "$v" in GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_API_KEY|CEL_TALK_*) unset "$v" ;; esac
+    case "$v" in GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_API_KEY|DASHSCOPE_API_KEY|OPENAI_API_KEY|CEL_TALK_*) unset "$v" ;; esac
   done
   T="$(mktemp -d)"
   trap '_tk_down' EXIT
@@ -104,6 +104,8 @@ EOS
   _tk_google
   if [ "${TK_NO_KEY:-0}" = 1 ]; then unset GEMINI_API_KEY; else export GEMINI_API_KEY="$TK_KEY"; fi
   export CEL_TALK_GEMINI_BASE="$TK_GOOGLE" CEL_CONFIG_FILE="$T/config.yaml" CEL_DASH_STATE_DIR="$T/state"
+  # TK_QWEN_BASE=ws://host:port: a stand-in for Alibaba's realtime endpoint, and a key for it
+  [ -z "${TK_QWEN_BASE:-}" ] || export CEL_TALK_QWEN_BASE="$TK_QWEN_BASE" DASHSCOPE_API_KEY="$TK_KEY"
   if [ "${TK_MAIL:-0}" = 1 ]; then
     cat >"$T/bin/talk-cel" <<EOS
 #!/usr/bin/env bash
@@ -118,7 +120,7 @@ EOS
     export CEL_DASH_CEL="$T/bin/talk-cel"
   fi
   _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH" || return 1
-  unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE CEL_DASH_CEL
+  unset GEMINI_API_KEY DASHSCOPE_API_KEY CEL_TALK_GEMINI_BASE CEL_TALK_QWEN_BASE CEL_DASH_CEL
   PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }

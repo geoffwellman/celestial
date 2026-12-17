@@ -14,7 +14,7 @@ const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", m
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
-const who = (c: Check) => (c.provider === "openai" ? "OpenAI" : "Google")
+const who = (c: Check) => (c.provider === "openai" ? "OpenAI" : c.provider === "qwen" ? "Alibaba" : "Google")
 
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: ${who(c)} answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
