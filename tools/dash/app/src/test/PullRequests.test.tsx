@@ -120,7 +120,7 @@ test("a card carries its review, CI, risk and item tags", async () => {
       number: 582,
       review: "APPROVED",
       checks: "green",
-      item: { id: "b103", title: "Tests", status: "building", verdict: null, product: "widget", ws: "alpha" },
+      item: { id: "b103", title: "Tests", status: "building", verdict: null, verdict_heads: {}, product: "widget", ws: "alpha" },
       risk: { call: "land", score: 12, rules: "r5", at: null, current: true, floor: null, reasons: [], file: null },
     }),
   ])
@@ -226,4 +226,26 @@ test("when the first read fails, the alert says so and no group says loading", a
   render(<PullRequests ws="all" />)
   expect(await screen.findByRole("alert")).toHaveTextContent("The pull requests could not be read")
   expect(screen.queryByText("Loading.")).toBeNull()
+  // a read that never answered knows no count: no group says 0 or "None."
+  for (const g of ["Ready to land", "Needs review", "Waiting on agent", "Conflicting"]) {
+    const region = await group(new RegExp(`^${g}`))
+    expect(region).not.toHaveTextContent("None.")
+    expect(region).not.toHaveTextContent(new RegExp(`^${g} 0`))
+  }
+})
+
+test("while the first read is on its way the page has one status region, not one per group", async () => {
+  const gate = Promise.withResolvers<void>()
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (String(url).startsWith("/api/v2/pulls")) {
+      await gate.promise
+      return Response.json(feed)
+    }
+    return new Response("not stubbed", { status: 404 })
+  }))
+  feed = pulls([])
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByText("Reading the pull requests.")).toBeInTheDocument()
+  expect(screen.getAllByRole("status")).toHaveLength(1)
+  gate.resolve()
 })

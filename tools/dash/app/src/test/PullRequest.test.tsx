@@ -29,7 +29,7 @@ const widget8 = (over: Partial<PullCard> = {}) =>
       { name: "widget-after.png", kind: "image", role: "after", src: PICTURE.after },
       { name: "widget-qa.mp4", kind: "video", role: "shot", src: PICTURE.clip },
     ],
-    item: { id: "b91", title: "Accounts screen", status: "building", verdict: null, product: "widget", ws: "alpha" },
+    item: { id: "b91", title: "Accounts screen", status: "building", verdict: null, verdict_heads: {}, product: "widget", ws: "alpha" },
     criteria: [
       { id: "a1", text: "Lists every account", evidence: "Vitest + live screenshot" },
       { id: "a2", text: "No secret reaches the browser", evidence: null },
@@ -164,7 +164,7 @@ test("the rail lists Pull requests with the open PRs count, and the address open
 
 test("a criterion is never a bare tick: with no lead verdict it says the builder's claim, and with one it shows the verdict", async () => {
   feed = pulls([widget8({
-    item: { id: "b91", title: "Accounts", status: "building", verdict: null, product: "widget", ws: "alpha" },
+    item: { id: "b91", title: "Accounts", status: "building", verdict: null, verdict_heads: {}, product: "widget", ws: "alpha" },
     criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }, { id: "a2", text: "Shows the pool", evidence: null }],
   })])
   render(<PullRequest ws="all" />)
@@ -176,7 +176,7 @@ test("a criterion is never a bare tick: with no lead verdict it says the builder
 
 test("a criterion shows the lead's verdict where the item has one", async () => {
   feed = pulls([widget8({
-    item: { id: "b91", title: "Accounts", status: "done", verdict: "accepted", product: "widget", ws: "alpha" },
+    item: { id: "b91", title: "Accounts", status: "accepted", verdict: "accepted", verdict_heads: { "widget#8": "a".repeat(40) }, product: "widget", ws: "alpha" },
     criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
   })])
   render(<PullRequest ws="all" />)
@@ -188,7 +188,7 @@ test("a criterion shows the lead's verdict where the item has one", async () => 
 
 test("a rejected verdict is never ticked: its criteria show a cross and say the lead rejected them", async () => {
   feed = pulls([widget8({
-    item: { id: "b91", title: "Accounts", status: "done", verdict: "rejected", product: "widget", ws: "alpha" },
+    item: { id: "b91", title: "Accounts", status: "rejected", verdict: "rejected", verdict_heads: { "widget#8": "a".repeat(40) }, product: "widget", ws: "alpha" },
     criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
   })])
   render(<PullRequest ws="all" />)
@@ -197,4 +197,28 @@ test("a rejected verdict is never ticked: its criteria show a cross and say the 
   expect(within(criteria).getByText("✗")).toBeInTheDocument()
   expect(within(criteria).getByText(/lead rejected/)).toBeInTheDocument()
   expect(within(criteria).getByText("Lists every account").closest("li")).toHaveAttribute("data-open", "true")
+})
+
+test("a verdict given at another head, or kept after built, judged nothing here: no crosses, the builder's claim and an earlier-head line", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "built", verdict: "rejected", verdict_heads: { "widget#7": "c".repeat(40) }, product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).queryByText("✗")).toBeNull()
+  expect(within(criteria).queryByText(/lead rejected$/)).toBeNull()
+  expect(within(criteria).getByText(/builder says: evidenced/)).toBeInTheDocument()
+  expect(within(criteria).getByText("Lead rejected an earlier head.")).toBeInTheDocument()
+})
+
+test("a verdict at an earlier push of this same PR is an earlier head too", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "accepted", verdict: "accepted", verdict_heads: { "widget#8": "d".repeat(40) }, product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).queryByText("✓")).toBeNull()
+  expect(within(criteria).getByText("Lead accepted an earlier head.")).toBeInTheDocument()
 })

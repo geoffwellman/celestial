@@ -87,7 +87,7 @@ export function PullRequest({ ws }: { ws: string }) {
               <dt>CI</dt>
               <dd>{CI[card.checks]}</dd>
               <dt>Lead&apos;s verdict</dt>
-              <dd>{card.item ? (card.item.verdict ?? "none yet") : "not linked"}</dd>
+              <dd>{card.item ? (card.item.verdict ? (judgedHere(card) ? card.item.verdict : `${card.item.verdict} an earlier head`) : "none yet") : "not linked"}</dd>
             </dl>
             <div className="actions">
               <Button className="primary" disabled={held !== null} onClick={() => setLanding(true)}>
@@ -204,7 +204,13 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
 }
 
 // the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
+// The lead's verdict counts for this PR only when the item's status says it and it was given at this PR's head:
+// `cel backlog built` after a reject keeps the old verdict, and a verdict of another PR or push judged nothing here.
+const judgedHere = (card: PullCard) =>
+  !!card.item?.verdict && card.item.status === card.item.verdict && card.item.verdict_heads[`${card.repo}#${card.number}`] === card.head
+
 function Criteria({ card, ws }: { card: PullCard; ws: string }) {
+  const judged = judgedHere(card)
   return (
     <section className="card" aria-labelledby="pr-criteria-h">
       <h2 id="pr-criteria-h">{card.item ? `Backlog item ${card.item.id}: criteria` : "Backlog item"}</h2>
@@ -213,15 +219,15 @@ function Criteria({ card, ws }: { card: PullCard; ws: string }) {
           {card.criteria.length ? (
             <ul className="pr-crit">
               {card.criteria.map((c) => (
-                <li key={c.id ?? c.text} data-open={card.item?.verdict === "accepted" ? undefined : true}>
+                <li key={c.id ?? c.text} data-open={judged && card.item?.verdict === "accepted" ? undefined : true}>
                   <span className="ck" aria-hidden="true">
-                    {card.item?.verdict === "accepted" ? "✓" : card.item?.verdict === "rejected" ? "✗" : "○"}
+                    {judged ? (card.item?.verdict === "accepted" ? "✓" : card.item?.verdict === "rejected" ? "✗" : "○") : "○"}
                   </span>
                   {c.text}
                   <span className="meta">
                     {" · "}
-                    {card.item?.verdict
-                      ? `lead ${card.item.verdict}`
+                    {judged
+                      ? `lead ${card.item?.verdict}`
                       : c.evidence
                         ? "builder says: evidenced"
                         : "Not evidenced yet"}
@@ -233,6 +239,7 @@ function Criteria({ card, ws }: { card: PullCard; ws: string }) {
           ) : (
             <p className="meta">{card.item.title} lists no criteria yet.</p>
           )}
+          {card.item.verdict && !judged && <p className="meta">Lead {card.item.verdict} an earlier head.</p>}
           <p className="meta">
             Status {card.item.status}. <Link href={hrefFor("/backlog", ws)}>Open the backlog</Link>
           </p>

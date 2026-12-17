@@ -106,7 +106,11 @@ export function PullRequests({ ws }: { ws: string }) {
         </p>
       )}
       {feed.error && !feed.data && <p role="alert">The pull requests could not be read: {feed.error}</p>}
-      {!feed.data && !feed.error && <p className="empty">Reading the pull requests.</p>}
+      {!feed.data && !feed.error && (
+        <p role="status" className="empty">
+          Reading the pull requests.
+        </p>
+      )}
       {feed.data && feed.data.loading.length > 0 && (
         <p role="status" className="meta">
           Reading the open PRs.
@@ -132,7 +136,7 @@ export function PullRequests({ ws }: { ws: string }) {
         </p>
       )}
       {GROUPS.map((g) => (
-        <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} view={view} ws={ws} asking={asking} onLand={setLanding} onAsk={askRebase} />
+        <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} failed={!!feed.error && !feed.data} view={view} ws={ws} asking={asking} onLand={setLanding} onAsk={askRebase} />
       ))}
       <LandAll
         open={landing !== null}
@@ -148,14 +152,23 @@ export function PullRequests({ ws }: { ws: string }) {
 
 type Handlers = { ws: string; asking: string | null; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
-function Group({ group, members, reading, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; view: View } & Handlers) {
+function Group({ group, members, reading, failed, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; failed: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
   // until the first read answers, a group is loading: it shows no count and no "None", since none is not known yet
   if (reading) {
     return (
       <section aria-labelledby={id} className="pulls-group">
         <h2 id={id}>{group}</h2>
-        <p className="meta" role="status">Loading.</p>
+        <p className="meta">Loading.</p>
+      </section>
+    )
+  }
+  // a first read that failed knows nothing: no count and no "None", the alert above says why
+  if (failed) {
+    return (
+      <section aria-labelledby={id} className="pulls-group">
+        <h2 id={id}>{group}</h2>
+        <p className="meta">-</p>
       </section>
     )
   }

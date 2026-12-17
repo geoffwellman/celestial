@@ -334,7 +334,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
         risk,
         visuals,
         visualsKind: visualsKind(visuals),
-        item: it ? { id: it.id, title: it.title, status: it.status, verdict: it.verdict?.result ?? null, product: it.product, ws: it.ws } : null,
+        item: it ? { id: it.id, title: it.title, status: it.status, verdict: it.verdict?.result ?? null, verdict_heads: it.verdict && it.verdict.heads && typeof it.verdict.heads === 'object' ? it.verdict.heads : {}, product: it.product, ws: it.ws } : null,
         criteria: it ? ckArr(it.acceptance).map((a) => ({ id: a.id, text: a.text, evidence: a.evidence })) : [],
       };
     }));
