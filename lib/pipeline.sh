@@ -820,26 +820,36 @@ _pipeline_job_repos() { # <ws> <product>
 # "<repo>#<n>", head, base, title}]. A repo with as many open PRs as are
 # read at once is refused, as adopt's is.
 pipeline_job_heads() { # <ws> <product>
-  local ws="$1" repo out all='[]'
+  local ws="$1" repo out all='[]' f
+  f="$(mktemp)" || return 1
   for repo in $(_pipeline_job_repos "$ws" "$2"); do
-    out="$(pipeline_adopt_open "$ws" "$repo")" || { [ -z "$out" ] || echo "$out"; return 1; }
-    all="$(jq -c --arg r "$repo" --argjson o "$out" \
-      '. + [$o[] | select(.draft != true and (.head_sha // "") != "")
-        | {pr: "\($r)#\(.number)", head: .head_sha, base: (.base_ref // ""), title: (.title // "")}]' <<<"$all")" || return 1
+    # A forge's whole list is read from a file, never passed as one argument: a long
+    # list is far past the 128 KiB a single argument may be (b105).
+    out="$(pipeline_adopt_open "$ws" "$repo")" || { rm -f "$f"; [ -z "$out" ] || echo "$out"; return 1; }
+    printf '%s\n' "$out" > "$f"
+    all="$(jq -c --arg r "$repo" --slurpfile o "$f" \
+      '. + [$o[0][] | select(.draft != true and (.head_sha // "") != "")
+        | {pr: "\($r)#\(.number)", head: .head_sha, base: (.base_ref // ""), title: (.title // "")}]' <<<"$all")" \
+      || { rm -f "$f"; return 1; }
   done
+  rm -f "$f"
   printf '%s\n' "$all"
 }
 
 # Every open issue of <product>'s repos: [{issue: "<repo>#<n>", title}], each
 # repo's read whole or refused, as its PRs are.
 pipeline_job_issues() { # <ws> <product>
-  local ws="$1" repo out all='[]'
+  local ws="$1" repo out all='[]' f
+  f="$(mktemp)" || return 1
   for repo in $(_pipeline_job_repos "$ws" "$2"); do
-    out="$(forge_issue_list "$ws" "$repo" --limit "$_PIPELINE_ADOPT_MAX")" || return 1
-    [ "$(jq 'length' <<<"$out")" -lt "$_PIPELINE_ADOPT_MAX" ] \
-      || { echo "$repo has $_PIPELINE_ADOPT_MAX or more open issues, more than are read at once: some would be left out, so none is read"; return 1; }
-    all="$(jq -c --arg r "$repo" --argjson o "$out" '. + [$o[] | {issue: "\($r)#\(.number)", title: (.title // "")}]' <<<"$all")" || return 1
+    out="$(forge_issue_list "$ws" "$repo" --limit "$_PIPELINE_ADOPT_MAX")" || { rm -f "$f"; return 1; }
+    printf '%s\n' "$out" > "$f"   # by file, not one argument (b105)
+    [ "$(jq 'length' "$f")" -lt "$_PIPELINE_ADOPT_MAX" ] \
+      || { rm -f "$f"; echo "$repo has $_PIPELINE_ADOPT_MAX or more open issues, more than are read at once: some would be left out, so none is read"; return 1; }
+    all="$(jq -c --arg r "$repo" --slurpfile o "$f" '. + [$o[0][] | {issue: "\($r)#\(.number)", title: (.title // "")}]' <<<"$all")" \
+      || { rm -f "$f"; return 1; }
   done
+  rm -f "$f"
   printf '%s\n' "$all"
 }
 
