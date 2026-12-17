@@ -6,4 +6,4 @@
 - Lead and builder says "no lead" for a product that has none, instead of "not running".
 - Lead and builder says the agents are unknown when the agent roster could not be read, instead of "not running".
 - This week and Building say unknown, not zero, when the product's backlog could not be read or does not list the product.
-- While the backlog and the talk feed are first being read, the cards say they are being read, and the lead is unknown rather than "not running".
+- While a product's backlog is still loading on a cold dashboard, or the talk feed has not answered, the cards say it is being read: This week and Building show no zeros, and the lead is unknown rather than "not running".

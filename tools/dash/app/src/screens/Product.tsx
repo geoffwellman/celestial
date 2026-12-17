@@ -29,10 +29,10 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const talk = useTalkStatus(row.ws)
   const key = productKey(row)
   const waiting = inbox.data?.items?.filter((d: Decision) => d.workspace === row.ws && !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
-  // the backlog's read of this product: unknown while it is unread or unavailable, or while the backlog does not list it
+  // the backlog's read of this product: read only when the server answered it read or stale, as it sends its items; a loading product is being read, anything else unknown
   const entry = backlog.data?.products.find((p) => p.ws === row.ws && p.name === row.name)
-  const read = backlog.data && entry && entry.state !== "unavailable" ? backlog.data : null
-  const reading = !!backlog.data?.loading.length || (!backlog.data && !backlog.error)
+  const read = backlog.data && entry && (entry.state === "read" || entry.state === "stale") ? backlog.data : null
+  const reading = backlog.data ? entry?.state === "loading" || (!entry && backlog.data.loading.includes(`backlog:${row.ws}`)) : !backlog.error
   const building = read?.items.filter((i: Item) => productKey(i) === key && i.status === "building")
   const landable = home.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.review === "APPROVED")
   // THIS WEEK: the items whose current verdict the lead set in the seven days before the backlog was read, counted by that verdict

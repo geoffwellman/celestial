@@ -391,6 +391,18 @@ test("while the backlog and the talk feed are first read, the cards say they are
   expect(building).not.toHaveTextContent("could not be read")
 })
 
+test("a cold backlog answer that still has this product loading says it is being read, never zero accepted or no item building", async () => {
+  const base = backlogFeed()
+  backlogOver = { ...base, loading: ["backlog:alpha"], products: [{ ws: "alpha", name: "widget", state: "loading", as_of: null, done: 0 }, base.products[1]], items: base.items.filter((i) => i.ws !== "alpha") }
+  await openProduct("alpha/widget")
+  const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
+  const building = screen.getByRole("heading", { name: "Building now" }).closest("section")!
+  await waitFor(() => expect(week).toHaveTextContent("Reading the backlog."))
+  expect(week).not.toHaveTextContent("0 accepted")
+  expect(building).toHaveTextContent("Reading the backlog.")
+  expect(building).not.toHaveTextContent("No item of widget's backlog is building.")
+})
+
 test("every tab is in the address: opening it by link, or reloading, shows the same tab", async () => {
   for (const [tab, label] of [["overview", "Overview"], ["backlog", "Backlog"], ["runs", "Runs"], ["pulls", "Pull requests"], ["agents", "Agents"], ["pipeline", "Pipeline"], ["settings", "Settings"]]) {
     history.replaceState(null, "", `/product?product=alpha%2Fwidget&tab=${tab}`)
