@@ -1136,3 +1136,51 @@ test("an agent can find every Talk control by name and start a talk", async () =
   await waitFor(() => expect(events).not.toBeNull())
   expect(posts[0].body.to).toBe("core")
 })
+
+const voices = [
+  { name: "gemini", label: "Gemini Live", configured: true },
+  { name: "openai", label: "ChatGPT Realtime", configured: true },
+]
+
+test("with two voices on the box the owner picks one per talk, and the box's own is asked for by leaving it out", async () => {
+  status = talkStatus({ voices })
+  const user = userEvent.setup()
+  const start = await open()
+  const group = screen.getByRole("radiogroup", { name: "Voice" })
+  expect(within(group).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Gemini Live", "ChatGPT Realtime"])
+  expect(within(group).getByRole("radio", { name: "Gemini Live" })).toBeChecked()
+  await user.click(start)
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0].body).not.toHaveProperty("provider")
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await user.click(await screen.findByRole("radio", { name: "ChatGPT Realtime" }))
+  await user.click(await screen.findByRole("button", { name: "Start talking" }))
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(2))
+  expect(posts.filter((p) => p.url === "/api/talk/grant")[1].body).toMatchObject({ product: "widget", to: "lead", provider: "openai" })
+})
+
+test("a voice whose key is not on the box cannot be picked; with none keyed the talk cannot start", async () => {
+  status = talkStatus({ configured: false, line: "Talk needs a Google Gemini key.", voices: [{ ...voices[0], configured: false }, { ...voices[1], configured: false }] })
+  const start = await open()
+  expect(screen.getByRole("radio", { name: "Gemini Live" })).toHaveAttribute("data-disabled")
+  expect(screen.getByRole("radio", { name: "ChatGPT Realtime" })).toHaveAttribute("data-disabled")
+  expect(start).toBeDisabled()
+  expect(screen.getByRole("button", { name: "Check the connection" })).toBeDisabled()
+})
+
+test("on a box with only the second voice keyed and no talk.provider, that voice is the one picked: it starts, it checks, and no notice asks for the other key", async () => {
+  status = talkStatus({
+    configured: false,
+    line: "Talk needs a Google Gemini key on this box: put GEMINI_API_KEY=... in a workspace's env.local, then run cel dash --restart.",
+    voices: [{ ...voices[0], configured: false, line: "Talk needs a Google Gemini key on this box." }, { ...voices[1], configured: true, line: null }],
+  })
+  const user = userEvent.setup()
+  const start = await open()
+  expect(screen.getByRole("radio", { name: "ChatGPT Realtime" })).toBeChecked()
+  expect(screen.getByRole("radio", { name: "Gemini Live" })).toHaveAttribute("data-disabled")
+  expect(start).toBeEnabled()
+  expect(screen.getByRole("button", { name: "Check the connection" })).toBeEnabled()
+  expect(screen.queryByText(/Google Gemini key/)).not.toBeInTheDocument()
+  await user.click(start)
+  await waitFor(() => expect(posts[0]?.body).toMatchObject({ provider: "openai" }))
+})

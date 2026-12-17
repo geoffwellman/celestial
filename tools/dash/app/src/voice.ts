@@ -189,7 +189,104 @@ const gemini: LiveProvider = (grant, ev) => {
   }
 }
 
-export const PROVIDERS: Record<string, LiveProvider> = { gemini }
+// ChatGPT Realtime (talk-openai.mjs): the session's setup is in the client
+// secret, so nothing is sent to set it up. The browser says its secret in the
+// websocket's subprotocols, as OpenAI's browser guide describes. OpenAI takes
+// and gives 24 kHz audio; the microphone is captured at 16 kHz, so it is
+// stretched here. A turn's reads come in one response.done: each is answered,
+// then ONE response.create, so the voice speaks once for them. A dropped
+// connection has no handle to be picked up from, so it ends the talk.
+interface OpenAIItem {
+  type?: string
+  call_id?: string
+  name?: string
+  arguments?: string
+}
+interface OpenAIMessage {
+  type?: string
+  delta?: string
+  transcript?: string
+  response?: { status?: string; output?: OpenAIItem[] }
+  error?: { code?: string; message?: string }
+}
+
+export const resample16to24 = (pcm16: ArrayBuffer): ArrayBuffer => {
+  const src = new Int16Array(pcm16)
+  const out = new Int16Array(Math.floor(src.length * 1.5))
+  for (let i = 0; i < out.length; i++) {
+    const at = i / 1.5
+    const j = Math.floor(at)
+    const a = src[j]
+    const b = src[Math.min(j + 1, src.length - 1)]
+    out[i] = Math.round(a + (b - a) * (at - j))
+  }
+  return out.buffer
+}
+
+const parseArgs = (s?: string): unknown => {
+  try {
+    return s ? JSON.parse(s) : {}
+  } catch {
+    return {}
+  }
+}
+
+const openai: LiveProvider = (grant, ev) => {
+  const ws = new WebSocket(grant.connect.url, ["realtime", `openai-insecure-api-key.${grant.connect.token}`])
+  const send = (m: unknown) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
+  }
+  let ready = false
+  let again = false
+  ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
+    let m: OpenAIMessage
+    try {
+      m = JSON.parse(typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data)) as OpenAIMessage
+    } catch {
+      return
+    }
+    if (m.type === "session.created" && !ready) {
+      ready = true
+      ev.ready()
+    } else if (m.type === "input_audio_buffer.speech_started") ev.interrupted()
+    else if (m.type === "conversation.item.input_audio_transcription.completed" && m.transcript) ev.heard("owner", m.transcript)
+    else if (m.type === "response.output_audio_transcript.delta" && m.delta) ev.heard("model", m.delta)
+    else if (m.type === "response.output_audio.delta" && m.delta) ev.audio(fromBase64(m.delta), 24000)
+    else if (m.type === "error") {
+      // a reply asked for while one is still going is refused: ask again once that one ends
+      if (m.error?.code === "conversation_already_has_active_response") again = true
+    } else if (m.type === "response.done") {
+      if (again) {
+        again = false
+        send({ type: "response.create" })
+      }
+      // a response cut off (by the owner speaking over it) can hold half a call
+      if (m.response?.status !== "completed") return
+      const calls = (m.response?.output ?? []).filter((i) => i.type === "function_call" && i.call_id && i.name)
+      if (!calls.length) return
+      const answers = await ev.tools(calls.map((c) => ({ id: c.call_id, name: c.name ?? "", args: parseArgs(c.arguments) })))
+      for (const a of answers) send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: a.id, output: JSON.stringify(a.response) } })
+      send({ type: "response.create" })
+    }
+  }
+  ws.onclose = (event) => ev.closed(event.code, event.reason, event.code !== 1000 && event.code !== 1005)
+  return {
+    sendAudio(pcm16) {
+      send({ type: "input_audio_buffer.append", audio: toBase64(resample16to24(pcm16)) })
+    },
+    say(text) {
+      if (ws.readyState !== WebSocket.OPEN) return false
+      send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } })
+      send({ type: "response.create" })
+      return true
+    },
+    close() {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)
+    },
+  }
+}
+
+export const PROVIDERS: Record<string, LiveProvider> = { gemini, openai }
 
 // The microphone as 16 kHz 16-bit PCM in chunks of about 40 ms, whatever rate
 // the device runs at; the model's audio played back gaplessly at its own rate.

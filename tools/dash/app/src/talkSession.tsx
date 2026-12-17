@@ -15,6 +15,8 @@ export interface TalkTarget {
   ws: string
   product: string
   to: Recipient
+  // the voice for this talk, by name; the box's own when left out
+  provider?: string
 }
 
 interface View {
@@ -294,7 +296,7 @@ function createSession(publish: (view: View) => void) {
     if (mine !== run) return opened.stop()
     mic = opened
     set({ mic: true })
-    const r = await post<Grant>("grant", { ws: target.ws, product: target.product, to: target.to, ...hints })
+    const r = await post<Grant>("grant", { ws: target.ws, product: target.product, to: target.to, ...(target.provider ? { provider: target.provider } : {}), ...hints })
     if (mine !== run) {
       // ended while the server was granting it: that talk is ended there too
       if (r.ok) void post("end", { session: r.value.session, transcript: [], close: null })

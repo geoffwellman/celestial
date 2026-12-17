@@ -29,6 +29,7 @@ import { createCached } from './cached.mjs';
 import { createSaved } from './saved.mjs';
 import { createTalk } from './talk.mjs';
 import { createGemini } from './talk-gemini.mjs';
+import { createOpenAI } from './talk-openai.mjs';
 import { checksOf } from './forge.mjs';
 const cfg = JSON.parse(process.env.CEL_DASH_CONFIG || '{}');
 // One server carries every workspace; a config without the list (an old
@@ -744,7 +745,7 @@ const talk = createTalk({
     owners: (ws, product) => v2.ownerStarts(ws, product),
     start: (ws, product, request) => v2.pipelineStart({ ws, product, request }),
   },
-  providers: { gemini: createGemini() },
+  providers: { gemini: createGemini(), openai: createOpenAI() },
   configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
 });
 // a talk the page never ended is settled and handed over even when no page
