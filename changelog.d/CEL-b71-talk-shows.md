@@ -1,0 +1,5 @@
+### Added
+- Talk now shows what the voice is talking about. When the voice starts reading a backlog item, a decision card or a risk checkpoint call, your dashboard opens that screen and highlights the item. It only shows: it changes nothing, labels no call, and a decision is still answered only by your yes after the read-back.
+- While a talk is live, the Backlog, Decisions and Risk screens refresh every three seconds, so a change made during the talk shows within a few seconds.
+- While a talk is live the server keeps the backlog, decisions and runs for two seconds at most, and a screen waiting out its slow refresh asks again the moment the talk goes live, so a change made during the talk shows within a few seconds. The voice's risk checkpoint ask is checked against the product's record, and showing the item he is already on picks it again after he clicked elsewhere.
+- The voice's risk checkpoint ask is limited to the last 90 days the Risk screen shows, and a call past its first hundred is highlighted when the voice opens it.

@@ -672,3 +672,17 @@ test("a call's answer buttons work without More being opened", async () => {
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toEqual({ id: "9001", action: "answer", option: 3, label: "widget#32: Block - it should not have merged" })
 })
+
+test("the voice showing a call past the first hundred highlights that call, not the newest", async () => {
+  const [, , , , one] = checkpointCalls()
+  const calls = Array.from({ length: 300 }, (_, i) => ({
+    ...one,
+    id: `widget#${1000 - i}@${String(i).padStart(40, "0")}`,
+    pr: 1000 - i,
+    at: new Date(Date.UTC(2026, 11, 5) - i * 60000).toISOString(),
+  }))
+  feed = checkpointFeed({ products: [checkpointProduct({ calls: 300 })], calls })
+  await open("/risk?ws=alpha&pr=widget%23850&shown=1")
+  await waitFor(() => expect(detail()).toHaveTextContent("widget#850"))
+  expect(rowOf("widget#850")).toHaveAttribute("aria-selected", "true")
+})

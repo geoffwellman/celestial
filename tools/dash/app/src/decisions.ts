@@ -1,5 +1,6 @@
 import type { Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
+import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl } from "./api"
 
 export interface DecisionOption {
@@ -264,7 +265,7 @@ export function useDecisions(ws: string): DecisionsState {
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
     const tick = async () => {
-      let next = REFRESH_MS
+      let next = refreshMs(REFRESH_MS)
       try {
         const response = await fetch(`/api/v2/decisions?ws=${encodeURIComponent(ws)}`, {
           signal: controller.signal,
@@ -286,7 +287,13 @@ export function useDecisions(ws: string): DecisionsState {
       if (alive) timer = setTimeout(tick, next)
     }
     void tick()
+    // a talk that goes live now: ask at once, not after the slow pace this wait was set at
+    const off = onTalkLive(() => {
+      clearTimeout(timer)
+      void tick()
+    })
     return () => {
+      off()
       alive = false
       controller.abort()
       clearTimeout(timer)

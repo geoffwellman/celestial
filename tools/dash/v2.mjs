@@ -20,6 +20,7 @@ import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, sendMedia, summaryOf, uiOf } from './pulls.mjs';
+import { liveTtl } from './livetalk.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -1019,7 +1020,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // CEL_DASH_BACKLOG_STALE_MS (default 5 min); past it the backlog is
   // unavailable once a live read has failed (a saved copy past it is loading until then). A copy saved before a restart
   // and within it is shown as read; it is `stale` only once the refresh behind it has failed.
-  const BL_TTL = () => Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000;
+  const BL_TTL = () => liveTtl(Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000);
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed }
@@ -1250,7 +1251,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // write, run.mail in `act`.
   const RUNS_LATEST = 20;
   const RUN_LOG_KEEP = 40;
-  const RUNS_TTL = () => Number(process.env.CEL_DASH_RUNS_TTL_MS) || 5000;
+  const RUNS_TTL = () => liveTtl(Number(process.env.CEL_DASH_RUNS_TTL_MS) || 5000);
   const RUN_ID = /^\d{6}-\d{6}-[0-9a-f]{4}$/;
   const WORD = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   // `cel` in a workspace's folder (the pipeline commands read the workspace

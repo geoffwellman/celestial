@@ -9,7 +9,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import {
   filterRows,
   productKey,
@@ -22,6 +22,7 @@ import {
   type Result,
   type Row,
 } from "../checkpoint"
+import { useLocation } from "../router"
 import { clock, plural } from "../format"
 import { NeedsYou } from "../riskCalls"
 import type { DecisionsState } from "../decisions"
@@ -553,6 +554,22 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     ),
   }))
   const chosen = drawn.find((r) => r.id === call) ?? drawn[0]
+  // A link to one pull request's call (`?pr=widget#12`, the voice showing it): that product, every call, that call
+  const asked = useLocation().query.get("pr")
+  const linked = asked && data ? data.calls.find((r) => `${r.repo}#${r.pr}` === asked) : undefined
+  const opened = useRef<string | null>(null)
+  const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
+  useEffect(() => {
+    if (!asked || !linked || opened.current === showing) return
+    opened.current = showing
+    setPick(productKey(linked))
+    setFilter("all")
+    setCall(linked.id)
+    // the call may be past the first page of its product's rows: draw as many pages as reach it
+    const key = productKey(linked)
+    const index = data ? data.calls.filter((r) => productKey(r) === key).findIndex((r) => r.id === linked.id) : 0
+    setMore({ at: `${key}|all`, n: Math.max(1, Math.ceil((index + 1) / PAGE)) * PAGE })
+  }, [asked, linked, showing, data])
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,

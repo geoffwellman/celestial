@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl } from "./api"
 
 export const STATUSES = ["proposed", "ready", "building", "built", "accepted", "rejected", "landed", "dropped"] as const
@@ -89,7 +90,7 @@ export function useBacklog(ws: string): BacklogState {
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
     const tick = async () => {
-      let next = REFRESH_MS
+      let next = refreshMs(REFRESH_MS)
       try {
         const response = await fetch(`/api/v2/backlog?ws=${encodeURIComponent(ws)}`, {
           signal: controller.signal,
@@ -106,7 +107,13 @@ export function useBacklog(ws: string): BacklogState {
       if (alive) timer = setTimeout(tick, next)
     }
     void tick()
+    // a talk that goes live now: ask at once, not after the slow pace this wait was set at
+    const off = onTalkLive(() => {
+      clearTimeout(timer)
+      void tick()
+    })
     return () => {
+      off()
       alive = false
       controller.abort()
       clearTimeout(timer)

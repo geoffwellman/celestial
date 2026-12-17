@@ -5,7 +5,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, productKey, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr } from "../backlog"
 import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
@@ -270,6 +270,21 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const searching = words.trim() !== ""
   const list = searching ? (search.data?.items ?? []) : (data?.items ?? []).filter(inStatus)
   const current = list.find((i) => itemKey(i) === (picked ?? asked)) ?? list[0] ?? null
+
+  // A link to one item (the voice showing it, a run's banner) opens that item, whichever filters were
+  // on and whatever he had picked: it picks the item, and moves the filters to where the item is.
+  const linked = asked ? (data?.items ?? []).find((i) => itemKey(i) === asked) : undefined
+  const opened = useRef<string | null>(null)
+  const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
+  useEffect(() => {
+    if (!asked || !linked || opened.current === showing) return
+    opened.current = showing
+    setPicked(null)
+    setWords("")
+    setQuery("")
+    if (!onlyProduct) setChosen(productKey(linked))
+    setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
+  }, [asked, linked, onlyProduct, showing])
 
   // One change at a time, sent as cel backlog would: the screen shows what came of it, and a refusal in cel's words
   const act = async (item: Item, change: BacklogAct, did: string) => {

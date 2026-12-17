@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
 import { WITH, post, readTalk, type Draft, type Grant, type Line, type News, type Recipient, type Resumed, type TalkRecord, type ToolCall, type ToolResponse } from "./talk"
+import { setTalkLive } from "./liveTalk"
+import { show, shownOf } from "./talkShow"
 import { AUDIO, PROVIDERS, type LiveSession, type Mic, type Player } from "./voice"
 
 // THE ONE LIVE TALK OF THE PAGE. It is owned here, above the router (App
@@ -104,6 +106,8 @@ function createSession(publish: (view: View) => void) {
 
   const set = (patch: Partial<View>) => {
     view = { ...view, ...patch }
+    // the screens the voice opens poll faster while the talk is live
+    setTalkLive(view.phase === "live" || view.phase === "reconnecting")
     publish(view)
   }
 
@@ -161,6 +165,15 @@ function createSession(publish: (view: View) => void) {
     const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls, transcript, heard: all.length }) : null
     if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
     set({ drafts: r.value.drafts })
+    // THE VOICE SHOWS A SCREEN: show_screen's answer names the screen and the
+    // thing on it, and the page opens it. Only an answer that carries `shown`
+    // moves anything; the talk goes on whichever screen he is on.
+    const talk = view.talk
+    if (talk)
+      for (const response of r.value.responses) {
+        const shown = response.name === "show_screen" ? shownOf(response.response) : null
+        if (shown) show(talk, shown)
+      }
     return r.value.responses
   }
 
@@ -354,6 +367,7 @@ function createSession(publish: (view: View) => void) {
     leave,
     // the owner itself is unmounted: nothing may keep the microphone
     dispose: () => {
+      setTalkLive(false)
       grant = null
       run++
       stop()

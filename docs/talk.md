@@ -121,6 +121,7 @@ minutes: the talk still ends when it was always going to (see
 | `list_decisions`, `read_decision` | the owner's open decision cards about the product, and one card whole in plain English (below) |
 | `propose_answer`, `confirm_answer` | record his answer to a card, in two steps (below) |
 | `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
+| `show_screen` | opens the owner's Backlog, Decisions or Risk checkpoint screen on the item the voice is reading, so he watches it. It only shows: it changes nothing, labels no call, and answers no card |
 | `send_note` | his note, in his words, to the product's lead or builder |
 
 These are the tools of a talk with a lead; a talk with the orchestrator or
@@ -174,6 +175,7 @@ starts is a run of it he said yes to:
 | `list_backlog`, `show_item` | the product's backlog and one item whole |
 | `list_pages`, `read_page` | the product's plan and spec pages |
 | `list_open_prs` | the open PRs in the product's repos, each with its review and CI state |
+| `show_screen` | opens his Backlog, Decisions or Risk checkpoint screen on the item the voice is reading; it only shows, and changes nothing |
 | `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
 | `list_decisions`, `read_decision` | his open decision cards about the product, and one card whole; it says where he answers it, and records no answer |
 | `draft_request` | collects something he wants the orchestrator to do (title, what and why) and gives the read-back to say to him; sends and does nothing |

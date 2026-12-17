@@ -1104,3 +1104,15 @@ test("more than 100 picked cards go in batches of 100, with the count sent shown
   expect(batches()[1].body).toEqual({ items: [{ id: "1600", action: "defer", value: "tomorrow" }] })
   expect(await screen.findByText("Put off until tomorrow: 101 done")).toBeInTheDocument()
 }, 60000)
+
+test("a card the voice showed before the feed had it is selected once the feed catches up", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  feed = decisionsFeed({ items: [decisionList()[0]] })
+  history.replaceState(null, "", "/inbox?card=1002&shown=1")
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Waiting on you" })
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget#31")
+  feed = decisionsFeed({ items: [decisionList()[0], decisionList()[1]] })
+  await act(() => vi.advanceTimersByTimeAsync(9000))
+  await waitFor(() => expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name"))
+})
