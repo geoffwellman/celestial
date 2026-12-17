@@ -136,7 +136,7 @@ the card that has still not been read since it was filed, in one go, to the tras
 agent or a timer that is no person only reads and files (`--apply` is the owner's, like `rm`), and
 an unanswered card is never joined by a second. A skill an agent reads again after it went to
 trash is marked on the Skills screen, with a Restore button. Out of scope: how agents decide to
-write skills.
+write skills. Claude transcripts are pruned after 30 days by default, so the first card can name skills only Claude read 31 to 60 days ago even though the 60-day window reads as covered; those are restorable from trash for 30 days.
 
 A change reaches an agent at its next start. A launch names the skills it gets:
 a workspace's agents get the sets its `workspace.yaml` names and the workspace's

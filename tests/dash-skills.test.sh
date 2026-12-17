@@ -333,7 +333,7 @@ test_the_feed_carries_the_audit_and_the_server_runs_the_monthly_pass() {
  "unread":[{"name":"old-draft","scope":"off","path":"/x/old-draft","last_read":null,"created":"2026-01-01T00:00:00Z","description":"d","tokens":1000},
            {"name":"gadget-notes","scope":"workspace:beta","path":"/x/gadget-notes","last_read":null,"created":"2026-01-01T00:00:00Z","description":"d","tokens":2000}],
  "trash":[{"name":"widget-steps","scope":"box","deleted_at":"2026-12-09T09:00:00Z","last_read":"2026-12-15T09:00:00Z","read_since":true}],
- "card":{"id":"42","state":"open","count":2,"filed_at":"2026-12-01T00:00:00Z","names":["old-draft"]}}
+ "card":{"id":"42","state":"answered","count":2,"filed_at":"2026-12-01T00:00:00Z","answer":"Move them to trash","answered_at":"2026-12-16T09:00:00Z","reason":"waiting for the dashboard or his shell to do it","names":["old-draft"]}}
 JSON
   local i feed
   for i in $(seq 1 40); do
@@ -344,7 +344,7 @@ JSON
   assert_eq "$(jq -r '[.audit.unread[].name] | join(",")' <<<"$feed")" "old-draft,gadget-notes" || return 1
   assert_eq "$(jq -r '.audit.cost.agent | [.now, .after] | @csv' <<<"$feed")" "5200,2100" || return 1
   assert_eq "$(jq -r '.audit.trash[0].name + " " + (.audit.trash[0].read_since | tostring)' <<<"$feed")" "widget-steps true" || return 1
-  assert_eq "$(jq -r '.audit.card.state' <<<"$feed")" "open" || return 1
+  assert_eq "$(jq -r '.audit.card.state + " " + .audit.card.answer + " " + .audit.card.reason' <<<"$feed")" "answered Move them to trash waiting for the dashboard or his shell to do it" || return 1
   assert_not_contains "$(jq -c .audit <<<"$feed")" "/x/old" || { echo "a skill path went to the page"; return 1; }
   for i in $(seq 1 30); do grep -q 'skills audit --tick --json' "$T/state/calls.log" 2>/dev/null && break; sleep 0.2; done
   assert_contains "$(_sk_calls)" "skills audit --tick --json" || { echo "the monthly pass never ran"; return 1; }

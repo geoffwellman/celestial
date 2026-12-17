@@ -665,7 +665,9 @@ function LearnedCost({ audit }: { audit: Audit }) {
               ? ` Last card: ${plural(audit.card.moved ?? 0, "skill")} moved to the trash on your answer.`
               : audit.card.state === "kept"
                 ? " Last card: you kept them."
-                : ""
+                : audit.card.state === "answered"
+                  ? ` You answered "${audit.card.answer ?? "the card"}"${audit.card.answered_at ? ` on ${when(audit.card.answered_at)}` : ""}. The move has not happened yet${audit.card.reason ? `: ${audit.card.reason}` : "; the next hourly check will try it"}.`
+                  : ""
           : " Once a month a card in your Inbox asks about these; nothing moves until you answer it."}
       </p>
     </section>

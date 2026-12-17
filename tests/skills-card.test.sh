@@ -109,9 +109,26 @@ test_a_process_that_is_no_person_leaves_the_move_answer_for_the_owner() {
   local out; out="$(CEL_ROLE=solo _audit --apply --json)"
   [ -f "$T/alpha/skills/old-recipe/SKILL.md" ] || { echo "an agent's apply moved a skill"; return 1; }
   assert_contains "$out" "waiting for the dashboard or his shell" || return 1
+  assert_contains "$(jq -r .reason <<< "$(_card)")" "waiting for the dashboard or his shell" || { echo "the answered card does not say why it has not moved"; return 1; }
   # and the owner's pass does it afterwards
   assert_contains "$(_audit --apply --json)" "moved" || return 1
   [ ! -e "$T/alpha/skills/old-recipe" ] || return 1
+}
+
+# An installed skill of the same name (its own agent's, in ~/.claude/skills) is not the learned one: the
+# answer moves the learned skill and leaves the installed one. Before, the name was in two places and
+# the whole clear-out refused, so every hourly pass refused it again.
+test_a_same_name_skill_in_another_place_does_not_stall_the_answered_clear_out() {
+  _card_fixture
+  _sk_put "$HOME/.claude/skills/old-recipe" old-recipe "An installed recipe with the same name."
+  _audit --ask --ws alpha >/dev/null
+  _answer "$(jq -r .id <<< "$(_card)")" "Move them to trash"
+  local a; a="$(_audit --apply --json)"
+  assert_contains "$(jq -r '.notes | join(" ")' <<< "$a")" "moved 2 skills to trash" || { echo "$a"; return 1; }
+  [ ! -e "$T/alpha/skills/old-recipe" ] || { echo "the learned old-recipe did not move"; return 1; }
+  [ -f "$HOME/.claude/skills/old-recipe/SKILL.md" ] || { echo "the installed old-recipe moved"; return 1; }
+  assert_eq "$(jq -r .card.state <<< "$a")" "moved" || return 1
+  assert_eq "$(jq -r .card.reason <<< "$a")" "null" || return 1
 }
 
 test_an_unanswered_card_files_no_second_one_next_month() {

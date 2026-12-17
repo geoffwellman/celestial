@@ -2660,7 +2660,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     days: a.days, at: a.at, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
     unread: a.unread.filter(isObj).map((u) => ({ name: u.name, scope: u.scope, last_read: u.last_read ?? null, created: u.created ?? null, tokens: u.tokens })),
     trash: Array.isArray(a.trash) ? a.trash.filter(isObj) : [],
-    card: isObj(a.card) ? { id: a.card.id, state: a.card.state, count: a.card.count, filed_at: a.card.filed_at, moved: a.card.moved ?? null } : null,
+    card: isObj(a.card) ? { id: a.card.id, state: a.card.state, count: a.card.count, filed_at: a.card.filed_at, moved: a.card.moved ?? null, answer: a.card.answer ?? null, answered_at: a.card.answered_at ?? null, reason: a.card.reason ?? null } : null,
   };
   let skillsGen = 0;
   let skillsDone = 0;

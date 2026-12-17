@@ -87,6 +87,21 @@ test("the screen says what the learned list costs each agent, before and after a
   expect(within(cost).getByText(/monthly card in your Inbox asks about 2 skills; nothing moves until you answer it/)).toBeInTheDocument()
 })
 
+// The owner answered the card but nothing has moved yet: the screen says what he answered, that the move
+// has not happened, and why, when cel recorded a reason.
+test("a card the owner answered but nothing has moved yet says what he answered, and why it has not moved", async () => {
+  feed = {
+    ...feed,
+    audit: audit({
+      card: { id: "42", state: "answered", count: 2, filed_at: "2026-12-01T00:00:00Z", moved: null, answer: "Move them to trash", answered_at: "2026-12-16T09:00:00Z", reason: "waiting for the dashboard or his shell to do it" },
+    }),
+  }
+  await open()
+  const cost = screen.getByRole("region", { name: "What the learned list costs" })
+  expect(within(cost).getByText(/You answered "Move them to trash"/)).toBeInTheDocument()
+  expect(within(cost).getByText(/The move has not happened yet: waiting for the dashboard or his shell to do it/)).toBeInTheDocument()
+})
+
 test("when the reads cover fewer days than the window the screen says some may only look unread", async () => {
   feed = { ...feed, audit: audit({ reads: { since: "2026-12-10T00:00:00Z", scanned_at: null, covered_days: 7, logs: 3 } }) }
   await open()

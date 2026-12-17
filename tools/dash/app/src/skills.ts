@@ -87,7 +87,7 @@ export interface Audit {
   } | null
   unread: { name: string; scope: string; last_read: string | null; created: string | null; tokens: number }[]
   trash: TrashRow[]
-  card: { id: string; state: string; count: number; filed_at: string; moved: number | null } | null
+  card: { id: string; state: string; count: number; filed_at: string; moved: number | null; answer?: string | null; answered_at?: string | null; reason?: string | null } | null
 }
 
 export interface SkillsFeed {

@@ -237,7 +237,7 @@ def audit(rows, days):
         if marks and max(marks) < cut:
             unread.append({"name": r["name"], "scope": r["scope"], "path": r["path"], "last_read": last,
                            "created": created, "description": r.get("description", ""), "tokens": tokens_of(r)})
-    names = {u["name"] for u in unread}
+    paths = {u["path"] for u in unread}
 
     def total(rs):
         return {"count": len(rs), "tokens": sum(tokens_of(r) for r in rs)}
@@ -249,8 +249,8 @@ def audit(rows, days):
             per_ws.setdefault(w, []).append(r)
     cost = {
         "per_token_chars": TOKEN_CHARS,
-        "box": {"now": total(box), "after": total([r for r in box if r["name"] not in names])},
-        "workspaces": {w: {"now": total(v), "after": total([r for r in v if r["name"] not in names])} for w, v in sorted(per_ws.items())},
+        "box": {"now": total(box), "after": total([r for r in box if r["path"] not in paths])},
+        "workspaces": {w: {"now": total(v), "after": total([r for r in v if r["path"] not in paths])} for w, v in sorted(per_ws.items())},
     }
     # the dearest agent carries the box's skills and its own workspace's
     worst = max([cost["box"]["now"]["tokens"] + v["now"]["tokens"] for v in cost["workspaces"].values()] + [cost["box"]["now"]["tokens"]])
