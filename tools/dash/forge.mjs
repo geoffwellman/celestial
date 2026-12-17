@@ -83,7 +83,7 @@ export const createForge = ({ CEL_ROOT, cel }) => {
 
   // Forgejo's normalised record (lib/forge.sh fj_pr) in the shape gh gives
   const MERGEABLE = { conflicting: 'CONFLICTING', clean: 'MERGEABLE', behind: 'MERGEABLE' };
-  const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '', headRefOid: p.head_sha || null,
+  const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '', headRefOid: p.head_sha || null, body: typeof p.body === 'string' ? p.body : '',
     mergeable: MERGEABLE[p.mergeable] || 'UNKNOWN', reviewDecision: '', updatedAt: p.updated_at || null,
     createdAt: p.created_at || null, mergedAt: p.merged_at || null, isDraft: !!p.draft, author: { login: p.author || '' } });
   const celList = async (ws, repo, state, limit, since) => {
@@ -142,5 +142,26 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     return { rows: [...seen.values()] };
   };
 
-  return { access, prWebUrl, openPrs, mergedPrs };
+  // A Forgejo PR's checks at its head, as the rollup checksOf reads: one entry per check, { conclusion } or { state }
+  // while it runs, [] for none, and null when cel could not answer for that head. Forgejo's list carries no checks, so
+  // this is the one read; it is kept per head for CHECKS_TTL so a poll does not ask the forge again.
+  const CHECKS_TTL = 30000;
+  const FJ_CONCLUSION = { success: 'SUCCESS', failure: 'FAILURE', error: 'ERROR', warning: 'NEUTRAL' };
+  const checkMemo = new Map();
+  const prChecks = async (ws, repo, number, head) => {
+    const key = `${ws.name}/${repo}#${number}@${head}`;
+    const hit = checkMemo.get(key);
+    if (hit && Date.now() - hit.at < CHECKS_TTL) return hit.rollup;
+    const r = await exec(cel(), ['pr', 'checks', `${repo}#${number}`, '--workspace', ws.name, '--json'], 60000);
+    let got = null;
+    try { got = r.ok ? JSON.parse(r.out) : null; } catch { got = null; }
+    let rollup = null;
+    if (got && Array.isArray(got.checks) && got.head_sha === head) {
+      rollup = got.checks.map((c) => (c.status !== 'completed' ? { state: 'PENDING' } : { conclusion: FJ_CONCLUSION[c.conclusion] || 'PENDING' }));
+    }
+    checkMemo.set(key, { at: Date.now(), rollup });
+    if (checkMemo.size > 500) checkMemo.delete(checkMemo.keys().next().value);
+    return rollup;
+  };
+  return { access, prWebUrl, openPrs, mergedPrs, prChecks };
 };

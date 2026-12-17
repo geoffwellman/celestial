@@ -1,0 +1,197 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeAll, beforeEach, expect, test, vi } from "vitest"
+import type { PullsFeed } from "../prs"
+import { PullRequests } from "../screens/PullRequests"
+import { PICTURE, card, pulls } from "./pulls-fixture"
+
+let feed: PullsFeed
+const posts: { url: string; body: Record<string, unknown> }[] = []
+
+beforeAll(() => {
+  document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
+})
+
+beforeEach(() => {
+  posts.length = 0
+  history.replaceState(null, "", "/pulls")
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith("/api/v2/pulls")) return Response.json(feed)
+      if (u === "/api/actions/land-all") {
+        if (init?.method !== "POST") return Response.json({ run: null })
+        const body = JSON.parse(String(init.body)) as { prs: { ws: string; repo: string; number: number }[] }
+        posts.push({ url: u, body })
+        return Response.json({ run: { started: "2026-12-17T08:00:00.000Z", finished: null, done: false, prs: body.prs.map((p) => ({ ws: p.ws, ref: `${p.repo}#${p.number}`, state: "landing", said: "" })) } }, { status: 202 })
+      }
+      if (u === "/api/v2/act") {
+        posts.push({ url: u, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+        return new Response("ok")
+      }
+      return new Response("not stubbed", { status: 404 })
+    })
+  )
+})
+
+const group = (name: RegExp) => screen.findByRole("region", { name })
+const cardOf = async (name: string) => (await screen.findByRole("link", { name: new RegExp(`^${name}$`) })).closest("li") as HTMLElement
+
+test("the open PRs are grouped by what each needs, each group under its heading with its count", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" }),
+    card({ repo: "celestial", number: 583, review: "REVIEW_REQUIRED", checks: "pending" }),
+    card({ repo: "celestial", number: 579, review: "CHANGES_REQUESTED", checks: "green" }),
+    card({ repo: "gadget", number: 861, product: "gadget", mergeable: "CONFLICTING", checks: "failing" }),
+  ])
+  render(<PullRequests ws="all" />)
+  const ready = await group(/^Ready to land/)
+  expect(within(ready).getByRole("link", { name: "celestial#582" })).toBeInTheDocument()
+  expect(within(ready).queryByRole("link", { name: "celestial#583" })).toBeNull()
+  expect(within(await group(/^Needs review/)).getByRole("link", { name: "celestial#583" })).toBeInTheDocument()
+  expect(within(await group(/^Waiting on agent/)).getByRole("link", { name: "celestial#579" })).toBeInTheDocument()
+  expect(within(await group(/^Conflicting/)).getByRole("link", { name: "gadget#861" })).toBeInTheDocument()
+  expect(ready).toHaveTextContent("Ready to land 1")
+})
+
+test("a PR ready to land offers Land, and Land lands that one PR alone through the owner's land all path", async () => {
+  const user = userEvent.setup()
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })])
+  render(<PullRequests ws="all" />)
+  const article = await cardOf("celestial#582")
+  await user.click(within(article).getByRole("button", { name: "Land" }))
+  const dialog = await screen.findByRole("dialog", { name: "Land celestial#582" })
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Land 1 PR" })).toBeEnabled())
+  await user.click(within(dialog).getByRole("button", { name: "Land 1 PR" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({ url: "/api/actions/land-all", body: { prs: [{ ws: "alpha", repo: "celestial", number: 582 }] } })
+})
+
+test("a conflicting PR asks the orchestrator of its product to rebase it, and says so", async () => {
+  const user = userEvent.setup()
+  feed = pulls([card({ repo: "gadget", number: 861, product: "gadget", mergeable: "CONFLICTING", checks: "failing" })])
+  render(<PullRequests ws="all" />)
+  await user.click(within(await cardOf("gadget#861")).getByRole("button", { name: "Ask to rebase" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({
+    url: "/api/v2/act",
+    body: { action: "message", target: "gadget-orch", args: { ws: "alpha", text: "Rebase gadget#861 onto main: it conflicts." } },
+  })
+  expect(await screen.findByRole("status")).toHaveTextContent("Asked gadget-orch to rebase gadget#861.")
+})
+
+test("a UI PR with no screenshots says so on its card, and a PR that changes no UI says it has no visuals", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 583, ui: true, visuals: [] }),
+    card({ repo: "celestial", number: 584, ui: false, visuals: [] }),
+  ])
+  render(<PullRequests ws="all" />)
+  expect(within(await cardOf("celestial#583")).getByText("No screenshots attached · UI PRs must add them")).toBeInTheDocument()
+  expect(await screen.findByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+})
+
+test("a card shows its after picture, the before and after badge, and the video badge when the PR has a video", async () => {
+  feed = pulls([
+    card({
+      repo: "celestial",
+      number: 566,
+      ui: true,
+      visualsKind: "before/after",
+      visuals: [
+        { name: "widget-before.png", kind: "image", role: "before", src: PICTURE.before },
+        { name: "widget-after.png", kind: "image", role: "after", src: PICTURE.after },
+        { name: "widget-qa.mp4", kind: "video", role: "shot", src: PICTURE.clip },
+      ],
+    }),
+  ])
+  render(<PullRequests ws="all" />)
+  const article = await cardOf("celestial#566")
+  expect(within(article).getByRole("img", { name: "widget-after.png" })).toHaveAttribute("src", PICTURE.after)
+  expect(within(article).getByText("before/after")).toBeInTheDocument()
+  expect(within(article).getByText("▶ video")).toBeInTheDocument()
+})
+
+test("a card carries its review, CI, risk and item tags", async () => {
+  feed = pulls([
+    card({
+      repo: "celestial",
+      ui: true,
+      number: 582,
+      review: "APPROVED",
+      checks: "green",
+      item: { id: "b103", title: "Tests", status: "building", verdict: null, product: "widget", ws: "alpha" },
+      risk: { call: "land", score: 12, rules: "r5", at: null, current: true, floor: null, reasons: [], file: null },
+    }),
+  ])
+  render(<PullRequests ws="all" />)
+  const article = await cardOf("celestial#582")
+  expect(within(article).getByText("approved")).toBeInTheDocument()
+  expect(within(article).getByText("CI green")).toBeInTheDocument()
+  expect(within(article).getByText("risk: land")).toBeInTheDocument()
+  expect(within(article).getByText("b103")).toBeInTheDocument()
+})
+
+test("the product in the address shows only that product's PRs", async () => {
+  history.replaceState(null, "", "/pulls?product=gadget")
+  feed = pulls([card({ repo: "celestial", number: 582 }), card({ repo: "gadget", number: 861, product: "gadget" })])
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByRole("link", { name: "gadget#861" })).toBeInTheDocument()
+  expect(screen.queryByRole("link", { name: "celestial#582" })).toBeNull()
+})
+
+test("an approved PR shaped like a Home row (checks unknown, as Home gives sprocket#413) is in Ready to land, not held out of it", async () => {
+  feed = pulls([card({ repo: "sprocket", number: 413, product: "sprocket", review: "APPROVED", checks: "unknown", mergeable: "MERGEABLE" })])
+  render(<PullRequests ws="all" />)
+  const ready = await group(/^Ready to land/)
+  expect(within(ready).getByRole("link", { name: "sprocket#413" })).toBeInTheDocument()
+  expect(ready).toHaveTextContent("Ready to land 1")
+  expect(within(ready).getByText("CI not read")).toBeInTheDocument()
+  expect(within(ready).getByRole("button", { name: "Land" })).toBeDisabled()
+})
+
+test("in View: cards every PR is a card, even one with no visuals; View: rows makes them compact rows", async () => {
+  const user = userEvent.setup()
+  feed = pulls([card({ repo: "celestial", number: 584, ui: false, visuals: [], review: "REVIEW_REQUIRED", checks: "pending" })])
+  render(<PullRequests ws="all" />)
+  expect(within(await cardOf("celestial#584")).getByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+  await user.click(screen.getByText("rows"))
+  expect((await screen.findByRole("link", { name: "celestial#584" })).closest("li")).toHaveClass("pr-row")
+})
+
+test("repos Home cannot read: one line says how many and why, and the list by reason sits behind it", async () => {
+  const user = userEvent.setup()
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })], {
+    unavailable: ["prs:gizmo", "prs:flange", "prs:lever"],
+    reasons: {
+      "prs:gizmo": "no account with access",
+      "prs:flange": "no account with access",
+      "prs:lever": "the read failed",
+    },
+  })
+  render(<PullRequests ws="all" />)
+  const summary = await screen.findByRole("button", { name: "3 repos not read: some reads failed" })
+  expect(screen.queryByText("gizmo, flange - no account with access")).toBeNull()
+  await user.click(summary)
+  expect(await screen.findByText("gizmo, flange - no account with access")).toBeInTheDocument()
+  expect(screen.getByText("lever - the read failed")).toBeInTheDocument()
+})
+
+test("when every repo Home cannot read has no login, the one line says so", async () => {
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })], {
+    unavailable: ["prs:gizmo", "prs:flange"],
+    reasons: { "prs:gizmo": "no account with access", "prs:flange": "no account with access" },
+  })
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByRole("button", { name: "2 repos not read: no GitHub login for them" })).toBeInTheDocument()
+})
+
+test("a clip over the cap is a note with its size on the card, not a broken player", async () => {
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green",
+    visuals: [{ name: "clip.webm", kind: "video", role: "shot", src: PICTURE.clip, size: 26 * 1048576, too_large: true }],
+    visualsKind: "video" })])
+  render(<PullRequests ws="all" />)
+  const article = await cardOf("celestial#582")
+  expect(within(article).getByText("video too large to show (26.0 MB)")).toBeInTheDocument()
+  expect(article.querySelector("video")).toBeNull()
+})

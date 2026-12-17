@@ -1,0 +1,271 @@
+import { Button } from "@ui-sdk/react/button"
+import { Field, FieldLabel } from "@ui-sdk/react/field"
+import { Textarea } from "@ui-sdk/react/textarea"
+import { useState } from "react"
+import { LandAll } from "../landAll"
+import { CI, REVIEW, landHeld, orchestratorOf, parsePrKey, sendToOrchestrator, tooLargeNote, usePulls, type PullCard, type Risk } from "../prs"
+import { Link, hrefFor, useLocation } from "../router"
+
+// THE PR PAGE: one open PR as the Pull requests screen opened it. Its summary, its visuals large (the QA video playable
+// inline, before and after side by side), the backlog item's criteria with the evidence each one has, and on the right
+// Land (always shown, enabled only when nothing holds it), the note to its orchestrator (request changes or ask a question), and the risk call with the file
+// that set it off. Land goes through the same owner-only Land all path the Pull requests cards use.
+export function PullRequest({ ws }: { ws: string }) {
+  const { query } = useLocation()
+  const key = parsePrKey(query.get("pr"))
+  const feed = usePulls(key?.ws ?? ws)
+  const [landing, setLanding] = useState(false)
+  const [text, setText] = useState("")
+  const [sending, setSending] = useState(false)
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
+  if (!key) {
+    return (
+      <div className="screen pr-page">
+        <h1 tabIndex={-1}>Pull request</h1>
+        <p className="empty">No pull request is named in this address.</p>
+      </div>
+    )
+  }
+  const card = feed.data?.prs.find((p) => p.ws === key.ws && p.repo === key.repo && p.number === key.number) ?? null
+  const back = (
+    <div className="muted">
+      <Link href={hrefFor("/pulls", ws)}>Pull requests</Link>
+    </div>
+  )
+  if (!card) {
+    return (
+      <div className="screen pr-page">
+        {back}
+        <h1 tabIndex={-1}>
+          {key.repo}#{key.number}
+        </h1>
+        {feed.data ? (
+          <p className="empty">This PR is not open any more, or its workspace does not list it.</p>
+        ) : feed.error ? (
+          <p role="alert">The pull request could not be read: {feed.error}</p>
+        ) : (
+          <p className="empty">Reading the pull request.</p>
+        )}
+      </div>
+    )
+  }
+  const to = orchestratorOf(card.product)
+  const held = landHeld(card)
+  const send = async (prefix: string, ask: boolean) => {
+    if (!to || !card.product) return
+    setSending(true)
+    const sent = await sendToOrchestrator(card.ws, card.product, `${prefix}${text.trim()}`, ask)
+    setSending(false)
+    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+    if (sent.ok) setText("")
+  }
+  const askVisuals = async () => {
+    if (!to || !card.product) return
+    setSending(true)
+    const sent = await sendToOrchestrator(card.ws, card.product, `Attach before and after screenshots and a short clip to ${card.repo}#${card.number}.`)
+    setSending(false)
+    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+  }
+  return (
+    <div className="screen pr-page">
+      {back}
+      <h1 tabIndex={-1}>
+        {card.repo}#{card.number} · {card.title}
+      </h1>
+      <p className="pr-summary">{card.summary ?? "cel has not written a summary for this head yet."}</p>
+      <div className="pr-cols">
+        <div className="pr-main">
+          <Visuals card={card} canAsk={to !== null && !sending} onAsk={askVisuals} />
+          <Criteria card={card} ws={ws} />
+        </div>
+        <div className="pr-side">
+          <section className="card" aria-labelledby="pr-approve-h">
+            <h2 id="pr-approve-h">Land</h2>
+            <dl className="kv">
+              <dt>Review</dt>
+              <dd>{REVIEW[card.review] ?? "not approved"}</dd>
+              <dt>CI</dt>
+              <dd>{CI[card.checks]}</dd>
+              <dt>Lead&apos;s verdict</dt>
+              <dd>{card.item ? (card.item.verdict ?? "none yet") : "not linked"}</dd>
+            </dl>
+            <div className="actions">
+              <Button className="primary" disabled={held !== null} onClick={() => setLanding(true)}>
+                Land
+              </Button>
+              {held && <span className="meta pr-held">{held}</span>}
+            </div>
+            <Field>
+              <FieldLabel>{card.product ? `Note to ${card.product}'s orchestrator` : "Note to the orchestrator"}</FieldLabel>
+              <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
+            </Field>
+            <div className="actions">
+              <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false)}>
+                Request changes
+              </Button>
+              <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`About ${card.repo}#${card.number}: `, true)}>
+                Ask a question
+              </Button>
+            </div>
+            {note && (
+              <p role={note.ok ? "status" : "alert"} className="meta">
+                {note.text}
+              </p>
+            )}
+          </section>
+          <section className="card" aria-labelledby="pr-risk-h">
+            <h2 id="pr-risk-h">
+              Risk check{" "}
+              {card.risk && (
+                <span className="ck-tag" data-call={card.risk.call}>
+                  {card.risk.call}
+                </span>
+              )}
+            </h2>
+            {card.risk ? <RiskCall risk={card.risk} /> : <p className="meta">No risk call has been made on this PR yet.</p>}
+          </section>
+        </div>
+      </div>
+      <LandAll open={landing} onOpenChange={setLanding} prs={[card]} title={`Land ${card.repo}#${card.number}`} />
+    </div>
+  )
+}
+
+// the PR's pictures and video: the video inline with its own controls, the before and after pair side by side, any other
+// screenshot below them; or what it lacks, with the ask for visuals when it changes what users see
+function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onAsk: () => void }) {
+  if (!card.visuals.length) {
+    return (
+      <section className="card" aria-labelledby="pr-visuals-h">
+        <h2 id="pr-visuals-h">What it looks like</h2>
+        {card.ui === true ? (
+          <>
+            <p>
+              <b>No screenshots or video attached.</b>
+            </p>
+            <p className="meta">This PR changes what users see, so it needs before and after screenshots and a short clip before it can be approved.</p>
+            <div className="actions">
+              <Button disabled={!canAsk} onClick={() => void onAsk()}>
+                Ask for visuals
+              </Button>
+            </div>
+          </>
+        ) : (
+          <p className="meta">{card.ui === false ? "No screenshots or video: this PR does not change what users see." : "No visuals yet."}</p>
+        )}
+      </section>
+    )
+  }
+  // a visual over the cap is not drawn: it is named with its size, below the ones that fit
+  const fits = card.visuals.filter((v) => !v.too_large)
+  const large = card.visuals.filter((v) => v.too_large)
+  const videos = fits.filter((v) => v.kind === "video")
+  const before = fits.find((v) => v.role === "before" && v.kind === "image")
+  const after = fits.find((v) => v.role === "after" && v.kind === "image")
+  const others = fits.filter((v) => v.kind === "image" && v !== before && v !== after)
+  return (
+    <section className="card" aria-labelledby="pr-visuals-h">
+      <h2 id="pr-visuals-h">What it looks like</h2>
+      {videos.map((v) => (
+        <figure key={v.src} className="pr-video">
+          <video controls preload="metadata" src={v.src} aria-label={`Video: ${v.name}`} />
+          <figcaption className="meta">{v.name}</figcaption>
+        </figure>
+      ))}
+      {before && after && (
+        <div className="pr-ba">
+          <figure>
+            <img src={before.src} alt={`Before: ${before.name}`} />
+            <figcaption className="meta">Before (main)</figcaption>
+          </figure>
+          <figure>
+            <img src={after.src} alt={`After: ${after.name}`} />
+            <figcaption className="meta">After (this PR)</figcaption>
+          </figure>
+        </div>
+      )}
+      {(others.length > 0 || (!before && !after && fits.some((v) => v.kind === "image"))) && (
+        <div className="pr-shots">
+          {(before && after ? others : fits.filter((v) => v.kind === "image")).map((v) => (
+            <figure key={v.src}>
+              <img src={v.src} alt={v.name} loading="lazy" />
+              <figcaption className="meta">{v.name}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      {large.map((v) => (
+        <p key={v.src} className="meta pr-toolarge">
+          {tooLargeNote(v)}: {v.name}
+        </p>
+      ))}
+    </section>
+  )
+}
+
+// the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
+function Criteria({ card, ws }: { card: PullCard; ws: string }) {
+  return (
+    <section className="card" aria-labelledby="pr-criteria-h">
+      <h2 id="pr-criteria-h">{card.item ? `Backlog item ${card.item.id}: criteria` : "Backlog item"}</h2>
+      {card.item ? (
+        <>
+          {card.criteria.length ? (
+            <ul className="pr-crit">
+              {card.criteria.map((c) => (
+                <li key={c.id ?? c.text} data-open={c.evidence ? undefined : true}>
+                  <span className="ck" aria-hidden="true">
+                    {c.evidence ? "✓" : "●"}
+                  </span>
+                  <span className="vh">{c.evidence ? "Evidenced: " : "Not evidenced yet: "}</span>
+                  {c.text}
+                  {c.evidence && <span className="meta"> · {c.evidence}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="meta">{card.item.title} lists no criteria yet.</p>
+          )}
+          <p className="meta">
+            Status {card.item.status}. <Link href={hrefFor("/backlog", ws)}>Open the backlog</Link>
+          </p>
+        </>
+      ) : (
+        <p className="meta">Not linked to a backlog item.</p>
+      )}
+    </section>
+  )
+}
+
+// the call the checkpoint made on this PR's head, the hard floor it tripped (or that none did), the reasons, and the file
+// that set it off, as the Risk screen words them
+function RiskCall({ risk }: { risk: Risk }) {
+  return (
+    <>
+      {!risk.current && <p className="meta">This call is for an older head, so the PR has moved on since it was made.</p>}
+      {risk.floor ? (
+        <p>
+          <b>Hard floor:</b> {risk.floor.title}
+        </p>
+      ) : (
+        <p>
+          <b>No floor fired.</b> The score and process signals decided this call.
+        </p>
+      )}
+      {risk.file && (
+        <p className="ck-evidence">
+          <code>{risk.file.file}</code>
+          {risk.file.what ? `: ${risk.file.what}` : ""}
+        </p>
+      )}
+      {risk.reasons.length > 0 && (
+        <ul className="meta">
+          {risk.reasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      )}
+      <p className="meta">Rules {risk.rules ?? "?"}. Record only: it never blocks a land.</p>
+    </>
+  )
+}

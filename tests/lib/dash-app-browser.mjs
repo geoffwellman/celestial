@@ -8,7 +8,7 @@
 // domain. Prints one JSON object: where focus went after each key, what each
 // screen showed, and any page error.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { findChrome, launchChrome } from './dash-browser.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
@@ -34,6 +34,15 @@ const main = async () => {
       if (d.method === 'Fetch.requestPaused') {
         const { requestId, request } = d.params;
         const name = new URL(request.url).pathname.replace(/^\/api\/(v2\/)?/, '');
+        // a PR's picture or clip: the fixture's own file under tests/fixtures/dash-v2/pr-media, served as its type
+        if (name === 'pr-media') {
+          const file = basename(new URL(request.url).searchParams.get('src') || '');
+          let bin = null;
+          try { bin = readFileSync(join(fixDir, 'pr-media', file)); } catch { /* 404 */ }
+          await send('Fetch.fulfillRequest', { requestId, responseCode: bin === null ? 404 : 200,
+            responseHeaders: [{ name: 'content-type', value: file.endsWith('.webm') ? 'video/webm' : 'image/png' }], body: (bin ?? Buffer.alloc(0)).toString('base64') });
+          return;
+        }
         let body = null;
         try { body = readFileSync(join(fixDir, name + '.json'), 'utf8'); } catch { /* 404 */ }
         await send('Fetch.fulfillRequest', { requestId, responseCode: body === null ? 404 : 200,
@@ -101,6 +110,7 @@ const main = async () => {
     await step('Tab');
     await step('Tab');
     await step('Tab');
+    await step('ArrowDown');
     await step('ArrowDown');
     await step('ArrowDown');
     await step('ArrowDown');
@@ -222,6 +232,30 @@ const main = async () => {
     await sleep(300);
     bl.afterEscape = await ev(`document.activeElement.getAttribute('role') + ' ' + document.activeElement.querySelector('b')?.textContent + ' ' + document.activeElement.getAttribute('aria-selected')`);
     out.backlog = bl;
+    // the Pull requests screen on the fixture feed: the four groups and their cards, the Land and Ask to rebase buttons,
+    // both schemes; then Enter on the first card's link opens the PR page, its video, before and after, criteria and risk call
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await send('Page.navigate', { url: base + '/pulls' });
+    const pr = { loaded: await until(`document.querySelectorAll('.pr-card').length > 0`) };
+    pr.groups = await ev(`[...document.querySelectorAll('section.pulls-group')].map((s) => s.querySelector('h2').textContent.trim() + ': ' + s.querySelectorAll('.pr-card').length)`);
+    pr.cards = await ev(`[...document.querySelectorAll('.pr-card h3 a')].map((a) => a.textContent)`);
+    pr.videoBadges = await ev(`document.querySelectorAll('.pr-card .pr-play').length`);
+    pr.pictures = await ev(`[...document.querySelectorAll('.pr-card .pr-thumb img, .pr-card .pr-thumb video')].length`);
+    pr.noShots = await ev(`[...document.querySelectorAll('.pr-card .pr-none')].map((n) => n.textContent)`);
+    pr.actions = await ev(`[...document.querySelectorAll('.pr-card .actions > *')].map((b) => b.textContent)`);
+    await schemes('pulls');
+    await ev(`[...document.querySelectorAll('.pr-card h3 a')].find((a) => a.textContent === 'widget#7').focus()`);
+    await key('Enter');
+    pr.opened = await until(`document.querySelector('.pr-page h1')`);
+    pr.heading = await ev(`document.querySelector('.pr-page h1')?.textContent ?? ''`);
+    pr.video = await ev(`!!document.querySelector('.pr-video video[controls]')`);
+    pr.pair = await ev(`[...document.querySelectorAll('.pr-ba img')].map((i) => i.alt)`);
+    pr.criteria = await ev(`[...document.querySelectorAll('.pr-crit li')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim())`);
+    pr.risk = await ev(`document.querySelector('section[aria-labelledby=pr-risk-h]')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''`);
+    pr.approve = await ev(`(() => { const b = [...document.querySelectorAll('section[aria-labelledby=pr-approve-h] button')].find((x) => x.textContent === 'Land'); return b ? !b.disabled : null; })()`);
+    await schemes('pr');
+    await send('Emulation.clearDeviceMetricsOverride');
+    out.pulls = pr;
     // the accounts screen on the fixture feed: each pool's state, the save and
     // apply row, the Apply question from the keyboard and Escape back to Apply,
     // both color schemes

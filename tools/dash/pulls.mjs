@@ -1,0 +1,359 @@
+// THE OPEN PRS AS CARDS (tools/dash/app's Pull requests screen and PR page). Every open PR home already reads - its
+// review, checks, merge state and product - with what cel already keeps for its head, and no new store:
+//   - the risk call, the floor that set it off and the file it named, from the checkpoint's call records;
+//   - the explanation cel wrote for the head (an "explanation" line) and the images and video the PR adds at its head
+//     (a "diffmedia" line), both kept in .cel/checkpoint/<product>.jsonl;
+//   - the screenshots and QA video kept beside the work: .cel/solo/<product>/<branch>.shots (a solo lane's) and
+//     .cel/reviews/pr-<n>/qa-<focus>.shots (its reviewer's QA pass);
+//   - the backlog item that lists the PR, with its acceptance criteria and their evidence;
+//   - the PR's summary: cel's explanation for its head, else the first sentence of its body.
+// Each visual is a token the feed hands out and GET /api/v2/pr-media reads back. The token is NOT signed: it names a
+// workspace, a PR and a file, and a shot is served only when that PR's shots folders list the file now, with no folder
+// or file on the way a link (a path's real path must be its own path). A diffmedia file is read at the PR's head from
+// the local checkout, and only when a diffmedia record names it.
+import { execFile } from 'node:child_process';
+import { pipeline } from 'node:stream';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { store } from './store.mjs';
+
+// the largest visual served; a larger file is not a picture this screen shows
+const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_VISUALS = 24;
+const RECORDS_TTL = 30000;
+const SEG = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,120}$/;
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,200}$/;
+const SAFE_PATH = /^[A-Za-z0-9._/-]{1,400}$/;
+const SHA = /^[0-9a-f]{40}$/;
+// the shots folder a visual may come from, and nothing else under .cel
+const SHOTS_REL = /^\.cel\/(?:solo\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots|reviews\/pr-[0-9]{1,9}\/qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,200})$/;
+// a PR's file at its head, as the forge's own page for it names it: GitHub's blob or Forgejo's src at a commit
+const BLOB = /\/(?:blob|src\/commit)\/([0-9a-f]{40})\/(.+)$/;
+const TYPE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', webm: 'video/webm', mp4: 'video/mp4', mov: 'video/quicktime' };
+const extOf = (name) => (/\.([A-Za-z0-9]+)$/.exec(name)?.[1] || '').toLowerCase();
+// a visual's kind by its extension; null for anything that is not one
+const kindOf = (name) => {
+  const type = TYPE[extOf(name)];
+  if (!type) return null;
+  return type.startsWith('video/') ? 'video' : 'image';
+};
+// before and after named in the file's own name; any other file is a plain shot
+const roleOf = (name) => {
+  const n = name.toLowerCase();
+  if (n.includes('before') && !n.includes('after')) return 'before';
+  if (n.includes('after') && !n.includes('before')) return 'after';
+  return 'shot';
+};
+const safePath = (p) => typeof p === 'string' && SAFE_PATH.test(p) && !p.split('/').some((s) => s === '' || s === '.' || s === '..') && kindOf(p) !== null;
+const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const dec = (s) => {
+  try {
+    const o = JSON.parse(Buffer.from(String(s || ''), 'base64url').toString('utf8'));
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : null;
+  } catch { return null; }
+};
+const srcOf = (token) => `/api/v2/pr-media?src=${token}`;
+const keyOf = (ws, repo, number) => `${ws}/${repo}#${number}`;
+const ckArr = (v) => (Array.isArray(v) ? v : []);
+
+// a forge page's path for a diffmedia address, as { head, path }; null when it names no file at a head
+const diffPath = (url) => {
+  let m;
+  try { m = BLOB.exec(new URL(url).pathname); } catch { return null; }
+  if (!m) return null;
+  let path;
+  try { path = decodeURIComponent(m[2]); } catch { return null; }
+  return safePath(path) ? { head: m[1], path } : null;
+};
+
+const git = (args) => new Promise((resolve) => {
+  execFile('git', args, { encoding: 'buffer', timeout: 20000, maxBuffer: MAX_BYTES + 1 }, (err, out) => resolve(err ? null : out));
+});
+const gitSize = async (dir, spec) => {
+  const out = await git(['-C', dir, 'cat-file', '-s', spec]);
+  const n = out ? Number(out.toString('utf8').trim()) : NaN;
+  return Number.isInteger(n) ? n : null;
+};
+// a file's size in bytes; 0 when it cannot be read (it is then listed, and the server refuses it)
+const sizeOf = (path) => { try { return statSync(path).size; } catch { return 0; } };
+
+// The first sentence of a PR's body, for a card with no explanation: markdown taken out (a heading goes with its text,
+// a list item keeps its words), the first paragraph that has words, capped at 160 characters.
+export const summaryOf = (body) => {
+  if (typeof body !== 'string') return null;
+  const text = body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s{0,3}#{1,6}\s.*$/gm, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|\s)\*([^*\n]+)\*/g, '$1$2')
+    .replace(/^\s{0,3}(?:>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '');
+  const para = text.split(/\n\s*\n/).map((s) => s.replace(/\s+/g, ' ').trim()).find((s) => s && !/^[-|:=]+$/.test(s));
+  if (!para) return null;
+  const m = /^(.+?[.!?])(?:\s|$)/.exec(para);
+  let s = m ? m[1] : para;
+  if (s.length > 160) s = `${s.slice(0, 159).replace(/\s+\S*$/, '')}…`;
+  return s;
+};
+
+// A visual's bytes, whole or one byte range (a video seeks by range). Nothing is cached: a shot is retaken in place.
+// A file is streamed from the descriptor it was opened on, so a read never follows a path that changed since.
+export const sendMedia = (req, res, got) => {
+  const size = got.size;
+  const base = { 'content-type': got.type, 'accept-ranges': 'bytes', 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' };
+  const close = () => { if (got.fd !== undefined) closeSync(got.fd); };
+  const body = (start, end) => {
+    if (got.fd === undefined) { res.end(got.bytes.subarray(start, end + 1)); return; }
+    // pipeline ends the file stream when the response ends, aborts, or was already gone, so the descriptor always closes
+    pipeline(createReadStream(null, { fd: got.fd, start, end, autoClose: true }), res, () => {});
+  };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (m && (m[1] !== '' || m[2] !== '')) {
+    let start; let end;
+    if (m[1] === '') { start = Math.max(0, size - Number(m[2])); end = size - 1; } else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1); }
+    if (size === 0 || start >= size || start > end) { close(); res.writeHead(416, { 'content-range': `bytes */${size}` }).end(); return; }
+    res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+    body(start, end);
+    return;
+  }
+  if (size === 0) { close(); res.writeHead(200, { ...base, 'content-length': 0 }).end(); return; }
+  res.writeHead(200, { ...base, 'content-length': size });
+  body(0, size - 1);
+};
+
+export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf }) => {
+  // THE CHECKPOINT RECORDS of one workspace, read once per RECORDS_TTL and shared by the feed and the visuals: the
+  // explanation and diffmedia lines (the latest line per id winning), and the diffmedia named set a git picture must be
+  // in. A file that cannot be read makes the workspace's records unknown (`failed`), and the rest still answer.
+  const recordMemo = new Map();
+  const readRecords = (ws) => {
+    const dir = join(ws.path, '.cel', 'checkpoint');
+    const explain = new Map(); const media = new Map(); const named = new Set();
+    let failed = false;
+    let files = [];
+    try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl') && !f.startsWith('.')); } catch (err) {
+      return { explain, media, named, failed: !!err && err.code !== 'ENOENT' };
+    }
+    for (const f of files) {
+      try {
+        for (const r of store.jsonl(join(dir, f))) {
+          if (typeof r?.id !== 'string') continue;
+          if (r.kind === 'explanation') explain.set(r.id, r);
+          else if (r.kind === 'diffmedia') media.set(r.id, r);
+        }
+      } catch { failed = true; }
+    }
+    for (const r of media.values()) {
+      for (const m of ckArr(r.media)) {
+        const at = diffPath(m?.url);
+        if (at) named.add(`${r.repo}@${r.head}:${at.path}`);
+      }
+    }
+    return { explain, media, named, failed };
+  };
+  const recordsOf = (ws) => {
+    const now = Date.now();
+    const hit = recordMemo.get(ws.name);
+    if (hit && hit.path === ws.path && now - hit.at < RECORDS_TTL) return hit.v;
+    const v = readRecords(ws);
+    recordMemo.set(ws.name, { at: now, path: ws.path, v });
+    return v;
+  };
+
+  // A path under the workspace is a real path only when no folder or file on the way is a link: its real path is the
+  // path itself, with the workspace's own real path in front.
+  const plain = (ws, rel) => {
+    try {
+      const root = realpathSync(ws.path);
+      return realpathSync(join(ws.path, rel)) === join(root, rel);
+    } catch { return false; }
+  };
+
+  // the shots a PR's solo lane and its reviewer's QA pass kept, each as { rel, name } under the workspace: only the
+  // folders of that PR, and only through real paths
+  const shotsOf = (ws, product, branch, number) => {
+    const out = [];
+    if (product && SEG.test(product) && SEG.test(`${branch}.shots`)) out.push(...filesIn(ws, `.cel/solo/${product}/${branch}.shots`));
+    if (Number.isInteger(number)) {
+      const reviews = `.cel/reviews/pr-${number}`;
+      if (plain(ws, reviews)) {
+        let dirs = [];
+        try { dirs = readdirSync(join(ws.path, reviews), { withFileTypes: true }); } catch { dirs = []; }
+        for (const d of dirs) if (d.isDirectory() && /^qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots$/.test(d.name)) out.push(...filesIn(ws, `${reviews}/${d.name}`));
+      }
+    }
+    return out;
+  };
+  const filesIn = (ws, dirRel) => {
+    if (!plain(ws, dirRel)) return [];
+    let entries = [];
+    try { entries = readdirSync(join(ws.path, dirRel), { withFileTypes: true }); } catch { return []; }
+    return entries
+      .filter((e) => e.isFile() && NAME.test(e.name) && kindOf(e.name))
+      .map((e) => e.name).sort()
+      .map((name) => ({ rel: `${dirRel}/${name}`, name, size: sizeOf(join(ws.path, dirRel, name)) }));
+  };
+
+  // a git picture's size at its head, cut once per head and path (bounded): null when git cannot say
+  const gitSizes = new Map();
+  const gitSizeOf = async (ws, repo, head, path) => {
+    const key = `${ws.path}|${repo}|${head}|${path}`;
+    if (gitSizes.has(key)) return gitSizes.get(key);
+    const size = await gitSize(join(ws.path, 'repos', repo), `${head}:${path}`);
+    gitSizes.set(key, size);
+    if (gitSizes.size > 2000) gitSizes.delete(gitSizes.keys().next().value);
+    return size;
+  };
+
+  // a PR's visuals in the order a card shows them: the PR's own diff images, then the shots kept beside the work. A
+  // visual over MAX_BYTES is listed with its size and too_large, so its card says so instead of drawing a broken player
+  const visualsOf = async (ws, pr, dm) => {
+    const out = [];
+    for (const m of ckArr(dm?.media)) {
+      const at = diffPath(m?.url);
+      if (!at || at.head !== dm.head) continue;
+      const name = at.path.split('/').pop();
+      const size = await gitSizeOf(ws, pr.repo, dm.head, at.path);
+      out.push({ name, kind: kindOf(name), role: roleOf(name), size, too_large: size !== null && size > MAX_BYTES,
+        src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
+    }
+    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number)) {
+      out.push({ name: s.name, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
+        src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, product: pr.product, branch: pr.branch, number: pr.number })) });
+    }
+    return out.slice(0, MAX_VISUALS);
+  };
+  const visualsKind = (visuals) => {
+    if (!visuals.length) return null;
+    if (visuals.some((v) => v.role === 'before') && visuals.some((v) => v.role === 'after')) return 'before/after';
+    if (visuals.some((v) => v.kind === 'image')) return 'screenshot';
+    return 'video';
+  };
+
+  const feed = async (wss) => {
+    const [home, ck, bl] = await Promise.all([
+      homeOf(wss).catch(() => null),
+      checkpointOf(wss).catch(() => null), backlogOf(wss).catch(() => null),
+    ]);
+    const callsOf = new Map();
+    for (const c of ckArr(ck?.calls)) {
+      if (c?.kind !== 'call') continue;
+      const k = keyOf(c.ws, c.repo, c.pr);
+      if (!callsOf.has(k)) callsOf.set(k, []);
+      callsOf.get(k).push(c);
+    }
+    const items = new Map();
+    for (const it of ckArr(bl?.items)) {
+      for (const p of ckArr(it.prs)) {
+        const k = keyOf(it.ws, p.repo, p.number);
+        if (!items.has(k) || (items.get(k).archived && !it.archived)) items.set(k, it);
+      }
+    }
+    const wsByName = new Map(wss.map((w) => [w.name, w]));
+    const prs = await Promise.all(ckArr(home?.prs).map(async (p) => {
+      const k = keyOf(p.ws, p.repo, p.number);
+      const head = p.head ?? null;
+      const ws = wsByName.get(p.ws);
+      const calls = callsOf.get(k) || [];
+      const call0 = calls.find((c) => head && c.head === head) || calls[0] || null;
+      const current = !!call0 && !!head && call0.head === head;
+      const recs = ws ? recordsOf(ws) : null;
+      const rec = recs && !recs.failed ? recs : null;
+      const ev = call0?.evidence || {};
+      const floors = ckArr(ev.floors);
+      const file = floors.flatMap((f) => ckArr(f.evidence)).find((e) => e && typeof e.file === 'string') || null;
+      const explanation = call0 && rec ? rec.explain.get(`${p.repo}#${p.number}@${call0.head}`) : null;
+      const risk = call0 ? {
+        call: call0.call,
+        score: Number.isFinite(call0.score) ? call0.score : null,
+        rules: call0.rules ?? null,
+        at: call0.at ?? null,
+        current,
+        floor: floors[0] ? { case: floors[0].case, title: floors[0].title ?? floors[0].case, floor: floors[0].floor } : null,
+        reasons: ckArr(ev.reasons).filter((r) => typeof r === 'string'),
+        file: file ? { file: file.file, what: typeof file.what === 'string' ? file.what : '' } : null,
+      } : null;
+      const ui = call0 ? Number(ev.signals?.ui_files) > 0 || floors.some((f) => f.case === 'ui-no-qa') : null;
+      const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
+      const visuals = ws ? await visualsOf(ws, pr, current && rec ? rec.media.get(`${p.repo}#${p.number}@${call0.head}`) : null) : [];
+      const it = items.get(k) || null;
+      return {
+        ws: p.ws, product: pr.product, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: pr.branch,
+        head, review: p.review, mergeable: p.mergeable, draft: !!p.draft, checks: p.checks, waiting: ckArr(p.waiting),
+        ui,
+        summary: current && explanation && typeof explanation.explanation === 'string' ? explanation.explanation : (p.summary ?? null),
+        risk,
+        visuals,
+        visualsKind: visualsKind(visuals),
+        item: it ? { id: it.id, title: it.title, status: it.status, verdict: it.verdict?.result ?? null, product: it.product, ws: it.ws } : null,
+        criteria: it ? ckArr(it.acceptance).map((a) => ({ id: a.id, text: a.text, evidence: a.evidence })) : [],
+      };
+    }));
+    prs.sort((a, b) => a.ws.localeCompare(b.ws) || String(a.product).localeCompare(String(b.product)) || a.repo.localeCompare(b.repo) || b.number - a.number);
+    const unavailable = [
+      ...(home ? ckArr(home.unavailable).filter((x) => x === 'prs' || String(x).startsWith('prs:')) : ['prs']),
+      ...(ck ? [] : ['checkpoint']), ...(bl ? [] : ['backlog']),
+    ];
+    const loading = ckArr(home?.loading).filter((x) => x === 'prs' || String(x).startsWith('prs:'));
+    return { at: new Date().toISOString(), workspaces: wss.map((w) => w.name), prs, loading, unavailable: [...new Set(unavailable)], reasons: home?.reasons ?? {} };
+  };
+
+  // one visual's bytes, or why not: { ok: true, type, size, fd | bytes } | { ok: false, code, text }
+  const media = async (token) => {
+    const o = dec(token);
+    const no = (code, text) => ({ ok: false, code, text });
+    if (!o || typeof o.ws !== 'string') return no(400, 'not a visual of a pull request');
+    const ws = (await workspaces()).find((w) => w.name === o.ws);
+    if (!ws) return no(404, 'no such workspace');
+    if (o.k === 'file') {
+      if (typeof o.rel !== 'string' || !SHOTS_REL.test(o.rel)) return no(404, 'no such visual');
+      if (!Number.isInteger(o.number)) return no(400, 'not a visual of a pull request');
+      const product = o.product ?? null;
+      const branch = typeof o.branch === 'string' ? o.branch : '';
+      if (product !== null && typeof product !== 'string') return no(400, 'not a visual of a pull request');
+      // the file must be one of this PR's shots as they stand now, not any shot in the workspace
+      if (!shotsOf(ws, product, branch, o.number).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
+      const got = openShot(ws, o.rel);
+      if (!got) return no(404, 'no such visual');
+      return { ok: true, type: got.type, size: got.size, fd: got.fd };
+    }
+    if (o.k === 'git') {
+      if (typeof o.repo !== 'string' || !SEG.test(o.repo) || typeof o.head !== 'string' || !SHA.test(o.head) || !safePath(o.path)) return no(400, 'not a visual of a pull request');
+      // only a file a diffmedia record of this workspace names at this head
+      if (!recordsOf(ws).named.has(`${o.repo}@${o.head}:${o.path}`)) return no(404, 'no such visual');
+      const dir = join(ws.path, 'repos', o.repo);
+      const size = await gitSize(dir, `${o.head}:${o.path}`);
+      if (size === null || size > MAX_BYTES) return no(404, 'no such visual');
+      const bytes = await git(['-C', dir, 'show', `${o.head}:${o.path}`]);
+      if (!bytes || bytes.length !== size) return no(404, 'no such visual');
+      return { ok: true, type: TYPE[extOf(o.path)], size, bytes };
+    }
+    return no(400, 'not a visual of a pull request');
+  };
+
+  // a shot opened for reading, with its size and type: the descriptor is no-follow, and it must be the file at the real
+  // path under the workspace's own .cel (a link anywhere on the way is refused, and so is a file swapped since it was checked)
+  const openShot = (ws, rel) => {
+    const m = SHOTS_REL.exec(rel);
+    if (!m || !kindOf(m[1])) return null;
+    if (!plain(ws, rel)) return null;
+    let fd;
+    try { fd = openSync(join(ws.path, rel), constants.O_RDONLY | constants.O_NOFOLLOW); } catch { return null; }
+    let keep = false;
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size > MAX_BYTES) return null;
+      if (!plain(ws, rel)) return null;
+      const now = statSync(join(ws.path, rel));
+      if (now.ino !== st.ino || now.dev !== st.dev) return null;
+      keep = true;
+      return { fd, size: st.size, type: TYPE[extOf(m[1])] };
+    } catch { return null; } finally { if (!keep) closeSync(fd); }
+  };
+
+  return { feed, media };
+};

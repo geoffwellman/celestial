@@ -326,7 +326,7 @@ test("the keyboard reaches the rail and the header, moves the rail with arrows, 
   expect(screen.getByRole("link", { name: /^Home/ })).toHaveFocus()
   await user.keyboard("{ArrowDown}")
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveFocus()
-  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}")
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}")
   expect(screen.getByRole("link", { name: /^Backlog/ })).toHaveFocus()
   await user.keyboard("{Enter}")
   expect(location.pathname).toBe("/backlog")

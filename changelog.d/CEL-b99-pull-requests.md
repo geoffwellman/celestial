@@ -1,0 +1,3 @@
+### Added
+- The dashboard's Pull requests screen: every open PR across the products, grouped by what it needs (Ready to land, Needs review, Waiting on agent, Conflicting), each as a card with its picture or video, review, CI, risk call and backlog item, and Land, Ask to rebase or Open on it. Land is offered only for a PR with green checks; a ready PR with other checks says why it is held.
+- A PR page per pull request: its QA video, before and after screenshots, acceptance criteria with their evidence, the risk call with the file that set it off, and Approve and land, Request changes and Ask a question.

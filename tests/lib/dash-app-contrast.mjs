@@ -86,6 +86,8 @@ const VIEWS = [
   { view: 'decisions-defer', path: '/inbox', ready: `document.querySelector('[role=listbox] [role=option]')`,
     open: `[...document.querySelectorAll('.card button')].find((b) => b.textContent.startsWith('Later')).click()`, opened: `document.querySelector('.card .defer')` },
   { view: 'backlog', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')` },
+  { view: 'pulls', path: '/pulls', ready: `document.querySelector('.pr-card')` },
+  { view: 'pr', path: `/pr?pr=${encodeURIComponent('alpha/widget#7')}`, ready: `document.querySelector('.pr-page h1')` },
   { view: 'backlog-detail', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')`,
     open: `document.querySelectorAll('[role=listbox][aria-label="Backlog items"] [role=option]')[1].click()`,
     opened: `document.querySelector('section[aria-label="Selected item"] #bl-criteria-h')` },

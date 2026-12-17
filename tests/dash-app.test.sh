@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /inbox '/inbox?ws=alpha' /decisions '/decisions?ws=alpha' /backlog /risk /accounts /skills /talk '/product?product=alpha%2Fwidget' /product/alpha/widget /product/widget; do
+  for p in / '/?ws=alpha' /pipelines /runs /inbox '/inbox?ws=alpha' /decisions '/decisions?ws=alpha' /backlog /pulls '/pulls?ws=alpha' '/pr?pr=alpha%2Fwidget%238' /risk /accounts /skills /talk '/product?product=alpha%2Fwidget' /product/alpha/widget /product/widget; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -59,6 +59,10 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' --path-as-is "http://127.0.0.1:$DASH_PORT/assets/../server.mjs")" "404"
   assert_eq "$(_da_get /app/dist/index.html)" "404"
   assert_eq "$(_da_get /nope)" "404"
+  # the open PRs as cards answer JSON for a workspace; a visual token that names no file of the feed is refused, never read
+  assert_eq "$(_da_get '/api/v2/pulls?ws=alpha')" "200"
+  assert_contains "$(cat "$T/body")" '"prs"'
+  assert_eq "$(_da_get '/api/v2/pr-media?src=bogus')" "400"
   # the classic page, kept for one release, with its token and its scripts
   assert_eq "$(_da_get /classic)" "200"
   assert_contains "$(cat "$T/body")" 'src="/v2.js"'
@@ -71,11 +75,11 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_down
 }
 
-# THE FULL VIEW PASS (dash-app-contrast.mjs over all 27 views, both schemes), in two halves: one node run each, merged into
+# THE FULL VIEW PASS (dash-app-contrast.mjs over all 30 views, both schemes), in two halves: one node run each, merged into
 # one output. A whole pass runs past the suite's per-test wall limit under load, and every view is still measured.
 _da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
   local out="$1" a b; shift
-  a="home,settings,decisions,decisions-notices,decisions-defer,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
+  a="home,settings,decisions,decisions-notices,decisions-defer,backlog,pulls,pr,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
   b="accounts,accounts-apply,hosts,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
   env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
   env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
@@ -282,12 +286,13 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
   # the rail's Settings line: closed by default; Enter opens the colour scheme, Classic and the build, Enter shuts them, focus stays on the line
   assert_eq "$(j -c '[.settingsClosed, .settingsOpen, .settingsHasClassic, .settingsFocusKept, .settingsShut]')" "[true,true,true,true,true]"
-  assert_eq "$(j -c '.walk[0:11]')" "$(jq -nc '[
+  assert_eq "$(j -c '.walk[0:12]')" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",
     "Tab -> a Home @ /",
     "ArrowDown -> a Inbox @ /",
     "ArrowDown -> a Activity @ /",
+    "ArrowDown -> a Pull requests @ /",
     "ArrowDown -> a Runs @ /",
     "ArrowDown -> a Backlog @ /",
     "Enter -> h1 Backlog @ /backlog",
@@ -296,8 +301,8 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "Enter -> combobox Workspace @ /?ws=alpha"
   ]')"
   # on Home, Tab from the heading reaches the first card's link to the Inbox
-  assert_contains "$(j '.walk[11]')" "Tab -> a All "
-  assert_contains "$(j '.walk[11]')" " in Inbox @ /?ws=alpha"
+  assert_contains "$(j '.walk[12]')" "Tab -> a All "
+  assert_contains "$(j '.walk[12]')" " in Inbox @ /?ws=alpha"
   # the decisions screen: the waiting list in answering order, the card with
   # its recommendation checked, j to move, Enter into the choice, the board
   assert_eq "$(j .decisions.loaded)" "true"
@@ -330,6 +335,24 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .backlog.detailButtons)" '["Sign off","Move up","Move down","Drop"]'
   assert_eq "$(j -c .backlog.criteria)" '["Signing in opens the last workspace Evidence: unit test","A removed workspace falls back to the default Evidence: screenshot"]'
   assert_eq "$(j .backlog.afterEscape)" "option Sign-in remembers the last workspace true"
+  # the Pull requests screen at 1440x900: its four groups in order with their counts inline (Ready to land is approved PRs, as
+  # Home lists them), every PR a card in View: cards (one with no picture says why), a video badge, each card's action;
+  # Enter on the widget#7 card opens the PR page
+  assert_eq "$(j -c .pulls.groups)" '["Ready to land 2: 2","Needs review 1: 1","Waiting on agent 1: 1","Conflicting 1: 1"]'
+  assert_eq "$(j -c .pulls.cards)" '["widget#7","gadget#3","widget#9","widget#10","widget#8"]'
+  assert_eq "$(j .pulls.videoBadges)" "1"
+  assert_eq "$(j .pulls.pictures)" "2"
+  assert_eq "$(j -c .pulls.noShots)" '["No visuals: this PR does not change what users see","No screenshots attached · UI PRs must add them","No visuals: this PR does not change what users see"]'
+  # every card has Land, disabled with its reason where it is held: widget#7 ready; gadget#3 CI running; widget#9 waiting on
+  # review; widget#10 changes asked; widget#8 in conflict (so Ask to rebase too)
+  assert_eq "$(j -c .pulls.actions)" '["Land","Open","Land","CI running","Open","Land","Waiting on review","Open","Land","Changes asked","Open","Land","Conflicts","Ask to rebase","Open"]'
+  assert_eq "$(j .pulls.opened)" "true"
+  assert_eq "$(j .pulls.heading)" "widget#7 · Sign-in remembers the last workspace"
+  assert_eq "$(j .pulls.video)" "true"
+  assert_eq "$(j -c .pulls.pair)" '["Before: before.png","After: after.png"]'
+  assert_contains "$(j -c .pulls.criteria)" "Reopens the last workspace on sign-in"
+  assert_contains "$(j .pulls.risk)" "UI paths changed and no QA result"
+  assert_eq "$(j .pulls.approve)" "true"
   # the runs screen at 1280x800: the Shared agents panel above the list, every run's row whole, nothing scrolled
   # sideways; every handover field clear of the terminal pane
   assert_eq "$(j .runs.loaded)" "true"
