@@ -1,0 +1,2 @@
+### Fixed
+- The risk checkpoint's outcome read now keeps each outcome as it is read, and each call's try before its read starts, so a run that is killed during a read keeps what it did and the next run reads another call first. A call with no outcome yet and never tried is read before one that is only waiting to become final. The try marks are kept only for calls still open in the window, and the append's lock wait is bounded by the step's time.
