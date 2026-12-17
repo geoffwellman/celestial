@@ -101,10 +101,15 @@ pub fn sandbox_env(id: &str, agent: &str, ws: &str) -> Vec<(String, String)> {
         ("CEL_INBOX_ME", agent),
         ("CEL_INBOX_WS", ws),
         ("CEL_SANDBOX_ID", id),
+        // The image's own PATH (docker/sandbox-base/Dockerfile) behind /cel/bin: Daytona
+        // starts the agent with this environment, not the image's, so cargo and the
+        // agent's pip scripts are named here too, with the Rust homes beside them.
         (
             "PATH",
-            "/cel/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "/cel/bin:/home/agent/.local/bin:/home/daytona/.local/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         ),
+        ("RUSTUP_HOME", "/usr/local/rustup"),
+        ("CARGO_HOME", "/usr/local/cargo"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -804,6 +809,22 @@ fn resume_pending(r: &Receipt) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lane's shell finds cargo and rustc with no export: PATH names the cargo folder and
+    /// the Rust homes are set (b161).
+    #[test]
+    fn an_agent_sandbox_finds_cargo_and_has_the_rust_homes() {
+        let env: std::collections::HashMap<_, _> =
+            sandbox_env("id", "agent", "ws").into_iter().collect();
+        let path = &env["PATH"];
+        assert!(path.starts_with("/cel/bin:"), "{path}");
+        assert!(
+            path.split(':').any(|d| d == "/usr/local/cargo/bin"),
+            "{path}"
+        );
+        assert_eq!(env["RUSTUP_HOME"], "/usr/local/rustup");
+        assert_eq!(env["CARGO_HOME"], "/usr/local/cargo");
+    }
     use crate::receipt::tests::{sample, tmp_home, ENV};
 
     #[test]

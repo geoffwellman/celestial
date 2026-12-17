@@ -380,3 +380,22 @@ test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {
   assert_contains "$out" "rustfmt ok" || return 1
   assert_contains "$out" "hello from musl" || return 1
 }
+
+# A LANE'S SHELL FINDS CARGO WITH NO EXPORT (b161). Daytona starts the agent with the environment
+# the launch names (rust/crates/cel-sandbox/src/relay.rs sandbox_env), not the image's ENV, so the
+# launch must carry what the Dockerfile's ENV does: its PATH directories and the Rust homes.
+test_sandbox_launch_env_carries_the_images_path_and_rust_homes() {
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" rs="$CEL_ROOT/rust/crates/cel-sandbox/src/relay.rs"
+  local imgpath launchpath d
+  imgpath="$(sed -n 's/^ *PATH=\(.*\)$/\1/p' "$df" | head -1)"
+  launchpath="$(grep -A1 '^ *"PATH",' "$rs" | sed -n 's/^ *"\(\/cel\/bin:[^"]*\)",$/\1/p' | head -1)"
+  [ -n "$imgpath" ] && [ -n "$launchpath" ] || { echo "could not read the PATH of the Dockerfile ($imgpath) or of relay.rs ($launchpath)"; return 1; }
+  IFS=: read -ra dirs <<<"$imgpath"
+  for d in "${dirs[@]}"; do
+    case ":$launchpath:" in *":$d:"*) ;; *) echo "the launch PATH lacks $d, which the image has"; return 1 ;; esac
+  done
+  case ":$launchpath:" in *":/usr/local/cargo/bin:"*) ;; *) echo "no cargo on the launch PATH"; return 1 ;; esac
+  grep -q '"RUSTUP_HOME", "/usr/local/rustup"' "$rs" || { echo "the launch does not set RUSTUP_HOME"; return 1; }
+  grep -q '"CARGO_HOME", "/usr/local/cargo"' "$rs" || { echo "the launch does not set CARGO_HOME"; return 1; }
+  grep -q 'RUSTUP_HOME=/usr/local/rustup' "$df" && grep -q 'CARGO_HOME=/usr/local/cargo' "$df" || { echo "the image's Rust homes moved"; return 1; }
+}
