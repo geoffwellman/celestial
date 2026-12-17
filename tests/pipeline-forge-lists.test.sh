@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# A FORGE'S WHOLE OPEN LIST IS READ BY FILE, NEVER AS ONE ARGUMENT (b105). The list is capped at
+# A FORGE'S WHOLE OPEN LIST IS READ ON STDIN, NEVER AS ONE ARGUMENT (b105, b162). The list is capped at
 # 500 rows, not bytes, so about 300 open PRs pass the 128 KiB one argument may be; the readers a
 # recurring job and adopt use (lib/pipeline.sh pipeline_job_heads, pipeline_job_issues) must still
 # answer then. The forge is a stand-in that returns a long list.
