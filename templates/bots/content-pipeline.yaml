@@ -1,0 +1,17 @@
+# Content pipeline bot: drafts content for the owner to read. It posts nothing.
+# It can act outside the box only once the owner names what it may do, in
+# `outside` (for example "post:https://blog.example.invalid/drafts").
+id: content-pipeline
+about: Drafts the day's content from what the products shipped, for the owner to approve.
+enabled: false
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
+watches: {repos: [all]}
+run: {mode: scheduled, cron: "0 8 * * *"}
+may: read
+outside: []
+cap: {per_run_usd: 0.50, per_day_usd: 1.00}
+results: {to: report}
+instructions: |
+  Read what each repo shipped since your last round. Draft short, plain posts
+  about it and put them on the report page for the owner to read. Do not post,
+  send or publish anything anywhere.

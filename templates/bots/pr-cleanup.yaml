@@ -1,0 +1,14 @@
+# PR clean-up bot: finds PRs that are stuck, stale or abandoned.
+id: pr-cleanup
+about: Lists PRs that are stuck, behind, conflicting or abandoned, and why.
+enabled: false
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
+watches: {repos: [all]}
+run: {mode: triggered, on: [pr_updated, main_ci_failed]}
+may: read
+cap: {per_run_usd: 0.25, per_day_usd: 1.00}
+results: {to: report}
+instructions: |
+  Look at the open PRs of the repos you watch. For each that is stuck - no
+  review, red checks, conflicts, or no change for days - say what it waits on
+  and who can move it. Do not comment on, close or change any PR.

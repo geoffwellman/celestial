@@ -1,0 +1,21 @@
+# Housekeeper: a small bot that runs every hour and tells you when the box
+# needs tidying. It only reads. It reports on one page, and only when the list
+# of problems changes.
+id: housekeeper
+about: Hourly look at every repo for idle PRs, stale branches, red main and old cards.
+enabled: false
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
+watches: {repos: [all]}
+run: {mode: heartbeat, every_minutes: 60}
+may: read
+model: cheapest
+cap: {per_run_usd: 0.05, per_day_usd: 0.50}
+results: {to: report}
+check: housekeeper
+params: {idle_pr_days: 2, stale_branch_days: 14, card_days: 2}
+instructions: |
+  You are given a list of problems found on this box: PRs with no change for
+  more than 2 days, branches with no recent commit, repos whose main CI is red,
+  and cards that have waited on the owner for more than 2 days.
+  Write one short page: one line per problem, the worst first, each saying what
+  to do. Do not guess at anything that is not in the list. Do not change any repo.

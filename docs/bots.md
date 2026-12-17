@@ -1,0 +1,70 @@
+# Bots
+
+A bot is a standing agent that is not a step of any product's pipeline: it
+watches repos, products or an app's address, and does small, capped work for
+the owner. (A pipeline's [recurring jobs](pipelines.md#recurring-jobs) stay as
+they are: per product, inside its pipeline file.)
+
+**Status.** What is built so far is the config check, the permission guard, one
+round of a bot (with its caps, memory, stop and change-only reporting), the
+housekeeper's check and the templates. Not built yet: the live runtime that
+starts a bot's session on a schedule, event or heartbeat; the Bots screen on the
+dashboard; `cel bot enable|disable|run|add`. Nothing runs a bot on the box
+today, so no template is on.
+
+## Declaring a bot
+
+One file per bot in the box's bots folder (`~/.local/share/cel/bots/<id>.yaml`,
+or `$CEL_BOTS_DIR`). `cel bot validate` checks it and names each bad field.
+
+```yaml
+id: housekeeper               # the file is housekeeper.yaml
+about: one line
+enabled: false                # only the owner turns it on
+scope: {kind: box, workspace: alpha}         # box | workspace | product (a product bot also names its product)
+watches: {repos: [all]}       # repos, products, urls - at least one
+run: {mode: heartbeat, every_minutes: 60}
+                              # scheduled: {mode: scheduled, cron: "0 7 * * *"}
+                              # triggered: {mode: triggered, on: [pr_opened, pr_updated, main_ci_failed, release, issue_opened, card_answered]}
+may: read                     # read | propose | pr
+outside: []                   # exact actions the owner allows, each <verb>:<target>
+model: cheapest
+cap: {per_run_usd: 0.05, per_day_usd: 0.50}
+results: {to: report}         # report | backlog | card
+instructions: |
+  ...
+```
+
+Any bot can also be run once by hand, whatever its way of running.
+
+## What a bot may do
+
+Enforced by `tools/bots/guard.mjs`, which is all a session is handed:
+
+- `read`: read the repos it watches; write its own report page or one card.
+- `propose`: also add **proposed** backlog items, to its own product, through the lead's route.
+- `pr`: also commit to a branch of its product's repos and open a PR from it. Writing and opening PRs are limited to the repos of the bot's own product (what the launch gives as `product_repos`), whatever it watches; with none given, a bot writes nowhere. `watches` is for reading only. The PR goes through that product's review and landing.
+- No bot lands, merges, approves, ranks or edits a backlog.
+- Nothing outside the box unless the owner listed that exact `verb:target` in `outside`.
+
+## A round
+
+A fresh session each time, with the bot's own `MEMORY.md`, billing its
+workspace's account pool. Every bot names that workspace in `scope.workspace`
+(a box bot too): billing is always to a workspace's own pool. The daily cap is
+counted per UTC day and resets at 00:00 UTC. It stops at its per-run cap. Past its daily cap it
+runs no more that day and says so once. The owner's stop holds against every
+way of running, a run by hand included. A bot reports only when what it found
+changed since its last report; when its findings clear, the report says
+"nothing to report". A bot whose state file cannot be read does not run (and
+the file is left as it is), so a damaged file never clears the owner's stop.
+
+## Templates
+
+`templates/bots/`: docs, research, pr-cleanup, security, live-app-tester,
+content-pipeline and housekeeper. All ship off, read-only and with a small cap.
+`cel bot templates` lists them.
+
+The housekeeper runs every hour, reads every repo, and reports to one page only
+when its list changes: PRs with no change for more than 2 days, branches with no
+commit for more than 14 days, main CI red, and owner cards older than 2 days.

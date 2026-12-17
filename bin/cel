@@ -292,6 +292,13 @@ cel - the celestial plane
                                 call under the new rules: the counts carry
                                 over, or reset on an unsafe miss (the steward
                                 also does this on its next labelling step)
+  cel bot validate [<file>...] [--templates] [--json]
+                                check a standing bot's config (no file: every
+                                bot declared in the bots folder); each problem
+                                names its field and why; exit 1 if any
+  cel bot templates | list [--json]
+                                the bot templates that ship (all off), or the
+                                bots declared on this box (docs/bots.md)
   cel pipeline validate [<product> | <file.yaml>]... [--json]
                                 check a product's pipeline file
                                 (.cel/pipelines/<product>.yaml; no argument:
@@ -771,6 +778,7 @@ case "${1:-help}" in
   team)     shift; . "$CEL_ROOT/lib/team.sh";    cmd_team "$@";;
   backlog)  shift; . "$CEL_ROOT/lib/backlog.sh"; cmd_backlog "$@";;
   talk)     shift; . "$CEL_ROOT/lib/talk.sh"; cmd_talk "$@";;
+  bot)      shift; . "$CEL_ROOT/lib/bot.sh";  cmd_bot "$@";;
   pr)       shift
             case "${1:-}" in
               review|land|approvals) . "$CEL_ROOT/lib/solo.sh"; cmd_solo "$@" ;;
