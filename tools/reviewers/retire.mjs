@@ -1357,12 +1357,14 @@ export function checkoutPreserved(checkout, state) {
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--checkout-preserved') {
     // "NOT CITED" IS A POSITIVE ANSWER. Only a complete scan that does not cite the checkout
-    // prints `clear` on stdout; anything else - cited, the folder not read in full (said on
-    // stderr), or this script failing to run at all (exit 1, 127, killed: nothing on stdout) -
-    // is "kept" to every caller, which compares the output and never the status.
+    // prints `clear` on stdout; a folder not read in full prints `unknown <why>` (gc says it
+    // once); anything else - cited, or this script failing to run at all (exit 1, 127, killed:
+    // nothing on stdout) - is "kept" to every caller, which compares the output, never the status.
     const scan = preservedScan(process.argv[4]);
-    if (!scan.complete) process.stderr.write(`gc: the retirement packets could not be read in full (${scan.reason}); every checkout is kept\n`);
-    if (scan.complete && path.isAbsolute(process.argv[3] ?? '') && !scan.cited.has(process.argv[3])) process.stdout.write('clear\n');
+    if (!scan.complete) {
+      process.stderr.write(`gc: the retirement packets could not be read in full (${scan.reason}); every checkout is kept\n`);
+      process.stdout.write(`unknown ${scan.reason}\n`);
+    } else if (path.isAbsolute(process.argv[3] ?? '') && !scan.cited.has(process.argv[3])) process.stdout.write('clear\n');
   } else if (process.argv[2] === '--checkouts-preserved') {
     // a JSON array of the cited checkouts; an object {"unknown": <why>} when it could not read in full
     const scan = preservedScan(process.argv[3]);

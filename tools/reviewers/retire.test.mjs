@@ -1085,7 +1085,7 @@ test('a folder gc cannot read in full keeps every checkout, and says so', () => 
     const many = JSON.parse(cliOut('--checkouts-preserved', f.state).stdout);
     assert.equal(many.unknown, 'unsafe_preservation_directory');
     const one = cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state);
-    assert.equal(one.stdout.trim(), '', 'a checkout no packet names is not clear when the folder was not read');
+    assert.equal(one.stdout.trim(), 'unknown unsafe_preservation_directory', 'a checkout no packet names is not clear when the folder was not read');
     assert.match(one.stderr, /every checkout is kept/);
     assert.equal(preservedScan(f.state).complete, false);
     fs.chmodSync(f.directory, 0o700);

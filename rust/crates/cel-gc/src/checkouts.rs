@@ -375,13 +375,15 @@ impl Gc {
         }
         let mut preserved = match cited {
             // kept unless the lookup said `clear`, out loud: a status is not trusted (a missing
-            // node, a script that fails to load or throws, a kill all end in a status)
+            // node, a script that fails to load or throws, a kill all end in a status). A lookup
+            // that could not read the packets in full says `unknown <why>`: said once per pass.
             Cited::Fresh => {
-                self.b
-                    .call(&["rex_reviewer_checkout_preserved", d])?
-                    .out
-                    .trim()
-                    != "clear"
+                let out = self.b.call(&["rex_reviewer_checkout_preserved", d])?.out;
+                let out = out.trim();
+                if let Some(why) = out.strip_prefix("unknown ") {
+                    self.rc_unknown(why.to_string());
+                }
+                out != "clear"
             }
             Cited::Pass(c) => {
                 if c.is_none() {
@@ -426,14 +428,20 @@ impl Gc {
             _ => Some("the lookup of the retirement packets failed".to_string()),
         };
         if let Some(why) = why {
-            if self.cited_unknown.is_none() {
-                warn(&format!(
-                    "review checkouts: the retirement packets could not be read in full ({why}) - every checkout that needs them is kept"
-                ));
-            }
-            self.cited_unknown = Some(why);
+            self.rc_unknown(why);
         }
         Ok(set)
+    }
+
+    /// The packets could not be read in full this pass: said once, and every checkout judged
+    /// from them is kept (`rc_holds`).
+    fn rc_unknown(&mut self, why: String) {
+        if self.cited_unknown.is_none() {
+            warn(&format!(
+                "review checkouts: the retirement packets could not be read in full ({why}) - every checkout that needs them is kept"
+            ));
+        }
+        self.cited_unknown = Some(why);
     }
 
     /// `_gc_rc_clone_is_pr`: a private clone is named by its directory

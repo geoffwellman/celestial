@@ -140,17 +140,18 @@ reviewer_count_owner() { # <reviewer alias> <mailbox> <caller's wsdir> -> 0 when
 
 # Deletion veto, fail closed. A prepared packet protects evidence even if close
 # failed; this function never authorizes a close or approves a review round.
-# Exit 0 = KEPT (prints nothing); exit 1 = NOT cited, and only then it prints
-# `clear`. "Not cited" is the one answer retire.mjs must say out loud: node
-# missing, a script that cannot load or throws, a lookup that was killed, a
-# folder of packets it could not read in full - nothing on stdout - all keep
-# the checkout. Callers that cannot rely on the status (a bridge) compare the
-# output with `clear`.
+# Exit 0 = KEPT; exit 1 = NOT cited, and only then it prints `clear`. "Not cited"
+# is the one answer retire.mjs must say out loud: node missing, a script that
+# cannot load or throws, a lookup that was killed - nothing on stdout - all keep
+# the checkout. A folder of packets it could not read in full keeps it too and
+# prints `unknown <why>`, so gc can say so once. Callers that cannot rely on the
+# status (a bridge) compare the output with `clear`.
 rex_reviewer_checkout_preserved() (
   [ $# -eq 1 ] || return 0
   local out
   out="$(node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)" 2>/dev/null)" || out=""
   if [ "$out" = clear ]; then printf 'clear'; return 1; fi
+  case "$out" in "unknown "*) printf '%s' "$out" ;; esac
   return 0
 )
 
