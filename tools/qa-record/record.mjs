@@ -18,7 +18,6 @@
 // process ignores TERM.)
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launchChrome, cdpConnect, sleep } from './chrome.mjs';
 
@@ -167,9 +166,10 @@ const main = async () => {
   const bin = findChrome();
   if (!bin) throw new Stop('setup', 'there is no headless Chrome on this box');
   try {
-    live.scratch = mkdtempSync(join(tmpdir(), 'cel-qa-record-'));
-    // Chrome leaves an org.chromium.Chromium.* folder in TMPDIR even after a clean exit: it goes in this recording's
-    // scratch folder, which is removed with it, rather than in the shared temporary folder.
+    // Chrome's singleton socket lives under TMPDIR (org.chromium.Chromium.*/SingletonSocket), and a unix socket path holds at
+    // most 107 bytes, so a long TMPDIR makes Chrome exit at once. The scratch folder goes under a short root instead
+    // (CEL_QA_SCRATCH, default /tmp), and TMPDIR is set to it, so Chrome's own folders are removed with it.
+    live.scratch = mkdtempSync(join(process.env.CEL_QA_SCRATCH || '/tmp', 'cel-qa-record-'));
     process.env.TMPDIR = live.scratch;
     const launched = await launchChrome(bin, [`--window-size=${cfg.width},${cfg.height}`, '--hide-scrollbars'], { detached: true });
     live.chrome = launched.chrome;

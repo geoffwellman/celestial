@@ -4192,23 +4192,31 @@ test_an_ok_qa_recording_at_the_head_answers_the_ui_floor_and_nothing_else() {
   assert_eq "$(_floor_of "$out" checks-red)" block || { echo "$out"; return 1; }
 }
 
-# THE RECORDING IS READ FROM WHERE THE DASHBOARD WRITES IT: the repo-keyed shots folder (qa-auto-<repo>.shots, written by
-# lib/qa-record.sh), and only for the repo and head it names. The unkeyed folder of the old layout answers nothing.
-test_the_qa_recording_is_read_from_the_repo_keyed_folder_at_the_head() {
+# THE QA STATUS IS READ FROM HOST STATE (_qa_status_file): for this workspace folder, repo and PR, and only for the repo and
+# head it names. The status is written by the recorder alone; the guard keeps agents from writing it.
+test_the_qa_status_is_read_from_host_state_for_the_repo_and_head_it_names() {
+  local d h row st
+  d="$(mktemp -d)"; h=abc123def4567890abc123def4567890abc12345
+  row="$(printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$h")"
+  st="$(XDG_STATE_HOME="$d/state" _qa_status_file "$d" widget 7)"
+  mkdir -p "$(dirname -- "$st")"; printf '%s\n' "$row" > "$st"
+  assert_eq "$(XDG_STATE_HOME="$d/state" _ck_qa_recording "$d" widget 7 "$h")" ok || { rm -rf "$d"; return 1; }
+  assert_eq "$(XDG_STATE_HOME="$d/state" _ck_qa_recording "$d" widget 7 fedcba9876543210fedcba9876543210fedcba98)" "" || { rm -rf "$d"; return 1; }
+  printf '%s\n' "$row" | sed 's/"ok"/"failed"/' > "$st"
+  assert_eq "$(XDG_STATE_HOME="$d/state" _ck_qa_recording "$d" widget 7 "$h")" failed || { rm -rf "$d"; return 1; }
+  printf '%s\n' "$row" | sed 's/widget/gadget/' > "$st"
+  assert_eq "$(XDG_STATE_HOME="$d/state" _ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+# A RECORDING.JSON IN THE SHOTS FOLDER ANSWERS NOTHING: an agent can write that folder, so an ok status there must not lift the
+# ui-no-qa floor on its own UI PR. (Red before the move: the reader read the shots folder and returned ok here.)
+test_a_recording_json_in_the_shots_folder_alone_does_not_lift_the_ui_floor() {
   local d h row
   d="$(mktemp -d)"; h=abc123def4567890abc123def4567890abc12345
   row="$(printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$h")"
   mkdir -p "$d/.cel/reviews/pr-7/qa-auto-widget.shots"
   printf '%s\n' "$row" > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
-  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" ok || { rm -rf "$d"; return 1; }
-  assert_eq "$(_ck_qa_recording "$d" widget 7 fedcba9876543210fedcba9876543210fedcba98)" "" || { rm -rf "$d"; return 1; }
-  printf '%s\n' "$row" | sed 's/"ok"/"failed"/' > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
-  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" failed || { rm -rf "$d"; return 1; }
-  printf '%s\n' "$row" | sed 's/widget/gadget/' > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
-  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
-  rm -rf "$d"
-  d="$(mktemp -d)"; mkdir -p "$d/.cel/reviews/pr-7/qa-auto.shots"
-  printf '%s\n' "$row" > "$d/.cel/reviews/pr-7/qa-auto.shots/recording.json"
-  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
+  assert_eq "$(XDG_STATE_HOME="$d/state" _ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
   rm -rf "$d"
 }

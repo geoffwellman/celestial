@@ -21,9 +21,11 @@ _qa_recorder_ready() {
 
 # The PR 7 folder: the dashboard reads every qa-<focus>.shots folder of a PR, and the repo keeps two repos' folders apart.
 _qa_shots7() { printf '%s' "$T/ws/.cel/reviews/pr-7/qa-auto-widget.shots"; }
+# THE PR 7 STATUS: host state (lib/checkpoint.sh _qa_status_file), where the risk checkpoint reads it, not the shots folder.
+_qa_status7() { _qa_status_file "$T/ws" widget 7; }
 
 # A workspace whose repo has a preview with the given pages (a YAML list, indented), or no preview block at all. The
-# preview's setup writes a line to $T/setup-ran: it runs through the box's build slot (CEL_PREVIEW_SETUP_IN_SLOT).
+# preview's setup writes a line to $T/setup-ran each time a preview starts - one per side, since the base and the head each have a checkout of their own; it runs through the box's build slot (CEL_PREVIEW_SETUP_IN_SLOT).
 _qa_write_ws() { # [pages-yaml | none]
   local pages="${1:-"        - name: home
           path: /
@@ -165,17 +167,17 @@ test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
   out="$(qa_record_pr "$T/ws" widget 7 "$QA_HEAD" 2>&1)" || rc=$?
   shots="$(_qa_shots7)"; h12="${QA_HEAD:0:12}"
   [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; tail -n 20 "$T/ws/.cel/qa-record/widget-pr-7.log" 2>/dev/null; _qa_down; return 1; }
-  for r in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm" "recording.json"; do
+  for r in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm"; do
     [ -s "$shots/$r" ] || { echo "missing $r in $shots: $(ls "$shots" 2>&1 | tr '\n' ' ')"; _qa_down; return 1; }
   done
   if cmp -s "$shots/home-before-$h12.png" "$shots/home-after-$h12.png"; then echo "the before and after shots are the same picture"; _qa_down; return 1; fi
   _qa_video_ok "$shots/home-$h12.webm" || { echo "the video is shorter than a second"; _qa_down; return 1; }
-  assert_eq "$(jq -r .status "$shots/recording.json")" ok || { _qa_down; return 1; }
-  assert_eq "$(jq -r .head "$shots/recording.json")" "$QA_HEAD" || { _qa_down; return 1; }
-  assert_eq "$(jq -r '[.pages[].name] | join(",")' "$shots/recording.json")" home || { _qa_down; return 1; }
+  assert_eq "$(jq -r .status "$(_qa_status7)")" ok || { _qa_down; return 1; }
+  assert_eq "$(jq -r .head "$(_qa_status7)")" "$QA_HEAD" || { _qa_down; return 1; }
+  assert_eq "$(jq -r '[.pages[].name] | join(",")' "$(_qa_status7)")" home || { _qa_down; return 1; }
   assert_contains "$(cat "$T/comments/7")" "QA recording at $h12 (cel): 1 page(s)" || { _qa_down; return 1; }
-  # the preview's setup ran, through the box's build slot
-  assert_eq "$(cat "$T/setup-ran" 2>/dev/null)" ran || { echo "the preview setup did not run"; _qa_down; return 1; }
+  # each side's preview ran its setup once, in its own checkout, through the box's build slot: the base and the head
+  assert_eq "$(cat "$T/setup-ran" 2>/dev/null)" "$(printf 'ran\nran')" || { echo "the preview setup did not run once per side: $(tr '\n' ' ' < "$T/setup-ran" 2>/dev/null)"; _qa_down; return 1; }
   [ -d "$HOME/.local/share/cel/build-slot" ] || { echo "the setup did not go through the build slot"; _qa_down; return 1; }
   # both previews stopped and removed: no record and no worktree left behind
   [ -z "$(ls "$CEL_SERVE_STATE"/*.json "$CEL_SERVE_STATE"/previews/*.json 2>/dev/null)" ] || { echo "a preview record is left: $(ls "$CEL_SERVE_STATE" "$CEL_SERVE_STATE/previews" 2>/dev/null | tr '\n' ' ')"; _qa_down; return 1; }
@@ -193,11 +195,11 @@ test_a_failed_recording_says_so_on_the_pr_with_why() {
   qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
   shots="$(_qa_shots7)"; h12="${QA_HEAD:0:12}"
   [ "$rc" -eq 1 ] || { echo "a failed recording exited $rc, not 1"; cat "$T/out"; _qa_down; return 1; }
-  assert_eq "$(jq -r .status "$shots/recording.json")" failed || { _qa_down; return 1; }
-  assert_contains "$(jq -r .why "$shots/recording.json")" "answered HTTP 404" || { _qa_down; return 1; }
-  assert_eq "$(jq -r .commented "$shots/recording.json")" true || { _qa_down; return 1; }
+  assert_eq "$(jq -r .status "$(_qa_status7)")" failed || { _qa_down; return 1; }
+  assert_contains "$(jq -r .why "$(_qa_status7)")" "answered HTTP 404" || { _qa_down; return 1; }
+  assert_eq "$(jq -r .commented "$(_qa_status7)")" true || { _qa_down; return 1; }
   assert_contains "$(cat "$T/comments/7")" "QA recording at $h12 failed: the before page home answered HTTP 404" || { _qa_down; return 1; }
-  [ -z "$(ls -A "$shots" | grep -v '^recording.json$')" ] || { echo "a failed head keeps visuals"; _qa_down; return 1; }
+  [ -z "$(ls -A "$shots" 2>/dev/null)" ] || { echo "a failed head keeps visuals"; _qa_down; return 1; }
   _qa_down
 }
 
@@ -207,7 +209,7 @@ test_a_ui_pr_in_a_repo_with_no_preview_says_so_on_the_pr() {
   local rc=0
   qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" 1 || { _qa_down; return 1; }
-  assert_contains "$(jq -r .why "$(_qa_shots7)/recording.json")" "no preview declared for widget" || { _qa_down; return 1; }
+  assert_contains "$(jq -r .why "$(_qa_status7)")" "no preview declared for widget" || { _qa_down; return 1; }
   assert_contains "$(cat "$T/comments/7")" "QA recording at ${QA_HEAD:0:12} failed: no preview declared for widget" || { echo "$(cat "$T/comments/7")"; _qa_down; return 1; }
   _qa_down
 }
@@ -241,7 +243,7 @@ test_a_new_head_replaces_the_visuals_of_the_head_before() {
   assert_eq "$rc" 0 || { _qa_down; return 1; }
   [ ! -e "$shots/home-after-$old.png" ] && [ ! -e "$shots/home-$old.webm" ] || { echo "the first head's visuals are still in the folder"; _qa_down; return 1; }
   [ -s "$shots/home-after-$new.png" ] && [ -s "$shots/home-$new.webm" ] || { echo "the new head's visuals are missing"; _qa_down; return 1; }
-  assert_eq "$(jq -r .head "$shots/recording.json")" "$head2" || { _qa_down; return 1; }
+  assert_eq "$(jq -r .head "$(_qa_status7)")" "$head2" || { _qa_down; return 1; }
   _qa_down
 }
 
@@ -291,8 +293,8 @@ test_the_steward_tick_starts_one_recording_for_a_ui_head_and_checks_the_rest() {
   for i in $(seq 1 50); do [ -s "$T/launched" ] && break; sleep 0.2; done
   assert_eq "$(cat "$T/launched" 2>/dev/null)" "qa record widget#7 --workspace alpha --head $QA_HEAD" || { _qa_down; return 1; }
   # with PR 7 recorded at its head, the next tick launches nothing and marks the UI-free PR 8 checked
-  mkdir -p "$(_qa_shots7)"
-  printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$QA_HEAD" > "$(_qa_shots7)/recording.json"
+  mkdir -p "$(dirname -- "$(_qa_status7)")"
+  printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$QA_HEAD" > "$(_qa_status7)"
   rm -f "$T/launched"
   CEL_QA_RECORD_BIN="$T/record-bin" qa_record_tick
   sleep 1
@@ -302,13 +304,19 @@ test_the_steward_tick_starts_one_recording_for_a_ui_head_and_checks_the_rest() {
 }
 
 # A RECORDER KILLED MID-CAPTURE LEAVES NOTHING BEHIND: no Chrome still running on its profile, no profile or scratch folder
-# left, and the box's recording lock free. A Chrome that kept the lock's descriptor would hold the lock for every later
-# PR; lib/qa-record.sh's _qa_capture closes the descriptor for the recorder, and tools/qa-record/record.mjs stops Chrome
-# and removes its folders on TERM.
+# left, and the box's recording lock free. A Chrome that kept the lock's descriptor would hold the lock for every later PR;
+# lib/qa-record.sh's _qa_capture closes the descriptor for the recorder, and tools/qa-record/record.mjs stops Chrome and
+# removes its folders on TERM. The runner sets -e, so each command that may fail says so (|| true, or a test in if): a
+# failed check is then named, never a silent end of the test.
+_qa_killed_down() { # <folder> <server pid>: this test's own server, Chrome and folder, whatever the checks said
+  [ -z "$2" ] || kill "$2" 2>/dev/null || true
+  pkill -KILL -f -- "$1/tmp/" 2>/dev/null || true
+  rm -rf -- "$1"
+}
 test_a_recorder_killed_mid_capture_leaves_no_chrome_profile_or_lock() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
-  local W port srv cfg cap i rc=0
-  W="$(mktemp -d)"; mkdir -p "$W/tmp" "$W/shots"
+  local W port srv cfg cap i p rc=0 holders=""
+  W="$(mktemp -d /tmp/cel-qa-kill.XXXXXX)"; mkdir -p "$W/tmp" "$W/shots"
   printf '<!doctype html><title>fixture</title><h1>fixture</h1><p>some text</p>\n' > "$W/index.html"
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
   (cd "$W" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) &
@@ -318,25 +326,37 @@ test_a_recorder_killed_mid_capture_leaves_no_chrome_profile_or_lock() {
   jq -n --arg shots "$W/shots" --arg url "http://127.0.0.1:$port/index.html" \
     '{shots: $shots, tag: "abcdef012345", seconds: 30, width: 1280, height: 800, pages: [{name: "home", before: null, after: $url}]}' > "$cfg"
   exec 9>>"$W/qa-record.lock"
-  flock -n 9 || { echo "the test could not take its own lock"; kill "$srv"; rm -rf "$W"; return 1; }
-  TMPDIR="$W/tmp" _qa_capture "$cfg" "$W/log" >/dev/null 2>&1 &
+  if ! flock -n 9; then echo "the test could not take its own lock"; _qa_killed_down "$W" "$srv"; return 1; fi
+  CEL_QA_SCRATCH="$W/tmp" _qa_capture "$cfg" "$W/log" >/dev/null 2>&1 &
   cap=$!
-  for i in $(seq 1 150); do find "$W/tmp" -mindepth 2 -name 'cel-chrome-*' 2>/dev/null | grep -q . && break; sleep 0.2; done
-  find "$W/tmp" -mindepth 2 -name 'cel-chrome-*' 2>/dev/null | grep -q . || { echo "Chrome never started on the fixture"; rc=1; }
+  for i in $(seq 1 150); do find "$W/tmp" -mindepth 2 -name DevToolsActivePort 2>/dev/null | grep -q . && break; sleep 0.2; done
+  find "$W/tmp" -mindepth 2 -name DevToolsActivePort 2>/dev/null | grep -q . || { echo "Chrome never opened its debugging port on the fixture"; rc=1; }
   sleep 3
-  holders="$(for p in $(pgrep -f -- "$W/tmp/"; pgrep -f -- "$cfg"); do ls -l "/proc/$p/fd" 2>/dev/null | grep -q qa-record.lock && echo "$p"; done)"
-  [ -z "$holders" ] || { echo "recorder processes hold the box's recording lock: $holders"; rc=1; }
-  pkill -TERM -f "$cfg" 2>/dev/null
-  wait "$cap" 2>/dev/null
+  for p in $(pgrep -f -- "$W/tmp/"; pgrep -f -- "$cfg"); do
+    if ls -l "/proc/$p/fd" 2>/dev/null | grep -q qa-record.lock; then holders="$holders $p"; fi
+  done
+  [ -z "$holders" ] || { echo "recorder processes hold the box's recording lock:$holders"; rc=1; }
+  pkill -TERM -f -- "$cfg" 2>/dev/null || true
+  wait "$cap" 2>/dev/null || true
   exec 9>&-
   for i in $(seq 1 50); do pgrep -f -- "$W/tmp/" >/dev/null || break; sleep 0.2; done
   if pgrep -f -- "$W/tmp/" >/dev/null; then
     echo "Chrome still runs in the recorder's folder after it was killed: $(pgrep -af -- "$W/tmp/" | head -c 200)"; rc=1
   fi
   if [ -n "$(ls -A "$W/tmp")" ]; then echo "left after the kill: $(ls -A "$W/tmp" | tr '\n' ' ')"; rc=1; fi
-  ( exec 8>>"$W/qa-record.lock"; flock -n 8 ) || { echo "the box's recording lock is still held after the kill"; rc=1; }
-  pkill -KILL -f -- "$W/tmp/" 2>/dev/null
-  kill "$srv" 2>/dev/null
-  rm -rf "$W"
+  if ! ( exec 8>>"$W/qa-record.lock"; flock -n 8 ); then echo "the box's recording lock is still held after the kill"; rc=1; fi
+  _qa_killed_down "$W" "$srv"
   return "$rc"
+}
+
+# THE QA STATUS IS HOST STATE: an agent's shell command naming its folder, or an edit under it, is refused (the recorder is
+# the only writer); the recording command itself is not. lib/guard.sh _guard_cmd_reaches_qa_state, _guard_qa_state_path.
+test_the_guard_refuses_an_agent_the_qa_status_folder_and_nothing_else() {
+  local out
+  out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "printf '{\"status\":\"ok\"}' > $XDG_STATE_HOME/cel/qa-record/x/widget-pr-7.json")"
+  assert_contains "$out" "the QA recording's status" || return 1
+  out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify_path solo "$XDG_STATE_HOME/cel/qa-record/x/widget-pr-7.json")"
+  assert_contains "$out" "deny" || return 1
+  out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "cel qa record widget#7")"
+  assert_eq "$out" allow || return 1
 }

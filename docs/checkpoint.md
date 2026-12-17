@@ -640,7 +640,7 @@ score can raise a call above its floors but never lower one below them.
 | Shipping | `ship-tests`: tests removed, skipped or weakened | ask | the test scanner (below) |
 | Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts, agent image recipes (`.cel/images/`) and the setup scripts every agent image is built with (`docker/image-tools/`) |
 | Shipping | `ship-flags`: flag defaults, schedules, rate limits | +15 | flag, cron and rate-limit paths |
-| Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head, and no ok QA recording of the head (`cel qa record`, `<ws>/.cel/reviews/pr-<n>/qa-auto-<repo>.shots/recording.json`, docs in `lib/qa-record.sh`); a failed recording does not answer it |
+| Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head, and no ok QA recording of the head (`cel qa record`; its status in `${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/`, written by the recorder alone, docs in `lib/qa-record.sh`); a failed recording does not answer it |
 | Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 2 MiB on the land path (`CEL_CHECKPOINT_LAND_MAX_DIFF`), 16 MiB for `cel checkpoint record` (`CEL_CHECKPOINT_MAX_DIFF`) |
 
 Test files are not read for content cases (the test scanner reads them), and

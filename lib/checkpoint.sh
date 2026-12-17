@@ -73,11 +73,16 @@ _ck_timed() { # <function> <args...>
   timeout -k 2 "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" bash -c '. "$CEL_ROOT/lib/solo.sh" && "$@"' ck-forge "$@"
 }
 
-# The QA recording of <repo>#<pr> at <head>, as lib/qa-record.sh writes it: "ok" or "failed" when the PR's
-# <ws>/.cel/reviews/pr-<n>/qa-auto-<repo>.shots/recording.json names this repo and head, else nothing.
+# THE QA RECORDING'S STATUS of <repo>#<pr>: one file per workspace folder, repo and PR, in host state. lib/qa-record.sh
+# writes it, and the guard keeps agents from writing it (_guard_qa_state_path), so no agent can lift the ui-no-qa floor on
+# its own UI PR. The visuals stay in the PR's shots folder and answer nothing.
+_qa_status_file() { # <wsdir> <repo> <pr> -> the status file
+  printf '%s/cel/qa-record/%s/%s-pr-%s.json' "${XDG_STATE_HOME:-$HOME/.local/state}" "$(printf '%s' "$1" | sha256sum | cut -c1-16)" "$2" "$3"
+}
+# "ok" or "failed" when the status names this repo and head, else nothing.
 _ck_qa_recording() { # <wsdir> <repo> <pr> <head>
   jq -r --arg h "$4" --arg r "$2" 'if (.head // "") == $h and (.repo // "") == $r and (.status == "ok" or .status == "failed") then .status else empty end' \
-    "$1/.cel/reviews/pr-$3/qa-auto-$2.shots/recording.json" 2>/dev/null
+    "$(_qa_status_file "$1" "$2" "$3")" 2>/dev/null
 }
 
 # THE FACTS THE CALL NEEDS FROM THE FORGE, by the rules `cel pr land` applies

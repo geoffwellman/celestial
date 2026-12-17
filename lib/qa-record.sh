@@ -7,7 +7,8 @@
 #   <ws>/.cel/reviews/pr-<n>/qa-auto-<repo>.shots/<page>-before-<head12>.png
 #                                                 <page>-after-<head12>.png
 #                                                 <page>-<head12>.webm
-#                                                 recording.json   head, base, pages, status ok|failed, why, commented
+#   host state ${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/ (_qa_status_file): the status (head, base, pages, status
+#   ok|failed, why, commented), which the risk checkpoint reads; no agent may write it
 #
 # (the dashboard reads every qa-<focus>.shots folder of a PR, so the repo in the name keeps two repos' PRs apart.)
 #
@@ -57,7 +58,6 @@ _QA_VIEW_H=800
 
 _qa_dir()          { printf '%s/.cel/qa-record' "$1"; }                                          # <wsdir>
 _qa_shots()        { printf '%s/.cel/reviews/pr-%s/qa-auto-%s.shots' "$1" "$3" "$2"; }           # <wsdir> <repo> <pr>
-_qa_record_file()  { printf '%s/recording.json' "$(_qa_shots "$1" "$2" "$3")"; }                  # <wsdir> <repo> <pr>
 _qa_checked_file() { printf '%s/%s-pr-%s.checked' "$(_qa_dir "$1")" "$2" "$3"; }                 # <wsdir> <repo> <pr>
 _qa_log_file()     { printf '%s/%s-pr-%s.log' "$(_qa_dir "$1")" "$2" "$3"; }                     # <wsdir> <repo> <pr>
 # the running marker: "<head> <pid>" while this PR's recording of that head runs; removed when the recording ends
@@ -87,37 +87,36 @@ _qa_say() { # <wsdir> <repo> <pr> <body>
     if forge_pr_comment "$1" "$2" "$3" "$4" >/dev/null 2>&1; then printf true; return 0; fi
     sleep 3
   done
-  c_warn "qa record: could not comment on $2#$3 - its outcome is in the recording's recording.json" >&2
+  c_warn "qa record: could not comment on $2#$3 - its outcome is in $(_qa_status_file "$1" "$2" "$3")" >&2
   printf false
 }
 
-# recording.json, whole and atomic: a reader never sees half of it.
-_qa_write_record() { # <shots> <json>
-  local tmp
-  tmp="$(mktemp -- "$1/.recording.XXXXXX")" && printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$1/recording.json" \
+# The status, whole and atomic: a reader never sees half of it. It is host state (_qa_status_file), written under umask 077.
+_qa_write_record() { # <wsdir> <repo> <pr> <json>
+  local f tmp
+  f="$(_qa_status_file "$1" "$2" "$3")"
+  (umask 077 && mkdir -p -- "${f%/*}") || return 1
+  tmp="$(mktemp -- "${f%/*}/.status.XXXXXX")" && printf '%s\n' "$4" > "$tmp" && mv -f -- "$tmp" "$f" \
     || { rm -f -- "$tmp"; return 1; }
 }
 
-# The folder keeps the visuals of one head: those of <keep-head12>, or none when it is empty. recording.json stays.
+# The folder keeps the visuals of one head: those of <keep-head12>, or none when it is empty.
 _qa_clear_visuals() { # <shots> [keep-head12]
   local f base
   for f in "$1"/*; do
     [ -f "$f" ] || continue
     base="${f##*/}"
-    [ "$base" = recording.json ] && continue
     if [ -n "${2:-}" ] && [[ "$base" == *-"$2".* ]]; then continue; fi
     rm -f -- "$f"
   done
 }
 
-# A failed recording: said on the PR with why, the folder left with no visuals for the head, recording.json written.
+# A failed recording: said on the PR with why, the visuals of the head removed, the status written.
 _qa_fail() { # <wsdir> <repo> <pr> <head> <stage> <why> -> 1
-  local wsdir="$1" repo="$2" pr="$3" head="$4" stage="$5" why="$6" shots commented
-  shots="$(_qa_shots "$wsdir" "$repo" "$pr")"
-  (umask 077 && mkdir -p -- "$shots") || { c_err "qa record: cannot make $shots" >&2; return 1; }
-  _qa_clear_visuals "$shots"
+  local wsdir="$1" repo="$2" pr="$3" head="$4" stage="$5" why="$6" commented
+  _qa_clear_visuals "$(_qa_shots "$wsdir" "$repo" "$pr")"
   commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at ${head:0:12} failed: $why. No shots or video are kept for this head.")"
-  _qa_write_record "$shots" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg stage "$stage" \
+  _qa_write_record "$wsdir" "$repo" "$pr" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg stage "$stage" \
     --arg why "$why" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
     '{repo: $repo, pr: $pr, head: $head, status: "failed", stage: $stage, why: $why, at: $at, commented: $commented}')" || true
   c_err "qa record: $repo#$pr at ${head:0:12} failed - $why" >&2
@@ -182,9 +181,10 @@ qa_record_pr() { # <wsdir> <repo> <pr> [expected-head]
   [[ "$pr" =~ ^[0-9]+$ ]] || { c_err "qa record: $pr is not a PR number" >&2; return 2; }
   mkdir -p -- "$(_qa_dir "$wsdir")" "$(dirname -- "$(_qa_lock_file)")" || return 2
   exec 9>>"$(_qa_lock_file)" || return 2
-  flock -n 9 || { c_warn "qa record: another QA recording is running - $repo#$pr waits for a later tick" >&2; return 2; }
+  flock -n 9 || { exec 9>&-; c_warn "qa record: another QA recording is running - $repo#$pr waits for a later tick" >&2; return 2; }
   _qa_record_body "$wsdir" "$repo" "$pr" "${4:-}" || rc=$?
   rm -f -- "$(_qa_running_file "$wsdir" "$repo" "$pr")"
+  exec 9>&-
   return "$rc"
 }
 
@@ -273,10 +273,10 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
   n="$(jq '.pages | length' <<<"$json")"
   _qa_clear_visuals "$shots" "$tag"
   commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something - a before and an after shot of each, and a ${secs} s video of each after. Pages loaded; nobody judged them. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
-  _qa_write_record "$shots" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$mb" \
+  _qa_write_record "$wsdir" "$repo" "$pr" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$mb" \
     --argjson pages "$(jq '.pages' <<<"$json")" --argjson secs "$secs" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
     '{repo: $repo, pr: $pr, head: $head, base: $base, status: "ok", pages: $pages, seconds: $secs, at: $at, commented: $commented}')" \
-    || { c_err "qa record: could not write $shots/recording.json" >&2; return 1; }
+    || { c_err "qa record: could not write the QA status of $repo#$pr" >&2; return 1; }
   c_ok "qa record: $repo#$pr at $tag recorded - $n page(s) in $shots"
 }
 
@@ -299,7 +299,7 @@ qa_wait_for_recording() { # <wsdir> <repo> <pr> <head>
     fi
     sleep 5; waited=$((waited + 5))
   done
-  st="$(jq -r --arg h "$4" 'if .head == $h then .status else "none" end' "$(_qa_record_file "$1" "$2" "$3")" 2>/dev/null)" || st=none
+  st="$(jq -r --arg h "$4" 'if .head == $h then .status else "none" end' "$(_qa_status_file "$1" "$2" "$3")" 2>/dev/null)" || st=none
   c_ok "land: the QA recording of ${4:0:12} finished after ${waited}s - ${st}"
 }
 
@@ -342,7 +342,7 @@ qa_record_tick() {
         [ -n "$pr" ] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || continue
         [ "$draft" = false ] || continue
         [ "$(cat -- "$(_qa_checked_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$head" ] || continue
-        [ "$(jq -r '(.repo // "") + " " + (.head // "")' "$(_qa_record_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$repo $head" ] || continue
+        [ "$(jq -r '(.repo // "") + " " + (.head // "")' "$(_qa_status_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$repo $head" ] || continue
         _qa_free || return 0
         ui="$(_qa_ui_files "$wsdir" "$repo" "$pr")" || continue
         if [ -z "$ui" ]; then _qa_mark_checked "$wsdir" "$repo" "$pr" "$head"; continue; fi
