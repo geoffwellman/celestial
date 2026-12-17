@@ -645,6 +645,46 @@ YAML
   [ ! -e "$keyfile" ] || { echo "the step key outlived its step"; return 1; }
 }
 
+# THE HANDOVER A STEP PROMPT GIVES, RUN AS IT IS WRITTEN: the command line the agent's task gives (cel inbox send <product>-orch,
+# its message first, then --fp with the condition key and the step's own key) runs in the agent's shell, with the built runtime
+# and this test's scratch inbox. The mail lands with that fp, and the engine takes it: the step returns its fields.
+test_pipeline_steps_the_handover_command_a_step_prompt_gives_runs_as_written_and_lands() {
+  rt_fixture_install || return 1
+  WS="$(mktemp -d)"
+  trap 'rm -rf "$WS"' EXIT
+  export CEL_INBOX_DIR="$WS/inbox"
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/demo.jsonl"
+  printf 'name: demo\nrepos:\n  - name: widget\n' >"$WS/workspace.yaml"
+  _ps_run "$(cat <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: plan
+    kind: agent
+    lifespan: long-lived
+    owner: product-agent
+    takes: { request: text }
+    returns: { task: text }
+YAML
+)" "$WS" || return 1
+  local out key line landed fp="pipeline:widget:$_PS_ID:plan:1"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "started plan (round 1): gave widget-orch its step key and mailed it its task" || return 1
+  key="$(cat "$XDG_DATA_HOME/cel/step-keys/demo/widget/$_PS_ID/plan.1" 2>/dev/null)"
+  [ "${#key}" = 32 ] || { echo "no step key kept for plan"; return 1; }
+  line="$(_ps_mail 'select(.to == "widget-orch" and .from == "steward") | .message' demo | jq -r '.[0]' \
+    | sed -n 's/^  \(cel inbox send widget-orch .*\)$/\1/p')"
+  [ -n "$line" ] || { echo "the task gives no handover command"; return 1; }
+  # the agent's shell runs the line as it is written: the built cel on its PATH, this workspace, its own mailbox
+  out="$(cd "$WS" && env CEL_ROLE=orchestrator CEL_INBOX_ME=widget-orch PATH="$CEL_ROOT/bin:$PATH" /bin/bash -c "$line" 2>&1)" \
+    || { echo "the handover command was refused: $out"; return 1; }
+  landed="$(_ps_mail "select(.to == \"widget-orch\" and .fp == \"$fp:$key\")" demo)"
+  assert_eq "$(jq length <<<"$landed")" 1 || { echo "the handover did not land with its fp: $landed"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "plan returned its fields" || return 1
+}
+
 # A ONE-TIME AGENT'S LAUNCH NEVER HOLDS THE TICK: `cel agent start` runs
 # detached, so a tick with a launch that sleeps is back at once, well inside
 # its 20s, and a later tick picks up the launched agent. WHEN ITS STEP ENDS
