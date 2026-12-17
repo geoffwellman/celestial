@@ -33,7 +33,13 @@ const closeBody = (code, reason) => {
   return body;
 };
 
-export const accept = (req, socket, head, { maxBytes = 1 << 20 } = {}) => {
+// maxQueued: bytes waiting to be written to a client that is not reading; past
+// it the connection is closed (1013) and destroyed. A close is a half-close
+// only, so the socket is destroyed after CLOSE_GRACE_MS if the client holds it
+// open, and a connection that says nothing for IDLE_MS is destroyed.
+const CLOSE_GRACE_MS = 3000;
+const IDLE_MS = 300000;
+export const accept = (req, socket, head, { maxBytes = 1 << 20, maxQueued = 4 << 20 } = {}) => {
   const key = req.headers['sec-websocket-key'];
   if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || !key) {
     socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
@@ -53,14 +59,24 @@ export const accept = (req, socket, head, { maxBytes = 1 << 20 } = {}) => {
   const done = (code, reason) => {
     if (!conn.open) return;
     conn.open = false;
+    buf = Buffer.alloc(0);
+    text = [];
     if (conn.onclose) conn.onclose(code, reason);
   };
-  conn.send = (s) => { if (conn.open) socket.write(frame(1, Buffer.from(String(s)))); };
+  const write = (data) => {
+    if (!conn.open) return;
+    if (socket.writableLength > maxQueued) { conn.close(1013, 'client is not reading'); socket.destroy(); return; }
+    socket.write(data);
+  };
+  conn.send = (s) => write(frame(1, Buffer.from(String(s))));
   conn.close = (code = 1000, reason = '') => {
     if (!conn.open) return;
     socket.end(frame(8, closeBody(code, reason)));
+    // a client that holds TCP open after a close does not keep the socket
+    setTimeout(() => socket.destroy(), CLOSE_GRACE_MS).unref();
     done(code, reason);
   };
+  socket.setTimeout(IDLE_MS, () => { conn.close(1001, 'idle'); socket.destroy(); });
   const drain = () => {
     for (;;) {
       if (!conn.open || buf.length < 2) return;
@@ -87,7 +103,7 @@ export const accept = (req, socket, head, { maxBytes = 1 << 20 } = {}) => {
         done(code, data.subarray(2).toString());
         return;
       }
-      if (op === 9) { socket.write(frame(10, data)); continue; }
+      if (op === 9) { write(frame(10, data)); continue; }
       if (op === 10) continue;
       if (op === 2) return conn.close(1003, 'text only');
       if (op === 1 || op === 0) {

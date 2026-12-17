@@ -300,7 +300,9 @@ import { accept } from '$CEL_ROOT/tools/dash/ws-lite.mjs';
 const nonce = Buffer.from('the sample nonce').toString('base64');
 const masked = (op, payload, fin = true) => {
   const p = Buffer.from(payload); const mask = Buffer.from([1, 2, 3, 4]);
-  const head = p.length < 126 ? Buffer.from([(fin ? 128 : 0) | op, 128 | p.length]) : Buffer.from([(fin ? 128 : 0) | op, 128 | 126, p.length >> 8, p.length & 255]);
+  const b0 = (fin ? 128 : 0) | op;
+  const head = p.length < 126 ? Buffer.from([b0, 128 | p.length]) : p.length < 65536 ? Buffer.from([b0, 128 | 126, p.length >> 8, p.length & 255]) : Buffer.concat([Buffer.from([b0, 128 | 127]), Buffer.alloc(8)]);
+  if (p.length >= 65536) head.writeBigUInt64BE(BigInt(p.length), 2);
   return Buffer.concat([head, mask, Buffer.from(p.map((x, i) => x ^ mask[i & 3]))]);
 };
 const trial = (frames, onmsg) => new Promise((resolve) => {
@@ -325,6 +327,41 @@ out.afterClose = await trial([masked(1, 'one'), masked(1, 'two'), masked(1, 'thr
 out.bigPing = await trial([masked(9, 'x'.repeat(126))]);
 out.okPing = await trial([masked(9, 'x'.repeat(125)), masked(1, 'hi')]);
 out.orphan = await trial([masked(0, 'tail')]);
+out.hugePing = await trial([masked(9, 'x'.repeat(400000))]);
+// a client that sends a bad frame and then holds the connection open: the server destroys its socket
+out.holdOpen = await new Promise((resolve) => {
+  const srv = createServer();
+  const r = { closed: null, destroyed: false };
+  srv.on('upgrade', (req, sock, head) => { const c = accept(req, sock, head); c.onclose = (code) => { r.closed = code; }; sock.on('close', () => { r.destroyed = true; resolve(r); }); });
+  srv.listen(0, '127.0.0.1', () => {
+    const s = connect({ port: srv.address().port, host: '127.0.0.1', allowHalfOpen: true }, () => {
+      s.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Version: 13\\r\\nSec-WebSocket-Key: ' + nonce + '\\r\\n\\r\\n');
+      setTimeout(() => s.write(masked(9, 'x'.repeat(200))), 50);
+    });
+    s.on('data', () => {}); s.on('error', () => {});
+    setTimeout(() => { srv.close(); resolve(r); }, 8000).unref();
+  });
+});
+// a client that stops reading: what is queued for it is capped, then it is closed and destroyed
+out.slowReader = await new Promise((resolve) => {
+  const srv = createServer();
+  const r = { closed: null, queuedPastCap: null, destroyed: false };
+  srv.on('upgrade', (req, sock, head) => {
+    const c = accept(req, sock, head, { maxQueued: 1000000 });
+    c.onclose = (code) => { r.closed = code; };
+    sock.on('close', () => { r.destroyed = true; r.queuedPastCap = sock.writableLength > 3000000; resolve(r); });
+    const chunk = 'y'.repeat(100000);
+    for (let i = 0; i < 2000 && c.open; i++) c.send(chunk);
+  });
+  srv.listen(0, '127.0.0.1', () => {
+    const s = connect(srv.address().port, '127.0.0.1', () => {
+      s.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Version: 13\\r\\nSec-WebSocket-Key: ' + nonce + '\\r\\n\\r\\n');
+      s.pause();
+    });
+    s.on('error', () => {});
+    setTimeout(() => { srv.close(); resolve(r); }, 8000).unref();
+  });
+});
 console.log(JSON.stringify(out));
 process.exit(0);
 JS
@@ -333,4 +370,7 @@ JS
   assert_eq "$(jq -c '.bigPing' <<<"$out")" '{"messages":0,"close":1002}'
   assert_eq "$(jq -c '.okPing.messages' <<<"$out")" '1'
   assert_eq "$(jq -c '.orphan' <<<"$out")" '{"messages":0,"close":1002}'
+  assert_eq "$(jq -c '.hugePing' <<<"$out")" '{"messages":0,"close":1002}'
+  assert_eq "$(jq -c '.holdOpen' <<<"$out")" '{"closed":1002,"destroyed":true}'
+  assert_eq "$(jq -c '.slowReader' <<<"$out")" '{"closed":1013,"queuedPastCap":false,"destroyed":true}'
 }
