@@ -24,6 +24,7 @@ const KEYWORDS: Record<string, string[]> = {
   "/inbox": ["inbox", "decisions", "needs you"],
   "/risk": ["risk checkpoint", "checkpoint"],
   "/settings": ["settings", "preferences", "config", "configure", "options"],
+  "/subagents": ["subagents", "models", "task classes", "tokens"],
 }
 
 // THE ORDER OF THE RESULTS: the groups keep their order whatever matches best (pages, actions,

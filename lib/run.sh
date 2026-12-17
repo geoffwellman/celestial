@@ -183,18 +183,44 @@ _run_retry_overlay_args() { # <runtime> <role>
 _run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> <overflow> <where> <dry 0|1> [sandboxed 1]
   local rt="$1" agent="$2" ws="$3" model="$4" want="$5" over="$6" where="$7" dry="$8" sandboxed="${9:-}"
   [ "$rt" = omp ] || return 0
-  gateway_pools_applied || return 0
+  # THE TASK CLASSES (cel subagents): the box's `subagents:` models for this workspace, each written
+  # into the omp role that class maps to. They take the place of the box's own value for that role.
+  declare -F subagent_models_for >/dev/null || . "${BASH_SOURCE[0]%/*}/subagents.sh"
+  local classes class cmodel crole; classes="$(subagent_models_for "$ws")"
+  local applied=0; gateway_pools_applied && applied=1
+  if [ "$applied" = 0 ]; then
+    # Before pools apply only the owner's class models are written, on omp's own route; with none
+    # set, nothing is written and the launch line is the one it was before.
+    [ "$(jq length <<<"$classes")" -gt 0 ] || return 0
+    if [ -n "$sandboxed" ]; then
+      printf "cel agent start --sandbox: the subagent models (%s) are not carried into a sandbox before gateway pools apply; subagents use the runtime's own models\n" "$(jq -r 'keys_unsorted | join(", ")' <<<"$classes")" >&2
+      return 0
+    fi
+  fi
   # An omp agent's subagent roles are not carried into a sandbox: a sandbox has no
   # omp provider for a pool, and its model token names only --sandbox-models.
   [ -z "$sandboxed" ] || die "cel agent start --sandbox: $agent is an omp agent with pools applied, and its subagents' pool roles cannot be carried into a sandbox yet - nothing was made"
-  gateway_pool_for "$ws" "$model" "$want" "$over" "$where" \
-    || die "cel agent start: the subagents of $agent need a pool: $GATEWAY_POOL_VETO - nothing was launched"
-  local pool="$GATEWAY_POOL" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp models claude=() pair
-  if [ -f "$box" ]; then
+  local pool="" box="$(gateway_omp_dir)/config.yml" map="{}" role value base suffix bare roles="" file tmp models claude=() pair
+  if [ "$applied" = 1 ]; then
+    gateway_pool_for "$ws" "$model" "$want" "$over" "$where" \
+      || die "cel agent start: the subagents of $agent need a pool: $GATEWAY_POOL_VETO - nothing was launched"
+    pool="$GATEWAY_POOL"
+  else
+    pool=omp
+  fi
+  if [ "$applied" = 1 ] && [ -f "$box" ]; then
     map="$(yq -c '.modelRoles // {}' "$box" 2>/dev/null)" \
       && jq -e 'type == "object" and all(.[]; type == "string")' <<<"$map" >/dev/null \
       || die "cel agent start: $box: modelRoles must map each role to a model - nothing was launched"
   fi
+  # Before apply the box's own roles are left alone: only the class models are written.
+  [ "$applied" = 1 ] || map="{}"
+  # a class model replaces the box's value for the role it maps to
+  while IFS=$'\t' read -r class cmodel; do
+    [ -n "$class" ] || continue
+    crole="$(subagent_omp_role "$class")" || continue
+    map="$(jq -c --arg r "$crole" --arg v "$cmodel" '. + {($r): $v}' <<<"$map")"
+  done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$classes")
   [ "$(jq length <<<"$map")" -gt 0 ] || return 0
   # Only the Claude roles are pool-served: omp deep-merges the overlay, so a role
   # it does not name (the Codex ones) keeps the box's own model, unchanged.
@@ -206,12 +232,13 @@ _run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> 
   [ "${#claude[@]}" -gt 0 ] || return 0
   # Every Claude role the overlay names must be one the pool serves: a missing
   # one is refused here by name, not at the subagent's first call.
-  models="$(_gateway_models_json_raw)" || die "cel agent start: the subagent roles of $agent: the gateway's models could not be read - nothing was launched"
+  models="$(_gateway_models_json_raw)" || { [ "$applied" = 0 ] && models='{"data":[]}' || die "cel agent start: the subagent roles of $agent: the gateway's models could not be read - nothing was launched"; }
   for pair in "${claude[@]}"; do
     IFS=$'\t' read -r role value <<<"$pair"
     base="${value%%:*}"; suffix=""
     [ "$base" = "$value" ] || suffix=":${value#*:}"
     bare="$(gateway_model_bare_id "$base")"
+    [ "$applied" = 1 ] || { value="$GATEWAY_OMP_PROVIDER/omp/$bare$suffix"; roles+="  $role: $(jq -Rn --arg v "$value" '$v')"$'\n'; continue; }
     jq -e --arg m "$pool/$bare" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
       || die "cel agent start: the subagent role $role of $agent is $pool/$bare, which the gateway does not serve in pool $pool (cel gateway status) - nothing was launched"
     value="$GATEWAY_OMP_PROVIDER/$pool/$bare$suffix"
@@ -3417,6 +3444,14 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
     ANTHROPIC_DEFAULT_FABLE_MODEL: ($p + "claude-fable-5"),
     ANTHROPIC_CUSTOM_HEADERS: ("x-session-id: " + $s)}')" \
     || die "cel agent start: could not build claude's gateway env - nothing was launched"
+  # THE TASK CLASSES (cel subagents) in Claude Code's own subagent settings, in this route's pool: the routine class is
+  # what its subagents run on, and scouting is the model its search subagent (the haiku alias) uses.
+  declare -F subagent_models_for >/dev/null || . "${BASH_SOURCE[0]%/*}/subagents.sh"
+  local classes bare_id; classes="$(subagent_models_for "${PROFILE_POOL_WS:-$(ws_name "${wsdir:-}" 2>/dev/null)}")"
+  bare_id="$(jq -r '.routine // empty' <<<"$classes")"
+  [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {CLAUDE_CODE_SUBAGENT_MODEL: $v}' <<<"$env_json")"
+  bare_id="$(jq -r '.scout // empty' <<<"$classes")"
+  [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {ANTHROPIC_DEFAULT_HAIKU_MODEL: $v}' <<<"$env_json")"
   AGENT_ARGS[$((at + 1))]="$(jq -c --argjson e "$env_json" '. + {env: $e}' <<<"${AGENT_ARGS[$((at + 1))]}")" \
     || die "cel agent start: claude's settings are not JSON - nothing was launched"
 }

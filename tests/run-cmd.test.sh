@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/run.sh"
+source "$CEL_ROOT/lib/subagents.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # a lane's first turn reads its mail through `cel inbox` (Rust)
 
@@ -4798,4 +4799,293 @@ test_skills_view_a_one_time_steps_solo_worker_is_its_products_view() {
     || { echo "$out"; _ws_gateway_clean; return 1; }
   _skv_only "$out" "$T/.cel/products/bundle/launch-skills" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
+}
+# --- subagent task classes (cel subagents, b92) ------------------------------
+# The box config's `subagents:` section names a model per task class, as a box
+# default and per-workspace overrides (<workspace>.<class>). Every omp launch
+# writes them into its modelRoles overlay, and every Claude Code launch into its
+# subagent env, in the launch's pool; Pi subagents use their parent's model.
+_classes_registry() { printf 'workspaces:\n  alpha: {path: "%s"}\n' "$T" >"$GWT/registry.yaml"; export CEL_REGISTRY="$GWT/registry.yaml"; }
+_classes_config() { # appended after the gateway section
+  cat >>"$CEL_CONFIG_FILE" <<'YAML'
+subagents:
+  scout: claude-haiku-5-5
+  plan: claude-fable-5:auto
+  alpha.routine: claude-sonnet-5-5
+YAML
+}
+
+test_omp_launch_writes_the_workspaces_task_class_models_into_its_pool() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr; _classes_config
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  [ -n "$ov" ] || { echo "no overlay"; _subagent_clean; return 1; }
+  # scout -> smol (its Codex box value replaced), routine -> task (alpha's override), plan stays a class model;
+  # the roles no class names keep the box's own
+  assert_eq "$(yq -c '.modelRoles' "$ov" | jq -cS .)" \
+    '{"default":"celgw/work/claude-opus-5-5","plan":"celgw/work/claude-fable-5:auto","smol":"celgw/work/claude-haiku-5-5","task":"celgw/work/claude-sonnet-5-5","tiny":"celgw/work/claude-haiku-5-5:auto"}' \
+    || { _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_personal_workspaces_class_models_are_served_by_the_personal_pool() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr; _classes_config
+  sed -i '/alpha.routine/d' "$CEL_CONFIG_FILE"   # the personal pool serves no sonnet in this fixture
+  sed -i 's/^  default_overflow: personal$/  default_overflow: personal\n  workspace_pools:\n    alpha: personal/' "$CEL_CONFIG_FILE"
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  assert_eq "$(yq -r '.modelRoles.smol' "$ov")" celgw/personal/claude-haiku-5-5 || { cat "$T/launch.out" "$ov" "$CEL_CONFIG_FILE"; _subagent_clean; return 1; }
+  ! grep -q 'celgw/work/' "$ov" || { echo "the work pool leaked into a personal agent's subagents"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_before_apply_an_omp_launch_with_classes_names_them_on_omps_own_route() {
+  _pools_ws; _pools_config; _subagent_box; _subagent_herdr; _classes_config
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  [ -n "$ov" ] || { echo "no overlay before apply"; _subagent_clean; return 1; }
+  assert_eq "$(yq -c '.modelRoles' "$ov" | jq -cS .)" \
+    '{"plan":"celgw/omp/claude-fable-5:auto","smol":"celgw/omp/claude-haiku-5-5","task":"celgw/omp/claude-sonnet-5-5"}' || { _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_claude_code_launch_writes_the_class_models_into_its_subagent_env_in_its_pool() {
+  _claude_gw_ws; _pools_apply; _classes_config
+  local out; out="$(_claude_launch gcl)"
+  assert_contains "$out" "CLAUDE_CODE_SUBAGENT_MODEL" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "work/claude-sonnet-5-5" || { _pools_clean; return 1; }
+  # scouting is the haiku alias's model, still in the pool
+  assert_contains "$out" "ANTHROPIC_DEFAULT_HAIKU_MODEL" || { _pools_clean; return 1; }
+  ! grep -q 'celgw\|[^/]claude-haiku-5-5' <<<"$(grep -o 'ANTHROPIC_DEFAULT_HAIKU_MODEL[^,}]*' <<<"$out")" || { echo "haiku alias left the pool"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+test_without_classes_the_claude_and_omp_launch_lines_are_unchanged() {
+  _claude_gw_ws; _pools_apply
+  local out; out="$(_claude_launch gcl)"
+  ! grep -q CLAUDE_CODE_SUBAGENT_MODEL <<<"$out" || { echo "a class env without classes"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# omp too: with no `subagents:` section an applied omp launch names exactly the box's own roles in its
+# pool (no class role added, none replaced), and before apply it writes no overlay at all.
+test_without_classes_the_omp_overlay_is_the_box_roles_alone_and_nothing_is_written_before_apply() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  local ov; ov="$(_subagent_overlays)"
+  assert_eq "$(yq -c '.modelRoles' "$ov" | jq -cS .)" \
+    '{"default":"celgw/work/claude-opus-5-5","plan":"celgw/work/claude-fable-5:auto","task":"celgw/work/claude-haiku-5-5:auto","tiny":"celgw/work/claude-haiku-5-5:auto"}' \
+    || { _subagent_clean; return 1; }
+  rm -f "$ov"; rm -f "$GWT/state/pools-applied.json"
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "an overlay was written before apply with no classes"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_pi_launch_names_no_class_model_its_subagents_follow_the_parent() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr; _classes_config
+  _subagent_launch gpi || { cat "$T/launch.out"; _subagent_clean; return 1; }
+  [ -z "$(_subagent_overlays)" ] || { echo "a pi launch got an omp overlay"; _subagent_clean; return 1; }
+  grep -qF -- '--model ompgw-claude/work/claude-opus-5-5' "$T/herdr.log" || { echo "pi's model changed"; _subagent_clean; return 1; }
+  ! grep -q 'claude-haiku\|claude-fable' "$T/herdr.log" || { echo "a class model reached a pi launch"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+# The verb: validated against the workspace's pool, owner only, nothing written when refused.
+test_cel_subagents_set_refuses_a_model_the_pool_does_not_serve_and_names_the_class() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  local before out rc=0; before="$(cat "$CEL_CONFIG_FILE")"
+  out="$(cmd_subagents set scout claude-nope-9 --json 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an unserved model was accepted"; _subagent_clean; return 1; }
+  assert_contains "$out" "class scout" || { _subagent_clean; return 1; }
+  assert_contains "$out" "does not serve claude-nope-9 in pool work, the pool of workspace alpha" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { echo "a refused set wrote"; _subagent_clean; return 1; }
+  rc=0; out="$(cmd_subagents set nonsense claude-haiku-5-5 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "no task class named nonsense" || { _subagent_clean; return 1; }
+  rc=0; out="$(cmd_subagents set scout gpt-5 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "not a Claude model id" || { _subagent_clean; return 1; }
+  # a good default, then a workspace override, are written and read back
+  cmd_subagents set scout claude-haiku-5-5 >/dev/null || { echo "a good default was refused"; _subagent_clean; return 1; }
+  cmd_subagents set routine claude-sonnet-5-5 --ws alpha >/dev/null || { _subagent_clean; return 1; }
+  assert_eq "$(cmd_subagents list --json | jq -c '[.default.scout, .workspaces[0].models.routine, .workspaces[0].overrides.routine]')" '["claude-haiku-5-5","claude-sonnet-5-5","claude-sonnet-5-5"]' || { _subagent_clean; return 1; }
+  # check: a saved class naming a model a workspace's pool lacks is refused with the class named
+  cmd_subagents check >"$T/chk" 2>&1 || { echo "a good config failed check: $(cat "$T/chk")"; _subagent_clean; return 1; }
+  printf 'subagents:\n  alpha.plan: claude-nope-9\n' >>"$CEL_CONFIG_FILE"
+  rc=0; out="$(cmd_subagents check 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "class plan: claude-nope-9" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
+}
+
+test_cel_subagents_set_refuses_an_agent_and_writes_nothing() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  local before out role; before="$(cat "$CEL_CONFIG_FILE")"
+  for role in solo orchestrator lead reviewer; do
+    out="$(CEL_ROLE=$role cmd_subagents set scout claude-haiku-5-5 --json 2>&1)" && { echo "$role was allowed"; _subagent_clean; return 1; }
+    assert_contains "$out" "an agent does not change subagent models" || { _subagent_clean; return 1; }
+  done
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _subagent_clean; return 1; }
+  CEL_ROLE=solo cmd_subagents set scout claude-haiku-5-5 --check >/dev/null || { echo "--check refused"; _subagent_clean; return 1; }
+  assert_contains "$(cmd_subagents spend)" "cannot be shown" || { _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
+}
+
+test_cel_subagents_unset_takes_a_model_back_out_and_an_agent_cannot() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  cmd_subagents set scout claude-haiku-5-5 >/dev/null || { _subagent_clean; return 1; }
+  cmd_subagents set routine claude-haiku-5-5 --ws alpha >/dev/null || { _subagent_clean; return 1; }
+  cmd_subagents set plan claude-fable-5 >/dev/null || { _subagent_clean; return 1; }
+  # an agent is refused and nothing changes
+  local before out rc=0; before="$(cat "$CEL_CONFIG_FILE")"
+  out="$(CEL_ROLE=solo cmd_subagents unset scout --json 2>&1)" && { echo "an agent unset a class"; _subagent_clean; return 1; }
+  assert_contains "$out" "an agent does not change subagent models" || { _subagent_clean; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _subagent_clean; return 1; }
+  # the override goes: the workspace follows the default again, and the other keys stay
+  cmd_subagents unset routine --ws alpha --json | jq -e '.ok == true' >/dev/null || { _subagent_clean; return 1; }
+  ! grep -q 'alpha.routine' "$CEL_CONFIG_FILE" || { echo "the override is still in the file"; _subagent_clean; return 1; }
+  grep -q 'scout: claude-haiku-5-5' "$CEL_CONFIG_FILE" && grep -q 'plan: claude-fable-5' "$CEL_CONFIG_FILE" || { echo "another key was lost"; _subagent_clean; return 1; }
+  # the default goes
+  cmd_subagents unset scout >/dev/null || { _subagent_clean; return 1; }
+  assert_eq "$(cmd_subagents list --json | jq -c '[.default.scout, .default.plan, .workspaces[0].models.scout]')" '[null,"claude-fable-5",null]' || { _subagent_clean; return 1; }
+  # nothing to remove, and an unknown class, are refused in words with nothing changed
+  out="$(cmd_subagents unset scout 2>&1)" && { echo "removed what was not there"; _subagent_clean; return 1; }
+  assert_contains "$out" "has no box default to remove" || { _subagent_clean; return 1; }
+  out="$(cmd_subagents unset nonsense 2>&1)" && { _subagent_clean; return 1; }
+  assert_contains "$out" "no task class named nonsense" || { _subagent_clean; return 1; }
+  CEL_ROLE=solo cmd_subagents unset plan --check >/dev/null || { echo "--check refused"; _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
+}
+
+# A yq shim on PATH logs every call. The box config's subagents section is read through yq, so the count of those
+# reads is what a list or a launch costs: one read, however many workspaces there are.
+_subagent_yq_shim() {
+  local real; real="$(command -v yq)"
+  mkdir -p "$GWT/yqbin"
+  cat >"$GWT/yqbin/yq" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$GWT/yq.log"
+exec "$real" "\$@"
+SH
+  chmod +x "$GWT/yqbin/yq"
+  : >"$GWT/yq.log"
+  export PATH="$GWT/yqbin:$PATH"
+}
+_subagent_yq_off() { export PATH="${PATH#"$GWT/yqbin:"}"; }
+_subagent_section_reads() { grep -c subagents "$GWT/yq.log" || true; }
+
+test_cel_subagents_list_reads_the_config_section_once_whatever_the_workspace_count() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_config
+  printf 'workspaces:\n  alpha: {path: "%s"}\n  beta: {path: "%s"}\n  gamma: {path: "%s"}\n' "$T" "$T" "$T" >"$GWT/registry.yaml"
+  export CEL_REGISTRY="$GWT/registry.yaml"
+  _subagent_yq_shim
+  local out; out="$(cmd_subagents list --json)" || { _subagent_yq_off; _subagent_clean; return 1; }
+  _subagent_yq_off
+  assert_eq "$(jq -c '[.workspaces[].name, .default.scout, .workspaces[0].models.routine]' <<<"$out")" '["alpha","beta","gamma","claude-haiku-5-5","claude-sonnet-5-5"]' || { _subagent_clean; return 1; }
+  assert_eq "$(_subagent_section_reads)" 1 || { echo "the subagents section was read $(_subagent_section_reads) times for three workspaces, want 1"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_subagent_omp_launch_reads_the_config_section_once() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr; _classes_config
+  _subagent_yq_shim
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_yq_off; _subagent_clean; return 1; }
+  _subagent_yq_off
+  assert_eq "$(_subagent_section_reads)" 1 || { echo "the launch read the subagents section $(_subagent_section_reads) times, want 1"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_names_a_set_pool_as_not_applied_until_pools_apply() {
+  _pools_ws; _pools_config; _subagent_box; _classes_registry
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0] | [.pool, .pool_set]')" '[null,"work"]' || { _subagent_clean; return 1; }
+  assert_contains "$(cmd_subagents list)" "pool work (set, not applied)" || { _subagent_clean; return 1; }
+  _pools_apply
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0] | [.pool, .pool_set]')" '["work","work"]' || { _subagent_clean; return 1; }
+  local out; out="$(cmd_subagents list)"
+  assert_contains "$out" "pool work" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  ! grep -q 'not applied' <<<"$out" || { echo "applied pools still say not applied"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_checks_a_workspace_name_as_written_not_as_a_pattern() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box
+  printf 'workspaces:\n  planeXscout: {path: "%s"}\n' "$T" >"$GWT/registry.yaml"
+  export CEL_REGISTRY="$GWT/registry.yaml"
+  local out rc=0
+  out="$(cmd_subagents set scout claude-haiku-5-5 --ws plane.scout --check 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "no workspace named plane.scout" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_unset_takes_out_a_quoted_override_and_leaves_a_near_miss() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  printf 'subagents:\n  "alpha.routine": claude-sonnet-5-5\n  alphaXroutine: claude-opus-5-5\n' >>"$CEL_CONFIG_FILE"
+  cmd_subagents unset routine --ws alpha --json | jq -e '.ok == true' >/dev/null || { unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  ! grep -q 'alpha\.routine' "$CEL_CONFIG_FILE" || { echo "the quoted override is still in the file"; unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  grep -qF 'alphaXroutine: claude-opus-5-5' "$CEL_CONFIG_FILE" || { echo "a near-miss key was lost"; unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0].overrides')" '{}' || { unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
+}
+
+# A dotted key is one literal key: plane.scout is not planeXscout, for a set or an unset.
+test_subagent_config_keys_match_a_dotted_key_literally() {
+  local d; d="$(mktemp -d)"
+  printf 'subagents:\n  planeXscout: claude-a\n  plane.scout: claude-b\n' >"$d/config.yaml"
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_set subagents plane.scout claude-c || { rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"planeXscout":"claude-a","plane.scout":"claude-c"}' || { rm -rf "$d"; return 1; }
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_unset subagents plane.scout || { rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"planeXscout":"claude-a"}' || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+# A quoted key is the same key: a set replaces its line, and no second line is written beside it.
+test_subagent_config_set_replaces_a_quoted_key_in_place() {
+  local d; d="$(mktemp -d)"
+  printf 'subagents:\n  "plane.scout": claude-q\n  other: claude-o\n' >"$d/config.yaml"
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_set subagents plane.scout claude-new || { rm -rf "$d"; return 1; }
+  assert_eq "$(grep -c 'plane.scout' "$d/config.yaml")" 1 || { cat "$d/config.yaml"; rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"plane.scout":"claude-new","other":"claude-o"}' || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+test_cel_help_names_the_subagents_unset_verb() {
+  assert_contains "$("$CEL_ROOT/bin/cel" help 2>&1)" "cel subagents unset <class>"
+}
+
+test_a_sandboxed_omp_launch_before_pools_apply_says_the_subagent_models_are_not_carried() {
+  _pools_ws; _pools_config; _subagent_box; _subagent_herdr; _classes_config
+  local err; err="$(AGENT_ARGS=(); _run_subagent_overlay_args omp gomp alpha claude-opus-5-5 work "" "" 0 1 2>&1)" || true
+  assert_eq "$(grep -c 'not carried into a sandbox' <<<"$err")" 1 || { printf '%s\n' "$err"; _subagent_clean; return 1; }
+  local c; for c in scout routine plan; do assert_contains "$err" "$c" || { printf '%s\n' "$err"; _subagent_clean; return 1; }; done
+  _subagent_clean
+}
+
+# A box default is checked against core's pool too: core takes the default of each class, and a default
+# core's pool does not serve would stop core's next launch.
+test_a_box_default_core_s_pool_does_not_serve_is_refused_and_named() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  printf 'core:\n  pool: personal\n' >>"$CEL_CONFIG_FILE"
+  # work serves sonnet in this fixture, personal does not
+  local before out rc=0; before="$(cat "$CEL_CONFIG_FILE")"
+  out="$(cmd_subagents set routine claude-sonnet-5-5 --json 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a default core's pool lacks was accepted"; _subagent_clean; return 1; }
+  assert_contains "$out" "class routine" || { _subagent_clean; return 1; }
+  assert_contains "$out" "refused for core" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  assert_contains "$out" "pool personal, core's pool" || { _subagent_clean; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _subagent_clean; return 1; }
+  # a workspace override of the same class is not core's: it is accepted
+  cmd_subagents set routine claude-sonnet-5-5 --ws alpha >/dev/null || { echo "an override was refused for core's pool"; _subagent_clean; return 1; }
+  # a saved default core cannot serve is caught by check, naming the class
+  printf 'subagents:\n  quick: claude-sonnet-5-5\n' >>"$CEL_CONFIG_FILE"
+  rc=0; out="$(cmd_subagents check 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "class quick: claude-sonnet-5-5 - the gateway does not serve claude-sonnet-5-5 in pool personal, core's pool" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
 }

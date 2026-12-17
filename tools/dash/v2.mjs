@@ -2584,6 +2584,46 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return [502, { ok: false, key: body.key, message: String(r.err || '').trim().split('\n').pop() || 'cel settings did not answer; nothing written' }];
   };
 
+  // ---- subagent models (tools/dash/app's Subagent models screen) --------------
+  // The task classes and their models as `cel subagents list --json` gives them, and a change as
+  // `cel subagents set <class> <model> [--ws <ws>] --json` (--check for Check). NOTHING HERE READS
+  // OR WRITES THE BOX CONFIG: cel validates a model against the workspace's pool and writes it, and
+  // refuses in its own words. A save is the owner's: the POST carries the dashboard's control token,
+  // and a dashboard an agent started refuses it.
+  const SUB_CLASS = /^[a-z][a-z0-9-]{0,30}$/;
+  const SUB_MODEL = /^claude-[a-z0-9.-]{1,60}(:[a-z]{1,12})?$/;
+  const subCel = (args) => new Promise((done) => {
+    execFile(CEL(), ['subagents', ...args], { timeout: 45000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+  });
+  const subFeed = async () => {
+    const [l, sp] = await Promise.all([subCel(['list', '--json']), subCel(['spend', '--json'])]);
+    let v = null; let spend = null;
+    try { v = JSON.parse(l.out); } catch { /* said below */ }
+    try { spend = JSON.parse(sp.out); } catch { /* none */ }
+    if (l.code !== 0 || !isObj(v) || !Array.isArray(v.classes)) {
+      return { classes: [], default: {}, workspaces: [], spend: null, error: String(l.err || '').trim().split('\n').pop() || 'cel subagents list did not answer' };
+    }
+    return { classes: v.classes.filter(isObj), default: isObj(v.default) ? v.default : {}, workspaces: Array.isArray(v.workspaces) ? v.workspaces.filter(isObj) : [],
+      spend: isObj(spend) && typeof spend.message === 'string' ? { attributable: spend.attributable === true, message: spend.message } : null, error: null };
+  };
+  const subWrite = async (body, check) => {
+    // an empty model takes the class's model back out (cel subagents unset); anything else is set
+    const unset = isObj(body) && (body.model === '' || body.model === null);
+    if (!isObj(body) || typeof body.class !== 'string' || !SUB_CLASS.test(body.class) || !(unset || (typeof body.model === 'string' && SUB_MODEL.test(body.model)))
+      || (body.ws !== undefined && body.ws !== null && (typeof body.ws !== 'string' || !SKILL_WS.test(body.ws)))) {
+      return [400, { ok: false, message: 'a change is a task class, a Claude model (or none, to remove it), and optionally a workspace' }];
+    }
+    const where = body.ws ? ['--ws', body.ws] : [];
+    const r = await subCel(unset
+      ? ['unset', body.class, ...where, '--json', ...(check ? ['--check'] : [])]
+      : ['set', body.class, body.model, ...where, '--json', ...(check ? ['--check'] : [])]);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* said below */ }
+    if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
+    return [502, { ok: false, message: String(r.err || '').trim().split('\n').pop() || 'cel subagents did not answer; nothing written' }];
+  };
+
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
   // The box's skills and sets as `cel skills list --json` and `cel skills sets
   // --json` give them, one skill's text and files as `cel skills show <name>
@@ -2938,6 +2978,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         json(res, code, answer);
         return true;
       }
+      // a change to a subagent model, or the check of it (the Subagent models screen): one cel verb, the owner's
+      if (name === 'subagents/check' || name === 'subagents/save') {
+        if (name === 'subagents/save') {
+          const mark = agentMarkOf(process.env);
+          if (mark) { json(res, 403, { ok: false, message: `a subagent model change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed` }); return true; }
+        }
+        let body;
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, answer] = await subWrite(body, name === 'subagents/check');
+        json(res, code, answer);
+        return true;
+      }
       // a change to the skills (the Skills screen): one cel verb, the owner's
       if (name.startsWith('skills/')) {
         let body;
@@ -2971,6 +3023,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (name === 'shared') { json(res, 200, await sharedFeed()); return true; }
     // every setting cel reads, for the Settings screen: box-wide, whatever ?ws=
     if (name === 'settings') { json(res, 200, await settingsFeed()); return true; }
+    // the task classes and their models, for the Subagent models screen: box-wide, whatever ?ws=
+    if (name === 'subagents') { json(res, 200, await subFeed()); return true; }
     // the box's skills and their sets, for the Skills screen: box-wide, whatever ?ws=
     if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
     // one skill's text and files (cel skills show --json), for the Skills screen

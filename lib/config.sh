@@ -11,6 +11,23 @@ _CEL_CONFIG=1
 
 cel_config_file() { printf '%s' "${CEL_CONFIG_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/config.yaml}"; }
 
+# The awk both section writers below read the file with: one definition, so they cannot disagree. key_of is the key a line
+# names, quoted or bare; indent_of is its leading whitespace. A key is compared with == as text, never as a pattern, so a
+# dotted key is one key: planeXscout is not plane.scout.
+_CFG_AWK_KEYS='
+function indent_of(line,   s) { s = line; sub(/[^ \t].*$/, "", s); return s }
+function key_of(line,   rest, q, end) {
+  rest = line; sub(/^[ \t]+/, "", rest)
+  q = substr(rest, 1, 1)
+  if (q == "\"" || q == sprintf("%c", 39)) {
+    rest = substr(rest, 2); end = index(rest, q)
+    return end ? substr(rest, 1, end - 1) : ""
+  }
+  end = index(rest, ":")
+  return end ? substr(rest, 1, end - 1) : ""
+}
+'
+
 # Empty when the file, the section or the key is absent - callers pick their
 # own default rather than being handed the word "null".
 cel_config_get() { # <section> <key>
@@ -56,7 +73,7 @@ cel_config_set() { # <section> <key> <value>
     chmod 600 "$tmp"
     # A KEY IS A DIRECT CHILD OF ITS SECTION: a line indented like the section's first key. A deeper line
     # (classifier.router.key_env under classifier:) is another key that happens to end the same way.
-    awk -v want="$1" -v key="$2" -v val="$3" '
+    awk -v want="$1" -v key="$2" -v val="$3" "$_CFG_AWK_KEYS"'
       function emit() { if (!done) { printf "%s%s: %s\n", (ind == "" ? "  " : ind), key, val; done = 1 } }
       /^[A-Za-z0-9_.-]+:/ {
         if (insec && !done) emit()
@@ -66,12 +83,31 @@ cel_config_set() { # <section> <key> <value>
         print; next
       }
       insec && ind == "" && /^[ \t]+[^ \t#]/ { match($0, /^[ \t]+/); ind = substr($0, 1, RLENGTH) }
-      insec && ind != "" && index($0, ind key ":") == 1 && substr($0, length(ind) + 1, 1) != " " && substr($0, length(ind) + 1, 1) != "\t" { emit(); next }
+      insec && ind != "" && indent_of($0) == ind && key_of($0) == key { emit(); next }
       { print }
       END {
         if (insec && !done) emit()
         else if (!seen) { printf "%s:\n  %s: %s\n", want, key, val }
       }' "$f" >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 1; }
+    chmod 600 "$f"
+  ) 9>"$f.lock"
+}
+
+# Removes one key from a section and leaves every other line alone, under the same lock as
+# cel_config_set. Nothing when the file, the section or the key is absent. Non-zero when the write fails.
+cel_config_unset() { # <section> <key>
+  local f dir tmp
+  f="$(cel_config_file)"
+  [ -f "$f" ] || return 0
+  dir="$(dirname "$f")"
+  (
+    flock -x 9 || exit 1
+    tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 1
+    chmod 600 "$tmp"
+    awk -v want="$1" -v key="$2" "$_CFG_AWK_KEYS"'
+      /^[A-Za-z0-9_.-]+:/ { insec = (index($0, want ":") == 1); print; next }
+      insec && indent_of($0) != "" && key_of($0) == key { next }
+      { print }' "$f" >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 1; }
     chmod 600 "$f"
   ) 9>"$f.lock"
 }
