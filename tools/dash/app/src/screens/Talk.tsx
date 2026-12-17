@@ -156,7 +156,8 @@ export function Talk({ ws }: { ws: string }) {
   if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with its orchestrator or core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
-  const budget = data?.budget
+  const budget = voiceNow?.budget ?? data?.budget
+  const shownCheck = voiceNow ? (voiceNow.check ?? null) : data?.check
   const voiceReady = voiceNow ? voiceNow.configured : !!data?.configured
   const canStart = !!product && !!to && voiceReady && secure && !busy
   // the talk on the screen is labelled by who it was started with; before one, by the choice
@@ -326,7 +327,7 @@ export function Talk({ ws }: { ws: string }) {
                   Counted when a talk starts, at USD {budget.rate.toFixed(3)} a minute for its {budget.session_minutes} minutes ({usd(budget.session_usd)}), and settled to the minutes used when it ends. Resets {resetDay(budget.resets)}. Rate: {budget.rate_source}.
                 </p>
                 <p className="meta">
-                  Voice: {data?.label}.{data?.check ? ` ${checkLine(data.check)}` : " The connection has not been checked yet."}
+                  Voice: {voiceNow?.label ?? data?.label}.{shownCheck ? ` ${checkLine(shownCheck)}` : " The connection has not been checked yet."}
                 </p>
                 <Button disabled={!(voiceNow ? voiceNow.configured : data?.configured) || busy || !!checking?.startsWith("Opening")} onClick={check}>
                   Check the connection
