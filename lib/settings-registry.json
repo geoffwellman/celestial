@@ -14,7 +14,8 @@
    "unit": "MB",
    "by": "boxguard_min_avail_mb (lib/boxguard.sh)",
    "eff": "next check",
-   "env": "CEL_BOX_MIN_AVAIL_MB"
+   "env": "CEL_BOX_MIN_AVAIL_MB",
+   "alt": "host.min_available_mb"
   },
   {
    "k": "box.warn_available_mb",
@@ -30,7 +31,8 @@
    "unit": "MB",
    "by": "boxguard_warn_avail_mb (lib/boxguard.sh)",
    "eff": "next check",
-   "env": "CEL_BOX_WARN_AVAIL_MB"
+   "env": "CEL_BOX_WARN_AVAIL_MB",
+   "alt": "host.warn_available_mb"
   },
   {
    "k": "box.max_swap_pct",
@@ -46,7 +48,8 @@
    "unit": "%",
    "by": "boxguard_max_swap_pct (lib/boxguard.sh)",
    "eff": "next check",
-   "env": "CEL_BOX_MAX_SWAP_PCT"
+   "env": "CEL_BOX_MAX_SWAP_PCT",
+   "alt": "host.max_swap_pct"
   },
   {
    "k": "box.psi_some_pct",
@@ -62,7 +65,8 @@
    "unit": "%",
    "by": "boxguard_psi_some_pct (lib/boxguard.sh)",
    "eff": "next check",
-   "env": "CEL_BOX_PSI_SOME_PCT"
+   "env": "CEL_BOX_PSI_SOME_PCT",
+   "alt": "host.psi_some_pct"
   },
   {
    "k": "box.psi_full_pct",
@@ -78,7 +82,8 @@
    "unit": "%",
    "by": "boxguard_psi_full_pct (lib/boxguard.sh)",
    "eff": "next check",
-   "env": "CEL_BOX_PSI_FULL_PCT"
+   "env": "CEL_BOX_PSI_FULL_PCT",
+   "alt": "host.psi_full_pct"
   },
   {
    "k": "memory.restart_mb",
@@ -333,7 +338,8 @@
    "max": 65535,
    "restart": true,
    "by": "gateway (lib/gateway.sh)",
-   "eff": "restart the gateway"
+   "eff": "restart the gateway",
+   "alt": "gateway.gateway_port"
   },
   {
    "k": "gateway.door_port",
@@ -508,7 +514,8 @@
    "def": "Kore",
    "file": "box",
    "by": "tools/dash/talk.mjs",
-   "eff": "next talk"
+   "eff": "next talk",
+   "re": "^[A-Za-z0-9._-]{1,80}$"
   },
   {
    "k": "talk.session_minutes",
@@ -520,7 +527,7 @@
    "def": 10,
    "file": "box",
    "min": 1,
-   "max": 120,
+   "max": 60,
    "unit": "min",
    "by": "tools/dash/talk.mjs",
    "eff": "next talk"
@@ -535,7 +542,8 @@
    "def": "gemini-4-live",
    "file": "box",
    "by": "tools/dash/talk.mjs",
-   "eff": "next talk"
+   "eff": "next talk",
+   "re": "^[A-Za-z0-9._-]{1,80}$"
   },
   {
    "k": "core.pool",
@@ -1072,16 +1080,81 @@
    "eff": "per PR"
   },
   {
-   "k": "pipelines/<product>.yaml",
+   "k": "pipeline",
    "scope": "pipeline",
    "page": "Pipeline",
-   "label": "Steps",
-   "help": "The steps a request goes through.",
+   "label": "Pipeline name",
+   "help": "The product the file is for. It must match the file name.",
+   "type": "text",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "version",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Version",
+   "help": "The file format version.",
+   "type": "int",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "start",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Start",
+   "help": "What a run starts from.",
    "type": "struct",
    "def": null,
    "file": "pipe",
    "screen": "/pipelines",
-   "by": "cel pipeline (lib/pipeline.sh)",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "about",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "About",
+   "help": "What the pipeline is for.",
+   "type": "text",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "input",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Input",
+   "help": "What a run takes in.",
+   "type": "struct",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "output",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Output",
+   "help": "What a run gives back.",
+   "type": "struct",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
    "eff": "next run"
   },
   {
@@ -1094,21 +1167,245 @@
    "def": null,
    "file": "pipe",
    "screen": "/pipelines",
-   "by": "cel pipeline (lib/pipeline.sh)",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
    "eff": "next run"
   },
   {
-   "k": "limits.max_hours",
+   "k": "limits.active_time",
    "scope": "pipeline",
    "page": "Pipeline",
-   "label": "Time per run",
-   "help": "Hours one run may take.",
-   "type": "num",
+   "label": "Active time per run",
+   "help": "How long one run may be active.",
+   "type": "text",
    "def": null,
    "file": "pipe",
    "screen": "/pipelines",
-   "by": "cel pipeline (lib/pipeline.sh)",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
    "eff": "next run"
+  },
+  {
+   "k": "limits.back_edges",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Rounds back",
+   "help": "How many times a run may go back a step.",
+   "type": "int",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "steps",
+   "scope": "pipeline",
+   "page": "Pipeline",
+   "label": "Steps",
+   "help": "The steps a request goes through.",
+   "type": "struct",
+   "def": null,
+   "file": "pipe",
+   "screen": "/pipelines",
+   "by": "cel pipeline validate and the run engine (rust/crates/cel-pipeline)",
+   "eff": "next run"
+  },
+  {
+   "k": "role_profiles",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Profile for each role",
+   "help": "Which profile each role uses in this workspace.",
+   "type": "struct",
+   "def": null,
+   "by": "profile_role (lib/profiles.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "me",
+   "scope": "workspace",
+   "page": "People",
+   "label": "Who this login is",
+   "help": "The person id this login is. A per-login choice.",
+   "type": "text",
+   "def": null,
+   "by": "ws_me (lib/workspace.sh)",
+   "eff": "next ask",
+   "file": "local",
+   "hand": "workspace.local.yaml"
+  },
+  {
+   "k": "layout.panes",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Panes a workspace opens",
+   "help": "The panes the workspace layout opens.",
+   "type": "list",
+   "def": null,
+   "by": "ws_layout_panes (lib/workspace.sh)",
+   "eff": "next start",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "products[].name",
+   "scope": "product",
+   "page": "Agents",
+   "label": "Name",
+   "help": "The product name. Other settings name it.",
+   "type": "text",
+   "def": null,
+   "by": "ws_product_names (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "products[].repos",
+   "scope": "product",
+   "page": "Repos",
+   "label": "Repos",
+   "help": "The repos the product is made of.",
+   "type": "list",
+   "def": null,
+   "by": "ws_product_repos (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].name",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Name",
+   "help": "The repo name. Other settings name it.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_names (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].host",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Host",
+   "help": "Where the repo is hosted.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per clone",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].pr_authors",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Authors whose PRs count",
+   "help": "Logins whose PRs the repo owner takes.",
+   "type": "list",
+   "def": null,
+   "by": "ws_repo_pr_authors (lib/workspace.sh)",
+   "eff": "per PR",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].seed",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Seed",
+   "help": "Files copied into a new checkout.",
+   "type": "list",
+   "def": null,
+   "by": "ws_repo_seed (lib/workspace.sh)",
+   "eff": "per checkout",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].role_profiles",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Profile for each role",
+   "help": "Which profile each role uses for this repo.",
+   "type": "struct",
+   "def": null,
+   "by": "profile_role (lib/profiles.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "defaults.thinking",
+   "scope": "box",
+   "page": "Models & roles",
+   "label": "Default thinking level",
+   "help": "Any launch without its own thinking level. Shipped in agents.yaml.",
+   "type": "text",
+   "def": "high",
+   "file": "plane",
+   "hand": "agents.yaml",
+   "by": "lib/profiles.sh",
+   "eff": "next launch"
+  },
+  {
+   "k": "defaults.core",
+   "scope": "box",
+   "page": "Models & roles",
+   "label": "How core launches",
+   "help": "The runtime, model and route core starts with. Shipped in agents.yaml.",
+   "type": "struct",
+   "def": null,
+   "file": "plane",
+   "hand": "agents.yaml",
+   "by": "lib/run.sh",
+   "eff": "next launch"
+  },
+  {
+   "k": "decide-bridge/token",
+   "scope": "box",
+   "page": "Dashboard & inbox",
+   "label": "Decision bridge token",
+   "help": "Secret. Shown as set or not set, never its value. The token the Focus Flow bridge sends. A file in the bridge folder.",
+   "type": "secret",
+   "def": null,
+   "file": "secretfile",
+   "secret": true,
+   "hand": "its file",
+   "by": "lib/decide_bridge.sh",
+   "eff": "next call"
+  },
+  {
+   "k": "gateway/api-key",
+   "scope": "box",
+   "page": "Gateway",
+   "label": "Gateway client key",
+   "help": "Secret. Shown as set or not set, never its value. The key every agent presents to the gateway. A file in the gateway folder.",
+   "type": "secret",
+   "def": null,
+   "file": "secretfile",
+   "secret": true,
+   "hand": "its file",
+   "by": "lib/gateway.sh",
+   "eff": "next call"
+  },
+  {
+   "k": "gateway/management-key",
+   "scope": "box",
+   "page": "Gateway",
+   "label": "Gateway management key",
+   "help": "Secret. Shown as set or not set, never its value. The key cel uses to manage the gateway. A file in the gateway folder.",
+   "type": "secret",
+   "def": null,
+   "file": "secretfile",
+   "secret": true,
+   "hand": "its file",
+   "by": "lib/gateway.sh",
+   "eff": "next call"
   }
  ],
  "unused": [

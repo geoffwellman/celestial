@@ -29,6 +29,8 @@ _CEL_SETTINGS=1
 . "${BASH_SOURCE[0]%/*}/registry.sh"
 # shellcheck source=lib/decide.sh
 . "${BASH_SOURCE[0]%/*}/decide.sh"
+# shellcheck source=lib/gateway.sh
+. "${BASH_SOURCE[0]%/*}/gateway.sh"
 
 _SETTINGS_JSON=0
 _settings_registry() { printf '%s' "${CEL_SETTINGS_REGISTRY:-${BASH_SOURCE[0]%/*}/settings-registry.json}"; }
@@ -73,29 +75,51 @@ _settings_env_names() { # <file> -> JSON array of names
   sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' "$1" | jq -R . | jq -sc .
 }
 
-# What is on this box: the box config, and each workspace's committed file, local
-# overlay, products, repos and env.local names. Secret values pass through here
-# in memory only; the jq program below decides what is shown.
+# Whether a secret file holds anything: the bridge's token and the gateway's key files. Never their content.
+_settings_file_set() { # <file> -> true | false
+  if [ -s "$1" ]; then printf true; else printf false; fi
+}
+
+# What is on this box: the box config, the plane's own agents.yaml, and each workspace's committed file, local
+# overlay, products, repos, pipeline files and env.local names. A SECRET NEVER TRAVELS IN A COMMAND LINE: every
+# document is written to a file in a private folder and handed to jq as --slurpfile, so nothing the config or a
+# workspace file holds (classifier.key, a service's health_auth) is in any process's argv (/proc/<pid>/cmdline,
+# readable by every process of this user). Secret values pass through here in memory and those files only; the
+# jq program below decides what is shown.
 _settings_facts() {
-  local facts w p q wj lj prods repos names pr_map
-  facts="$(jq -nc --argjson box "$(_settings_json_of "$(cel_config_file)")" \
-    --arg dk "${DAYTONA_API_KEY:+1}" '{box: $box, env_set: {DAYTONA_API_KEY: ($dk != "")}, workspaces: []}')"
+  local tmp facts w p q prods repos names pr_map plmap bridge gw
+  tmp="$(mktemp -d)" || return 1
+  chmod 700 "$tmp"
+  _settings_json_of "$(cel_config_file)" >"$tmp/box.json"
+  _settings_json_of "${CEL_MANIFEST:-$CEL_ROOT/agents.yaml}" >"$tmp/plane.json"
+  bridge="$(declare -F _decide_bridge_dir >/dev/null && _decide_bridge_dir || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/decide-bridge")"
+  gw="$(gateway_state_dir 2>/dev/null || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway")"
+  facts="$(jq -nc --slurpfile box "$tmp/box.json" --slurpfile plane "$tmp/plane.json" --arg dk "${DAYTONA_API_KEY:+1}" \
+    --argjson bt "$(_settings_file_set "$bridge/token")" --argjson ak "$(_settings_file_set "$gw/api-key")" --argjson mk "$(_settings_file_set "$gw/management-key")" \
+    '{box: $box[0], plane: $plane[0], env_set: {DAYTONA_API_KEY: ($dk != "")}, file_set: {"decide-bridge/token": $bt, "gateway/api-key": $ak, "gateway/management-key": $mk}, workspaces: []}')"
   while IFS= read -r w; do
     [ -n "$w" ] || continue
     p="$(registry_path "$w" 2>/dev/null || true)"
     [ -n "$p" ] && [ -f "$p/workspace.yaml" ] || continue
-    wj="$(_settings_json_of "$p/workspace.yaml")"
-    lj="$(_settings_json_of "$p/workspace.local.yaml")"
+    _settings_json_of "$p/workspace.yaml" >"$tmp/ws.json"
+    _settings_json_of "$p/workspace.local.yaml" >"$tmp/lo.json"
     prods="$(ws_product_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || prods='[]'
     repos="$(ws_repo_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || repos='[]'
     names="$(_settings_env_names "$p/env.local")"
-    pr_map='{}'
+    pr_map='{}'; plmap='{}'
     for q in $(printf '%s' "$prods" | jq -r '.[]'); do
       pr_map="$(jq -c --arg q "$q" --argjson r "$(ws_product_repos "$p" "$q" 2>/dev/null | jq -R . | jq -sc .)" '. + {($q): $r}' <<<"$pr_map")"
+      if [ -f "$p/.cel/pipelines/$q.yaml" ]; then
+        _settings_json_of "$p/.cel/pipelines/$q.yaml" >"$tmp/pl.json"
+        plmap="$(jq -c --arg q "$q" --slurpfile d "$tmp/pl.json" '. + {($q): $d[0]}' <<<"$plmap")"
+      fi
     done
-    facts="$(jq -c --arg n "$w" --argjson ws "$wj" --argjson lo "$lj" --argjson pr "${prods:-[]}" --argjson rp "${repos:-[]}" --argjson en "$names" --argjson pm "$pr_map" \
-      '.workspaces += [{name: $n, ws: $ws, local: $lo, products: $pr, repos: $rp, envnames: $en, product_repos: $pm}]' <<<"$facts")"
+    jq -nc --arg n "$w" --slurpfile ws "$tmp/ws.json" --slurpfile lo "$tmp/lo.json" --argjson pr "${prods:-[]}" --argjson rp "${repos:-[]}" \
+      --argjson en "${names:-[]}" --argjson pm "$pr_map" --argjson pl "$plmap" \
+      '{name: $n, ws: $ws[0], local: $lo[0], products: $pr, repos: $rp, envnames: $en, product_repos: $pm, pipelines: $pl}' >"$tmp/one.json"
+    facts="$(jq -c --slurpfile x "$tmp/one.json" '.workspaces += [$x[0]]' <<<"$facts")"
   done < <(registry_names 2>/dev/null || true)
+  rm -rf "$tmp"
   printf '%s' "$facts"
 }
 
@@ -124,7 +148,9 @@ def how($r):
 def handfile($r):
   if how($r) != "hand" then null
   elif $r.hand then (if $r.hand == "box config" then "~/.local/share/cel/config.yaml" else $r.hand end)
-  elif $r.file == "env" then "the environment" else "workspace.yaml" end;
+  elif $r.file == "env" then "the environment"
+  elif $r.file == "secretfile" then "its file on this box"
+  else "workspace.yaml" end;
 def base($r): {
     key: $r.k, scope: $r.scope, page: $r.page, label: $r.label, help: $r.help, type: $r.type,
     default: $r.def, options: ($r.opts // null), min: ($r.min // null), max: ($r.max // null), unit: ($r.unit // null),
@@ -146,8 +172,11 @@ def layered($r; $w; $getter):  # the overlay first, then the committed file
     | (pathof($r.k)) as $p
     | (if $r.k == "classifier.key" then (getp($f.box; $p) | type == "string" and length > 0)
        elif $r.k == "DAYTONA_API_KEY" then ($f.env_set.DAYTONA_API_KEY // false)
-       else getp($f.box; $p) end) as $v
-    | row($r; "box"; $v; (if $r.file == "env" then "env" else "box" end)) ]
+       elif $r.file == "secretfile" then ($f.file_set[$r.k] // false)
+       elif $r.file == "plane" then getp($f.plane; $p)
+       else (getp($f.box; $p) as $own
+             | if present($own) or ($r.alt == null) then $own else getp($f.box; pathof($r.alt)) end) end) as $v
+    | row($r; "box"; $v; (if $r.file == "env" or $r.file == "secretfile" then "env" elif $r.file == "plane" then "plane" else "box" end)) ]
   + [ $f.workspaces[] as $w | $keys[] | select(.scope == "workspace") as $r
     | (pathof($r.k)) as $p
     | (if $r.k == "env.local" then (($w.envnames | length) > 0)
@@ -164,7 +193,9 @@ def layered($r; $w; $getter):  # the overlay first, then the committed file
     | (pathof($r.k | sub("^repos\\[\\]\\."; ""))) as $p
     | (layered($r; $w; {local: getp(rep($w.local; $rn); $p), ws: getp(rep($w.ws; $rn); $p)})) as $x
     | row($r; "\($w.name)/\($rn)"; $x[0]; $x[1]) ]
-  + [ $keys[] | select(.scope == "pipeline") as $r | row($r; "each product's pipeline"; null; "pipe") ]
+  + [ $f.workspaces[] as $w | $w.products[] as $pn | $keys[] | select(.scope == "pipeline") as $r
+    | ($w.pipelines[$pn] // null) as $doc
+    | row($r; "\($w.name)/\($pn)"; (if $doc == null then null else getp($doc; pathof($r.k)) end); "pipe") ]
 ) as $rows
 | {
     keys: $rows,
@@ -209,9 +240,23 @@ _settings_unused() {
   else jq -r '.[] | "\(.key)\t\(.in)\t\(.why)"' <<<"$out"; fi
 }
 
+# What the box would hold for <key> (section.key): a value assumed by the caller (the other changes in the same
+# save, see --assume), else the config as the readers read it - the box section's legacy `host:` spelling and the
+# gateway port's legacy name included - else the default.
+declare -A _SETTINGS_ASSUME=()
+_settings_eff() { # <key> <default>
+  local k="$1" v="" sec="${1%%.*}" name="${1#*.}"
+  if [ -n "${_SETTINGS_ASSUME[$k]+x}" ]; then printf '%s' "${_SETTINGS_ASSUME[$k]}"; return 0; fi
+  v="$(cel_config_get "$sec" "$name" 2>/dev/null || true)"
+  [ -n "$v" ] || case "$sec" in box) v="$(cel_config_get host "$name" 2>/dev/null || true)" ;; esac
+  [ "$k" != gateway.port ] || [ -n "$v" ] || v="$(cel_config_get gateway gateway_port 2>/dev/null || true)"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=""
+  printf '%s' "${v:-$2}"
+}
+
 # The validation for one key and value: prints the value to write, or dies.
 _settings_validate() { # <key> <value> -> prints the cleaned value
-  local key="$1" val="$2" r type min max unit opts
+  local key="$1" val="$2" r type min max unit opts re
   r="$(jq -c --arg k "$key" '[.keys[] | select(.k == $k)][0] // empty' "$(_settings_registry)")"
   [ -n "$r" ] || _settings_die "$key" "cel settings set: no setting named $key (cel settings list shows them); nothing written"
   if [ "$(jq -r '.scope != "box" or .file != "box" or (.hand != null) or (.screen != null) or (.secret // false) or (.type | IN("list","struct","map","secret"))' <<<"$r")" = true ]; then
@@ -223,13 +268,14 @@ _settings_validate() { # <key> <value> -> prints the cleaned value
   unit="$(jq -r '.unit // ""' <<<"$r")"
   case "$type" in
     int)
-      [[ "$val" =~ ^[0-9]+$ ]] || _settings_die "$key" "cel settings set: $key is a whole number${unit:+ of $unit}, not \"$val\"; nothing written"
+      # at most 9 digits before any arithmetic: bash arithmetic wraps at 2^63 and a wrapped number is a wrong "valid" one
+      [[ "$val" =~ ^[0-9]{1,9}$ ]] || _settings_die "$key" "cel settings set: $key is a whole number${unit:+ of $unit}${min:+ from $min to $max}, not \"$val\"; nothing written"
       val=$((10#$val))
       { [ "$val" -ge "$min" ] && [ "$val" -le "$max" ]; } \
         || _settings_die "$key" "cel settings set: $key must be from $min to $max${unit:+ $unit}, not $val; nothing written"
       ;;
     num)
-      [[ "$val" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _settings_die "$key" "cel settings set: $key is a number${unit:+ ($unit)}, not \"$val\"; nothing written"
+      [[ "$val" =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ ]] || _settings_die "$key" "cel settings set: $key is a number${unit:+ ($unit)}${min:+ from $min to $max}, not \"$val\"; nothing written"
       [ "$(awk -v v="$val" -v lo="$min" -v hi="$max" 'BEGIN { print (v + 0 >= lo + 0 && v + 0 <= hi + 0) ? 1 : 0 }')" = 1 ] \
         || _settings_die "$key" "cel settings set: $key must be from $min to $max${unit:+ $unit}, not $val; nothing written"
       ;;
@@ -242,21 +288,31 @@ _settings_validate() { # <key> <value> -> prints the cleaned value
         || _settings_die "$key" "cel settings set: $key is one of $opts, not \"$val\"; nothing written"
       ;;
     text)
-      [[ "$val" =~ ^[A-Za-z0-9._/@+-]{1,120}$ ]] \
-        || _settings_die "$key" "cel settings set: $key takes letters, digits and . _ / @ + - only (up to 120), not \"$val\"; nothing written"
+      # exactly what the key's reader takes: the registry's own pattern, else the general one
+      re="$(jq -r '.re // "^[A-Za-z0-9._/@+-]{1,120}$"' <<<"$r")"
+      [[ "$val" =~ $re ]] \
+        || _settings_die "$key" "cel settings set: $key is not a value its reader takes (pattern $re), not \"$val\"; nothing written"
+      # YAML would read these as another kind of value, and the reader would then see a boolean, null or number
+      case "${val,,}" in
+        y | n | yes | no | true | false | on | off | null | "~")
+          _settings_die "$key" "cel settings set: $key: \"$val\" would be read by YAML as a yes, no or null, not text; nothing written" ;;
+      esac
+      [[ "$val" =~ ^[-+]?[0-9._]+([eE][-+]?[0-9]+)?$ ]] \
+        && _settings_die "$key" "cel settings set: $key: \"$val\" would be read by YAML as a number, not text; nothing written"
       ;;
   esac
-  # rules that span keys, against what the box would hold after the change
+  # Rules that span keys, checked against what the box would hold with this change AND any other change in the
+  # same save (--assume key=value), so a pair saved together is judged together, in either order.
   local cur_restart cur_min cur_warn cur_port cur_door
-  cur_restart="$(cel_config_get memory restart_mb)"; cur_restart="${cur_restart:-2560}"
-  cur_min="$(cel_config_get box min_available_mb)"; cur_min="${cur_min:-3072}"
-  cur_warn="$(cel_config_get box warn_available_mb)"; cur_warn="${cur_warn:-5120}"
-  cur_port="$(cel_config_get gateway port)"; cur_port="${cur_port:-8317}"
-  cur_door="$(cel_config_get gateway door_port)"; cur_door="${cur_door:-8319}"
+  cur_restart="$(_settings_eff memory.restart_mb 2560)"
+  cur_min="$(_settings_eff box.min_available_mb 3072)"
+  cur_warn="$(_settings_eff box.warn_available_mb 5120)"
+  cur_port="$(_settings_eff gateway.port 8317)"
+  cur_door="$(_settings_eff gateway.door_port 8319)"
   case "$key" in
     memory.ceiling_mb) [ "$val" -gt "$cur_restart" ] || _settings_die "$key" "cel settings set: memory.ceiling_mb ($val) must be above memory.restart_mb ($cur_restart); nothing written" ;;
     memory.restart_mb)
-      local ceil; ceil="$(cel_config_get memory ceiling_mb)"
+      local ceil; ceil="$(_settings_eff memory.ceiling_mb "")"
       { [ -z "$ceil" ] || [ "$ceil" -gt "$val" ]; } 2>/dev/null || _settings_die "$key" "cel settings set: memory.restart_mb ($val) must stay below memory.ceiling_mb ($ceil); nothing written" ;;
     box.min_available_mb) [ "$val" -le "$cur_warn" ] || _settings_die "$key" "cel settings set: box.min_available_mb ($val) must not be above box.warn_available_mb ($cur_warn); nothing written" ;;
     box.warn_available_mb) [ "$val" -ge "$cur_min" ] || _settings_die "$key" "cel settings set: box.warn_available_mb ($val) must not be below box.min_available_mb ($cur_min); nothing written" ;;
@@ -272,6 +328,8 @@ _settings_set() {
     case "$1" in
       --json) _SETTINGS_JSON=1 ;;
       --check) check=1 ;;
+      --assume) shift; [[ "${1:-}" =~ ^([][A-Za-z0-9_./-]+)=([0-9]{1,9})$ ]] || _settings_die "" "cel settings set: --assume takes key=number; nothing written"
+        _SETTINGS_ASSUME["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}" ;;
       --*) _settings_die "" "cel settings set: unknown option $1" ;;
       *) if [ -z "$key" ]; then key="$1"; elif [ "$have_val" = 0 ]; then val="$1"; have_val=1; else _settings_die "$key" "cel settings set: one key and one value"; fi ;;
     esac
@@ -301,7 +359,7 @@ _settings_set() {
 _settings_usage() {
   cat <<'EOF'
 usage: cel settings list [--json]
-       cel settings set <key> <value> [--check] [--json]
+       cel settings set <key> <value> [--check] [--assume key=number]... [--json]
        cel settings unused [--json]
 EOF
 }
