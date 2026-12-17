@@ -264,7 +264,9 @@ jobs:
     name: Publication and credential scans
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # Measured about 1 minute (hygiene ~60s, gitleaks ~1s).
+    # Measured under a minute (hygiene on the PR's or push's own commits, ~20 s;
+    # gitleaks ~10 s). Hygiene over a branch's WHOLE history took 7-10 minutes by
+    # Dec 2026 and grows with it: that is the nightly every-ref job's, not this one's.
     timeout-minutes: 10
     steps:
       - name: Check out complete publication history
@@ -285,14 +287,24 @@ jobs:
           # Two scans: history with the generic checks, and the TREE with the
           # private vocabulary required. History predating the vocabulary is the
           # owner's to rewrite or accept; new work cannot add to it.
-          # A PULL REQUEST IS JUDGED ON ITS OWN ANCESTRY (base..head), a push
-          # on the pushed branch's history; the every-ref scan runs nightly
-          # below, so one dirty branch cannot fail every other PR.
+          # A PULL REQUEST IS JUDGED ON ITS OWN ANCESTRY (base..head), a push on
+          # what it adds: to main, the commits since the tip it replaced; to any
+          # other branch, the branch's own commits (not on main), so a rebased or
+          # force-pushed branch is judged whole. Main's full history and every
+          # other ref are the nightly every-ref scan's below, so one dirty branch
+          # cannot fail every other PR.
+          before="${{ github.event.before }}"
           if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-            python3 tools/release/hygiene.py --history "${{ github.event.pull_request.base.sha }}..HEAD"
+            range="${{ github.event.pull_request.base.sha }}..HEAD"
+          elif [ "${{ github.ref }}" != refs/heads/main ]; then
+            range="origin/main..HEAD"
+          elif [ -n "$before" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+            range="$before..HEAD"
           else
-            python3 tools/release/hygiene.py --history HEAD
+            range=HEAD
           fi
+          echo "hygiene history: $range"
+          python3 tools/release/hygiene.py --history "$range"
           python3 tools/release/hygiene.py --require-private-patterns \
             --private-patterns "$RUNNER_TEMP/private-patterns.txt"
       - name: Install checksum-verified secret scanner
