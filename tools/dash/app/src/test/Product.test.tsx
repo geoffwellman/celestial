@@ -7,6 +7,7 @@ import { backlogFeed, decisionsFeed, home, pane, pipeline, pipelineFile, pipelin
 import { openFromPalette } from "./palette-open"
 
 let feed: Home = home()
+let backlogOver: ReturnType<typeof backlogFeed> | null = null
 const asked: string[] = []
 
 const gadgetFile = () =>
@@ -23,6 +24,7 @@ const gadgetFile = () =>
 
 beforeEach(() => {
   feed = home()
+  backlogOver = null
   asked.length = 0
   history.replaceState(null, "", "/")
   vi.stubGlobal(
@@ -32,7 +34,7 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (u.startsWith("/api/v2/accounts") || u.startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(u)
-      if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
+      if (u.startsWith("/api/v2/backlog")) return Response.json(backlogOver ?? backlogFeed())
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/pipeline?")) return Response.json(u.includes("product=gadget") ? gadgetFile() : pipelineFile())
@@ -277,4 +279,51 @@ test("a Home card's link opens Pull requests showing only the approved or only t
   expect(table).toHaveTextContent("widget#7")
   expect(table).not.toHaveTextContent("widget#8")
   expect(screen.getByRole("link", { name: "Show every PR" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pulls")
+})
+
+// THE OVERVIEW'S SIX CARDS, as the mock's product page has them.
+test("the Overview has the mock's six cards, each for this product", async () => {
+  await openProduct("alpha/widget")
+  for (const name of ["Needs you", "Building now", "Ready to land", "Agents", "This week", "Lead and builder"]) {
+    expect(await screen.findByRole("heading", { level: 2, name })).toBeInTheDocument()
+  }
+  expect(within(screen.getByRole("tabpanel")).getAllByRole("heading", { level: 2 })).toHaveLength(6)
+})
+
+test("This week counts the verdicts recorded in the seven days before the backlog was read, for this product only", async () => {
+  const base = backlogFeed()
+  const verdict = (result: "accepted" | "rejected", at: string) => ({ result, by: "widget-lead", at, heads: {}, note: null, evidence: [] })
+  backlogOver = {
+    ...base,
+    at: "2026-12-10T10:00:00.000Z",
+    items: [
+      { ...base.items[0], id: "w1", status: "accepted", verdict: verdict("accepted", "2026-12-09T10:00:00.000Z") },
+      { ...base.items[0], id: "w2", status: "accepted", verdict: verdict("accepted", "2026-12-05T10:00:00.000Z") },
+      { ...base.items[0], id: "w3", status: "rejected", verdict: verdict("rejected", "2026-12-08T10:00:00.000Z") },
+      { ...base.items[0], id: "w4", status: "accepted", verdict: verdict("accepted", "2026-11-20T10:00:00.000Z") },
+      { ...base.items[0], id: "g1", ws: "beta", product: "gadget", status: "accepted", verdict: verdict("accepted", "2026-12-09T10:00:00.000Z") },
+    ],
+  }
+  await openProduct("alpha/widget")
+  const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
+  await waitFor(() => expect(week).toHaveTextContent("2 accepted · 1 rejected"))
+  expect(week).toHaveTextContent("Spend for one product is not read yet")
+})
+
+test("Lead and builder names the product's two standing agents with their state, and links to Talk", async () => {
+  await openProduct("alpha/widget")
+  const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
+  expect(card).toHaveTextContent("widget-lead: not running")
+  expect(card).toHaveTextContent(/widget-orch: working/)
+  expect(within(card).getByRole("link", { name: "Talk to them" })).toHaveAttribute("href", "/talk?ws=alpha")
+})
+
+test("every tab is in the address: opening it by link, or reloading, shows the same tab", async () => {
+  for (const [tab, label] of [["overview", "Overview"], ["backlog", "Backlog"], ["runs", "Runs"], ["pulls", "Pull requests"], ["agents", "Agents"], ["pipeline", "Pipeline"], ["settings", "Settings"]]) {
+    history.replaceState(null, "", `/product?product=alpha%2Fwidget&tab=${tab}`)
+    const view = render(<App />)
+    await screen.findByRole("heading", { level: 1, name: "widget" })
+    expect(screen.getByRole("tab", { name: label })).toHaveAttribute("aria-selected", "true")
+    view.unmount()
+  }
 })
