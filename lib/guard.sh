@@ -1025,6 +1025,32 @@ _guard_forge_lib() { # <command> -> 0 when it sources lib/forge.sh or calls its 
 }
 _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|runners|rerun)'
 
+# NOR DOES IT CALL THE QA RECORDING'S WRITERS. lib/qa-record.sh keeps, in host state, the status the risk
+# checkpoint reads to lift its ui-no-qa floor (lib/checkpoint.sh _ck_qa_recording): an agent that sources the file
+# and calls _qa_write_record or _qa_fail writes that status for its own head without naming the folder it lives in.
+# Refused to every role the way lib/forge.sh's is (_guard_forge_lib), with the same spellings: sourcing it (`.`,
+# `source`, `source <(...)`), a piece that calls one of its functions (`_qa_*`, `qa_record_pr`, `qa_record_tick`,
+# `qa_wait_for_recording`), also as a `bash -c` string, an `eval` that names one, and a variable assigned one's name.
+# `cel qa record|...` (the recorder, and the steward's own runs of it) is cel's own process and is not a line an agent
+# types: it stays open. Reading the file is not this. THE LIMIT is the forge rule's: a tripwire matched as text.
+_QA_LIB_FN='(_qa_[A-Za-z0-9_]+|qa_record_pr|qa_record_tick|qa_wait_for_recording)'
+_guard_qa_record_lib() { # <command> -> 0 when it sources lib/qa-record.sh or calls its functions
+  local seg re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+[^[:space:];&|]*qa-record\.sh([^A-Za-z0-9_.-]|$)'
+  [[ "$1" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+<\(.*qa-record\.sh'
+  [[ "$1" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=["'"'"']?'"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)'
+  [[ "$1" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_./-])eval[[:space:]].*('"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)|qa-record\.sh)'
+  [[ "$1" =~ $re ]] && return 0
+  re='^(.*[[:space:]]-c[[:space:]]+)?["'"'"']?'"$_QA_LIB_FN"'([[:space:]"'"'"';]|$)'
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $re ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_QA_RECORD_LIB_DENY='deny lib/qa-record.sh is cel'"'"'s own code - an agent does not source it or call its _qa_*/qa_record_* functions (they write the QA status the risk checkpoint trusts); run cel qa record instead'
+
 # `cel` DECIDES WHO IS ASKING FROM THE CALLER'S ENVIRONMENT - `cel pr`, `cel ci` and
 # `cel team` by CEL_ROLE, CEL_PRODUCT and the mailbox, `cel inbox` by
 # CEL_INBOX_ME/CEL_INBOX_WS, panes by HERDR_* - so a line that runs any `cel`
@@ -3738,6 +3764,7 @@ guard_classify() { # <role> <command>
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
+  if _guard_qa_record_lib "$raw"; then printf '%s' "$_GUARD_QA_RECORD_LIB_DENY"; return 0; fi
   if _guard_cel_env_tamper "$code"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
   if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
   if hr="$(_guard_cel_sandbox_host_repo "$cmd")"; then printf 'deny cel sandbox %s %s' "$hr" "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
