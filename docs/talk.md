@@ -738,6 +738,59 @@ box's `model`, `voice` and `usd_per_minute` belong to the provider
 `talk.provider` names: a talk with the other voice uses that voice's own
 (`gpt-realtime-2.1`, `marin`, USD 0.10).
 
+## Qwen realtime
+
+Qwen realtime (Alibaba Cloud Model Studio's Qwen-Omni-Realtime) is a third
+voice. It runs in Singapore or Beijing only, and it needs three things on the
+box, none with a default:
+
+```yaml
+talk:
+  qwen:
+    workspace_id: <your Alibaba workspace id>   # the endpoint is per workspace
+    region: ap-southeast-1                      # or cn-beijing; default ap-southeast-1
+    usd_per_minute: <USD>                       # see below
+```
+
+and the Model Studio key in a workspace's `env.local` as `DASHSCOPE_API_KEY` (a key
+is for one region), then `cel dash --restart`. Until all three are there, the
+screen shows Qwen realtime as a voice that cannot be picked and says which one
+is missing.
+
+**The browser never talks to Alibaba.** Alibaba's realtime WebSocket is opened
+with an `Authorization` header, which a browser cannot set, and it has no
+short-lived secret to hand a browser instead. So the dashboard is a relay. The
+grant gives the page a single-use ticket (good for a minute to open, then for
+the talk's own minutes) and the path `/api/talk/relay`; the page opens a
+WebSocket to the dashboard it is on, and the dashboard opens the one to
+Alibaba with the key in its header. The key is read from the server's
+environment and is in no response, no status and no page. The relay is taken
+only from the dashboard's own page: the Host and Origin are checked as for
+every other request, a request from another site or with another Host is
+refused without using up the ticket, and a ticket opens one connection.
+
+**The relay filters.** The session setup (model `qwen3.8-omni-flash-realtime`,
+voice `Tina`, transcription, the system prompt and the tools) is sent to
+Alibaba by the server from what was locked at the grant. Of what the page
+sends, only audio, a user's text line, a tool's result and a request for a
+reply go on; a new setup from the page is dropped. The tools are still
+answered by the server for the product and the agent the talk was granted for.
+A dropped connection cannot be picked up, so that talk ends and is handed over
+as any other does.
+
+**The rate is yours.** Alibaba lists its realtime prices only in the Model
+Studio console, so no figure is assumed. Audio is metered in tokens, 7 a second
+in and 12.5 a second out on this model (Alibaba's "Billing rules"); set
+`usd_per_minute` to a minute of both at the console's prices. Its minutes
+count toward the same monthly cap at that rate, and the Spend panel says where
+the rate came from. With no rate, a talk with Qwen cannot start, so it can
+never be counted at nothing.
+
+**Not yet seen live.** This was built against Alibaba's published protocol and
+a stand-in for it, without an Alibaba account. The first real talk is the
+check: use Check the connection with Qwen realtime picked, which opens a real
+session.
+
 ## Spend
 
 Spend is counted against one monthly cap for every talk, whoever it is
@@ -929,7 +982,9 @@ The provider sits behind an adapter. On the server it is an object in
 `tools/dash/talk.mjs` (contract at the top of the file; Gemini is
 `tools/dash/talk-gemini.mjs`; ChatGPT Realtime is `tools/dash/talk-openai.mjs`).
 In the browser it is an entry in `PROVIDERS` in
-`tools/dash/app/src/voice.ts`. Adding a provider adds one of each. The Talk
+`tools/dash/app/src/voice.ts`. Adding a provider adds one of each. (Qwen
+realtime's server half also has a `relay`, and the page's half opens the
+dashboard's own relay: [Qwen realtime](#qwen-realtime).) The Talk
 screen, the tools, the spend and the handoff do not change. `talk.provider`
 in the box config picks it.
 

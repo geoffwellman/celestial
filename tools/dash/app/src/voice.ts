@@ -286,7 +286,86 @@ const openai: LiveProvider = (grant, ev) => {
   }
 }
 
-export const PROVIDERS: Record<string, LiveProvider> = { gemini, openai }
+// Qwen realtime (talk-qwen.mjs): the browser does not talk to Alibaba. It
+// opens a WebSocket to the dashboard's own relay with the grant's single-use
+// ticket, and the dashboard holds the key. The relay has set the session up
+// and says it is ready with Alibaba's session.updated. Audio goes up as it
+// is captured (16 kHz) and comes back at 24 kHz. A turn's reads arrive as one
+// function_call_arguments.done each, before the response.done that ends the
+// turn: each is answered, then ONE response.create. A dropped connection ends
+// the talk: there is no handle to pick it up from.
+interface QwenMessage {
+  type?: string
+  delta?: string
+  transcript?: string
+  call_id?: string
+  name?: string
+  arguments?: string
+  response?: { status?: string }
+  error?: { code?: string; message?: string }
+}
+
+const qwen: LiveProvider = (grant, ev) => {
+  const secure = window.location.protocol === "https:"
+  const ws = new WebSocket(`${secure ? "wss" : "ws"}://${window.location.host}${grant.connect.url}?ticket=${encodeURIComponent(grant.connect.token)}`)
+  const send = (m: unknown) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
+  }
+  let ready = false
+  let calls: ToolCall[] = []
+  let again = false
+  ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
+    let m: QwenMessage
+    try {
+      m = JSON.parse(typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data)) as QwenMessage
+    } catch {
+      return
+    }
+    if (m.type === "session.updated" && !ready) {
+      ready = true
+      ev.ready()
+    } else if (m.type === "input_audio_buffer.speech_started") ev.interrupted()
+    else if (m.type === "conversation.item.input_audio_transcription.completed" && m.transcript) ev.heard("owner", m.transcript)
+    else if (m.type === "response.audio_transcript.delta" && m.delta) ev.heard("model", m.delta)
+    else if (m.type === "response.audio.delta" && m.delta) ev.audio(fromBase64(m.delta), 24000)
+    else if (m.type === "response.function_call_arguments.done" && m.call_id && m.name) calls.push({ id: m.call_id, name: m.name, args: parseArgs(m.arguments) })
+    else if (m.type === "error") {
+      // a reply asked for while one is still going is refused: ask again once that one ends
+      if (m.error?.code === "conversation_already_has_active_response") again = true
+    } else if (m.type === "response.done") {
+      // calls of a response that was cut off (talked over) are dropped, never answered
+      const asked = m.response?.status === "completed" ? calls : []
+      calls = []
+      // a reply refused as busy is asked for now, unless this response ran calls:
+      // their answers ask for a reply themselves, and one reply covers both
+      if (again) {
+        again = false
+        if (!asked.length) send({ type: "response.create" })
+      }
+      if (!asked.length) return
+      const answers = await ev.tools(asked)
+      for (const a of answers) send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: a.id, output: JSON.stringify(a.response) } })
+      send({ type: "response.create" })
+    }
+  }
+  ws.onclose = (event) => ev.closed(event.code, event.reason, event.code !== 1000 && event.code !== 1005)
+  return {
+    sendAudio(pcm16) {
+      send({ type: "input_audio_buffer.append", audio: toBase64(pcm16) })
+    },
+    say(text) {
+      if (ws.readyState !== WebSocket.OPEN) return false
+      send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } })
+      send({ type: "response.create" })
+      return true
+    },
+    close() {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)
+    },
+  }
+}
+
+export const PROVIDERS: Record<string, LiveProvider> = { gemini, openai, qwen }
 
 // The microphone as 16 kHz 16-bit PCM in chunks of about 40 ms, whatever rate
 // the device runs at; the model's audio played back gaplessly at its own rate.

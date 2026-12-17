@@ -31,6 +31,7 @@ import { createSaved } from './saved.mjs';
 import { createTalk } from './talk.mjs';
 import { createGemini } from './talk-gemini.mjs';
 import { createOpenAI } from './talk-openai.mjs';
+import { createQwen } from './talk-qwen.mjs';
 import { checksOf } from './forge.mjs';
 const cfg = JSON.parse(process.env.CEL_DASH_CONFIG || '{}');
 // One server carries every workspace; a config without the list (an old
@@ -746,7 +747,7 @@ const talk = createTalk({
     owners: (ws, product) => v2.ownerStarts(ws, product),
     start: (ws, product, request) => v2.pipelineStart({ ws, product, request }),
   },
-  providers: { gemini: createGemini(), openai: createOpenAI() },
+  providers: { gemini: createGemini(), openai: createOpenAI(), qwen: createQwen() },
   configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
 });
 // a talk the page never ended is settled and handed over even when no page
@@ -1016,6 +1017,16 @@ const server = createServer(async (req, res) => {
 server.on('upgrade', async (req, socket, head) => {
   const svc = SVC_RE.exec(req.url || '');
   const refuse = (line) => { socket.write(`HTTP/1.1 ${line}\r\n\r\n`); socket.destroy(); };
+  // Talk's relay (talk-qwen.mjs): the browser's own page, on a trusted host,
+  // with the grant's ticket; the provider checks the ticket
+  if ((req.url || '').startsWith('/api/talk/relay')) {
+    let trusted = true;
+    const res = { setHeader() {}, writeHead() { trusted = false; return this; }, end() {} };
+    let same = true;
+    try { if (req.headers.origin !== undefined && new URL(req.headers.origin).host !== req.headers.host) same = false; } catch { same = false; }
+    if (!security.allow(req, res) || !trusted || !same || req.headers['sec-fetch-site'] === 'cross-site') return refuse('403 Forbidden');
+    return void talk.upgrade(req, socket, head);
+  }
   if (!svc) return refuse('404 Not Found');
   const url = new URL(req.url, 'http://localhost');
   const port = Number(svc[1]);
