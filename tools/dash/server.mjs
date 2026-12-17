@@ -142,7 +142,7 @@ const agentRow = (a) => {
     error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
   };
 };
-const agents = () => cached('agents', 8000, async () => {
+const agents = () => cached('agents', 15000, async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
@@ -493,12 +493,21 @@ const readDecisions = async () => {
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-const decisions = () => cached('decisions', liveTtl(REFRESH_MS), readDecisions, []);
+// `cel decide list` reads each workspace's inbox file (lib/decide.sh) and nothing else: those files' mtimes say
+// when the answer may have changed, so it is read again then and otherwise once a minute (a net for a change
+// no file shows), not every REFRESH_MS. While a talk is live it is read within seconds, as every feed is.
+const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
+const inboxChangedAt = () => {
+  let m = 0;
+  try { for (const n of readdirSync(INBOX_DIR)) if (n.endsWith('.jsonl')) m = Math.max(m, statSync(join(INBOX_DIR, n)).mtimeMs); } catch { /* no inbox yet */ }
+  return m;
+};
+const decisions = () => cached('decisions', liveTtl(inboxChangedAt() > 0 ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxChangedAt);
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {
   const e = cache.decisions;
-  if (e && Array.isArray(e.v)) e.v = e.v.filter((x) => String(x.id) !== key);
+  if (e && Array.isArray(e.v)) { e.v = e.v.filter((x) => String(x.id) !== key); e.t = 0; }
   deferredServed = deferredServed.filter((x) => String(x.id) !== key);
 };
 // cel's refusal as the dashboard says it: cel's last words on stderr, its verb's
@@ -609,6 +618,7 @@ const decideOne = async ({ id, action, value, option, label, outcome, ifRecommen
   }
   decisionAt.delete(key);
   dropServed(key);
+  v2.dropFeeds();
   return { code: 200 };
 };
 

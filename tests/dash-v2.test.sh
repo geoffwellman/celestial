@@ -1598,6 +1598,7 @@ _v2_backlog_has_b1() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '[.items[
 _v2_backlog_saved() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '([.items[].id] | index("b1") != null) and ([.products[] | select(.ws == "alpha") | .state] | index("stale") != null)' >/dev/null; }
 _v2_backlog_searches() { local n; n="$(grep -c search "$T/backlog.log" 2>/dev/null)"; echo "${n:-0}"; }
 test_v2_backlog_saved_list_survives_a_restart_and_a_search_is_kept_per_query() {
+  export CEL_DASH_BACKLOG_TTL_MS=2000  # these watch a refresh after a failure with no file moved: the net TTL, short
   _v2_boot; _v2_backlog_fixture
   _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
   _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
@@ -1702,6 +1703,7 @@ test_v2_a_saved_backlog_past_the_stale_cap_is_loading_while_its_live_read_runs()
 # A copy saved just before a restart (the usual case: cel update restarts the dashboard) is shown as read while its
 # refresh runs - never "Couldn't refresh" before a refresh has failed; once one fails it is stale, as of its time.
 test_v2_a_young_saved_backlog_is_read_while_its_refresh_runs_and_stale_once_it_fails() {
+  export CEL_DASH_BACKLOG_TTL_MS=2000  # these watch a refresh after a failure with no file moved: the net TTL, short
   _v2_boot; _v2_backlog_slow_fixture
   local d="$T/state/dash-saved" at; at="$(_v2_ago 30)"
   mkdir -p "$d"
@@ -1830,5 +1832,44 @@ test_v2_no_open_page_starts_at_most_5_children_a_minute() {
   _v2_spawns_in_window 0
   [ "$SPAWN_TOTAL" -le "$SPAWN_IDLE_MAX" ] || _v2_fail "with no page the server started $SPAWN_TOTAL children in 60 s (limit $SPAWN_IDLE_MAX):
 $SPAWN_LOG_COPY"
+  _v2_down
+}
+
+# EACH FEED READS ITS SOURCE ONCE PER CHANGE (b167). A feed asked again with nothing changed starts no
+# child; the change of a file it reads is picked up by the next ask. The children are counted from the
+# server's own spawn log (tests/lib/spawn-count.mjs).
+_v2_spawned() { local n; n="$(grep -c -- "$1" "$CEL_SPAWN_LOG" 2>/dev/null)"; echo "${n:-0}"; }
+_v2_total_spawned() { wc -l < "$CEL_SPAWN_LOG"; }
+test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked_up() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$T/alpha/.cel/products/widget" "$T/alpha/.cel/pipelines" "$T/alpha/.cel/checkpoint" "$run"
+  : > "$T/alpha/.cel/products/widget/backlog.yaml"; : > "$T/alpha/.cel/pipelines/widget.yaml"; : > "$run/events.jsonl"
+  local feeds="decisions?ws=alpha backlog?ws=alpha runs?ws=alpha pipelines?ws=alpha checkpoint?ws=alpha shell?ws=alpha news?ws=alpha home?ws=alpha usage fleet services hosts"
+  local f i
+  # warm: every feed asked until none is still reading
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  local before; before="$(_v2_total_spawned)"
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  [ "$(_v2_total_spawned)" = "$before" ] || _v2_fail "feeds asked again with nothing changed started $(( $(_v2_total_spawned) - before )) children: $(tail -n +$((before + 1)) "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -8)"
+
+  # a decision arrives in the inbox file: the next ask lists it, and cel decide list ran again
+  local d0; d0="$(_v2_spawned 'decide list')"
+  printf '{"id":"1000000000000000019","ts":"%s","kind":"decision","to":"owner","asker":"widget-orch","title":"Pick a colour","options":[{"label":"red","tradeoff":"loud"},{"label":"blue","tradeoff":"calm"}],"context":"The launch page needs a colour before the beta goes out and the beta waits on it."}\n' "$(_v2_ago 5)" >> "$T/inbox/alpha.jsonl"
+  assert_eq "$(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq '[.items[].id] | index("1000000000000000019") != null')" "true"
+  [ "$(_v2_spawned 'decide list')" -gt "$d0" ] || _v2_fail "a new decision did not make decide list run again"
+  # a backlog file moves: the list is read again and the new title shows
+  sleep 0.3
+  sed -i 's/first item/second item/' "$T/backlog"; touch "$T/alpha/.cel/products/widget/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  # a pipeline file and a run's record move: validate and the run list are read again
+  local v0 r0; v0="$(_v2_spawned 'pipeline validate')"; r0="$(_v2_spawned 'pipeline run')"
+  sleep 0.3; touch "$T/alpha/.cel/pipelines/widget.yaml" "$run/events.jsonl"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null; _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
+  [ "$(_v2_spawned 'pipeline validate')" -gt "$v0" ] || _v2_fail "a moved pipeline file did not make validate run again"
+  [ "$(_v2_spawned 'pipeline run')" -gt "$r0" ] || _v2_fail "a moved run record did not make the run list run again"
+  rm -f "$CEL_SPAWN_LOG"
   _v2_down
 }

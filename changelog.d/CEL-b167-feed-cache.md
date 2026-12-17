@@ -1,0 +1,3 @@
+### Changed
+- The dashboard reads each source once per change instead of on every poll. Decisions, Backlog, Runs, Pipelines, Checkpoint and the workspace list are kept until a file they read moves (the inbox, a product's backlog, a run's record, a pipeline file, the registry), checked by a stat, not a command; a five-minute net catches a change no file shows. The agent roster, shared agents, accounts and quota are read at most every 15 to 30 seconds, and the pipeline files are validated once for Pipelines and Runs together.
+- With one page open the dashboard now starts 9 child processes a minute on the test fixture, down from 82, and a test fails the build if one page drives more than 20.
