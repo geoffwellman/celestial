@@ -1991,7 +1991,7 @@ _text_reading() {
         {name: "personal", default: false, overflow: null, total: 2, usable: 1, state: "full", full: true,
          resets_at: at(7200), tightest: {name: "5h", scope: null, used_pct: 100, resets_at: at(7200), last_known: false, account: "uuid-beta"},
          cooling: [{account: "uuid-beta", until: at(3600)}], cooling_unknown: ["uuid-zeta"],
-         unusable: [{account: "uuid-zeta", why: "unreadable"}], out: [{account: "uuid-beta", why: "5h 100%, cooling"}],
+         unusable: [{account: "uuid-zeta", why: "needs login"}], out: [{account: "uuid-beta", why: "5h 100%, cooling"}],
          accounts: [{id: "uuid-beta"}, {id: "uuid-zeta"}], overflow_today: {served: {work: 2}, sent: {}}},
         {name: "spare", default: false, overflow: null, total: 1, usable: 0, state: "full", full: true,
          resets_at: null, tightest: null, cooling: [], cooling_unknown: [],
@@ -2064,7 +2064,7 @@ test_the_human_answer_says_its_words_as_today_at_two_widths() {
 
   POOL       ACCOUNTS               STATE
   work       uuid-alpha uuid-delta  1 of 2 usable (uuid-delta disabled) · tightest 5h 16% (uuid-alpha) · cooling none · overflow -> personal · overflowed to personal once today
-  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta unreadable) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
+  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta needs login) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
   spare      uuid-omega             FULL - no usable account · 0 of 1 usable (uuid-omega disabled) · no window read · cooling none
   gateway.pools has 1 fault(s) - accounts it could not place are left out: cel gateway pools --check
   pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)
@@ -2096,7 +2096,7 @@ EOF
 
   POOL       ACCOUNTS               STATE
   work       uuid-alpha uuid-delta  1 of 2 usable (uuid-delta disabled) · tightest 5h 16% (uuid-alpha) · cooling none · overflow -> personal · overflowed to personal once today
-  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta unreadable) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
+  personal   uuid-beta uuid-zeta    FULL until 01:16 · 1 of 2 usable (uuid-zeta needs login) · tightest 5h 100% (uuid-beta) · cooling uuid-beta until 00:16 (others unknown) · served work's overflow 2 times today
   spare      uuid-omega             FULL - no usable account · 0 of 1 usable (uuid-omega disabled) · no window read · cooling none
   gateway.pools has 1 fault(s) - accounts it could not place are left out: cel gateway pools --check
   pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)

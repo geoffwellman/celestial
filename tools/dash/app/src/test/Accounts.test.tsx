@@ -437,3 +437,30 @@ test("a fault cel gives, such as a workspace that would get no pool, is listed o
   expect(within(faults).getByText(/beta would get no pool/)).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
 })
+
+const deadWork = "gateway.pools.work: pool work has no usable account (a21332 (disabled), 51ac05 (needs login)) - applying now would refuse every request from alpha - enable or log in an account, or map that workspace to another pool"
+
+test("a pool no workspace could use says so beside the pool, before Apply, and Apply stays off", async () => {
+  feed = accountsFeed({ ok: false, faults: [{ field: "gateway.pools.work", line: deadWork }] })
+  const user = userEvent.setup()
+  await open()
+  expect(within(pool("work")).getByRole("alert")).toHaveTextContent("Apply is blocked. gateway.pools.work: pool work has no usable account")
+  expect(within(pool("work")).getByRole("alert")).toHaveTextContent("a21332 (disabled), 51ac05 (needs login)")
+  expect(within(pool("work")).getByRole("alert")).toHaveTextContent("every request from alpha")
+  // the other pool has no such warning
+  expect(within(pool("personal")).queryByRole("alert")).toBeNull()
+  const apply = screen.getByRole("button", { name: "Apply" })
+  expect(apply).toHaveAttribute("aria-disabled", "true")
+  await user.click(apply)
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+  expect(applies()).toHaveLength(0)
+})
+
+test("a pool that is only cooling or full for its window shows no block and Apply works", async () => {
+  const base = accountsFeed()
+  const usage = base.usage && { ...base.usage, pools: base.usage.pools.map((p) => (p.name === "work" ? { ...p, state: "full" as const, full: true, cooling: [{ account: "a21332", until: "2026-12-11T12:00:00.000Z" }] } : p)) }
+  feed = accountsFeed({ usage })
+  await open()
+  expect(within(pool("work")).queryByRole("alert")).toBeNull()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+})

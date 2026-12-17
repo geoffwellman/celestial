@@ -1925,3 +1925,137 @@ test_after_pools_apply_status_doctor_and_the_pi_writer_name_the_door() {
   assert_eq "$(jq -r '.providers["ompgw-codex"].baseUrl // empty' "$CEL_PI_AGENT_DIR/models.json")" "http://127.0.0.1:8319/v1" || { _gw_teardown; return 1; }
   _gw_teardown
 }
+
+# --- pools: a pool with no usable account refuses the apply (b113) -----------
+#
+# A pool some workspace maps to, or defaults to, whose accounts are all disabled
+# or need login would refuse every request from those workspaces. Apply (and its
+# dry run and --json) refuses and names the pool, its accounts and the workspaces;
+# nothing is applied. A pool only cooling or full for its window is usable: usage
+# never decides this, so a pool with one usable account never blocks.
+test_gateway_pools_apply_refuses_a_pool_whose_accounts_are_all_unusable() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_ws beta personal >/dev/null
+  _gw_pools_config "  default_pool: personal
+  pools:
+    work: { accounts: [$SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  local before out rc=0 js; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a pool of disabled accounts was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "pool work has no usable account ($SEAT2 (disabled))"
+  assert_contains "$out" "would refuse every request from alpha"
+  rc=0; out="$(cmd_gateway pools --apply --dry-run 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a dry run of a dead pool passed"; _gw_teardown; return 1; }
+  rc=0; js="$(cmd_gateway pools --apply --json)" || rc=$?
+  [ "$rc" != 0 ] || { echo "--apply --json of a dead pool passed"; _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.ok, .applied, .changed]' <<<"$js")" '[false,false,[]]'
+  assert_contains "$(jq -r .refused <<<"$js")" "pool work has no usable account"
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a refused apply wrote the applied file"; _gw_teardown; return 1; }
+  if [ -e "$T/curl.argv" ] && grep -q 'auth-files/fields' "$T/curl.argv"; then
+    echo "a refused apply sent a PATCH"; _gw_teardown; return 1
+  fi
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  # the JSON carries it as a fault on the pool, for the screen to show beside it
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.faults[].field]' <<<"$js")" '["gateway.pools.work"]'
+  assert_eq "$(jq -c '[.unpooled[].field]' <<<"$js")" '["gateway.pools.work"]'
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 1
+  _gw_teardown
+}
+
+test_gateway_pools_apply_is_not_blocked_by_a_pool_that_has_a_usable_account_or_no_workspace() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  # work holds a usable account (a cooling or full one is usable too: usage is not read here) and a disabled one
+  _gw_pools_config "  default_pool: work
+  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  local js; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length)]' <<<"$js")" '[true,0]'
+  # a pool of only a disabled account that no workspace maps to is a warning, not a refusal
+  _gw_pools_config "  default_pool: personal
+  pools:
+    work: { accounts: [$SEAT2] }
+    personal: { accounts: [$SOLO, $SEAT1] }
+  workspace_pools:
+    alpha: personal"
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length)]' <<<"$js")" '[true,0]'
+  assert_contains "$(jq -r '.warnings[].line' <<<"$js")" "gateway.pools.work: no usable account"
+  _gw_teardown
+}
+
+# --- pools: an account whose login is dead is unusable, one word everywhere, core counts (b113 review) ---
+# Home shows an account whose provider rejected its token as needing a login again; its pool must not
+# count it. The last quota reading says so (needs_login); nothing here reads a provider.
+_gw_login_dead() { # <seat email> - the cached quota reading that says its login is dead
+  . "$CEL_ROOT/lib/quota.sh"
+  local d; d="$(_sub_cache_dir)"; mkdir -p "$d"
+  jq -nc --arg l "$1" '{provider: "claude", label: $l, source: "cliproxy", windows: [], extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}' >"$d/subscription-dead.json"
+}
+test_gateway_pools_apply_refuses_a_pool_whose_only_account_needs_login() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local f; f="$(gateway_auth_dir)/claude-c0ffee11-seat-one@example.com.json"
+  jq '. + {email: "seat-one@example.com"}' "$f" >"$f.new" && mv "$f.new" "$f" && chmod 600 "$f"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  default_pool: personal
+  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  # before the dead login is known the pool is usable
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.ok, (.faults | length)]')" '[true,0]' || { _gw_teardown; return 1; }
+  _gw_login_dead seat-one@example.com
+  local js out rc=0; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, [.faults[].field]]' <<<"$js")" '[false,["gateway.pools.work"]]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.faults[0].line' <<<"$js")" "($SEAT1 (needs login))" || { _gw_teardown; return 1; }
+  # the account reads as unusable everywhere it is listed, and the pool names it once
+  assert_eq "$(jq -c '[.accounts[] | select(.id == "'"$SEAT1"'") | .usable]' <<<"$js")" '[false]' || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.warnings[] | select(.line | test("no usable account"))] | length' <<<"$js")" 0 || { echo "the dead pool is said twice"; _gw_teardown; return 1; }
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a pool of an expired login was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "pool work has no usable account" || { _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "wrote the applied file"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_a_pool_no_workspace_uses_is_a_note_once_and_core_on_a_dead_default_pool_is_refused() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  # work (the default pool, so core's) holds only a disabled account; alpha is mapped to personal
+  _gw_pools_config "  default_pool: work
+  pools:
+    work: { accounts: [$SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: personal"
+  local js; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, [.faults[].field]]' <<<"$js")" '[false,["gateway.pools.work"]]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.faults[0].line' <<<"$js")" "every request from core" || { _gw_teardown; return 1; }
+  # with core on its own live pool, the same dead pool is only a note, once
+  printf 'core:\n  pool: personal\n' >>"$CEL_CONFIG_FILE"
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length), ([.warnings[] | select(.line | test("no usable account"))] | length)]' <<<"$js")" '[true,0,1]' || { echo "$(jq -c .warnings <<<"$js")"; _gw_teardown; return 1; }
+  _gw_teardown
+}

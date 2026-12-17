@@ -4450,3 +4450,8 @@ main a:not([data-slot]) {
     grid-template-columns: 1fr;
   }
 }
+.accounts .ac-blocked {
+  margin: 0;
+  color: var(--down);
+  font-size: 0.8125rem;
+}

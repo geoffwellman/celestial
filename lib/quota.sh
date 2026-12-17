@@ -1408,7 +1408,7 @@ _quota_pool_view() { # [--cached]
               tightest: ([$u[] | select(.tightest != null) | .tightest + {account: .id}] | sort_by(-.used_pct) | first),
               cooling: [$u[] | select(.cooling == true) | {account: .id, until: .cooling_until}],
               cooling_unknown: [$u[] | select(.cooling == null) | .id],
-              unusable: [$acs[] | select(.usable | not) | {account: .id, why: (if .disabled then "disabled" else "unreadable" end)}],
+              unusable: [$acs[] | select(.usable | not) | {account: .id, why: (if .disabled then "disabled" else "needs login" end)}],
               out: [$u[] | select(.out) | {account: .id,
                      why: ([(.spent[] | . + " 100%"), (if .cooling == true then "cooling" else empty end)] | join(", "))}],
               accounts: [$acs[] | del(.out, .free, .back)] }
@@ -1421,6 +1421,21 @@ _quota_pool_view() { # [--cached]
                             ((if $n == $pj.default_pool and $pj.default_overflow != null
                               then {($pj.default_overflow): 0} else {} end); .[$x] += 1))}} end) ] }' \
     2>/dev/null || printf null
+}
+
+# The ids of the claude accounts whose login is dead: the last reading (the cache the steward keeps
+# fresh, never a read of the providers) says `needs_login` - the provider rejected the token, or the
+# gateway's own refresh was refused. Home shows them as needing a login again. A JSON array.
+quota_needs_login_ids() {
+  command -v gateway_accounts_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
+  local subs; subs="$(subscription_list --cached 2>/dev/null)"; [ -n "$subs" ] || subs='[]'
+  jq -nc --argjson subs "$subs" --argjson acc "$(gateway_accounts_json)" --argjson keys "$(_quota_vault_keys)" \
+    "$_SUB_RESET_JQ$_SUB_KEY_JQ"'
+    (reduce ($subs | arrays | .[] | objects | select(.provider != null and (.label // .account) != null) | sub_row_now) as $r ({};
+       ($r | sub_key) as $k | if has($k) then . else .[$k] = $r end)) as $row
+    | [ $acc[] | select(.provider == "claude") as $a
+        | (if $keys[$a.file] == null then null else ($row[$keys[$a.file]] // null) end) as $r
+        | select(($r.extra.state // "") == "needs_login") | $a.id ]' 2>/dev/null || printf '[]'
 }
 
 # The pools alone, a JSON array; `null` when gateway.pools is not set or not
