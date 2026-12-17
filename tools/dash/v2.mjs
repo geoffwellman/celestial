@@ -270,7 +270,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
 
   // the roster (server.mjs `agents`: Herdr and Rex, one row shape), served
   // warm: past 8 s a refresh runs behind the last answer
-  const agents = async () => (await slow('agents', 15000, agentsCold)) || [];
+  // (the roster is not a file: 15 s, or CEL_DASH_AGENTS_TTL_MS)
+  const AGENTS_TTL = () => Number(process.env.CEL_DASH_AGENTS_TTL_MS) || 15000;
+  const agents = async () => (await slow('agents', AGENTS_TTL(), agentsCold)) || [];
   // A write acts on what is true NOW, never on a warm answer: an act forgets
   // the reads it checks against (the roster - here and server.mjs's
   // `cached` beneath it - the workspaces and the drive list), so they are
@@ -1395,7 +1397,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     });
   });
   const sharedFeed = async () => {
-    const r = await within(slow('shared', Math.max(RUNS_TTL(), 30000), sharedRead), FAST_WAIT());
+    const r = await within(slow('shared', process.env.CEL_DASH_RUNS_TTL_MS ? RUNS_TTL() : Math.max(RUNS_TTL(), 30000), sharedRead), FAST_WAIT());
     const at = new Date().toISOString();
     return r ? { at, ...r.v, loading: [] } : { at, file: null, agents: [], error: null, loading: ['shared'] };
   };
@@ -2319,7 +2321,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a failure, so the count and its age come from that cache's own record: none yet is no count (never zero), and
   // a failing roster keeps the old time rather than looking fresh.
   const agentCount = createAgentCount({ read: async () => {
-    await slow('agents', 15000, agentsCold);
+    await slow('agents', AGENTS_TTL(), agentsCold);
     const e = cache && cache.agents;
     if (!e || e.v === undefined || !e.good) return null;
     const id = await identities(await workspaces());
@@ -2805,7 +2807,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const dir = join(ws.path, '.cel', ...sub);
     return existsSync(dir) ? dir : existsSync(join(ws.path, '.cel')) ? join(ws.path, '.cel') : ws.path;
   };
-  const productFilesOf = (ws) => (ws.path ? [join(ws.path, 'workspace.yaml'), anchorOf(ws, 'products'),
+  const productFilesOf = (ws) => (ws.path ? [join(ws.path, 'workspace.yaml'), join(ws.path, '.cel', 'solo-reviews.json'), anchorOf(ws, 'products'),
     ...listOf(join(ws.path, '.cel', 'products'), /^/).flatMap((d) => ['backlog.yaml', 'backlog.archive.yaml', 'backlog.log.jsonl'].map((n) => join(d, n)))] : []);
   const inboxFiles = (wss) => wss.map((ws) => join(INBOX_DIR, `${ws.name}.jsonl`));
   // a workspace's .cel/<sub> folder (an entry added or removed moves it) and the files in it that match

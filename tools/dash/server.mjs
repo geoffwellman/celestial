@@ -142,7 +142,7 @@ const agentRow = (a) => {
     error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
   };
 };
-const agents = () => cached('agents', 15000, async () => {
+const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || 15000, async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
