@@ -40,7 +40,7 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
       <div className="hosts-cards">
         <section className="card hosts-box" aria-labelledby="hosts-box-h">
           {box ? <BoxHead box={box} /> : <h2 id="hosts-box-h">This box</h2>}
-          {box ? <BoxCard box={box} agents={home && !home.loading.length ? home.agents.length : null} /> : <p className="meta">Reading this box.</p>}
+          {box ? <BoxCard box={box} /> : <p className="meta">Reading this box.</p>}
         </section>
         <Sandboxes feed={feed} reading={reading} />
         <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} />
@@ -86,7 +86,8 @@ export function boxHealth(box: BoxFacts): { state: "ok" | "warn" | "bad" | undef
   return { state: worst.rank === 0 ? "bad" : worst.rank === 1 ? "warn" : undefined, text: worst.words }
 }
 
-function BoxCard({ box, agents }: { box: BoxFacts; agents: number | null }) {
+function BoxCard({ box }: { box: BoxFacts }) {
+  const a = box.agents
   const m = box.memory
   const s = box.swap
   const d = box.disk
@@ -103,7 +104,7 @@ function BoxCard({ box, agents }: { box: BoxFacts; agents: number | null }) {
         {d.free == null ? "?" : d.used_pct == null ? gibText(d.free) : `${gibText(d.free)} · ${d.used_pct}% used`}
       </dd>
       <dt>Agents</dt>
-      <dd>{agents == null ? "?" : plural(agents, "agent")}</dd>
+      <dd>{a ? `${plural(a.count, "agent")} · ${monitorAgeText(Math.max(0, (Date.now() - Date.parse(a.at)) / 1000))}` : "?"}</dd>
     </dl>
   )
 }
@@ -123,38 +124,42 @@ function BoxDetail({
   openrouter: { remaining: number | null; vetoed: boolean } | null
 }) {
   return (
-    <section className="card hosts-detail" aria-labelledby="hosts-detail-h">
-      <h2 id="hosts-detail-h">This box in detail</h2>
-      {box ? <BoxFacts box={box} /> : <p className="meta">Reading this box.</p>}
-      <h3>Sandboxes and accounts</h3>
-      <dl className="kv">
-        {sandboxes && sandboxes.month_usd != null && (
-          <>
-            <dt>Sandbox spend</dt>
-            <dd>
-              <Bar
-                label="Sandbox spend this month, against the ceiling"
-                value={sandboxes.ceiling_usd > 0 ? (sandboxes.month_usd / sandboxes.ceiling_usd) * 100 : null}
-                text={`${usdText(sandboxes.month_usd)} of ${usdText(sandboxes.ceiling_usd)} this month`}
-              />
-            </dd>
-          </>
-        )}
-        {pools?.map((p) => (
-          <div key={p.name} className="hosts-pool">
-            <dt>{p.name} window</dt>
-            <dd>{p.tightest?.used_pct != null ? `${p.tightest.used_pct}% used, the tightest` : "?"}</dd>
-          </div>
-        ))}
-        {openrouter?.vetoed && (
-          <>
-            <dt>OpenRouter</dt>
-            <dd>sandbox work is held back below its floor</dd>
-          </>
-        )}
-      </dl>
-      <p className="meta">Subscription pools have usable accounts and window use, not a dollar balance.</p>
-    </section>
+    <>
+      <section className="card hosts-detail" aria-labelledby="hosts-detail-h">
+        <h2 id="hosts-detail-h">This box in detail</h2>
+        {box ? <BoxFacts box={box} /> : <p className="meta">Reading this box.</p>}
+      </section>
+      <section className="card hosts-sa" aria-labelledby="hosts-sa-h">
+        <h2 id="hosts-sa-h">Sandboxes and accounts</h2>
+        <dl className="kv">
+          {sandboxes && sandboxes.month_usd != null && (
+            <>
+              <dt>Sandbox spend</dt>
+              <dd>
+                <Bar
+                  label="Sandbox spend this month, against the ceiling"
+                  value={sandboxes.ceiling_usd > 0 ? (sandboxes.month_usd / sandboxes.ceiling_usd) * 100 : null}
+                  text={`${usdText(sandboxes.month_usd)} of ${usdText(sandboxes.ceiling_usd)} this month`}
+                />
+              </dd>
+            </>
+          )}
+          {pools?.map((p) => (
+            <div key={p.name} className="hosts-pool">
+              <dt>{p.name} window</dt>
+              <dd>{p.tightest?.used_pct != null ? `${p.tightest.used_pct}% used, the tightest` : "?"}</dd>
+            </div>
+          ))}
+          {openrouter?.vetoed && (
+            <>
+              <dt>OpenRouter</dt>
+              <dd>sandbox work is held back below its floor</dd>
+            </>
+          )}
+        </dl>
+        <p className="meta">Subscription pools have usable accounts and window use, not a dollar balance.</p>
+      </section>
+    </>
   )
 }
 

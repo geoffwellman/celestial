@@ -18,7 +18,7 @@ import { store } from './store.mjs';
 import { checksOf, createForge } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
-import { createHosts } from './hosts.mjs';
+import { createAgentCount, createHosts } from './hosts.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -2233,6 +2233,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     runs: async () => (await runsFeed(await workspaces())).runs,
     show: async (r) => { const ws = (await workspaces()).find((w) => w.name === r.ws); return ws ? jsonOf(await celIn(ws, ['pipeline', 'run', 'show', r.product, r.id, '--json'])) : null; },
   } });
+  // The box card's agent count (hosts.mjs createAgentCount): every workspace's mains, lanes and reviewers, as
+  // home counts them, with the time the roster itself was last read well. The roster is slow on this box, so it is
+  // read behind the feed. Its cache answers an empty list until a read has succeeded and the last good list after
+  // a failure, so the count and its age come from that cache's own record: none yet is no count (never zero), and
+  // a failing roster keeps the old time rather than looking fresh.
+  const agentCount = createAgentCount({ read: async () => {
+    await slow('agents', 8000, agentsCold);
+    const e = cache && cache.agents;
+    if (!e || e.v === undefined || !e.good) return null;
+    const id = await identities(await workspaces());
+    return { count: id.mains.length + id.lanes.length + id.reviewers.length, at: e.good };
+  } });
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
@@ -2291,7 +2303,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         // the last answer at once (a refresh past its TTL starts behind it); the first read is started, not waited for
         const h = await feed('hosts:all', () => hostsOf(), 'now');
         if (!h) feed('hosts:all', () => hostsOf()).catch(() => {});
-        const box = boxFacts();
+        const box = { ...boxFacts(), agents: agentCount() };
         if (!h || h.v === undefined) return { v: { at: null, box, sandboxes: null, week: null, loading: ['hosts'] }, at: Date.now() };
         return { v: { ...h.v, box, loading: [] }, at: h.at };
       }

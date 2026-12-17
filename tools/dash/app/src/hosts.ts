@@ -33,6 +33,8 @@ export interface BoxFacts {
   disks: BoxDisk[]
   disk: { free: number | null; total: number | null; used_pct: number | null; floor_gib: number; level: DiskLevel }
   monitor: MonitorFacts | null
+  // the box's agents as the last count read, with when it was read; null until one has been read
+  agents: { count: number; at: string } | null
 }
 
 export interface SandboxRow {

@@ -29,6 +29,7 @@ const hostsFeed = (over: Partial<HostsFeed> = {}): HostsFeed => ({
       writers_at: 1,
       writers_age_s: 120,
     },
+    agents: { count: 21, at: new Date(Date.now() - 180_000).toISOString() },
   },
   sandboxes: {
     running: [{ id: "sbx-1", provider: "daytona", owner: "celestial-orch", workspace: "plane", purpose: "agent", since_s: 1 }],
@@ -179,7 +180,7 @@ test("model accounts show OpenRouter's money left, say pools hold no dollars, an
   render(<Hosts ws="all" home={homeWith(balances)} />)
   const acc = await waitFor(() => card("Model accounts"))
   expect(acc).toHaveTextContent("OpenRouter$49.50 left")
-  expect(card("This box in detail")).toHaveTextContent("Subscription pools have usable accounts and window use, not a dollar balance.")
+  expect(card("Sandboxes and accounts")).toHaveTextContent("Subscription pools have usable accounts and window use, not a dollar balance.")
   expect(within(acc).getByRole("link", { name: "Open Accounts" })).toHaveAttribute("href", "/accounts")
 })
 
@@ -189,4 +190,23 @@ test("keyboard: Tab from the top of the screen reaches the Accounts link", async
   await waitFor(() => card("Model accounts"))
   await user.tab()
   expect(screen.getByRole("link", { name: "Open Accounts" })).toHaveFocus()
+})
+
+test("the Agents row shows the last count read with its age; it is ? only before any count has been read", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const box = await waitFor(() => card("box-1 · this box"))
+  expect(box).toHaveTextContent("Agents21 agents · 3 min ago")
+  cleanup()
+  hosts = hostsFeed({ box: { ...hostsFeed().box!, agents: null } })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const unread = await waitFor(() => card("box-1 · this box"))
+  expect(unread).toHaveTextContent("Agents?")
+})
+
+test("sandbox spend and the account pools sit in their own section, not inside the box detail", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const acc = await waitFor(() => card("Sandboxes and accounts"))
+  expect(acc).toHaveTextContent("$4.10 of $100.00 this month")
+  expect(acc).toHaveTextContent("Subscription pools have usable accounts")
+  expect(card("This box in detail")).not.toHaveTextContent("Subscription pools")
 })
