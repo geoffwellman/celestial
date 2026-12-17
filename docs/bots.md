@@ -5,12 +5,13 @@ watches repos, products or an app's address, and does small, capped work for
 the owner. (A pipeline's [recurring jobs](pipelines.md#recurring-jobs) stay as
 they are: per product, inside its pipeline file.)
 
-**Status.** What is built so far is the config check, the permission guard, one
-round of a bot (with its caps, memory, stop and change-only reporting), the
-housekeeper's check and the templates. Not built yet: the live runtime that
-starts a bot's session on a schedule, event or heartbeat; the Bots screen on the
-dashboard; `cel bot enable|disable|run|add`. Nothing runs a bot on the box
-today, so no template is on.
+**Status.** Built: the config check, the permission guard, a round of a bot
+(caps, memory, stop, change-only reporting), the schedule, heartbeat and event
+timing, one pass over the bots (`cel bot tick`), the owner's verbs, the
+housekeeper's check and the templates. Not built yet: the box's session launcher
+(`CEL_BOT_SESSION_CMD`), the housekeeper's live readers, the steward calling
+`cel bot tick` and `cel bot event`, and the Bots screen on the dashboard. Until
+those are in, no template is on.
 
 ## Declaring a bot
 
@@ -25,7 +26,7 @@ scope: {kind: box, workspace: alpha}         # box | workspace | product (a prod
 watches: {repos: [all]}       # repos, products, urls - at least one
 run: {mode: heartbeat, every_minutes: 60}
                               # scheduled: {mode: scheduled, cron: "0 7 * * *"}
-                              # triggered: {mode: triggered, on: [pr_opened, pr_updated, main_ci_failed, release, issue_opened, card_answered]}
+                              # triggered: {mode: triggered, on: [pr_opened, pr_updated, pr_merged, main_ci_failed, release, issue_opened, card_answered]}
 may: read                     # read | propose | pr
 outside: []                   # exact actions the owner allows, each <verb>:<target>
 model: cheapest
@@ -68,3 +69,38 @@ content-pipeline and housekeeper. All ship off, read-only and with a small cap.
 The housekeeper runs every hour, reads every repo, and reports to one page only
 when its list changes: PRs with no change for more than 2 days, branches with no
 commit for more than 14 days, main CI red, and owner cards older than 2 days.
+
+## Running
+
+`cel bot tick` is one pass: for each bot that is on and not stopped, is a round
+due? It runs the ones that are, one at a time, and two passes never overlap. The
+box's steward is to call it every minute.
+
+- **Scheduled**: at the minute its cron names, in the box's local time. A minute
+  missed while the box was down is run once, up to a day late. A bot just turned on
+  does not run for a minute long past.
+- **Heartbeat**: `every_minutes` after the last round *ended*, never while one runs.
+- **Triggered**: once for the events it waits for that have come since it last looked.
+  Events are noted with `cel bot event <name> [--repo r] [--pr n]` (names as in `on:`);
+  each bot sees each event once.
+
+A session is started by the command in `CEL_BOT_SESSION_CMD`, fresh each round. It gets
+`$CEL_BOT_SPEC` (the round's spec as a JSON file), `$CEL_BOT_POOL` (the workspace
+account pool it bills), `$CEL_BOT_MEMORY` (its memory file) and `$CEL_BOT_SPENT_FILE` (it
+appends what it has spent, in USD, a number a line). It reaches past its own folder only
+through `cel bot guard <id>` (an action as JSON on stdin; exit 1 and the reason when
+refused). It prints `{"report": "...", "findings": [{"id", "text"}]}` last. Past its
+per-run cap it is stopped (SIGTERM, then SIGKILL after 10 seconds).
+
+Results go where the bot declares: a report page in its folder
+(`~/.local/state/cel/bots/<id>/reports/`, or `$CEL_BOTS_STATE_DIR`), proposed items mailed
+to the product's lead, or one owner to-do card.
+
+## The owner's verbs
+
+`cel bot enable <id>`, `disable <id>`, `run <id>` (once, now) and `add <template|file>
+[--id <id>]` are the owner's alone: an agent (a process under a launch's role mark) is
+refused before anything is read or written. Each checks the bot first and names the bad
+field; nothing is written for an invalid bot. `add` puts a copy in the bots folder, off, and
+refuses one that is already there. `disable` also sets the owner's stop, which holds against
+every way of running, a `run` by hand included; `enable` lifts it. (`cel bots` works too.)

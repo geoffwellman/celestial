@@ -6,7 +6,7 @@
 export const KINDS = ['box', 'workspace', 'product'];
 export const MODES = ['scheduled', 'heartbeat', 'triggered'];
 // what a triggered bot can wait for
-export const EVENTS = ['pr_opened', 'pr_updated', 'main_ci_failed', 'release', 'issue_opened', 'card_answered'];
+export const EVENTS = ['pr_opened', 'pr_updated', 'pr_merged', 'main_ci_failed', 'release', 'issue_opened', 'card_answered'];
 // what a bot may do, least first: read and report; also propose backlog items
 // to a product's lead; also open PRs (as a branch, through that product's
 // review and landing - a bot never lands)

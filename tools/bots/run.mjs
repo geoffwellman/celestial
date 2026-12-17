@@ -22,7 +22,7 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
   const at = new Date(now()).toISOString();
   const day = dayOf(now());
   const rec = (r) => {
-    const row = { at, trigger, spent: 0, ...r };
+    const row = { at, trigger, spent: 0, ...r, ended: new Date(now()).toISOString() };
     store.update((s) => {
       s.runs.push(row); if (s.runs.length > store.RUNS_KEPT) s.runs.splice(0, s.runs.length - store.RUNS_KEPT);
       if (row.spent) { const d = s.days[day] || (s.days[day] = { spent: 0 }); d.spent = Math.round((d.spent + row.spent) * 1e6) / 1e6; }
