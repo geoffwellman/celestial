@@ -634,3 +634,48 @@ test_lead_step_rust_matches_the_bash() {
   assert_contains "$(sp_got homed mail)" "lead is not this box's to keep up" || { sp_teardown; return 1; }
   sp_teardown
 }
+
+# --- a sandboxed orchestrator is the product's (b153) -------------------------
+# The roster lists host agents only: a product whose orchestrator runs in a
+# sandbox is present while that sandbox is running, or stopped and resumable by
+# mail (cel idle-stopped it); a host one is started beside it only once the
+# sandbox is gone for good - destroyed, stopped by the owner, past its end of
+# life, or at its maximum lifetime - and says why.
+# A complete receipt for the agent in workspace alpha (cel sandbox list reads it).
+_ob_sandbox() { # <id> <state> [stopped_by] [expires-in seconds] [retired_at]
+  local d="$XDG_DATA_HOME/cel/sandbox/receipts" now
+  now="$(date +%s)"
+  mkdir -p "$d"
+  jq -nc --arg id "$1" --arg s "$2" --arg by "${3:-}" --argjson exp "$((now + ${4:-3600}))" \
+    --argjson now "$now" --argjson ret "${5:-0}" \
+    '{schema: 1, id: $id, owner: "bundle", workspace: "alpha", provider: "daytona", purpose: "agent",
+      agent: "bundle-orch", state: $s, created_at: $now, updated_at: $now, last_active_at: $now,
+      expires_at: $exp, life: {stopped_by: $by, retired_at: $ret}}' > "$d/$1.json"
+}
+test_steward_does_not_start_a_host_orchestrator_beside_a_running_or_mail_resumable_sandboxed_one() {
+  local st
+  for st in running stopped; do
+    _ob_box || { sp_teardown; return 1; }
+    _ob_sandbox sb-live "$st"
+    _ob orchestrators >/dev/null 2>&1
+    if [ -n "$(_launched)" ]; then echo "$st sandbox: a host orchestrator was started beside it: $(_launched)"; sp_teardown; return 1; fi
+    sp_teardown
+  done
+}
+test_steward_starts_the_host_orchestrator_and_says_why_once_its_sandbox_is_gone_for_good() {
+  local c out st by exp ret why
+  # state | stopped_by | expires-in | retired_at | the reason the step must say
+  for c in "stopped||-60|0|past its end of life" \
+           "stopped||3600|1700000000|maximum lifetime" \
+           "destroyed|||0|sandbox sb-gone is destroyed" \
+           "stopped|owner|3600|0|stopped by the owner"; do
+    IFS='|' read -r st by exp ret why <<<"$c"
+    _ob_box || { sp_teardown; return 1; }
+    _ob_sandbox sb-gone "$st" "$by" "${exp:-3600}" "${ret:-0}"
+    out="$(_ob orchestrators 2>/dev/null)"
+    assert_eq "$(_launched)" "bundle alpha" || { echo "$c: no host start"; sp_teardown; return 1; }
+    assert_contains "$out" "started bundle-orch" || { sp_teardown; return 1; }
+    [ -z "$why" ] || assert_contains "$out" "$why" || { echo "$c: the reason was not said: $out"; sp_teardown; return 1; }
+    sp_teardown
+  done
+}

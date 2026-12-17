@@ -1883,6 +1883,8 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   if [ "$force" -eq 0 ] && [ "$restart" -eq 0 ]; then
     local occupant oname opane
     occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel agent start core: agent inventory is unreadable; refusing duplicate admission'
+    # A Rex launch whose receipt pid went stale still occupies the directory (b158).
+    [ -n "$occupant" ] || occupant="$(_rex_admission_occupant "$cwd")"
     if [ -n "$occupant" ]; then
       IFS=$'\t' read -r oname opane _ <<< "$occupant"
       [ "$oname" != "-" ] || oname="<unnamed>"
@@ -4486,6 +4488,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   if { [ "$role" = orchestrator ] || [ "$role" = lead ]; } && [ "$force" -eq 0 ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local occupant oname opane
     occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel agent start: agent inventory is unreadable; refusing duplicate admission'
+    # A Rex launch whose receipt pid went stale still occupies the directory (b158).
+    [ -n "$occupant" ] || occupant="$(_rex_admission_occupant "$cwd")"
     if [ -n "$occupant" ]; then
       IFS=$'\t' read -r oname opane _ <<< "$occupant"
       [ "$oname" != "-" ] || oname="<unnamed>"

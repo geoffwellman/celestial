@@ -898,11 +898,20 @@ fn list(a: &Args) -> Out {
     for e in &errs {
         eprintln!("cel sandbox list: {e}");
     }
+    let now = util::now();
     let v: Vec<Value> = rs
         .iter()
         .filter(|r| a.one("owner").is_none_or(|o| o == r.owner))
         .filter(|r| a.has("all") || r.state.live())
-        .map(to_json)
+        .map(|r| {
+            let mut v = to_json(r);
+            // A stopped sandbox says whether mail can resume it (agentlife::not_resumable):
+            // null when it can, else why it stays stopped.
+            if r.state == State::Stopped {
+                v["resume_refused"] = json!(crate::agentlife::not_resumable(r, now));
+            }
+            v
+        })
         .collect();
     ok(Value::Array(v))
 }

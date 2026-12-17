@@ -46,10 +46,91 @@ _rex_pid_start() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1; 
 _rex_receipt_valid() {
   jq -e 'type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)' "$1" >/dev/null 2>&1
 }
-_rex_live() { # record -> prove this is the same process, not a reused PID
+_rex_live() { # record -> prove this is the same process, not a reused PID; a missing or corrupt record is not live
   local pid start
-  pid="$(jq -r '.pid // empty' "$1")"; start="$(jq -r '.pid_start // empty' "$1")"
+  pid="$(jq -r '.pid // empty' "$1" 2>/dev/null)"; start="$(jq -r '.pid_start // empty' "$1" 2>/dev/null)"
   [ -n "$pid" ] && [ -n "$start" ] && [ "$(_rex_pid_start "$pid")" = "$start" ]
+}
+# THE RUNTIME REX'S TERMINAL SHOWS FOR A RECEIPT (b158). A receipt's pid goes stale
+# while its launch still runs: the runtime is in the block Rex reports for the
+# receipt, under another pid. Rex proves the terminal; the process must also carry
+# this receipt's launch (CEL_REX_RECORD, set by the launch script and kept through
+# the runtime's exec), so a program someone else started in that terminal is never
+# taken for the agent. A login shell Rex restored after a restart is not a runtime:
+# a dead agent's terminal stays relaunchable. Asks Rex, never the inventory.
+_rex_terminal_runtime() { # <receipt> <session> <window|""> <block> -> pid<TAB>start; rc 1 when not proven
+  local f="$1" s="$2" w="$3" b="$4" info pid
+  info="$(_rex_cli --autostart=false block call process '{}' -s "$s" ${w:+-w "$w"} -b "$b" 2>/dev/null)" || return 1
+  jq -e '(.error // null) == null and (.child.pid | type == "number")' <<<"$info" >/dev/null 2>&1 || return 1
+  _rex_shell_idle "$info" && return 1
+  pid="$(jq -r '.child.pid' <<<"$info")"
+  grep -qszxF -- "CEL_REX_RECORD=$f" "/proc/$pid/environ" 2>/dev/null || return 1
+  printf '%s\t%s' "$pid" "$(_rex_pid_start "$pid")"
+}
+_rex_receipt_runtime() { # <receipt> -> pid<TAB>start of its runtime in its own terminal; rc 1 when not proven
+  local f="$1" scope s w b
+  IFS=$'\t' read -r scope s w b < <(jq -r '[(.rex_scope // "session"), (.rex_session // "-"), (.rex_window // "-"), (.rex_block // "-")]
+    | map(if . == "" then "-" else . end) | @tsv' "$f" 2>/dev/null) || return 1
+  [ "$s" != - ] && [ "$b" != - ] || return 1
+  case "$scope" in
+    window) [ "$w" != - ] || return 1 ;;
+    session) w="" ;;
+    *) return 1 ;;
+  esac
+  _rex_terminal_runtime "$f" "$s" "$w" "$b"
+}
+# A receipt's launch is live: its recorded process, or the runtime Rex shows for it. Read only.
+_rex_receipt_live() { # <receipt>
+  _rex_live "$1" || _rex_receipt_runtime "$1" >/dev/null
+}
+# THE WRITE: atomic (a temporary file, then a rename). The caller holds the receipt's lock
+# in a launch, a steward tick and a close; rex_agent_stop is the one caller that holds none,
+# so there a concurrent write to the same receipt in that instant can be lost (the next
+# tick re-derives the pid).
+_rex_write_pid() { # <receipt> <pid> <start>
+  local f="$1" tmp
+  tmp="$(mktemp "$(dirname "$f")/.repid.XXXXXX")" || return 1
+  chmod 600 "$tmp"
+  jq --argjson p "$2" --arg s "$3" '.pid = $p | .pid_start = $s' "$f" > "$tmp" && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+}
+# A RECEIPT'S PID FOLLOWS ITS RUNTIME (b158): where the recorded process is gone and Rex
+# shows the launch's runtime in the receipt's terminal, the pid is corrected to it (the
+# write rules: _rex_write_pid). 0 live (now or already); 1 not proven.
+_rex_follow_runtime() { # <receipt>
+  local got pid start
+  _rex_live "$1" && return 0
+  got="$(_rex_receipt_runtime "$1")" || return 1
+  IFS=$'\t' read -r pid start <<<"$got"
+  _rex_write_pid "$1" "$pid" "$start"
+}
+# THE ADMISSION CHECK (cel agent start): live by the pid, or proven by Rex. The
+# correction is written only when the receipt's lock is free to take; a launch holding
+# it is refused either way.
+_rex_admission_live() { # <receipt>
+  local f="$1" got pid start fd=""
+  _rex_live "$f" && return 0
+  got="$(_rex_receipt_runtime "$f")" || return 1
+  if { exec {fd}>>"$f.lock"; } 2>/dev/null && flock -n "$fd"; then
+    IFS=$'\t' read -r pid start <<<"$got"
+    _rex_write_pid "$f" "$pid" "$start" || true
+  fi
+  [ -z "$fd" ] || exec {fd}>&-
+  return 0
+}
+# THE OCCUPANT OF A DIRECTORY, AS START ADMISSION SEES IT (b158). The inventory reads
+# receipts by their pid alone, so a launch whose pid went stale is missing from it; a
+# start in that directory asks Rex instead. Read only: a dry run changes nothing.
+# -> name<TAB>pane<TAB>status of the first such receipt, or nothing.
+_rex_admission_occupant() { # <cwd>
+  local cwd="$1" f
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || continue
+    jq -e --arg c "$cwd" '(.cwd // "") == $c and (.backend // "") == "rex"' "$f" >/dev/null 2>&1 || continue
+    _rex_receipt_live "$f" || continue
+    jq -r '[((.name // "") | if . == "" then "-" else . end), (.pane_id // ""), ((.agent_status // "") | if . == "" then "unknown" else . end)] | @tsv' "$f"
+    return 0
+  done
+  return 0
 }
 
 # WHERE A MANAGED AGENT'S TERMINAL LIVES. A product agent - its orchestrator,
@@ -108,6 +189,36 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
+# A SANDBOXED ORCHESTRATOR IS PRESENT (b153). The steward's ensure step must not start a
+# host orchestrator beside a product's agent that runs in a sandbox: the roster lists
+# only host agents, so the sandbox's own receipt speaks for it. Present while its
+# sandbox is running or creating, or stopped and resumable by mail - whether mail can
+# resume a stopped one is cel sandbox's own answer (resume_refused: null when it can,
+# agentlife::not_resumable's reason when it cannot, the owner's stop included). Gone
+# otherwise: destroyed, failed, lost, destroy-requested, or stopped for good.
+# One `cel sandbox list --all` (the receipts are host-only; cel sandbox reads them),
+# one jq, filtered on the agent and its workspace. Prints one line saying which
+# sandbox and why. rc 0 present; 1 gone (the line says why; nothing when it has no
+# sandbox); 2 the sandboxes cannot be read.
+sandbox_orchestrator_present() { # <agent name> <workspace name>
+  local name="$1" ws="$2" out verdict text
+  out="$("$CEL_ROOT/bin/cel" sandbox list --all 2>/dev/null)" || return 2
+  jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1 || return 2
+  IFS=$'\t' read -r verdict text < <(jq -r --arg a "$name" --arg w "$ws" '
+    [.[] | select(.purpose == "agent" and .agent == $a and .workspace == $w)] as $m
+    | ([$m[] | select(.state == "running" or .state == "creating")][0]) as $live
+    | ([$m[] | select(.state == "stopped" and .resume_refused == null)][0]) as $rest
+    | if $live then "present\tsandbox \($live.id) is \($live.state)"
+      elif $rest then "present\tsandbox \($rest.id) is stopped and resumes by mail"
+      elif ($m | length) == 0 then "none\t"
+      else "gone\t" + ([$m[] | (.resume_refused // "sandbox \(.id) is \(.state)")][0])
+      end' <<<"$out") || true
+  case "$verdict" in
+    present) printf '%s\n' "$text"; return 0 ;;
+    gone) printf '%s\n' "$text"; return 1 ;;
+    *) return 1 ;;
+  esac
+}
 # THE TERMINAL A PROCESS STANDS IN, by its block. A window Rex moves to another
 # session keeps its block, and the receipt that names the block takes the
 # window's new pane; a process started before the move still carries the session
@@ -393,9 +504,9 @@ _rex_preflight() { # name runtime [replace]; checked before anything is created
   [ -n "${_REX_SANDBOX:-}" ] || command -v "$(agent_get "$2" bin)" >/dev/null || die "cel agent start: executable for $2 is unavailable"
   if [ -f "$file" ]; then _rex_receipt_valid "$file" || die "cel agent start: unreadable Rex receipt for $1; refusing to replace it"; fi
   if [ -n "${3:-}" ]; then
-    [ -f "$file" ] && _rex_live "$file" && [ "$(jq -r .pane_id "$file")" = "$3" ] \
+    [ -f "$file" ] && _rex_admission_live "$file" && [ "$(jq -r .pane_id "$file")" = "$3" ] \
       || die "cel agent start: $1 no longer runs in $3; nothing was stopped"
-  elif [ -f "$file" ] && _rex_live "$file"; then die "cel agent start: $1 already runs in Rex"; fi
+  elif [ -f "$file" ] && _rex_admission_live "$file"; then die "cel agent start: $1 already runs in Rex"; fi
   local m
   for m in pending pid replacing; do
     [ ! -e "$file.$m" ] || die "cel agent start: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.$m)"
@@ -657,7 +768,8 @@ _rex_locate_block() { # <block> [session to ask first]
 # A RECEIPT FOLLOWS ITS BLOCK. Rex keeps a block's id when its window moves, so a
 # receipt's session and window go stale when a window is moved by hand and the
 # session it left is closed. Finds the block by id and rewrites the receipt to
-# where it is (session, window and pane). 0 the receipt names the block's place
+# where it is (session, window and pane); then its pid follows its runtime
+# (_rex_follow_runtime, b158). 0 the receipt names the block's place
 # (now, or already); 1 the block is in no session (left as recorded); 2 Rex did not
 # answer, or the receipt could not be written.
 _rex_reconcile_receipt() { # <receipt>
@@ -667,12 +779,16 @@ _rex_reconcile_receipt() { # <receipt>
   cs="$(jq -r '.rex_session // empty' "$f" 2>/dev/null)"; cw="$(jq -r '.rex_window // empty' "$f" 2>/dev/null)"
   _rex_locate_block "$blk" "$cs" || rc=$?
   [ "$rc" = 0 ] || return "$rc"
-  if [ "$_REX_LOC_S" = "$cs" ] && { [ "$(jq -r '.rex_scope // "session"' "$f")" != window ] || [ "$_REX_LOC_W" = "$cw" ]; }; then return 0; fi
+  if [ "$_REX_LOC_S" = "$cs" ] && { [ "$(jq -r '.rex_scope // "session"' "$f")" != window ] || [ "$_REX_LOC_W" = "$cw" ]; }; then
+    _rex_follow_runtime "$f" || true
+    return 0
+  fi
   tmp="$(mktemp "$(dirname "$f")/.reconcile.XXXXXX")" || return 2
   chmod 600 "$tmp"
   jq --arg s "$_REX_LOC_S" --arg w "$_REX_LOC_W" \
     '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | (if (.rex_scope // "session") == "window" then .rex_window = $w else . end)' "$f" > "$tmp" \
     && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 2; }
+  _rex_follow_runtime "$f" || true
 }
 # THE STEWARD'S TICK MAKES EVERY RECEIPT FOLLOW ITS BLOCK. A window Rex moved by
 # hand keeps its block, so each tick reconciles every receipt that names one
@@ -1036,6 +1152,8 @@ _rex_launch() { # name runtime cwd label envprefix args...
   exec {lock}>"$file.lock"
   flock -n "$lock" || die "cel agent start: another Rex launch owns $name"
   local _REX_LAUNCH_FD="$lock"
+  # The receipt's pid follows its runtime before admission reads it (b158); a first launch has none.
+  [ ! -f "$file" ] || _rex_follow_runtime "$file" || true
   _rex_preflight "$name" "$rt" "$replace"
   [ -z "$replace" ] || still=" - $name was NOT stopped and still runs in $replace"
   if prev="$(_rex_prev_session "$file" "$name")"; then
@@ -1233,11 +1351,12 @@ rex_agent_stop() { # pane id, stop only an exact owned terminal
 }
 _rex_stop_receipt() { # <receipt>
   local f="$1" session block window i
+  # The receipt follows its block and its runtime first (b158): a runtime whose pid
+  # went stale is still stopped, not cleared as a repurposed terminal.
+  _rex_reconcile_receipt "$f" || true
   # A retained terminal may have been repurposed after its runtime exited.
   # Without the original PID identity, clear bookkeeping only.
   if ! _rex_live "$f"; then rm -f "$f" "$(_rex_subagent_overlay "$f")"; return 0; fi
-  # the receipt follows its block (a window moved by hand, its session closed); when Rex has no block it stays as recorded
-  _rex_reconcile_receipt "$f" || true
   IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
   # Only this terminal closes, scoped to its recorded window when there is
   # one: never the session, which may hold a product's whole team or tabs
@@ -1388,6 +1507,7 @@ _rex_container_present() { # <receipt> -> 0 present, 1 absent, 2 unknown
 }
 _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
   local f="$1" live=0 scope s w i prc=0
+  _rex_follow_runtime "$f" || true
   ! _rex_live "$f" || live=1
   _rex_container_proven "$f" "$live" || return 3
   IFS=$'\t' read -r scope s w < <(jq -r '[(.rex_scope // "session"), .rex_session, (.rex_window // "-")] | @tsv' "$f")
@@ -1418,6 +1538,7 @@ _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
 # last block closes goes with it. 0 closed; 3 not proven; 1 not seen through.
 _rex_close_launch_block() { # <receipt>; its caller holds the launch lock
   local f="$1" live=0 s b w pid p="" rc=0 i prc=0
+  _rex_follow_runtime "$f" || true
   IFS=$'\t' read -r s b pid w < <(jq -r '[.rex_session, .rex_block, (.pid | tostring), (.rex_window // "")] | @tsv' "$f")
   [ -n "$w" ] || return 3
   if _rex_live "$f"; then live=1; p="$pid"; fi
@@ -1892,7 +2013,7 @@ rex_death_check() { # <name> <pid> <pid-start>
   fi
   # Relaunched since the steward last saw it: that launch is judged as itself.
   pid="$(jq -r '.pid | tostring' "$f")"; start="$(jq -r '.pid_start' "$f")"
-  if _rex_live "$f"; then printf 'unknown\tit is running again (pid %s)\n' "$pid"; return 0; fi
+  if _rex_admission_live "$f"; then printf 'unknown\tit is running again (pid %s)\n' "$(jq -r '.pid | tostring' "$f")"; return 0; fi
   if compgen -G "$(_rex_state)/retirements/$name-$pid-$start-*.json" >/dev/null; then
     printf 'stopped\tits retirement had begun\n'; return 0
   fi

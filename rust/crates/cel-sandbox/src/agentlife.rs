@@ -1075,11 +1075,13 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
     Ok(true)
 }
 
-/// Why a stopped agent sandbox may not be resumed for its own sake (mail,
-/// an attach), or None. Stopped by the owner, it is his to resume: his
-/// start at the provider's dashboard, or `cel sandbox resume --owner` from
-/// his own shell.
-fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
+/// Why a stopped agent sandbox may not be resumed for its own sake (mail, an
+/// attach), or None. Mail resumes it only while it is not blocked (lifetime, end
+/// of life, a refused destroy); the owner's stop keeps it until he resumes it -
+/// his start at the provider's dashboard, or `cel sandbox resume --owner` from his
+/// own shell. `cel sandbox list` reports this per stopped receipt (resume_refused),
+/// so the steward's presence check asks this, never a copy of it.
+pub fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
     blocked(r, now).or_else(|| owner_stopped(r).then(|| owner_stop_text(r)))
 }
 
