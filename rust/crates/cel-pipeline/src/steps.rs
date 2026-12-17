@@ -1167,7 +1167,7 @@ fn task(
         ),
     };
     t += &format!(
-        "\n\nWhen you are done, hand over once, with one message that is a JSON object of exactly those fields, each of its type, its condition key followed by this step's key:\n  cel inbox send {}-orch --fp \"{fp}:{key}\" '{}'\nThe step's key is {where_}: it is yours alone, and goes nowhere but into that condition key. Mail without it is not taken as your handover. A field missing, of the wrong type or not one of them fails the step, the reason naming it.",
+        "\n\nWhen you are done, hand over once, with one message that is a JSON object of exactly those fields, each of its type, its condition key followed by this step's key:\n  cel inbox send {}-orch '{}' --fp \"{fp}:{key}\"\nThe step's key is {where_}: it is yours alone, and goes nowhere but into that condition key. Mail without it is not taken as your handover. A field missing, of the wrong type or not one of them fails the step, the reason naming it.",
         st.product,
         Value::Object(example)
     );

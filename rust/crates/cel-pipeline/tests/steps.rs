@@ -409,13 +409,26 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
     let (to, task) = &hands.mailed[0];
     assert_eq!(to, "widget-orch");
     assert!(task.contains(r#"{"request":"Add a widget"}"#), "{task}");
+    // cel inbox send takes <to> <message> and then its flags: --fp goes after the message
     assert!(
         task.contains(&format!(
-            "cel inbox send widget-orch --fp \"{}:$(cel pipeline key widget {} intake)\"",
+            "cel inbox send widget-orch '{{\"task\":\"<text>\"}}' --fp \"{}:$(cel pipeline key widget {} intake)\"",
             key(&run, "intake", 1),
             run.id()
         )),
         "{task}"
+    );
+    let cmd = task
+        .lines()
+        .find(|l| l.trim_start().starts_with("cel inbox send "))
+        .unwrap();
+    let after_to = cmd
+        .trim_start()
+        .strip_prefix("cel inbox send widget-orch ")
+        .unwrap();
+    assert!(
+        !after_to.starts_with("--"),
+        "a flag before the message: {cmd}"
     );
     let k = hands.key("intake", 1);
     assert_eq!(k.len(), 32);
