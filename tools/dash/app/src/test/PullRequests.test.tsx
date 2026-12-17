@@ -195,3 +195,35 @@ test("a clip over the cap is a note with its size on the card, not a broken play
   expect(within(article).getByText("video too large to show (26.0 MB)")).toBeInTheDocument()
   expect(article.querySelector("video")).toBeNull()
 })
+
+test("while the open PRs are still being read, each group says loading, not none or zero", async () => {
+  // the first read has not answered: the feed holds its response until the test releases it
+  const gate = Promise.withResolvers<void>()
+  const held = gate.promise
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (String(url).startsWith("/api/v2/pulls")) {
+      await held
+      return Response.json(feed)
+    }
+    return new Response("not stubbed", { status: 404 })
+  }))
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })])
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByText("Reading the pull requests.")).toBeInTheDocument()
+  for (const g of ["Ready to land", "Needs review", "Waiting on agent", "Conflicting"]) {
+    const region = await group(new RegExp(`^${g}`))
+    expect(within(region).getByText("Loading.")).toBeInTheDocument()
+    expect(within(region).queryByText("None.")).toBeNull()
+    expect(region).not.toHaveTextContent(new RegExp(`^${g} 0`))
+  }
+  gate.resolve()
+  expect(await cardOf("celestial#582")).toBeInTheDocument()
+  expect(screen.queryByText("Loading.")).toBeNull()
+})
+
+test("when the first read fails, the alert says so and no group says loading", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("broken", { status: 500 })))
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByRole("alert")).toHaveTextContent("The pull requests could not be read")
+  expect(screen.queryByText("Loading.")).toBeNull()
+})
