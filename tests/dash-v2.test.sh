@@ -525,6 +525,41 @@ test_v2_a_pr_is_green_only_when_every_check_passed() {
     console.log(JSON.stringify(out));")"
   assert_eq "$got" '{"CANCELLED":"failing","TIMED_OUT":"failing","ACTION_REQUIRED":"failing","STARTUP_FAILURE":"failing","STALE":"failing","FAILURE":"failing","ERROR":"failing","SOMETHING_NEW":"pending","passed":"green","running":"pending","expected":"pending","none":"none","unread":"unknown"}'
 }
+# A Forgejo PR's list carries no checks: each open one's are read from its head's
+# combined status (`cel pr checks`) and told as green, failing, pending, none - or
+# unknown when they cannot be read or are for another head.
+test_v2_a_forgejo_prs_checks_are_read_from_its_head_status() {
+  _v2_boot
+  printf 'name: bundle\nrepos:\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
+  local sha other
+  sha="$(printf 'a%.0s' $(seq 1 40))" other="$(printf 'b%.0s' $(seq 1 40))"
+  mv "$T/bin/cel" "$T/bin/cel.base"
+  cat >"$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+row() { printf '{"number":%s,"title":"pr %s","state":"open","head_ref":"T-%s","head_sha":"$sha","draft":false,"mergeable":"clean","updated_at":"2026-12-02T00:00:00Z","url":"https://forge.example.invalid/team/tool/pulls/%s"}' "\$1" "\$1" "\$1" "\$1"; }
+if [ "\$1 \$2 \$3" = "pr list tool" ] && [ "\$4" = open ]; then
+  printf '['; for n in 21 22 23 24 25 26; do [ \$n = 21 ] || printf ','; row \$n; done; printf ']'; exit 0
+fi
+if [ "\$1 \$2" = "pr checks" ]; then
+  h="$sha"
+  case "\$3" in
+    tool#21) c='[{"name":"gate","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"success"}]' ;;
+    tool#22) c='[{"name":"gate","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"failure"}]' ;;
+    tool#23) c='[]' ;;
+    tool#24) c='[{"name":"gate","status":"in_progress","conclusion":null}]' ;;
+    tool#26) c='[{"name":"gate","status":"completed","conclusion":"success"}]'; h="$other" ;;
+    *) echo "forge pr_checks: connection refused" >&2; exit 1 ;;
+  esac
+  printf '{"head_sha":"%s","base_ref":"main","checks":%s,"required":[],"protection":"unknown"}' "\$h" "\$c"; exit 0
+fi
+exec "$T/bin/cel.base" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+  local f
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -c '[.prs[] | [.number, .checks]] | sort')" '[[21,"green"],[22,"failing"],[23,"none"],[24,"pending"],[25,"unknown"],[26,"unknown"]]'
+  _v2_down
+}
 test_v2_a_land_all_whose_land_throws_ends_and_lets_the_next_one_start() {
   local got
   got="$(node --input-type=module -e "
