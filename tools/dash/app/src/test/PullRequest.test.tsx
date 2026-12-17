@@ -222,3 +222,22 @@ test("a verdict at an earlier push of this same PR is an earlier head too", asyn
   expect(within(criteria).queryByText("✓")).toBeNull()
   expect(within(criteria).getByText("Lead accepted an earlier head.")).toBeInTheDocument()
 })
+
+test("an accepted item that has since landed still counts the lead's verdict at this head", async () => {
+  feed = pulls([widget8({
+    item: { id: "b91", title: "Accounts", status: "landed", verdict: "accepted", verdict_heads: { "widget#8": "a".repeat(40) }, product: "widget", ws: "alpha" },
+    criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }],
+  })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).getByText(/lead accepted/)).toBeInTheDocument()
+  expect(within(criteria).queryByText(/earlier head/)).toBeNull()
+})
+
+test("a feed from a server that sends no verdict_heads yet does not break the page", async () => {
+  const item = { id: "b91", title: "Accounts", status: "rejected", verdict: "rejected", product: "widget", ws: "alpha" }
+  feed = pulls([widget8({ item: item as never, criteria: [{ id: "a1", text: "Lists every account", evidence: "unit test" }] })])
+  render(<PullRequest ws="all" />)
+  const criteria = await screen.findByRole("region", { name: /Backlog item b91: criteria/ })
+  expect(within(criteria).getByText("Lead rejected an earlier head.")).toBeInTheDocument()
+})

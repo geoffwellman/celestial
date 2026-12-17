@@ -38,7 +38,7 @@ export interface ItemRef {
   status: string
   verdict: string | null
   // the heads the lead judged, by `repo#number` (a verdict is for those heads only)
-  verdict_heads: Record<string, string>
+  verdict_heads?: Record<string, string>
   product: string
   ws: string
 }

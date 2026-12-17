@@ -204,10 +204,16 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
 }
 
 // the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
-// The lead's verdict counts for this PR only when the item's status says it and it was given at this PR's head:
-// `cel backlog built` after a reject keeps the old verdict, and a verdict of another PR or push judged nothing here.
-const judgedHere = (card: PullCard) =>
-  !!card.item?.verdict && card.item.status === card.item.verdict && card.item.verdict_heads[`${card.repo}#${card.number}`] === card.head
+// The lead's verdict counts for this PR only when it judged THIS head: the item still stands at that
+// verdict (`cel backlog built` after a reject keeps the old one; an accepted item that has since landed
+// still stands) and the verdict was given at this PR's current head, not another PR's or an earlier
+// push's. `verdict_heads` may be missing while a dashboard server from before it is still running.
+const judgedHere = (card: PullCard) => {
+  const it = card.item
+  if (!it?.verdict) return false
+  const stands = it.status === it.verdict || (it.verdict === "accepted" && it.status === "landed")
+  return stands && it.verdict_heads?.[`${card.repo}#${card.number}`] === card.head
+}
 
 function Criteria({ card, ws }: { card: PullCard; ws: string }) {
   const judged = judgedHere(card)
