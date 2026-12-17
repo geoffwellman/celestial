@@ -2655,12 +2655,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
   // server makes moves skillsGen on: a read that began before it is read again, so a list from
   // before the write is never kept, saved or served as its result.
+  // the audit as the page reads it: the unread by name, the cost, the card, the trash. A skill's path and text stay in cel.
+  const auditRow = (a) => !isObj(a) || !Array.isArray(a.unread) ? null : {
+    days: a.days, at: a.at, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
+    unread: a.unread.filter(isObj).map((u) => ({ name: u.name, scope: u.scope, last_read: u.last_read ?? null, created: u.created ?? null, tokens: u.tokens })),
+    trash: Array.isArray(a.trash) ? a.trash.filter(isObj) : [],
+    card: isObj(a.card) ? { id: a.card.id, state: a.card.state, count: a.card.count, filed_at: a.card.filed_at, moved: a.card.moved ?? null, answer: a.card.answer ?? null, answered_at: a.card.answered_at ?? null, reason: a.card.reason ?? null } : null,
+  };
   let skillsGen = 0;
   let skillsDone = 0;
   const skillsRead = async () => {
     for (;;) {
       const gen = skillsGen;
-      const [list, sets] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json'])]);
+      const [list, sets, audit] = await Promise.all([skillCel(['list', '--json']), skillCel(['sets', '--json']), skillCel(['audit', '--json'])]);
       if (gen !== skillsGen) continue;
       const rows = parsedOf(list.out);
       const setRows = parsedOf(sets.out);
@@ -2670,6 +2677,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         skills: listed ? rows.filter(isObj).map(skillRow) : [],
         sets: setted ? setRows.filter(isObj) : [],
         error: listed && setted ? null : !listed ? skillSaid(list) : skillSaid(sets),
+        // when each skill was read, the unread and what the list costs (cel skills audit); null when cel cannot say
+        audit: auditRow(audit.code === 0 ? parsedOf(audit.out) : null),
       };
       if (listed && setted) {
         const places = await workspaces();
@@ -2727,7 +2736,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       || !Number.isFinite(Date.parse(v.read_at)) || !isObj(feed) || !Array.isArray(feed.skills) || !Array.isArray(feed.sets)) return null;
     const places = Array.isArray(feed.workspaces) && feed.workspaces.every((w) => isObj(w) && typeof w.name === 'string'
       && Array.isArray(w.products) && w.products.every((p) => typeof p === 'string')) ? feed.workspaces : null;
-    return { at: v.read_at, places, feed: { skills: feed.skills.filter(isObj), sets: feed.sets.filter(isObj), error: null } };
+    return { at: v.read_at, places, feed: { skills: feed.skills.filter(isObj), sets: feed.sets.filter(isObj), error: null, audit: auditRow(feed.audit) } };
   };
   const SKILLS_INDEX = join(process.env.HOME || homedir(), '.local/share/cel/skills/index.json');
   let skillsIndexSeen = null;
@@ -2750,6 +2759,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   }
   skillsWarm();
   workspaces();
+  // THE MONTHLY CARD. This server is a person's process (its writes are the owner's), so it is the one
+  // that scans the agents' session logs for reads, files the month's card and, once the owner has
+  // answered it, does what he said: `cel skills audit --tick`. An agent's dashboard files and moves nothing.
+  const skillsTick = async () => {
+    if (agentMarkOf(process.env)) return;
+    const r = await skillCel(['audit', '--tick', '--json'], 600000);
+    if (r.code === 0) { skillsGen += 1; skillsWarm(); feedDrop(); }
+  };
+  setTimeout(() => { skillsTick(); setInterval(skillsTick, Number(process.env.CEL_DASH_SKILLS_AUDIT_MS) || 3600000).unref(); }, Number(process.env.CEL_DASH_SKILLS_AUDIT_FIRST_MS) || 60000).unref();
   // the feed: skills and sets from cel, and each workspace with its products from the registry;
   // a read still running is named in `loading`, never drawn as none. The registry's last answer
   // serves at once; with none yet, the saved list does, and the ask waits for the registry only
@@ -2769,6 +2787,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       at: new Date().toISOString(),
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
+      audit: read ? read.audit ?? null : null,
       error: got ? (read ? read.error : 'the skills could not be read') : null,
       workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
       loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],

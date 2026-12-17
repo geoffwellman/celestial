@@ -93,9 +93,12 @@ _skills_lock() { # <function> <args...>
 
 _skills_audit() { # <verb> <name> [from_scope] [to_scope] [source_url]
   local by at
-  by=""
-  declare -F cmd_inbox >/dev/null && by="$(cmd_inbox whoami 2>/dev/null || true)"
-  [ -n "$by" ] || by="$(id -un)"
+  by="${_SKILLS_BY:-}"
+  if [ -z "$by" ]; then
+    declare -F cmd_inbox >/dev/null && by="$(cmd_inbox whoami 2>/dev/null || true)"
+    [ -n "$by" ] || by="$(id -un)"
+    _SKILLS_BY="$by"   # one ask of the mailbox for a bulk write, not one a name
+  fi
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   mkdir -p "$(_skills_home)"
   jq -nc --arg at "$at" --arg by "$by" --arg verb "$1" --arg name "$2" \
@@ -380,6 +383,19 @@ def load_index():
 
 
 INDEX = load_index()
+
+
+def load_reads():
+    """When each skill was last read by an agent (reads.json, kept by `cel skills reads --scan`)."""
+    try:
+        with open(os.path.join(sk_home, "reads.json"), encoding="utf-8") as f:
+            skills = json.load(f).get("skills")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {n: e["last"] for n, e in skills.items() if isinstance(e, dict) and isinstance(e.get("last"), str)} if isinstance(skills, dict) else {}
+
+
+READS = load_reads()
 USED = {}
 CHANGED = []
 
@@ -465,7 +481,7 @@ def row(rec, sets, created):
     return {"name": rec["name"], "description": desc, "kind": kind, "scope": scope,
             "path": rec["folder"], "editable": movable, "deletable": movable, "scopable": movable,
             "loaded_by": loaded, "workspaces": wsl, "changed_at": changed, "bytes": st.st_size,
-            "learned": learned, "set": rec["set"]}
+            "learned": learned, "set": rec["set"], "last_read": READS.get(rec["name"])}
 
 
 def set_groups(manifest):
@@ -745,7 +761,7 @@ _skills_rm() {
 }
 
 _skills_rm_locked() { # <name>...
-  local n row kind set_name folder scope ep trash at
+  local n row kind set_name
   local -a rows=()
   # Every name is checked before anything moves: one refusal moves none.
   for n in "$@"; do
@@ -760,10 +776,19 @@ _skills_rm_locked() { # <name>...
     esac
     rows+=("$row")
   done
+  _SKILLS_MOVE="$(printf '%s\n' "${rows[@]}")"
+  _skills_move_locked
+}
+
+# THE MOVE: each row of _SKILLS_MOVE (one place as JSON, a line each) goes to trash by its own folder.
+# The caller picked the rows; nothing here looks a name up, so a name held in another place cannot refuse it.
+_skills_move_locked() {
+  local row n folder scope ep at trash
+  local -a moved=() refresh=() rows=()
+  mapfile -t rows <<< "$_SKILLS_MOVE"
   _skills_prune_trash
   trash="$(_skills_home)/trash"
   mkdir -p "$trash" || _skills_die "" "cel skills rm: could not make the trash - nothing deleted"
-  local -a moved=()
   for row in "${rows[@]}"; do
     n="$(jq -r '.name' <<< "$row")"; folder="$(jq -r '.path' <<< "$row")"; scope="$(jq -r '.scope' <<< "$row")"
     ep="$(date +%s)"
@@ -783,9 +808,14 @@ _skills_rm_locked() { # <name>...
     moved+=("$n")
     _skills_stop_at moved
     _skills_audit rm "$n" "$scope" trash
-    _skills_refresh "$(_skills_scope_ws "$scope")"
+    refresh+=("$(_skills_scope_ws "$scope")")
     _skills_done "$n" "$scope" "$trash/$n.$ep" "moved $n to trash; cel skills restore $n puts it back (trash is pruned after 30 days)"
   done
+  # a move relinks each workspace it touched once, after the last name
+  if [ "${#refresh[@]}" -gt 0 ]; then
+    mapfile -t refresh < <(printf '%s\n' "${refresh[@]}" | sort -u)
+    _skills_refresh "${refresh[@]}"
+  fi
 }
 
 _skills_restore() {
@@ -1032,6 +1062,201 @@ _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
   fi
 }
 
+# ------------------------------------------------- reads, and the monthly clear-out
+# WHEN A SKILL WAS LAST READ is kept in ~/.local/share/cel/skills/reads.json, from the
+# agents' session logs (tools/skills/reads.py). Nothing else records a use. `list` shows it
+# as last_read. `audit` names the learned skills not read for 60 days (CEL_SKILLS_UNREAD_DAYS)
+# and what the learned list costs each agent in prompt tokens. Once a month one card asks
+# the owner; ONLY his answer moves anything, and to trash (30 days, restorable).
+_SKILLS_CARD_MOVE="Move them to trash"
+_SKILLS_CARD_KEEP="Keep them"
+
+_skills_py() { SK_HOME="$(_skills_home)" python3 "$CEL_ROOT/tools/skills/reads.py" "$@"; }
+# now, as a stamp; CEL_SKILLS_NOW fixes it for the suite's tests (reads.py reads it too)
+_skills_stamp() { if [ -n "${CEL_SKILLS_NOW:-}" ] && cel_under_suite; then date -u -d "@$CEL_SKILLS_NOW" +%Y-%m-%dT%H:%M:%SZ; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
+_skills_days() { printf '%s' "${CEL_SKILLS_UNREAD_DAYS:-60}"; }
+_skills_state_file() { printf '%s/audit-state.json' "$(_skills_home)"; }
+_skills_state() { jq -c 'select(type == "object")' "$(_skills_state_file)" 2>/dev/null | sed -n 1p | grep . || printf '{}'; }
+_skills_state_put() { # <jq filter> [jq args...]: the state, changed, written whole
+  local f tmp new; f="$(_skills_state_file)"
+  mkdir -p "$(_skills_home)"
+  new="$(_skills_state | jq -c "${@}")" || return 1
+  tmp="$f.$$.tmp"; printf '%s\n' "$new" > "$tmp" && mv -f -- "$tmp" "$f"
+}
+
+_skills_reads() {
+  local scan=0 json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scan) scan=1 ;;
+      --json) json=1 ;;
+      *) _SKILLS_JSON=$json; _skills_die "" "cel skills reads: unknown argument $1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  local out
+  if [ "$scan" = 1 ]; then
+    mkdir -p "$(_skills_home)"
+    out="$( ( exec 9>>"$(_skills_home)/reads.lock"; flock -w 120 9 && _skills_py scan ) 2>&1)" \
+      || _skills_die "" "cel skills reads: the scan failed: $out"
+  else
+    out="$(jq -c '{scanned_at: (.scanned_at // null), since: (.since // null), logs: (.logs // 0), skills_read: ((.skills // {}) | length)}' "$(_skills_home)/reads.json" 2>/dev/null)" \
+      || out='{"scanned_at":null,"since":null,"logs":0,"skills_read":0}'
+  fi
+  if [ "$json" = 1 ]; then printf '%s\n' "$out"; else
+    jq -r '"reads: \(.skills_read) skills read, from \(.logs) logs since \(.since // "never"); last scan \(.scanned_at // "never")"' <<< "$out"
+  fi
+}
+
+# The card's record (audit-state.json) with where it stands: open, moved, kept or dropped.
+_skills_card_now() { # -> JSON {} or the card with .state
+  local st card ws id box res
+  st="$(_skills_state)"; card="$(jq -c '.card // empty' <<< "$st")"
+  [ -n "$card" ] || { printf '{}'; return 0; }
+  [ -z "$(jq -r '.state // empty' <<< "$card")" ] || { printf '%s' "$card"; return 0; }
+  ws="$(jq -r .ws <<< "$card")"; id="$(jq -r .id <<< "$card")"
+  box="$(cmd_inbox path --workspace "$ws" 2>/dev/null || true)"
+  res=""
+  [ -z "$box" ] || [ ! -f "$box" ] || res="$(jq -cR --arg id "$id" 'fromjson? | select(.kind == "resolution" and .ref == $id)' "$box" 2>/dev/null | tail -n 1)"
+  if [ -z "$res" ]; then jq -c '. + {state: "open"}' <<< "$card"
+  else jq -c --argjson r "$res" '. + {state: "answered", answer: ($r.answer // null), answered_at: ($r.ts // null), dropped: ($r.dropped // $r.withdrawn // null)}' <<< "$card"; fi
+}
+
+_skills_review() {
+  local days json=0 tick=0 ask=0 apply=0 ws="" rows out card
+  days="$(_skills_days)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --days) days="${2:?cel skills audit --days needs a number}"; shift ;;
+      --ws) ws="${2:?cel skills audit --ws needs a workspace}"; shift ;;
+      --tick) tick=1 ;;
+      --ask) ask=1 ;;
+      --apply) apply=1 ;;
+      *) _SKILLS_JSON=$json; _skills_die "" "cel skills audit: unknown argument $1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  case "$days" in ''|*[!0-9]*) _skills_die "" "cel skills audit: --days is a whole number of days" ;; esac
+  [ "$days" -ge 1 ] || _skills_die "" "cel skills audit: --days is at least 1"
+  local notes=()
+  if [ "$tick" = 1 ]; then
+    _skills_reads --scan >/dev/null 2>&1 || notes+=("the session logs could not be scanned")
+  fi
+  if [ "$tick" = 1 ] || [ "$apply" = 1 ]; then
+    notes+=("$(_skills_review_apply "$days" "$tick")")
+  fi
+  rows="$(_skills_catalog list "")" || _skills_die "" "cel skills audit: could not read the skills"
+  out="$(printf '%s' "$rows" | _skills_py audit --days "$days")" || _skills_die "" "cel skills audit: could not work it out"
+  if [ "$tick" = 1 ] || [ "$ask" = 1 ]; then
+    local due=0
+    [ "$ask" = 0 ] || due=1
+    # a timer files it once a calendar month
+    if [ "$tick" = 1 ] && [ "$(jq -r '.card.month // ""' <<< "$(_skills_state)")" != "$(date -u +%Y-%m)" ]; then due=1; fi
+    [ "$due" = 0 ] || notes+=("$(_skills_review_ask "$out" "$ws")")
+  fi
+  card="$(_skills_card_now)"
+  out="$(jq -c --argjson c "$card" --argjson notes "$(printf '%s\n' "${notes[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
+    '. + {card: (if $c == {} then null else ($c | del(.names, .paths)) end), notes: $notes}' <<< "$out")"
+  if [ "$json" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+  jq -r '"\(.count) of \(.learned) learned skills not read in \(.days) days. Learned list: ~\(.cost.agent.now) tokens an agent now, ~\(.cost.agent.after) after a clear-out (\(.cost.per_token_chars) characters a token).",
+         (.unread[:10][] | "  \(.name)  \(.scope)  last read \(.last_read // "never seen")"),
+         (.notes[] | "note: " + .)' <<< "$out"
+}
+
+# File the month's card, once. -> one line for the notes: what was done, or nothing.
+_skills_review_ask() { # <audit json> <ws or "">
+  local a="$1" ws="$2" st days count title ctx ex cost opts fields route rec id month
+  st="$(_skills_state)"
+  month="$(date -u +%Y-%m)"
+  # one card at a time: a card not yet answered stands, and no second one is filed beside it
+  case "$(jq -r '.card.id // ""' <<< "$st")" in
+    "") ;;
+    *) [ "$(jq -r '.state // "" ' <<< "$(_skills_card_now)")" != open ] || { printf 'the %s card is still open; no second one filed' "$(jq -r '.card.month' <<< "$st")"; return 0; } ;;
+  esac
+  days="$(jq -r .days <<< "$a")"; count="$(jq -r .count <<< "$a")"
+  [ "$count" -gt 0 ] || { printf 'no learned skill is unread for %s days; no card' "$days"; return 0; }
+  [ -n "$ws" ] || ws="$(registry_names 2>/dev/null | sed -n 1p)"
+  [ -n "$ws" ] || { printf 'no workspace is registered to file the card in'; return 0; }
+  ex="$(jq -r '[.unread[:5][] | .name] | join(", ")' <<< "$a")"
+  cost="$(jq -r '"\(.cost.agent.now) tokens now, about \(.cost.agent.after) after"' <<< "$a")"
+  title="Learned skills not read in $days days"
+  ctx="$count of the $(jq -r .learned <<< "$a") learned skills have not been read by any agent in $days days, for example $ex. Every agent carries the learned list in its prompt, about $cost (estimated at $(jq -r .cost.per_token_chars <<< "$a") characters a token). Moving them to trash takes them out of the prompt and keeps them for 30 days, and the Skills screen restores any of them in one click. Keeping them leaves the list as it is and asks again in $days days. Nothing moves until you answer."
+  opts="$(jq -nc --arg m "$_SKILLS_CARD_MOVE" --arg k "$_SKILLS_CARD_KEEP" --arg d "$days" --arg c "$count" '[
+    {label: $m, tradeoff: "Smaller prompts for every agent; any of them comes back from trash for 30 days.", effect: ("Moves all " + $c + " to trash now. Restorable for 30 days.")},
+    {label: $k, tradeoff: "The list and its token cost stay as they are.", effect: ("Changes nothing. These skills are not asked about again for " + $d + " days.")}]')"
+  route="$(_decide_route "$ws" skills owner 2>/dev/null || true)"
+  fields="$(jq -nc --arg title "$title" --argjson options "$opts" --arg context "$ctx" --arg route "$route" --arg days "$days" --arg count "$count" \
+    --arg rec "$([ "$(jq -r '.reads.covered_days // 0' <<< "$a")" -ge "$days" ] && echo 1 || echo 2)" \
+    '{title: $title, options: $options, recommended: ($rec | tonumber), context: $context, blocks: "", asker: "skills", message: $title, prs: [], topic: "owner"}
+     + (if $route != "" then {route: ($route | fromjson)} else {} end)
+     + {happened: ($count + " learned skills have not been read in " + $days + " days."), choice: "Move the unread learned skills to trash?",
+        if_ignored: "Nothing moves. The card stays open and no second one is filed."}')"
+  id="$(_decide_locked "$ws" _decide_ask_write "$ws" skills "$title" "$fields" 2>/dev/null)" && [ -n "$id" ] \
+    || { printf 'the card could not be filed'; return 0; }
+  mkdir -p "$(_skills_home)" && printf '%s\n%s\n' "$st" "$a" | jq -cs --arg id "$id" --arg ws "$ws" --arg m "$month" --arg at "$(_skills_stamp)" --arg d "$days" --arg n "$count" \
+    '.[0] + {card: {id: $id, ws: $ws, month: $m, filed_at: $at, days: ($d | tonumber), count: ($n | tonumber), names: [.[1].unread[].name], paths: [.[1].unread[].path]}}' \
+    > "$(_skills_state_file).$$.tmp" && mv -f -- "$(_skills_state_file).$$.tmp" "$(_skills_state_file)"
+  printf 'filed the card for %s skills (decision %s)' "$count" "$id"
+}
+
+# An answered card's move that has not happened says why, on the card, until a pass moves them.
+_skills_card_waits() { # <why>
+  _skills_state_put '.card.reason = $r | .card.reason_at = $at' --arg r "$1" --arg at "$(_skills_stamp)"
+}
+
+# The owner's answer to the card, done. Move: every skill the card named that is still unread goes to
+# trash in one write, each by its own folder (a same-named skill in another place is not on the card); one
+# read since the card was filed keeps it out. Keep: their clock starts again.
+_skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is no error>
+  local card now answer names rows keep=() n at moved why
+  now="$(_skills_card_now)"
+  [ "$(jq -r '.state // ""' <<< "$now")" = answered ] || { [ "$(jq -r '.state // ""' <<< "$now")" != open ] || printf 'the card is waiting for the owner'; return 0; }
+  [ -z "$(jq -r '.applied // empty' <<< "$now")" ] || return 0
+  answer="$(jq -r '.answer // ""' <<< "$now")"
+  names="$(jq -c '.names' <<< "$now")"
+  at="$(_skills_stamp)"
+  if [ "$answer" = "$_SKILLS_CARD_KEEP" ]; then
+    _skills_state_put '.kept = ((.kept // {}) + ($names | map({(.): $at}) | add // {})) | .card.state = "kept" | .card.done_at = $at | .card.applied = true' --argjson names "$names" --arg at "$at"
+    printf 'kept %s skills; they are not asked about for %s days' "$(jq 'length' <<< "$names")" "$1"
+    return 0
+  fi
+  if [ "$answer" != "$_SKILLS_CARD_MOVE" ]; then
+    _skills_state_put '.card.state = "dropped" | .card.done_at = $at | .card.applied = true' --arg at "$at"
+    printf 'the card was closed without a choice; nothing moved'
+    return 0
+  fi
+  # moving is the owner's: a timer that is no person leaves the answer for the dashboard's own pass
+  if ! ( _skills_person "audit --apply" ) >/dev/null 2>&1 7>/dev/null; then
+    why="waiting for the dashboard or his shell to do it"
+    _skills_card_waits "$why"
+    printf 'the owner answered; %s (cel skills audit --apply)' "$why"
+    return 0
+  fi
+  rows="$(_skills_catalog list "")" || { _skills_card_waits "the skills could not be read"; printf 'the skills could not be read; nothing moved'; return 0; }
+  # by path: each place the card named that is still unread; a skill of the same name elsewhere is not on the card
+  mapfile -t keep < <(printf '%s\n%s\n' "$(jq -c '.paths // []' <<< "$now")" "$rows" \
+    | jq -c -s --arg filed "$(jq -r .filed_at <<< "$now")" '.[0] as $paths | .[1][]
+      | select(.path as $p | any($paths[]; . == $p)) | select(.kind == "learned" or .kind == "workspace") | select(.scope != "off")
+      | select((.last_read // "") <= $filed)')
+  if [ "${#keep[@]}" -eq 0 ]; then
+    _skills_state_put '.card.state = "moved" | .card.moved = 0 | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg at "$at"
+    printf 'none of the skills on the card was left to move'; return 0
+  fi
+  # the rows ride in a shell variable, never the environment or an argument: a list of 1,600 is past what a process may be handed
+  if moved="$( _SKILLS_MOVE="$(printf '%s\n' "${keep[@]}")"; _SKILLS_JSON=0; _skills_lock _skills_move_locked 2>&1 )"; then
+    _skills_audit "audit-clear" "${#keep[@]} skills" >/dev/null 2>&1 || true
+    _skills_state_put '.card.state = "moved" | .card.moved = ($n | tonumber) | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg n "${#keep[@]}" --arg at "$at"
+    printf 'moved %s skill%s to trash on the owner'"'"'s answer; each is restorable for 30 days' "${#keep[@]}" "$([ "${#keep[@]}" = 1 ] || printf s)"
+  else
+    why="$(printf '%s' "$moved" | tail -n 1)"
+    _skills_card_waits "$why"
+    printf 'could not move them, nothing was moved: %s' "$why"
+  fi
+}
+
 _skills_usage() {
   cat <<'USAGE'
   cel skills list [--ws <ws>] [--json]     every skill cel can see: kind, scope, loaded by, changed
@@ -1044,6 +1269,9 @@ _skills_usage() {
   cel skills add --file <SKILL.md> [--scope <scope>] [--check] [--json]
   cel skills add --url <https GitHub URL> [--scope <scope>] [--check] [--json]
                                            owner: add a skill (--check validates and writes nothing)
+  cel skills reads [--scan] [--json]       when each skill was last read by an agent (omp, Claude, Pi); --scan reads the new session logs
+  cel skills audit [--days N] [--json]     the learned skills nobody read for N days (60), what the learned list costs, the trash
+  cel skills audit --tick|--ask|--apply    the monthly card: --ask files it, --apply (owner) moves the answered card's skills to trash, --tick does both when due
   cel skills set-on|set-off <set> --ws <ws> [--json]   owner: a vendored set for one workspace
   cel skills show|edit|rm|scope ... --kind <kind> or --path <path>   picks one place when a name is in several
 USAGE
@@ -1062,10 +1290,12 @@ cmd_skills() { # <verb> [args] - see _skills_usage
     rm) _skills_rm "$@" ;;
     restore) _skills_restore "$@" ;;
     scope) _skills_scope "$@" ;;
+    reads) _skills_reads "$@" ;;
+    audit) _skills_review "$@" ;;
     add) _skills_add "$@" ;;
     set-on) _skills_set on "$@" ;;
     set-off) _skills_set off "$@" ;;
     ""|help|-h|--help) _skills_usage ;;
-    *) _skills_die "" "unknown: cel skills $sub (list|show|sets|edit|rm|restore|scope|add|set-on|set-off)" ;;
+    *) _skills_die "" "unknown: cel skills $sub (list|show|sets|edit|rm|restore|scope|reads|audit|add|set-on|set-off)" ;;
   esac
 }

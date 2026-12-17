@@ -59,7 +59,7 @@ test_list_covers_every_kind_with_the_contract_fields() {
   _sk_fixture
   local rows k
   rows="$(_sk list --json)" || { echo "list --json failed"; return 1; }
-  jq -e --argjson f '["name","description","kind","scope","path","editable","deletable","scopable","loaded_by","workspaces","changed_at","bytes","learned","set"]' \
+  jq -e --argjson f '["name","description","kind","scope","path","editable","deletable","scopable","loaded_by","workspaces","changed_at","bytes","learned","set","last_read"]' \
     'all(.[]; (keys_unsorted | sort) == ($f | sort))' <<< "$rows" >/dev/null \
     || { echo "a row lacks the contract fields"; return 1; }
   for k in learned workspace set plane vendored other; do
@@ -598,4 +598,79 @@ SH
   ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { kill -- "-$pid" 2>/dev/null; echo "no .incoming file while fetching (the test proves nothing)"; return 1; }
   kill -TERM -- "-$pid"; wait "$pid" 2>/dev/null || true
   ! ls -A "$HOME/.local/share/cel/skills" | grep -q '^\.incoming' || { echo "an add stopped while fetching left a .incoming file"; return 1; }
+}
+
+# ---- b138: when each skill was last read, and the monthly clear-out card ----------------------
+
+# Session logs of the three runtimes, in the shape each writes a tool call. $1 is a stand-in
+# for a skill path; a read of box-one by omp on 12-10, of ws-one by Claude's Skill tool on 12-02,
+# of prod-one's text by a WRITE (never a read) on 12-12, and a mention in plain text on 12-13.
+_sk_logs() {
+  local o="$T/logs/.omp/agent/sessions/p" c="$T/logs/.claude/projects/p" i="$T/logs/.pi/agent/sessions/p"
+  mkdir -p "$o" "$c" "$i"
+  printf '%s\n' \
+    '{"type":"session","timestamp":"2026-11-20T08:00:00.000Z"}' \
+    '{"type":"message","timestamp":"2026-12-10T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{"path":"/home/x/.omp/agent/managed-skills/box-one/SKILL.md"}}]}}' \
+    '{"type":"message","timestamp":"2026-12-12T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"write","arguments":{"path":"/x/skills/prod-one/SKILL.md","content":"new text"}}]}}' \
+    '{"type":"message","timestamp":"2026-12-13T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"see prod-one/SKILL.md"}]}}' > "$o/a.jsonl"
+  printf '%s\n' \
+    '{"type":"assistant","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"ws-one"}}]}}' > "$c/b.jsonl"
+  printf '%s\n' \
+    '{"type":"message","timestamp":1796428800000,"message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{"path":"skill://their-one"}}]}}' > "$i/c.jsonl"
+  export CEL_SKILLS_LOG_ROOTS="$T/logs/.omp/agent/sessions:$T/logs/.claude/projects:$T/logs/.pi/agent/sessions"
+}
+_sk_age() { # <name> <date>: its SKILL.md is that old (a learned skill's created date is its file's when no provenance says)
+  touch -d "$2" "$(_sk list --json | jq -r --arg n "$1" '.[] | select(.name == $n) | .path')/SKILL.md"
+}
+_sk_now() { export CEL_SKILLS_NOW; CEL_SKILLS_NOW="$(date -u -d "${1:-2026-12-17}" +%s)"; }
+
+# a1: reads in the logs of omp, Claude and Pi are recorded; a write, a mention and a list are not
+test_the_last_read_of_each_skill_comes_from_the_session_logs_of_every_runtime() {
+  _sk_fixture; _sk_logs
+  assert_eq "$(_sk list --json | jq -r '.[] | select(.name == "box-one") | .last_read')" "null" || return 1
+  _sk reads --scan --json >/dev/null || { echo "scan failed"; return 1; }
+  local rows; rows="$(_sk list --json)"
+  row() { jq -r --arg n "$1" '.[] | select(.name == $n) | .last_read' <<< "$rows"; }
+  assert_eq "$(row box-one)" "2026-12-10T09:00:00Z" || return 1
+  assert_eq "$(row ws-one)" "2026-12-02T10:00:00Z" || return 1
+  assert_eq "$(row their-one)" "2026-12-05T00:00:00Z" || return 1
+  assert_eq "$(row prod-one)" "null" || { echo "a write or a mention counted as a read"; return 1; }
+  assert_eq "$(_sk reads --json | jq -r .since)" "2026-11-20T08:00:00Z" || return 1
+}
+
+# a1: a scan reads only what was added since the last one, and keeps the later date
+test_a_second_scan_reads_what_was_added_and_keeps_the_latest_read() {
+  _sk_fixture; _sk_logs
+  _sk reads --scan >/dev/null
+  printf '%s\n' '{"type":"message","timestamp":"2026-12-15T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{"path":"/x/box-one/SKILL.md"}}]}}' >> "$T/logs/.omp/agent/sessions/p/a.jsonl"
+  printf '%s' '{"type":"message","timestamp":"2026-12-16T09:00:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{"path":"/x/ws-one/SKILL.md"' >> "$T/logs/.omp/agent/sessions/p/a.jsonl"
+  _sk reads --scan >/dev/null
+  local rows; rows="$(_sk list --json)"
+  assert_eq "$(jq -r '.[] | select(.name == "box-one") | .last_read' <<< "$rows")" "2026-12-15T09:00:00Z" || return 1
+  assert_eq "$(jq -r '.[] | select(.name == "ws-one") | .last_read' <<< "$rows")" "2026-12-02T10:00:00Z" || { echo "a line still being written counted"; return 1; }
+}
+
+# a1, a3: the audit lists learned skills not read for 60 days and costs the list in tokens
+test_the_audit_lists_the_learned_skills_not_read_in_sixty_days_and_their_token_cost() {
+  _sk_fixture; _sk_logs
+  _sk_age box-one 2026-01-01; _sk_age ws-one 2026-01-01; _sk_age prod-one 2026-12-01
+  _sk reads --scan >/dev/null; _sk_now 2026-12-17
+  local a; a="$(_sk audit --json)" || { echo "audit failed"; return 1; }
+  # box-one was read 12-10 (kept), ws-one 12-02 (kept), prod-one is new: none unread yet
+  assert_eq "$(jq -r .count <<< "$a")" "0" || return 1
+  _sk_now 2027-03-01
+  a="$(_sk audit --json)"
+  assert_eq "$(jq -r '[.unread[].name] | sort | join(",")' <<< "$a")" "box-one,prod-one,ws-one" || return 1
+  _sk_now 2027-02-05
+  a="$(_sk audit --json)"
+  assert_eq "$(jq -r '[.unread[].name] | sort | join(",")' <<< "$a")" "prod-one,ws-one" || return 1
+  assert_eq "$(jq -r .days <<< "$a")" "60" || return 1
+  # tokens: a skill costs its name and description, four characters a token
+  assert_eq "$(jq -r '.unread[] | select(.name == "ws-one") | .tokens' <<< "$a")" "$(( ( $(printf 'ws-oneA workspace skill of alpha.' | wc -c) + 3 ) / 4 ))" || return 1
+  local now after; now="$(jq -r .cost.box.now.tokens <<< "$a")"; after="$(jq -r .cost.box.after.tokens <<< "$a")"
+  [ "$now" -gt 0 ] && [ "$after" = "$now" ] || { echo "box tokens $now -> $after: box-one was read, so the box list is unchanged"; return 1; }
+  assert_eq "$(jq -r '.cost.workspaces.alpha | [.now.count, .after.count] | @csv' <<< "$a")" "2,0" || return 1
+  [ "$(jq -r '.cost.agent.after' <<< "$a")" -lt "$(jq -r '.cost.agent.now' <<< "$a")" ] || { echo "a clear-out does not lower the agent's tokens"; return 1; }
+  # the day count is the owner's to change
+  assert_eq "$(CEL_SKILLS_UNREAD_DAYS=30 _sk audit --json | jq -r '.days')" "30" || return 1
 }

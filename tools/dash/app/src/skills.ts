@@ -38,6 +38,8 @@ export interface Skill {
   changed_at: string | null
   learned: { created: string | null; projects: string[] } | null
   set: string | null
+  // when an agent (omp, Claude or Pi) last read it, from their session logs; null when none was seen
+  last_read?: string | null
 }
 
 export interface SkillDetail extends Skill {
@@ -56,14 +58,54 @@ export interface Place {
   products: string[]
 }
 
+export interface TokenCount {
+  count: number
+  tokens: number
+}
+
+export interface TrashRow {
+  name: string
+  scope: string | null
+  deleted_at: string | null
+  last_read: string | null
+  // read by an agent after it was moved to trash: the sign to put it back
+  read_since: boolean
+}
+
+// `cel skills audit --json`: what was read when, the learned skills not read for `days`, what the
+// learned list costs each agent in prompt tokens, the card that asks the owner, and the trash.
+export interface Audit {
+  days: number
+  at: string
+  reads: { since: string | null; scanned_at: string | null; covered_days: number | null; logs: number } | null
+  count: number
+  learned: number
+  cost: {
+    per_token_chars: number
+    box: { now: TokenCount; after: TokenCount }
+    agent: { now: number; after: number }
+  } | null
+  unread: { name: string; scope: string; last_read: string | null; created: string | null; tokens: number }[]
+  trash: TrashRow[]
+  card: { id: string; state: string; count: number; filed_at: string; moved: number | null; answer?: string | null; answered_at?: string | null; reason?: string | null } | null
+}
+
 export interface SkillsFeed {
   at: string
   skills: Skill[]
   sets: SkillSet[]
+  audit?: Audit | null
   workspaces: Place[]
   error: string | null
   loading: string[]
 }
+
+// The learned skills nobody read for the audit's days, by where each lives (a name can be in two places).
+export const unreadKey = (name: string, scope: string) => `${scope}\n${name}`
+export const unreadSet = (audit: Audit | null | undefined) => new Set((audit?.unread ?? []).map((u) => unreadKey(u.name, u.scope)))
+
+// "about 1,400 tokens": the learned list's cost is an estimate, and says so
+export const tokensWord = (n: number) => `about ${(n >= 1000 ? Math.round(n / 100) * 100 : Math.round(n / 10) * 10).toLocaleString()} tokens`
 
 export const kindOf = (s: Skill): Kind => ((KINDS as string[]).includes(s.kind) ? s.kind : "other")
 

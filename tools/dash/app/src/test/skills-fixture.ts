@@ -1,4 +1,4 @@
-import type { Skill, SkillDetail, SkillsFeed, SkillSet } from "../skills"
+import type { Audit, Skill, SkillDetail, SkillsFeed, SkillSet } from "../skills"
 
 // One skill row as `cel skills list --json` gives it; the fields a test does not
 // care about keep their plain values.
@@ -134,5 +134,26 @@ export const skillDetail = (over: Partial<SkillDetail> & Pick<SkillDetail, "name
   ...skill({ name: over.name }),
   text: `---\nname: ${over.name}\ndescription: ${JSON.stringify(over.description ?? `${over.name} does its one job`)}\n---\n\nSteps for ${over.name}.\n`,
   files: over.name === "widget-review" ? [{ path: "examples/pr.md", bytes: 120 }] : [],
+  ...over,
+})
+
+// `cel skills audit --json` as the feed carries it: two of the learned skills not read in 60 days, one in the
+// trash that an agent read again after it was moved there.
+export const audit = (over: Partial<Audit> = {}): Audit => ({
+  days: 60,
+  at: "2026-12-17T09:00:00Z",
+  reads: { since: "2026-10-01T00:00:00Z", scanned_at: "2026-12-17T08:00:00Z", covered_days: 77, logs: 410 },
+  count: 2,
+  learned: 4,
+  cost: { per_token_chars: 4, box: { now: { count: 2, tokens: 5000 }, after: { count: 1, tokens: 2000 } }, agent: { now: 5200, after: 2100 } },
+  unread: [
+    { name: "old-draft", scope: "off", last_read: null, created: "2026-01-01T00:00:00Z", tokens: 1000 },
+    { name: "gadget-notes", scope: "workspace:beta", last_read: "2026-09-01T00:00:00Z", created: "2026-01-01T00:00:00Z", tokens: 2000 },
+  ],
+  trash: [
+    { name: "tidy-recipe", scope: "box", deleted_at: "2026-12-10T09:00:00Z", last_read: null, read_since: false },
+    { name: "widget-steps", scope: "workspace:alpha", deleted_at: "2026-12-09T09:00:00Z", last_read: "2026-12-15T09:00:00Z", read_since: true },
+  ],
+  card: { id: "42", state: "open", count: 2, filed_at: "2026-12-01T00:00:00Z", moved: null },
   ...over,
 })
