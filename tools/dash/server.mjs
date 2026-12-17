@@ -65,7 +65,7 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/inbox', '/decisions', '/activity', '/backlog', '/risk', '/accounts', '/hosts', '/skills', '/talk', '/product']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/inbox', '/decisions', '/activity', '/backlog', '/pulls', '/pr', '/risk', '/accounts', '/hosts', '/skills', '/talk', '/product']);
 // a product's page by its path too: /product/<ws>/<name> or /product/<name> (names as workspace.yaml allows them)
 const PRODUCT_PATH_FORM = /^\/product\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?\/?$/;
 const isAppRoute = (path) => APP_ROUTES.has(path) || PRODUCT_PATH_FORM.test(path);

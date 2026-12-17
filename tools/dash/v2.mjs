@@ -19,6 +19,7 @@ import { checksOf, createForge } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
+import { createPulls, sendMedia, summaryOf } from './pulls.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -89,7 +90,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [],
         products: Array.isArray(products) ? products.filter((p) => p && p.name) : [] });
     }
-    if (!out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], products: [] });
+    if (cfg.wsdir && !out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], products: [] });
     // each workspace's main agents by the names their panes and mailboxes
     // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the
@@ -308,9 +309,23 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
-  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
+  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author,body';
   const openKey = (ws, r) => `prs:open:${ws.name}/${r.name}`;
-  const openRead = async (ws, r) => forge.openPrs(ws, r, await accessOf(ws, r), OPEN_FIELDS);
+  // Each open PR as home reads it: the body is cut to its summary here, and a Forgejo PR (whose list carries no checks)
+  // gets its checks at its head from cel, per head and for a short time, so Home and the Pull requests screen agree.
+  const openRead = async (ws, r) => {
+    const how = await accessOf(ws, r);
+    const got = await forge.openPrs(ws, r, how, OPEN_FIELDS);
+    if (!got || !got.rows) return got;
+    const rows = [];
+    for (let i = 0; i < got.rows.length; i += 4) {
+      rows.push(...await Promise.all(got.rows.slice(i, i + 4).map(async ({ body, ...p }) => ({
+        ...p, summary: summaryOf(body),
+        ...(how && how.forge === 'forgejo' ? { statusCheckRollup: await forge.prChecks(ws, r.name, p.number, p.headRefOid) } : {}),
+      }))));
+    }
+    return { ...got, rows };
+  };
   // Merged PRs are fetched BY DATE, not by count (forge.mjs). Every card the
   // page shows asks 90 days or less, so they share ONE 90-day fetch per repo;
   // a longer ask (heat?days=365) fetches its own window on demand and never
@@ -755,7 +770,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           : p.reviewDecision || 'REVIEW_REQUIRED',
         ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft,
         // the checks at the PR's head in one word (forge.mjs checksOf): Land all offers only a green one
-        checks: checksOf(p.statusCheckRollup) };
+        checks: checksOf(p.statusCheckRollup), summary: p.summary ?? null,
+        // the head the PR is at: the checkpoint call for it is matched to this head
+        head: p.headRefOid ?? null };
     });
     return { orchestrators, reviewers, prs };
   };
@@ -2245,10 +2262,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const id = await identities(await workspaces());
     return { count: id.mains.length + id.lanes.length + id.reviewers.length, at: e.good };
   } });
+  // THE OPEN PRS AS CARDS (pulls.mjs): home's own rows, with each head's risk call, explanation and visuals from the
+  // checkpoint records, and the backlog item that lists the PR. Every read is one the Home and Backlog screens already
+  // make (the same slow keys), so the cards add no forge read.
+  const pullCards = createPulls({
+    workspaces,
+    homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
+    checkpointOf: (wss) => checkpointFeed(wss),
+    backlogOf: (wss) => backlogFeed(wss),
+  });
+
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'news', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines', 'hosts']);
+  const FEED_NAMES = new Set(['since', 'news', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'pulls', 'runs', 'pipelines', 'hosts']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -2307,6 +2334,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         if (!h || h.v === undefined) return { v: { at: null, box, sandboxes: null, week: null, loading: ['hosts'] }, at: Date.now() };
         return { v: { ...h.v, box, loading: [] }, at: h.at };
       }
+      // the open PRs as cards (pulls.mjs): each head's review, checks and merge state, its risk call, explanation and visuals, and its backlog item
+      case 'pulls': return feed(key, () => pullCards.feed(wss), peek);
       // each workspace's `cel pipeline` reads, kept RUNS_TTL
       case 'runs': return { v: await runsFeed(wss), at: Date.now() };
       // each workspace's pipeline files as `cel pipeline validate` judges them, kept RUNS_TTL
@@ -2847,6 +2876,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const s = await snapshot(req, url);
       if (!s) { res.writeHead(400).end('unknown workspace'); return true; }
       json(res, 200, s); return true;
+    }
+    // one visual of a PR on the Pull requests screen, read by the token the pulls feed named (pulls.mjs): a file of its
+    // shots folders, or a file its own diffmedia record names, read at its head
+    if (name === 'pr-media') {
+      const got = await pullCards.media(url.searchParams.get('src') || '');
+      if (!got.ok) { res.writeHead(got.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(got.text); return true; }
+      sendMedia(req, res, got);
+      return true;
     }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }

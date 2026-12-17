@@ -41,13 +41,15 @@ export const SCREENS = {
   '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]')" },
   '/inbox': { name: 'Inbox', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
   '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]')" },
+  '/pulls': { name: 'Pull requests', first: "!!document.querySelector('section.pulls-group')" },
+  '/pr?pr=alpha%2Fwidget%237': { name: 'Pull request', first: "!!document.querySelector('.pr-page h1')" },
   '/risk': { name: 'Risk checkpoint', first: "!!document.querySelector('table[aria-labelledby=ck-calls-h] tbody tr') || /Couldn't read|No calls|nothing to show/i.test(document.querySelector('#main')?.innerText || '')" },
   '/accounts': { name: 'Accounts', first: "!!document.querySelector('section[aria-label^=\"Pool \"]')" },
   '/hosts': { name: 'Hosts & spend', first: "!!document.querySelector('section[aria-labelledby=hosts-box-h] dl')" },
   '/skills': { name: 'Skills', first: "/installed skills/.test(document.querySelector('section[aria-label=\"Skills list\"]')?.innerText || '')" },
   '/talk': { name: 'Talk', first: "/USD/.test(document.querySelector('section[aria-labelledby=tk-budget-h]')?.innerText || '')" },
 };
-const NAV = ['Pipelines', 'Runs', 'Inbox', 'Backlog', 'Risk checkpoint', 'Accounts', 'Skills', 'Talk'];
+const NAV = ['Pipelines', 'Runs', 'Inbox', 'Backlog', 'Pull requests', 'Risk checkpoint', 'Accounts', 'Skills', 'Talk'];
 
 // Runs in every page before its own script: wraps fetch (the page's requests,
 // timed), keeps the last DOM change, and holds the helpers the actions use.

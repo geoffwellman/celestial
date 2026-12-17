@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { entriesWaiting, useDecisions } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
-import { Link, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
+import { Link, PR_PATH, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
 import { useShell } from "./shell"
 import { useGoKeys } from "./shortcuts"
@@ -22,6 +22,8 @@ import { Runs } from "./screens/Runs"
 import { Skills } from "./screens/Skills"
 import { Hosts } from "./screens/Hosts"
 import { Talk } from "./screens/Talk"
+import { PullRequests } from "./screens/PullRequests"
+import { PullRequest } from "./screens/PullRequest"
 import { WITH } from "./talk"
 import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
 
@@ -99,7 +101,7 @@ function Shell() {
   }, [ws, news.data, unseen])
   const inbox = useDecisions(ws)
   const productPage = path === PRODUCT_PATH
-  const screen = SCREENS.find((s) => s.path === path) ?? SCREENS[0]
+  const screen = SCREENS.find((s) => s.path === (path === PR_PATH ? "/pulls" : path)) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
   const moved = useRef(false)
   const give = useRef<HTMLInputElement>(null)
@@ -166,6 +168,8 @@ function Shell() {
           <main id="main" ref={main}>
             {path === "/decisions" ? null : path === "/pipelines" ? (
               <PipelinesRedirect ws={ws} />
+            ) : path === PR_PATH ? (
+              <PullRequest ws={ws} />
             ) : productPage ? (
               <Product ws={ws} home={feed.data} inbox={inbox} />
             ) : screen.path === "/" ? (
@@ -186,6 +190,8 @@ function Shell() {
               <Hosts ws={ws} home={feed.data} />
             ) : screen.path === "/skills" ? (
               <Skills />
+            ) : screen.path === "/pulls" ? (
+              <PullRequests ws={ws} />
             ) : screen.path === "/talk" ? (
               <Talk ws={ws} />
             ) : null}

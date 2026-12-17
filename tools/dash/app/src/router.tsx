@@ -6,6 +6,7 @@ export const SCREENS = [
   { path: "/inbox", label: "Inbox" },
   { path: "/activity", label: "Activity" },
   { path: "/backlog", label: "Backlog" },
+  { path: "/pulls", label: "Pull requests" },
   { path: "/risk", label: "Risk checkpoint" },
   { path: "/accounts", label: "Accounts" },
   { path: "/hosts", label: "Hosts & spend" },
@@ -16,6 +17,8 @@ export const SCREENS = [
 // A product's page: `?product=<ws>/<name>&tab=<tab>` (the tabs are its Overview, Backlog, Runs, Pull requests, Agents,
 // Pipeline and Settings). `/product/<ws>/<name>` and `/product/<name>` are read as that address too.
 export const PRODUCT_PATH = "/product"
+// The Pull requests page's card and the PR page: `/pr?pr=<ws>/<repo>#<number>`, one open PR (see screens/PullRequest.tsx).
+export const PR_PATH = "/pr"
 const PRODUCT_PREFIX = `${PRODUCT_PATH}/`
 
 // The rail's Risk count opens the Risk page, which lists the calls waiting for the owner.

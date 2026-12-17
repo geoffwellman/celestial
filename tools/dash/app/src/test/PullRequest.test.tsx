@@ -1,0 +1,163 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeAll, beforeEach, expect, test, vi } from "vitest"
+import { App } from "../App"
+import type { PullCard, PullsFeed } from "../prs"
+import { PullRequest } from "../screens/PullRequest"
+import { backlogFeed, decisionsFeed, home, pipelinesFeed, shellFeed } from "./fixture"
+import { PICTURE, card, pulls } from "./pulls-fixture"
+
+let feed: PullsFeed
+const posts: { url: string; body: Record<string, unknown> }[] = []
+
+// widget#8: a UI change with a before and after pair, a QA video, a backlog item with one criterion evidenced, and a
+// floor-tripped risk call on the UI file it names
+const widget8 = (over: Partial<PullCard> = {}) =>
+  card({
+    ws: "alpha",
+    repo: "widget",
+    number: 8,
+    title: "Fix the gadget",
+    review: "APPROVED",
+    checks: "green",
+    product: "widget",
+    ui: true,
+    summary: "The gadget page now lists every account.",
+    visualsKind: "before/after",
+    visuals: [
+      { name: "widget-before.png", kind: "image", role: "before", src: PICTURE.before },
+      { name: "widget-after.png", kind: "image", role: "after", src: PICTURE.after },
+      { name: "widget-qa.mp4", kind: "video", role: "shot", src: PICTURE.clip },
+    ],
+    item: { id: "b91", title: "Accounts screen", status: "building", verdict: null, product: "widget", ws: "alpha" },
+    criteria: [
+      { id: "a1", text: "Lists every account", evidence: "Vitest + live screenshot" },
+      { id: "a2", text: "No secret reaches the browser", evidence: null },
+    ],
+    risk: {
+      call: "ask",
+      score: null,
+      rules: "r5",
+      at: null,
+      current: true,
+      floor: { case: "ui-no-qa", title: "UI paths changed and no QA result", floor: "ask" },
+      reasons: ["ask floor: ui-no-qa"],
+      file: { file: "tools/dash/app/src/screens/Accounts.tsx", what: "214 lines added" },
+    },
+    ...over,
+  })
+
+beforeAll(() => {
+  document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
+})
+
+beforeEach(() => {
+  posts.length = 0
+  history.replaceState(null, "", `/pr?${new URLSearchParams({ pr: "alpha/widget#8" })}`)
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith("/api/v2/pulls")) return Response.json(feed)
+      if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
+      if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
+      if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
+      if (u === "/api/actions/land-all") return Response.json({ run: null })
+      if (u === "/api/v2/act") {
+        posts.push({ url: u, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+        return new Response("ok")
+      }
+      return Response.json(home())
+    })
+  )
+})
+
+test("on the PR page an oversize clip is named with its size and not played", async () => {
+  feed = pulls([widget8({ visuals: [{ name: "clip.webm", kind: "video", role: "shot", src: PICTURE.clip, size: 26 * 1048576, too_large: true }], visualsKind: "video" })])
+  render(<PullRequest ws="all" />)
+  expect(await screen.findByText("video too large to show (26.0 MB): clip.webm")).toBeInTheDocument()
+  expect(document.querySelector(".pr-video video")).toBeNull()
+})
+
+test("the PR page shows the QA video playable, before and after side by side, the criteria ticked, and the risk call with its file", async () => {
+  feed = pulls([widget8()])
+  render(<PullRequest ws="all" />)
+  expect(await screen.findByRole("heading", { name: "widget#8 · Fix the gadget" })).toBeInTheDocument()
+  const video = screen.getByLabelText("Video: widget-qa.mp4")
+  expect(video.tagName).toBe("VIDEO")
+  expect(video).toHaveAttribute("controls")
+  expect(video).toHaveAttribute("src", PICTURE.clip)
+  const pair = document.querySelector(".pr-ba") as HTMLElement
+  expect(within(pair).getByRole("img", { name: "Before: widget-before.png" })).toBeInTheDocument()
+  expect(within(pair).getByRole("img", { name: "After: widget-after.png" })).toBeInTheDocument()
+  const criteria = screen.getByRole("region", { name: "Backlog item b91: criteria" })
+  expect(within(criteria).getByText("✓")).toBeInTheDocument()
+  expect(within(criteria).getByText("●")).toBeInTheDocument()
+  expect(within(criteria).getByText("Lists every account")).toBeInTheDocument()
+  const risk = screen.getByRole("region", { name: /^Risk check/ })
+  expect(within(risk).getByText("UI paths changed and no QA result")).toBeInTheDocument()
+  expect(within(risk).getByText("tools/dash/app/src/screens/Accounts.tsx")).toBeInTheDocument()
+  expect(within(risk).getByText(/214 lines added/)).toBeInTheDocument()
+  const land = screen.getByRole("region", { name: "Land" })
+  expect(within(land).getByRole("button", { name: "Land" })).toBeEnabled()
+  expect(within(land).getByRole("button", { name: "Request changes" })).toBeInTheDocument()
+  expect(within(land).getByRole("button", { name: "Ask a question" })).toBeInTheDocument()
+})
+
+test("Land is always shown, and disabled with its reason on it: changes asked, waiting on review, CI running, CI failing, CI not read, conflicts, draft", async () => {
+  const cases: [Partial<Parameters<typeof widget8>[0]>, string][] = [
+    [{ review: "CHANGES_REQUESTED" }, "Changes asked"],
+    [{ review: "REVIEW_REQUIRED" }, "Waiting on review"],
+    [{ review: "APPROVED", checks: "pending" }, "CI running"],
+    [{ review: "APPROVED", checks: "failing" }, "CI failing"],
+    [{ review: "APPROVED", checks: "unknown" }, "CI not read"],
+    [{ review: "APPROVED", checks: "green", mergeable: "CONFLICTING" }, "Conflicts"],
+    [{ review: "APPROVED", checks: "green", draft: true }, "Draft"],
+  ]
+  for (const [over, reason] of cases) {
+    feed = pulls([widget8(over)])
+    const { unmount } = render(<PullRequest ws="all" />)
+    const land = await screen.findByRole("region", { name: "Land" })
+    expect(within(land).getByRole("button", { name: "Land" })).toBeDisabled()
+    expect(land.querySelector(".pr-held")).toHaveTextContent(reason)
+    unmount()
+  }
+})
+
+test("Request changes sends the note to the product's orchestrator, naming the PR", async () => {
+  const user = userEvent.setup()
+  feed = pulls([widget8()])
+  render(<PullRequest ws="all" />)
+  await user.type(await screen.findByRole("textbox"), "please split the file")
+  await user.click(screen.getByRole("button", { name: "Request changes" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({
+    url: "/api/v2/act",
+    body: { action: "message", target: "widget-orch", args: { ws: "alpha", text: "Changes requested on widget#8: please split the file" } },
+  })
+  expect(await screen.findByText("Sent to widget-orch.")).toBeInTheDocument()
+})
+
+test("a UI PR with no screenshots or video says so, and asks its orchestrator for them", async () => {
+  const user = userEvent.setup()
+  feed = pulls([widget8({ visuals: [], visualsKind: null })])
+  render(<PullRequest ws="all" />)
+  expect(await screen.findByText("No screenshots or video attached.")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Ask for visuals" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({
+    url: "/api/v2/act",
+    body: { action: "message", target: "widget-orch", args: { ws: "alpha", text: "Attach before and after screenshots and a short clip to widget#8." } },
+  })
+})
+
+test("the rail lists Pull requests with the open PRs count, and the address opens the screen", async () => {
+  history.replaceState(null, "", "/pulls")
+  feed = pulls([widget8()])
+  render(<App />)
+  expect(await screen.findByRole("heading", { name: "Pull requests" })).toBeInTheDocument()
+  const link = await screen.findByRole("link", { name: /^Pull requests/ })
+  expect(link).toHaveTextContent(String(home().prs.length))
+  expect(await screen.findByRole("link", { name: "widget#8" })).toBeInTheDocument()
+})

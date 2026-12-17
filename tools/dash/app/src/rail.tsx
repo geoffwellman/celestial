@@ -11,7 +11,7 @@ import { productKey } from "./backlog"
 import { ageShort, plural } from "./format"
 import { useMedia, PHONE } from "./media"
 import { Palette } from "./palette"
-import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor, useLocation } from "./router"
+import { Link, PR_PATH, PRODUCT_PATH, RISK_CHECKS, hrefFor, useLocation } from "./router"
 import type { ShellData } from "./shell"
 
 // A product's health from what its screens already say: a blocked agent
@@ -153,6 +153,8 @@ export function Rail({
       count: unseen === 0 ? undefined : unseen,
       age: unseen === 0 || !unseenAt ? null : Math.max(0, Math.round((Date.now() - Date.parse(unseenAt)) / 1000)),
     },
+    // the open PRs across the products, as cards grouped by what each needs; the count is the workspace's open PRs
+    { label: "Pull requests", href: hrefFor("/pulls", ws), current: path === "/pulls" || path === PR_PATH, count: home ? home.prs.length : null },
     { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
     { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },
     // the risk checks waiting for his answer; none waiting shows no count
