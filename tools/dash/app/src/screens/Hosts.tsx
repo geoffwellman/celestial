@@ -1,0 +1,394 @@
+import { Button } from "@ui-sdk/react/button"
+import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/react/meter"
+import type { ReactNode } from "react"
+import { useAccounts } from "../accounts"
+import type { Home } from "../api"
+import { plural } from "../format"
+import {
+  decimalText,
+  diskLevelText,
+  fallText,
+  gibText,
+  monitorAgeText,
+  useHosts,
+  usdText,
+  type BoxFacts,
+  type HostRow,
+  type HostsFeed,
+} from "../hosts"
+import { Link, hrefFor } from "../router"
+
+// Hosts & spend: where work runs, how loaded this box is, and what it costs. The three cards hold one line
+// per fact, label and value; the detail under them says the rest. The box, the sandboxes and the week come
+// from /api/v2/hosts; the model accounts from the Accounts feed and the Home feed's balances. A figure that
+// could not be read is "?", never zero.
+export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
+  const hosts = useHosts()
+  const accounts = useAccounts()
+  const feed: HostsFeed | null = hosts.data
+  const box = feed?.box ?? null
+  const reading = !!feed && feed.loading.includes("hosts")
+  const pools = accounts.data?.usage?.pools ?? null
+  const openrouter = home?.usage?.balances.find((b) => b.provider.toLowerCase() === "openrouter") ?? null
+  return (
+    <div className="screen hosts">
+      <header className="screen-head">
+        <h1 tabIndex={-1}>Hosts & spend</h1>
+        <p>Where work runs, how loaded it is, and what it costs.</p>
+      </header>
+      {hosts.error && !feed && <p className="empty">Hosts could not be read: {hosts.error}. Every figure here is unknown until it can.</p>}
+      <div className="hosts-cards">
+        <section className="card hosts-box" aria-labelledby="hosts-box-h">
+          {box ? <BoxHead box={box} /> : <h2 id="hosts-box-h">This box</h2>}
+          {box ? <BoxCard box={box} agents={home && !home.loading.length ? home.agents.length : null} /> : <p className="meta">Reading this box.</p>}
+        </section>
+        <Sandboxes feed={feed} reading={reading} />
+        <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} />
+      </div>
+      <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} />
+      <Week feed={feed} reading={reading} />
+    </div>
+  )
+}
+
+// The box's own heading, "<host> · this box", with its health beside it: the worst of the disk, memory, swap
+// and load, said in its own words. Unknown is said as unknown, never as healthy.
+function BoxHead({ box }: { box: BoxFacts }) {
+  const health = boxHealth(box)
+  return (
+    <div className="hosts-box-head">
+      <h2 id="hosts-box-h">{box.host} · this box</h2>
+      <span className="tag" data-state={health.state}>
+        {health.text}
+      </span>
+    </div>
+  )
+}
+
+export function boxHealth(box: BoxFacts): { state: "ok" | "warn" | "bad" | undefined; text: string } {
+  const found: { rank: number; words: string }[] = []
+  const note = (rank: number, words: string) => found.push({ rank, words })
+  const d = box.disk.level
+  if (d === "bad") note(0, "disk under 10 GiB")
+  else if (d === "warn") note(1, "disk under the floor")
+  else if (d === "unknown") note(2, "disk unknown")
+  if (!box.memory) note(2, "memory unknown")
+  else if (box.memory.used_pct >= 90) note(0, "memory nearly full")
+  else if (box.memory.used_pct >= 80) note(1, "memory filling")
+  if (!box.swap) note(2, "swap unknown")
+  else if (box.swap.used_pct >= 90) note(0, "swap full")
+  else if (box.swap.used_pct >= 50) note(1, "swap in use")
+  if (!(box.cores > 0)) note(2, "load unknown")
+  else if (box.load.one / box.cores > 1.5) note(0, "load well over the cores")
+  else if (box.load.one / box.cores > 1) note(1, "load over the cores")
+  const [worst] = [...found].sort((a, b) => a.rank - b.rank)
+  if (!worst) return { state: "ok", text: "healthy" }
+  return { state: worst.rank === 0 ? "bad" : worst.rank === 1 ? "warn" : undefined, text: worst.words }
+}
+
+function BoxCard({ box, agents }: { box: BoxFacts; agents: number | null }) {
+  const m = box.memory
+  const s = box.swap
+  const d = box.disk
+  return (
+    <dl className="kv">
+      <dt>Load</dt>
+      <dd>{`${box.load.one} · ${plural(box.cores, "core")}`}</dd>
+      <dt>Memory</dt>
+      <dd>{m ? `${m.used_pct}% · ${gibText(m.available)} available` : "?"}</dd>
+      <dt>Swap</dt>
+      <dd>{s ? `${s.used_pct}%` : "?"}</dd>
+      <dt>Disk free</dt>
+      <dd className="hosts-disk-row" data-level={d.level}>
+        {d.free == null ? "?" : d.used_pct == null ? gibText(d.free) : `${gibText(d.free)} · ${d.used_pct}% used`}
+      </dd>
+      <dt>Agents</dt>
+      <dd>{agents == null ? "?" : plural(agents, "agent")}</dd>
+    </dl>
+  )
+}
+
+// The box in full: the load against the cores and its age, the memory, swap and each mount, the fall of the
+// disk with the monitor's age, and the writers the monitor names. Below it, the sandboxes' spend and each
+// account pool's tightest window, and the notes the cards leave out.
+function BoxDetail({
+  box,
+  sandboxes,
+  pools,
+  openrouter,
+}: {
+  box: BoxFacts | null
+  sandboxes: HostsFeed["sandboxes"]
+  pools: Pools
+  openrouter: { remaining: number | null; vetoed: boolean } | null
+}) {
+  return (
+    <section className="card hosts-detail" aria-labelledby="hosts-detail-h">
+      <h2 id="hosts-detail-h">This box in detail</h2>
+      {box ? <BoxFacts box={box} /> : <p className="meta">Reading this box.</p>}
+      <h3>Sandboxes and accounts</h3>
+      <dl className="kv">
+        {sandboxes && sandboxes.month_usd != null && (
+          <>
+            <dt>Sandbox spend</dt>
+            <dd>
+              <Bar
+                label="Sandbox spend this month, against the ceiling"
+                value={sandboxes.ceiling_usd > 0 ? (sandboxes.month_usd / sandboxes.ceiling_usd) * 100 : null}
+                text={`${usdText(sandboxes.month_usd)} of ${usdText(sandboxes.ceiling_usd)} this month`}
+              />
+            </dd>
+          </>
+        )}
+        {pools?.map((p) => (
+          <div key={p.name} className="hosts-pool">
+            <dt>{p.name} window</dt>
+            <dd>{p.tightest?.used_pct != null ? `${p.tightest.used_pct}% used, the tightest` : "?"}</dd>
+          </div>
+        ))}
+        {openrouter?.vetoed && (
+          <>
+            <dt>OpenRouter</dt>
+            <dd>sandbox work is held back below its floor</dd>
+          </>
+        )}
+      </dl>
+      <p className="meta">Subscription pools have usable accounts and window use, not a dollar balance.</p>
+    </section>
+  )
+}
+
+function BoxFacts({ box }: { box: BoxFacts }) {
+  const level = box.disk.level
+  const floor = box.disk.floor_gib
+  const diskWords = diskLevelText(level, floor)
+  const m = box.memory
+  const s = box.swap
+  const mon = box.monitor
+  return (
+    <dl className="kv hosts-facts">
+      <dt>Load</dt>
+      <dd>
+        <Bar label="Load over the last minute, against the cores" value={(box.load.one / box.cores) * 100} text={`${box.load.one} on ${box.cores} cores`} />
+        <span className="meta">
+          1, 5 and 15 minutes: {box.load.one} · {box.load.five} · {box.load.fifteen}, as of {ageText(box.at)}
+        </span>
+      </dd>
+      <dt>Memory</dt>
+      <dd>
+        {m ? (
+          <Bar label="Memory in use" value={m.used_pct} text={`${gibText(m.used)} used of ${gibText(m.total)} (${m.used_pct}%), ${gibText(m.available)} available`} />
+        ) : (
+          "?"
+        )}
+      </dd>
+      <dt>Swap</dt>
+      <dd>{s ? <Bar label="Swap in use" value={s.used_pct} text={`${gibText(s.used)} used of ${gibText(s.total)} (${s.used_pct}%)`} /> : "?"}</dd>
+      <dt>Disk</dt>
+      <dd>
+        {box.disks.map((d) => (
+          <div key={d.label} className="hosts-disk" data-level={d.label === "/" ? level : undefined}>
+            {d.used_pct == null ? (
+              <span>
+                {d.label}: {gibText(d.free)} free
+              </span>
+            ) : (
+              <Bar
+                label={`${d.label} used`}
+                value={d.used_pct}
+                text={`${d.label}: ${gibText(d.free)} free, ${d.used_pct}% used${d.label === "/" && diskWords ? ` · ${diskWords}` : ""}`}
+              />
+            )}
+          </div>
+        ))}
+        <span className="meta">The floor is {floor} GiB free: amber below it, red below 10 GiB.</span>
+      </dd>
+      <dt>Falling</dt>
+      <dd>
+        {fallText(mon?.fall, mon)}
+        <span className="meta">
+          {mon
+            ? ` · the disk monitor last ran ${monitorAgeText(mon.last_pass?.age_s)}${mon.stale ? ", so it has stopped" : ""}`
+            : " · the disk monitor is not read"}
+        </span>
+      </dd>
+      <dt>Biggest Docker users</dt>
+      <dd>
+        {mon?.writers ? (
+          mon.writers.length ? (
+            <table className="small hosts-writers">
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Size</th>
+                  <th scope="col">Reclaimable</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mon.writers.map((w) => (
+                  <tr key={w.name}>
+                    <td>{w.name}</td>
+                    <td>{decimalText(w.size)}</td>
+                    <td>{w.reclaimable != null ? decimalText(w.reclaimable) : "?"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            "None named by the monitor"
+          )
+        ) : (
+          "?"
+        )}
+        {mon?.writers_age_s != null && <span className="meta"> · as of {monitorAgeText(mon.writers_age_s)}</span>}
+        <span className="meta"> Docker only: the monitor names nothing else.</span>
+      </dd>
+    </dl>
+  )
+}
+
+// How old the box's own read is: the feed answers from its last read, so the load says when it was taken.
+function ageText(at: string): string {
+  const t = Date.parse(at)
+  if (!Number.isFinite(t)) return "?"
+  return `${Math.max(0, Math.round((Date.now() - t) / 1000))} s ago`
+}
+
+// A value as its words, with the SDK meter beside them for the share it is of its whole. The meter is
+// labelled by aria-label; the words are the visible value, so nothing is read twice.
+function Bar({ label, value, text }: { label: string; value: number | null; text: string }) {
+  if (value == null) return <>{text}</>
+  return (
+    <span className="hosts-bar">
+      <span>{text}</span>
+      <Meter value={Math.min(Math.max(value, 0), 100)} max={100} aria-label={label} getValueLabel={() => text}>
+        <MeterTrack>
+          <MeterIndicator />
+        </MeterTrack>
+      </Meter>
+    </span>
+  )
+}
+
+function Sandboxes({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
+  const sb = feed?.sandboxes ?? null
+  return (
+    <section className="card" aria-labelledby="hosts-sb-h">
+      <h2 id="hosts-sb-h">Sandboxes</h2>
+      {sb ? (
+        <dl className="kv">
+          <dt>Kept</dt>
+          <dd>{sb.kept} not destroyed</dd>
+          <dt>Running</dt>
+          <dd className="one-line" title={sb.running.map((r) => `${[r.owner, r.workspace].filter(Boolean).join(" · ") || r.id} (${r.provider})`).join(", ")}>
+            {sb.running.length
+              ? sb.running.map((r) => `${[r.owner, r.workspace].filter(Boolean).join(" · ") || r.id} (${r.provider})`).join(", ")
+              : "None running"}
+          </dd>
+          <dt>This month</dt>
+          <dd>{sb.month_usd == null ? "?" : `${usdText(sb.month_usd)} of ${usdText(sb.ceiling_usd)}`}</dd>
+          <dt>Offloads today</dt>
+          <dd className="one-line" title={sb.offloads_today?.why ?? undefined}>
+            {sb.offloads_today
+              ? `${sb.offloads_today.count}${sb.offloads_today.why ? ` · ${sb.offloads_today.why}` : ""}`
+              : "?"}
+          </dd>
+        </dl>
+      ) : (
+        <p className="meta">{reading ? "Reading the sandboxes." : "The sandboxes could not be read."}</p>
+      )}
+    </section>
+  )
+}
+
+type Pools = { name: string; usable: number | null; total: number | null; tightest: { used_pct: number | null } | null }[] | null
+
+function ModelAccounts({
+  ws,
+  home,
+  pools,
+  poolsError,
+  openrouter,
+}: {
+  ws: string
+  home: Home | null
+  pools: Pools
+  poolsError: string | null
+  openrouter: { remaining: number | null } | null
+}) {
+  let rows: ReactNode
+  if (pools) {
+    rows = pools.length ? (
+      <dl className="kv">
+        {pools.map((p) => (
+          <div key={p.name} className="hosts-pool">
+            <dt>{p.name}</dt>
+            <dd>
+              <span className="tag" data-state={p.usable === 0 ? "bad" : p.usable != null && p.total != null && p.usable < p.total ? "warn" : "ok"}>
+                {p.usable ?? "?"} of {p.total ?? "?"} usable
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    ) : (
+      <p className="meta">No account pools yet.</p>
+    )
+  } else {
+    rows = <p className="meta">{poolsError ? "Account pools could not be read." : "Reading the account pools."}</p>
+  }
+  return (
+    <section className="card hosts-accounts" aria-labelledby="hosts-acc-h">
+      <h2 id="hosts-acc-h">Model accounts</h2>
+      {rows}
+      <dl className="kv">
+        <dt>OpenRouter</dt>
+        <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left`) : home ? "?" : "Reading the balance."}</dd>
+      </dl>
+      <div className="actions">
+        <Button render={<Link href={hrefFor("/accounts", ws)} />}>Open Accounts</Button>
+      </div>
+    </section>
+  )
+}
+
+function Week({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
+  const week = feed?.week ?? null
+  return (
+    <section className="hosts-week" aria-labelledby="hosts-week-h">
+      <h2 id="hosts-week-h">Where work ran this week</h2>
+      {week ? (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Host</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Steps</th>
+                <th scope="col">Agent hours</th>
+                <th scope="col">Step spend</th>
+              </tr>
+            </thead>
+            <tbody>
+              {week.rows.map((r: HostRow) => (
+                <tr key={r.host}>
+                  <td>{r.host}</td>
+                  <td>{r.kind}</td>
+                  <td>{r.steps}</td>
+                  <td>{r.agent_hours}</td>
+                  <td>{r.kind === "this box" ? "—" : usdText(r.spend_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="meta">
+            Steps are pipeline steps that ended since {new Date(week.since).toLocaleDateString()}, counted where they ran. Agent hours are their active time. Step spend is what those steps cost; a sandbox&apos;s month total is on Sandboxes. Runs read: {week.runs_read}
+            {week.runs_unread ? `, not yet read: ${week.runs_unread}` : ""}. This box&apos;s own spend is a dash: its model spend is on Accounts.
+          </p>
+        </>
+      ) : (
+        <p className="meta">{reading ? "Reading the week." : "The week could not be read."}</p>
+      )}
+    </section>
+  )
+}

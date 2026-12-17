@@ -20,6 +20,7 @@ import { productKey } from "./backlog"
 import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
 import { Skills } from "./screens/Skills"
+import { Hosts } from "./screens/Hosts"
 import { Talk } from "./screens/Talk"
 import { WITH } from "./talk"
 import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
@@ -181,6 +182,8 @@ function Shell() {
               <Runs ws={ws} />
             ) : screen.path === "/accounts" ? (
               <Accounts usage={feed.data?.usage} />
+            ) : screen.path === "/hosts" ? (
+              <Hosts ws={ws} home={feed.data} />
             ) : screen.path === "/skills" ? (
               <Skills />
             ) : screen.path === "/talk" ? (

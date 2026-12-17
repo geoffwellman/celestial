@@ -71,12 +71,12 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_down
 }
 
-# THE FULL VIEW PASS (dash-app-contrast.mjs over all 26 views, both schemes), in two halves: one node run each, merged into
+# THE FULL VIEW PASS (dash-app-contrast.mjs over all 27 views, both schemes), in two halves: one node run each, merged into
 # one output. A whole pass runs past the suite's per-test wall limit under load, and every view is still measured.
 _da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
   local out="$1" a b; shift
   a="home,settings,decisions,decisions-notices,decisions-defer,backlog,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
-  b="accounts,accounts-apply,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
+  b="accounts,accounts-apply,hosts,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
   env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
   env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
   jq -s '{views: (map(.views) | add), errors: (map(.errors) | add)}' "$out.1" "$out.2" > "$out"
@@ -90,7 +90,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home settings decisions decisions-notices decisions-defer backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
+  for v in home settings decisions decisions-notices decisions-defer backlog backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply hosts skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
@@ -1410,5 +1410,22 @@ test_dash_app_a_page_open_across_a_restart_still_acts() {
   assert_contains "$shown" "Valid: " || { _da_down; return 1; }
   _dtr_case classic || { _da_down; return 1; }
   assert_eq "$(tail -n 1 "$T/out.classic" | jq -c '[.ok, .shown]')" '[false,"unknown action"]' || { _da_down; return 1; }
+  _da_down
+}
+
+# The Hosts cards at 1440 and 1280, both schemes: no two cards overlap, no card's content sticks out of it, and the page does not scroll sideways.
+test_dash_app_hosts_cards_fit_at_1440_and_1280() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=hosts,hosts-1280 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/g.json"
+  assert_eq "$(jq -c .errors "$T/g.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in hosts hosts-1280; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, measured: ((.geometry.cards // 0) > 0), overlaps: (.geometry.overlaps // []), spills: (.geometry.spills // []), overflowX: (.geometry.page_overflow_x // null), tallRows: (.geometry.rows_tall // null), evenCards: ((.geometry.card_height_spread // 999) <= 1), weekSpills: (.geometry.week_spills // null)}' "$T/g.json")"
+      assert_eq "$got" '{"error":null,"measured":true,"overlaps":[],"spills":[],"overflowX":0,"tallRows":[],"evenCards":true,"weekSpills":0}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
   _da_down
 }

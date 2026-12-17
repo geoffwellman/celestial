@@ -2212,6 +2212,115 @@ td.meta {
   overflow-wrap: anywhere;
 }
 
+/* Hosts & spend: the box, the sandboxes, the model accounts and the week. A level is also said in words. */
+.hosts-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.hosts-cards > * {
+  min-width: 0;
+}
+
+.hosts-cards .kv {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.hosts-cards .kv dd {
+  text-align: right;
+}
+
+.hosts-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hosts-cards [data-slot="meter"] {
+  width: min(24rem, 100%);
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.hosts-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+}
+
+.hosts-pool {
+  display: contents;
+}
+
+.hosts-disk {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+.hosts-disk[data-level="warn"] > span {
+  color: var(--warn);
+}
+
+.hosts-disk[data-level="bad"] > span {
+  color: var(--bad);
+}
+
+.hosts-writers {
+  width: 100%;
+  margin: 4px 0 0;
+  border-collapse: collapse;
+}
+
+.hosts-writers th,
+.hosts-writers td {
+  padding: 2px 8px 2px 0;
+  text-align: left;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.hosts-disk-row[data-level="warn"] {
+  color: var(--warn);
+}
+
+.hosts-disk-row[data-level="bad"] {
+  color: var(--bad);
+}
+
+.hosts-cards .kv dd.one-line {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hosts-pool .tag[data-state="ok"] {
+  color: var(--working);
+}
+
+.hosts-pool .tag[data-state="warn"] {
+  background: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
+  color: var(--warn);
+}
+
+.hosts-pool .tag[data-state="bad"] {
+  background: color-mix(in oklab, var(--bad) 12%, var(--ui-background));
+  color: var(--bad);
+}
+
+.rail .host .disk[data-level="warn"] {
+  color: var(--warn);
+}
+
+.rail .host .disk[data-level="bad"] {
+  color: var(--bad);
+}
+
 .run-left table.small th,
 .run-left table.small td {
   padding: 6px 8px;
