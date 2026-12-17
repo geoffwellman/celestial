@@ -1,3 +1,4 @@
+import type { Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
 import { sendControl } from "./api"
 
@@ -41,7 +42,7 @@ export interface Decision {
   blocks?: string
   urgent?: boolean
   confirmed?: string
-  prs?: { ref: string; url?: string; media?: PrMedia[] }[]
+  prs?: { ref: string; url?: string; media?: PrMedia[]; visuals?: Visual[] | null; ui?: boolean | null }[]
   topic?: string
   route?: { role: string; product?: string; people: string[] }
   me?: string | null

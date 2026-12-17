@@ -40,6 +40,7 @@ import {
 import { age, clock } from "../format"
 import { Linked } from "../linked"
 import { Link, hrefFor, useLocation } from "../router"
+import { VisualStrip, isRiskCard } from "../visuals"
 
 // The Inbox's tabs: what needs a choice, what only the owner can do, what he put off, and the routine notices.
 type Tab = "asks" | "todos" | "deferred" | "notices"
@@ -298,7 +299,13 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           </p>
         </div>
       )}
-      {media.length > 0 && (
+      {isRiskCard(d) && (d.prs ?? []).map((p) => (
+        <div className="part" key={p.ref}>
+          <h3>Screenshots and video</h3>
+          <VisualStrip label={p.ref} visuals={p.visuals ?? null} ui={p.ui ?? null} />
+        </div>
+      ))}
+      {!isRiskCard(d) && media.length > 0 && (
         <div className="part">
           <h3>Screenshots and video</h3>
           <ul className="media">

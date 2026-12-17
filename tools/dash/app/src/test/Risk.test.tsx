@@ -457,7 +457,7 @@ test("below the rings, every product's calls that need you, each with the card's
   cards = decisionsFeed({
     items: [
       riskCard("9001", "widget#32", {
-        prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", media: [{ kind: "image", url: "https://example.invalid/shots/deploy.png", inline: true }, { kind: "link", url: "https://example.invalid/log.txt" }] }],
+        prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", visuals: [{ name: "deploy.png", kind: "image", role: "shot", src: "/api/v2/pr-media?src=deploy" }], ui: true }],
       }),
       riskCard("9002", "widget#33"),
       // another asker's card is not the checkpoint's; another product's risk card is, whichever product the page shows
@@ -480,8 +480,8 @@ test("below the rings, every product's calls that need you, each with the card's
   // the card's full text, its other floors and its pictures sit behind More
   await user.click(within(a).getByRole("button", { name: "More" }))
   expect(a).toHaveTextContent("Also fired: a check failed at this head.")
-  expect(within(a).getByRole("img", { name: "Screenshot from widget#32" })).toHaveAttribute("src", "https://example.invalid/shots/deploy.png")
-  expect(within(a).getByRole("link", { name: "attachment" })).toHaveAttribute("href", "https://example.invalid/log.txt")
+  expect(within(a).getByRole("button", { name: "Open deploy.png of widget#32" })).toBeTruthy()
+  expect(within(a).queryByRole("link", { name: "attachment" })).toBeNull()
   expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")
   // the rings come first, then these, then the calls, then the numbers behind the gate
   const order = [screen.getByRole("region", { name: "Gate progress" }), section, calls(), numbers()]

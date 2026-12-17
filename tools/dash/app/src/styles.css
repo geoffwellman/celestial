@@ -4213,3 +4213,41 @@ main a:not([data-slot]) {
 .pr-crit li[data-open] .ck {
   color: var(--warn);
 }
+
+/* the pictures of a risk call (visuals.tsx): thumbnails 16:9 in a row, the lightbox large */
+.visuals {
+  margin-block: 0.4rem;
+}
+.visual-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.visual-tile,
+.visual-large {
+  display: block;
+  width: 12rem;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.visual-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.visual-lightbox .visual-large {
+  width: min(90vw, 1200px);
+  height: auto;
+  aspect-ratio: auto;
+  object-fit: contain;
+}
+.visual-nav {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}

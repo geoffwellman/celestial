@@ -11,6 +11,7 @@ import { LandAll } from "../landAll"
 import { Link, PRODUCT_PATH, RISK_CHECKS, hrefFor } from "../router"
 import { runKey, useRuns } from "../runs"
 import type { ShellData } from "../shell"
+import { VisualStrip, isRiskCard } from "../visuals"
 
 const SOURCE: Record<string, string> = {
   agents: "the agent roster",
@@ -127,6 +128,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   // the disk line shows whenever free space is under the box floor (or under 10 GiB), and links to Hosts & spend
   const disk = shell?.box.disk ?? null
   const diskLow = disk?.free != null && (disk.level === "warn" || disk.level === "bad")
+  const riskCalls = (inbox.data?.items ?? []).filter(isRiskCard).flatMap((d) => (d.prs ?? []).map((p) => ({ key: `${d.id}|${p.ref}`, ref: p.ref, visuals: p.visuals ?? null, ui: p.ui ?? null })));
   // routine notices stay on Activity: Home's card is what happened, not what was reported about it
   const fresh = newsOf(news.data, mark).fresh
   const seen = fresh.filter((i) => i.kind !== "notice")
@@ -269,6 +271,12 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                     <Link href={hrefFor(RISK_CHECKS.path, ws, RISK_CHECKS.open)}>{plural(risk, "risk call")} to check</Link>
                   </li>
                 )}
+                {riskCalls.map((c) => (
+                  <li key={c.key}>
+                    <span>{c.ref}</span>
+                    <VisualStrip label={c.ref} visuals={c.visuals} ui={c.ui} />
+                  </li>
+                ))}
               </Card>
             )}
             {cards.running && (

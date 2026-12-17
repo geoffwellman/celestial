@@ -1,0 +1,2 @@
+### Added
+- Risk calls show their PR's pictures inline: the Risk screen's "Calls that need you", Home's risk-check list and the Inbox's risk-check cards show up to four thumbnails at the top of each call, a video playing inline (muted, with controls), and a thumbnail opening its picture large from the keyboard. Each picture is the one the Pull requests screen shows for that PR at the call's head, served by the dashboard's own `/api/v2/pr-media` route, never a forge link. A call whose PR has no pictures says whether the PR changes a UI.

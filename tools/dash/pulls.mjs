@@ -55,6 +55,8 @@ const dec = (s) => {
 const srcOf = (token) => `/api/v2/pr-media?src=${token}`;
 const keyOf = (ws, repo, number) => `${ws}/${repo}#${number}`;
 const ckArr = (v) => (Array.isArray(v) ? v : []);
+// whether a call's evidence says its PR changes a UI: a UI file changed, or the ui-no-qa floor fired
+export const uiOf = (ev) => Number(ev?.signals?.ui_files) > 0 || ckArr(ev?.floors).some((f) => f?.case === 'ui-no-qa');
 
 // a forge page's path for a diffmedia address, as { head, path }; null when it names no file at a head
 const diffPath = (url) => {
@@ -277,7 +279,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf }) => 
         reasons: ckArr(ev.reasons).filter((r) => typeof r === 'string'),
         file: file ? { file: file.file, what: typeof file.what === 'string' ? file.what : '' } : null,
       } : null;
-      const ui = call0 ? Number(ev.signals?.ui_files) > 0 || floors.some((f) => f.case === 'ui-no-qa') : null;
+      const ui = call0 ? uiOf(ev) : null;
       const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
       const visuals = ws ? await visualsOf(ws, pr, current && rec ? rec.media.get(`${p.repo}#${p.number}@${call0.head}`) : null) : [];
       const it = items.get(k) || null;
@@ -355,5 +357,16 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf }) => 
     } catch { return null; } finally { if (!keep) closeSync(fd); }
   };
 
-  return { feed, media };
+  // the visuals of PRs at the heads named by risk cards: each item { ws, product, repo, number, branch, head } gets the list
+  // the Pull requests screen shows for that PR at that head; each workspace's checkpoint records are read once per call
+  const visualsAt = async (items) => {
+    const byName = new Map((await workspaces()).map((w) => [w.name, w]));
+    return items.map((it) => {
+      const ws = byName.get(it.ws);
+      if (!ws || !it.head || recordsOf(ws).failed) return null;
+      const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
+      return visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || '' }, dm);
+    });
+  };
+  return { feed, media, visualsAt };
 };

@@ -5,6 +5,8 @@ import type { Call, CallRecord, Row } from "./checkpoint"
 import { send, type Decision, type DecisionsState } from "./decisions"
 import { age } from "./format"
 import { Linked } from "./linked"
+import type { Visual } from "./prs"
+import { VisualStrip } from "./visuals"
 
 // THE CALLS THAT NEED YOU (the Risk page): every open risk-check question in the workspace filter, whatever product
 // the page shows - the owner's decision cards the checkpoint files (asker `checkpoint`, group
@@ -56,7 +58,8 @@ interface Item {
   product: string
   ref: string
   url?: string
-  media: { kind: "image" | "video" | "link"; url: string; inline?: boolean }[]
+  visuals: Visual[] | null
+  ui: boolean | null
   row: CallRecord | null
 }
 
@@ -106,7 +109,8 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
           product,
           ref: p.ref,
           url: p.url,
-          media: p.media ?? [],
+          visuals: p.visuals ?? null,
+          ui: p.ui ?? null,
           // the call it asks about: the one at the head its card names, else that PR's latest call
           row: (head ? mine.find((r) => r.head.startsWith(head)) : mine[0]) ?? null,
         }
@@ -161,7 +165,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
             const setTitle = set ? `${set.why ? `${set.why} - ` : ""}${set.file ? `${set.file} - ` : ""}${set.what}` : ""
             const full = it.d.happened || it.d.context || ""
             const what = whatChanged(full)
-            const more = !!full || (!!set && set.others.length > 0) || touches.length > 0 || points.length > 0 || it.media.length > 0
+            const more = !!full || (!!set && set.others.length > 0) || touches.length > 0 || points.length > 0
             return (
               <li key={it.key} className="ck-need" aria-label={it.ref}>
                 <h3>
@@ -177,6 +181,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
+                <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} />
                 {what.line && (
                   <p className="ck-what ck-line" title={what.line}>
                     {what.label && <b>What changed: </b>}
@@ -245,21 +250,6 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                       <ul className="ck-touches" aria-label="What the score found">
                         {points.map((p, n) => (
                           <li key={n}>{p}</li>
-                        ))}
-                      </ul>
-                    )}
-                    {it.media.length > 0 && (
-                      <ul className="media">
-                        {it.media.map((m) => (
-                          <li key={m.url}>
-                            {m.inline && m.kind === "image" && (
-                              <img src={m.url} alt={`Screenshot from ${it.ref}`} loading="lazy" referrerPolicy="no-referrer" className="shot" />
-                            )}
-                            {m.inline && m.kind === "video" && <video src={m.url} controls preload="metadata" className="shot" />}
-                            <a href={m.url} target="_blank" rel="noreferrer">
-                              {m.kind === "link" ? "attachment" : m.kind === "video" ? "open the video" : "open the image"}
-                            </a>
-                          </li>
                         ))}
                       </ul>
                     )}
