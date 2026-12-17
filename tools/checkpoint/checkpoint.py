@@ -960,7 +960,8 @@ def evaluate(inp):
         "ui_files": len(ui),
         "ui_paths": ui[:20],
         "truncated": bool(inp.get("truncated")),
-        "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa")},
+        "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa"),
+                  "recording": facts.get("recording")},
         "afk": bool(facts.get("afk")),
         "overlay_paths": [p for p in paths_changed if _any(sensitive, p) and p not in covered],
         "changed_lines": sum(len(f["added"]) + len(f["removed"]) for f in files if paths.counted(f["path"])),
@@ -1065,7 +1066,9 @@ def decide(seen, rules=None):
 
     for cid, ev in seen.get("cases", {}).items():
         floor(cid, ev)
-    if seen.get("ui_files") and gates.get("qa") != "approved":
+    # A QA result for the UI floor: an approval from a QA agent, or a QA recording of this head that came out ok
+    # (lib/qa-record.sh). A recording is evidence to look at, not a verdict, so it does not lift any other gate.
+    if seen.get("ui_files") and gates.get("qa") != "approved" and gates.get("recording") != "ok":
         floor("ui-no-qa", [{"file": p, "what": "UI file"} for p in seen.get("ui_paths") or []])
     if seen.get("truncated"):
         floor("unscanned", [])

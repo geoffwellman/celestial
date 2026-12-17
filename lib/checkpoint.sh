@@ -73,6 +73,13 @@ _ck_timed() { # <function> <args...>
   timeout -k 2 "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" bash -c '. "$CEL_ROOT/lib/solo.sh" && "$@"' ck-forge "$@"
 }
 
+# The QA recording of <repo>#<pr> at <head>, as lib/qa-record.sh writes it: "ok" or "failed" when the PR's
+# <ws>/.cel/reviews/pr-<n>/qa-auto-<repo>.shots/recording.json names this repo and head, else nothing.
+_ck_qa_recording() { # <wsdir> <repo> <pr> <head>
+  jq -r --arg h "$4" --arg r "$2" 'if (.head // "") == $h and (.repo // "") == $r and (.status == "ok" or .status == "failed") then .status else empty end' \
+    "$1/.cel/reviews/pr-$3/qa-auto-$2.shots/recording.json" 2>/dev/null
+}
+
 # THE FACTS THE CALL NEEDS FROM THE FORGE, by the rules `cel pr land` applies
 # (lib/solo.sh): whose PR it is, its checks and approvals at this head, the
 # QA word, review rounds and CI failures on the branch. A fact that cannot be
@@ -85,7 +92,7 @@ _ck_timed() { # <function> <args...>
 # `scope_drift`). A PR with no run, or whose run cannot be read, has these
 # null and is judged exactly as before.
 checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
-  local wsdir="$1" repo="$2" num="$3" pr="$4" author head ref me kind checks approval extra qa reviews runs inrun product
+  local wsdir="$1" repo="$2" num="$3" pr="$4" author head ref me kind checks approval extra qa reviews runs inrun product rec
   author="$(jq -r '.author // ""' <<<"$pr")" head="$(jq -r '.head_sha // ""' <<<"$pr")"
   ref="$(jq -r '.head_ref // ""' <<<"$pr")"
   me="$(_ck_timed _solo_forge forge_whoami "$wsdir" "$repo" 2>/dev/null | jq -r '.login // ""' 2>/dev/null)" || me=""
@@ -126,14 +133,17 @@ checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
   [ -z "$ref" ] || runs="$(_ck_timed _solo_forge forge_run_list "$wsdir" "$repo" --branch "$ref" --limit 50 2>/dev/null \
     | jq -c '[.[] | select(.state == "failure")] | length' 2>/dev/null)" || runs="null"
   [ -n "$runs" ] || runs=null
+  # The QA recording at this head (_ck_qa_recording): "ok" or "failed", else nothing. Only an ok recording at the head
+  # counts as a QA result for the ui-no-qa floor.
+  rec="$(_ck_qa_recording "$wsdir" "$repo" "$num" "$head")" || rec=""
   jq -nc --arg author "$author" --arg kind "$kind" --arg checks "$checks" --arg approval "$approval" \
     --arg qa "$qa" --argjson rv "${reviews:-null}" --argjson fails "$runs" --argjson afk "$(afk_active && echo true || echo false)" \
-    --argjson run "$inrun" '
+    --argjson run "$inrun" --arg rec "$rec" '
     def n: if . == "" then null else . end;
     {author: ($author | n), author_kind: ($kind | n), checks: ($checks | n), approval: ($approval | n),
      qa: (if $run.qa == "fail" then "changes" else ($qa | n) end),
      review_rounds: ($rv.rounds // null), changes_rounds: ($rv.changes // null),
-     gate_failures: $fails, afk: $afk, runs: ($run.runs // null), scope_drift: ($run.scope_drift // null)}'
+     gate_failures: $fails, afk: $afk, runs: ($run.runs // null), scope_drift: ($run.scope_drift // null), recording: ($rec | n)}'
 }
 
 # git never asks for a password here (GIT_TERMINAL_PROMPT=0), and every call

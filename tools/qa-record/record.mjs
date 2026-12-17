@@ -1,0 +1,203 @@
+// THE QA RECORDING'S CAPTURE (lib/qa-record.sh runs it): the before and after of each changed page as PNG shots, and a
+// few seconds of video of the after page, in a real headless Chrome.
+//
+//   node tools/qa-record/record.mjs <config.json>
+//
+// config: { shots, tag, seconds, width, height, pages: [{ name, before: url|null, after: url }] }
+// Writes into <shots>: <name>-before-<tag>.png, <name>-after-<tag>.png and <name>-<tag>.webm. Prints ONE JSON line:
+// { ok: true, pages: [{ name, before, after, video }] } (file names, or null for no before shot) or
+// { ok: false, stage, why } - exit 0 and 1 respectively. A page that does not load, answers with an error status or
+// renders nothing fails the whole recording, saying which page and why.
+//
+// WHAT AN OK MEANS: each page loaded (a 2xx or 3xx document) and drew something (text, or a canvas, image, svg or video).
+// Nobody judged the pages: this proves they came up, not that they look right.
+//
+// A STOP (SIGTERM, SIGINT, SIGHUP) kills Chrome's whole process group, the ffmpeg in progress, and removes Chrome's
+// profile and the scratch folder, then exits - so a recording cut short by its timeout or a unit stop leaves nothing
+// running and no folder behind. (SIGKILL cannot be caught; lib/qa-record.sh's timeout escalates to it only if this
+// process ignores TERM.)
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { findChrome, launchChrome, cdpConnect, sleep } from './chrome.mjs';
+
+const LOAD_MS = 30000;
+const SETTLE_MS = 1500;
+
+// A failure we name: the stage it came from and the reason a person can act on.
+class Stop extends Error {
+  constructor(stage, why) { super(why); this.stage = stage; }
+}
+
+// What is running for this recording, so a stop can end it: Chrome (its process group), its profile and scratch folder,
+// and the ffmpeg in progress.
+const live = { chrome: null, prof: null, scratch: null, child: null };
+
+// Chrome gets TERM first and up to 3 s to exit on its own: a killed Chrome cannot remove its own temporary folder
+// (org.chromium.Chromium.*), so a SIGKILL alone leaves one behind. Then the group is killed whatever is left.
+const stopChrome = (chrome) => new Promise((done) => {
+  const pid = chrome.pid;
+  const killGroup = () => { try { process.kill(-pid, 'SIGKILL'); } catch { /* no group left */ } };
+  const t = setTimeout(() => { killGroup(); done(); }, 3000);
+  chrome.once('exit', () => { clearTimeout(t); killGroup(); done(); });
+  try { process.kill(-pid, 'SIGTERM'); } catch { clearTimeout(t); done(); }
+});
+
+// Ends everything this recording started. Run once: a stop during the finally waits for the same work.
+let stopping = null;
+const cleanup = () => {
+  if (!stopping) stopping = (async () => {
+    const { chrome, prof, scratch, child } = live;
+    live.chrome = live.prof = live.scratch = live.child = null;
+    if (child) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    if (chrome) await stopChrome(chrome);
+    if (prof) rmSync(prof, { recursive: true, force: true });
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  })();
+  return stopping;
+};
+
+for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+  process.on(sig, () => { cleanup().finally(() => process.exit(code)); });
+}
+
+const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
+  const child = execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
+    if (live.child === child) live.child = null;
+    if (err) reject(new Error(String(stderr || err.message).trim().slice(-400)));
+    else resolve(stdout);
+  });
+  live.child = child;
+});
+
+// Open a URL and wait for it to finish loading. A document that answered with an error status, or nothing, is the
+// page's failure, not the browser's.
+const open = async (cdp, state, url, name, side) => {
+  state.status = undefined;
+  const nav = await cdp.send('Page.navigate', { url });
+  if (nav.errorText) throw new Stop('load', `the ${side} page ${name} did not load (${nav.errorText})`);
+  const t0 = Date.now();
+  for (;;) {
+    const r = await cdp.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true });
+    if (r.result?.value === 'complete') break;
+    if (Date.now() - t0 > LOAD_MS) throw new Stop('load', `the ${side} page ${name} did not finish loading in ${LOAD_MS / 1000} s`);
+    await sleep(100);
+  }
+  if (!(state.status >= 200 && state.status < 400)) {
+    throw new Stop('load', `the ${side} page ${name} answered HTTP ${state.status ?? 'with no document'}`);
+  }
+  await sleep(SETTLE_MS);
+  const drawn = await cdp.send('Runtime.evaluate', {
+    expression: `(() => { const b = document.body; return !!b && (b.innerText.trim().length > 0 || b.querySelector('canvas,img,svg,video') !== null); })()`,
+    returnByValue: true,
+  });
+  if (drawn.result?.value !== true) throw new Stop('render', `the ${side} page ${name} rendered nothing`);
+};
+
+const shot = async (cdp, file) => {
+  const r = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(file, Buffer.from(r.data, 'base64'));
+};
+
+// A screencast of the page as it is for `seconds`, assembled into a VP8 WebM. A page that paints nothing new sends no
+// frames: then the one still frame stands for the whole length.
+const video = async (cdp, state, cfg, file, scratch) => {
+  state.frames = [];
+  const start = Date.now() / 1000;
+  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: cfg.width, maxHeight: cfg.height, everyNthFrame: 1 });
+  await sleep(cfg.seconds * 1000);
+  await cdp.send('Page.stopScreencast').catch(() => {});
+  let frames = state.frames;
+  state.frames = null;
+  if (frames.length === 0) {
+    const r = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 70 });
+    frames = [{ ts: start, data: r.data }];
+  }
+  const end = start + cfg.seconds;
+  const lines = [];
+  frames.forEach((f, i) => {
+    writeFileSync(join(scratch, `f${i}.jpg`), Buffer.from(f.data, 'base64'));
+    const next = i + 1 < frames.length ? frames[i + 1].ts : end;
+    lines.push(`file 'f${i}.jpg'`, `duration ${Math.max(next - f.ts, 0.04).toFixed(3)}`);
+  });
+  lines.push(`file 'f${frames.length - 1}.jpg'`);
+  const list = join(scratch, 'list.txt');
+  writeFileSync(list, lines.join('\n') + '\n');
+  await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', list,
+    '-vf', 'fps=10,format=yuv420p', '-c:v', 'libvpx', '-b:v', '0', '-crf', '40', '-deadline', 'realtime', '-cpu-used', '8',
+    '-an', file], 120000);
+  const dur = Number((await exec('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], 30000)).trim());
+  if (!(dur >= 1)) throw new Stop('video', `the video came out ${Number.isFinite(dur) ? dur.toFixed(1) : 'empty'} s long`);
+};
+
+const capture = async (cdp, state, page, cfg, scratch) => {
+  const out = { name: page.name, before: null, after: null, video: null };
+  if (page.before) {
+    await open(cdp, state, page.before, page.name, 'before');
+    out.before = `${page.name}-before-${cfg.tag}.png`;
+    await shot(cdp, join(cfg.shots, out.before));
+  }
+  await open(cdp, state, page.after, page.name, 'after');
+  out.after = `${page.name}-after-${cfg.tag}.png`;
+  await shot(cdp, join(cfg.shots, out.after));
+  out.video = `${page.name}-${cfg.tag}.webm`;
+  await video(cdp, state, cfg, join(cfg.shots, out.video), scratch);
+  return out;
+};
+
+const validate = (cfg) => {
+  if (!/^[0-9a-f]{12}$/.test(cfg.tag || '')) throw new Stop('config', 'the tag is not a 12-character head');
+  if (!cfg.shots || !cfg.shots.startsWith('/')) throw new Stop('config', 'the shots folder is not an absolute path');
+  if (!Array.isArray(cfg.pages) || cfg.pages.length < 1 || cfg.pages.length > 4) throw new Stop('config', 'a recording takes 1 to 4 pages');
+  for (const p of cfg.pages) {
+    if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(p.name || '') || /before|after/.test(p.name)) {
+      throw new Stop('config', `the page name ${JSON.stringify(p.name)} is not a short lowercase name without "before" or "after"`);
+    }
+    if (typeof p.after !== 'string' || (p.before !== null && typeof p.before !== 'string')) throw new Stop('config', `page ${p.name} has no after url`);
+  }
+};
+
+const main = async () => {
+  const cfg = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  cfg.seconds = Number(cfg.seconds) || 4;
+  cfg.width = Number(cfg.width) || 1280;
+  cfg.height = Number(cfg.height) || 800;
+  validate(cfg);
+  const bin = findChrome();
+  if (!bin) throw new Stop('setup', 'there is no headless Chrome on this box');
+  try {
+    live.scratch = mkdtempSync(join(tmpdir(), 'cel-qa-record-'));
+    // Chrome leaves an org.chromium.Chromium.* folder in TMPDIR even after a clean exit: it goes in this recording's
+    // scratch folder, which is removed with it, rather than in the shared temporary folder.
+    process.env.TMPDIR = live.scratch;
+    const launched = await launchChrome(bin, [`--window-size=${cfg.width},${cfg.height}`, '--hide-scrollbars'], { detached: true });
+    live.chrome = launched.chrome;
+    live.prof = launched.prof;
+    const targets = await (await fetch(`http://127.0.0.1:${launched.port}/json/list`)).json();
+    const target = targets.find((t) => t.type === 'page');
+    if (!target) throw new Stop('setup', 'Chrome opened no page');
+    const cdp = await cdpConnect(target.webSocketDebuggerUrl);
+    const state = { status: undefined, frames: null };
+    cdp.on('Network.responseReceived', (p) => { if (p.type === 'Document') state.status = p.response.status; });
+    cdp.on('Page.screencastFrame', (p) => {
+      if (state.frames) state.frames.push({ ts: p.metadata.timestamp, data: p.data });
+      cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
+    });
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: cfg.width, height: cfg.height, deviceScaleFactor: 1, mobile: false });
+    const pages = [];
+    for (const p of cfg.pages) pages.push(await capture(cdp, state, p, cfg, live.scratch));
+    cdp.close();
+    console.log(JSON.stringify({ ok: true, pages }));
+  } finally {
+    await cleanup();
+  }
+};
+
+main().catch((e) => {
+  console.log(JSON.stringify({ ok: false, stage: e.stage || 'capture', why: String(e.message || e).split('\n')[0] }));
+  process.exitCode = 1;
+});

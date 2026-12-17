@@ -18,6 +18,7 @@
 #         cmd:   "bun run dev -- --mock --host {host} --port {port} --data {data}"
 #         env:   { MODE: mock }
 #         url:   "http://{host}:{port}"
+#         pages: [{ name: home, path: / }]           # optional: the pages `cel qa record` shoots (lib/qa-record.sh)
 #
 # {port}, {port+N}, {host} (the box's tailnet address) and {data} are
 # substituted in all of them.
@@ -169,9 +170,8 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
   [ -z "$want" ] || [ "$head" = "$want" ] \
     || die "cel serve preview: $slug#$pr is at ${head:0:12}, not ${want:0:12} - the PR moved since that head; run the head you were started for, or say so and ask for a new round. Nothing started"
 
-  local name meta wt data
+  local name meta
   name="$(_preview_name "$repo" "$pr" "$qa")"; meta="$(_preview_meta "$name")"
-  wt="$wsdir/.cel/previews/$name"; data="$wt.state/data"
   # The same head already running is the same preview: the answer is its url.
   if [ -f "$meta" ] && [ "$(jq -r .head "$meta")" = "$head" ] && [ -f "$(_serve_file "$name")" ]; then
     c_ok "$repo#$pr is already previewing ${head:0:12}"
@@ -186,6 +186,17 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
     || die "cel serve preview: could not fetch $slug#$pr"
   [ "$(git -C "$repodir" rev-parse "refs/cel/preview/$name")" = "$head" ] \
     || die "cel serve preview: fetched head is not the PR's head ${head:0:12} - the PR moved; run it again"
+  _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name" "$head" "$port" "$ttl" "$wait" "$qa"
+}
+
+# THE PREVIEW OF ONE COMMIT, once its commit is known: the worktree at that commit, its run script, its cel serve
+# server and its record. <name> is the cel serve name, <commit> what runs, and <pr>/<slug> name the PR it is for. A QA
+# focus makes it a QA agent's (its own HOME). Dies on refusal, so a caller that must survive that runs it in a subshell.
+_preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <port|0> <ttl-seconds> <wait 0|1> [qa-focus]
+  local wsdir="$1" repo="$2" pr="$3" slug="$4" repodir="$5" name="$6" head="$7" port="$8" ttl="$9" wait="${10}" qa="${11:-}"
+  local cmd meta wt data
+  cmd="$(ws_repo_preview "$wsdir" "$repo" cmd)"
+  meta="$(_preview_meta "$name")"; wt="$wsdir/.cel/previews/$name"; data="$wt.state/data"
   mkdir -p "$wsdir/.cel/previews"
   git -C "$repodir" worktree add -q --detach "$wt" "$head" \
     || die "cel serve preview: could not check out ${head:0:12} at $wt"
@@ -229,7 +240,12 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
     printf ' bash -c %q\n' "$(
       for step in setup seed; do
         v="$(ws_repo_preview "$wsdir" "$repo" "$step")"
-        [ -z "$v" ] || printf '%s\n' "$(_preview_subst "$v" "$port" "$host" "$data")"
+        if [ -n "$v" ]; then
+          v="$(_preview_subst "$v" "$port" "$host" "$data")"
+          # a caller that records (CEL_PREVIEW_SETUP_IN_SLOT=1) runs the step through the box's build slot: an install is a build
+          if [ "${CEL_PREVIEW_SETUP_IN_SLOT:-0}" = 1 ]; then printf '%q box build-slot -- bash -c %q\n' "$CEL_ROOT/bin/cel" "$v"
+          else printf '%s\n' "$v"; fi
+        fi
       done
       if [ "$host" != 127.0.0.1 ] && [ "$host" != localhost ]; then
         printf 'node %q %q %q &\n' "$CEL_ROOT/tools/preview/forward.mjs" "$port" "$host"

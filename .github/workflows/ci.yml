@@ -176,6 +176,23 @@ jobs:
           git config --global user.name 'Example Test Author'
           git config --global user.email 'tests@example.invalid'
           git config --global init.defaultBranch main
+      # tests/qa-record.test.sh drives a headless Chrome and needs ffmpeg and ffprobe; under CI a missing one fails that
+      # test rather than skipping it. Only the shard that holds the file installs them: ffmpeg from apt, Chrome at the
+      # pinned build from @puppeteer/browsers (the build the box's own browser tests use), handed to the tests as
+      # CEL_TEST_CHROME (tools/qa-record/chrome.mjs findChrome).
+      - name: Install the QA recorder's tools (when this shard runs qa-record.test.sh)
+        run: |
+          if ! bash tests/run.sh --shard "$PART" --list | grep -qx 'qa-record.test.sh'; then
+            echo "no qa-record test in shard $PART"
+            exit 0
+          fi
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          chrome="$(npx --yes @puppeteer/browsers@3.3.3 install chrome@157.0.8103.78 --path "$RUNNER_TEMP/browsers" | awk '{print $NF}')"
+          test -x "$chrome"
+          echo "CEL_TEST_CHROME=$chrome" >> "$GITHUB_ENV"
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+          "$chrome" --version
       - name: Install the pinned Rust toolchain (rust/rust-toolchain.toml)
         run: |
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"

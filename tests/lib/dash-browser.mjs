@@ -13,65 +13,17 @@
 // answers <gone-id> elsewhere), waits for the repaint and two more refreshes
 // plus <wait-ms>, and prints what survived as JSON. Screenshots before.png /
 // after.png land in <shot-dir>.
-import { spawn, exec, execSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { exec } from 'node:child_process';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { findChrome, launchChrome, sleep } from '../../tools/qa-record/chrome.mjs';
+
+// the launcher lives in tools/qa-record/chrome.mjs; the dashboard's browser tests import it from here
+export { findChrome, launchChrome, chromeWaitMs } from '../../tools/qa-record/chrome.mjs';
 
 const [url, keepId, goneId, mutate, waitMs, shotDir] = process.argv.slice(2);
 
-export const findChrome = () => {
-  const c = [process.env.CEL_TEST_CHROME];
-  // the tools' real home (tests/run.sh): a test's HOME is its own scratch directory
-  const home = process.env.CEL_TEST_TOOLS_HOME || homedir();
-  // puppeteer's own download (omp keeps one), newest first
-  const pp = join(home, '.omp/puppeteer/chrome');
-  if (existsSync(pp)) for (const d of readdirSync(pp).sort().reverse()) c.push(join(pp, d, 'chrome-linux64/chrome'));
-  const pw = join(home, '.cache/ms-playwright');
-  if (existsSync(pw)) {
-    for (const d of readdirSync(pw).sort().reverse()) {
-      c.push(join(pw, d, 'chrome-linux/headless_shell'), join(pw, d, 'chrome-headless-shell-linux64/chrome-headless-shell'),
-        join(pw, d, 'chrome-linux64/chrome'), join(pw, d, 'chrome-linux/chrome'));
-    }
-  }
-  for (const n of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
-    try { c.push(execSync(`command -v ${n}`, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()); } catch { /* absent */ }
-  }
-  return c.find((p) => p && existsSync(p)) || '';
-};
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Under the parallel runner Chrome can take well over 10 s to write
-// DevToolsActivePort. Wait a generous, bounded time (CEL_TEST_CHROME_WAIT_MS,
-// default 60 s), retry the launch once, and on failure show Chrome's stderr.
-export const chromeWaitMs = () => Number(process.env.CEL_TEST_CHROME_WAIT_MS) || 60000;
-
-export const launchChrome = async (bin, extra = [], { waitMs = chromeWaitMs(), tries = 2 } = {}) => {
-  const tails = [];
-  for (let attempt = 1; attempt <= tries; attempt++) {
-    const prof = mkdtempSync(join(tmpdir(), 'cel-chrome-'));
-    const chrome = spawn(bin, ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
-      `--user-data-dir=${prof}`, ...extra, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    chrome.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-    let exited = false;
-    chrome.on('exit', () => { exited = true; });
-    chrome.on('error', (e) => { err += String(e); exited = true; });
-    let port = '';
-    const t0 = Date.now();
-    while (!port && !exited && Date.now() - t0 < waitMs) {
-      await sleep(100);
-      try { port = readFileSync(join(prof, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { /* not yet */ }
-    }
-    if (port) return { chrome, prof, port };
-    chrome.kill('SIGKILL');
-    rmSync(prof, { recursive: true, force: true });
-    tails.push(`attempt ${attempt} (${Date.now() - t0} ms):\n${err.split('\n').slice(-20).join('\n')}`);
-  }
-  throw new Error(`chrome never opened its debugging port (waited ${waitMs} ms x${tries})\n--- chrome stderr tail ---\n${tails.join('\n')}`);
-};
 
 const main = async () => {
   const bin = findChrome();

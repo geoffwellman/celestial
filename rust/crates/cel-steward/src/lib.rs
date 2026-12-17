@@ -304,6 +304,14 @@ pub const STEPS: &[Step] = {
         // branch: fetched, compared, and one rebuild each started detached
         // (lib/image.sh image_steward_tick; the build is the slot's)
         b("images", "_steward_images").uses(&[Config, Caches], &[Shell, Forge, Caches]),
+        // QA RECORDINGS (lib/qa-record.sh qa_record_tick): each open UI PR's head gets its before and after shots and a
+        // short video, once, detached from the tick and one at a time box-wide; at most every
+        // CEL_STEWARD_QA_RECORD_SECS (default 600). A PR that changes no UI is marked checked and left.
+        gated(
+            b("qa_record", "_steward_qa_record"),
+            Gate::Every(Some(("CEL_STEWARD_QA_RECORD_SECS", "600"))),
+        )
+        .uses(&[Config, Forge], &[Shell, State]),
         // Once a day: is the plane itself behind its latest release?
         gated(
             n("update_check", Native::UpdateCheck),

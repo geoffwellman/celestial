@@ -1,0 +1,342 @@
+# shellcheck shell=bash
+# cel qa record (lib/qa-record.sh): a UI PR's before and after shots and a short video, kept where the dashboard reads a
+# PR's visuals, with the outcome said on the PR. Real git, a real headless Chrome and ffmpeg record a FIXTURE page served
+# by python's http.server (no product). The forge's gh and the systemd units are stubs: the units run their command in a
+# session of its own and stop by process group, so the previews are real servers.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/lib/qa-record.sh"
+
+# THE RECORDER'S TOOLS: headless Chrome, ffmpeg and ffprobe. 0 when all are here. Missing on a box, a skip (2) said
+# plainly; missing under CI (CI=true), a failure (1): the shard that runs this file installs them (.github/workflows/ci.yml).
+_qa_chrome_ok() { [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tools/qa-record/chrome.mjs'; process.stdout.write(findChrome())")" ]; }
+_qa_recorder_ready() {
+  local missing=""
+  _qa_chrome_ok || missing="headless Chrome"
+  command -v ffmpeg >/dev/null 2>&1 || missing="${missing:+$missing, }ffmpeg"
+  command -v ffprobe >/dev/null 2>&1 || missing="${missing:+$missing, }ffprobe"
+  [ -z "$missing" ] && return 0
+  if [ "${CI:-}" = true ]; then echo "FAIL: $missing missing on CI - the shard that runs qa-record.test.sh must install it"; return 1; fi
+  echo "SKIP: $missing missing on this box"; return 2
+}
+
+# The PR 7 folder: the dashboard reads every qa-<focus>.shots folder of a PR, and the repo keeps two repos' folders apart.
+_qa_shots7() { printf '%s' "$T/ws/.cel/reviews/pr-7/qa-auto-widget.shots"; }
+
+# A workspace whose repo has a preview with the given pages (a YAML list, indented), or no preview block at all. The
+# preview's setup writes a line to $T/setup-ran: it runs through the box's build slot (CEL_PREVIEW_SETUP_IN_SLOT).
+_qa_write_ws() { # [pages-yaml | none]
+  local pages="${1:-"        - name: home
+          path: /
+          when: [index.html]
+          default: true
+        - name: other
+          path: /other.html
+          when: [other.txt]"}"
+  if [ "$pages" = none ]; then
+    printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/ws/workspace.yaml"
+    return
+  fi
+  cat > "$T/ws/workspace.yaml" <<YAML
+name: alpha
+repos:
+  - name: widget
+    url: git@github.com:acme/widget.git
+    preview:
+      cmd: "python3 -m http.server {port} --bind {host}"
+      url: "http://{host}:{port}"
+      setup: "echo ran >> $T/setup-ran"
+      pages:
+$pages
+YAML
+}
+
+# The forge's gh: PRs from $T/heads/<n> (their heads), files from $T/files/<n>, comments appended to $T/comments/<n>.
+_qa_gh_stub() {
+  local fx="$CEL_ROOT/tests/fixtures/forge/github/pr-view.json"
+  cat > "$T/gh" <<SH
+#!/usr/bin/env bash
+T='$T'; FX='$fx'
+view() { jq -c --argjson n "\$1" --arg h "\$(cat "\$T/heads/\$1")" '.number = \$n | .headRefOid = \$h | .state = "OPEN" | .isDraft = false' "\$FX"; }
+case "\$1 \$2" in
+  "pr view") view "\$3" ;;
+  "pr list") for n in \$(ls "\$T/heads"); do view "\$n"; done | jq -s '.' ;;
+  "pr comment")
+    n="\$3"; shift 3; body=""
+    while [ \$# -gt 0 ]; do case "\$1" in --body) body="\$2"; shift 2 ;; *) shift ;; esac; done
+    mkdir -p "\$T/comments"; printf '%s\n' "\$body" >> "\$T/comments/\$n"
+    echo "https://github.com/acme/widget/pull/\$n#issuecomment-1" ;;
+  "api repos/acme/widget/pulls/"*)
+    n="\$(sed -E 's#.*/pulls/([0-9]+)/files.*#\1#' <<<"\$2")"; cat "\$T/files/\$n" ;;
+  *) echo "unstubbed gh: \$*" >&2; exit 1 ;;
+esac
+SH
+  chmod +x "$T/gh"
+}
+
+# Units: a unit's command runs under setsid, its pid in $T/units; stop kills its whole process group.
+_qa_unit_stubs() {
+  cat > "$T/systemd-run" <<SH
+#!/usr/bin/env bash
+unit=""; sep=0; cmd=()
+for a in "\$@"; do
+  if [ "\$sep" = 1 ]; then cmd+=("\$a"); continue; fi
+  case "\$a" in
+    --unit=*) unit="\${a#--unit=}" ;;
+    --property=WorkingDirectory=*) ;;
+    --) sep=1 ;;
+  esac
+done
+mkdir -p "$T/units"
+# setsid is the backgrounded command itself, so its pid is the session and process group the stop signals; the run
+# script cds into its own worktree, so the unit's WorkingDirectory is not needed here.
+setsid "\${cmd[@]}" > "$T/units/\$unit.log" 2>&1 < /dev/null &
+echo \$! > "$T/units/\$unit.pid"
+SH
+  cat > "$T/systemctl" <<SH
+#!/usr/bin/env bash
+args=("\$@"); [ "\${args[0]}" = --user ] && args=("\${args[@]:1}")
+verb="\${args[0]}"; unit="\${args[\${#args[@]}-1]}"; unit="\${unit%.service}"
+pidf="$T/units/\$unit.pid"
+case "\$verb" in
+  is-active) [ -f "\$pidf" ] && kill -0 "\$(cat "\$pidf")" 2>/dev/null ;;
+  stop)
+    if [ -f "\$pidf" ]; then p="\$(cat "\$pidf")"; kill -TERM -- -"\$p" 2>/dev/null; sleep 1; kill -KILL -- -"\$p" 2>/dev/null; fi
+    rm -f "\$pidf"; exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$T/systemd-run" "$T/systemctl"
+}
+
+_qa_setup() {
+  T="$(mktemp -d)"
+  local o="$T/origin.git" base
+  git init -q --bare "$o"; git --git-dir="$o" symbolic-ref HEAD refs/heads/main
+  git init -q "$T/seed"; git -C "$T/seed" config user.email t@t; git -C "$T/seed" config user.name t
+  printf '<!doctype html><title>fixture</title><h1>before heading</h1><p>before text</p>\n' > "$T/seed/index.html"
+  printf 'echo lib\n' > "$T/seed/x.sh"
+  printf 'other before\n' > "$T/seed/other.txt"
+  git -C "$T/seed" add -A; git -C "$T/seed" commit -q -m base
+  git -C "$T/seed" push -q "$o" HEAD:refs/heads/main
+  base="$(git -C "$T/seed" rev-parse HEAD)"
+  # PR 7 changes the page (a UI file); PR 8 changes a shell script only
+  git -C "$T/seed" checkout -q -b ui-change
+  printf '<!doctype html><title>fixture</title><h1>after heading</h1><p>after text</p>\n' > "$T/seed/index.html"
+  git -C "$T/seed" commit -q -am "change the page"
+  QA_HEAD="$(git -C "$T/seed" rev-parse HEAD)"
+  git -C "$T/seed" push -q "$o" HEAD:refs/pull/7/head
+  git -C "$T/seed" checkout -q -b tool-change "$base"
+  printf 'echo lib two\n' > "$T/seed/x.sh"
+  git -C "$T/seed" commit -q -am "change the script"
+  QA_HEAD8="$(git -C "$T/seed" rev-parse HEAD)"
+  git -C "$T/seed" push -q "$o" HEAD:refs/pull/8/head
+  mkdir -p "$T/ws/repos" "$T/heads" "$T/files" "$T/comments"
+  git clone -q "$o" "$T/ws/repos/widget"
+  printf '%s' "$QA_HEAD" > "$T/heads/7"; printf '%s' "$QA_HEAD8" > "$T/heads/8"
+  printf '[[{"filename":"index.html"}]]' > "$T/files/7"
+  printf '[[{"filename":"x.sh"}]]' > "$T/files/8"
+  _qa_write_ws
+  _qa_gh_stub; _qa_unit_stubs
+  export CEL_FORGE_GH="$T/gh" CEL_SERVE_STATE="$T/state" CEL_SERVE_SYSTEMD_RUN="$T/systemd-run" \
+    CEL_SERVE_SYSTEMCTL="$T/systemctl" CEL_PREVIEW_HOST=127.0.0.1 CEL_PREVIEW_PORT_BASE=47300 \
+    CEL_PREVIEW_WAIT=20 XDG_STATE_HOME="$T/state-home"
+}
+
+_qa_down() {
+  local f p
+  for f in "$T"/units/*.pid; do
+    [ -f "$f" ] || continue
+    p="$(cat "$f")"; kill -KILL -- -"$p" 2>/dev/null || true
+  done
+  unset CEL_FORGE_GH CEL_SERVE_STATE CEL_SERVE_SYSTEMD_RUN CEL_SERVE_SYSTEMCTL CEL_PREVIEW_HOST CEL_PREVIEW_PORT_BASE CEL_PREVIEW_WAIT XDG_STATE_HOME
+  rm -rf "$T"
+}
+
+_qa_video_ok() { # <file> -> 0 when ffprobe reads it as at least a second long
+  local d
+  d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null)" || return 1
+  awk -v d="$d" 'BEGIN { exit !(d + 0 >= 1) }'
+}
+
+test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup
+  local out rc=0 shots h12 r
+  out="$(qa_record_pr "$T/ws" widget 7 "$QA_HEAD" 2>&1)" || rc=$?
+  shots="$(_qa_shots7)"; h12="${QA_HEAD:0:12}"
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; tail -n 20 "$T/ws/.cel/qa-record/widget-pr-7.log" 2>/dev/null; _qa_down; return 1; }
+  for r in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm" "recording.json"; do
+    [ -s "$shots/$r" ] || { echo "missing $r in $shots: $(ls "$shots" 2>&1 | tr '\n' ' ')"; _qa_down; return 1; }
+  done
+  if cmp -s "$shots/home-before-$h12.png" "$shots/home-after-$h12.png"; then echo "the before and after shots are the same picture"; _qa_down; return 1; fi
+  _qa_video_ok "$shots/home-$h12.webm" || { echo "the video is shorter than a second"; _qa_down; return 1; }
+  assert_eq "$(jq -r .status "$shots/recording.json")" ok || { _qa_down; return 1; }
+  assert_eq "$(jq -r .head "$shots/recording.json")" "$QA_HEAD" || { _qa_down; return 1; }
+  assert_eq "$(jq -r '[.pages[].name] | join(",")' "$shots/recording.json")" home || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "QA recording at $h12 (cel): 1 page(s)" || { _qa_down; return 1; }
+  # the preview's setup ran, through the box's build slot
+  assert_eq "$(cat "$T/setup-ran" 2>/dev/null)" ran || { echo "the preview setup did not run"; _qa_down; return 1; }
+  [ -d "$HOME/.local/share/cel/build-slot" ] || { echo "the setup did not go through the build slot"; _qa_down; return 1; }
+  # both previews stopped and removed: no record and no worktree left behind
+  [ -z "$(ls "$CEL_SERVE_STATE"/*.json "$CEL_SERVE_STATE"/previews/*.json 2>/dev/null)" ] || { echo "a preview record is left: $(ls "$CEL_SERVE_STATE" "$CEL_SERVE_STATE/previews" 2>/dev/null | tr '\n' ' ')"; _qa_down; return 1; }
+  [ -z "$(ls -A "$T/ws/.cel/previews" 2>/dev/null)" ] || { echo "a preview checkout is left"; _qa_down; return 1; }
+  _qa_down
+}
+
+test_a_failed_recording_says_so_on_the_pr_with_why() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup
+  _qa_write_ws "        - name: home
+          path: /missing.html
+          default: true"
+  local rc=0 shots h12
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  shots="$(_qa_shots7)"; h12="${QA_HEAD:0:12}"
+  [ "$rc" -eq 1 ] || { echo "a failed recording exited $rc, not 1"; cat "$T/out"; _qa_down; return 1; }
+  assert_eq "$(jq -r .status "$shots/recording.json")" failed || { _qa_down; return 1; }
+  assert_contains "$(jq -r .why "$shots/recording.json")" "answered HTTP 404" || { _qa_down; return 1; }
+  assert_eq "$(jq -r .commented "$shots/recording.json")" true || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "QA recording at $h12 failed: the before page home answered HTTP 404" || { _qa_down; return 1; }
+  [ -z "$(ls -A "$shots" | grep -v '^recording.json$')" ] || { echo "a failed head keeps visuals"; _qa_down; return 1; }
+  _qa_down
+}
+
+test_a_ui_pr_in_a_repo_with_no_preview_says_so_on_the_pr() {
+  _qa_setup
+  _qa_write_ws none
+  local rc=0
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { _qa_down; return 1; }
+  assert_contains "$(jq -r .why "$(_qa_shots7)/recording.json")" "no preview declared for widget" || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "QA recording at ${QA_HEAD:0:12} failed: no preview declared for widget" || { echo "$(cat "$T/comments/7")"; _qa_down; return 1; }
+  _qa_down
+}
+
+test_a_pr_that_changes_no_ui_records_nothing() {
+  _qa_setup
+  local rc=0
+  qa_record_pr "$T/ws" widget 8 "$QA_HEAD8" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { _qa_down; return 1; }
+  [ ! -e "$T/ws/.cel/reviews/pr-8" ] || { echo "a PR with no UI got a shots folder"; _qa_down; return 1; }
+  [ ! -s "$T/comments/8" ] || { echo "a PR with no UI was commented on"; _qa_down; return 1; }
+  assert_eq "$(cat "$T/ws/.cel/qa-record/widget-pr-8.checked")" "$QA_HEAD8" || { _qa_down; return 1; }
+  _qa_down
+}
+
+test_a_new_head_replaces_the_visuals_of_the_head_before() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup
+  local shots old new rc=0 head2
+  shots="$(_qa_shots7)"
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >/dev/null 2>&1 || { echo "the first head did not record"; _qa_down; return 1; }
+  old="${QA_HEAD:0:12}"
+  git -C "$T/seed" checkout -q ui-change
+  printf '<!doctype html><title>fixture</title><h1>third heading</h1><p>third text</p>\n' > "$T/seed/index.html"
+  git -C "$T/seed" commit -q -am "change the page again"
+  head2="$(git -C "$T/seed" rev-parse HEAD)"
+  git -C "$T/seed" push -q "$T/origin.git" HEAD:refs/pull/7/head
+  printf '%s' "$head2" > "$T/heads/7"
+  qa_record_pr "$T/ws" widget 7 "$head2" >/dev/null 2>&1 || rc=$?
+  new="${head2:0:12}"
+  assert_eq "$rc" 0 || { _qa_down; return 1; }
+  [ ! -e "$shots/home-after-$old.png" ] && [ ! -e "$shots/home-$old.webm" ] || { echo "the first head's visuals are still in the folder"; _qa_down; return 1; }
+  [ -s "$shots/home-after-$new.png" ] && [ -s "$shots/home-$new.webm" ] || { echo "the new head's visuals are missing"; _qa_down; return 1; }
+  assert_eq "$(jq -r .head "$shots/recording.json")" "$head2" || { _qa_down; return 1; }
+  _qa_down
+}
+
+# THE PAGES A RECORDING SHOOTS (tools/qa-record/pages.py): the pages of the changed screens, else the defaults, at most
+# four; a page with no when and no default is a default too.
+test_the_pages_of_a_pr_are_its_changed_screens_else_the_defaults_at_most_four() {
+  local pages out
+  pages='[{"name":"home","path":"/","when":["app/Home.tsx"],"default":true},{"name":"risk","path":"/risk","when":["app/Risk.tsx"],"default":true},{"name":"inbox","path":"/inbox","default":true},{"name":"backlog","path":"/backlog","when":["app/Backlog.tsx"]},{"name":"talk","path":"/talk","when":["app/Talk.tsx"]},{"name":"hosts","path":"/hosts"},{"name":"skills","path":"/skills","when":["app/Skills.tsx"]}]'
+  out="$(printf '%s' "$pages" | python3 "$CEL_ROOT/tools/qa-record/pages.py" <(printf 'app/Risk.tsx\n'))" || return 1
+  assert_eq "$(jq -c '[.[].name]' <<<"$out")" '["risk"]' || return 1
+  out="$(printf '%s' "$pages" | python3 "$CEL_ROOT/tools/qa-record/pages.py" <(printf 'app/styles.css\n'))" || return 1
+  assert_eq "$(jq -c '[.[].name]' <<<"$out")" '["home","risk","inbox","hosts"]' || return 1
+  out="$(printf '%s' "$pages" | python3 "$CEL_ROOT/tools/qa-record/pages.py" <(printf 'app/Talk.tsx\napp/Skills.tsx\napp/Backlog.tsx\napp/Risk.tsx\napp/Talk2.tsx\n'))" || return 1
+  assert_eq "$(jq -c '[.[].name]' <<<"$out")" '["risk","backlog","talk","skills"]' || return 1
+}
+
+# THE LAND WAIT (lib/qa-record.sh qa_wait_for_recording): a recording of this head that is running is waited for, bounded
+# and said; nothing running, nothing said.
+test_land_waits_for_a_running_recording_of_its_head_and_says_so() {
+  _qa_setup
+  local marker out rc=0 head="$QA_HEAD"
+  marker="$(_qa_running_file "$T/ws" widget 7)"
+  mkdir -p "$(dirname "$marker")"
+  printf '%s %s\n' "$head" "$$" > "$marker"
+  out="$(CEL_QA_LAND_WAIT_SECS=1 qa_wait_for_recording "$T/ws" widget 7 "$head")" || rc=$?
+  assert_eq "$rc" 0 || { _qa_down; return 1; }
+  assert_contains "$out" "the QA recording of ${head:0:12} is running - waiting up to 0 min for it" || { echo "$out"; _qa_down; return 1; }
+  assert_contains "$out" "still running after 0 min - landing without it" || { echo "$out"; _qa_down; return 1; }
+  # the marker names another head, or its process is gone: nothing to wait for
+  printf '%s %s\n' "${QA_HEAD8}" "$$" > "$marker"
+  out="$(qa_wait_for_recording "$T/ws" widget 7 "$head")"; [ -z "$out" ] || { echo "a recording of another head was waited for: $out"; _qa_down; return 1; }
+  printf '%s %s\n' "$head" 999999 > "$marker"
+  out="$(qa_wait_for_recording "$T/ws" widget 7 "$head")"; [ -z "$out" ] || { echo "a dead recording was waited for: $out"; _qa_down; return 1; }
+  rm -f -- "$marker"
+  out="$(qa_wait_for_recording "$T/ws" widget 7 "$head")"; [ -z "$out" ] || { echo "a PR with no recording running said something: $out"; _qa_down; return 1; }
+  _qa_down
+}
+
+test_the_steward_tick_starts_one_recording_for_a_ui_head_and_checks_the_rest() {
+  _qa_setup
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/launched"\n' "$T" > "$T/record-bin"
+  chmod +x "$T/record-bin"
+  _qa_workspaces() { printf 'alpha\n'; }
+  _qa_wsdir() { printf '%s\n' "$T/ws"; }
+  CEL_QA_RECORD_BIN="$T/record-bin" qa_record_tick
+  local i
+  for i in $(seq 1 50); do [ -s "$T/launched" ] && break; sleep 0.2; done
+  assert_eq "$(cat "$T/launched" 2>/dev/null)" "qa record widget#7 --workspace alpha --head $QA_HEAD" || { _qa_down; return 1; }
+  # with PR 7 recorded at its head, the next tick launches nothing and marks the UI-free PR 8 checked
+  mkdir -p "$(_qa_shots7)"
+  printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$QA_HEAD" > "$(_qa_shots7)/recording.json"
+  rm -f "$T/launched"
+  CEL_QA_RECORD_BIN="$T/record-bin" qa_record_tick
+  sleep 1
+  [ ! -s "$T/launched" ] || { echo "a second tick launched: $(cat "$T/launched")"; _qa_down; return 1; }
+  assert_eq "$(cat "$T/ws/.cel/qa-record/widget-pr-8.checked" 2>/dev/null)" "$QA_HEAD8" || { _qa_down; return 1; }
+  _qa_down
+}
+
+# A RECORDER KILLED MID-CAPTURE LEAVES NOTHING BEHIND: no Chrome still running on its profile, no profile or scratch folder
+# left, and the box's recording lock free. A Chrome that kept the lock's descriptor would hold the lock for every later
+# PR; lib/qa-record.sh's _qa_capture closes the descriptor for the recorder, and tools/qa-record/record.mjs stops Chrome
+# and removes its folders on TERM.
+test_a_recorder_killed_mid_capture_leaves_no_chrome_profile_or_lock() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  local W port srv cfg cap i rc=0
+  W="$(mktemp -d)"; mkdir -p "$W/tmp" "$W/shots"
+  printf '<!doctype html><title>fixture</title><h1>fixture</h1><p>some text</p>\n' > "$W/index.html"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  (cd "$W" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) &
+  srv=$!
+  for i in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.2; done
+  cfg="$W/config.json"
+  jq -n --arg shots "$W/shots" --arg url "http://127.0.0.1:$port/index.html" \
+    '{shots: $shots, tag: "abcdef012345", seconds: 30, width: 1280, height: 800, pages: [{name: "home", before: null, after: $url}]}' > "$cfg"
+  exec 9>>"$W/qa-record.lock"
+  flock -n 9 || { echo "the test could not take its own lock"; kill "$srv"; rm -rf "$W"; return 1; }
+  TMPDIR="$W/tmp" _qa_capture "$cfg" "$W/log" >/dev/null 2>&1 &
+  cap=$!
+  for i in $(seq 1 150); do find "$W/tmp" -mindepth 2 -name 'cel-chrome-*' 2>/dev/null | grep -q . && break; sleep 0.2; done
+  find "$W/tmp" -mindepth 2 -name 'cel-chrome-*' 2>/dev/null | grep -q . || { echo "Chrome never started on the fixture"; rc=1; }
+  sleep 3
+  holders="$(for p in $(pgrep -f -- "$W/tmp/"; pgrep -f -- "$cfg"); do ls -l "/proc/$p/fd" 2>/dev/null | grep -q qa-record.lock && echo "$p"; done)"
+  [ -z "$holders" ] || { echo "recorder processes hold the box's recording lock: $holders"; rc=1; }
+  pkill -TERM -f "$cfg" 2>/dev/null
+  wait "$cap" 2>/dev/null
+  exec 9>&-
+  for i in $(seq 1 50); do pgrep -f -- "$W/tmp/" >/dev/null || break; sleep 0.2; done
+  if pgrep -f -- "$W/tmp/" >/dev/null; then
+    echo "Chrome still runs in the recorder's folder after it was killed: $(pgrep -af -- "$W/tmp/" | head -c 200)"; rc=1
+  fi
+  if [ -n "$(ls -A "$W/tmp")" ]; then echo "left after the kill: $(ls -A "$W/tmp" | tr '\n' ' ')"; rc=1; fi
+  ( exec 8>>"$W/qa-record.lock"; flock -n 8 ) || { echo "the box's recording lock is still held after the kill"; rc=1; }
+  pkill -KILL -f -- "$W/tmp/" 2>/dev/null
+  kill "$srv" 2>/dev/null
+  rm -rf "$W"
+  return "$rc"
+}

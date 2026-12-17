@@ -4174,3 +4174,41 @@ test_gate_page_carries_the_recorded_branch() {
   rm -f "$f"
   assert_eq "$out" '"feature"' || return 1
 }
+
+# THE QA RECORDING ANSWERS THE UI FLOOR ONLY WHEN IT CAME OUT OK AT THE HEAD: a UI change with no QA result is the
+# ui-no-qa ask; an ok recording of this head lifts it, a failed one does not, and a recording lifts nothing else - a red
+# check still blocks.
+test_an_ok_qa_recording_at_the_head_answers_the_ui_floor_and_nothing_else() {
+  local diff out
+  diff="$(_ck_new src/app/page.tsx '<h1>Hello</h1>')"
+  out="$(_ck_eval "$diff")" || return 1
+  assert_eq "$(_floor_of "$out" ui-no-qa)" ask || { echo "$out"; return 1; }
+  out="$(_ck_eval "$diff" '{"recording": "ok"}')" || return 1
+  assert_eq "$(_floor_of "$out" ui-no-qa)" none || { echo "$out"; return 1; }
+  out="$(_ck_eval "$diff" '{"recording": "failed"}')" || return 1
+  assert_eq "$(_floor_of "$out" ui-no-qa)" ask || { echo "$out"; return 1; }
+  out="$(_ck_eval "$diff" '{"recording": "ok", "checks": "red"}')" || return 1
+  assert_eq "$(_floor_of "$out" ui-no-qa)" none || { echo "$out"; return 1; }
+  assert_eq "$(_floor_of "$out" checks-red)" block || { echo "$out"; return 1; }
+}
+
+# THE RECORDING IS READ FROM WHERE THE DASHBOARD WRITES IT: the repo-keyed shots folder (qa-auto-<repo>.shots, written by
+# lib/qa-record.sh), and only for the repo and head it names. The unkeyed folder of the old layout answers nothing.
+test_the_qa_recording_is_read_from_the_repo_keyed_folder_at_the_head() {
+  local d h row
+  d="$(mktemp -d)"; h=abc123def4567890abc123def4567890abc12345
+  row="$(printf '{"repo":"widget","pr":7,"head":"%s","status":"ok"}' "$h")"
+  mkdir -p "$d/.cel/reviews/pr-7/qa-auto-widget.shots"
+  printf '%s\n' "$row" > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
+  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" ok || { rm -rf "$d"; return 1; }
+  assert_eq "$(_ck_qa_recording "$d" widget 7 fedcba9876543210fedcba9876543210fedcba98)" "" || { rm -rf "$d"; return 1; }
+  printf '%s\n' "$row" | sed 's/"ok"/"failed"/' > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
+  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" failed || { rm -rf "$d"; return 1; }
+  printf '%s\n' "$row" | sed 's/widget/gadget/' > "$d/.cel/reviews/pr-7/qa-auto-widget.shots/recording.json"
+  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+  d="$(mktemp -d)"; mkdir -p "$d/.cel/reviews/pr-7/qa-auto.shots"
+  printf '%s\n' "$row" > "$d/.cel/reviews/pr-7/qa-auto.shots/recording.json"
+  assert_eq "$(_ck_qa_recording "$d" widget 7 "$h")" "" || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}

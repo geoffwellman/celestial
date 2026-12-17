@@ -1,0 +1,378 @@
+# shellcheck shell=bash
+# THE QA RECORDING (`cel qa record <repo>#<n>`; the steward's qa_record step, qa_record_tick; the land wait,
+# qa_wait_for_recording): a PR that changes a UI gets, at each head, a before and an after shot of its pages and a few
+# seconds of video of the after page, in a real headless Chrome. The shots go where the dashboard's PR screens read a
+# PR's visuals:
+#
+#   <ws>/.cel/reviews/pr-<n>/qa-auto-<repo>.shots/<page>-before-<head12>.png
+#                                                 <page>-after-<head12>.png
+#                                                 <page>-<head12>.webm
+#                                                 recording.json   head, base, pages, status ok|failed, why, commented
+#
+# (the dashboard reads every qa-<focus>.shots folder of a PR, so the repo in the name keeps two repos' PRs apart.)
+#
+# The before is the PR's merge base with its base branch, the after its head: each served by a cel serve preview of its
+# own (lib/preview.sh _preview_serve_at), so the PR's own preview is not touched. A recording that fails - a page that
+# does not load, answers with an error, or draws nothing; a repo with no preview - says so on the PR, with why, and keeps
+# no visuals for that head. Only the visuals of the newest recorded head stay in the folder. A PR that changes no UI
+# records nothing.
+#
+# The repo declares its pages beside its preview (workspace.yaml):
+#
+#   repos:
+#     - name: widget
+#       preview:
+#         cmd:   "python3 -m http.server {port} --bind {host}"
+#         url:   "http://{host}:{port}"
+#         setup: "bun install --frozen-lockfile"     # optional; runs through `cel box build-slot`
+#         pages:                                     # optional; default one page, "/"
+#           - { name: home,  path: /,       when: [app/src/screens/Home.tsx], default: true }
+#           - { name: risk,  path: /risk,   when: [app/src/screens/Risk.tsx], default: true }
+#           - { name: rail,  path: /rail }             # no when, no default: a plain default page
+#
+# A page's path is taken from the preview's origin. A page with `when` is shot when a changed file matches one of its
+# globs; when no page matches, the defaults (`default: true`, or a page with no `when`) are shot. At most four pages a
+# PR, in declared order (tools/qa-record/pages.py). The UI decision is the risk checkpoint's own (tools/checkpoint,
+# read through tools/qa-record/ui_files.py). The steward starts a recording detached and never waits for it; one runs
+# at a time box-wide (the lock below), and a head is checked once: a PR that changes no UI is marked checked and left.
+# `cel pr land` waits (bounded) for a recording of its head that is running, and says so.
+[ -n "${_CEL_QA_RECORD:-}" ] && return 0
+_CEL_QA_RECORD=1
+# shellcheck source=lib/common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
+# shellcheck source=lib/workspace.sh
+. "${BASH_SOURCE[0]%/*}/workspace.sh"
+# shellcheck source=lib/preview.sh
+. "${BASH_SOURCE[0]%/*}/preview.sh"
+# shellcheck source=lib/forge.sh
+. "${BASH_SOURCE[0]%/*}/forge.sh"
+# shellcheck source=lib/checkpoint.sh
+. "${BASH_SOURCE[0]%/*}/checkpoint.sh"
+
+_QA_UNIT=cel-qa-record
+_QA_VIEW_W=1280
+_QA_VIEW_H=800
+
+_qa_dir()          { printf '%s/.cel/qa-record' "$1"; }                                          # <wsdir>
+_qa_shots()        { printf '%s/.cel/reviews/pr-%s/qa-auto-%s.shots' "$1" "$3" "$2"; }           # <wsdir> <repo> <pr>
+_qa_record_file()  { printf '%s/recording.json' "$(_qa_shots "$1" "$2" "$3")"; }                  # <wsdir> <repo> <pr>
+_qa_checked_file() { printf '%s/%s-pr-%s.checked' "$(_qa_dir "$1")" "$2" "$3"; }                 # <wsdir> <repo> <pr>
+_qa_log_file()     { printf '%s/%s-pr-%s.log' "$(_qa_dir "$1")" "$2" "$3"; }                     # <wsdir> <repo> <pr>
+# the running marker: "<head> <pid>" while this PR's recording of that head runs; removed when the recording ends
+_qa_running_file() { printf '%s/%s-pr-%s.running' "$(_qa_dir "$1")" "$2" "$3"; }                 # <wsdir> <repo> <pr>
+_qa_lock_file()    { printf '%s/cel/qa-record.lock' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+# the cel serve name of one side's preview: a plain preview's name is never this one, and no QA focus is set on it
+_qa_name()         { local r; r="$(printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '-')"; printf 'preview-%s-pr%s-rec-%s' "${r:0:20}" "$2" "$3"; }
+_qa_origin()       { sed -E 's#^(https?://[^/]+).*#\1#' <<<"$1"; }
+
+# Once its origin answers at all (any status): the page itself is judged by the recorder. A preview whose setup waits
+# its turn in the build slot can take a while to answer, hence the bound (CEL_QA_UP_WAIT_SECS, default 15 min).
+_qa_wait_up() { # <url> [seconds]
+  local o i code=000
+  o="$(_qa_origin "$1")/"
+  for ((i = 0; i < ${2:-900}; i++)); do
+    code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$o" 2>/dev/null || true)"
+    case "$code" in [1-5]??) return 0 ;; esac
+    sleep 1
+  done
+  return 1
+}
+
+# The PR's comment, tried twice. Prints true once it is posted, false when it is not - and says so on stderr.
+_qa_say() { # <wsdir> <repo> <pr> <body>
+  local i
+  for i in 1 2; do
+    if forge_pr_comment "$1" "$2" "$3" "$4" >/dev/null 2>&1; then printf true; return 0; fi
+    sleep 3
+  done
+  c_warn "qa record: could not comment on $2#$3 - its outcome is in the recording's recording.json" >&2
+  printf false
+}
+
+# recording.json, whole and atomic: a reader never sees half of it.
+_qa_write_record() { # <shots> <json>
+  local tmp
+  tmp="$(mktemp -- "$1/.recording.XXXXXX")" && printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$1/recording.json" \
+    || { rm -f -- "$tmp"; return 1; }
+}
+
+# The folder keeps the visuals of one head: those of <keep-head12>, or none when it is empty. recording.json stays.
+_qa_clear_visuals() { # <shots> [keep-head12]
+  local f base
+  for f in "$1"/*; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"
+    [ "$base" = recording.json ] && continue
+    if [ -n "${2:-}" ] && [[ "$base" == *-"$2".* ]]; then continue; fi
+    rm -f -- "$f"
+  done
+}
+
+# A failed recording: said on the PR with why, the folder left with no visuals for the head, recording.json written.
+_qa_fail() { # <wsdir> <repo> <pr> <head> <stage> <why> -> 1
+  local wsdir="$1" repo="$2" pr="$3" head="$4" stage="$5" why="$6" shots commented
+  shots="$(_qa_shots "$wsdir" "$repo" "$pr")"
+  (umask 077 && mkdir -p -- "$shots") || { c_err "qa record: cannot make $shots" >&2; return 1; }
+  _qa_clear_visuals "$shots"
+  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at ${head:0:12} failed: $why. No shots or video are kept for this head.")"
+  _qa_write_record "$shots" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg stage "$stage" \
+    --arg why "$why" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
+    '{repo: $repo, pr: $pr, head: $head, status: "failed", stage: $stage, why: $why, at: $at, commented: $commented}')" || true
+  c_err "qa record: $repo#$pr at ${head:0:12} failed - $why" >&2
+  return 1
+}
+
+# The repo's pages as [{name, path, when?, default?}] - one to 32 declared, each a short lowercase name (not "before" or
+# "after"), a path from "/", its `when` globs and its `default` flag. Nothing printed, and a failure, when they are not.
+_qa_pages() { # <wsdir> <repo>
+  _yqr -c --arg n "$2" '.repos // [] | map(select(.name == $n))[0].preview.pages // [{path: "/"}]
+    | to_entries | map(.value + {name: (.value.name // "page-\(.key + 1)")})' "$1/workspace.yaml" 2>/dev/null \
+  | jq -ce 'if type == "array" and length >= 1 and length <= 32 and all(.[];
+      (.name | type == "string" and test("^[a-z0-9][a-z0-9-]{0,30}$") and (test("before|after") | not))
+      and (.path | type == "string" and test("^/[A-Za-z0-9._~/?=&%+-]*$"))
+      and ((.when // []) | type == "array" and all(.[]; type == "string"))
+      and ((.default // false) | type == "boolean"))
+    then . else error("pages") end' 2>/dev/null
+}
+
+# The pages this PR's recording shoots: `pages` (JSON, from _qa_pages) against the PR's changed paths (one per line).
+_qa_select_pages() { # <pages-json> <changed-paths-text>
+  local files
+  files="$(mktemp)" || return 1
+  printf '%s\n' "$2" > "$files"
+  printf '%s' "$1" | python3 "$CEL_ROOT/tools/qa-record/pages.py" "$files"
+  local rc=$?
+  rm -f -- "$files"
+  return "$rc"
+}
+
+# The PR's UI paths out of its changed paths (one per line): the risk checkpoint's rule, with the product's overlay.
+_qa_ui_of() { # <wsdir> <repo> <changed-paths-text>
+  local overlay
+  overlay="$(checkpoint_overlay "$1" "$(ws_product_of_repo "$1" "$2")" 2>/dev/null)" || overlay=null
+  printf '%s\n' "$3" | python3 "$CEL_ROOT/tools/qa-record/ui_files.py" "${overlay:-null}"
+}
+
+# The PR's UI paths, one per line.
+_qa_ui_files() { # <wsdir> <repo> <pr>
+  local files
+  files="$(forge_pr_files "$1" "$2" "$3")" || return 1
+  _qa_ui_of "$1" "$2" "$(jq -r '.files[]' <<<"$files")"
+}
+
+_qa_mark_checked() { # <wsdir> <repo> <pr> <head>: this head was looked at and holds no UI
+  mkdir -p -- "$(_qa_dir "$1")" && printf '%s\n' "$4" > "$(_qa_checked_file "$1" "$2" "$3")"
+}
+
+# Both previews of a recording, stopped and removed. Quiet when there is none.
+_qa_teardown() { # <wsdir> <repo> <pr>
+  local side
+  for side in base head; do
+    _preview_teardown "$(_qa_name "$2" "$3" "$side")" >/dev/null 2>&1 \
+      || c_warn "qa record: could not stop the $side preview of $2#$3 - cel serve stop $(_qa_name "$2" "$3" "$side") ends it" >&2
+  done
+}
+
+# THE RECORDING OF ONE PR HEAD. 0: recorded, or nothing to record (not open, moved on, no UI); 1: failed, and said on
+# the PR; 2: could not run (the lock is held, the forge cannot be read) - nothing written, the next tick tries again.
+qa_record_pr() { # <wsdir> <repo> <pr> [expected-head]
+  local wsdir="$1" repo="$2" pr="$3" rc=0
+  [[ "$pr" =~ ^[0-9]+$ ]] || { c_err "qa record: $pr is not a PR number" >&2; return 2; }
+  mkdir -p -- "$(_qa_dir "$wsdir")" "$(dirname -- "$(_qa_lock_file)")" || return 2
+  exec 9>>"$(_qa_lock_file)" || return 2
+  flock -n 9 || { c_warn "qa record: another QA recording is running - $repo#$pr waits for a later tick" >&2; return 2; }
+  _qa_record_body "$wsdir" "$repo" "$pr" "${4:-}" || rc=$?
+  rm -f -- "$(_qa_running_file "$wsdir" "$repo" "$pr")"
+  return "$rc"
+}
+
+_qa_record_body() { # <wsdir> <repo> <pr> <expected-head>
+  local wsdir="$1" repo="$2" pr="$3" want="$4" view state head base files ui
+  view="$(forge_pr_view "$wsdir" "$repo" "$pr")" || { c_err "qa record: cannot read $repo#$pr from its forge" >&2; return 2; }
+  state="$(jq -r '.state // ""' <<<"$view")"; head="$(jq -r '.head_sha // ""' <<<"$view")"; base="$(jq -r '.base_ref // ""' <<<"$view")"
+  if [ "$state" != open ]; then c_ok "qa record: $repo#$pr is ${state:-unreadable} - nothing to record"; return 0; fi
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { c_err "qa record: $repo#$pr names no head commit" >&2; return 2; }
+  if [ -n "$want" ] && [ "$head" != "$want" ]; then
+    c_ok "qa record: $repo#$pr is at ${head:0:12}, not ${want:0:12} - the next tick records the new head"; return 0
+  fi
+  files="$(forge_pr_files "$wsdir" "$repo" "$pr")" || { c_err "qa record: cannot read $repo#$pr's changed files" >&2; return 2; }
+  files="$(jq -r '.files[]' <<<"$files")"
+  ui="$(_qa_ui_of "$wsdir" "$repo" "$files")"
+  if [ -z "$ui" ]; then
+    _qa_mark_checked "$wsdir" "$repo" "$pr" "$head"
+    c_ok "qa record: $repo#$pr changes no UI at ${head:0:12} - nothing to record"; return 0
+  fi
+  printf '%s %s\n' "$head" "$$" > "$(_qa_running_file "$wsdir" "$repo" "$pr")"
+  _qa_record_ui "$wsdir" "$repo" "$pr" "$head" "$base" "$files"
+}
+
+# THE CAPTURE: tools/qa-record/record.mjs, bounded. Its output is the one JSON line; its stderr goes to the PR's log. The
+# box's recording lock is descriptor 9 here: the recorder and the Chrome it starts must not inherit it, or a Chrome left
+# behind by a killed recorder would hold the lock for every later PR (9>&- closes it for them).
+_qa_capture() { # <config> <log>
+  timeout -k 10 600 node "$CEL_ROOT/tools/qa-record/record.mjs" "$1" 9>&- 2>>"$2"
+}
+
+# A UI head's recording: two previews, the capture, the outcome on the PR. Every path that starts a preview stops it.
+_qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
+  local wsdir="$1" repo="$2" pr="$3" head="$4" base="$5" changed="$6"
+  local tag repodir slug pages chosen mb log shots name_b name_h base_url head_url cfg out json rc secs commented n
+  tag="${head:0:12}"; repodir="$wsdir/repos/$repo"; shots="$(_qa_shots "$wsdir" "$repo" "$pr")"
+  log="$(_qa_log_file "$wsdir" "$repo" "$pr")"; secs="${CEL_QA_SECONDS:-4}"
+  name_b="$(_qa_name "$repo" "$pr" base)"; name_h="$(_qa_name "$repo" "$pr" head)"
+  [ -n "$(ws_repo_preview "$wsdir" "$repo" cmd)" ] \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "no preview declared for $repo - add a preview: block (cmd, url, optional pages) under $repo in workspace.yaml so its UI PRs get a QA recording"; return 1; }
+  pages="$(_qa_pages "$wsdir" "$repo")" \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" pages "the preview's pages must be one to 32 declared, each with a short lowercase name and a path from /, and any when is a list of globs"; return 1; }
+  chosen="$(_qa_select_pages "$pages" "$changed")" \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" pages "cannot choose the pages this PR's recording shoots"; return 1; }
+  c_ok "qa record: $repo#$pr shoots $(jq -r '[.[].name] | join(", ")' <<<"$chosen")"
+  slug="$(ws_repo_github_slug "$wsdir" "$repo" "$repodir" 2>/dev/null)" \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" slug "cannot tell which GitHub repo $repo is"; return 1; }
+  git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/pull/$pr/head:refs/cel/qa-record/$repo-pr$pr" 2>/dev/null \
+    && git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/heads/$base:refs/cel/qa-record/$repo-pr$pr-base" 2>/dev/null \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" fetch "could not fetch $slug#$pr or its base $base from GitHub"; return 1; }
+  if [ "$(git -C "$repodir" rev-parse -q --verify "refs/cel/qa-record/$repo-pr$pr^{commit}" 2>/dev/null)" != "$head" ]; then
+    c_ok "qa record: $repo#$pr moved while it was fetched - the next tick records the new head"; return 0
+  fi
+  mb="$(git -C "$repodir" merge-base "$head" "refs/cel/qa-record/$repo-pr$pr-base" 2>/dev/null)" || mb=""
+  [ -n "$mb" ] || { _qa_fail "$wsdir" "$repo" "$pr" "$head" merge-base "the PR has no merge base with $base"; return 1; }
+
+  # THE SETUP RUNS THROUGH THE BUILD SLOT (CEL_PREVIEW_SETUP_IN_SLOT, lib/preview.sh): a preview's install is a build
+  _qa_teardown "$wsdir" "$repo" "$pr"
+  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_b" "$mb" 0 3600 0 ) >>"$log" 2>&1 \
+    || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "could not start the preview of the base (log $log)"; return 1; }
+  base_url="$(jq -r '.urls[0] // ""' "$(_preview_meta "$name_b")")"
+  _qa_wait_up "$base_url" "${CEL_QA_UP_WAIT_SECS:-900}" \
+    || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "the preview of the base did not answer in time"; return 1; }
+  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_h" "$head" 0 3600 0 ) >>"$log" 2>&1 \
+    || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "could not start the preview of the head (log $log)"; return 1; }
+  head_url="$(jq -r '.urls[0] // ""' "$(_preview_meta "$name_h")")"
+  _qa_wait_up "$head_url" "${CEL_QA_UP_WAIT_SECS:-900}" \
+    || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "the preview of the head did not answer in time"; return 1; }
+
+  (umask 077 && mkdir -p -- "$shots") || { _qa_teardown "$wsdir" "$repo" "$pr"; c_err "qa record: cannot make $shots" >&2; return 1; }
+  cfg="$(mktemp -- "$(_qa_dir "$wsdir")/.config.XXXXXX")" || { _qa_teardown "$wsdir" "$repo" "$pr"; return 1; }
+  jq -n --arg shots "$shots" --arg tag "$tag" --argjson secs "$secs" --argjson w "$_QA_VIEW_W" --argjson h "$_QA_VIEW_H" \
+    --arg bo "$(_qa_origin "$base_url")" --arg ho "$(_qa_origin "$head_url")" --argjson pages "$chosen" \
+    '{shots: $shots, tag: $tag, seconds: $secs, width: $w, height: $h,
+      pages: ($pages | map({name: .name, before: ($bo + .path), after: ($ho + .path)}))}' > "$cfg"
+  out="$(_qa_capture "$cfg" "$log")"; rc=$?
+  rm -f -- "$cfg"
+  _qa_teardown "$wsdir" "$repo" "$pr"
+  json="$(tail -n 1 <<<"$out")"
+  if [ "$rc" -ne 0 ] || [ "$(jq -r '.ok // false' <<<"$json" 2>/dev/null)" != true ]; then
+    local why stage
+    why="$(jq -r '.why // empty' <<<"$json" 2>/dev/null)"; stage="$(jq -r '.stage // "capture"' <<<"$json" 2>/dev/null)"
+    [ -n "$why" ] || { why="the recorder stopped with exit $rc"; stage=capture; }
+    _qa_fail "$wsdir" "$repo" "$pr" "$head" "$stage" "$why"
+    return 1
+  fi
+  n="$(jq '.pages | length' <<<"$json")"
+  _qa_clear_visuals "$shots" "$tag"
+  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something - a before and an after shot of each, and a ${secs} s video of each after. Pages loaded; nobody judged them. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
+  _qa_write_record "$shots" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$mb" \
+    --argjson pages "$(jq '.pages' <<<"$json")" --argjson secs "$secs" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
+    '{repo: $repo, pr: $pr, head: $head, base: $base, status: "ok", pages: $pages, seconds: $secs, at: $at, commented: $commented}')" \
+    || { c_err "qa record: could not write $shots/recording.json" >&2; return 1; }
+  c_ok "qa record: $repo#$pr at $tag recorded - $n page(s) in $shots"
+}
+
+# THE LAND WAIT (lib/solo.sh cmd_solo_land): a recording of this head that is running is waited for, bounded
+# (CEL_QA_LAND_WAIT_SECS, default 10 min), and said; then land goes on either way. Nothing running: nothing said.
+_qa_running_at() { # <marker> <head>: the marker names this head and the recording's process is alive
+  local h p
+  [ -f "$1" ] || return 1
+  { read -r h p; } < "$1"
+  [ "$h" = "$2" ] && [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+qa_wait_for_recording() { # <wsdir> <repo> <pr> <head>
+  local marker max="${CEL_QA_LAND_WAIT_SECS:-600}" waited=0 st
+  marker="$(_qa_running_file "$1" "$2" "$3")"
+  _qa_running_at "$marker" "$4" || return 0
+  c_ok "land: the QA recording of ${4:0:12} is running - waiting up to $((max / 60)) min for it"
+  while _qa_running_at "$marker" "$4"; do
+    if [ "$waited" -ge "$max" ]; then
+      c_warn "land: the QA recording of ${4:0:12} is still running after $((max / 60)) min - landing without it"; return 0
+    fi
+    sleep 5; waited=$((waited + 5))
+  done
+  st="$(jq -r --arg h "$4" 'if .head == $h then .status else "none" end' "$(_qa_record_file "$1" "$2" "$3")" 2>/dev/null)" || st=none
+  c_ok "land: the QA recording of ${4:0:12} finished after ${waited}s - ${st}"
+}
+
+# Nothing holds the box's recording lock (a test that takes it on its own shell is quiet about it).
+_qa_free() { mkdir -p -- "$(dirname -- "$(_qa_lock_file)")" 2>/dev/null; ( exec 9>>"$(_qa_lock_file)" && flock -n 9 ) >/dev/null 2>&1; }
+
+# The job, detached: the systemd user unit where there is a user manager (one name, so one at a time), else a session
+# of its own. Its output goes to the PR's log. 1 when it could not start.
+_qa_launch() { # <ws> <wsdir> <repo> <pr> <head>
+  local ws="$1" wsdir="$2" repo="$3" pr="$4" head="$5" log bin k
+  local -a envs=()
+  mkdir -p -- "$(_qa_dir "$wsdir")" || return 1
+  log="$(_qa_log_file "$wsdir" "$repo" "$pr")"
+  bin="${CEL_QA_RECORD_BIN:-$CEL_ROOT/bin/cel}"
+  printf '\n== %s: recording %s#%s at %s ==\n' "$(date -u +%FT%TZ)" "$repo" "$pr" "${head:0:12}" >> "$log"
+  if ! cel_under_suite && have systemd-run && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user is-active --quiet "$_QA_UNIT.service" 2>/dev/null && return 1
+    for k in PATH HOME CEL_ROOT CEL_REGISTRY XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR; do
+      [ -z "${!k:-}" ] || envs+=(--setenv="$k=${!k}")
+    done
+    systemd-run --user --quiet --collect --unit "$_QA_UNIT" "${envs[@]}" \
+      -p StandardOutput="append:$log" -p StandardError="append:$log" \
+      "$bin" qa record "$repo#$pr" --workspace "$ws" --head "$head" >/dev/null 2>&1
+    return
+  fi
+  setsid "$bin" qa record "$repo#$pr" --workspace "$ws" --head "$head" >> "$log" 2>&1 </dev/null &
+}
+
+# THE STEWARD'S PASS (the qa_record step). Every open, ready PR of every workspace's repos is looked at once per head:
+# one that changes no UI is marked checked; the first UI PR without a recording at its head gets one started, and
+# nothing else starts while it runs. Never waits for a recording.
+_qa_workspaces() { registry_names 2>/dev/null; }
+_qa_wsdir()      { registry_path "$1" 2>/dev/null; }
+qa_record_tick() {
+  local ws wsdir repo pr head draft ui
+  for ws in $(_qa_workspaces); do
+    wsdir="$(_qa_wsdir "$ws")" && [ -n "$wsdir" ] || continue
+    for repo in $(ws_repo_names "$wsdir" 2>/dev/null); do
+      while IFS=$'\t' read -r pr head draft; do
+        [ -n "$pr" ] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || continue
+        [ "$draft" = false ] || continue
+        [ "$(cat -- "$(_qa_checked_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$head" ] || continue
+        [ "$(jq -r '(.repo // "") + " " + (.head // "")' "$(_qa_record_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$repo $head" ] || continue
+        _qa_free || return 0
+        ui="$(_qa_ui_files "$wsdir" "$repo" "$pr")" || continue
+        if [ -z "$ui" ]; then _qa_mark_checked "$wsdir" "$repo" "$pr" "$head"; continue; fi
+        _qa_launch "$ws" "$wsdir" "$repo" "$pr" "$head" && c_ok "qa record: $repo#$pr at ${head:0:12} - recording started"
+        return 0
+      done < <(forge_pr_list "$wsdir" "$repo" open --limit 30 2>/dev/null | jq -r '.[] | "\(.number)\t\(.head_sha)\t\(.draft)"' 2>/dev/null)
+    done
+  done
+  return 0
+}
+
+# `cel qa record <repo>#<n> [--workspace W] [--head <sha>]`: record one PR's head now, in the foreground. 0 recorded or
+# nothing to record, 1 failed (said on the PR), 2 could not run.
+cmd_qa() {
+  local verb="${1:-}" target="" ws="" want="" wsdir repo pr
+  case "$verb" in
+    record) ;;
+    *) die "usage: cel qa record <repo>#<n> [--workspace W] [--head <full-40-char-sha>]" ;;
+  esac
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --workspace) ws="${2:-}"; shift 2 ;;
+      --head) want="${2:-}"; shift 2; [[ "$want" =~ ^[0-9a-f]{40}$ ]] || die "cel qa record: --head wants the full 40-character commit SHA" ;;
+      -*) die "cel qa record: unknown option $1" ;;
+      *) [ -z "$target" ] || die "cel qa record: one <repo>#<n> at a time"; target="$1"; shift ;;
+    esac
+  done
+  [[ "$target" =~ ^([A-Za-z0-9_.-]+)#([0-9]+)$ ]] || die "usage: cel qa record <repo>#<n> [--workspace W] [--head <sha>]"
+  repo="${BASH_REMATCH[1]}"; pr="${BASH_REMATCH[2]}"
+  wsdir="$(_preview_wsdir "$ws")"
+  qa_record_pr "$wsdir" "$repo" "$pr" "$want"
+}

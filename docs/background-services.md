@@ -877,3 +877,25 @@ preview - and removes its checkout - once its PR closes or merges.
 a QA agent's own preview (`preview-<repo>-pr<n>-qa-<focus>`) beside anyone's
 plain one, stopped and removed when that agent is retired
 ([QA agents](review-loop.md#qa-agents-the-change-run-not-read)).
+
+A repo's `preview:` block may also declare `pages:`, the screens `cel qa record`
+shoots for a UI pull request (lib/qa-record.sh). Each page is `{name, path}` with
+optional `when:` (globs over the PR's changed paths) and `default: true`. A page
+with `when` is shot when a changed path matches; when none matches, the defaults
+(`default: true`, or a page with no `when`) are shot. At most four a PR, in declared
+order. A recording's `setup:` runs through `cel box build-slot`, so an install is one
+build at a time on the box.
+
+A UI pull request in a repo with no `preview:` block gets a comment on the PR, "no preview declared for <repo>", at its
+head - not silence. An ok recording proves only that each page loaded (a 2xx or 3xx document) and drew something; nobody
+judged the pages, and the PR comment says so. A recording that is killed (its timeout, a unit stop) stops its Chrome,
+removes its profile and scratch folders, and leaves the box's recording lock free.
+
+```yaml
+preview:
+  cmd:   "tools/dash/preview.sh --host {host} --port {port} --data {data}"
+  url:   "http://{host}:{port}"
+  pages:
+    - { name: home, path: /,     when: [tools/dash/app/src/screens/Home.tsx],  default: true }
+    - { name: risk, path: /risk, when: [tools/dash/app/src/screens/Risk.tsx],  default: true }
+```
