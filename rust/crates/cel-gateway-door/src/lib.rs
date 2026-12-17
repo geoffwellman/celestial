@@ -1247,6 +1247,9 @@ mod tests {
     /// the eight bodies are still held.
     const TEST_WRITE_STALL: Duration = Duration::from_secs(6);
     const TEST_SLOT_WAIT: Duration = Duration::from_secs(2);
+    /// A write stall or slot wait that no test outlasts: for a test whose subject is
+    /// not a time, so a loaded runner cannot race it.
+    const NEVER: Duration = Duration::from_secs(3600);
     /// How long a test client waits for the door before the test fails.
     const CLIENT_PATIENCE: Duration = Duration::from_secs(45);
 
@@ -1529,18 +1532,52 @@ mod tests {
         );
     }
 
+    /// The door on a fresh port with the slots the test holds, so it can see them
+    /// taken and freed, and a write stall and slot wait too long to matter.
+    async fn start_door_watched(
+        state: PathBuf,
+        gw: std::net::SocketAddr,
+        buffers: Arc<Semaphore>,
+    ) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let cfg = Arc::new(Cfg {
+            write_stall: NEVER,
+            slot_wait: NEVER,
+            buffers,
+            ..Cfg::new(state, gw.to_string())
+        });
+        tokio::spawn(run(cfg, l));
+        addr
+    }
+
+    /// Waits until `slots` has exactly `want` free permits: an event, not a time. A
+    /// test that never gets there fails at CLIENT_PATIENCE, saying what it saw.
+    async fn until_free(slots: &Semaphore, want: usize, what: &str) {
+        let deadline = std::time::Instant::now() + CLIENT_PATIENCE;
+        while slots.available_permits() != want {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: {} slots free, wanted {want}",
+                slots.available_permits()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// A client that sends the head and part of a body, then goes away, frees the
     /// slot it held at once. Seven bodies are pinned at the gateway and the eighth
-    /// slot is held by a half-sent body (a ninth request proves that: it is refused
-    /// busy); once that client drops, the next request is served, while the seven
-    /// are still held, so the slot freed was the dropped client's and not one the
-    /// write stall cut.
+    /// slot is held by a half-sent body; once that client drops, the slot is free
+    /// again and the next request is served, while the seven are still held, so the
+    /// slot freed was the dropped client's. Nothing here races a clock: the door's
+    /// write stall and slot wait are far longer than the test, and each step waits
+    /// for the slots themselves (taken, then freed), never for a time.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_client_that_drops_mid_body_frees_its_slot_at_once() {
         let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
         let gw = pinning_gateway(pinned_tx).await;
-        let door =
-            start_door_timed(state_dir("dropped"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
+        let slots = Arc::new(Semaphore::new(BUFFER_SLOTS));
+        let door = start_door_watched(state_dir("dropped"), gw, slots.clone()).await;
         let body = Arc::new(model_request(LARGE_BODY));
         let pinned: Vec<_> = (0..BUFFER_SLOTS - 1)
             .map(|_| tokio::spawn(post_body(door, body.clone())))
@@ -1548,6 +1585,7 @@ mod tests {
         for _ in 0..BUFFER_SLOTS - 1 {
             pinned_rx.recv().await.expect("the gateway holds each body");
         }
+        until_free(&slots, 1, "seven bodies are pinned").await;
         // the eighth: its head and the first 64 KiB of a body it never finishes
         let mut half = TcpStream::connect(door).await.unwrap();
         let head = format!(
@@ -1556,22 +1594,11 @@ mod tests {
         );
         half.write_all(head.as_bytes()).await.unwrap();
         half.write_all(&body.as_bytes()[..64 << 10]).await.unwrap();
-        // every slot is now held: another request is refused busy
-        let (status, text) = post_body(door, body.clone()).await;
-        assert_eq!(
-            status, 503,
-            "the half-sent body holds the eighth slot: {text}"
-        );
-        assert!(
-            json(&text)["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("the model door is busy"),
-            "the 503 says the door is busy: {text}"
-        );
-        // the client goes away mid-body
+        // the door takes the eighth slot for it: every slot is held
+        until_free(&slots, 0, "the half-sent body holds a slot").await;
+        // the client goes away mid-body: its slot comes back, though the body never ends
         drop(half);
-        let started = std::time::Instant::now();
+        until_free(&slots, 1, "the dropped client's slot was not freed").await;
         let (status, text) = send(
             door,
             "POST",
@@ -1583,11 +1610,6 @@ mod tests {
         assert_eq!(
             status, 200,
             "the dropped client's slot was not freed: {text}"
-        );
-        assert!(
-            started.elapsed() < TEST_SLOT_WAIT,
-            "the slot came free only after a wait: {:?}",
-            started.elapsed()
         );
         assert!(
             pinned.iter().all(|p| !p.is_finished()),
