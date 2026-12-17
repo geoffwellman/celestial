@@ -3,7 +3,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { NavigationMenu, NavigationMenuItem, NavigationMenuLink, NavigationMenuList } from "@ui-sdk/react/navigation-menu"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { meta, type Home, type Product } from "./api"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
@@ -30,7 +30,7 @@ interface Page {
 }
 
 // Skills and Accounts are the Settings group until its own screen exists; they stay in view. The colour scheme,
-// Classic and the build fold under the Settings line below them, closed until opened.
+// Classic and the build fold under the "This device" line below them, closed until opened. The page called Settings is the link above.
 const SETTINGS = [
   { path: "/settings", label: "Settings" },
   { path: "/skills", label: "Skills" },
@@ -138,6 +138,12 @@ export function Rail({
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
   const [scheme, setScheme] = useState<Scheme>(readScheme)
+  // the Appearance page changes the same choice: this control follows it
+  useEffect(() => {
+    const follow = () => setScheme(readScheme())
+    window.addEventListener("cel-scheme", follow)
+    return () => window.removeEventListener("cel-scheme", follow)
+  }, [])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const build = meta("cel-build")
   const { query } = useLocation()
@@ -238,7 +244,7 @@ export function Rail({
               aria-controls="rail-settings-panel"
               onClick={() => setSettingsOpen(!settingsOpen)}
             >
-              Settings <span aria-hidden="true">{settingsOpen ? "▴" : "▾"}</span>
+              This device <span aria-hidden="true">{settingsOpen ? "▴" : "▾"}</span>
             </button>
             <div id="rail-settings-panel" className="rail-settings-panel" hidden={!settingsOpen}>
               <SegmentedControl

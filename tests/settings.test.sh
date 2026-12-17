@@ -288,3 +288,27 @@ test_the_keys_the_review_named_are_rows() {
     assert_eq "$(jq -r --arg k "$k" '[.keys[] | select(.key == $k)] | length > 0' <<<"$feed")" true || { echo "no row for $k"; return 1; }
   done
 }
+
+# NOT CIRCULAR: the code's own readers decide what is live. Every `cel_config_get <section> <key>` in lib/ and
+# bin/ (and every key docs/settings.md lists as live with no other home) is a row, a legacy spelling a row
+# reads (its `alt`), or a name the unused list says nothing reads.
+test_every_key_the_code_reads_is_a_row_or_is_named_as_legacy_or_unused() {
+  _st_fixture
+  local readers missing k
+  readers="$(grep -rhoE 'cel_config_(get|get_json) [a-z_]+ [a-z_]+' "$CEL_ROOT/lib" "$CEL_ROOT/bin" | awk '{print $2 "." $3}' | sort -u)"
+  [ "$(wc -l <<<"$readers")" -gt 15 ] || { echo "the scan found too few readers: $readers"; return 1; }
+  missing=""
+  for k in $readers; do
+    jq -e --arg k "$k" '([.keys[] | .k, (.alt // empty)] | index($k)) != null or ([.unused[].k] | index($k)) != null' "$CEL_ROOT/lib/settings-registry.json" >/dev/null \
+      || missing="$missing $k"
+  done
+  # cannot.do is prose in a comment, not a key
+  missing="${missing// cannot.do/}"
+  [ -z "${missing// /}" ] || { echo "read by the code, not in the registry:$missing"; return 1; }
+  # the keys docs/settings.md lists as live with no other home
+  missing=""
+  for k in $(sed -n '/^## Keys with no other home/,/^## Names that do nothing/p' "$CEL_ROOT/docs/settings.md" | grep -oE '^\| `[a-z_.]+`' | tr -d '|` '); do
+    jq -e --arg k "$k" '([.keys[] | .k] | index($k)) != null' "$CEL_ROOT/lib/settings-registry.json" >/dev/null || missing="$missing $k"
+  done
+  [ -z "${missing// /}" ] || { echo "docs/settings.md lists these as live, the registry lacks them:$missing"; return 1; }
+}

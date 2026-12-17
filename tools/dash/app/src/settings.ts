@@ -8,7 +8,7 @@ import { sendControl } from "./api"
 
 export type Scope = "box" | "workspace" | "product" | "repo" | "pipeline"
 // where a value comes from: the committed file, this box's overlay, the box config, the default, a pipeline file, the environment
-export type From = "ws" | "local" | "box" | "def" | "pipe" | "env"
+export type From = "ws" | "local" | "box" | "def" | "pipe" | "env" | "plane"
 export type How = "cel" | "hand" | "screen"
 export type Kind = "int" | "num" | "bool" | "enum" | "text" | "list" | "map" | "struct" | "secret"
 
@@ -65,7 +65,8 @@ export const SOURCE: Record<From, { word: string; title: string }> = {
   box: { word: "box config", title: "~/.local/share/cel/config.yaml" },
   def: { word: "default", title: "Nothing sets it: cel's default" },
   pipe: { word: "pipeline file", title: ".cel/pipelines" },
-  env: { word: "environment", title: "Read from the environment or env.local: secret" },
+  env: { word: "environment or secret file", title: "Read from the environment, env.local or a key file: secret, only set or not set is shown" },
+  plane: { word: "shipped with cel", title: "agents.yaml, the plane's own defaults" },
 }
 
 // The settings tree. A page is a name; a workspace or product page is `workspace:<ws>` or `product:<ws>/<name>`.
@@ -78,14 +79,17 @@ export const ALL = "All settings"
 export const UNUSED = "Unused settings"
 export const SHORTCUTS = "Shortcuts"
 export const SKILLS = "Skills"
+export const APPEARANCE = "Appearance"
+export const MODELS = "Models & roles"
+export const SHARED = "Shared agents"
 
 export function treeOf(feed: SettingsFeed | null): Group[] {
   const places = feed?.workspaces ?? []
   const solo = places.length === 1
   return [
-    { name: "You", pages: [{ id: SHORTCUTS, label: "Shortcuts" }] },
+    { name: "You", pages: [{ id: SHORTCUTS, label: "Shortcuts" }, { id: APPEARANCE, label: "Appearance" }] },
     { name: "Accounts & spend", pages: [{ id: "Accounts & pools", label: "Accounts & pools" }, { id: "Budgets & caps", label: "Budgets & caps" }] },
-    { name: "Agents & models", pages: [{ id: SKILLS, label: "Skills" }] },
+    { name: "Agents & models", pages: [{ id: MODELS, label: "Models & roles" }, { id: SKILLS, label: "Skills" }, { id: SHARED, label: "Shared agents" }] },
     { name: "Workspaces", pages: places.map((w) => ({ id: `workspace:${w.name}`, label: w.name })) },
     {
       name: "Products",
@@ -109,9 +113,11 @@ export function rowsOf(feed: SettingsFeed, id: string): Setting[] {
       (k) =>
         (k.scope === "product" && k.where === `${ws}/${name}`) ||
         (k.scope === "repo" && (place?.product_repos?.[name] ?? []).some((r) => k.where === `${ws}/${r}`)) ||
-        k.scope === "pipeline",
+        (k.scope === "pipeline" && k.where === `${ws}/${name}`),
     )
   }
+  // the profiles and role choices, wherever they are set: the plane's defaults, each workspace, product and repo
+  if (id === MODELS) return feed.keys.filter((k) => (k.scope === "box" && k.page === id) || /(^|\.)(profiles|role_profiles)$/.test(k.key))
   return feed.keys.filter((k) => k.scope === "box" && k.page === id)
 }
 
@@ -138,7 +144,7 @@ export function pageOf(s: Setting, feed: SettingsFeed): string {
     const owner = feed.workspaces.find((w) => w.name === ws)?.products.find((p) => (feed.workspaces.find((w) => w.name === ws)?.product_repos?.[p] ?? []).includes(repo))
     return owner ? `product:${ws}/${owner}` : `workspace:${ws}`
   }
-  if (s.scope === "pipeline") return ALL
+  if (s.scope === "pipeline") return `product:${s.where}`
   return s.page
 }
 
@@ -188,9 +194,10 @@ export interface Outcome {
 }
 
 // One key's value, checked or saved by cel. A refusal reads as cel's own words.
-export async function change(verb: "check" | "save", key: string, value: string): Promise<Outcome> {
+// `assume` is the other changes in the same save: cel judges a pair (a floor and its warning) together.
+export async function change(verb: "check" | "save", key: string, value: string, assume: Record<string, string> = {}): Promise<Outcome> {
   try {
-    const sent = await sendControl(`/api/v2/settings/${verb}`, JSON.stringify({ key, value }))
+    const sent = await sendControl(`/api/v2/settings/${verb}`, JSON.stringify({ key, value, ...(Object.keys(assume).length ? { assume } : {}) }))
     let answer: { ok?: boolean; message?: string } | null = null
     try {
       answer = JSON.parse(sent.text) as { ok?: boolean; message?: string }

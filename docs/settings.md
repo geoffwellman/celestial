@@ -46,7 +46,9 @@ changed one of three ways: by `cel settings set` (a box config value with a
 range or a list of choices, checked before anything is written), on its own
 screen (the gateway pools on Accounts, the steps of a pipeline on Pipelines),
 or by hand in the file it names. `cel settings set` refuses an agent, and
-`--check` (which writes nothing) is open to everyone. Secrets (provider keys,
+`--check` (which writes nothing) is open to everyone. A value is checked against what the key's reader takes (its range and
+characters), and a rule that spans keys (a floor and its warning) against the box as it would be with the change;
+`--assume key=number` lets a save judge several changes together, in either order. Secrets (provider keys,
 `env.local`, a service's `health_auth` and `env`) are shown as set or not set,
 never as a value, and cannot be set here. Each save appends a line to
 `settings-audit.jsonl` beside the box config.

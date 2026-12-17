@@ -47,7 +47,11 @@ const fixture = (): SettingsFeed => ({
     row({ key: "env.local", label: "Secrets file (env.local)", scope: "workspace", page: "Environment", type: "secret", how: "hand", secret: true, set: true, edit_file: "env.local", where: "alpha", from: "env" }),
     row({ key: "products[].lead", label: "Lead agent", scope: "product", page: "Agents", type: "bool", how: "hand", edit_file: "workspace.yaml", where: "alpha/widget", value: true, from: "ws" }),
     row({ key: "repos[].pr", label: "Pull requests", scope: "repo", page: "Repos", type: "enum", how: "hand", edit_file: "workspace.yaml", where: "alpha/gadget", value: "required", from: "ws" }),
-    row({ key: "limits.budget_usd", label: "Budget per run", scope: "pipeline", page: "Pipeline", type: "num", how: "screen", screen: "/pipelines", where: "each product's pipeline", from: "pipe" }),
+    row({ key: "limits.budget_usd", label: "Budget per run", scope: "pipeline", page: "Pipeline", type: "num", how: "screen", screen: "/pipelines", where: "alpha/widget", value: 6, from: "pipe" }),
+    row({ key: "limits.active_time", label: "Active time per run", scope: "pipeline", page: "Pipeline", type: "text", how: "screen", screen: "/pipelines", where: "alpha/widget", value: "3h", from: "pipe" }),
+    row({ key: "role_profiles", label: "Profile for each role", scope: "workspace", page: "Agents", type: "struct", how: "hand", edit_file: "workspace.yaml", where: "alpha", value: "set", from: "ws" }),
+    row({ key: "defaults.thinking", label: "Default thinking level", page: "Models & roles", type: "text", how: "hand", edit_file: "agents.yaml", default: "high", value: "high", from: "plane" }),
+    row({ key: "decide-bridge/token", label: "Decision bridge token", page: "Dashboard & inbox", type: "secret", how: "hand", secret: true, set: false, edit_file: "its file on this box", from: "def" }),
   ],
 })
 
@@ -90,9 +94,10 @@ test("the screen is the tree of the IA mock, and what has no feature yet is left
   await open()
   const tree = screen.getByRole("navigation", { name: "Settings pages" })
   for (const g of ["You", "Accounts & spend", "Agents & models", "Workspaces", "Products", "This box", "Advanced"]) expect(within(tree).getByRole("group", { name: g })).toBeInTheDocument()
-  for (const p of ["Shortcuts", "Accounts & pools", "Budgets & caps", "Skills", "alpha", "widget", "Memory & safety", "Gateway", "Updates", "Voice (Talk)", "Core agent", "All settings", "Unused settings"])
+  for (const p of ["Shortcuts", "Appearance", "Accounts & pools", "Budgets & caps", "Models & roles", "Skills", "Shared agents", "alpha", "widget", "Memory & safety", "Gateway", "Updates", "Voice (Talk)", "Core agent", "All settings", "Unused settings"])
     expect(within(tree).getByRole("button", { name: new RegExp(`^${p.replace(/[()]/g, "\\$&")}`) })).toBeInTheDocument()
-  for (const gone of ["Bots", "Notifications", "Subagent models", "Shared agents"]) expect(within(tree).queryByText(gone)).toBeNull()
+  // only the pages whose feature is not built are left out
+  for (const gone of ["Bots", "Notifications", "Subagent models"]) expect(within(tree).queryByText(gone)).toBeNull()
 })
 
 test("each setting shows its source, default, when it takes effect, its key, what reads it and how it is changed", async () => {
@@ -139,6 +144,9 @@ test("workspace, product (with its repos and pipeline) and unused pages", async 
   await user.click(screen.getByRole("button", { name: "widget" }))
   expect(within(field("Lead agent")).getByText("Edit by hand in workspace.yaml · no setter yet")).toBeInTheDocument()
   expect(within(field("Pull requests")).getByText("required")).toBeInTheDocument()
+  // a pipeline row reads the product's own file: its value, and the screen that edits it
+  expect(within(field("Budget per run")).getByText("6")).toBeInTheDocument()
+  expect(within(field("Active time per run")).getByText("3h")).toBeInTheDocument()
   expect(within(field("Budget per run")).getByRole("link", { name: "Open it" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pipeline")
   await user.click(screen.getByRole("button", { name: "Unused settings" }))
   const table = await screen.findByRole("table", { name: "Unused settings" })
@@ -266,4 +274,60 @@ test("no planted secret is on the page, in any page of the tree", async () => {
   expect(within(await screen.findByRole("table", { name: "All settings" })).getAllByText("Set").length).toBeGreaterThan(0)
   await user.click(screen.getByRole("button", { name: "Shortcuts" }))
   expect(await screen.findByRole("table", { name: "Shortcuts" })).toBeInTheDocument()
+})
+
+test("Appearance is a page: the colour scheme is chosen there and follows into the rail's control", async () => {
+  const user = userEvent.setup()
+  await open("/settings?page=Appearance")
+  const light = await screen.findByRole("radio", { name: "Light" })
+  await user.click(light)
+  expect(document.documentElement.dataset.scheme).toBe("light")
+  expect(localStorage.getItem("cel-dash-scheme")).toBe("light")
+  await user.click(screen.getByRole("radio", { name: "Dark" }))
+  expect(document.documentElement.dataset.scheme).toBe("dark")
+})
+
+test("Models & roles gathers the profiles and role choices wherever they are set; Shared agents links to Runs", async () => {
+  const user = userEvent.setup()
+  await open("/settings?page=Models%20%26%20roles")
+  expect(await screen.findByRole("heading", { level: 2, name: "Defaults shipped with cel" })).toBeInTheDocument()
+  expect(within(field("Default thinking level")).getByText("shipped with cel")).toBeInTheDocument()
+  expect(within(field("Profile for each role")).getByText("workspace.yaml")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Shared agents" }))
+  expect(await screen.findByRole("link", { name: "Open Runs" })).toHaveAttribute("href", "/runs")
+})
+
+test("the bridge token is a set or not set row, never a value", async () => {
+  await open("/settings?page=Dashboard%20%26%20inbox")
+  const f = field("Decision bridge token")
+  expect(within(f).getByText("Not set")).toBeInTheDocument()
+  expect(within(f).queryByRole("textbox")).toBeNull()
+})
+
+test("a floor and its warning saved together are judged together: each is sent with the other as an assumption", async () => {
+  const user = userEvent.setup()
+  await open()
+  const min = within(field("Refuse new work below")).getByRole("textbox")
+  await user.clear(min)
+  await user.type(min, "7000")
+  await user.click(screen.getByRole("button", { name: "Gateway" }))
+  await user.click(screen.getByRole("button", { name: "Memory & safety" }))
+  expect(within(field("Refuse new work below")).getByRole("textbox")).toHaveValue("7000")
+  await user.clear(within(field("Refuse above swap")).getByRole("textbox"))
+  await user.type(within(field("Refuse above swap")).getByRole("textbox"), "70")
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(posted).toHaveLength(2))
+  const byKey = Object.fromEntries(posted.map((p) => [p.body.key, p.body as unknown as { assume?: Record<string, string> }]))
+  expect(byKey["box.min_available_mb"].assume).toEqual({ "box.max_swap_pct": "70" })
+  expect(byKey["box.max_swap_pct"].assume).toEqual({ "box.min_available_mb": "7000" })
+})
+
+test("the rail has one Settings: the link, with the fold named for what it holds", async () => {
+  history.replaceState(null, "", "/settings")
+  render(<App />)
+  await screen.findByRole("navigation", { name: "Settings pages" })
+  const rail = screen.getByRole("complementary")
+  expect(within(rail).getAllByRole("link", { name: "Settings" })).toHaveLength(1)
+  expect(within(rail).queryByRole("button", { name: "Settings" })).toBeNull()
+  expect(within(rail).getByRole("button", { name: /This device/ })).toBeInTheDocument()
 })

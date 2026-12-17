@@ -4287,6 +4287,7 @@ main a:not([data-slot]) {
   text-align: left;
   background: none;
   border: 0;
+  border-inline-start: 3px solid transparent;
   border-radius: var(--ui-radius);
   padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2);
   color: var(--ui-foreground);
@@ -4298,9 +4299,14 @@ main a:not([data-slot]) {
 }
 .st-nav[aria-current="page"] {
   background: var(--panel2);
-  box-shadow: inset 2px 0 var(--accent);
+  border-inline-start-color: var(--ui-foreground);
+  font-weight: 600;
 }
-.st-nav:focus-visible,
+/* the tree scrolls, so an outset ring would be clipped by it: the ring sits inside the button */
+.st-nav:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: -2px;
+}
 .st-link:focus-visible,
 .st-input:focus-visible,
 .st-switch:focus-visible {
@@ -4319,6 +4325,15 @@ main a:not([data-slot]) {
 .st-search {
   width: 100%;
   margin-bottom: var(--ui-spacing);
+}
+.st-search::placeholder {
+  color: var(--ui-muted-foreground);
+  opacity: 1;
+}
+.st-appearance {
+  border: 0;
+  margin: 0;
+  padding: calc(var(--ui-spacing) * 3) 0;
 }
 .st-pane {
   min-width: 0;

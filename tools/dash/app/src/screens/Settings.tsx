@@ -2,9 +2,13 @@ import { Button } from "@ui-sdk/react/button"
 import { useMemo, useState } from "react"
 import { PageHelp } from "../pageHelp"
 import { GO_KEYS } from "../shortcuts"
+import { chooseScheme, readScheme, type Scheme } from "../scheme"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import {
   ALL,
+  APPEARANCE,
+  MODELS,
+  SHARED,
   SHORTCUTS,
   SKILLS,
   SOURCE,
@@ -46,12 +50,11 @@ interface RowProps {
   draft: string | undefined
   note: Outcome | undefined
   ws: string
-  product?: string
   onDraft: (key: string, value: string | null) => void
 }
 
 // One setting: its name and what it does, its control (or its value, read-only), and where it comes from.
-function Row({ s, draft, note, ws, product, onDraft }: RowProps) {
+function Row({ s, draft, note, ws, onDraft }: RowProps) {
   const id = `st-${s.scope}-${s.where}-${s.key}`.replace(/[^A-Za-z0-9_-]/g, "-")
   const current = s.value === null || s.value === undefined ? (s.default === null ? "" : String(s.default)) : String(s.value)
   const shown = draft ?? current
@@ -101,7 +104,7 @@ function Row({ s, draft, note, ws, product, onDraft }: RowProps) {
         <span className="st-how" id={`${id}-how`}>
           {howWord(s)}{" "}
           {s.how === "screen" && s.screen && (
-            <Link href={s.scope === "pipeline" ? hrefFor(PRODUCT_PATH, ws, { ...(product ? { product } : {}), tab: "pipeline" }) : hrefFor(s.screen, ws)}>Open it</Link>
+            <Link href={s.scope === "pipeline" ? hrefFor(PRODUCT_PATH, ws, { product: s.where, tab: "pipeline" }) : hrefFor(s.screen, ws)}>Open it</Link>
           )}
         </span>
         {note && (
@@ -139,6 +142,7 @@ const SUBS: Record<string, string> = {
   "Voice (Talk)": "The voice you talk to products with.",
   "Dashboard & inbox": "The dashboard, and how the Inbox is ranked.",
   "Core agent": "The box-level coordinator.",
+  [MODELS]: "Named profiles (an agent program, a model, a thinking level) and which role uses which.",
 }
 
 function Shortcuts() {
@@ -172,6 +176,55 @@ function Shortcuts() {
           </tbody>
         </table>
       </div>
+    </>
+  )
+}
+
+// How the dashboard looks on this device. The choice is kept in this browser, as the rail's colour scheme is.
+function Appearance() {
+  const [scheme, setScheme] = useState<Scheme>(readScheme())
+  return (
+    <>
+      <Head title="Appearance" sub="How the dashboard looks on this device." />
+      <fieldset className="st-field st-appearance">
+        <legend className="st-lbl">
+          <b>Colour scheme</b>
+          <span>Dark or light. Kept in this browser only.</span>
+        </legend>
+        <div className="st-ctl">
+          {(["dark", "light"] as const).map((v) => (
+            <label key={v}>
+              <input
+                type="radio"
+                name="scheme"
+                checked={scheme === v}
+                onChange={() => {
+                  chooseScheme(v)
+                  setScheme(v)
+                  window.dispatchEvent(new Event("cel-scheme"))
+                }}
+              />{" "}
+              {v === "dark" ? "Dark" : "Light"}
+            </label>
+          ))}
+        </div>
+        <div className="st-src">
+          <span className="st-chip def">this device</span>
+          <span>Takes effect: now</span>
+          <code>cel-dash-scheme</code>
+        </div>
+      </fieldset>
+    </>
+  )
+}
+
+function Shared({ ws }: { ws: string }) {
+  return (
+    <>
+      <Head title="Shared agents" sub="One reviewer and one QA agent any product's pipeline can use." />
+      <p>
+        Shared agents are shown, and started and stopped, with the runs that use them. <Link href={hrefFor("/runs", ws)}>Open Runs</Link>
+      </p>
     </>
   )
 }
@@ -260,10 +313,10 @@ function Unused({ feed }: { feed: SettingsFeed }) {
 }
 
 // Rows in the order of their registry page, with the page's name as a group heading when the page holds several.
-function Grouped({ rows, ...rest }: { rows: Setting[] } & Omit<RowProps, "s" | "draft" | "note"> & { drafts: Record<string, string>; notes: Record<string, Outcome> }) {
+function Grouped({ rows, byWhere, ...rest }: { rows: Setting[]; byWhere?: boolean } & Omit<RowProps, "s" | "draft" | "note"> & { drafts: Record<string, string>; notes: Record<string, Outcome> }) {
   const groups: [string, Setting[]][] = []
   for (const s of rows) {
-    const g = s.scope === "box" ? "" : s.scope === "repo" ? "Repos" : s.scope === "pipeline" ? "Pipeline" : s.page
+    const g = byWhere ? (s.scope === "box" ? "Defaults shipped with cel" : s.where) : s.scope === "box" ? "" : s.scope === "repo" ? "Repos" : s.scope === "pipeline" ? "Pipeline" : s.page
     const last = groups[groups.length - 1]
     if (last && last[0] === g) last[1].push(s)
     else groups.push([g, [s]])
@@ -274,7 +327,7 @@ function Grouped({ rows, ...rest }: { rows: Setting[] } & Omit<RowProps, "s" | "
         <section key={g} aria-label={g || undefined}>
           {g && <h2 className="st-group">{g}</h2>}
           {list.map((s) => (
-            <Row key={`${s.where}-${s.key}`} s={s} ws={rest.ws} product={rest.product} onDraft={rest.onDraft} draft={rest.drafts[s.key]} note={rest.notes[s.key]} />
+            <Row key={`${s.where}-${s.key}`} s={s} ws={rest.ws} onDraft={rest.onDraft} draft={rest.drafts[s.key]} note={rest.notes[s.key]} />
           ))}
         </section>
       ))}
@@ -321,7 +374,9 @@ export function Settings({ ws }: { ws: string }) {
     const next: Record<string, Outcome> = {}
     const left: Record<string, string> = {}
     for (const key of dirty) {
-      const out = await change(verb, key, drafts[key])
+      // the other changes in this save, for cel's rules that span keys: a floor and its warning are judged together
+      const others = Object.fromEntries(dirty.filter((k) => k !== key && /^[0-9]{1,9}$/.test(drafts[k])).map((k) => [k, drafts[k]]))
+      const out = await change(verb, key, drafts[key], others)
       next[key] = out
       if (verb === "check" || !out.ok) left[key] = drafts[key]
     }
@@ -352,6 +407,8 @@ export function Settings({ ws }: { ws: string }) {
       </>
     )
   } else if (page === SHORTCUTS) body = <Shortcuts />
+  else if (page === APPEARANCE) body = <Appearance />
+  else if (page === SHARED) body = <Shared ws={ws} />
   else if (page === ALL) body = <AllSettings feed={feed} rows={search ? hits : all} query={search} go={(id) => go(id)} />
   else if (page === UNUSED) body = <Unused feed={feed} />
   else if (page === SKILLS) {
@@ -381,7 +438,7 @@ export function Settings({ ws }: { ws: string }) {
         {rows.length === 0 ? (
           <p className="meta">Nothing to show here: cel lists no settings for it.</p>
         ) : (
-          <Grouped rows={rows} ws={ws} product={page.startsWith("product:") ? page.slice("product:".length) : undefined} drafts={drafts} notes={notes} onDraft={onDraft} />
+          <Grouped rows={rows} byWhere={page === MODELS} ws={ws} drafts={drafts} notes={notes} onDraft={onDraft} />
         )}
       </>
     )
