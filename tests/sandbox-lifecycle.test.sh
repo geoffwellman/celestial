@@ -493,11 +493,13 @@ test_sandbox_life_a_save_that_removed_a_stale_lock_and_then_fails_still_says_so(
 # and tries again on the next pass, saying so. Once the save is over, the next pass saves and destroys.
 test_sandbox_life_a_destroy_that_finds_a_save_running_leaves_the_sandbox_alone_and_tries_again() {
   _lc || return 1
-  local id root n
+  local id root n head
   _host_repo || { _lc_down; return 1; }
   id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
   _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
   root="$T/fake/fake-$id/root/cel"
+  # the commit the save must bring home (the box folder is gone once it is destroyed)
+  head="$(git -C "$root/work" rev-parse HEAD)" || { _lc_down; return 1; }
   _hold_save_lock "$root" || { _lc_down; return 1; }
   n=$(( $(_field "$id" expires_at) + 10 ))
   _reap "$n"
@@ -507,7 +509,7 @@ test_sandbox_life_a_destroy_that_finds_a_save_running_leaves_the_sandbox_alone_a
   _release_save_lock
   _reap "$n"
   assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
-  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main")" "$(git -C "$root/work" rev-parse HEAD 2>/dev/null || git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main")" || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main" 2>/dev/null || echo none)" "$head" || { echo "the saved branch is not the work's commit"; _lc_down; return 1; }
   _lc_down
 }
 
@@ -560,6 +562,61 @@ test_sandbox_life_a_lock_held_past_a_saves_limit_stops_putting_the_destroy_off()
   assert_contains "$(cat "$T/reap.err")" "not a live save" || { _release_save_lock; cat "$T/reap.err"; _lc_down; return 1; }
   assert_eq "$(_root_notes | grep -c "$id" || true)" 1 || { _release_save_lock; _lc_down; return 1; }
   _release_save_lock
+  _lc_down
+}
+
+# The bound on putting an end of life off runs from the first busy answer of THAT end of life. Once
+# the sandbox's life is extended past now, an earlier put-off is over: at its next end of life, a
+# save running then is put off again, not taken as over the bound at once and cut off
+# (b169 review 3: busy_since outlived an extended life, and the next end of life stopped the
+# sandbox mid-save, the #699 bug again).
+test_sandbox_life_an_extended_life_starts_the_put_off_bound_afresh() {
+  _lc || return 1
+  local id root n m
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  [ "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" != 0 ] || { _release_save_lock; echo "the first busy answer was not recorded"; _lc_down; return 1; }
+  _release_save_lock
+  # its life is extended a day on, as agentlife::extend writes it; a quiet pass before the new end
+  m=$(( n + 86400 ))
+  _rset "$id" ".expires_at = $m"
+  _reap "$(( n + 60 ))"
+  assert_eq "$(_field "$id" state)" running || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" 0 || { echo "busy_since outlived the extended life"; _lc_down; return 1; }
+  # the next end of life finds a save running: put off again, not stopped as over the bound
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  _reap "$(( m + 10 ))"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id" || true)" 0 || { _release_save_lock; _root_notes; _lc_down; return 1; }
+  _release_save_lock
+  _reap "$(( m + 10 ))"
+  assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# An explicit destroy of a running sandbox whose save is running is put off, not failed: it says so,
+# exits 75 (not destroyed YET), the destroy stays asked for, and the next pass after the save destroys it.
+test_sandbox_life_a_destroy_asked_while_a_save_runs_says_it_is_put_off() {
+  _lc || return 1
+  local id root rc=0 out
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 75 || { _release_save_lock; echo "$out"; _lc_down; return 1; }
+  assert_contains "$out" "is not destroyed yet: a save of it is running" || { _release_save_lock; echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroy_requested || { _release_save_lock; _lc_down; return 1; }
+  _release_save_lock
+  _reap "$(date +%s)"
+  assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
   _lc_down
 }
 
