@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts, preservedScan } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts, preservedScan, settleCompleted, settleStats, SETTLE_PER_CALL, lookupCited, lookupScan, MAX_PACKETS } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -820,10 +820,10 @@ test('private prepared evidence vetoes deletion without granting retirement', ()
     const packet = { version: 1, stage: 'prepared', identity: { name: 'widget-pr-7-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd }, checkout: { path: cwd }, artifacts: { cwd }, receipt: { path: path.join(state, 'widget-pr-7-review.json') } };
     const filename = path.join(directory, 'prepared.json');
     fs.writeFileSync(filename, JSON.stringify(packet), { mode: 0o600 });
-    assert.equal(checkoutPreserved(cwd, state), true);
-    assert.equal(checkoutPreserved('/tmp/other-review', state), false);
+    assert.equal(preservedCheckouts(state).has(cwd), true);
+    assert.equal(preservedCheckouts(state).has('/tmp/other-review'), false);
     fs.chmodSync(filename, 0o666);
-    assert.equal(checkoutPreserved(cwd, state), false);
+    assert.equal(preservedCheckouts(state).has(cwd), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -855,11 +855,11 @@ test('one read of the retained packets counts the checkouts the one-checkout loo
     write('m-null.json', 'null');
     write('z-7.json', packet(at(7)));
     assert.deepEqual([...preservedCheckouts(state)].sort(), [at(1), at(6), at(7)]);
-    for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.equal(checkoutPreserved(at(n), state), n === 1 || n === 6 || n === 7, `widget-pr-${n}`);
-    assert.equal(checkoutPreserved('widget-pr-1', state), false);
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.equal(preservedCheckouts(state).has(at(n)), n === 1 || n === 6 || n === 7, `widget-pr-${n}`);
+    assert.equal(preservedCheckouts(state).has('widget-pr-1'), false);
     fs.chmodSync(directory, 0o755);
     assert.deepEqual([...preservedCheckouts(state)], []);
-    assert.equal(checkoutPreserved(at(1), state), false);
+    assert.equal(preservedCheckouts(state).has(at(1)), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1051,13 +1051,15 @@ test('a .venv beside pyproject.toml and its lockfile is one cache entry; without
 
 // GC FAILS CLOSED. A folder of packets that cannot be read in full is not "nothing is cited":
 // gc is told so, and keeps every checkout.
-function packetFolder(n, { entriesPerPacket = 1 } = {}) {
+function packetFolder(n, { entriesPerPacket = 1, standing = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-closed-'));
   const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   fs.chmodSync(state, 0o700);
   for (let i = 0; i < n; i++) {
     const checkout = path.join(root, `widget-pr-${i}`);
+    // a standing checkout: a packet of a checkout that is gone is recorded as gone (settleCompleted)
+    if (standing) fs.mkdirSync(checkout);
     const stem = path.join(directory, `widget-review-${i}-x`);
     fs.writeFileSync(`${stem}.json`, JSON.stringify({ version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') } }), { mode: 0o600 });
     if (entriesPerPacket > 1) {
@@ -1104,7 +1106,7 @@ test('a folder gc cannot read in full keeps every checkout, and says so', () => 
 });
 
 test('5,000 settled packets (about 25,000 entries) are read in full, correctly and quickly', () => {
-  const f = packetFolder(5000, { entriesPerPacket: 5 });
+  const f = packetFolder(5000, { entriesPerPacket: 5, standing: false });
   try {
     const t0 = Date.now();
     const scan = preservedScan(f.state);
@@ -1114,4 +1116,262 @@ test('5,000 settled packets (about 25,000 entries) are read in full, correctly a
     assert.equal(scan.cited.size, 5000);
     assert.ok(ms < 20000, `took ${ms} ms`);
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// A finished review's checkout stops being cited once its task files are
+// copied beside the packet, and only then.
+const hashOf = b => createHash('sha256').update(b).digest('hex');
+function settleFixture(edit = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-settle-'));
+  const state = path.join(root, 'state'), directory = path.join(state, 'retirements'), checkout = path.join(root, 'widget-pr-9');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  const taskDir = path.join(checkout, '.pi', 'tasks', 'session-1');
+  fs.mkdirSync(taskDir, { recursive: true });
+  const files = ['a', 'b'].map(n => {
+    const filename = path.join(taskDir, `${n}.json`), body = Buffer.from(`{"gadget":"${n}"}\n`);
+    fs.writeFileSync(filename, body, { mode: 0o600 });
+    return { path: filename, hash: hashOf(body), size: body.length };
+  });
+  const prepared = path.join(directory, 'widget-review-1-2-x.json');
+  const packet = { version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') }, remote: { state: 'MERGED' }, tasks: { root: taskDir, files }, ...edit };
+  fs.writeFileSync(prepared, JSON.stringify(packet), { mode: 0o600 });
+  const retire = () => fs.writeFileSync(path.join(directory, 'widget-review-abc.retired.json'), JSON.stringify({ version: 1, stage: 'retired', prepared, processesExited: true, artifactsPreserved: true }), { mode: 0o600 });
+  return { root, state, directory, checkout, files, prepared, retire };
+}
+
+test('a completed retirement of an ended PR copies its task files and stops citing the checkout', () => {
+  const f = settleFixture();
+  try {
+    f.retire();
+    assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+    const result = settleCompleted(f.state);
+    assert.deepEqual(result.settled, [{ checkout: f.checkout, copied: 2, removed: 0 }]);
+    assert.deepEqual([...preservedCheckouts(f.state)], []);
+    const record = JSON.parse(fs.readFileSync(f.prepared.replace(/\.json$/, '.settled.json'), 'utf8'));
+    assert.equal(record.copied.length, 2);
+    for (const c of record.copied) {
+      const copy = path.join(f.prepared.replace(/\.json$/, '.files'), c.copy);
+      assert.equal(hashOf(fs.readFileSync(copy)), c.hash);
+      assert.ok(f.files.some(x => x.hash === c.hash && x.path === c.path));
+    }
+    // idempotent, and a damaged copy cites the checkout again
+    assert.deepEqual(settleCompleted(f.state).settled, []);
+    fs.appendFileSync(path.join(f.prepared.replace(/\.json$/, '.files'), record.copied[0].copy), 'x');
+    assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a prepared packet with no completed retirement keeps its checkout', () => {
+  const f = settleFixture();
+  try {
+    assert.deepEqual(settleCompleted(f.state).settled, []);
+    assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+    assert.equal(fs.existsSync(f.prepared.replace(/\.json$/, '.settled.json')), false);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a completed retirement whose PR is still open, or whose files are over the cap or changed, keeps its checkout', () => {
+  for (const [edit, opts, reason] of [[{ remote: { state: 'OPEN' } }, {}, 'pull_request_not_ended'], [{}, { cap: 10 }, 'task_file_unreadable_or_over_cap']]) {
+    const f = settleFixture(edit);
+    try {
+      f.retire();
+      const result = settleCompleted(f.state, opts);
+      assert.deepEqual(result.settled, []);
+      assert.equal(result.kept[0].reason, reason);
+      assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+    } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+  }
+  const f = settleFixture();
+  try {
+    f.retire();
+    fs.writeFileSync(f.files[0].path, 'changed');
+    assert.equal(settleCompleted(f.state).kept[0].reason, 'task_file_differs_from_inventory');
+    assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a packet whose checkout or task files are already gone is recorded as removed and leaves no veto', () => {
+  const gone = settleFixture({ remote: { state: 'OPEN' } });
+  try {
+    gone.retire();
+    fs.rmSync(gone.checkout, { recursive: true });
+    assert.deepEqual(settleCompleted(gone.state).settled, [{ checkout: gone.checkout, copied: 0, removed: 2 }]);
+    const record = JSON.parse(fs.readFileSync(gone.prepared.replace(/\.json$/, '.settled.json'), 'utf8'));
+    assert.equal(record.checkoutGone, true);
+    assert.deepEqual(record.copied, []);
+    assert.equal(record.removed.length, 2);
+    assert.match(record.recordedBy, /gc/);
+    assert.match(record.removedBy, /gone before gc looked/);
+    assert.deepEqual([...preservedCheckouts(gone.state)], []);
+  } finally { fs.rmSync(gone.root, { recursive: true, force: true }); }
+  const lost = settleFixture();
+  try {
+    lost.retire();
+    for (const x of lost.files) fs.rmSync(x.path);
+    assert.deepEqual(settleCompleted(lost.state).settled, [{ checkout: lost.checkout, copied: 0, removed: 2 }]);
+    assert.deepEqual([...preservedCheckouts(lost.state)], []);
+  } finally { fs.rmSync(lost.root, { recursive: true, force: true }); }
+});
+
+// Every finished review checkout is recorded, whatever its retirement's state.
+test('a packet whose checkout is gone is recorded as gone even when its retirement never completed', () => {
+  const f = settleFixture({ remote: { state: 'OPEN' } });
+  try {
+    // no .retired.json: the review was never retired, and its checkout was removed by hand
+    fs.rmSync(f.checkout, { recursive: true });
+    assert.deepEqual([...preservedCheckouts(f.state)], [f.checkout]);
+    assert.deepEqual(settleCompleted(f.state).settled, [{ checkout: f.checkout, copied: 0, removed: 2 }]);
+    const record = JSON.parse(fs.readFileSync(f.prepared.replace(/\.json$/, '.settled.json'), 'utf8'));
+    assert.equal(record.checkoutGone, true);
+    assert.equal(record.removed.length, 2);
+    assert.deepEqual([...preservedCheckouts(f.state)], []);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// A dry run writes nothing: the folder is byte for byte what it was, and the answer is the one
+// the real run will give.
+const snapshot = directory => {
+  const out = {};
+  const walk = d => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) { out[f] = 'dir'; walk(f); } else out[f] = createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+    }
+  };
+  walk(directory);
+  return out;
+};
+test('a dry run settles nothing on disk and answers as the real run will', () => {
+  for (const gone of [false, true]) {
+    const f = settleFixture();
+    try {
+      f.retire();
+      if (gone) fs.rmSync(f.checkout, { recursive: true });
+      const before = snapshot(f.state);
+      const would = settleCompleted(f.state, { dry: true });
+      assert.equal(would.settled.length, 1);
+      assert.deepEqual(snapshot(f.state), before, 'the dry run changed the folder');
+      const cli = args => spawnSync(process.execPath, [new URL('./retire.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
+      assert.deepEqual(JSON.parse(cli(['--checkouts-preserved', f.state, '--dry']).stdout), []);
+      assert.equal(cli(['--checkout-preserved', f.checkout, f.state, '--dry']).stdout.trim(), 'clear');
+      assert.deepEqual(snapshot(f.state), before, 'the dry lookups changed the folder');
+      // the real lookup settles, and agrees
+      assert.deepEqual(JSON.parse(cli(['--checkouts-preserved', f.state]).stdout), []);
+      assert.notDeepEqual(snapshot(f.state), before);
+    } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+// Many packets: the cost of a dry lookup is one settle pass, not one per candidate; a real call
+// settles at most SETTLE_PER_CALL packets and syncs the folder once; the next call carries on.
+function manyPackets(n) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-many-'));
+  const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  const checkouts = [];
+  for (let i = 0; i < n; i++) {
+    const checkout = path.join(root, `widget-pr-${i}`);
+    checkouts.push(checkout);
+    const prepared = path.join(directory, `widget-review-${i}-x.json`);
+    fs.writeFileSync(prepared, JSON.stringify({ version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') }, remote: { state: 'MERGED' }, tasks: { root: checkout, files: [] } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(directory, `widget-review-${i}.retired.json`), JSON.stringify({ version: 1, stage: 'retired', prepared, processesExited: true, artifactsPreserved: true }), { mode: 0o600 });
+  }
+  return { root, state, directory, checkouts };
+}
+test('a dry lookup runs one settle pass however many candidates there are', () => {
+  const m = manyPackets(150);
+  try {
+    for (const c of m.checkouts) fs.mkdirSync(c);
+    const before = settleStats.passes;
+    const cited = lookupCited(m.state, true);
+    assert.equal(settleStats.passes - before, 1);
+    assert.equal(cited.size, 0);
+    assert.equal(fs.readdirSync(m.directory).filter(f => f.endsWith('.settled.json')).length, 0);
+  } finally { fs.rmSync(m.root, { recursive: true, force: true }); }
+});
+test('a real call settles at most the cap, syncs the folder once, and the next call finishes', () => {
+  const m = manyPackets(SETTLE_PER_CALL + 20);
+  try {
+    const settled = () => fs.readdirSync(m.directory).filter(f => f.endsWith('.settled.json')).length;
+    const syncs = settleStats.directoryFsyncs;
+    const first = settleCompleted(m.state);
+    assert.equal(first.settled.length, SETTLE_PER_CALL);
+    assert.equal(first.more, true);
+    assert.equal(settled(), SETTLE_PER_CALL);
+    assert.equal(settleStats.directoryFsyncs - syncs, 1);
+    const second = settleCompleted(m.state);
+    assert.equal(second.settled.length, 20);
+    assert.equal(second.more, false);
+    assert.equal(settled(), SETTLE_PER_CALL + 20);
+    assert.equal(settleStats.directoryFsyncs - syncs, 2);
+    assert.equal(preservedCheckouts(m.state).size, 0);
+  } finally { fs.rmSync(m.root, { recursive: true, force: true }); }
+});
+test('a dry lookup over 150 packets is quick (timing)', () => {
+  const m = manyPackets(150);
+  try {
+    for (const c of m.checkouts) fs.mkdirSync(c);
+    const t0 = Date.now();
+    lookupCited(m.state, true);
+    console.log(`# dry lookup over 150 packets: ${Date.now() - t0} ms`);
+  } finally { fs.rmSync(m.root, { recursive: true, force: true }); }
+});
+
+// WHERE THE SETTLE CAP AND FAIL-CLOSED MEET. The settle writes at most 50 records a call and the
+// scan reads the folder in full; both refuse the same folders, by the same limits (entries and
+// packets, not one number of entries). A backlog past the old 10,000-entry limit is settled 50
+// at a time and the scan stays whole all the way down; a folder neither can read is untouched,
+// and gc keeps everything (`complete: false`).
+function backlog(n) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-backlog-'));
+  const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  for (let i = 0; i < n; i++) {
+    const checkout = path.join(root, `widget-pr-${i}`); // gone: settled as such, no task files to copy
+    const prepared = path.join(directory, `widget-review-${i}-x.json`);
+    fs.writeFileSync(prepared, JSON.stringify({ version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') }, remote: { state: 'MERGED' }, tasks: { root: checkout, files: [] } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(directory, `widget-review-${i}-x.retired.json`), JSON.stringify({ version: 1, stage: 'retired', prepared, processesExited: true }), { mode: 0o600 });
+    fs.writeFileSync(path.join(directory, `widget-review-${i}-x.exit.json`), '{}', { mode: 0o600 });
+  }
+  return { root, state, directory };
+}
+test('a backlog past 10,000 entries is settled 50 a call while the scan stays whole', () => {
+  const b = backlog(3400); // 3 entries each: 10,200 entries, and 4 with the records
+  try {
+    let scan = lookupScan(b.state);
+    assert.equal(scan.complete, true, scan.reason);
+    assert.equal(scan.cited.size, 3400 - SETTLE_PER_CALL);
+    scan = lookupScan(b.state);
+    assert.equal(scan.complete, true);
+    assert.equal(scan.cited.size, 3400 - 2 * SETTLE_PER_CALL);
+    // a dry lookup over the rest writes nothing, is whole, and cites what a real call would not settle
+    const before = fs.readdirSync(b.directory).length;
+    const dry = lookupScan(b.state, true);
+    assert.equal(dry.complete, true);
+    assert.equal(fs.readdirSync(b.directory).length, before);
+    assert.equal(dry.cited.size, 0);
+  } finally { fs.rmSync(b.root, { recursive: true, force: true }); }
+});
+test('a folder neither the settle nor the scan can read is left alone, and every checkout is kept', () => {
+  const b = backlog(60);
+  try {
+    fs.chmodSync(b.directory, 0o755); // unsafe: refused whole by both
+    const before = fs.readdirSync(b.directory).length;
+    for (const dry of [false, true]) {
+      const scan = lookupScan(b.state, dry);
+      assert.equal(scan.complete, false);
+      assert.equal(scan.reason, 'unsafe_preservation_directory');
+      assert.equal(fs.readdirSync(b.directory).length, before, 'the settle wrote into a folder it could not read');
+    }
+    const cli = spawnSync(process.execPath, [new URL('./retire.mjs', import.meta.url).pathname, '--checkout-preserved', '/nowhere/x', b.state], { encoding: 'utf8' });
+    assert.match(cli.stdout, /^unknown unsafe_preservation_directory/);
+    fs.chmodSync(b.directory, 0o700);
+    // past the packet limit: neither settles nor claims to have read it
+    assert.equal(settleCompleted(b.state, { maxPackets: 10 }).settled.length, 0);
+    assert.equal(fs.readdirSync(b.directory).length, before);
+    assert.equal(preservedScan(b.state, { maxPackets: 10 }).complete, false);
+  } finally { fs.rmSync(b.root, { recursive: true, force: true }); }
 });

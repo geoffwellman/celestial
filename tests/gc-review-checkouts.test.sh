@@ -383,6 +383,41 @@ test_rc_dry_run_removes_nothing_writes_nothing_and_says_what_would_go() {
   rm -rf "$T"
 }
 
+# A DRY RUN READS THE PACKETS ONCE, NOT ONCE PER CANDIDATE. Four standing checkouts whose
+# reviews are retired and whose PRs ended are all candidates; the bridge's retire.mjs is
+# started once for the pass's read and at most once more for the final check - never once per
+# candidate (the final check of each asked it, and 150 candidates took minutes). A `node` first
+# on PATH logs each retire.mjs it starts.
+test_rc_dry_run_reads_the_retirement_packets_once_for_all_its_candidates() {
+  _rc_fixture
+  local real n co i
+  real="$(command -v node)"
+  printf '#!/usr/bin/env bash\ncase "${1##*/}" in retire.mjs) printf "%%s\\n" "$2" >> "$T/node.log";; esac\nexec "%s" "$@"\n' "$real" > "$T/bin/node"
+  chmod +x "$T/bin/node"
+  : > "$T/node.log"
+  for n in 71 72 73 74; do
+    co="$(_rc_checkout widget-pr-$n)"
+    _rc_packet "$co" "widget-pr-$n-packet"
+    jq '. + {version:3, remote:{state:"MERGED"}, tasks:{root:"x", files:[]}}' "$T/rex/retirements/widget-pr-$n-packet.json" > "$T/p.json" \
+      && (umask 077 && cat "$T/p.json" > "$T/rex/retirements/widget-pr-$n-packet.json")
+    jq -n --arg p "$T/rex/retirements/widget-pr-$n-packet.json" '{version:1, stage:"retired", prepared:$p, processesExited:true, artifactsPreserved:true}' \
+      > "$T/rex/retirements/widget-pr-$n.retired.json"
+    chmod 600 "$T/rex/retirements/widget-pr-$n.retired.json"
+    # known merged long ago, so what each holds is read first
+    jq --arg k "$co" --argjson c "$(( $(date +%s) - 864000 ))" '. + {($k): {state:"MERGED", at:0, closed:$c}}' \
+      "${CEL_GC_REVIEW_CHECKOUT_STATE}" > "$T/st.json" 2>/dev/null || jq -n --arg k "$co" --argjson c "$(( $(date +%s) - 864000 ))" '{($k): {state:"MERGED", at:0, closed:$c}}' > "$T/st.json"
+    cp "$T/st.json" "$CEL_GC_REVIEW_CHECKOUT_STATE"
+  done
+  local before; before="$(find "$T/rex" -type f | sort | xargs cat | sha256sum)"
+  _rc_run 1
+  assert_eq "$(_rc_removed)" 4 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$before" = "$(find "$T/rex" -type f | sort | xargs cat | sha256sum)" ] || { echo "a dry run changed the packets"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^--checkout-preserved$' "$T/node.log")" 0 || { cat "$T/node.log"; rm -rf "$T"; return 1; }
+  [ "$(grep -c '^--checkouts-preserved$' "$T/node.log")" -ge 1 ] && [ "$(wc -l < "$T/node.log")" -le 2 ] \
+    || { echo "the packets were read $(wc -l < "$T/node.log") times for 4 candidates:"; cat "$T/node.log"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 _rc_packet() { # <checkout> <file name>: a retained Rex retirement packet citing it
   (umask 077 && mkdir -p "$T/rex/retirements")
   jq -n --arg c "$1" --arg r "$T/rex/widget-pr-71-review.json" \

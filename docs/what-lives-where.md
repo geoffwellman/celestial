@@ -140,6 +140,14 @@ also be the PR's (HEAD at or behind the PR's head, or cloned from the repo).
 All of it is asked again right before the remove, under the lock `cel agent start`
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
 (default 30) are asked of the forge per pass, oldest first.
+A retirement packet of a finished review (its retirement completed and its PR
+ended) stops citing its checkout once gc has copied the task files the packet
+lists beside it and written a `.settled.json` record; where the checkout or the
+files are already gone, the record says so and nothing is kept for them. A pass
+settles at most 50 such packets, and the next pass carries on. `--dry-run` writes
+nothing and is not capped, so over a backlog its "would remove" count can be higher
+than what one real pass removes: the real passes settle 50 at a time and get there
+over a few runs.
 A malformed entry in `~/.local/state/cel/gc-review-checkouts.json` reads as
 unknown and that PR is asked of the forge afresh; the bash sweep stopped there.
 The reviewer pass still stops mid-sweep, with the bash's exit status, where the

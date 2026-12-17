@@ -374,6 +374,16 @@ impl Gc {
             return Ok(Some(("unique", unique_detail(d, st))));
         }
         let mut preserved = match cited {
+            Cited::Fresh if self.o.dry => {
+                // a dry run writes nothing, so nothing changes between asks: one read serves
+                // every candidate (asking per candidate took minutes over ~150 of them). It is
+                // the pass's own read, so a folder it could not read in full is `cited_unknown`
+                // (below) and keeps every candidate, as in a real run.
+                if self.dry_cited.is_none() {
+                    self.dry_cited = Some(self.rc_cited()?);
+                }
+                self.dry_cited.as_ref().is_some_and(|s| s.contains(d))
+            }
             // kept unless the lookup said `clear`, out loud: a status is not trusted (a missing
             // node, a script that fails to load or throws, a kill all end in a status). A lookup
             // that could not read the packets in full says `unknown <why>`: said once per pass.
@@ -404,12 +414,18 @@ impl Gc {
 
     /// Every checkout a retained Rex retirement packet cites, from one read
     /// of the packets (`rex_reviewer_checkouts_preserved`): reading them all
-    /// once per checkout was most of a sweep. A lookup that fails, or says it
-    /// could not read the folder in full, JUDGES NOTHING: it is recorded in
-    /// `cited_unknown`, said once, and every checkout it would have judged
-    /// is kept (the single-checkout lookup keeps by its own status).
+    /// once per checkout was most of a sweep. The read also settles finished
+    /// reviews' packets (at most 50 a call) unless this is a dry run. A lookup
+    /// that fails, or says it could not read the folder in full, JUDGES
+    /// NOTHING: it is recorded in `cited_unknown`, said once, and every
+    /// checkout it would have judged is kept (the single-checkout lookup keeps
+    /// by its own answer).
     fn rc_cited(&mut self) -> R<HashSet<String>> {
-        let r = self.b.call(&["rex_reviewer_checkouts_preserved"])?;
+        let mut argv = vec!["rex_reviewer_checkouts_preserved"];
+        if self.o.dry {
+            argv.push("--dry");
+        }
+        let r = self.b.call(&argv)?;
         let mut set = HashSet::new();
         let why = match (r.ok(), json::parse(&r.out)) {
             (true, Ok(Value::Arr(a))) => {
