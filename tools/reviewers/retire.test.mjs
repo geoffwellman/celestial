@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts, preservedScan } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -1048,4 +1048,67 @@ test('a .venv beside pyproject.toml and its lockfile is one cache entry; without
       assert.equal(hashed(inventory, '.venv/pkg-0/f0.js'), !lock, String(lock));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+// GC FAILS CLOSED. A folder of packets that cannot be read in full is not "nothing is cited":
+// gc is told so, and keeps every checkout.
+function packetFolder(n, { entriesPerPacket = 1 } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-closed-'));
+  const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  for (let i = 0; i < n; i++) {
+    const checkout = path.join(root, `widget-pr-${i}`);
+    const stem = path.join(directory, `widget-review-${i}-x`);
+    fs.writeFileSync(`${stem}.json`, JSON.stringify({ version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') } }), { mode: 0o600 });
+    if (entriesPerPacket > 1) {
+      fs.writeFileSync(`${stem}.retired.json`, '{}', { mode: 0o600 });
+      fs.writeFileSync(`${stem}.exit.json`, '{}', { mode: 0o600 });
+      fs.writeFileSync(`${stem}.settled.json`, '{}', { mode: 0o600 });
+      fs.mkdirSync(`${stem}.files`);
+    }
+  }
+  return { root, state, directory };
+}
+const cliOut = (flag, ...args) => spawnSync(process.execPath, [new URL('./retire.mjs', import.meta.url).pathname, flag, ...args], { encoding: 'utf8' });
+
+test('a folder gc cannot read in full keeps every checkout, and says so', () => {
+  const f = packetFolder(3);
+  try {
+    const a = path.join(f.root, 'widget-pr-1');
+    assert.deepEqual(JSON.parse(cliOut('--checkouts-preserved', f.state).stdout).length, 3);
+    assert.equal(cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state).status, 1);
+    // others can read the folder: unsafe
+    fs.chmodSync(f.directory, 0o755);
+    const many = JSON.parse(cliOut('--checkouts-preserved', f.state).stdout);
+    assert.equal(many.unknown, 'unsafe_preservation_directory');
+    const one = cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state);
+    assert.equal(one.status, 0, 'a checkout no packet names is kept when the folder was not read');
+    assert.match(one.stderr, /every checkout is kept/);
+    assert.equal(preservedScan(f.state).complete, false);
+    fs.chmodSync(f.directory, 0o700);
+    // too many packets
+    const scan = preservedScan(f.state, { maxPackets: 2 });
+    assert.equal(scan.complete, false);
+    assert.equal(scan.reason, 'preservation_lookup_too_large');
+    assert.equal(a.length > 0, true);
+    // a packet that is null stops the scan
+    fs.writeFileSync(path.join(f.directory, 'm-null.json'), 'null', { mode: 0o600 });
+    assert.equal(preservedScan(f.state).complete, false);
+    // no folder at all is whole, and cites nothing
+    assert.deepEqual(preservedScan(path.join(f.root, 'no-state')), { cited: new Set(), complete: true, reason: null });
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('5,000 settled packets (about 25,000 entries) are read in full, correctly and quickly', () => {
+  const f = packetFolder(5000, { entriesPerPacket: 5 });
+  try {
+    const t0 = Date.now();
+    const scan = preservedScan(f.state);
+    const ms = Date.now() - t0;
+    console.log(`# 5,000 packets, 25,000 entries: read in ${ms} ms`);
+    assert.equal(scan.complete, true);
+    assert.equal(scan.cited.size, 5000);
+    assert.ok(ms < 20000, `took ${ms} ms`);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });

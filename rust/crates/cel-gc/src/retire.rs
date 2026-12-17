@@ -106,12 +106,17 @@ pub(crate) fn note(
         );
         let unnamed = format!("- - {repo}#{pr}");
         let now = sys::now();
-        let cur = match std::fs::read_to_string(file)
-            .ok()
-            .and_then(|t| jq::parse(&t))
-        {
-            Some(Value::Obj(o)) => o,
-            _ => Vec::new(),
+        // A file that is not there starts the record; one that is there and cannot be READ
+        // (EACCES, EIO, EMFILE under load) is left as it is and this update skipped - the
+        // next attempt redoes it. Reading it as empty and writing that back replaced every
+        // other reviewer's notes with this one's: a lost update, only under load.
+        let cur = match std::fs::read_to_string(file) {
+            Ok(t) => match jq::parse(&t) {
+                Some(Value::Obj(o)) => o,
+                _ => Vec::new(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Ok(()),
         };
         // Another reviewer at this pane id, or an entry from before entries
         // named their reviewer, is not this one's history.
@@ -1416,6 +1421,90 @@ mod tests {
             0
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A read that fails must not reset the notes. Forced here with a file its owner cannot
+    /// read (skipped as root, which reads anything): the old body took the failure for an
+    /// empty record and wrote back only this reviewer's note, losing the other two.
+    #[test]
+    fn a_note_whose_file_cannot_be_read_leaves_the_others_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("unreadable");
+        let f = d.join("retire.json");
+        for i in 1..=3 {
+            note(
+                &mut Box_::default(),
+                &f,
+                "",
+                "widget",
+                &i.to_string(),
+                &format!("rex/r{i}/terminal"),
+                &format!("widget-pr-{i}-review"),
+                "unknown",
+                "fixture",
+            )
+            .unwrap();
+        }
+        let Value::Obj(before) = read(&f) else { panic!() };
+        assert_eq!(before.len(), 3);
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_to_string(&f).is_ok() {
+            // root: nothing is unreadable to it
+            std::fs::remove_dir_all(&d).unwrap();
+            return;
+        }
+        note(
+            &mut Box_::default(),
+            &f,
+            "",
+            "widget",
+            "4",
+            "rex/r4/terminal",
+            "widget-pr-4-review",
+            "unknown",
+            "fixture",
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let Value::Obj(after) = read(&f) else { panic!() };
+        assert_eq!(after.len(), 3, "an unreadable record was replaced by one note");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The same race under load, as a loop: 20 rounds of the concurrent writers, each over a
+    /// fresh file, every one of them must keep all 17 keys.
+    #[test]
+    fn notes_from_concurrent_runs_lose_no_update_over_twenty_rounds() {
+        for round in 0..20 {
+            let d = dir(&format!("race-loop-{round}"));
+            let f = d.join("retire.json");
+            std::fs::write(&f, "{}\n").unwrap();
+            let hs: Vec<_> = (1..=16)
+                .map(|i| {
+                    let f = f.clone();
+                    std::thread::spawn(move || {
+                        note(
+                            &mut Box_::default(),
+                            &f,
+                            "",
+                            "widget",
+                            &i.to_string(),
+                            &format!("rex/r{i}/terminal"),
+                            &format!("widget-pr-{i}-review"),
+                            "unknown",
+                            "fixture",
+                        )
+                        .unwrap();
+                    })
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap();
+            }
+            let Value::Obj(o) = read(&f) else { panic!() };
+            assert_eq!(o.len(), 16, "round {round} lost an update");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     #[test]

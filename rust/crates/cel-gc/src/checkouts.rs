@@ -373,7 +373,7 @@ impl Gc {
         if !st.is_empty() {
             return Ok(Some(("unique", unique_detail(d, st))));
         }
-        let preserved = match cited {
+        let mut preserved = match cited {
             Cited::Fresh => self.b.call(&["rex_reviewer_checkout_preserved", d])?.ok(),
             Cited::Pass(c) => {
                 if c.is_none() {
@@ -382,6 +382,10 @@ impl Gc {
                 c.as_ref().is_some_and(|s| s.contains(d))
             }
         };
+        // A lookup that could not read the packets in full judged nothing: the checkout stays.
+        if self.cited_unknown.is_some() {
+            preserved = true;
+        }
         if preserved {
             return Ok(Some(("evidence", String::new())));
         }
@@ -390,17 +394,36 @@ impl Gc {
 
     /// Every checkout a retained Rex retirement packet cites, from one read
     /// of the packets (`rex_reviewer_checkouts_preserved`): reading them all
-    /// once per checkout was most of a sweep. A lookup that fails cites
-    /// nothing, as a failed lookup of one checkout did.
+    /// once per checkout was most of a sweep. A lookup that fails, or says it
+    /// could not read the folder in full, JUDGES NOTHING: it is recorded in
+    /// `cited_unknown`, said once, and every checkout it would have judged
+    /// is kept (the single-checkout lookup keeps by its own status).
     fn rc_cited(&mut self) -> R<HashSet<String>> {
         let r = self.b.call(&["rex_reviewer_checkouts_preserved"])?;
         let mut set = HashSet::new();
-        if let (true, Ok(Value::Arr(a))) = (r.ok(), json::parse(&r.out)) {
-            for v in a {
-                if let Value::Str(s) = v {
-                    set.insert(s);
+        let why = match (r.ok(), json::parse(&r.out)) {
+            (true, Ok(Value::Arr(a))) => {
+                for v in a {
+                    if let Value::Str(s) = v {
+                        set.insert(s);
+                    }
                 }
+                None
             }
+            (true, Ok(o @ Value::Obj(_))) => Some(
+                o.get_str("unknown")
+                    .unwrap_or("the packets could not be read in full")
+                    .to_string(),
+            ),
+            _ => Some("the lookup of the retirement packets failed".to_string()),
+        };
+        if let Some(why) = why {
+            if self.cited_unknown.is_none() {
+                warn(&format!(
+                    "review checkouts: the retirement packets could not be read in full ({why}) - every checkout that needs them is kept"
+                ));
+            }
+            self.cited_unknown = Some(why);
         }
         Ok(set)
     }

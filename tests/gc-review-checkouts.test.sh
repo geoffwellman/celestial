@@ -215,6 +215,25 @@ test_rc_keeps_a_checkout_a_retained_rex_retirement_packet_cites() {
   rm -rf "$T"
 }
 
+# A FOLDER OF PACKETS GC CANNOT READ IN FULL JUDGES NOTHING. Here the folder is readable by
+# others (unsafe, so refused whole): the one checkout is still kept, as evidence, and gc says
+# once that it could not read the packets - not "no packet cites it".
+test_rc_keeps_every_checkout_when_the_retirement_packets_cannot_be_read_in_full() {
+  _rc_fixture
+  local co; co="$(_rc_checkout widget-pr-71)"
+  _rc_packet "$co" widget-pr-71-review
+  # the packet is for another checkout: only a failed read could keep this one
+  mv "$T/rex/retirements/widget-pr-71-review.json" "$T/rex/retirements/other.json"
+  sed -i "s#$co#$T/elsewhere#g" "$T/rex/retirements/other.json"
+  chmod 755 "$T/rex/retirements"
+  _rc_run 0
+  chmod 700 "$T/rex/retirements"
+  [ -d "$co" ] || { echo "removed a checkout while the packets could not be read"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$(grep -c 'could not be read in full' "$T/out")" = 1 ] || { echo "not said exactly once"; cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_rc_keeps_a_checkout_whose_pr_state_cannot_be_read() {
   _rc_fixture
   local co; co="$(_rc_checkout widget-pr-71)"
