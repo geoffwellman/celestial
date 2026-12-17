@@ -115,7 +115,7 @@ export interface TalkStatus {
   budget: Budget
   check: Check | null
   // every voice a talk can be started with, and whether its key is on the box
-  voices?: { name: string; label: string; configured: boolean }[]
+  voices?: { name: string; label: string; configured: boolean; line?: string | null }[]
   products: TalkProduct[]
 }
 

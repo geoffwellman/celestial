@@ -137,6 +137,11 @@ export function Talk({ ws }: { ws: string }) {
   const offered = product?.to ?? []
   const to = live ? live.to : toPick && offered.includes(toPick) ? toPick : (ORDER.find((r) => offered.includes(r)) ?? null)
 
+  // the voice for the next talk: the owner's pick, else the box's own when it
+  // can start, else the first that can
+  const voices = data?.voices ?? []
+  const voiceNow = voices.find((v) => v.name === voicePick) ?? voices.find((v) => v.name === data?.provider && v.configured) ?? voices.find((v) => v.configured) ?? voices.find((v) => v.name === data?.provider) ?? null
+
   const check = async () => {
     setChecking("Opening a short real session with the voice model.")
     const r = await post<Check>("check", voiceNow && voiceNow.name !== data?.provider ? { provider: voiceNow.name } : {})
@@ -146,15 +151,12 @@ export function Talk({ ws }: { ws: string }) {
 
   const notices: string[] = []
   if (status.error) notices.push(`The dashboard server did not answer (${status.error}). Trying again.`)
-  if (data?.line) notices.push(data.line)
+  if (voiceNow ? !voiceNow.configured && (voiceNow.line || data?.line) : data?.line) notices.push((voiceNow?.line || data?.line) as string)
   if (!secure) notices.push(INSECURE)
   if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with its orchestrator or core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
   const budget = data?.budget
-  // the voice for the next talk: the owner's pick, else the box's own
-  const voices = data?.voices ?? []
-  const voiceNow = voices.find((v) => v.name === voicePick) ?? voices.find((v) => v.name === data?.provider) ?? null
   const voiceReady = voiceNow ? voiceNow.configured : !!data?.configured
   const canStart = !!product && !!to && voiceReady && secure && !busy
   // the talk on the screen is labelled by who it was started with; before one, by the choice
@@ -326,7 +328,7 @@ export function Talk({ ws }: { ws: string }) {
                 <p className="meta">
                   Voice: {data?.label}.{data?.check ? ` ${checkLine(data.check)}` : " The connection has not been checked yet."}
                 </p>
-                <Button disabled={!data?.configured || busy || !!checking?.startsWith("Opening")} onClick={check}>
+                <Button disabled={!(voiceNow ? voiceNow.configured : data?.configured) || busy || !!checking?.startsWith("Opening")} onClick={check}>
                   Check the connection
                 </Button>
                 <p className="meta">Opens a short real session and waits for a reply; counted as two minutes.</p>

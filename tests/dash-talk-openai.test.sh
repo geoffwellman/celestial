@@ -33,6 +33,7 @@ const stand = createServer((req, res) => {
     seen.push({ method: req.method, path: req.url, auth: req.headers.authorization, body: b ? JSON.parse(b) : null });
     if (req.url.startsWith('/v1beta/auth_tokens')) return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ name: 'auth_tokens/stand-in' }));
     if (answer === 'deny') return res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'Incorrect API key provided' } }));
+    if (answer === 'rate') return res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Rate limit reached for gpt-realtime' } }));
     if (answer === 'quota') return res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }));
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ value: 'ek_stand-in-secret', expires_at: 1 }));
   });
@@ -176,7 +177,7 @@ out.default = st.provider;
   assert_eq "$(jq -c .picked <<<"$out")" '["gpt-realtime-2.1","marin",0.1]'
   assert_eq "$(jq -c .unknown <<<"$out")" '[400,"There is no voice \"nobody\"."]'
   assert_eq "$(jq -r .odd <<<"$out")" "400"
-  assert_eq "$(jq -c .voices <<<"$out")" '[{"name":"gemini","label":"Gemini Live","configured":true},{"name":"openai","label":"ChatGPT Realtime","configured":true}]'
+  assert_eq "$(jq -c '.voices | map({name: .name, label: .label, configured: .configured})' <<<"$out")" '[{"name":"gemini","label":"Gemini Live","configured":true},{"name":"openai","label":"ChatGPT Realtime","configured":true}]'
   assert_eq "$(jq -r .default <<<"$out")" "gemini"
   # and when the config names openai, its own model, voice and rate apply
   out="$(TO_CONFIG=$'  provider: openai\n  model: gpt-realtime-mini\n  voice: cedar\n  usd_per_minute: 0.12\n' _to_run '
@@ -220,4 +221,24 @@ out.line = e.body.line;
 ')"
   assert_contains "$(jq -r .line <<<"$out")" "OpenAI refused the key"
   assert_contains "$(jq -r .line <<<"$out")" "OPENAI_API_KEY"
+}
+
+# a rate limit is not a spent balance: the owner is told to wait, not to add credit
+test_talk_openai_rate_limit_says_wait_and_a_spent_balance_says_add_credit() {
+  local out
+  out="$(_to_run '
+mode("rate");
+const g = await grant({ provider: "openai" });
+out.rate = [g.code, g.body.line, await used()];
+mode("quota");
+const q = await grant({ provider: "openai" });
+out.quota = [q.code, q.body.line];
+const e = await call("POST", "/api/talk/end", { session: (await (async () => { mode("ok"); return grant({ provider: "openai" }); })()).body.session, transcript: [], close: { code: 1011, reason: "rate_limit_exceeded" } });
+out.close = e.body.line;
+')"
+  assert_contains "$(jq -r '.rate[1]' <<<"$out")" "rate-limiting this key; wait a minute and try again"
+  case "$(jq -r '.rate[1]' <<<"$out")" in *credit*) printf 'a rate limit must not talk of credit\n' >&2; return 1 ;; esac
+  assert_eq "$(jq -r '.rate[2]' <<<"$out")" "0"
+  assert_contains "$(jq -r '.quota[1]' <<<"$out")" "no credit left"
+  assert_contains "$(jq -r '.close' <<<"$out")" "rate-limiting this key"
 }

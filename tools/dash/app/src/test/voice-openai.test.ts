@@ -103,6 +103,7 @@ test("a turn's reads are answered together and the voice is asked for one reply"
   ws.say({
     type: "response.done",
     response: {
+      status: "completed",
       output: [
         { type: "message" },
         { type: "function_call", call_id: "c1", name: "list_backlog", arguments: '{"n":1}' },
@@ -131,4 +132,29 @@ test("a close is clean at 1000 and a drop otherwise, which ends the talk because
 test("resampling keeps the shape of the sound: one and a half times the samples, the same ends", () => {
   const out = new Int16Array(resample16to24(new Int16Array([0, 300, 600, 900]).buffer))
   expect([...out]).toEqual([0, 200, 400, 600, 800, 900])
+})
+
+test("a response that was cancelled carries no calls that are run", async () => {
+  const tools = vi.fn(async () => [])
+  PROVIDERS.openai(grant, events({ tools }))
+  const ws = FakeSocket.last
+  ws.say({ type: "response.done", response: { status: "cancelled", output: [{ type: "function_call", call_id: "c1", name: "list_backlog", arguments: '{"n' }] } })
+  await Promise.resolve()
+  expect(tools).not.toHaveBeenCalled()
+  expect(ws.sent).toEqual([])
+  ws.say({ type: "response.done", response: { status: "completed", output: [{ type: "function_call", call_id: "c1", name: "list_backlog", arguments: "{}" }] } })
+  await vi.waitFor(() => expect(tools).toHaveBeenCalledTimes(1))
+})
+
+test("a reply asked for while a response is still going is asked again once, when that response ends", () => {
+  const live = PROVIDERS.openai(grant, events())
+  const ws = FakeSocket.last
+  live.say("The agent answered.")
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(1)
+  ws.say({ type: "error", error: { code: "conversation_already_has_active_response", message: "busy" } })
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(1)
+  ws.say({ type: "response.done", response: { status: "completed", output: [] } })
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(2)
+  ws.say({ type: "response.done", response: { status: "completed", output: [] } })
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(2)
 })

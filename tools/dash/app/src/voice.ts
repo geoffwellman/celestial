@@ -206,7 +206,8 @@ interface OpenAIMessage {
   type?: string
   delta?: string
   transcript?: string
-  response?: { output?: OpenAIItem[] }
+  response?: { status?: string; output?: OpenAIItem[] }
+  error?: { code?: string; message?: string }
 }
 
 export const resample16to24 = (pcm16: ArrayBuffer): ArrayBuffer => {
@@ -236,6 +237,7 @@ const openai: LiveProvider = (grant, ev) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
   }
   let ready = false
+  let again = false
   ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
     let m: OpenAIMessage
     try {
@@ -250,7 +252,16 @@ const openai: LiveProvider = (grant, ev) => {
     else if (m.type === "conversation.item.input_audio_transcription.completed" && m.transcript) ev.heard("owner", m.transcript)
     else if (m.type === "response.output_audio_transcript.delta" && m.delta) ev.heard("model", m.delta)
     else if (m.type === "response.output_audio.delta" && m.delta) ev.audio(fromBase64(m.delta), 24000)
-    else if (m.type === "response.done") {
+    else if (m.type === "error") {
+      // a reply asked for while one is still going is refused: ask again once that one ends
+      if (m.error?.code === "conversation_already_has_active_response") again = true
+    } else if (m.type === "response.done") {
+      if (again) {
+        again = false
+        send({ type: "response.create" })
+      }
+      // a response cut off (by the owner speaking over it) can hold half a call
+      if (m.response?.status !== "completed") return
       const calls = (m.response?.output ?? []).filter((i) => i.type === "function_call" && i.call_id && i.name)
       if (!calls.length) return
       const answers = await ev.tools(calls.map((c) => ({ id: c.call_id, name: c.name ?? "", args: parseArgs(c.arguments) })))

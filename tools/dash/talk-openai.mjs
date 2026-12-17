@@ -37,7 +37,9 @@ export const OPENAI_DEFAULT_VOICE = 'marin';
 
 // a minted secret can open its session for this long after it is minted
 const START_MS = 60000;
-const CREDIT = /quota|credit|billing|insufficient|exceeded/i;
+// insufficient_quota is a spent balance; rate_limit_exceeded is only a wait
+const RATE = /rate[_ -]?limit/i;
+const CREDIT = /quota|credit|billing|insufficient/i;
 const KEY = /api[_ ]?key|incorrect|unauthori[sz]ed|forbidden|permission|invalid.*(key|token|secret)/i;
 const SUBPROTOCOL = 'openai-insecure-api-key.';
 
@@ -45,6 +47,7 @@ export const createOpenAI = ({ key = () => process.env.OPENAI_API_KEY || '', bas
   const wsBase = () => base().replace(/^http/, 'ws');
   const explainClose = (code, reason) => {
     const why = String(reason || '');
+    if (RATE.test(why)) return 'OpenAI is rate-limiting this key; wait a minute and try again.';
     if (CREDIT.test(why)) return 'The OpenAI key has no credit left, so Talk cannot run: add credit at platform.openai.com/settings/organization/billing, then try again.';
     if (KEY.test(why) || code === 1008) return `OpenAI refused the key on this box (${why.slice(0, 160) || `close ${code}`}): check OPENAI_API_KEY in the workspace's env.local, then run cel dash --restart.`;
     if (code === 1000 || code === 1005) return null;

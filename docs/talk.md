@@ -692,16 +692,23 @@ saying what to fix.
 ## ChatGPT Realtime
 
 ChatGPT Realtime is a second voice. Its key is `OPENAI_API_KEY`, set in a
-workspace's `env.local` like the Google key, then `cel dash --restart`. With
-both keys on the box the Talk screen shows a **Voice** choice next to
-**Talk to**, and the voice is picked for each talk. With one key, that voice
-is the only one that can be picked. The box's `talk.provider` is the voice
-used when the page does not pick one (and for `POST /api/talk/grant` with no
-`provider`).
+workspace's `env.local` like the Google key, then `cel dash --restart`. The
+Talk screen shows a **Voice** choice next to **Talk to** whenever the server
+has more than one voice; a voice with no key on the box is shown but cannot be
+picked. The voice is picked for each talk. The page starts with the box's
+`talk.provider` when that voice has its key, and otherwise with the first voice
+that has one, so a box with only `OPENAI_API_KEY` needs no config to talk. The
+Start and Check buttons and the missing-key notice follow the voice picked,
+not the box's. `talk.provider` is also the voice used by `POST /api/talk/grant`
+with no `provider`.
 
 The key never reaches the browser. To start a talk the server asks OpenAI for
 a client secret (`POST /v1/realtime/client_secrets`) that is good for one
-minute to open a session. The model, voice, transcription, system prompt and
+minute to open a session. That bounds only the opening: an open session is
+not ended by the secret. It lasts until the page's own timer ends the talk at
+its granted minutes, or OpenAI's 60-minute maximum, whichever is first. Spend
+is therefore settled as for any voice, to the minutes used up to the granted
+minutes, and a page that is gone is ended by the server's sweep. The model, voice, transcription, system prompt and
 tools are set in it. The browser gets the secret and where to connect, never
 the key, and the status, the grant and the session never carry it.
 
@@ -710,15 +717,20 @@ not. That changes only what the voice says: every tool call is still answered
 by the server for the product and the agent the talk was granted for.
 
 A talk's end is the same: its transcript and drafts go to the same agent as a
-Gemini talk's. A dropped ChatGPT Realtime connection cannot be picked up
+Gemini talk's. A reply the page asks for while OpenAI is still giving one (OpenAI answers
+`conversation_already_has_active_response`) is asked again once, when that
+response ends; a response cut off by the owner speaking over it runs no tool
+calls. A rate limit (`rate_limit_exceeded`) is shown as "wait a minute", not as
+a spent balance. A dropped ChatGPT Realtime connection cannot be picked up
 (OpenAI gives no handle to resume from), so that talk ends and is handed over.
 
 Its minutes count toward the same monthly cap. A minute is counted at USD
 0.10. That comes from OpenAI's pricing page (`gpt-realtime-2.1` audio, USD 32
 per 1M tokens in and USD 64 out, read 2026-12-17) and its Realtime cost guide
 (600 audio tokens a minute in, 1,200 out): USD 0.0192 + USD 0.0768 = USD
-0.096, rounded up and counted as both in and out, as Gemini's is. Text and the
-conversation re-read each turn are billed on top and are not in it; set
+0.096, rounded up and counted as both in and out, as Gemini's is. The input
+transcription model (`gpt-4o-mini-transcribe`, billed separately), text, and
+the conversation re-read each turn are billed on top and are not in it; set
 `usd_per_minute` if the bill says more. The Spend panel names the source. The
 box's `model`, `voice` and `usd_per_minute` belong to the provider
 `talk.provider` names: a talk with the other voice uses that voice's own

@@ -1630,7 +1630,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     try { check = JSON.parse(readFileSync(CHECK, 'utf8')); } catch { check = null; }
     return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check,
       // every voice the owner can pick for a talk, and whether its key is here
-      voices: Object.values(providers).map((x) => ({ name: x.name, label: x.label, configured: x.configured() })) };
+      voices: Object.values(providers).map((x) => ({ name: x.name, label: x.label, configured: x.configured(), line: x.configured() ? null : x.missingLine })) };
   };
 
   const handle = async (req, res, readBody) => {
