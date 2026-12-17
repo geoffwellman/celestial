@@ -130,17 +130,19 @@ each fault on its own line naming its field - an account id that is not a
 claude account in the vault, an organisation id given as an account id, an
 account in two pools, a pool name or shape it cannot read, and a
 `default_pool` or `default_overflow` that is no pool (or an overflow that is
-the default pool itself). It warns of a claude account in no pool and of a
-pool with no usable account. A box with no `gateway.pools` is valid: the
+the default pool itself). It warns of a claude account in no pool, and of a pool with no usable
+account that no workspace or core uses. A pool a workspace or core does use with no usable account is a
+fault: every account is disabled, or its login is dead (the last reading says `needs login` and how old it
+is; `cel quota --refresh` re-reads it, and a login that completes clears it). A box with no `gateway.pools` is valid: the
 check says pools are not set. `cel doctor` prints the same as one line, and
 `cel gateway status` adds a POOL column once pools are set. The check only
 reads the config and the vault: until the pools are applied, agents are served
 exactly as before.
 
 A workspace on the box that would get no pool - not mapped in `gateway.workspace_pools`,
-and no `gateway.default_pool` - is a fault too, and so is core when neither
-`core.pool` nor the default gives it one. Each names the two ways out: map the
-workspace, or set the box default (for core, `core.pool` or the default). Apply
+and no `gateway.default_pool` - is a fault too, and so is core when none of `core.pool`,
+the agents.yaml default for core or `gateway.default_pool` gives it one. Each names the two
+ways out: map the workspace, or set the box default (for core, `core.pool` or the default). Apply
 refuses while any is a fault. A save before apply may leave one, since the owner
 maps it next; `--check` and `pools --json` report it as a fault, and the Accounts
 screen shows it and keeps Apply off.

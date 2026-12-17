@@ -58,8 +58,10 @@ function PoolBox({
   others,
   onRename,
   onRemove,
+  blocked,
 }: {
   name: string
+  blocked: string | null
   members: string[]
   usage: PoolUsage | undefined
   saved: boolean
@@ -89,6 +91,11 @@ function PoolBox({
     <section aria-label={`Pool ${name}`} className="ac-pool">
       <h3>{name}</h3>
       <p className="ac-state">{saved ? stateWords(usage) : "Not saved yet: its usage shows once saved"}</p>
+      {blocked && (
+        <p className="ac-blocked" role="alert">
+          <b>Apply is blocked.</b> {blocked}
+        </p>
+      )}
       {facts.length > 0 && (
         <ul className="ac-facts">
           {facts.map((f) => (
@@ -390,6 +397,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
               others={Object.keys(current.pools).filter((n) => n !== name)}
               onRename={(to) => rename(name, to)}
               onRemove={() => remove(name)}
+              blocked={savedNames.includes(name) ? (feed.faults.find((f) => f.field === `gateway.pools.${name}`)?.line ?? null) : null}
             />
           ))}
         </section>

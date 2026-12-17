@@ -1326,7 +1326,7 @@ _gateway_pools_base_json() {
         faults: $faults,
         warnings: (if $P == null then [] else
           [ ($pools[] | select(.accounts | length > 0) | select([.accounts[] | .usable] | any | not)
-              | {field: "gateway.pools.\(.name)", line: "gateway.pools.\(.name): no usable account (all disabled or unreadable)"}),
+              | {field: "gateway.pools.\(.name)", line: "gateway.pools.\(.name): no usable account (all disabled or need login)"}),
             ($cl[] | select($acc_check.seen[.id] == null)
               | {field: "gateway.pools", line: "claude account \(.id) (org \(.org)) is in no pool - it would serve any request; place it"}) ] end) }'
 }
@@ -1349,7 +1349,7 @@ _gateway_pools_contradiction() { # <workspace> <field tail> <mapped pool> <what>
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts ws_rows="" contra="" warns="" unp=""
+  local base names wmap dp dov set_on applied accounts login corepool ws_rows="" contra="" warns="" unp=""
   local name path kind mapped pool from p pp po
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
@@ -1402,18 +1402,46 @@ gateway_pools_json() {
     warns="$warns$(printf 'gateway.default_overflow\tgateway.default_overflow: %s does not reach a workspace on gateway.workspace_pools - a mapped workspace never overflows (strict pools)' "$dov")"$'\n'
   fi
   applied=false; gateway_pools_applied && applied=true
+  # an account whose login is dead (the last quota reading says needs_login) is as unusable as a disabled one
+  command -v quota_needs_login_ids >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
+  login="$(quota_needs_login_ids 2>/dev/null)"; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
+  # core launches on core_pool (core.pool, else the agents.yaml default), else the box default pool
+  corepool=""
+  if [ "$set_on" = true ]; then corepool="$core_pool"; [ -n "$corepool" ] || corepool="$dp"; fi
   accounts="$(gateway_accounts_json | jq -c 'map({provider, id, org,
     email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
     disabled, usable: (.ok != false and .disabled != true), pool})')"
-  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" \
+  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson login "$login" --arg corepool "$corepool" \
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
-    | .applied = $applied | .accounts = $accounts | .workspaces = ($ws | sort_by(.name))
+    | .applied = $applied | .workspaces = ($ws | sort_by(.name))
+    | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
+    | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
+    | .warnings |= map(select(.line | test("no usable account") | not))
     | .faults += $wf | .warnings += $wv
-    | .unpooled = $up | .faults += $up
+    | .unpooled = $up
+    | . as $all
+    # A pool some workspace maps to (or defaults to) with no usable account refuses every request from those workspaces:
+    # an account that is disabled or cannot be read (needs login) is unusable; one merely cooling or full for its window is
+    # usable, it recovers on its own, so it never counts here.
+    | ([ .pools[] | select([.accounts[] | .usable] | any | not) | .name as $p
+        | ([$all.workspaces[] | select(.pool == $p) | .name] + (if $corepool == $p then ["core"] else [] end)) as $refused
+        | select($refused | length > 0)
+        | ([.accounts[] | .id as $i
+             | "\($i) (" + (if ($accounts | map(select(.id == $i and .disabled == true)) | length) > 0 then "disabled"
+                            elif ($login | map(select(.id == $i)) | length) > 0
+                              then "needs login, read \($login | map(select(.id == $i)) | .[0].read) - cel quota --refresh re-reads it"
+                            else "its credential file cannot be read" end) + ")"]) as $why
+        | {field: "gateway.pools.\($p)",
+           line: "gateway.pools.\($p): pool \($p) has no usable account (\(if ($why | length) == 0 then "it has no account" else ($why | join(", ")) end)) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool"} ]) as $dead
+    | .unpooled += $dead | .faults += .unpooled
+    # a dead pool nothing uses is a note; one something uses is the fault above, said once
+    | .warnings += (if .set then [ .pools[] | select(.accounts | length > 0) | select([.accounts[] | .usable] | any | not)
+        | select(("gateway.pools.\(.name)") as $f | ($dead | map(.field) | index($f)) == null)
+        | {field: "gateway.pools.\(.name)", line: "gateway.pools.\(.name): no usable account (all disabled or need login)"} ] else [] end)
     | .ok = (.faults | length == 0)'
 }
 
@@ -1680,7 +1708,7 @@ gateway_pool_for() { # <workspace|-|> <model spelling> <pool setting> <overflow 
   read -r GATEWAY_POOL_USABLE GATEWAY_POOL_SIZE < <(jq -r --arg p "$GATEWAY_POOL" \
     '.pools[] | select(.name == $p) | "\([.accounts[] | select(.usable)] | length) \(.accounts | length)"' <<<"$js")
   if ! [ "${GATEWAY_POOL_USABLE:-0}" -gt 0 ] 2>/dev/null; then
-    GATEWAY_POOL_VETO="pool $GATEWAY_POOL ($GATEWAY_POOL_FROM) has no usable account (all disabled or unreadable) - cel gateway pools --check"
+    GATEWAY_POOL_VETO="pool $GATEWAY_POOL ($GATEWAY_POOL_FROM) has no usable account (all disabled or need login) - cel gateway pools --check"
     return 1
   fi
   return 0
@@ -2267,11 +2295,17 @@ cmd_gateway() {
       # a worker, a script - the instruction is the answer; a hung process
       # holding a terminal nobody is looking at is not.
       if [ -t 0 ] && [ -t 1 ]; then
-        cli-proxy-api --config "$(gateway_config_file)" $flags
+        # the credential a login writes is the account it signed in: quota_login_recorded settles that account's needs-login reading
+        local since rc=0
+        since="$(mktemp)" || die "cel gateway login: cannot make a marker file"
+        cli-proxy-api --config "$(gateway_config_file)" $flags || rc=$?
+        [ "$rc" -ne 0 ] || { command -v quota_login_recorded >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"; quota_login_recorded "$since"; }
+        rm -f -- "$since"
+        return "$rc"
       else
         printf 'not a terminal - run this yourself, it opens a browser:\n\n  cli-proxy-api --config %s %s\n\n' \
           "$(gateway_config_file)" "$flags"
-        printf 'then: cel gateway status\n'
+        printf 'then: cel quota --refresh (re-reads every account, so the pools and the doctor line follow), then cel gateway status\n'
       fi ;;
     logout)
       # Dropping an account is deleting its file: the vault has no other
