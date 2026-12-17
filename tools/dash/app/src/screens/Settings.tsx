@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useMemo, useState } from "react"
 import { PageHelp } from "../pageHelp"
 import { GO_KEYS } from "../shortcuts"
@@ -70,7 +71,9 @@ function Row({ s, draft, note, ws, onDraft }: RowProps) {
     )
   } else if (s.how === "cel" && s.type === "bool") {
     control = (
-      <input id={id} type="checkbox" role="switch" className="st-switch" checked={shown === "true"} onChange={(e) => set(e.target.checked ? "true" : "false")} />
+      <Switch id={id} checked={shown === "true"} onCheckedChange={(v) => set(v === true ? "true" : "false")}>
+        <SwitchThumb />
+      </Switch>
     )
   } else if (s.how === "cel") {
     control = (

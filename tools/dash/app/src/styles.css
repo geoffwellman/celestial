@@ -4309,8 +4309,7 @@ main a:not([data-slot]) {
   outline-offset: -2px;
 }
 .st-link:focus-visible,
-.st-input:focus-visible,
-.st-switch:focus-visible {
+.st-input:focus-visible {
   outline: 2px solid var(--ui-ring);
   outline-offset: 2px;
 }
