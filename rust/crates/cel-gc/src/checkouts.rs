@@ -374,7 +374,15 @@ impl Gc {
             return Ok(Some(("unique", unique_detail(d, st))));
         }
         let mut preserved = match cited {
-            Cited::Fresh => self.b.call(&["rex_reviewer_checkout_preserved", d])?.ok(),
+            // kept unless the lookup said `clear`, out loud: a status is not trusted (a missing
+            // node, a script that fails to load or throws, a kill all end in a status)
+            Cited::Fresh => {
+                self.b
+                    .call(&["rex_reviewer_checkout_preserved", d])?
+                    .out
+                    .trim()
+                    != "clear"
+            }
             Cited::Pass(c) => {
                 if c.is_none() {
                     *c = Some(self.rc_cited()?);

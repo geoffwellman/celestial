@@ -787,7 +787,8 @@ _reviewer_worktree_drop() { # <repodir> <path>; fails, deleting nothing, while a
   [ -n "${2:-}" ] || return 0
   [ -e "$2" ] || [ -n "$1" ] || return 0
   local who
-  if [ -e "$2" ] && rex_reviewer_checkout_preserved "$2"; then
+  # kept unless the lookup said, out loud, that no packet cites it (status alone is not trusted)
+  if [ -e "$2" ] && [ "$(rex_reviewer_checkout_preserved "$2" 2>/dev/null)" != clear ]; then
     c_warn "kept $2: retained native reviewer evidence"
     return 1
   fi

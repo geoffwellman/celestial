@@ -108,15 +108,30 @@ pub(crate) fn note(
         let now = sys::now();
         // A file that is not there starts the record; one that is there and cannot be READ
         // (EACCES, EIO, EMFILE under load) is left as it is and this update skipped - the
-        // next attempt redoes it. Reading it as empty and writing that back replaced every
-        // other reviewer's notes with this one's: a lost update, only under load.
+        // next attempt redoes it (and says so once). Content that is there but is not JSON is
+        // still reset to empty, deliberately: an atomic rename never leaves half a file, so that
+        // is a corrupt record, not a read that failed. Reading a failure as empty and writing
+        // it back replaced every other reviewer's notes with this one's: a lost update, only
+        // under load.
         let cur = match std::fs::read_to_string(file) {
             Ok(t) => match jq::parse(&t) {
                 Some(Value::Obj(o)) => o,
                 _ => Vec::new(),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(_) => return Ok(()),
+            Err(e) => {
+                // Said once (a file that stays unreadable skips every attempt, and the count
+                // that escalates a stuck retirement never rises).
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Ordering::Relaxed) {
+                    crate::sys::warn(&format!(
+                        "{}: cannot read the retirement notes ({e}) - this attempt is not counted",
+                        file.display()
+                    ));
+                }
+                return Ok(());
+            }
         };
         // Another reviewer at this pane id, or an entry from before entries
         // named their reviewer, is not this one's history.

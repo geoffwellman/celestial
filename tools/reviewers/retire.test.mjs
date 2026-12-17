@@ -1077,13 +1077,15 @@ test('a folder gc cannot read in full keeps every checkout, and says so', () => 
   try {
     const a = path.join(f.root, 'widget-pr-1');
     assert.deepEqual(JSON.parse(cliOut('--checkouts-preserved', f.state).stdout).length, 3);
-    assert.equal(cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state).status, 1);
+    // not cited, and the folder read in full: `clear`, said out loud
+    assert.equal(cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state).stdout.trim(), 'clear');
+    assert.equal(cliOut('--checkout-preserved', path.join(f.root, 'widget-pr-1'), f.state).stdout.trim(), '', 'a cited checkout is not clear');
     // others can read the folder: unsafe
     fs.chmodSync(f.directory, 0o755);
     const many = JSON.parse(cliOut('--checkouts-preserved', f.state).stdout);
     assert.equal(many.unknown, 'unsafe_preservation_directory');
     const one = cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state);
-    assert.equal(one.status, 0, 'a checkout no packet names is kept when the folder was not read');
+    assert.equal(one.stdout.trim(), '', 'a checkout no packet names is not clear when the folder was not read');
     assert.match(one.stderr, /every checkout is kept/);
     assert.equal(preservedScan(f.state).complete, false);
     fs.chmodSync(f.directory, 0o700);

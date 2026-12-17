@@ -138,15 +138,25 @@ reviewer_count_owner() { # <reviewer alias> <mailbox> <caller's wsdir> -> 0 when
   [ "$own" = "$(cel_alias_norm "$(ws_repo_pr_owner "$mine" "$repo")")" ] || [ "$own" = "$(cel_alias_norm "$product-orch")" ]
 }
 
-# Read-only deletion veto. A prepared packet protects evidence even if close
+# Deletion veto, fail closed. A prepared packet protects evidence even if close
 # failed; this function never authorizes a close or approves a review round.
+# Exit 0 = KEPT (prints nothing); exit 1 = NOT cited, and only then it prints
+# `clear`. "Not cited" is the one answer retire.mjs must say out loud: node
+# missing, a script that cannot load or throws, a lookup that was killed, a
+# folder of packets it could not read in full - nothing on stdout - all keep
+# the checkout. Callers that cannot rely on the status (a bridge) compare the
+# output with `clear`.
 rex_reviewer_checkout_preserved() (
-  [ $# -eq 1 ] || return 1
-  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)"
+  [ $# -eq 1 ] || return 0
+  local out
+  out="$(node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)" 2>/dev/null)" || out=""
+  if [ "$out" = clear ]; then printf 'clear'; return 1; fi
+  return 0
 )
 
 # The same veto for every checkout at once: the paths a retained packet cites,
-# one JSON array (empty when none, or when the lookup is unknown). One read of
+# one JSON array (empty when none) - or, when the packets could not be read in
+# full, an object {"unknown": <why>} that gc takes for "keep everything". One read of
 # the packets for a whole gc pass, where asking per checkout read them all
 # once per checkout.
 rex_reviewer_checkouts_preserved() (
