@@ -1147,6 +1147,8 @@ mod tests {
     struct Box_ {
         sent: Vec<(String, String, String, String)>,
         fail: bool,
+        /// The repo belongs to no product: `ws_product_of_repo` prints nothing.
+        no_product: bool,
     }
 
     impl Mail for Box_ {
@@ -1154,7 +1156,11 @@ mod tests {
             Ok("bundle".into())
         }
         fn product(&mut self, _: &str, repo: &str) -> R<String> {
-            Ok(repo.into())
+            Ok(if self.no_product {
+                String::new()
+            } else {
+                repo.into()
+            })
         }
         fn agent_name(&mut self, alias: &str) -> R<String> {
             Ok(alias.into())
@@ -1227,6 +1233,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read(&f), Value::Obj(Vec::new()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_repo_no_product_owns_is_reported_to_root_not_to_a_product_agent() {
+        let d = dir("noproduct");
+        let f = d.join("retire.json");
+        let day_ago = sys::now() - 90000;
+        std::fs::write(
+            &f,
+            format!(r#"{{"rex/s/t a bundle#71":{{"pane":"rex/s/t","agent":"a","repo":"bundle","pr":"71","since":{day_ago},"attempts":1,"reason":"x","reported":false}}}}"#),
+        )
+        .unwrap();
+        let mut m = Box_ {
+            no_product: true,
+            ..Default::default()
+        };
+        note(
+            &mut m, &f, "/ws", "bundle", "71", "rex/s/t", "a", "unknown", "x",
+        )
+        .unwrap();
+        assert_eq!(m.sent.len(), 1);
+        assert_eq!(m.sent[0].0, "root");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

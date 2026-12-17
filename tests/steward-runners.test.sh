@@ -94,6 +94,21 @@ test_steward_warns_of_a_job_only_offline_runners_match() {
   sp_teardown
 }
 
+# A repo no product owns (b142): the Forgejo repo is named `bundle`, which is also a product that
+# lists another repo, so the warning goes to root and never to bundle-orch, the wrong product's agent.
+test_steward_warns_root_not_the_wrong_products_agent_for_a_repo_no_product_owns() {
+  _cr_box || { sp_teardown; return 1; }
+  local a="$SP_FX/alpha"
+  sed -i -e 's/repos: \[widget, gadget\]/repos: [gadget]/' -e 's/{name: widget,/{name: bundle,/' "$a/workspace.yaml"
+  _cr_waiting '["macos"]'
+  _cr >/dev/null 2>&1 || { sp_teardown; return 1; }
+  local sent; sent="$(_cr_sent)"
+  assert_contains "$sent" "CI on bundle (alpha) is stuck waiting" || { echo "$sent"; sp_teardown; return 1; }
+  case "$(printf '%s\n' "$sent" | cut -d' ' -f1)" in *bundle-orch*) echo "mailed bundle-orch: $sent"; sp_teardown; return 1 ;; esac
+  assert_contains "$(printf '%s\n' "$sent" | cut -d' ' -f1)" "root" || { echo "$sent"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 # An online or busy runner with the labels, a job not yet 30 minutes
 # waiting, or one whose labels are an unevaluated expression, is no news; and
 # a repo whose jobs or runners cannot be read this tick is left as it was -

@@ -114,9 +114,7 @@ _run_product_lists_repo() { # <wsdir> <product> <repo> -> 0 when <product> lists
 # the repo's only if that product lists the repo: an undeclared repo is its own implicit product,
 # and a declared product that lists other repos does not own a repo of its name. Nothing otherwise.
 _run_repo_product() { # <wsdir> <repo> -> the product, or nothing
-  local p; p="$(ws_product_of_repo "$1" "$2")"
-  if _run_product_lists_repo "$1" "$p" "$2"; then printf '%s' "$p"; fi
-  return 0
+  ws_product_of_repo "$1" "$2"
 }
 
 # KEEP THE MODEL THE LAUNCH NAMED: omp prewalk would swap to the box's `smol`
@@ -1116,6 +1114,18 @@ _run_reviewer_solo_brief() { # <wsdir> <repo> <pr> [focus] [kind] [starter] [ali
     ev=" --evidence <file> [--evidence <file>]..."
   elif [ -n "${4:-}" ]; then
     me="$(review_alias "$2" "$3" "$4")"; fflag=" --focus $4"
+  fi
+  if [ -z "$product" ]; then
+    cat <<EOF
+
+## Whose PR this is
+No product owns $2: a product of that name lists other repos, so no solo agent is its builder.
+- record your verdict with
+  \`cel pr review $2#$3 <$verdicts> --head <reviewed-sha> --by $me$fflag$ev --note "<one line>"\`
+  (the full 40-character SHA you read);
+- send findings and your verdict to \`$author\` by \`cel inbox send\`.
+EOF
+    return 0
   fi
   cat <<EOF
 

@@ -116,7 +116,7 @@ checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
             changes: ([$r[] | select(.state == "changes_requested") | .head_sha] | unique | length)} end' 2>/dev/null)" \
     || reviews='{"rounds":null,"changes":null}'
   runs="null" inrun=null product="$(ws_product_of_repo "$wsdir" "$repo")"
-  if [ -d "$wsdir/.cel/runs/$product" ]; then
+  if [ -n "$product" ] && [ -d "$wsdir/.cel/runs/$product" ]; then
     inrun="$(cd "$wsdir" && timeout -k 2 "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$CEL_ROOT/bin/cel" pipeline verdicts \
       "$product" "$repo#$num" --head "$head" --json 2>/dev/null \
       | jq -ce 'if (.runs | length) > 0 then {runs, qa: (.qa.outcome // null), scope_drift: (.review.scope_drift // null)} else null end' 2>/dev/null)" \
@@ -353,7 +353,8 @@ _checkpoint_locate_call() { # <wsdir> <call JSON>
   _checkpoint_base_files "$repodir" "$base_sha" > "$tmp/files"
   rules="$(_checkpoint_base_rules "$repodir" "$base_sha")"
   product="$(ws_product_of_repo "$wsdir" "$repo")"
-  overlay="$(checkpoint_overlay "$wsdir" "$product")"; [ -n "$overlay" ] || overlay=null
+  overlay=null
+  [ -z "$product" ] || overlay="$(checkpoint_overlay "$wsdir" "$product")"; [ -n "$overlay" ] || overlay=null
   cases="$(jq -c '[(.floors // [] | map(.case)), (.signals.t2_cases // [])] | add | unique' <<<"$call")"
   out="$(jq -n --rawfile diff "$tmp/diff" --rawfile files "$tmp/files" --argjson rules "$rules" \
       --argjson overlay "$overlay" --argjson cases "$cases" --argjson truncated "$truncated" \
@@ -545,6 +546,7 @@ checkpoint_record() { # <wsdir> <repo> <pr> <via: land|record> [pr-json]
     have "$t" || { c_err "cel checkpoint: $t is not installed - no call made"; return 1; }
   done
   product="$(ws_product_of_repo "$wsdir" "$repo")"
+  [ -n "$product" ] || { c_err "cel checkpoint: $repo belongs to no product - no call made"; return 1; }
   file="$(checkpoint_file "$wsdir" "$product")"
   if [ -z "$pr" ]; then
     pr="$(_ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)" \
@@ -583,6 +585,7 @@ checkpoint_record() { # <wsdir> <repo> <pr> <via: land|record> [pr-json]
 checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds>
   local wsdir="$1" repo="$2" num="$3" head="$4" via="$5" budget="$6" product file rec
   product="$(ws_product_of_repo "$wsdir" "$repo")" || return 1
+  [ -n "$product" ] || return 1
   file="$(checkpoint_file "$wsdir" "$product")"
   mkdir -p "$(dirname "$file")" || return 1
   rec="$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ws "$(ws_name "$wsdir")" --arg product "$product" \

@@ -163,8 +163,12 @@ fn builder_of(t: &mut Tick, b: &mut Option<String>, wsdir: &str, repo: &str) -> 
         return Ok(b.clone());
     }
     let p = t.ask(&["ws_product_of_repo", wsdir, repo])?.out;
-    let p = if p.is_empty() { repo.to_string() } else { p };
-    let to = format!("{p}-orch");
+    // No product owns the repo: the owner, never `<repo>-orch` of a product it is not.
+    let to = if p.is_empty() {
+        "root".to_string()
+    } else {
+        format!("{p}-orch")
+    };
     *b = Some(to.clone());
     Ok(to)
 }

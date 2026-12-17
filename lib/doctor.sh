@@ -373,6 +373,11 @@ doctor_repo_lane_lines() { # <wsdir> <workspace name> -> warning lines, or nothi
     [ -n "$raw" ] || continue
     p="$(ws_product_of_repo "$wsdir" "$r")"
     lane="$(ws_repo_lane "$wsdir" "$r")"
+    if [ -z "$p" ]; then
+      printf "%s/%s: repos[].lane '%s' is ignored: %s belongs to no product (a product of that name lists other repos), so no lane can own its PRs. Rename the repo or list it in a product\n" \
+        "$n" "$r" "$raw" "$r"
+      continue
+    fi
     if [ -z "$lane" ]; then
       if [ "$raw" != orch ] && [[ "$raw" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
         printf "%s/%s: repos[].lane '%s' makes the mailbox %s, not %s-%s (names are cut to 32 characters), so no lane can have it - ignored: %s's PRs stay with %s-orch. Use a shorter lane name\n" \

@@ -517,10 +517,13 @@ ws_repo_preview_env() { # <wsdir> <repo> - one KEY=VALUE per line, raw
 # `cel doctor`, not here: these helpers just resolve the FIRST declaration so
 # the same file always produces the same panes.
 
-ws_product_names() { # <wsdir> - declared in file order, then implicit ones
+ws_product_names() { # <wsdir> - declared in file order, then implicit ones, each once
+  # An undeclared repo named like a declared product is no implicit product (see
+  # ws_product_of_repo), and a name is never listed twice.
   _yqr -r '(.products // []) as $ps
     | ([$ps[].repos // []] | flatten) as $used
-    | (($ps | map(.name)) + ((.repos // [] | map(.name)) - $used))[]' \
+    | (($ps | map(.name)) + ((.repos // [] | map(.name)) - $used))
+    | reduce .[] as $n ([]; if index($n) then . else . + [$n] end) | .[]' \
     "$1/workspace.yaml"
 }
 
@@ -532,9 +535,20 @@ ws_product_repos() { # <wsdir> <product> - an implicit product is its own repo
   printf '%s\n' "$2"
 }
 
-ws_product_of_repo() { # <wsdir> <repo> - its product, else the repo itself
-  _yqr -r --arg n "$2" '.products // []
-    | map(select((.repos // []) | index($n)))[0].name // $n | tostring' \
+# THE ONE RULE FOR WHICH PRODUCT OWNS A REPO, for every caller (mail routing, regroup, the
+# steward, forge, checkpoint, and the Rust gc and steward, which ask this function):
+#   - the first declared product that lists the repo;
+#   - else a declared product of the repo's name that lists no repos (it owns only that repo);
+#   - else, when no declared product has the repo's name, the repo itself (its implicit product);
+#   - else NOTHING: an undeclared repo named like a product that lists other repos belongs to no
+#     product. Prints nothing and succeeds; a caller that needs a product handles the empty answer.
+ws_product_of_repo() { # <wsdir> <repo> - its product, else the repo itself, else nothing
+  _yqr -r --arg n "$2" '(.products // []) as $ps
+    | ($ps | map(select((.repos // []) | index($n)))[0].name) as $d
+    | if $d != null then $d | tostring
+      elif ($ps | map(select(.name == $n))) == [] then $n
+      elif ($ps | map(select(.name == $n and ((.repos // []) | length) == 0))) != [] then $n
+      else empty end' \
     "$1/workspace.yaml"
 }
 
@@ -559,6 +573,7 @@ ws_repo_lane() { # <wsdir> <repo> -> the declared lane's name, or nothing
     | if type == "string" then . else "" end' "$1/workspace.yaml")"
   [ "$l" != orch ] && [[ "$l" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 0
   p="$(ws_product_of_repo "$1" "$2")"
+  [ -n "$p" ] || return 0
   [ "$(cel_alias_norm "$p/$l")" = "$p-$l" ] || return 0
   printf '%s' "$l"
 }
@@ -568,7 +583,8 @@ ws_repo_pr_owner() { # <wsdir> <repo> [default] -> the mailbox that owns <repo>'
   local lane product
   product="$(ws_product_of_repo "$1" "$2")"
   lane="$(ws_repo_lane "$1" "$2")"
-  if [ -n "$lane" ]; then printf '%s-%s' "$product" "$lane"
+  if [ -z "$product" ]; then printf '%s' "${3:-root}"   # no product owns it: [default], else the owner
+  elif [ -n "$lane" ]; then printf '%s-%s' "$product" "$lane"
   elif [ -n "${3:-}" ]; then printf '%s' "$3"
   else printf '%s-orch' "$product"; fi
 }

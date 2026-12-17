@@ -1201,6 +1201,15 @@ test_old_forge_and_solo_names_run_pr_ci_repo_with_one_warning() {
     'cel forge pr create is now cel pr open (old name works until v0.7)' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A repo no product owns (a product of its name lists other repos) is changed by no product's
+# agent, not even the one of that name (b142).
+test_forge_agent_cannot_change_a_repo_no_product_owns() {
+  _fj_ws $'products:\n  - name: widget\n    repos: [web]'
+  local out
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#31 2>&1)" && { echo "closed a PR of a repo no product owns"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "widget belongs to no product" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A product's agent changes only its own product's repos, however the
 # workspace account authored the PR.
 test_forge_agent_changes_only_its_own_products_repos() {

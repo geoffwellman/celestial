@@ -352,6 +352,7 @@ _solo_resolve() { # <ref> <workspace-or-empty>
   ws_repo_names "$SOLO_WSDIR" | grep -qxF "$repo" \
     || die "cel pr: '$repo' is not a repo of workspace '$(ws_name "$SOLO_WSDIR")'"
   SOLO_PRODUCT="$(ws_product_of_repo "$SOLO_WSDIR" "$repo")"
+  [ -n "$SOLO_PRODUCT" ] || die "cel pr: '$repo' belongs to no product (workspace.yaml: a product of that name lists other repos)"
   [ "$(ws_build_mode "$SOLO_WSDIR" "$SOLO_PRODUCT")" = solo ] \
     || die "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
   SOLO_REPO="$repo"; SOLO_PR="$pr"
@@ -949,7 +950,7 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
          else c_ok "retired the Rex reviewer for $who${pane:+ (pane $pane)}; native evidence and checkout kept"; fi ;;
       4) : ;;
       3) c_warn "kept the reviewer for $who: ${reason:-protected} - \`cel gc\` retires it once it settles" ;;
-      *) owner="$(cel_alias_norm "$(ws_product_of_repo "$1" "$2" 2>/dev/null || printf '%s' "$2")-orch")"
+      *) owner="$(ws_repo_pr_owner "$1" "$2" 2>/dev/null || printf root)"
          c_warn "reviewer retirement for $who is incomplete: ${reason:-unknown} - \`cel gc\` retries it every tick and tells $owner if it keeps failing" ;;
     esac
   done
