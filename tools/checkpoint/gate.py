@@ -184,7 +184,7 @@ def _gate(records, now, rules):
         o, lab = outcomes.get(c["id"]) or {}, labels.get(c["id"])
         score = c.get("score")
         row = {"id": c["id"], "repo": c["repo"], "pr": c["pr"], "head": c["head"], "at": c["at"],
-               "rules": _str(c.get("rules")), "call": c["call"],
+               "rules": _str(c.get("rules")), "call": c["call"], "branch": _str(c.get("branch")),
                "score": score if type(score) in (int, float) else None, "floors": floors,
                "decided": "floor" if floors else "score", "outcome": o.get("outcome"), "happened": _str(o.get("happened")),
                "label": None, "by": None, "via": None, "labelled_at": None, "note": None, "result": None, "class": None,

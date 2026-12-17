@@ -65,3 +65,21 @@ test('a checkpoint folder that cannot be read makes every picture unknown, never
   const pulls = createPulls({ workspaces: async () => [broken], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null });
   assert.deepEqual(await pulls.visualsAt([{ ws: 'broken', product: 'widget', repo: 'widget', number: 12, branch: '', head }]), [null]);
 });
+
+test("a legacy call's branch is looked up once, kept in the state, and its .shots folder listed from then on", async () => {
+  const { ws, head } = fixture();
+  const state = join(mkdtempSync(join(tmpdir(), 'risk-branches-')), 'dash-pr-branches.json');
+  const item = { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: '', head };
+  let lookups = 0;
+  const branchOf = async () => { lookups += 1; return 'CEL-x'; };
+  const first = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, branchOf, stateFile: state });
+  await first.visualsAt([item]);
+  await first.settle();
+  const [listed] = await first.visualsAt([item]);
+  assert.ok(listed.some((v) => v.name === 'after.png'), 'the merged PR\'s shots folder is listed after the lookup');
+  const again = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, branchOf, stateFile: state });
+  const [kept] = await again.visualsAt([item]);
+  await again.settle();
+  assert.equal(lookups, 1, 'a kept branch is never looked up again');
+  assert.ok(kept.some((v) => v.name === 'after.png'));
+});

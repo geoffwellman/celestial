@@ -4158,3 +4158,19 @@ test_risk_a_path_several_signals_trip_on_is_one_touch_of_its_strongest_kind() {
   out="$(_ex_parse '{"explanation": "The change rewrites the ledger.", "touches": []}' "$row")" || { echo "the explanation was refused"; return 1; }
   assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["money: server/src/ledger.ts (bulk data changes; invoices and receipts)"]' || { echo "$out"; return 1; }
 }
+# The call names the PR's branch (the forge's head ref), so the dashboard finds the PR's .shots folder of a merged PR too.
+test_checkpoint_record_names_the_pr_branch() {
+  _ck_git_ws "tests/app.test.ts=it(\"app\", () => {});"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r .branch)" feature || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A recorded branch reaches the dashboard's feed: the page's rows carry it, so a merged PR's .shots folder needs no lookup.
+test_gate_page_carries_the_recorded_branch() {
+  local f out
+  f="$(mktemp)"
+  jq -nc '{kind: "call", id: "widget#7@h", repo: "widget", pr: 7, head: "h", at: "2026-11-01T10:00:00Z", call: "land", floors: [], branch: "feature"}' > "$f"
+  out="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" page --now 2026-11-02T00:00:00Z "$f" | jq -c '.[0].rows[0].branch')" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+  assert_eq "$out" '"feature"' || return 1
+}

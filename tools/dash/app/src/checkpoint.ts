@@ -38,6 +38,7 @@ export interface CallRecord {
   repo: string
   pr: number
   head: string
+  branch?: string | null
   at: string
   rules: string | null
   call: Call

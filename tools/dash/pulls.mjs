@@ -13,8 +13,8 @@
 // the local checkout, and only when a diffmedia record names it.
 import { execFile } from 'node:child_process';
 import { pipeline } from 'node:stream';
-import { closeSync, constants, createReadStream, fstatSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { store } from './store.mjs';
 
 // the largest visual served; a larger file is not a picture this screen shows
@@ -127,7 +127,50 @@ export const sendMedia = (req, res, got) => {
   body(0, size - 1);
 };
 
-export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf }) => {
+export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branchOf = null, stateFile = null }) => {
+  // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
+  // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
+  // only after BRANCH_RETRY_MS; at most LOOKUPS_PER_REFRESH start per visuals read, in the background, so a poll never waits.
+  const BRANCH_RETRY_MS = 3600e3;
+  const LOOKUPS_PER_REFRESH = 10;
+  const BRANCH_KEEP = 500;
+  let known = null;
+  const pending = new Map();
+  const loadKnown = () => {
+    if (known) return known;
+    known = new Map();
+    try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(stateFile, 'utf8')))) known.set(k, v); } catch { /* none kept yet */ }
+    return known;
+  };
+  const persistKnown = () => {
+    const newest = [...known].sort((a, b) => b[1].at - a[1].at).slice(0, BRANCH_KEEP);
+    try {
+      mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
+      const tmp = `${stateFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(newest)), { mode: 0o600 });
+      renameSync(tmp, stateFile);
+    } catch { /* the lookup is kept in memory for this run */ }
+  };
+  // the branch a visual's .shots folder is named by: from the call, else kept, else looked up in the background (budget per call)
+  const branchOfPr = (ws, repo, number, budget) => {
+    const k = keyOf(ws.name, repo, number);
+    const hit = loadKnown().get(k);
+    if (hit && (hit.branch || Date.now() - hit.at < BRANCH_RETRY_MS)) return hit.branch || '';
+    if (!branchOf || pending.has(k) || budget.left <= 0) return '';
+    budget.left -= 1;
+    const p = Promise.resolve()
+      .then(() => branchOf(ws, repo, number))
+      .catch(() => '')
+      .then((branch) => {
+        known.set(k, { branch: typeof branch === 'string' ? branch : '', at: Date.now() });
+        persistKnown();
+      })
+      .finally(() => pending.delete(k));
+    pending.set(k, p);
+    return '';
+  };
+  // the lookups started and not yet kept: a test waits on them, the dashboard never does
+  const settle = () => Promise.allSettled([...pending.values()]);
   // THE CHECKPOINT RECORDS of one workspace, read once per RECORDS_TTL and shared by the feed and the visuals: the
   // explanation and diffmedia lines (the latest line per id winning), and the diffmedia named set a git picture must be
   // in. A file that cannot be read makes the workspace's records unknown (`failed`), and the rest still answer.
@@ -360,13 +403,14 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf }) => 
   // the visuals of PRs at the heads named by risk cards: each item { ws, product, repo, number, branch, head } gets the list
   // the Pull requests screen shows for that PR at that head; each workspace's checkpoint records are read once per call
   const visualsAt = async (items) => {
+    const budget = { left: LOOKUPS_PER_REFRESH };
     const byName = new Map((await workspaces()).map((w) => [w.name, w]));
     return items.map((it) => {
       const ws = byName.get(it.ws);
       if (!ws || !it.head || recordsOf(ws).failed) return null;
       const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
-      return visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || '' }, dm);
+      return visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || branchOfPr(ws, it.repo, it.number, budget) }, dm);
     });
   };
-  return { feed, media, visualsAt };
+  return { feed, media, visualsAt, settle };
 };
