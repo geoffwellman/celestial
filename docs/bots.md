@@ -21,7 +21,7 @@ or `$CEL_BOTS_DIR`). `cel bot validate` checks it and names each bad field.
 id: housekeeper               # the file is housekeeper.yaml
 about: one line
 enabled: false                # only the owner turns it on
-scope: {kind: box}            # box | workspace | product (a product bot also names its product)
+scope: {kind: box, workspace: alpha}         # box | workspace | product (a product bot also names its product)
 watches: {repos: [all]}       # repos, products, urls - at least one
 run: {mode: heartbeat, every_minutes: 60}
                               # scheduled: {mode: scheduled, cron: "0 7 * * *"}
@@ -43,17 +43,21 @@ Enforced by `tools/bots/guard.mjs`, which is all a session is handed:
 
 - `read`: read the repos it watches; write its own report page or one card.
 - `propose`: also add **proposed** backlog items, to its own product, through the lead's route.
-- `pr`: also commit to a branch of its product's repos and open a PR from it. The PR goes through that product's review and landing.
+- `pr`: also commit to a branch of its product's repos and open a PR from it. Writing and opening PRs are limited to the repos of the bot's own product (what the launch gives as `product_repos`), whatever it watches; with none given, a bot writes nowhere. `watches` is for reading only. The PR goes through that product's review and landing.
 - No bot lands, merges, approves, ranks or edits a backlog.
 - Nothing outside the box unless the owner listed that exact `verb:target` in `outside`.
 
 ## A round
 
 A fresh session each time, with the bot's own `MEMORY.md`, billing its
-workspace's account pool. It stops at its per-run cap. Past its daily cap it
+workspace's account pool. Every bot names that workspace in `scope.workspace`
+(a box bot too): billing is always to a workspace's own pool. The daily cap is
+counted per UTC day and resets at 00:00 UTC. It stops at its per-run cap. Past its daily cap it
 runs no more that day and says so once. The owner's stop holds against every
 way of running, a run by hand included. A bot reports only when what it found
-changed since its last report.
+changed since its last report; when its findings clear, the report says
+"nothing to report". A bot whose state file cannot be read does not run (and
+the file is left as it is), so a damaged file never clears the owner's stop.
 
 ## Templates
 
@@ -63,4 +67,4 @@ content-pipeline and housekeeper. All ship off, read-only and with a small cap.
 
 The housekeeper runs every hour, reads every repo, and reports to one page only
 when its list changes: PRs with no change for more than 2 days, branches with no
-commit for 14 days, main CI red, and owner cards older than 2 days.
+commit for more than 14 days, main CI red, and owner cards older than 2 days.

@@ -2,12 +2,15 @@
 id: research
 about: Looks for news, releases and advisories that touch what the products use.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {repos: [all]}
 run: {mode: scheduled, cron: "0 7 * * 1"}
 may: read
 cap: {per_run_usd: 0.50, per_day_usd: 1.00}
 results: {to: report}
+# Only what the owner already put in the repos: it has no outside access (`outside: []`),
+# so "what has changed in the world" is what its own model knows; it cannot browse.
+# Add exact `outside` entries (http-get:<address>) for the sources it should read.
 instructions: |
   Read each repo's dependency and tool list. Say what has changed in the world
   that matters to it: new major releases, ends of support, known problems.

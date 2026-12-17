@@ -4,7 +4,7 @@
 id: housekeeper
 about: Hourly look at every repo for idle PRs, stale branches, red main and old cards.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {repos: [all]}
 run: {mode: heartbeat, every_minutes: 60}
 may: read

@@ -2,7 +2,7 @@
 id: pr-cleanup
 about: Lists PRs that are stuck, behind, conflicting or abandoned, and why.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {repos: [all]}
 run: {mode: triggered, on: [pr_updated, main_ci_failed]}
 may: read

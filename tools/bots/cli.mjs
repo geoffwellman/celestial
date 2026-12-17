@@ -45,10 +45,12 @@ if (verb === 'validate') {
   }
   process.exit(rows.some((r) => r.bad.length) ? 1 : 0);
 } else if (verb === 'templates' || verb === 'list') {
-  const rows = check(yamls(verb === 'templates' ? TEMPLATES : BOTS)).filter((r) => r.bot);
+  // every file is a row: one that cannot be read, or has no usable id, shows by file name
+  const rows = check(yamls(verb === 'templates' ? TEMPLATES : BOTS));
+  const usable = (r) => r.bot && typeof r.bot === 'object' && typeof r.bot.id === 'string';
   const how = (b) => (b.run ? (b.run.mode === 'scheduled' ? `cron ${b.run.cron}` : b.run.mode === 'heartbeat' ? `every ${b.run.every_minutes} min` : `on ${(b.run.on || []).join(', ')}`) : '?');
-  if (json) say(JSON.stringify(rows.map((r) => ({ id: r.bot.id, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, cap: r.bot.cap, valid: !r.bad.length }))));
-  else for (const r of rows) say(`${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}`);
+  if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, cap: r.bot.cap, valid: !r.bad.length }))));
+  else for (const r of rows) say(!usable(r) ? `${basename(r.file).padEnd(18)} (invalid: cel bot validate ${r.file})` : `${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}`);
 } else {
   process.stderr.write('usage: cel bot validate [<file>...] [--templates] [--json] | cel bot templates | cel bot list   (each [--json])\n');
   process.exit(2);

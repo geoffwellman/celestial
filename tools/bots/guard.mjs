@@ -26,6 +26,9 @@ const watchesRepo = (bot, repo) => {
   const own = bot.product_repos || [];
   return repos.includes('all') || repos.includes(repo) || own.includes(repo);
 };
+// writing is narrower than watching: only the repos of the bot's own product,
+// as the launch fills them in. With none named, nothing is writable.
+const ownsRepo = (bot, repo) => Array.isArray(bot.product_repos) && bot.product_repos.includes(repo);
 
 export const authorize = (bot, action) => {
   const k = action && action.kind;
@@ -35,13 +38,13 @@ export const authorize = (bot, action) => {
       return watchesRepo(bot, action.repo) ? ok() : no(`${action.repo} is not one of the repos this bot watches`);
     case 'repo.write': {
       if (bot.may !== 'pr') return no(`this bot may only ${bot.may === 'propose' ? 'read and propose items' : 'read and report'}: it cannot write to a repo`);
-      if (!watchesRepo(bot, action.repo)) return no(`${action.repo} is not one of this bot's product's repos`);
+      if (!ownsRepo(bot, action.repo)) return no(`${action.repo} is not one of this bot's product's repos`);
       if (!action.branch || action.branch === action.default_branch) return no('a bot writes to a branch of its own, never to the default branch');
       return ok();
     }
     case 'pr.open': {
       if (bot.may !== 'pr') return no(`this bot may only ${bot.may === 'propose' ? 'read and propose items' : 'read and report'}: it cannot open a PR`);
-      if (!watchesRepo(bot, action.repo)) return no(`${action.repo} is not one of this bot's product's repos`);
+      if (!ownsRepo(bot, action.repo)) return no(`${action.repo} is not one of this bot's product's repos`);
       if (!action.branch || action.branch === action.base) return no('a PR comes from a branch of its own, not from the branch it is to join');
       return ok();
     }

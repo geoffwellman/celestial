@@ -2,7 +2,7 @@
 id: security
 about: Reads each repo for leaked secrets, risky changes and vulnerable dependencies.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {repos: [all]}
 run: {mode: scheduled, cron: "0 3 * * *"}
 may: read

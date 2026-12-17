@@ -2,7 +2,7 @@
 id: docs
 about: Reads each repo's docs against its code and lists what has drifted.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {repos: [all]}
 run: {mode: scheduled, cron: "0 6 * * 1"}
 may: read

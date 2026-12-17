@@ -3,13 +3,15 @@
 id: live-app-tester
 about: Visits the app's address every 30 minutes as a user would, and reports when something breaks.
 enabled: false
-scope: {kind: box}
+scope: {kind: box, workspace: my-workspace}   # the workspace whose account pool this bot bills; change it
 watches: {urls: ["https://app.example.invalid/"]}
 run: {mode: heartbeat, every_minutes: 30}
 may: read
 outside: ["http-get:https://app.example.invalid/"]
 cap: {per_run_usd: 0.20, per_day_usd: 2.00}
 results: {to: card}
+# `outside` allows exact addresses only, so as shipped it can fetch one page. To let it
+# walk more pages, list each page's exact address (http-get:<address>) in `outside`.
 instructions: |
   Open the app at the address you watch, as a new visitor would, and walk its
   main pages. Say what is broken, slow or wrong. Read only: do not sign up, pay,

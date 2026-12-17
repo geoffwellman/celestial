@@ -30,6 +30,10 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
     return row;
   };
 
+  // a state file that cannot be read may hold the owner's stop: no round runs
+  // on it and nothing is written over it
+  try { store.state(); } catch (e) { return { at, trigger, outcome: 'failed', spent: 0, said: `state unreadable: ${e.message}` }; }
+
   // the owner's stop holds against every way of running, a run by hand included
   if (store.state().stopped) return rec({ outcome: 'stopped', said: 'the owner stopped this bot' });
   if (trigger !== 'manual' && bot.enabled !== true) return rec({ outcome: 'off', said: 'this bot is turned off' });
@@ -63,7 +67,7 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
     const runCap = Math.round(Math.min(bot.cap.per_run_usd, daily - spentToday) * 1e6) / 1e6;
     const spec = {
       bot: bot.id, fresh: true, instructions: bot.instructions || '', memoryPath: store.memoryPath, memory: store.memory(),
-      pool: (bot.scope && bot.scope.workspace) || 'box', model: bot.model || 'cheapest', maxUsd: runCap,
+      pool: bot.scope.workspace, model: bot.model || 'cheapest', maxUsd: runCap,
       watches: bot.watches, grants: grantsOf(bot), facts,
       guard: (action) => authorize(bot, action),
     };
@@ -93,7 +97,7 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
     const findings = facts || (out && out.findings) || [];
     const fp = fingerprintOf(findings);
     if (fp === store.state().fingerprint) return rec({ outcome: 'unchanged', spent, findings: findings.length });
-    const text = (out && out.report) || findings.map((f) => `- ${f.text || f.id}`).join('\n');
+    const text = (out && out.report) || findings.map((f) => `- ${f.text || f.id}`).join('\n') || 'nothing to report';
     const sent = await deliver({ bot, text, findings, sinks, at });
     if (sent.refused) return rec({ outcome: 'refused', spent, said: sent.refused });
     store.update((s) => { s.fingerprint = fp; });

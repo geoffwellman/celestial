@@ -2,11 +2,11 @@
 // the housekeeper over fixture repos, and the templates that ship.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { validateBot } from '../tools/bots/config.mjs';
 import { authorize } from '../tools/bots/guard.mjs';
 import { openStore } from '../tools/bots/store.mjs';
@@ -15,7 +15,7 @@ import { housekeeperCheck } from '../tools/bots/housekeeper.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const base = {
-  id: 'widget-watch', about: 'a stand-in', enabled: true, scope: { kind: 'box' }, watches: { repos: ['all'] },
+  id: 'widget-watch', about: 'a stand-in', enabled: true, scope: { kind: 'box', workspace: 'alpha' }, watches: { repos: ['all'] },
   run: { mode: 'heartbeat', every_minutes: 30 }, may: 'read', cap: { per_run_usd: 0.1, per_day_usd: 0.3 },
   results: { to: 'report' }, instructions: 'look',
 };
@@ -48,7 +48,7 @@ test('a1 other bad fields are each named', () => {
   assert.deepEqual(fields({ ...base, run: { mode: 'sometimes' } }), ['run.mode']);
   assert.deepEqual(fields({ ...base, scope: { kind: 'product', workspace: 'w' } }), ['scope.product']);
   assert.deepEqual(fields({ ...base, scope: { kind: 'workspace' } }), ['scope.workspace']);
-  assert.deepEqual(fields({ ...base, scope: { kind: 'planet' } }), ['scope.kind']);
+  assert.deepEqual(fields({ ...base, scope: { kind: 'planet', workspace: 'w' } }), ['scope.kind']);
   assert.deepEqual(fields({ ...base, watches: {} }), ['watches']);
   assert.deepEqual(fields({ ...base, watches: { urls: ['ftp://x.invalid'] } }), ['watches.urls']);
   assert.deepEqual(fields({ ...base, may: 'everything' }), ['may']);
@@ -74,12 +74,12 @@ test('a1 cel bot validate refuses a bad file with its field named, and passes a 
   assert.match(bad.stdout, /run\.every_minutes: required/);
 });
 
-// ---- a6, a7: the templates ----
+// ---- the templates ----
 const templates = () => readdirSync(join(root, 'templates/bots')).filter((f) => f.endsWith('.yaml')).map((f) => {
   const bot = JSON.parse(execFileSync('yq', ['-c', '.', join(root, 'templates/bots', f)], { encoding: 'utf8' }));
   return { f, bot };
 });
-test('a6 one disabled template per kind, each valid, each with least permission and a small cap', () => {
+test('templates: one disabled template per kind, each valid, each with least permission and a small cap', () => {
   const t = templates();
   assert.deepEqual(t.map((x) => x.bot.id).sort(), ['content-pipeline', 'docs', 'housekeeper', 'live-app-tester', 'pr-cleanup', 'research', 'security']);
   for (const { f, bot } of t) {
@@ -95,12 +95,12 @@ test('a6 one disabled template per kind, each valid, each with least permission 
   assert.deepEqual(content.outside, []);
   assert.equal(authorize(content, { kind: 'outside', verb: 'post', target: 'https://blog.example.invalid/x' }).allow, false);
 });
-test('a7 the housekeeper template: hourly, read-only, cheapest model, $0.05 a run, $0.50 a day, one report page', () => {
+test('templates: the housekeeper template: hourly, read-only, cheapest model, $0.05 a run, $0.50 a day, one report page', () => {
   const h = templates().find((x) => x.bot.id === 'housekeeper').bot;
   assert.deepEqual([h.run.mode, h.run.every_minutes, h.may, h.model, h.cap.per_run_usd, h.cap.per_day_usd, h.results.to, h.scope.kind, h.watches.repos], ['heartbeat', 60, 'read', 'cheapest', 0.05, 0.5, 'report', 'box', ['all']]);
 });
 
-// ---- a7: the housekeeper over fixture repos ----
+// ---- the housekeeper over fixture repos ----
 const NOW = Date.parse('2026-12-17T12:00:00Z');
 const ago = (d) => new Date(NOW - d * 86400000).toISOString();
 const fixture = () => {
@@ -117,17 +117,17 @@ const fixture = () => {
     cards: async () => [{ id: 'c1', title: 'pick a name', createdAt: ago(5) }, { id: 'c2', title: 'new card', createdAt: ago(1) }],
   };
 };
-test('a7 the housekeeper finds idle PRs, stale branches, red main and old cards - and nothing else', async () => {
+test('housekeeper: the housekeeper finds idle PRs, stale branches, red main and old cards - and nothing else', async () => {
   const got = await housekeeperCheck({ readers: fixture(), now: () => NOW })();
   assert.deepEqual(got.map((f) => f.id), [
     'branch-stale:alpha/widget:dead-end', 'branch-stale:beta/gadget:gone', 'card-old:c1', 'main-red:beta/gadget', 'pr-idle:alpha/widget#1',
   ]);
-  assert.match(got.find((f) => f.id === 'pr-idle:alpha/widget#1').text, /no change for 3 days/);
+  assert.match(got.find((f) => f.id === 'pr-idle:alpha/widget#1').text, /no change for over 3 days/);
 });
 
-// ---- a2, a4: a round with a fake runtime and a fake gateway ----
+// ---- a round with a fake runtime and a fake gateway ----
 const rig = (over = {}) => {
-  const store = openStore(tmp(), 'widget-watch');
+  const store = over.store || openStore(tmp(), 'widget-watch');
   const specs = []; const spend = new Map(); const reports = []; const notices = []; let n = 0;
   const runtime = {
     start: async (spec) => {
@@ -141,7 +141,7 @@ const rig = (over = {}) => {
   const sinks = { report: async (_b, text, at) => { reports.push(text); return `page:${at}`; }, notice: async (_b, t) => { notices.push(t); }, card: async (_b, t) => { reports.push(t); return 'card:1'; }, propose: async (_b, items) => { reports.push(items); return 'items:1'; } };
   return { store, specs, spend, reports, notices, runtime, gateway, sinks, args: (bot, extra = {}) => ({ bot, store, runtime, gateway, sinks, pollMs: 1, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 2))), ...extra }) };
 };
-test('a2 each round is a fresh session with the bot\'s memory file, billing its workspace pool', async () => {
+test('round: each round is a fresh session with the bot\'s memory file, billing its workspace pool', async () => {
   const r = rig();
   const bot = { ...base, scope: { kind: 'workspace', workspace: 'alpha' }, instructions: 'look at things' };
   await runBot({ ...r.args(bot), now: () => NOW });
@@ -154,7 +154,7 @@ test('a2 each round is a fresh session with the bot\'s memory file, billing its 
   assert.match(readFileSync(r.store.memoryPath, 'utf8'), /memory/);
   assert.equal(r.specs[0].instructions, 'look at things');
 });
-test('a2 a round stops when it reaches its per-run cap', async () => {
+test('round: a round stops when it reaches its per-run cap', async () => {
   const r = rig({ script: (id, _s, spend) => async () => { spend.set(id, 0.04); await new Promise((res) => setTimeout(res, 5)); spend.set(id, 0.12); await new Promise((res) => setTimeout(res, 500)); return { report: 'late' }; } });
   const bot = { ...base, cap: { per_run_usd: 0.1, per_day_usd: 0.3 } };
   const row = await runBot({ ...r.args(bot), now: () => NOW });
@@ -163,7 +163,7 @@ test('a2 a round stops when it reaches its per-run cap', async () => {
   assert.equal(r.reports.length, 0);
   assert.equal(r.specs[0].maxUsd, 0.1);
 });
-test('a2 a bot past its daily cap runs no more that day and says so once', async () => {
+test('round: a bot past its daily cap runs no more that day and says so once', async () => {
   const r = rig({ script: (id, _s, spend) => async () => { spend.set(id, 0.09); return { findings: [{ id: `f${id}`, text: 'x' }] }; } });
   const bot = { ...base, cap: { per_run_usd: 0.1, per_day_usd: 0.2 } };
   const rows = [];
@@ -179,7 +179,7 @@ test('a2 a bot past its daily cap runs no more that day and says so once', async
   const next = await runBot({ ...r.args(bot), now: () => NOW + 86400000 });
   assert.equal(next.outcome, 'reported');
 });
-test('a2 the owner\'s stop holds: before a round, in the middle of one, and against a run by hand', async () => {
+test('round: the owner\'s stop holds: before a round, in the middle of one, and against a run by hand', async () => {
   const r = rig({ script: () => async () => { await new Promise((res) => setTimeout(res, 300)); return { report: 'x' }; } });
   const mid = runBot({ ...r.args(base), now: () => NOW });
   await new Promise((res) => setTimeout(res, 20));
@@ -189,13 +189,13 @@ test('a2 the owner\'s stop holds: before a round, in the middle of one, and agai
   assert.equal((await runBot({ ...r.args(base), trigger: 'manual' })).outcome, 'stopped');
   assert.equal(r.specs.length, 1);
 });
-test('a2 a bot that is off is not run by its schedule, but can be run once by hand', async () => {
+test('round: a bot that is off is not run by its schedule, but can be run once by hand', async () => {
   const r = rig();
   const off = { ...base, enabled: false };
   assert.equal((await runBot({ ...r.args(off), trigger: 'schedule' })).outcome, 'off');
   assert.equal((await runBot({ ...r.args(off), trigger: 'manual' })).outcome, 'reported');
 });
-test('a2 a heartbeat starts the next round only after the last one ends, and not after a stop', async () => {
+test('round: a heartbeat starts the next round only after the last one ends, and not after a stop', async () => {
   const r = rig();
   const log = [];
   let live = 0; let overlap = false;
@@ -205,7 +205,7 @@ test('a2 a heartbeat starts the next round only after the last one ends, and not
   assert.deepEqual(log.slice(0, 4), ['start', 'end', 'wait 1800000', 'start']);
   assert.equal(rounds, 3);
 });
-test('a4 an unchanged run says nothing; a changed run reports once', async () => {
+test('report on change: an unchanged run says nothing; a changed run reports once', async () => {
   let facts = [{ id: 'a', text: 'A is wrong' }];
   const r = rig();
   const bot = { ...base, check: 'housekeeper' };
@@ -224,7 +224,7 @@ test('a4 an unchanged run says nothing; a changed run reports once', async () =>
   assert.equal((await go(5)).outcome, 'reported', 'all clear is a change too');
   assert.equal((await go(6)).outcome, 'unchanged');
 });
-test('a4 results go where the bot says: a report page, proposed items, or one card', async () => {
+test('report on change: results go where the bot says: a report page, proposed items, or one card', async () => {
   const items = [{ id: 'i1', text: 'fix one' }, { id: 'i2', text: 'fix two' }];
   const checks = { housekeeper: async () => items };
   const r1 = rig(); const row1 = await runBot({ ...r1.args({ ...base, check: 'housekeeper' }), checks, now: () => NOW });
@@ -242,7 +242,7 @@ test('a4 results go where the bot says: a report page, proposed items, or one ca
 const product = { ...base, scope: { kind: 'product', workspace: 'alpha', product: 'widget' }, watches: { repos: ['widget'] } };
 const readOnly = { ...product, may: 'read' };
 const proposer = { ...product, may: 'propose', results: { to: 'backlog' } };
-const opener = { ...product, may: 'pr' };
+const opener = { ...product, may: 'pr', product_repos: ['widget'] };
 const w = { kind: 'repo.write', repo: 'widget', branch: 'bot/x', default_branch: 'main' };
 const pr = { kind: 'pr.open', repo: 'widget', branch: 'bot/x', base: 'main' };
 const prop = { kind: 'backlog.propose', product: 'widget', route: 'lead', status: 'proposed' };
@@ -282,4 +282,82 @@ test('a3 the launch hands the session only the guard: a read-only session\'s wri
   await runBot({ ...r.args(readOnly), now: () => NOW });
   assert.deepEqual(verdicts, [false, false, false]);
   assert.deepEqual(r.specs[0].grants, ['repo.read', 'report.write']);
+});
+
+// ---- review fixes ----
+test('a3 a product bot that watches "all" writes and opens PRs only in its own product\'s repos, and fails closed with none named', () => {
+  const wide = { ...opener, watches: { repos: ['all'] }, product_repos: ['widget'] };
+  const { product_repos: _launch, ...declared } = wide;
+  assert.deepEqual(validateBot(declared), []);
+  assert.equal(authorize(wide, { ...w, repo: 'gadget' }).allow, false);
+  assert.equal(authorize(wide, { ...pr, repo: 'celestial' }).allow, false);
+  assert.equal(authorize(wide, w).allow, true);
+  assert.equal(authorize(wide, pr).allow, true);
+  // reading follows watches
+  assert.equal(authorize(wide, { kind: 'repo.read', repo: 'gadget' }).allow, true);
+  const none = { ...wide, product_repos: undefined };
+  assert.equal(authorize(none, w).allow, false);
+  assert.equal(authorize(none, pr).allow, false);
+  assert.equal(authorize({ ...wide, product_repos: [] }, w).allow, false);
+  // a repo only watched by name is read, not written
+  assert.equal(authorize({ ...opener, product_repos: ['widget'], watches: { repos: ['widget', 'gadget'] } }, { ...w, repo: 'gadget' }).allow, false);
+});
+test('round: an unreadable state file is not a cleared stop: the round fails and the file is left as it was', async () => {
+  const r = rig();
+  r.store.stop(true);
+  const file = join(r.store.dir, 'state.json');
+  writeFileSync(file, readFileSync(file, 'utf8').slice(0, 5));
+  const torn = readFileSync(file, 'utf8');
+  const row = await runBot({ ...r.args(base), trigger: 'scheduled', now: () => NOW });
+  assert.equal(row.outcome, 'failed');
+  assert.match(row.said, /state unreadable/);
+  assert.equal(r.specs.length, 0);
+  assert.equal(readFileSync(file, 'utf8'), torn);
+  assert.throws(() => r.store.stop(false), /unreadable/);
+  assert.equal(readFileSync(file, 'utf8'), torn);
+});
+test('round: two writers at once both land their spend', async () => {
+  const dir = tmp();
+  const script = `import { openStore } from '${join(root, 'tools/bots/store.mjs')}'; const s = openStore(process.argv[1], 'b'); for (let i = 0; i < 40; i++) s.update((x) => { x.days.d = { spent: (x.days.d ? x.days.d.spent : 0) + 1 }; });`;
+  const run = () => new Promise((res) => spawn(process.execPath, ['--input-type=module', '-e', script, dir]).on('close', res));
+  await Promise.all([run(), run(), run()]);
+  assert.equal(openStore(dir, 'b').state().days.d.spent, 120);
+});
+test('cel bot list shows a file with no usable id as its name and (invalid), and the rest still list', () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'good.yaml'), 'id: good\nabout: x\nenabled: false\nscope: {kind: box, workspace: alpha}\nwatches: {repos: [all]}\nrun: {mode: heartbeat, every_minutes: 5}\nmay: read\ncap: {per_run_usd: 0.1, per_day_usd: 0.2}\nresults: {to: report}\ninstructions: look\n');
+  writeFileSync(join(dir, 'noid.yaml'), 'about: no id here\n');
+  writeFileSync(join(dir, 'numid.yaml'), 'id: 5\n');
+  writeFileSync(join(dir, 'broken.yaml'), 'a: [unclosed\n');
+  const run = (...a) => spawnSync(process.execPath, [join(root, 'tools/bots/cli.mjs'), 'list', ...a], { encoding: 'utf8', env: { ...process.env, CEL_BOTS_DIR: dir } });
+  const p = run();
+  assert.equal(p.status, 0, p.stderr);
+  assert.match(p.stdout, /^good /m);
+  for (const f of ['noid.yaml', 'numid.yaml', 'broken.yaml']) assert.match(p.stdout, new RegExp(`${f}.*\\(invalid`));
+  const j = JSON.parse(run('--json').stdout);
+  assert.deepEqual(j.map((x) => [x.file ? basename(x.file) : x.id, x.valid]).sort(), [['broken.yaml', false], ['good.yaml', true], ['noid.yaml', false], ['numid.yaml', false]]);
+});
+test('housekeeper: a PR idle 2.9 days is over 2 days; 2 days exactly is not; the text floors', async () => {
+  const f = fixture();
+  const prs = f.openPrs;
+  f.openPrs = async (r) => (r.repo === 'widget' ? [{ number: 7, title: 'x', updatedAt: ago(2.9), branch: 'a' }, { number: 8, title: 'y', updatedAt: ago(2), branch: 'b' }] : prs(r));
+  const got = await housekeeperCheck({ readers: f, now: () => NOW })();
+  const x = got.find((g) => g.id === 'pr-idle:alpha/widget#7');
+  assert.ok(x); assert.match(x.text, /over 2 days/);
+  assert.ok(!got.find((g) => g.id === 'pr-idle:alpha/widget#8'));
+  const stale = { ...f, branches: async () => [{ name: 'old', lastCommitAt: ago(14.5) }, { name: 'edge', lastCommitAt: ago(14) }] };
+  const b = await housekeeperCheck({ readers: stale, now: () => NOW })();
+  assert.ok(b.find((g) => g.id.endsWith(':old')) && !b.find((g) => g.id.endsWith(':edge')));
+});
+test('a bot with no workspace to bill is refused, a box bot included', () => {
+  assert.deepEqual(fields({ ...base, scope: { kind: 'box' } }), ['scope.workspace']);
+  for (const { bot } of templates()) assert.ok(bot.scope.workspace, bot.id);
+});
+test('round: when the findings clear, the report says so', async () => {
+  const r = rig({ script: () => async () => ({ findings: [{ id: 'a', text: 'a' }] }) });
+  await runBot({ ...r.args(base), now: () => NOW });
+  const r2 = rig({ store: r.store, script: () => async () => ({ findings: [] }) });
+  const row = await runBot({ ...r2.args(base), now: () => NOW });
+  assert.equal(row.outcome, 'reported');
+  assert.equal(r2.reports.at(-1), 'nothing to report');
 });

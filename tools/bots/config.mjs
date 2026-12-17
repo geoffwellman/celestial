@@ -56,15 +56,13 @@ export const validateBot = (bot) => {
 
   // scope
   const sc = bot.scope;
-  if (!isObj(sc)) no('scope', 'required: {kind: box} or {kind: workspace, workspace: <name>} or {kind: product, workspace: <name>, product: <name>}');
+  if (!isObj(sc)) no('scope', 'required: {kind: box, workspace: <name>} or {kind: workspace, workspace: <name>} or {kind: product, workspace: <name>, product: <name>}');
   else {
     if (!KINDS.includes(sc.kind)) no('scope.kind', `one of ${KINDS.join(', ')}`);
     for (const k of Object.keys(sc)) if (!['kind', 'workspace', 'product'].includes(k)) no(`scope.${k}`, 'not a scope field');
-    if (sc.kind === 'workspace' || sc.kind === 'product') {
-      if (!isStr(sc.workspace) || !NAME.test(sc.workspace)) no('scope.workspace', `required for a ${sc.kind} bot: the workspace it bills`);
-    } else if (sc.kind === 'box' && sc.workspace !== undefined && !(isStr(sc.workspace) && NAME.test(sc.workspace))) {
-      no('scope.workspace', 'a workspace name, or leave it out');
-    }
+    // billing is strictly to a workspace's own pool, so every bot names one -
+    // a box bot too (the workspace it bills)
+    if (!isStr(sc.workspace) || !NAME.test(sc.workspace)) no('scope.workspace', `required: the workspace whose account pool this ${KINDS.includes(sc.kind) ? sc.kind : ''} bot bills`.replace('  ', ' '));
     if (sc.kind === 'product' && (!isStr(sc.product) || !NAME.test(sc.product))) no('scope.product', 'required for a product bot: the product');
     if (sc.kind !== 'product' && sc.product !== undefined) no('scope.product', 'only a product bot has one');
   }

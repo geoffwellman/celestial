@@ -12,7 +12,9 @@
 //   readers.cards()          -> [{ id, title, createdAt }]  the owner's open cards
 export const DEFAULTS = { idle_pr_days: 2, stale_branch_days: 14, card_days: 2 };
 const DAY = 86400000;
-const days = (from, now) => Math.floor((now - Date.parse(from)) / DAY);
+// over N days is compared in milliseconds; only the words floor
+const age = (from, now) => now - Date.parse(from);
+const whole = (ms) => Math.floor(ms / DAY);
 
 export const housekeeperCheck = ({ readers, params = {}, now = () => Date.now() }) => async () => {
   const p = { ...DEFAULTS, ...params };
@@ -23,21 +25,21 @@ export const housekeeperCheck = ({ readers, params = {}, now = () => Date.now() 
     const prs = await readers.openPrs(r);
     for (const pr of prs) {
       if (pr.draft || !pr.updatedAt) continue;
-      const d = days(pr.updatedAt, t);
-      if (d > p.idle_pr_days) out.push({ id: `pr-idle:${name}#${pr.number}`, text: `${name}#${pr.number} "${pr.title}" has had no change for ${d} days` });
+      const ms = age(pr.updatedAt, t);
+      if (ms > p.idle_pr_days * DAY) out.push({ id: `pr-idle:${name}#${pr.number}`, text: `${name}#${pr.number} "${pr.title}" has had no change for over ${whole(ms)} days` });
     }
     const withPr = new Set(prs.map((x) => x.branch).filter(Boolean));
     for (const b of await readers.branches(r)) {
       if (b.name === r.default_branch || withPr.has(b.name) || !b.lastCommitAt) continue;
-      const d = days(b.lastCommitAt, t);
-      if (d > p.stale_branch_days) out.push({ id: `branch-stale:${name}:${b.name}`, text: `${name} branch ${b.name} has had no commit for ${d} days` });
+      const ms = age(b.lastCommitAt, t);
+      if (ms > p.stale_branch_days * DAY) out.push({ id: `branch-stale:${name}:${b.name}`, text: `${name} branch ${b.name} has had no commit for over ${whole(ms)} days` });
     }
     if ((await readers.mainCi(r)) === 'failing') out.push({ id: `main-red:${name}`, text: `${name} main has failing CI` });
   }
   for (const c of await readers.cards()) {
     if (!c.createdAt) continue;
-    const d = days(c.createdAt, t);
-    if (d > p.card_days) out.push({ id: `card-old:${c.id}`, text: `card "${c.title}" has waited ${d} days for you` });
+    const ms = age(c.createdAt, t);
+    if (ms > p.card_days * DAY) out.push({ id: `card-old:${c.id}`, text: `card "${c.title}" has waited over ${whole(ms)} days for you` });
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : 1));
 };
