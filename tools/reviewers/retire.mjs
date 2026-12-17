@@ -1303,10 +1303,10 @@ export async function retire(options) {
 //
 // A LOOKUP THAT CANNOT READ THE FOLDER IN FULL IS NOT "NOTHING IS CITED". preservedScan says
 // whether it read everything (complete) and why not; the callers that decide a removal (the
-// CLI below, which gc asks) keep EVERY checkout when it did not. A packet that is not ours to
-// read (wrong mode, not JSON) is passed over, as it always was; anything else that stops the
-// scan - the folder unsafe, too many packets, a listing or a read that fails, a packet that
-// is not an object - leaves it incomplete.
+// CLI below, which gc asks) keep EVERY checkout when it did not. A file that is not a packet
+// of ours (wrong mode, not JSON, JSON that is not an object) is read in full and cites
+// nothing, so it is passed over, as it always was; anything else that stops the scan - the
+// folder unsafe, too many packets, a listing or a read that fails - leaves it incomplete.
 //
 // The limit counts PACKETS (the prepared files), not entries: a settled packet is four or
 // five entries (.json, .retired.json, .exit.json, .settled.json, .files/), and the folder
@@ -1339,6 +1339,7 @@ export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
         if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours (wrong mode, too large, not JSON)
         throw error; // a read that failed
       }
+      if (packet === null || typeof packet !== 'object') continue; // read in full, and no packet of ours
       const r = packet.identity, checkout = packet.checkout?.path;
       if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && typeof checkout === 'string' && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) cited.add(checkout);
     }
