@@ -13,8 +13,11 @@ on:
 permissions:
   contents: read
 
+# One run per ref at a time, a newer push cancelling the older run - but the
+# nightly every-ref scan has a group of its own: it runs on main, often hours
+# after its cron, and a land on main cancelled it every day it ran.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: true
 
 # THE REQUIRED CHECK IS "Tests and publication hygiene" (branch protection
