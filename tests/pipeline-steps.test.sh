@@ -225,7 +225,12 @@ _ps_forge_stub || { _ps_down; return 1; }
 
   # the script: its command ran with exactly its pipeline's environment
   _until "[ -f '$R/steps/check.1/exit' ]" || { _ps_down; return 1; }
+  # the step ends on its own clock: the tick that started it may already have taken it in, so
+  # what the engine said is that tick's words and the next one's together
+  local said="$out"
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  out="$said
+$out"
   assert_contains "$out" "check returned its fields" || { echo "$out"; cat "$R/steps/check.1/stderr"; _ps_down; return 1; }
   grep -qx CHECK_LEVEL "$R/steps/check.1/env-names" || { cat "$R/steps/check.1/env-names"; _ps_down; return 1; }
   assert_eq "$(grep -vxE 'CEL_HANDOVER|CHECK_LEVEL|HOME|OLDPWD|PATH|PWD|SHLVL|_' "$R/steps/check.1/env-names")" "" || { _ps_down; return 1; }
@@ -534,7 +539,8 @@ test_pipeline_steps_a_shut_down_agent_whose_sandbox_is_kept_names_it() {
 # A STEP THAT HANDS OVER WITHOUT A FIELD IT DECLARES FAILS, naming it; the
 # run goes to the step's unmatched (park) and the owner gets one card, as
 # a limit's, and its product agent is told.
-test_pipeline_steps_a_missing_field_fails_the_step_and_parks_the_run_with_one_card() {
+_ps_missing_field_case() { # [hold: the starting tick is stopped until its step has ended]
+  local hold="${1:-}"
   rt_fixture_install || return 1
   WS="$(mktemp -d)"
   trap 'rm -rf "$WS"' EXIT
@@ -555,10 +561,27 @@ steps:
     run: 'true'
 YAML
 )" "$WS" || return 1
-  local out cards
-  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  local out first cards holder="" stopped=""
+  if [ -n "$hold" ]; then
+    # the window a loaded box opens by itself: the step has run and ended before the tick that
+    # started it has written that it did. This tick is stopped (SIGSTOP) the moment its step's
+    # folder is made, and let go a second after, by which time the step has ended; that same
+    # tick then collects it, as its pass goes round again.
+    (
+      until [ -d "$R/steps/check.1" ]; do sleep 0.001; done
+      for p in $(pgrep -f 'pipeline tick'); do [ "$(readlink "/proc/$p/cwd")" = "$WS" ] && kill -STOP "$p" && stopped="$stopped $p"; done
+      sleep 1
+      for p in $stopped; do kill -CONT "$p"; done
+    ) & holder=$!
+  fi
+  first="$(_ps_tick 2>&1)" || { echo "$first"; return 1; }
   _until "[ -f '$R/steps/check.1/exit' ]" || return 1
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  [ -z "$holder" ] || wait "$holder" 2>/dev/null
+  # The step ends on its own clock, so either tick may be the one that takes it in: what the
+  # engine said is the two ticks' words together (the second says nothing of what the first did).
+  out="$first
+$out"
   assert_contains "$out" "check failed: its handover does not fit: check returns report (text), and it is missing" || return 1
   assert_contains "$out" "moved check > park: check failed, and goes to its unmatched" || return 1
   assert_eq "$(_ps_events 'select(.event == "step_failed") | .reason')" '["its handover does not fit: check returns report (text), and it is missing"]' || return 1
@@ -583,6 +606,13 @@ YAML
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
   assert_contains "$out" "\"stop\": moved park > done" || return 1
   assert_eq "$(_ps_events 'select(.event == "decided") | [.by, .to, .via]')" '[["owner","done","shell"]]'
+}
+
+test_pipeline_steps_a_missing_field_fails_the_step_and_parks_the_run_with_one_card() {
+  _ps_missing_field_case
+}
+test_pipeline_steps_a_step_that_ends_before_its_starting_tick_has_written_its_start_is_taken_in_by_that_tick() {
+  _ps_missing_field_case hold
 }
 
 # A STEP'S KEY IS ITS AGENT'S ALONE: kept in a host-only folder, which the
