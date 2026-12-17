@@ -1445,7 +1445,9 @@ mod tests {
             )
             .unwrap();
         }
-        let Value::Obj(before) = read(&f) else { panic!() };
+        let Value::Obj(before) = read(&f) else {
+            panic!()
+        };
         assert_eq!(before.len(), 3);
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_to_string(&f).is_ok() {
@@ -1466,8 +1468,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let Value::Obj(after) = read(&f) else { panic!() };
-        assert_eq!(after.len(), 3, "an unreadable record was replaced by one note");
+        let Value::Obj(after) = read(&f) else {
+            panic!()
+        };
+        assert_eq!(
+            after.len(),
+            3,
+            "an unreadable record was replaced by one note"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
