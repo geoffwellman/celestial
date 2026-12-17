@@ -219,6 +219,9 @@ solo_pr_list_authors() { # <wsdir> <repo> -> one author a line
 # and, for a GitHub repo, _SOLO_OWNED_GH (gh's own fields, with the
 # reviewDecision, statusCheckRollup, reviews and createdAt the steward's
 # review sweep reads) - the same one gh call per author feeds both.
+# A list is handed to jq on its stdin, never as an argument: a GitHub PR row is
+# about 10 KB, and one argument over 128 KiB (some 14 PRs by one author) fails
+# with "Argument list too long", which hid the repo's PRs from the steward.
 # An author whose list cannot be read is skipped with a warning; the others
 # still count. Only when no list could be read is the repo unreadable
 # (status 1). A list is never what a land acts on: `cel pr land` re-reads
@@ -249,8 +252,9 @@ solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
         --json "$_FORGE_GH_PR_FIELDS,$_SOLO_GH_SWEEP_FIELDS" 2>/dev/null)"
     else
       one="$(_solo_forge forge_pr_list "$wsdir" "$repo" open --author "$a" --limit 50 2>/dev/null)"
-    fi && next="$(jq -c --argjson o "$one" 'if ($o | type) == "array" and all($o[]; (.number | type) == "number")
-        then . + $o else error("not a list of pull requests") end' <<<"$all" 2>/dev/null)" \
+    fi && next="$({ printf '%s\n' "$all"; printf '%s\n' "$one"; } | jq -cs '.[0] as $all | .[1] as $o
+        | if ($o | type) == "array" and all($o[]; (.number | type) == "number")
+          then $all + $o else error("not a list of pull requests") end' 2>/dev/null)" \
       || { c_warn "cel: could not list $repo's open PRs by $a - skipped this time; the other authors' still count" >&2; continue; }
     all="$next" read=1
   done

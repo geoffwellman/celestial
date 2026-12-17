@@ -41,3 +41,21 @@ test_job_readers_still_refuse_a_list_at_the_cap() {
   assert_contains "$(pipeline_job_issues "$T" bundle || true)" "or more open issues"
   rm -rf "$T"
 }
+
+# A read killed by its time limit leaves nothing behind (b162): the readers hold no temporary
+# file. The forge hangs, the reader is killed as a time limit kills it, and TMPDIR is empty.
+_pf_killed_leaves_nothing() { # <reader> <hanging forge function>
+  _pf_ws
+  mkdir -p "$T/tmp"
+  eval "$2() { sleep 3; printf '[]'; }"
+  ( export TMPDIR="$T/tmp"; "$1" "$T" bundle >/dev/null 2>&1 ) &
+  local pid=$!
+  sleep 0.7
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null || true
+  local left; left="$(ls -A "$T/tmp")"
+  [ -z "$left" ] || { echo "a killed $1 left behind: $left"; sleep 3; rm -rf "$T"; return 1; }
+  sleep 3; rm -rf "$T"
+}
+test_job_heads_killed_by_its_time_limit_leaves_no_file() { _pf_killed_leaves_nothing pipeline_job_heads forge_pr_list; }
+test_job_issues_killed_by_its_time_limit_leaves_no_file() { _pf_killed_leaves_nothing pipeline_job_issues forge_issue_list; }
