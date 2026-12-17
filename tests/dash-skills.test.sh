@@ -26,6 +26,7 @@ printf '%s\n' "$*" >> "$SKILLS_STATE/calls.log"
 [ "$1" = skills ] || { printf '[]'; exit 0; }
 shift
 # list and sets read their state when called, then answer after the slow delay, as a slow cel does
+case "$1" in audit) [ -f "$SKILLS_STATE/audit.json" ] && [ "$2" != --tick ] && cat "$SKILLS_STATE/audit.json" && exit 0 ;; esac
 case "$1" in list|sets) snap="$(cat "$SKILLS_STATE/$1.json")"; [ -f "$SKILLS_STATE/slow" ] && sleep "$(cat "$SKILLS_STATE/slow")"; printf '%s' "$snap"; exit 0 ;; esac
 verb="$1"; file=""; prev=""
 for a in "$@"; do [ "$prev" = --file ] && file="$a"; prev="$a"; done
@@ -203,7 +204,7 @@ test_every_skills_post_needs_the_csrf_token() {
     assert_eq "$(_sk_post "$verb" '{"name":"widget-review","path":"/x/widget-review/SKILL.md","rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}' -H 'x-cel-csrf: wrong-token-wrong-token-wrong-token')" "403"
   done
   assert_eq "$(_sk_post rm '{"rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}]}' -H "x-cel-csrf: $TOKEN" -H 'Host: evil.example')" "403"
-  assert_not_contains "$(_sk_calls | grep -v -e '^skills list --json$' -e '^skills sets --json$')" "skills " || return 1
+  assert_not_contains "$(_sk_calls | grep -v -e '^skills list --json$' -e '^skills sets --json$' -e '^skills audit --json$')" "skills " || return 1
   _sk_down
 }
 
@@ -319,5 +320,33 @@ test_a_read_running_when_a_change_lands_is_not_kept_or_saved() {
   curl -s -m 30 -o "$T/body" "http://127.0.0.1:$DASH_PORT/api/v2/skills"
   assert_eq "$(jq -r '.sets[0].workspaces_on | length' "$T/body")" "0" || { echo "the ask after the change showed the read from before it"; return 1; }
   assert_eq "$(jq -r '.feed.sets[0].workspaces_on | length' "$T/dash-state/dash-skills-feed.json")" "0" || { echo "the saved copy holds the list from before the change"; return 1; }
+  _sk_down
+}
+
+# b138: the feed carries cel's audit (what was read when, the unread, the cost, the card, the trash) without a
+# skill's path or text, and the server runs the monthly pass (`cel skills audit --tick`) as the owner's process.
+test_the_feed_carries_the_audit_and_the_server_runs_the_monthly_pass() {
+  CEL_DASH_SKILLS_TTL_MS=300 CEL_DASH_SKILLS_AUDIT_FIRST_MS=300 _sk_boot || return 1
+  cat >"$T/state/audit.json" <<'JSON'
+{"days":60,"at":"2026-12-17T09:00:00Z","reads":{"since":"2026-10-01T00:00:00Z","scanned_at":null,"covered_days":77,"logs":4},"count":2,"learned":4,
+ "cost":{"per_token_chars":4,"box":{"now":{"count":2,"tokens":5000},"after":{"count":1,"tokens":2000}},"agent":{"now":5200,"after":2100}},
+ "unread":[{"name":"old-draft","scope":"off","path":"/x/old-draft","last_read":null,"created":"2026-01-01T00:00:00Z","description":"d","tokens":1000},
+           {"name":"gadget-notes","scope":"workspace:beta","path":"/x/gadget-notes","last_read":null,"created":"2026-01-01T00:00:00Z","description":"d","tokens":2000}],
+ "trash":[{"name":"widget-steps","scope":"box","deleted_at":"2026-12-09T09:00:00Z","last_read":"2026-12-15T09:00:00Z","read_since":true}],
+ "card":{"id":"42","state":"open","count":2,"filed_at":"2026-12-01T00:00:00Z","names":["old-draft"]}}
+JSON
+  local i feed
+  for i in $(seq 1 40); do
+    feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills")"
+    [ "$(jq -r '.loading | length' <<<"$feed")" = 0 ] && [ "$(jq -r '.audit.count // 0' <<<"$feed")" != 0 ] && break; sleep 0.2
+  done
+  assert_eq "$(jq -r '.audit.count' <<<"$feed")" "2" || return 1
+  assert_eq "$(jq -r '[.audit.unread[].name] | join(",")' <<<"$feed")" "old-draft,gadget-notes" || return 1
+  assert_eq "$(jq -r '.audit.cost.agent | [.now, .after] | @csv' <<<"$feed")" "5200,2100" || return 1
+  assert_eq "$(jq -r '.audit.trash[0].name + " " + (.audit.trash[0].read_since | tostring)' <<<"$feed")" "widget-steps true" || return 1
+  assert_eq "$(jq -r '.audit.card.state' <<<"$feed")" "open" || return 1
+  assert_not_contains "$(jq -c .audit <<<"$feed")" "/x/old" || { echo "a skill path went to the page"; return 1; }
+  for i in $(seq 1 30); do grep -q 'skills audit --tick --json' "$T/state/calls.log" 2>/dev/null && break; sleep 0.2; done
+  assert_contains "$(_sk_calls)" "skills audit --tick --json" || { echo "the monthly pass never ran"; return 1; }
   _sk_down
 }

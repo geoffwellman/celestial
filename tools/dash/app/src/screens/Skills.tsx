@@ -24,14 +24,19 @@ import {
   scopeOptions,
   scopeWord,
   skillMdOf,
+  tokensWord,
+  unreadKey,
+  unreadSet,
   useSkills,
   whyNotEdited,
   type Answer,
+  type Audit,
   type KindChoice,
   type Place,
   type Skill,
   type SkillDetail,
   type SkillSet,
+  type TrashRow,
   type Where,
 } from "../skills"
 
@@ -86,6 +91,15 @@ interface Detail {
   error: string | null
 }
 
+// When an agent last read a skill, in the row's words; a learned or workspace skill nobody was seen to read says so
+const readWord = (s: Skill) => {
+  if (s.last_read) {
+    const a = ago(s.last_read)
+    return a === "just now" ? "Read just now" : `Read ${a} ago`
+  }
+  return s.kind === "learned" || s.kind === "workspace" ? "Not read" : ""
+}
+
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown")
 
 // What a change did, in cel's words: what went, what was refused and why.
@@ -105,6 +119,7 @@ export function Skills() {
   const [kind, setKind] = useState<KindChoice>(storedKind)
   const [where, setWhere] = useState<Where>("all")
   const [shown, setShown] = useState(PAGE)
+  const [unreadOnly, setUnreadOnly] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const [opened, setOpened] = useState<Opened | null>(null)
   const [detail, setDetail] = useState<Detail | null>(null)
@@ -126,6 +141,8 @@ export function Skills() {
         .sort((a, b) => (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : a.s.path < b.s.path ? -1 : a.s.path > b.s.path ? 1 : 0)),
     [skills],
   )
+  const audit = feed?.audit ?? null
+  const unread = useMemo(() => unreadSet(audit), [audit])
   const byPath = useMemo(() => new Map(skills.map((s) => [s.path, s])), [skills])
   const dupNames = useMemo(() => {
     const counts = new Map<string, number>()
@@ -139,11 +156,12 @@ export function Skills() {
     let learned = 0
     for (const row of rows) {
       if (!loadedIn(row.s, where) || !words.every((w) => row.hay.includes(w))) continue
+      if (unreadOnly && !unread.has(unreadKey(row.s.name, row.s.scope))) continue
       if (inKind(row.s, kind)) found.push(row)
       else if (kind === "installed") learned++
     }
     return { matched: found, learnedHits: learned }
-  }, [rows, query, kind, where])
+  }, [rows, query, kind, where, unreadOnly, unread])
   const inChoice = useMemo(() => skills.filter((s) => inKind(s, kind)).length, [skills, kind])
   const noun = kind === "installed" ? "installed skill" : kind === "all" ? "skill" : `${KIND_WORD[kind].toLowerCase()} skill`
   const counted = matched.length === inChoice ? plural(inChoice, noun) : `${matched.length} of ${plural(inChoice, noun)}`
@@ -160,7 +178,17 @@ export function Skills() {
       if (row) open(row.s)
     },
   })
+  // THE BAR ACTS ON WHAT IS SHOWN. A pick the kind, the search, Loaded by or the unread filter no longer shows is
+  // dropped (the effect below), and until it is the bar does not count it or act on it.
+  const shownPaths = useMemo(() => new Set(matched.map((r) => r.s.path)), [matched])
+  useEffect(() => {
+    setPicked((p) => {
+      const keep = [...p].filter((path) => shownPaths.has(path))
+      return keep.length === p.size ? p : new Set(keep)
+    })
+  }, [shownPaths])
   const chosenRows = [...picked]
+    .filter((p) => shownPaths.has(p))
     .map((p) => byPath.get(p))
     .filter((s): s is Skill => !!s)
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
@@ -371,8 +399,27 @@ export function Skills() {
             ))}
           </SelectContent>
         </Select>
+        {audit && audit.learned > 0 && (
+          <label className="sk-unread">
+            <Switch
+              aria-label={`Not read in ${audit.days} days`}
+              checked={unreadOnly}
+              onCheckedChange={(v) => {
+                setUnreadOnly(v === true)
+                setShown(PAGE)
+              }}
+            >
+              <SwitchThumb />
+            </Switch>
+            <span>
+              Not read in {audit.days} days <span className="meta">({audit.count.toLocaleString()})</span>
+            </span>
+          </label>
+        )}
         <Button onClick={() => setAddOpen(true)}>Add a skill</Button>
       </section>
+
+      {audit && audit.cost && audit.learned > 0 && <LearnedCost audit={audit} />}
 
       {chosenRows.length > 0 && (
         <section className="sk-bulk" aria-label="Selected skills">
@@ -453,6 +500,7 @@ export function Skills() {
                   s={s}
                   label={labelOf(s.name, s.path)}
                   dup={dupNames.has(s.name)}
+                  read={readWord(s)}
                   picked={picked.has(s.path)}
                   open={opened?.path === s.path}
                   onOpen={open}
@@ -514,6 +562,8 @@ export function Skills() {
         ))}
       </section>
 
+      {audit && audit.trash.length > 0 && <TrashList rows={audit.trash} busy={busy} onRestore={(name) => void restore([name])} />}
+
       <AlertDialog open={askDelete !== null} onOpenChange={(o) => !o && setAskDelete(null)}>
         <AlertDialogBackdrop />
         <AlertDialogContent>
@@ -548,6 +598,7 @@ const SkillRow = memo(function SkillRow({
   s,
   label,
   dup,
+  read,
   picked,
   open,
   onOpen,
@@ -556,6 +607,7 @@ const SkillRow = memo(function SkillRow({
   s: Skill
   label: string
   dup: boolean
+  read: string
   picked: boolean
   open: boolean
   onOpen: (s: Skill) => void
@@ -575,7 +627,7 @@ const SkillRow = memo(function SkillRow({
           </span>
         </Button>
         <span className="meta sk-meta" title={when(s.changed_at)}>
-          {`${KIND_WORD[kindOf(s)]} · ${ago(s.changed_at) || "unknown"}`}
+          {`${KIND_WORD[kindOf(s)]} · ${ago(s.changed_at) || "unknown"}${read ? ` · ${read}` : ""}`}
         </span>
       </div>
       <p className="sk-clamp" title={s.description}>
@@ -585,6 +637,66 @@ const SkillRow = memo(function SkillRow({
     </li>
   )
 })
+
+// What the learned list costs each agent, and what a clear-out would save: the measurement on this box,
+// worked out from each skill's name and description at about four characters a token.
+function LearnedCost({ audit }: { audit: Audit }) {
+  const cost = audit.cost
+  if (!cost) return null
+  const saved = cost.agent.now - cost.agent.after
+  const since = audit.reads?.since ? when(audit.reads.since) : null
+  return (
+    <section className="sk-cost" aria-label="What the learned list costs">
+      <p>
+        <strong>
+          Every agent carries the learned skills in its prompt: {tokensWord(cost.agent.now)} ({plural(audit.learned, "skill")}).
+        </strong>{" "}
+        {audit.count > 0
+          ? `${plural(audit.count, "skill")} not read in ${audit.days} days. Clearing them out would save ${tokensWord(saved)} an agent and leave ${tokensWord(cost.agent.after)}.`
+          : `Every one was read in the last ${audit.days} days, so a clear-out would save nothing.`}
+      </p>
+      <p className="meta">
+        An estimate from each skill's name and description at {cost.per_token_chars} characters a token, for the busiest agent (the box's skills and its workspace's).
+        {since ? ` Reads are counted from the agents' logs since ${since}${audit.reads?.covered_days != null && audit.reads.covered_days < audit.days ? ", which is less than the window: some of these may only look unread" : ""}.` : " No reads have been counted yet."}
+        {audit.card
+          ? audit.card.state === "open"
+            ? ` The monthly card in your Inbox asks about ${plural(audit.card.count, "skill")}; nothing moves until you answer it.`
+            : audit.card.state === "moved"
+              ? ` Last card: ${plural(audit.card.moved ?? 0, "skill")} moved to the trash on your answer.`
+              : audit.card.state === "kept"
+                ? " Last card: you kept them."
+                : ""
+          : " Once a month a card in your Inbox asks about these; nothing moves until you answer it."}
+      </p>
+    </section>
+  )
+}
+
+// What went to the trash and is still restorable; one an agent read since is marked, for one click back.
+function TrashList({ rows, busy, onRestore }: { rows: TrashRow[]; busy: boolean; onRestore: (name: string) => void }) {
+  const sorted = [...rows].sort((a, b) => Number(b.read_since) - Number(a.read_since) || (a.name < b.name ? -1 : 1))
+  return (
+    <section className="sk-trash" aria-labelledby="sk-trash-h">
+      <h2 id="sk-trash-h">In the trash</h2>
+      <p className="meta">Kept for 30 days, then gone. Restore puts a skill back where it was.</p>
+      <ul>
+        {sorted.map((t) => (
+          <li key={`${t.name}-${t.deleted_at}`} data-read={t.read_since || undefined}>
+            <span className="sk-trash-name">{t.name}</span>
+            <span className="meta">
+              {t.scope ? `${scopeWord(t.scope)} · ` : ""}moved {ago(t.deleted_at) || "earlier"}
+              {ago(t.deleted_at) && ago(t.deleted_at) !== "just now" ? " ago" : ""}
+            </span>
+            {t.read_since && <span className="sk-tag">Read again since</span>}
+            <Button disabled={busy} aria-label={`Restore ${t.name}`} onClick={() => onRestore(t.name)}>
+              Restore
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 interface PaneProps {
   skill: Skill
@@ -634,6 +746,12 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
         )}
         <dt>Changed</dt>
         <dd>{when(skill.changed_at)}</dd>
+        {(skill.last_read || skill.kind === "learned" || skill.kind === "workspace") && (
+          <>
+            <dt>Last read</dt>
+            <dd>{skill.last_read ? when(skill.last_read) : "Not seen read by any agent"}</dd>
+          </>
+        )}
         <dt>Folder</dt>
         <dd>
           <code>{skill.path}</code>

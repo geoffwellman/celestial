@@ -4510,3 +4510,49 @@ main a:not([data-slot]) {
   color: var(--bad);
   font-size: 0.75rem;
 }
+
+/* Skills: the unread filter, what the learned list costs, and the trash (b138) */
+.skills .sk-unread {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skills .sk-cost {
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.skills .sk-cost p {
+  margin: 0 0 4px;
+}
+
+.skills .sk-trash ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.skills .sk-trash li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--ui-border);
+}
+
+.skills .sk-trash-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skills .sk-tag {
+  font-size: 0.75rem;
+  border-radius: 10px;
+  padding: 1px 8px;
+  background: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
+  color: var(--warn);
+}

@@ -107,6 +107,37 @@ atomically, and appends one line to `~/.local/share/cel/skills/audit.jsonl`
 (`at`, `by`, `verb`, `name`, and the scopes or source URL it moved between); a
 refusal appends nothing. Trash is kept 30 days and pruned by the next write.
 
+### When a skill was last read, and the monthly clear-out
+
+Nothing used to record whether a learned skill is ever used. `cel skills reads --scan` now reads
+the agents' session logs (omp `~/.omp/agent/sessions`, Claude `~/.claude/projects`, Pi
+`~/.pi/agent/sessions`; `CEL_SKILLS_LOG_ROOTS` names others) from where the last scan stopped,
+and keeps each skill's last read in `~/.local/share/cel/skills/reads.json`. A read is a tool call
+that reads `<name>/SKILL.md` (or `skill://<name>`), or Claude's Skill tool with the name; a skill
+that was only written or mentioned was not read. `cel skills list` shows it as `last_read`. Logs
+of other boxes are not counted, and the ledger says since when it has logs (`reads.since`).
+
+```sh
+cel skills reads [--scan] [--json]    # the ledger's summary; --scan reads the new log lines first
+cel skills audit [--days N] [--json]  # learned skills not read for N days (60, or CEL_SKILLS_UNREAD_DAYS),
+                                      # what the learned list costs each agent in prompt tokens, the trash
+```
+
+The cost is an estimate: each learned skill's name and description at four characters a token,
+for the busiest agent (the box's skills plus its workspace's). The Skills screen and the card both
+say it, before and after a clear-out.
+
+**The monthly card.** `cel skills audit --tick` (the dashboard's server runs it hourly; it is the
+owner's process) scans the logs, files one card a month in the first workspace
+(`--ws` picks) listing the learned skills not read in 60 days, with their count, a few examples
+and the token cost, and does what the owner answered. "Move them to trash" moves every skill on
+the card that has still not been read since it was filed, in one go, to the trash (restorable for
+30 days); "Keep them" starts those skills' 60 days again. Nothing moves before the answer, an
+agent or a timer that is no person only reads and files (`--apply` is the owner's, like `rm`), and
+an unanswered card is never joined by a second. A skill an agent reads again after it went to
+trash is marked on the Skills screen, with a Restore button. Out of scope: how agents decide to
+write skills.
+
 A change reaches an agent at its next start. A launch names the skills it gets:
 a workspace's agents get the sets its `workspace.yaml` names and the workspace's
 own skills; a product's agents also get that product's own skills, and no other
