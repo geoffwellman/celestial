@@ -54,6 +54,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { checksOf } from './forge.mjs';
+import { markTalkLive } from './livetalk.mjs';
 import { store } from './store.mjs';
 
 // A lock file held for a few synchronous lines; it names its holder's pid.
@@ -727,6 +728,19 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     try { return JSON.parse(out); } catch { return null; }
   };
 
+  // whether the product's checkpoint record (.cel/checkpoint/<product>.jsonl) holds a call for the PR
+  const checkpointHas = (s, repo, number) => {
+    const w = wsOf(s.ws);
+    if (!w || !s.repos.includes(repo)) return false;
+    let text = '';
+    try { text = readFileSync(join(w.wsdir, '.cel', 'checkpoint', `${s.product}.jsonl`), 'utf8'); } catch { return false; }
+    for (const line of text.split('\n')) {
+      if (!line.includes(`"pr"`)) continue;
+      try { const r = JSON.parse(line); if (r && r.repo === repo && Number(r.pr) === number) return true; } catch { /* a torn line */ }
+    }
+    return false;
+  };
+
   const soloReviews = (w) => {
     try { const v = JSON.parse(readFileSync(join(w.wsdir, '.cel', 'solo-reviews.json'), 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
   };
@@ -1102,8 +1116,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           const cards = await cardsOf(s);
           if (!cards) return { error: "Couldn't read the decisions just now." };
           if (!cards.some((x) => String(x.id) === at)) return { error: `${s.product} has no open decision ${at}; list_decisions gives the open ones.` };
-        } else if (!/^[A-Za-z0-9._-]{1,80}#\d{1,7}$/.test(at)) {
-          return { error: 'A pull request is named like widget#12.' };
+        } else {
+          const m = /^([A-Za-z0-9._-]{1,80})#(\d{1,7})$/.exec(at);
+          if (!m) return { error: 'A pull request is named like widget#12.' };
+          if (!checkpointHas(s, m[1], Number(m[2]))) return { error: `The risk checkpoint has no call for ${at.slice(0, 90)} in ${s.product}.` };
         }
         return { shown: { screen, item: at }, read: `His screen is opening on ${at} in the ${screen} screen. Nothing was changed.` };
       }
@@ -1799,6 +1815,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         refuse(res, e.code || 502, e.message || 'The talk could not be picked up. Try again.');
         return true;
       }
+      markTalkLive();
       json(res, 200, { session: s.id, connect: g.connect, expires_at: s.expires });
       return true;
     }
@@ -1822,6 +1839,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       }
       // a tool call is a sign of life (the transcript the sweep hands over
       // comes with the page's alive beat, whole)
+      markTalkLive();
       const after = update(s.id, (x) => { if (x && !x.ended) { x.seen = iso(now()); save(x); } return x; });
       json(res, 200, { responses, drafts: (after || s).drafts });
       return true;
@@ -1842,7 +1860,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       });
       if (ok === null) refuse(res, 404, 'No such talk.');
       else if (!ok) refuse(res, 410, 'This talk has ended.');
-      else json(res, 200, { ok: true });
+      else { markTalkLive(); json(res, 200, { ok: true }); }
       return true;
     }
     if (name === 'end') {

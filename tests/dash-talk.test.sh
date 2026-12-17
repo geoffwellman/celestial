@@ -155,18 +155,41 @@ test_talk_show_screen_only_navigates_and_changes_nothing() {
   before="$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")"
   assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","item":"b1"}')")" '{"screen":"backlog","item":"b1"}'
   assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen "{\"screen\":\"decisions\",\"item\":\"$d\"}")")" "{\"screen\":\"decisions\",\"item\":\"$d\"}"
+  mkdir -p "$W/.cel/checkpoint"
+  printf '{"kind":"call","id":"widget#12@%s","repo":"widget","pr":12,"head":"%s","call":"ask"}\n' "$(printf 'a%.0s' {1..40})" "$(printf 'a%.0s' {1..40})" > "$W/.cel/checkpoint/widget.jsonl"
   assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"widget#12"}')")" '{"screen":"risk","item":"widget#12"}'
   assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"risk"}')")" '{"screen":"risk"}'
   # what is not there, or not a screen, is refused and shows nothing
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","item":"b99"}')")" "has no item b99"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"decisions","item":"1234567890123"}')")" "has no open decision"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"x; rm"}')")" "named like widget#12"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"widget#99"}')")" "has no call for widget#99"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"gadget#12"}')")" "has no call for gadget#12"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"accounts"}')")" "backlog, decisions or risk"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","product":"gadget"}')")" "gadget is not open to it"
   # nothing changed: the backlog is as it was, no answer was recorded, and no tool of the set labels a call
   assert_eq "$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")" "$before"
   assert_eq "$(_tk_resolutions)" ""
   assert_eq "$(jq -r '.tools[]' <<<"$(node --input-type=module -e "import {TOOLS, ORCH_TOOLS} from '$CEL_ROOT/tools/dash/talk.mjs'; console.log(JSON.stringify({tools: TOOLS.concat(ORCH_TOOLS).map((t) => t.name)}))")" | grep -c -i -E 'label|checkpoint|record_call' || true)" "0"
+  _tk_down
+}
+
+# A CHANGE MADE DURING A TALK SHOWS WITHIN A FEW SECONDS (b71 a2): the page asks every 3 s, so the
+# server must not hold a decision for its usual 8 s while the talk is live.
+test_talk_a_decision_asked_during_a_live_talk_is_in_the_feed_within_four_seconds() {
+  _tk_boot
+  local d id i seen=0
+  id="$(_tk_grant)"
+  _tk_tool "$id" list_decisions '{}' >/dev/null
+  curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha" >/dev/null
+  d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 2 \
+    --happened "The launch screens need a style before the beta." --choice "Flat or glossy for the launch screens?" \
+    --effect "1::ships today and looks plain" --effect "2::takes a day and looks finished" --if-ignored "The beta slips a day.")"
+  for i in 1 2 3 4 5 6 7 8; do
+    if curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha" | jq -e --arg d "$d" '[.items[].id] | index($d) != null' >/dev/null; then seen=1; break; fi
+    sleep 0.5
+  done
+  assert_eq "$seen" "1"
   _tk_down
 }
 

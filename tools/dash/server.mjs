@@ -26,6 +26,7 @@ import { createShell } from './shell.mjs';
 import { createActions } from './actions.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
+import { liveTtl } from './livetalk.mjs';
 import { createSaved } from './saved.mjs';
 import { createTalk } from './talk.mjs';
 import { createGemini } from './talk-gemini.mjs';
@@ -491,7 +492,7 @@ const readDecisions = async () => {
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-const decisions = () => cached('decisions', REFRESH_MS, readDecisions, []);
+const decisions = () => cached('decisions', liveTtl(REFRESH_MS), readDecisions, []);
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {

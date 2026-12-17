@@ -25,12 +25,16 @@ export function shownOf(response: unknown): Shown | null {
 
 // The link that opens the screen on the item: the Backlog by its item key,
 // Decisions by the card, Risk by the pull request's name
-export function showHref(talk: { ws: string; product: string }, shown: Shown): string {
+// `shown` counts the voice's showings: asking for the item he is already on, after he clicked
+// elsewhere, is still a new showing, so the screen picks it again.
+let showings = 0
+export function showHref(talk: { ws: string; product: string }, shown: Shown, nonce = ++showings): string {
   const at = shown.item
   if (!at) return hrefFor(PATH[shown.screen], talk.ws)
-  if (shown.screen === "backlog") return hrefFor(PATH.backlog, talk.ws, { item: `${talk.ws}/${talk.product}/${at}` })
-  if (shown.screen === "decisions") return hrefFor(PATH.decisions, talk.ws, { card: at })
-  return hrefFor(PATH.risk, talk.ws, { pr: at })
+  const mark = { shown: String(nonce) }
+  if (shown.screen === "backlog") return hrefFor(PATH.backlog, talk.ws, { item: `${talk.ws}/${talk.product}/${at}`, ...mark })
+  if (shown.screen === "decisions") return hrefFor(PATH.decisions, talk.ws, { card: at, ...mark })
+  return hrefFor(PATH.risk, talk.ws, { pr: at, ...mark })
 }
 
 export const show = (talk: { ws: string; product: string }, shown: Shown) => navigate(showHref(talk, shown))

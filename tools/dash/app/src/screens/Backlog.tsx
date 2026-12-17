@@ -275,14 +275,15 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   // on and whatever he had picked: it picks the item, and moves the filters to where the item is.
   const linked = asked ? (data?.items ?? []).find((i) => itemKey(i) === asked) : undefined
   const opened = useRef<string | null>(null)
+  const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
   useEffect(() => {
-    if (!asked || !linked || opened.current === asked) return
-    opened.current = asked
+    if (!asked || !linked || opened.current === showing) return
+    opened.current = showing
     setPicked(null)
     setWords("")
     if (!onlyProduct) setChosen(productKey(linked))
     setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
-  }, [asked, linked, onlyProduct])
+  }, [asked, linked, onlyProduct, showing])
 
   // One change at a time, sent as cel backlog would: the screen shows what came of it, and a refusal in cel's words
   const act = async (item: Item, change: BacklogAct, did: string) => {

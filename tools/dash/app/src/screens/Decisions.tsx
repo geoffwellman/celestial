@@ -660,18 +660,19 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   // a link to one card (a run's banner): that card, in the tab that holds it, once the feed has it
   const asked = where.query.get("card")
   const opened = useRef<string | null>(null)
+  const showing = `${asked}#${where.query.get("shown") ?? ""}`
   const linkedTab = TABS.find((t) => sets[t.value].some((d) => d.id === asked))?.value
   const linked = asked ? every.find((e) => e.members.some((m) => m.id === asked)) : undefined
   useEffect(() => {
-    if (!asked || opened.current === asked || !items) return
-    opened.current = asked
+    if (!asked || opened.current === showing || !items) return
+    opened.current = showing
     if (linked && linkedTab) {
       setTab(linkedTab)
       setProduct(ALL)
       setOlder("any")
       setSelected(linked.key)
     }
-  }, [asked, items, linked, linkedTab])
+  }, [asked, items, linked, linkedTab, showing])
 
   const move = (delta: number, wrap: boolean) => {
     if (!visible.length) return

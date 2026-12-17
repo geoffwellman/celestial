@@ -38,6 +38,7 @@ let toolReply: { name: string; response: unknown }[] = []
 let backlog = backlogFeed()
 const posts: string[] = []
 const backlogAsks: number[] = []
+const decisionAsks: number[] = []
 
 beforeEach(() => {
   events = null
@@ -45,6 +46,7 @@ beforeEach(() => {
   backlog = backlogFeed()
   posts.length = 0
   backlogAsks.length = 0
+  decisionAsks.length = 0
   Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
   Object.defineProperty(navigator, "webdriver", { value: false, configurable: true })
   Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true, isActive: true }, configurable: true })
@@ -72,7 +74,10 @@ beforeEach(() => {
         backlogAsks.push(Date.now())
         return Response.json(backlog)
       }
-      if (url.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
+      if (url.startsWith("/api/v2/decisions")) {
+        decisionAsks.push(Date.now())
+        return Response.json(decisionsFeed())
+      }
       if (url.startsWith("/api/v2/checkpoint")) return Response.json(checkpointFeed())
       if (url.startsWith("/api/v2/runs")) return Response.json(runsFeed())
       if (url === "/api/v2/shared") return Response.json(sharedFeed())
@@ -112,7 +117,7 @@ test("the voice opens the Backlog on the item it is reading, even one that is do
   await live()
   await voiceCalls("show_screen", { screen: "backlog", item: "b3" }, { shown: { screen: "backlog", item: "b3" } })
   await waitFor(() => expect(location.pathname).toBe("/backlog"))
-  expect(location.search).toBe("?ws=alpha&item=alpha%2Fwidget%2Fb3")
+  expect(location.search).toMatch(/^\?ws=alpha&item=alpha%2Fwidget%2Fb3&shown=\d+$/)
   const list = await screen.findByRole("listbox", { name: "Backlog items" })
   await waitFor(() => expect(within(list).getByRole("option", { name: /Dark mode for the settings page/ })).toHaveAttribute("aria-selected", "true"))
   expect(screen.getByRole("region", { name: "Selected item" })).toHaveTextContent("b3 · Dark mode for the settings page")
@@ -129,13 +134,13 @@ test("the voice opens a decision card, and the Risk screen on a pull request's c
   await live()
   await voiceCalls("show_screen", { screen: "decisions", item: "1002" }, { shown: { screen: "decisions", item: "1002" } })
   await waitFor(() => expect(location.pathname).toBe("/inbox"))
-  expect(location.search).toBe("?ws=alpha&card=1002")
+  expect(location.search).toMatch(/^\?ws=alpha&card=1002&shown=\d+$/)
   const card = await screen.findByRole("region", { name: "Selected decision" })
   await waitFor(() => expect(within(card).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name"))
 
   await voiceCalls("show_screen", { screen: "risk", item: "widget#32" }, { shown: { screen: "risk", item: "widget#32" } })
   await waitFor(() => expect(location.pathname).toBe("/risk"))
-  expect(location.search).toBe("?ws=alpha&pr=widget%2332")
+  expect(location.search).toMatch(/^\?ws=alpha&pr=widget%2332&shown=\d+$/)
   await waitFor(() => expect(screen.getByRole("region", { name: "Selected call" })).toHaveTextContent("widget#32 · called block (15)"))
   expect(within(screen.getByRole("listbox", { name: "Calls" })).getByRole("option", { name: /^widget#32/ })).toHaveAttribute("aria-selected", "true")
 
@@ -178,4 +183,28 @@ test("without a live talk the backlog is read at its usual pace, not faster", as
   expect(screen.queryByText("Renamed while nobody talks")).toBeNull()
   await act(() => vi.advanceTimersByTimeAsync(6000))
   await waitFor(() => expect(screen.getByText("Renamed while nobody talks")).toBeInTheDocument())
+})
+
+test("showing the item he is already on, after he clicked elsewhere, picks it again", async () => {
+  const user = userEvent.setup()
+  await live()
+  await voiceCalls("show_screen", { screen: "backlog", item: "b3" }, { shown: { screen: "backlog", item: "b3" } })
+  const list = await screen.findByRole("listbox", { name: "Backlog items" })
+  await waitFor(() => expect(within(list).getByRole("option", { name: /Dark mode for the settings page/ })).toHaveAttribute("aria-selected", "true"))
+  await user.click(within(list).getByRole("option", { name: /Sign-in remembers the last workspace/ }))
+  expect(within(list).getByRole("option", { name: /Dark mode for the settings page/ })).toHaveAttribute("aria-selected", "false")
+  await voiceCalls("show_screen", { screen: "backlog", item: "b3" }, { shown: { screen: "backlog", item: "b3" } })
+  await waitFor(() => expect(within(list).getByRole("option", { name: /Dark mode for the settings page/ })).toHaveAttribute("aria-selected", "true"))
+})
+
+test("the rail's decisions count, already waiting out its slow pace, asks again the moment the talk goes live", async () => {
+  history.replaceState(null, "", "/talk")
+  render(<App />)
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Start talking" }))
+  await waitFor(() => expect(events).not.toBeNull())
+  const mid = decisionAsks.length
+  expect(mid).toBeGreaterThan(0)
+  act(() => events!.ready())
+  // no timer is advanced: eight seconds would have passed otherwise
+  await waitFor(() => expect(decisionAsks.length).toBeGreaterThan(mid))
 })

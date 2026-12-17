@@ -558,13 +558,14 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const asked = useLocation().query.get("pr")
   const linked = asked && data ? data.calls.find((r) => `${r.repo}#${r.pr}` === asked) : undefined
   const opened = useRef<string | null>(null)
+  const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
   useEffect(() => {
-    if (!asked || !linked || opened.current === asked) return
-    opened.current = asked
+    if (!asked || !linked || opened.current === showing) return
+    opened.current = showing
     setPick(productKey(linked))
     setFilter("all")
     setCall(linked.id)
-  }, [asked, linked])
+  }, [asked, linked, showing])
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
