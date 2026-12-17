@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { refreshMs } from "./liveTalk"
 
 // The Risk checkpoint record page, GET /api/v2/checkpoint: its shape is
 // docs/checkpoint-feed.schema.json. Every number and every row is
@@ -193,7 +194,7 @@ export function useCheckpoint(ws: string): CheckpointState {
         if (!alive || controller.signal.aborted) return
         setState((s) => ({ ...s, ws, error: error instanceof Error ? error.message : String(error) }))
       }
-      if (alive) timer = setTimeout(tick, REFRESH_MS)
+      if (alive) timer = setTimeout(tick, refreshMs(REFRESH_MS))
     }
     void tick()
     return () => {

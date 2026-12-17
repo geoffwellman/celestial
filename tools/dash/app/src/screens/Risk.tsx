@@ -9,7 +9,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import {
   filterRows,
   productKey,
@@ -22,6 +22,7 @@ import {
   type Result,
   type Row,
 } from "../checkpoint"
+import { useLocation } from "../router"
 import { clock, plural } from "../format"
 import { NeedsYou } from "../riskCalls"
 import type { DecisionsState } from "../decisions"
@@ -553,6 +554,17 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     ),
   }))
   const chosen = drawn.find((r) => r.id === call) ?? drawn[0]
+  // A link to one pull request's call (`?pr=widget#12`, the voice showing it): that product, every call, that call
+  const asked = useLocation().query.get("pr")
+  const linked = asked && data ? data.calls.find((r) => `${r.repo}#${r.pr}` === asked) : undefined
+  const opened = useRef<string | null>(null)
+  useEffect(() => {
+    if (!asked || !linked || opened.current === asked) return
+    opened.current = asked
+    setPick(productKey(linked))
+    setFilter("all")
+    setCall(linked.id)
+  }, [asked, linked])
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,

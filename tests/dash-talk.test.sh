@@ -90,7 +90,7 @@ test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   assert_eq "$(jq -r "$s.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName" <<<"$g")" "Kore"
   assert_eq "$(jq -c "$s | [has(\"inputAudioTranscription\"), has(\"outputAudioTranscription\")]" <<<"$g")" "[true,true]"
   assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
   assert_eq "$(jq -r "$s.tools[0].functionDeclarations[1].parameters.type" <<<"$g")" "OBJECT"
   assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g")" 'the lead of the product "widget"'
   # short-lived: a minute to start, the session's ten minutes to talk
@@ -139,6 +139,34 @@ test_talk_refuses_a_key_google_rejects_and_a_product_with_no_lead() {
   assert_contains "$(jq -r .line "$T/out")" "plain has no lead to hand a talk to"
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"nope"}')" "404"
   assert_eq "$(_tk_post grant '{"ws":"beta","product":"widget"}')" "404"
+  _tk_down
+}
+
+# THE VOICE CAN SHOW A SCREEN (b71): show_screen answers what the page should
+# open and changes nothing. Its tool set is the reads plus this one, and no
+# tool labels a checkpoint call.
+test_talk_show_screen_only_navigates_and_changes_nothing() {
+  _tk_boot
+  local d id r before
+  d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 2 \
+    --happened "The launch screens need a style before the beta." --choice "Flat or glossy for the launch screens?" \
+    --effect "1::ships today and looks plain" --effect "2::takes a day and looks finished" --if-ignored "The beta slips a day.")"
+  id="$(_tk_grant)"
+  before="$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")"
+  assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","item":"b1"}')")" '{"screen":"backlog","item":"b1"}'
+  assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen "{\"screen\":\"decisions\",\"item\":\"$d\"}")")" "{\"screen\":\"decisions\",\"item\":\"$d\"}"
+  assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"widget#12"}')")" '{"screen":"risk","item":"widget#12"}'
+  assert_eq "$(jq -c .shown <<<"$(_tk_tool "$id" show_screen '{"screen":"risk"}')")" '{"screen":"risk"}'
+  # what is not there, or not a screen, is refused and shows nothing
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","item":"b99"}')")" "has no item b99"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"decisions","item":"1234567890123"}')")" "has no open decision"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"x; rm"}')")" "named like widget#12"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"accounts"}')")" "backlog, decisions or risk"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","product":"gadget"}')")" "gadget is not open to it"
+  # nothing changed: the backlog is as it was, no answer was recorded, and no tool of the set labels a call
+  assert_eq "$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")" "$before"
+  assert_eq "$(_tk_resolutions)" ""
+  assert_eq "$(jq -r '.tools[]' <<<"$(node --input-type=module -e "import {TOOLS, ORCH_TOOLS} from '$CEL_ROOT/tools/dash/talk.mjs'; console.log(JSON.stringify({tools: TOOLS.concat(ORCH_TOOLS).map((t) => t.name)}))")" | grep -c -i -E 'label|checkpoint|record_call' || true)" "0"
   _tk_down
 }
 
@@ -358,7 +386,7 @@ test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
   assert_eq "$(jq -cS "$s | del(.sessionResumption)" <<<"$g2")" "$(jq -cS "$s | del(.sessionResumption)" <<<"$g1")"
   assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g2")" 'the lead of the product "widget"'
   assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g2")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
   assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$(jq -r .body.expireTime <<<"$g1")"
   assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$expires"
   assert_eq "$(jq -c '[.body.uses, (.body | has("fieldMask")), .key]' <<<"$g2")" "[1,false,\"$TK_KEY\"]"
@@ -442,7 +470,7 @@ out.asks = resumed.length;
   # only once the pick-up token's minute has passed
   assert_eq "$(jq -c .window <<<"$out")" '[0.1,0.06]'
   assert_eq "$(jq -c .r1 <<<"$out")" '[200,true,"r2",true]'
-  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",13,"gemini-4-live","Kore"]'
+  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",14,"gemini-4-live","Kore"]'
   assert_contains "$(jq -r .asked.system <<<"$out")" 'You are the voice of widget-lead, the lead of the product "widget"'
   assert_eq "$(jq -r .sameEnd <<<"$out")" "true"
   assert_eq "$(jq -r .refused <<<"$out")" "502"
@@ -689,7 +717,7 @@ console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.bo
 JS
   local out; out="$(node "$T/fake.mjs")"
   rm -rf "$T"
-  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":13,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
+  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":14,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
 }
 
 # DECISIONS BY VOICE (docs/talk.md): the owner's own talk reads his cards
@@ -820,9 +848,9 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
 }
 
 # ---- Talk to (docs/talk.md, "Talk to"): the lead, the orchestrator, or core --
-TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note hand_off"
+TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
 TK_CORE_TOOLS="list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
-TK_ORCH_TOOLS="list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+TK_ORCH_TOOLS="list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request hand_off"
 TK_CORE='{"ws":"alpha","product":"widget","to":"core","webdriver":false,"activated":true}'
 TK_ORCH='{"ws":"alpha","product":"widget","to":"orchestrator","webdriver":false,"activated":true}'
 _tk_grant_core() { _tk_post grant "$TK_CORE" >/dev/null; jq -r .session "$T/out"; }

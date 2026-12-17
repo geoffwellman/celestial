@@ -213,6 +213,26 @@ const handOff = (who, what) => ({
   description: `Send one ${what} this talk holds to ${who} now, while the talk goes on. Call it only after you said its read-back to the owner and he said yes: what was said is checked, and nothing is sent without his yes after the read-back. One yes sends one ${what}, once.`,
   parameters: { type: 'object', properties: { draft: { type: 'integer', description: 'Its number, as the tool that noted it gave.' } }, required: ['draft'] },
 });
+// THE ONE TOOL THAT MOVES THE OWNER'S SCREEN, and nothing else: it opens the
+// Backlog, Decisions or Risk checkpoint screen and highlights the one thing
+// the voice is talking about. It reads and changes nothing - no label, no
+// answer, no backlog change - so it carries no authority of its own: a
+// decision is still answered only by propose_answer's read-back and his yes.
+// The server only checks the ask and answers `shown`; the page does the moving.
+export const SCREENS = ['backlog', 'decisions', 'risk'];
+const SHOW_SCREEN = {
+  name: 'show_screen',
+  description: "Open one of the owner's dashboard screens and highlight what you are talking about, so he can see it while you speak: the Backlog with one item, the Decisions screen with one card, or the Risk checkpoint screen with one pull request's call. Call it when you start reading an item, a card or a call to him. It only shows; it changes nothing.",
+  parameters: {
+    type: 'object',
+    properties: {
+      screen: { type: 'string', description: 'backlog, decisions or risk.' },
+      item: { type: 'string', description: 'For backlog: the item id, like b12. For decisions: the decision id list_decisions gave. For risk: the pull request, like widget#12. Leave it out to open the screen only.' },
+      ...PRODUCT_ARG,
+    },
+    required: ['screen'],
+  },
+};
 export const TOOLS = [
   { name: 'list_backlog', description: "List this product's backlog items in rank order: id, title, status, rank.", parameters: { type: 'object', properties: { status: { type: 'string', description: 'Only items with this status: proposed, ready, building, built, accepted, rejected, landed or dropped.' }, ...PRODUCT_ARG } } },
   { name: 'show_item', description: 'Read one backlog item whole: why, acceptance criteria, status, linked PRs.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The item id, like b12.' }, ...PRODUCT_ARG }, required: ['id'] } },
@@ -251,6 +271,7 @@ export const TOOLS = [
   },
   { name: 'confirm_answer', description: 'Step two: record the owner\'s answer, once you have read the card and his option back to him (the read-back propose_answer gave) and he said yes. Refused unless he said yes after the read-back; if he said no or hesitated, do not call it.', parameters: { type: 'object', properties: { token: { type: 'string', description: 'The token propose_answer gave.' }, ...PRODUCT_ARG }, required: ['token'] } },
   { name: 'in_flight', description: "What is in flight for this product: each building or built backlog item with its pull requests' state, review and CI, and what waits on the owner.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
+  SHOW_SCREEN,
   {
     name: 'send_note',
     description: "Send the owner's spoken note, in his words, to this product's lead or builder, as one inbox message from him.",
@@ -281,6 +302,8 @@ const liveLines = (who, tool, what) => [
   'When you have read several things for one question, answer once, after the last of them has come back. Never contradict a sentence you already said in this talk, and offer no work he did not ask for - no item, request or next step he has not named; say what he asked.',
 ];
 
+const SHOW_LINE = 'When you start reading him a backlog item, a decision card or a risk checkpoint call, call show_screen first, so his screen opens on it while you speak. It only shows: it changes nothing and answers nothing, and an answer to a card is still only his, by propose_answer and his yes.';
+
 const systemFor = (ws, product) => [
   `You are the voice of ${product}-lead, the lead of the product "${product}" in the workspace "${ws}". The owner is talking an idea through with you.`,
   'Speak plain English in short turns. Ask a question when something is unclear.',
@@ -290,6 +313,7 @@ const systemFor = (ws, product) => [
   "You can read the owner's open decision cards about this product (list_decisions, read_decision). Read a card whole, in plain English: what happened, the choice, each option and what picking it does, the recommendation, and what happens if nobody answers.",
   "An answer is always his own: never choose an option for him or steer him to one (reading the card's recommendation is reading the card). When he names an option, call propose_answer with its number and label, say the read-back it gives you word for word (it names the option's number and label), and ask him to confirm; say nothing else after it. When he says yes, call confirm_answer with its token at once, before you say anything more. If he says no or hesitates, record nothing. A decide-first card or a to-do is never answered by voice: tell him in one line where to answer it, as the tool says.",
   'Asked what is in flight, call in_flight and say each item with its pull request, review and CI state, then what waits on him.',
+  SHOW_LINE,
   'When he asks you to tell the lead or the builder something, send it with send_note, in his words, once.',
   'You cannot land, merge or close a pull request, or start or stop an agent, and you never say you did.',
   `At the end of the talk ${product}-lead gets the transcript too, with any draft not yet sent, and answers him.`,
@@ -340,7 +364,7 @@ export const CORE_TOOLS = [
 // answer by voice, a note), and with a request in place of a draft item.
 const pick = (tools, ...names) => names.map((n) => tools.find((t) => t.name === n));
 export const ORCH_TOOLS = [
-  ...pick(TOOLS, 'list_backlog', 'show_item', 'list_pages', 'read_page', 'list_open_prs', 'in_flight'),
+  ...pick(TOOLS, 'list_backlog', 'show_item', 'list_pages', 'read_page', 'list_open_prs', 'in_flight', 'show_screen'),
   { name: 'list_decisions', description: "List the owner's open decision cards about this product: id, title, whether it is urgent, a to-do, or decide-first. Read one whole with read_decision before you talk about it.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
   { name: 'read_decision', description: 'Read one open decision card whole, in plain English: who asks and when, what happened, the choice, each option and what picking it does, the recommendation, what happens if nobody answers, and where he answers it. Read it to the owner as it is. A talk with the orchestrator records no answer.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The decision id list_decisions gave.' }, ...PRODUCT_ARG }, required: ['id'] } },
   draftRequest("this product's orchestrator", 'What he wants done and why.'),
@@ -389,6 +413,7 @@ const systemForOrch = (ws, product, runs) => [
   'Speak plain English in short turns. Ask a question when something is unclear.',
   "You can read this product's backlog (list_backlog, show_item), its plan and spec pages (list_pages, read_page), its open pull requests with their review and CI (list_open_prs), what is in flight (in_flight), and the owner's open decision cards about this product (list_decisions, read_decision). Look before you answer about them.",
   'Asked what is in flight, call in_flight and say each item with its pull request, review and CI state, then what waits on him.',
+  SHOW_LINE,
   `You change nothing yourself: you cannot change the backlog, answer a decision card, push, land, merge or close a pull request, rerun CI, or start or stop an agent, and you never say you did. The one thing you send is a request he said yes to, to ${product}-orch. A decision card is answered on the dashboard's Decisions screen, in Focus Flow or from his shell: read it to him whole and tell him where.`,
   `What he asks to be done - a pull request fixed, rebased or landed, CI looked at, an item built differently - is a request for ${product}-orch: note it with draft_request, in his words - a title, and what he wants and why. Something new to build is for the product's backlog: note it as a request all the same, and say the orchestrator will pass it on.`,
   ...liveLines(`${product}-orch`, 'draft_request', 'request'),
@@ -1062,6 +1087,25 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           decisions: cards.map((d) => cardOf(d, voiceOf(s))).map((c) => ({ id: c.id, title: c.title, kind: c.kind, urgent: c.urgent, decide_first: c.decide_first, by_voice: c.by_voice })),
           note: cards.length ? 'Read one whole with read_decision before you talk about it.' : `Nothing about ${s.product} waits on him.`,
         };
+      }
+      case 'show_screen': {
+        const screen = String(a.screen || '');
+        if (!SCREENS.includes(screen)) return { error: 'Name the screen: backlog, decisions or risk.' };
+        const at = a.item === undefined || a.item === null || a.item === '' ? '' : String(a.item);
+        if (!at) return { shown: { screen }, read: `His screen is opening on the ${screen} screen.` };
+        if (screen === 'backlog') {
+          if (!ITEM.test(at)) return { error: 'An item id looks like b12.' };
+          const i = await backlog(s, ['show', at]);
+          if (!i || typeof i !== 'object') return { error: `${s.product} has no item ${at.slice(0, 20)}.` };
+        } else if (screen === 'decisions') {
+          if (!DECISION.test(at)) return { error: 'A decision id is the long number list_decisions gives.' };
+          const cards = await cardsOf(s);
+          if (!cards) return { error: "Couldn't read the decisions just now." };
+          if (!cards.some((x) => String(x.id) === at)) return { error: `${s.product} has no open decision ${at}; list_decisions gives the open ones.` };
+        } else if (!/^[A-Za-z0-9._-]{1,80}#\d{1,7}$/.test(at)) {
+          return { error: 'A pull request is named like widget#12.' };
+        }
+        return { shown: { screen, item: at }, read: `His screen is opening on ${at} in the ${screen} screen. Nothing was changed.` };
       }
       case 'read_decision': {
         const id = String(a.id || '');
