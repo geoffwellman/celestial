@@ -225,7 +225,12 @@ _ps_forge_stub || { _ps_down; return 1; }
 
   # the script: its command ran with exactly its pipeline's environment
   _until "[ -f '$R/steps/check.1/exit' ]" || { _ps_down; return 1; }
+  # the step ends on its own clock: the tick that started it may already have taken it in, so
+  # what the engine said is that tick's words and the next one's together
+  local said="$out"
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  out="$said
+$out"
   assert_contains "$out" "check returned its fields" || { echo "$out"; cat "$R/steps/check.1/stderr"; _ps_down; return 1; }
   grep -qx CHECK_LEVEL "$R/steps/check.1/env-names" || { cat "$R/steps/check.1/env-names"; _ps_down; return 1; }
   assert_eq "$(grep -vxE 'CEL_HANDOVER|CHECK_LEVEL|HOME|OLDPWD|PATH|PWD|SHLVL|_' "$R/steps/check.1/env-names")" "" || { _ps_down; return 1; }
@@ -534,10 +539,37 @@ test_pipeline_steps_a_shut_down_agent_whose_sandbox_is_kept_names_it() {
 # A STEP THAT HANDS OVER WITHOUT A FIELD IT DECLARES FAILS, naming it; the
 # run goes to the step's unmatched (park) and the owner gets one card, as
 # a limit's, and its product agent is told.
-test_pipeline_steps_a_missing_field_fails_the_step_and_parks_the_run_with_one_card() {
+# The hold's cleanup, run on every way out of the case (its return, and a signal): every process
+# the holder stopped is continued and the holder is killed, so a test that fails, times out or
+# is killed leaves no stopped tick and no loop behind.
+_ps_hold_cleanup() {
+  local p
+  # every step ends in `|| true`: the suite runs a test under errexit, and a tick that has
+  # already ended must not end the cleanup
+  if [ -n "${_PS_STOPPED:-}" ] && [ -f "$_PS_STOPPED" ]; then
+    for p in $(cat "$_PS_STOPPED"); do kill -CONT "$p" 2>/dev/null || true; done
+  fi
+  if [ -n "${_PS_HOLDER:-}" ]; then
+    kill "$_PS_HOLDER" 2>/dev/null || true
+    wait "$_PS_HOLDER" 2>/dev/null || true
+  fi
+  _PS_HOLDER=""
+  return 0
+}
+_ps_missing_field_case() { # [hold: the starting tick is stopped until its step has ended]
+  local rc=0
+  _PS_HOLDER=""; _PS_STOPPED=""
+  trap '_ps_hold_cleanup; rm -rf "$WS"' EXIT
+  trap '_ps_hold_cleanup; rm -rf "$WS"; exit 130' INT
+  trap '_ps_hold_cleanup; rm -rf "$WS"; exit 143' TERM
+  _ps_missing_field_body "$@" || rc=$?
+  _ps_hold_cleanup
+  return $rc
+}
+_ps_missing_field_body() {
+  local hold="${1:-}"
   rt_fixture_install || return 1
   WS="$(mktemp -d)"
-  trap 'rm -rf "$WS"' EXIT
   export CEL_INBOX_DIR="$WS/inbox"
   mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/demo.jsonl"
   printf 'name: demo\nrepos:\n  - name: widget\n' >"$WS/workspace.yaml"
@@ -555,10 +587,41 @@ steps:
     run: 'true'
 YAML
 )" "$WS" || return 1
-  local out cards
-  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  local out first cards
+  if [ -n "$hold" ]; then
+    # the window a loaded box opens by itself: the step has run and ended before the tick that
+    # started it has written that it did. The tick is stopped (SIGSTOP) the moment its step's
+    # folder is made - the step's own process is its child's, and runs on - and let go a second
+    # later, by which time the step has ended; that same tick then collects it, as its pass
+    # goes round again. The pids it stopped are kept in a file the cleanup reads. The wait for
+    # the folder is bounded: a tick that never makes it ends the loop (and the assertions below
+    # say the forcing did not happen).
+    _PS_STOPPED="$WS/stopped.pids"; : >"$_PS_STOPPED"
+    (
+      end=$((SECONDS + 10))
+      until [ -d "$R/steps/check.1" ] || [ "$SECONDS" -ge "$end" ]; do sleep 0.001; done
+      for p in $(pgrep -f 'pipeline tick'); do
+        [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$WS" ] && kill -STOP "$p" 2>/dev/null && echo "$p" >>"$_PS_STOPPED"
+      done
+      sleep 1
+      for p in $(cat "$_PS_STOPPED"); do kill -CONT "$p" 2>/dev/null; done
+    ) & _PS_HOLDER=$!
+  fi
+  first="$(_ps_tick 2>&1)" || { echo "$first"; return 1; }
   _until "[ -f '$R/steps/check.1/exit' ]" || return 1
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  if [ -n "$hold" ]; then
+    wait "$_PS_HOLDER" 2>/dev/null; _PS_HOLDER=""
+    # the forcing happened: the tick was stopped, and it was that tick - not the next one - that
+    # took the step in. Without these the test could pass having forced nothing.
+    [ -s "$_PS_STOPPED" ] || { echo "the hold stopped no tick: nothing was forced"; return 1; }
+    assert_contains "$first" "check failed: its handover does not fit" || { echo "the starting tick did not take its step in"; return 1; }
+    case "$out" in *"check failed"*) echo "the second tick took the step in: the window was not forced"; return 1 ;; esac
+  fi
+  # The step ends on its own clock, so either tick may be the one that takes it in: what the
+  # engine said is the two ticks' words together (the second says nothing of what the first did).
+  out="$first
+$out"
   assert_contains "$out" "check failed: its handover does not fit: check returns report (text), and it is missing" || return 1
   assert_contains "$out" "moved check > park: check failed, and goes to its unmatched" || return 1
   assert_eq "$(_ps_events 'select(.event == "step_failed") | .reason')" '["its handover does not fit: check returns report (text), and it is missing"]' || return 1
@@ -583,6 +646,13 @@ YAML
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
   assert_contains "$out" "\"stop\": moved park > done" || return 1
   assert_eq "$(_ps_events 'select(.event == "decided") | [.by, .to, .via]')" '[["owner","done","shell"]]'
+}
+
+test_pipeline_steps_a_missing_field_fails_the_step_and_parks_the_run_with_one_card() {
+  _ps_missing_field_case
+}
+test_pipeline_steps_a_step_that_ends_before_its_starting_tick_has_written_its_start_is_taken_in_by_that_tick() {
+  _ps_missing_field_case hold
 }
 
 # A STEP'S KEY IS ITS AGENT'S ALONE: kept in a host-only folder, which the
