@@ -1037,6 +1037,9 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
             .as_deref()
             .is_some_and(|e| e.starts_with(SAVE_BUSY_SAID));
     if busy {
+        // The bound is THIS process's provider deadline (CEL_SANDBOX_DEADLINE_SECS, read from
+        // the environment, 120 s by default): a save started by another host process with a
+        // larger value could outlast it. It holds while every process uses the same value.
         let bound = crate::provider::deadline().as_secs() + BUSY_BOUND_MARGIN;
         let since = if r.life.busy_since == 0 {
             receipt::update(&r.id, |x| {
