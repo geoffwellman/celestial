@@ -1484,6 +1484,20 @@ test_gateway_pools_apply_refuses_while_a_workspace_or_core_would_get_no_pool() {
   _gw_teardown
 }
 
+# A core pool set in agents.yaml defaults.core is core's pool, as a launch reads it
+# (run.sh _run_core_default): the check must not call core pool-less. None is shipped.
+test_gateway_pools_check_honours_a_core_pool_set_in_agents_yaml_defaults() {
+  _gw_no_pool_fixture
+  yq -y '.defaults.core.pool = "work"' "$CEL_ROOT/agents.yaml" >"$T/agents.yaml" || { _gw_teardown; return 1; }
+  export CEL_MANIFEST="$T/agents.yaml" CEL_MANIFEST_CACHE="$T/manifest-cache"
+  _gw_pools_check
+  assert_contains "$POOLS_OUT" "beta would get no pool"
+  case "$POOLS_OUT" in *"core would get no pool"*) echo "core has defaults.core.pool and was called pool-less: $POOLS_OUT"; unset CEL_MANIFEST CEL_MANIFEST_CACHE; _gw_teardown; return 1 ;; esac
+  assert_eq "$(jq -c '[.faults[].field]' <<<"$(cmd_gateway pools --json)")" '["gateway.workspace_pools.beta"]'
+  unset CEL_MANIFEST CEL_MANIFEST_CACHE
+  _gw_teardown
+}
+
 # The check and the JSON name each one, with the two ways out, and the JSON
 # carries it as a fault (ok false) and in unpooled.
 test_gateway_pools_check_and_json_name_each_workspace_and_core_that_would_get_no_pool() {
