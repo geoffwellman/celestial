@@ -37,6 +37,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "checkpoint_labels",
             "pipeline_runs",
             "images",
+            "qa_record",
             "update_check",
             "ready_tickets",
             "ci_runners",
@@ -78,6 +79,10 @@ fn steps_run_in_the_bash_ticks_order() {
             (
                 "checkpoint_labels",
                 Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600")))
+            ),
+            (
+                "qa_record",
+                Gate::Every(Some(("CEL_STEWARD_QA_RECORD_SECS", "600")))
             ),
             ("update_check", Gate::Due("86400", "cel-update-check")),
             (

@@ -727,7 +727,11 @@ cmd_solo_land() { # <ref> [--workspace W]
   [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || die "cel pr land: #$num is not open"
   [ "$(printf '%s' "$pr" | jq -r .draft)" = false ] || die "cel pr land: #$num is still a draft"
   [ -n "$head" ] || die "cel pr land: #$num reports no head commit - cannot pin the merge to a reviewed head. Nothing merged."
-
+  # A UI PR's QA recording running at this head is waited for, bounded and said (lib/qa-record.sh qa_wait_for_recording);
+  # otherwise, and after the wait, land goes on as it did.
+  # shellcheck source=lib/qa-record.sh
+  . "$CEL_ROOT/lib/qa-record.sh"
+  qa_wait_for_recording "$wsdir" "$SOLO_REPO" "$num" "$head"
   # WHO SAYS THIS IS APPROVED: the forge's own review decision where it can;
   # where the author would have to approve their own PR, the recorded
   # verdict - for this exact head. Either way the approvers are named: the

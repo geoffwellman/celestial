@@ -1889,6 +1889,23 @@ _guard_checkpoint_write() { # <command> -> 0 when a piece writes to the record f
   _guard_shell_writes_to _guard_checkpoint_target "$1"
 }
 
+# THE QA RECORDING'S STATUS IS HOST STATE (lib/checkpoint.sh _qa_status_file): ${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/
+# holds one status per PR head, which the risk checkpoint reads as the ui-no-qa answer. Only the recorder writes it: an
+# agent that could write it could lift that floor on its own UI PR. A shell command naming the folder is refused whole, as
+# the sandbox's is, and an edit tool may not write under it. The visuals stay in the PR's shots folder.
+_guard_qa_state_dir() { printf ${1:+-v "$1"} '%s/cel/qa-record' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+_guard_names_qa_state() { [[ "$1" =~ (^|/)cel/qa-record([^A-Za-z0-9_.-]|$) ]]; }
+_guard_qa_state_path() { # <absolute path> -> 0 when it is the QA status folder or in it
+  local d; _guard_qa_state_dir d
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_guard_cmd_reaches_qa_state() { # <command> -> 0 when it does
+  _guard_names_qa_state "$1" && return 0
+  _guard_cmd_reaches _guard_qa_state_path "$1" && return 0
+  _guard_glob_reaches "$(_guard_qa_state_dir)" "$1"
+}
+_GUARD_QA_STATE_DENY='deny the QA recording'"'"'s status (~/.local/state/cel/qa-record/) is written by the recorder alone - it answers the risk checkpoint'"'"'s ui-no-qa floor; read the outcome with cel checkpoint show, and record a head with cel qa record <repo>#<n>'
+
 # A PRODUCT'S PIPELINE IS THE OWNER'S (docs/pipelines.md). <ws>/.cel/pipelines/
 # holds the rules a product's changes are moved and judged by, so no agent
 # edits the file that judges its own work: every role's edit tools and a
@@ -3739,6 +3756,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_cmd_reaches_qa_state "$raw"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
   if _guard_cmd_reaches_bridge "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
   if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
@@ -3954,6 +3972,7 @@ _guard_classify_write() { # <role> <file_path>, one spelling
   if _guard_names_hermes_home "$path"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_path_reaches _guard_qa_state_path "$path"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
   if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
   if _guard_path_reaches _guard_a2a_path "$path"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_path_reaches _guard_step_keys_path "$path"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi

@@ -734,6 +734,11 @@ cel - the celestial plane
                                 (--qa f: a QA agent's own preview, stopped when
                                 it retires; --head: refuse any other head)
   cel serve preview <repo>#<pr> [--qa f] --stop | --list [--json]
+  cel qa record <repo>#<pr> [--workspace W] [--head sha]
+                                a UI PR's head, recorded: a before and an after shot of each
+                                page its repo's preview declares, and a short video of the
+                                after; kept where the dashboard reads a PR's visuals, and the
+                                outcome said on the PR (the steward does this for each UI head)
   cel spike new <name>          throwaway repo in the current workspace
   cel spike promote <spike>     spike -> real repo + manifest entry
                                 (renamed: cel preview, cel spike <name> and
@@ -823,6 +828,7 @@ case "${1:-help}" in
               preview) shift; . "$CEL_ROOT/lib/preview.sh"; cmd_preview "$@" ;;
               *) . "$CEL_ROOT/lib/serve.sh"; cmd_serve "$@" ;;
             esac;;
+  qa)       shift; . "$CEL_ROOT/lib/qa-record.sh"; cmd_qa "$@";;
   effects)  shift; . "$CEL_ROOT/lib/effects.sh"; cmd_effects "$@";;
   version|--version|-v)
             . "$CEL_ROOT/lib/version.sh"

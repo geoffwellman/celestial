@@ -431,6 +431,13 @@ _steward_images() {
   ( . "${BASH_SOURCE[0]%/*}/image.sh" && image_steward_tick ) || true
 }
 
+# THE QA RECORDING (lib/qa-record.sh qa_record_tick, docs in that file): each open UI PR's head gets its before and
+# after shots and a short video once, the job detached and one at a time box-wide; a PR that changes no UI is marked
+# checked. Best effort: it never ends the tick, and it never waits for a recording.
+_steward_qa_record() {
+  ( . "${BASH_SOURCE[0]%/*}/qa-record.sh" && qa_record_tick ) || true
+}
+
 # AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a
 # stamp file beside the state: a step whose stamp is missing - the first tick -
 # older than that, or dated in the future (a clock that stepped back) runs and
