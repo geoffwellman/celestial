@@ -664,14 +664,12 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const linkedTab = TABS.find((t) => sets[t.value].some((d) => d.id === asked))?.value
   const linked = asked ? every.find((e) => e.members.some((m) => m.id === asked)) : undefined
   useEffect(() => {
-    if (!asked || opened.current === showing || !items) return
+    if (!asked || opened.current === showing || !items || !linked || !linkedTab) return
     opened.current = showing
-    if (linked && linkedTab) {
-      setTab(linkedTab)
-      setProduct(ALL)
-      setOlder("any")
-      setSelected(linked.key)
-    }
+    setTab(linkedTab)
+    setProduct(ALL)
+    setOlder("any")
+    setSelected(linked.key)
   }, [asked, items, linked, linkedTab, showing])
 
   const move = (delta: number, wrap: boolean) => {

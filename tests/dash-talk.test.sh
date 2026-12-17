@@ -163,6 +163,8 @@ test_talk_show_screen_only_navigates_and_changes_nothing() {
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"backlog","item":"b99"}')")" "has no item b99"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"decisions","item":"1234567890123"}')")" "has no open decision"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"x; rm"}')")" "named like widget#12"
+  printf '{"kind":"call","id":"widget#7@%s","repo":"widget","pr":7,"head":"%s","at":"2020-01-01T00:00:00Z","call":"ask"}\n' "$(printf 'b%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" >> "$W/.cel/checkpoint/widget.jsonl"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"widget#7"}')")" "has no call for widget#7"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"widget#99"}')")" "has no call for widget#99"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"risk","item":"gadget#12"}')")" "has no call for gadget#12"
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_screen '{"screen":"accounts"}')")" "backlog, decisions or risk"

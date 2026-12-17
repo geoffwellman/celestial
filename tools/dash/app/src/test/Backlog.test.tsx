@@ -440,3 +440,13 @@ test("All products: the products with nothing under the chosen state are named i
   await user.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: "Done 1" }))
   expect(screen.getByText("3 products with no done items: gadget (beta), sprocket (beta), gizmo (beta).")).toBeInTheDocument()
 })
+
+test("the voice showing an item clears the search box as well as the search", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.type(screen.getByPlaceholderText("Search by id or words"), "zzz")
+  expect(screen.getByPlaceholderText("Search by id or words")).toHaveValue("zzz")
+  history.pushState(null, "", "/backlog?item=alpha%2Fwidget%2Fb3&shown=1")
+  window.dispatchEvent(new PopStateEvent("popstate"))
+  await waitFor(() => expect(screen.getByPlaceholderText("Search by id or words")).toHaveValue(""))
+})

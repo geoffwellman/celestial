@@ -281,6 +281,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     opened.current = showing
     setPicked(null)
     setWords("")
+    setQuery("")
     if (!onlyProduct) setChosen(productKey(linked))
     setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
   }, [asked, linked, onlyProduct, showing])

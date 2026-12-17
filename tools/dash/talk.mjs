@@ -728,7 +728,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     try { return JSON.parse(out); } catch { return null; }
   };
 
-  // whether the product's checkpoint record (.cel/checkpoint/<product>.jsonl) holds a call for the PR
+  // whether the product's checkpoint record (.cel/checkpoint/<product>.jsonl) holds a call for the PR within the 90 days
+  // the Risk screen shows (gate.py WINDOW_DAYS): an older one is not on the screen, so it is not shown
   const checkpointHas = (s, repo, number) => {
     const w = wsOf(s.ws);
     if (!w || !s.repos.includes(repo)) return false;
@@ -736,7 +737,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     try { text = readFileSync(join(w.wsdir, '.cel', 'checkpoint', `${s.product}.jsonl`), 'utf8'); } catch { return false; }
     for (const line of text.split('\n')) {
       if (!line.includes(`"pr"`)) continue;
-      try { const r = JSON.parse(line); if (r && r.repo === repo && Number(r.pr) === number) return true; } catch { /* a torn line */ }
+      try { const r = JSON.parse(line); if (r && r.repo === repo && Number(r.pr) === number && !(Date.parse(r.at) < Date.now() - 90 * 86400e3)) return true; } catch { /* a torn line */ }
     }
     return false;
   };

@@ -565,7 +565,11 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     setPick(productKey(linked))
     setFilter("all")
     setCall(linked.id)
-  }, [asked, linked, showing])
+    // the call may be past the first page of its product's rows: draw as many pages as reach it
+    const key = productKey(linked)
+    const index = data ? data.calls.filter((r) => productKey(r) === key).findIndex((r) => r.id === linked.id) : 0
+    setMore({ at: `${key}|all`, n: Math.max(1, Math.ceil((index + 1) / PAGE)) * PAGE })
+  }, [asked, linked, showing, data])
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
