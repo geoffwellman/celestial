@@ -1012,7 +1012,7 @@ seq he accepts the record from, how he asked (`via`) and when. The problems
 the log holds at that seq and after are then accepted; no existing line is
 changed or removed, so the audit trail stays whole. When none is left, the
 halt marker goes and the run goes on. A problem before `<seq>` keeps it
-halted. A problem line written after the acknowledgement is a new problem
+halted, and an acknowledge that would accept nothing is refused, naming the lowest seq that would, and writes nothing. A problem sits at the seq its line should have had ("its seq should be N"), whatever seq the line claims. A problem line written after the acknowledgement is a new problem
 and halts the run again, with a new card. Only a person acknowledges: the
 command is refused to an agent, and an `acknowledged` event is refused unless
 it is by `owner` through a person's way (`shell`, `dashboard`, `focus_flow`

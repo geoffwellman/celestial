@@ -338,6 +338,15 @@ pub fn acknowledge(
                 "{name} is not halted: its record has no problem to acknowledge"
             )));
         }
+        // nothing to accept from there: refuse, and write nothing (a line that accepted
+        // nothing would stay in the log for good)
+        if let Some(lowest) = st.problem_seqs.iter().min() {
+            if st.problem_seqs.iter().all(|k| *k < from) {
+                return Err(RunError::Refused(format!(
+                    "{name}'s record has no problem at seq {from} or after: its problems sit at seq {lowest} and after - acknowledge from seq {lowest} (nothing was written)"
+                )));
+            }
+        }
         run.write_halted_end(
             f,
             &bytes,
@@ -450,6 +459,9 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
     let accept = st.problem_seqs.iter().min().map_or_else(String::new, |seq| {
         format!(" Or accept the record as it is, its bad lines kept, from the first of them: cel pipeline run acknowledge {p} {id} --from {seq}.")
     });
+    let accept_short = st.problem_seqs.iter().min().map_or_else(String::new, |seq| {
+        format!(" To keep the record as it is instead, do not answer: run cel pipeline run acknowledge {p} {id} --from {seq}, and the run goes on with its log untouched.")
+    });
     CardAsk {
         asker: format!("{p}-orch"),
         title: format!("{p} run {id} is halted: its record has problems"),
@@ -464,7 +476,7 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
         options: vec![
             (
                 REPAIRED.into(),
-                format!("Answer this once you have fixed or removed the lines named above in {path}: the run goes on from where its good lines leave it. If the record still has a problem, the run stays halted and you get a new card."),
+                format!("Answer this once you have fixed or removed the lines named above in {path}: the run goes on from where its good lines leave it. If the record still has a problem, the run stays halted and you get a new card.{accept_short}"),
             ),
             (
                 END.into(),

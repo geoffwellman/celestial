@@ -860,8 +860,8 @@ pub struct RunState {
     /// the state is derived from the rest. While there is one, the run is
     /// halted.
     pub problems: Vec<String>,
-    /// The seq each problem is about (the one its line names, or the one a line that
-    /// names none would have had): the seq to give `cel pipeline run acknowledge --from`.
+    /// The seq each problem sits at: the one its line should have had ("its seq should be
+    /// N"), whatever seq the line claims - the seq to give `cel pipeline run acknowledge --from`.
     pub problem_seqs: Vec<u64>,
     /// How often the owner has let the run go on past each limit, by its
     /// key: each time grants the run that limit once more.
@@ -3145,8 +3145,8 @@ pub(crate) fn replay(
     let lines: Vec<&str> = text.lines().collect();
     let mut st: Option<RunState> = None;
     let mut problems: Vec<String> = Vec::new();
-    // the seq each problem is about (the one its line names, or the one a line
-    // that names none would have had): an acknowledgement from seq N accepts
+    // the seq each problem sits at: the one its line should have had (the last
+    // event's, plus one), whatever it claims. An acknowledgement from seq N accepts
     // the problems at N and after, the ones before it stay
     let mut keys: Vec<u64> = Vec::new();
     for (n, l) in lines.iter().enumerate() {
@@ -3193,7 +3193,7 @@ pub(crate) fn replay(
         };
         let place = format!("line {} (seq {seq})", n + 1);
         if seq != s.last_seq + 1 {
-            keys.push(seq);
+            keys.push(s.last_seq + 1);
             problems.push(format!(
                 "{place}: its seq should be {}, one more than the event before it",
                 s.last_seq + 1
@@ -3202,7 +3202,7 @@ pub(crate) fn replay(
         }
         if let (Some(t), Some(before)) = (time::parse_iso(&at), time::parse_iso(&s.updated_at)) {
             if t < before {
-                keys.push(seq);
+                keys.push(s.last_seq + 1);
                 problems.push(format!(
                     "{place}: its at, {at}, is before the event before it ({}): a log's times never go back",
                     s.updated_at
@@ -3215,7 +3215,7 @@ pub(crate) fn replay(
         let marked = body.get("adopted").is_some_and(|v| !v.is_null());
         let adopting = s.adopted.as_ref().is_some_and(|a| a.events == s.events);
         if marked && !adopting {
-            keys.push(seq);
+            keys.push(s.last_seq + 1);
             problems.push(format!(
                 "{place}: it is marked adopted, but only the first events of a run that cel pipeline adopt made are: none after an event that is not, and none of a run started another way"
             ));
@@ -3239,7 +3239,7 @@ pub(crate) fn replay(
                 s.log.push(logged(seq, &at, &by, &event, &body, &from));
             }
             Err(why) => {
-                keys.push(seq);
+                keys.push(s.last_seq + 1);
                 problems.push(format!("{place}: {why}"));
             }
         }

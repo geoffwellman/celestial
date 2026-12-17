@@ -631,6 +631,7 @@ fn run(args: &[String]) -> i32 {
         },
         ["start", ..] => usage("start takes a product and --request <text>"),
         ["acknowledge", ..] if request.is_some() => usage("--request is for start"),
+        ["acknowledge", ..] if latest.is_some() => usage("--latest is for list"),
         ["acknowledge", product, id] => match from_seq {
             Some(n) => acknowledge_run(&ws, product, id, n, note.as_deref(), json_out),
             None => usage("acknowledge takes the seq to accept the record from: --from <seq>"),
