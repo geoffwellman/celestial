@@ -27,7 +27,9 @@ repos:
 policy: { merge: self, pr: required }
 YAML
   ln -s "$CEL_ROOT/tests/lib/fake-rex" "$RT/bin/rex"
-  printf '#!/bin/bash\nexec sleep 300\n' > "$RT/bin/runtime"
+  # the runtime takes a moment to reach its program, as it does on a loaded box: a read taken
+  # in that moment sees the runtime script, not the agent's program
+  printf '#!/bin/bash\nsleep 0.5\nexec sleep 300\n' > "$RT/bin/runtime"
   chmod +x "$RT/bin/runtime"
   RG_OLD_PATH="$PATH"; export PATH="$RT/bin:$PATH"
 }
@@ -70,17 +72,20 @@ _rg_ncalls() { wc -l < "$FAKE_REX_DIR/calls" 2>/dev/null || echo 0; }
 # Calls that change Rex: none may run in a dry run or a refusal.
 _rg_mutations() { grep -E '^(window move|window rename|session rename|kill |new |window new|split |block close|window close)' || true; }
 _rg_cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
-# The launch script execs into the agent's own program a moment after it starts:
-# wait (bounded) until the process no longer names the launch script, so a
-# command read before and after is the same program.
-_rg_settled_cmdline() { # <pid> -> its command, once its launch has exec'd
-  local i c
-  for ((i = 0; i < 100; i++)); do
+# The agent's program is reached in two steps: the launch script execs the runtime, and the
+# runtime (tests' fixture: a script) execs `sleep 300`. A command read between the two is the
+# runtime script, not the program, and differs from one read later (a CI-load flake: actual
+# [sleep 300 ], expected [/bin/bash .../bin/runtime]). Wait for the program itself, for as
+# long as the process is alive: a process that never gets there is the test's failure to
+# report, not a time to guess.
+_rg_settled_cmdline() { # <pid> -> its command, once its runtime has exec'd its program
+  local c
+  while kill -0 "$1" 2>/dev/null; do
     c="$(_rg_cmdline "$1")"
-    [[ "$c" != *.launch.* ]] && { printf '%s' "$c"; return 0; }
+    [[ "$c" == "sleep 300 "* ]] && { printf '%s' "$c"; return 0; }
     sleep 0.05
   done
-  printf '%s' "$c"
+  _rg_cmdline "$1"
 }
 
 # Orchestrator in its own session, two reviewers in their own sessions, and
