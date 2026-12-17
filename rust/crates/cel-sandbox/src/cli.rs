@@ -1137,6 +1137,11 @@ async fn destroy(a: &Args) -> Out {
             "cel sandbox destroy: {id} was not destroyed: {} - save it (cel sandbox save {id} [--repo PATH]), or destroy it with its work: cel sandbox destroy {id} --discard",
             r.note.as_deref().unwrap_or("its work is not all saved")
         );
+    } else if r.state == State::DestroyRequested && r.life.busy_since != 0 {
+        // Put off, not failed: a save of it is running; the destroy stays asked for.
+        eprintln!(
+            "cel sandbox destroy: {id} is not destroyed yet: a save of it is running - the destroy stays asked for, and the reaper's next pass saves and destroys it once that save is over (or stops and keeps it, telling root, if the save outlives its bound)"
+        );
     } else if r.state != State::Destroyed {
         // Not kept and not gone: the reaper failed - never a silent exit 1.
         let why: Vec<&str> = rep.errors.iter().map(String::as_str).collect();
@@ -1149,7 +1154,12 @@ async fn destroy(a: &Args) -> Out {
             }
         );
     }
-    let code = if r.state == State::Destroyed { 0 } else { 1 };
+    let code = match r.state {
+        State::Destroyed => 0,
+        // EX_TEMPFAIL, as a refused save: not destroyed YET, nothing failed
+        State::DestroyRequested if r.life.busy_since != 0 => 75,
+        _ => 1,
+    };
     Ok((
         json!({ "receipt": to_json(&r), "reaper": to_json(&rep) }),
         code,

@@ -422,6 +422,17 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         return Ok(());
     }
 
+    // Not wanted gone (its life was extended past now): an end of life put
+    // off for a running save is over, so the bound starts afresh at the next
+    // one - else a save running then would be taken as over the bound at
+    // once and cut off (busy_since is the first busy answer's time).
+    if r.life.busy_since != 0 {
+        receipt::update(&r.id, |x| {
+            x.life.busy_since = 0;
+            Ok(())
+        })?;
+    }
+
     let Some(i) = found else {
         match r.state {
             // A create still in flight, or one that never reached the provider.
