@@ -1447,9 +1447,10 @@ mod tests {
     }
 
     /// A fake gateway that takes a body slowly but never stops: it reads 32 KiB,
-    /// waits 100 ms, and reads again, so no gap between two reads is anywhere near
-    /// the write stall while the whole body takes several times longer. It counts
-    /// what it read in `got` and answers 200 once it has the whole body.
+    /// waits 30 ms, and reads again, so no gap between two reads is anywhere near
+    /// the write stall while the whole body (about 16 s for 8 MiB) takes well over
+    /// it and well inside the client's patience. It counts what it read in `got`
+    /// and answers 200 once it has the whole body.
     async fn trickling_gateway(got: Arc<std::sync::atomic::AtomicUsize>) -> std::net::SocketAddr {
         let sock = tokio::net::TcpSocket::new_v4().unwrap();
         sock.set_recv_buffer_size(16 << 10).unwrap();
@@ -1481,7 +1482,7 @@ mod tests {
                     let mut have = buf.len() - (head_end + 4);
                     got.store(have, std::sync::atomic::Ordering::Relaxed);
                     while have < len {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        tokio::time::sleep(Duration::from_millis(30)).await;
                         match s.read(&mut tmp).await {
                             Ok(n) if n > 0 => {
                                 have += n;
