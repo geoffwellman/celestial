@@ -268,6 +268,11 @@ and a 401/403 from the provider for a token the vault calls live both read
 browser can bring it back. Any other refresh error reads `token stale - the
 gateway refresh is failing (…)`.
 
+A login that completes on a terminal (`cel gateway login <provider>` from a shell with a TTY) settles the
+`needs login` reading of the credential it wrote: that account reads `signed in again, not read since` and
+the pools count it usable until `cel quota --refresh` re-reads it. A login run by hand from the command the
+gateway prints does not settle it, so run `cel quota --refresh` after it.
+
 The steward raises **one rolled-up item per signed-in credential-file
 account** (pi, Claude Code, the Codex CLI) — a status over `CEL_SUB_WARN_PCT`
 (80), a blocker at 100 — and takes it down when the window drops or once the

@@ -1423,19 +1423,49 @@ _quota_pool_view() { # [--cached]
     2>/dev/null || printf null
 }
 
-# The ids of the claude accounts whose login is dead: the last reading (the cache the steward keeps
-# fresh, never a read of the providers) says `needs_login` - the provider rejected the token, or the
-# gateway's own refresh was refused. Home shows them as needing a login again. A JSON array.
+# The claude accounts whose login is dead, as [{id, read}]: the last reading (the cache the steward keeps fresh,
+# never a read of the providers) says `needs_login` - the provider rejected the token, or the gateway's own refresh
+# was refused. `read` says how old that reading is ("3 h ago"): a reading that has stood for hours is not news from a
+# minute ago. Home shows them as needing a login again.
 quota_needs_login_ids() {
   command -v gateway_accounts_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
-  local subs; subs="$(subscription_list --cached 2>/dev/null)"; [ -n "$subs" ] || subs='[]'
-  jq -nc --argjson subs "$subs" --argjson acc "$(gateway_accounts_json)" --argjson keys "$(_quota_vault_keys)" \
+  local subs dead out="[]" id prov acct f
+  subs="$(subscription_list --cached 2>/dev/null)"; [ -n "$subs" ] || subs='[]'
+  dead="$(jq -nc --argjson subs "$subs" --argjson acc "$(gateway_accounts_json)" --argjson keys "$(_quota_vault_keys)" \
     "$_SUB_RESET_JQ$_SUB_KEY_JQ"'
     (reduce ($subs | arrays | .[] | objects | select(.provider != null and (.label // .account) != null) | sub_row_now) as $r ({};
        ($r | sub_key) as $k | if has($k) then . else .[$k] = $r end)) as $row
     | [ $acc[] | select(.provider == "claude") as $a
         | (if $keys[$a.file] == null then null else ($row[$keys[$a.file]] // null) end) as $r
-        | select(($r.extra.state // "") == "needs_login") | $a.id ]' 2>/dev/null || printf '[]'
+        | select(($r.extra.state // "") == "needs_login") | {id: $a.id, provider: $r.provider, account: $r.account} ]' 2>/dev/null)" || dead='[]'
+  while IFS=$'\t' read -r id prov acct; do
+    f="$(_sub_cache_file "$prov" "$acct")"
+    if [ -f "$f" ]; then
+      out="$(jq -c --arg id "$id" --argjson s "$(( $(date +%s) - $(stat -c %Y "$f") ))" "$_QUOTA_JQ_DEFS"' . + [{id: $id, read: (($s | fmt_age) + " ago")}]' <<<"$out")"
+    else
+      out="$(jq -c --arg id "$id" '. + [{id: $id, read: "at an unknown time"}]' <<<"$out")"
+    fi
+  done < <(jq -r '.[] | [.id, .provider, .account] | @tsv' <<<"$dead")
+  printf '%s' "$out"
+}
+
+# A LOGIN THAT SUCCEEDS SETTLES THE READING IT ANSWERS. A needs_login reading is the last read's answer and only a read
+# changes it, so the login that fixed an account left the pools and the doctor line calling it dead until the next read.
+# The credentials a login writes since <marker> are the accounts it signed in: each one's needs_login reading becomes
+# `stale` - signed in again, not read since - which the pools count as usable, until `cel quota --refresh` replaces it
+# with a real read. Any other reading is left as it was.
+quota_login_recorded() { # <marker: a file made just before the login ran>
+  local written p a label path f doc
+  written="$(find "$(_cpa_auth_dir)" -maxdepth 1 -name '*.json' -newer "$1" -printf '%f\n' 2>/dev/null)"
+  [ -n "$written" ] || return 0
+  while IFS=$'\t' read -r p a label path; do
+    grep -qxF -- "${path##*/}" <<<"$written" || continue
+    f="$(_sub_cache_file "$p" "$a")"
+    [ -f "$f" ] && jq -e '.extra.state == "needs_login"' "$f" >/dev/null 2>&1 || continue
+    doc="$(jq -c '.extra = {state: "stale", reason: "signed in again, not read since - cel quota --refresh re-reads it"}' "$f")" || continue
+    _sub_cache_locked _sub_cache_put "$f" "$doc" || true
+  done < <(_cpa_accounts)
+  return 0
 }
 
 # The pools alone, a JSON array; `null` when gateway.pools is not set or not

@@ -1405,8 +1405,9 @@ gateway_pools_json() {
   # an account whose login is dead (the last quota reading says needs_login) is as unusable as a disabled one
   command -v quota_needs_login_ids >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
   login="$(quota_needs_login_ids 2>/dev/null)"; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
+  # core launches on core_pool (core.pool, else the agents.yaml default), else the box default pool
   corepool=""
-  if [ "$set_on" = true ]; then corepool="$(cel_config_get core pool)"; [ -n "$corepool" ] || corepool="$dp"; fi
+  if [ "$set_on" = true ]; then corepool="$core_pool"; [ -n "$corepool" ] || corepool="$dp"; fi
   accounts="$(gateway_accounts_json | jq -c 'map({provider, id, org,
     email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
     disabled, usable: (.ok != false and .disabled != true), pool})')"
@@ -1417,8 +1418,8 @@ gateway_pools_json() {
       --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
     | .applied = $applied | .workspaces = ($ws | sort_by(.name))
-    | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[])) then .usable = false else . end))
-    | .pools |= map(.accounts |= map(if (.id | IN($login[])) then .usable = false else . end))
+    | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
+    | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
     | .warnings |= map(select(.line | test("no usable account") | not))
     | .faults += $wf | .warnings += $wv
     | .unpooled = $up
@@ -1429,7 +1430,11 @@ gateway_pools_json() {
     | ([ .pools[] | select([.accounts[] | .usable] | any | not) | .name as $p
         | ([$all.workspaces[] | select(.pool == $p) | .name] + (if $corepool == $p then ["core"] else [] end)) as $refused
         | select($refused | length > 0)
-        | ([.accounts[] | .id as $i | "\($i) (\(if ($accounts | map(select(.id == $i and .disabled == true)) | length) > 0 then "disabled" else "needs login" end))"]) as $why
+        | ([.accounts[] | .id as $i
+             | "\($i) (" + (if ($accounts | map(select(.id == $i and .disabled == true)) | length) > 0 then "disabled"
+                            elif ($login | map(select(.id == $i)) | length) > 0
+                              then "needs login, read \($login | map(select(.id == $i)) | .[0].read) - cel quota --refresh re-reads it"
+                            else "its credential file cannot be read" end) + ")"]) as $why
         | {field: "gateway.pools.\($p)",
            line: "gateway.pools.\($p): pool \($p) has no usable account (\(if ($why | length) == 0 then "it has no account" else ($why | join(", ")) end)) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool"} ]) as $dead
     | .unpooled += $dead | .faults += .unpooled
@@ -2290,11 +2295,17 @@ cmd_gateway() {
       # a worker, a script - the instruction is the answer; a hung process
       # holding a terminal nobody is looking at is not.
       if [ -t 0 ] && [ -t 1 ]; then
-        cli-proxy-api --config "$(gateway_config_file)" $flags
+        # the credential a login writes is the account it signed in: quota_login_recorded settles that account's needs-login reading
+        local since rc=0
+        since="$(mktemp)" || die "cel gateway login: cannot make a marker file"
+        cli-proxy-api --config "$(gateway_config_file)" $flags || rc=$?
+        [ "$rc" -ne 0 ] || { command -v quota_login_recorded >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"; quota_login_recorded "$since"; }
+        rm -f -- "$since"
+        return "$rc"
       else
         printf 'not a terminal - run this yourself, it opens a browser:\n\n  cli-proxy-api --config %s %s\n\n' \
           "$(gateway_config_file)" "$flags"
-        printf 'then: cel gateway status\n'
+        printf 'then: cel quota --refresh (re-reads every account, so the pools and the doctor line follow), then cel gateway status\n'
       fi ;;
     logout)
       # Dropping an account is deleting its file: the vault has no other
