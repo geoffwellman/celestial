@@ -67,6 +67,12 @@ pub trait Cards {
     fn answer(&mut self, id: &str) -> Result<Answer, String>;
     /// Tells agent `to` something, by mail (a run parked with it).
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String>;
+    /// Closes card `id`, which `asker` filed, saying `why`: a card the run no
+    /// longer waits on (its halt, once the owner has acknowledged the record).
+    /// Nothing by default: a stand-in with no card to close.
+    fn withdraw(&mut self, _id: &str, _asker: &str, _why: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,6 +302,113 @@ fn halt_pass(
     })
 }
 
+/// THE OWNER ACKNOWLEDGES A HALTED RUN'S RECORD, AS IT IS ("Halted runs" in
+/// docs/pipelines.md): an `acknowledged` event, by owner and a person's way
+/// (`via`), appended after the log's good lines. From seq `from` on, the
+/// problems the log holds are accepted: the log is never rewritten, and no
+/// line of it changes. When none is left, the halt marker goes and the run
+/// moves again; a problem before `from` keeps it halted. Whatever problem
+/// line is written after this one halts the run again, as any does. What it
+/// did, in words.
+pub fn acknowledge(
+    run: &Run,
+    now: i64,
+    from: u64,
+    via: &str,
+    note: Option<&str>,
+    cards: &mut dyn Cards,
+) -> Result<String, RunError> {
+    let name = format!("{} run {}", run.product(), run.id());
+    run.with_lock(|f, bytes| {
+        let bytes = run.heal(f, bytes, now)?;
+        let st = replay(run.product(), run.id(), &bytes, true)?;
+        if st.at == Position::Done {
+            return Err(RunError::Refused(format!(
+                "{name} is done already: nothing to acknowledge"
+            )));
+        }
+        let m = run.halt()?;
+        if m.as_ref().is_some_and(|m| m.ended) {
+            return Err(RunError::Refused(format!(
+                "{name} was ended while halted: it stays halted for good, and nothing more is written to it"
+            )));
+        }
+        if st.problems.is_empty() && m.is_none() {
+            return Err(RunError::Refused(format!(
+                "{name} is not halted: its record has no problem to acknowledge"
+            )));
+        }
+        // nothing to accept from there: refuse, and write nothing (a line that accepted
+        // nothing would stay in the log for good)
+        if let Some(lowest) = st.problem_seqs.iter().min() {
+            if st.problem_seqs.iter().all(|k| *k < from) {
+                return Err(RunError::Refused(format!(
+                    "{name}'s record has no problem at seq {from} or after: its problems sit at seq {lowest} and after - acknowledge from seq {lowest} (nothing was written)"
+                )));
+            }
+        }
+        run.write_halted_end(
+            f,
+            &bytes,
+            now,
+            &Event::Acknowledged {
+                from,
+                via: Some(via.into()),
+                note: note.map(String::from),
+            },
+        )?;
+        let after = run.state()?;
+        if after.problems.is_empty() {
+            run.set_halt(None, &[])?;
+            // the card about the record no longer holds the run: close it, so an
+            // answer on it afterwards is not left to do nothing
+            let closed = match m.and_then(|m| m.card) {
+                Some(card) => match cards.withdraw(
+                    &card,
+                    &format!("{}-orch", run.product()),
+                    &format!("the owner acknowledged the record from seq {from}"),
+                ) {
+                    Ok(()) => format!("; card {card} is closed"),
+                    Err(e) => format!("; could not close card {card}: {e}"),
+                },
+                None => String::new(),
+            };
+            Ok(format!(
+                "the owner acknowledged {name}'s record from seq {from}: its log is as it was, and the run goes on{closed}"
+            ))
+        } else {
+            run.set_halt(m.as_ref(), &after.problems)?;
+            Ok(format!(
+                "the owner acknowledged {name}'s record from seq {from}, but it still has {} problem{} before it ({}): the run stays halted",
+                after.problems.len(),
+                if after.problems.len() == 1 { "" } else { "s" },
+                after.problems[0]
+            ))
+        }
+    })
+}
+
+/// [`acknowledge`] as a person at a shell asks it, by `cel pipeline run
+/// acknowledge`: `agent` is the agent this process is, when it is one
+/// (`cel_inbox::agent_mailbox`, the rule `cel pipeline run start` refuses an
+/// agent by, and `cel decide answer` too). An agent never acknowledges a
+/// record; nothing is written for it.
+pub fn owners_acknowledge(
+    run: &Run,
+    now: i64,
+    from: u64,
+    note: Option<&str>,
+    agent: Option<&str>,
+    cards: &mut dyn Cards,
+) -> Result<String, RunError> {
+    if let Some(own) = agent {
+        return Err(RunError::Refused(format!(
+            "acknowledging a run's record is the owner's, and this is an agent ({own}) - nothing was written; tell the owner which run and from which seq"
+        )));
+    }
+    acknowledge(run, now, from, "shell", note, cards)
+}
+
 /// Files a halted run's card and writes its marker (with no card, when it
 /// could not be filed: the next pass files it).
 fn file_halt(
@@ -342,11 +455,18 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
     };
     let (p, id) = (&st.product, &st.id);
     let path = run.events_path().display().to_string();
+    // to accept the record as it is, from the first line that is a problem
+    let accept = st.problem_seqs.iter().min().map_or_else(String::new, |seq| {
+        format!(" Or accept the record as it is, its bad lines kept, from the first of them: cel pipeline run acknowledge {p} {id} --from {seq}.")
+    });
+    let accept_short = st.problem_seqs.iter().min().map_or_else(String::new, |seq| {
+        format!(" To keep the record as it is instead, do not answer: run cel pipeline run acknowledge {p} {id} --from {seq}, and the run goes on with its log untouched.")
+    });
     CardAsk {
         asker: format!("{p}-orch"),
         title: format!("{p} run {id} is halted: its record has problems"),
         happened: format!(
-            "{}The record of {p}'s run {id} ({path}) has {n} line{} that {} not the run's next event: {}{more}. A record like that cannot be trusted to say where the run is or what it did, so the run engine has halted the run: nothing more is written to it, no step of it runs and it spends nothing until you answer.",
+            "{}The record of {p}'s run {id} ({path}) has {n} line{} that {} not the run's next event: {}{more}. A record like that cannot be trusted to say where the run is or what it did, so the run engine has halted the run: nothing more is written to it, no step of it runs and it spends nothing until you answer.{accept}",
             note.map(|w| format!("{w} ")).unwrap_or_default(),
             if n == 1 { "" } else { "s" },
             if n == 1 { "is" } else { "are" },
@@ -356,7 +476,7 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
         options: vec![
             (
                 REPAIRED.into(),
-                format!("Answer this once you have fixed or removed the lines named above in {path}: the run goes on from where its good lines leave it. If the record still has a problem, the run stays halted and you get a new card."),
+                format!("Answer this once you have fixed or removed the lines named above in {path}: the run goes on from where its good lines leave it. If the record still has a problem, the run stays halted and you get a new card.{accept_short}"),
             ),
             (
                 END.into(),

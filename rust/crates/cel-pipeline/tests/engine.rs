@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cel_pipeline::engine::{advance, end, pass, stopped_on, tick, Answer, CardAsk, Cards};
+use cel_pipeline::engine::{
+    acknowledge, advance, end, owners_acknowledge, pass, stopped_on, tick, Answer, CardAsk, Cards,
+};
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
 use serde_json::{json, Map, Value};
@@ -55,6 +57,8 @@ struct Fake {
     answers: HashMap<String, Answer>,
     failing: usize,
     log: Option<PathBuf>,
+    /// the cards the engine closed: (id, who asked it, why)
+    withdrawn: Vec<(String, String, String)>,
 }
 
 /// An answer a person gave, from his shell.
@@ -105,6 +109,10 @@ impl Cards for Fake {
     }
     fn answer(&mut self, id: &str) -> Result<Answer, String> {
         Ok(self.answers.get(id).cloned().unwrap_or(Answer::Open))
+    }
+    fn withdraw(&mut self, id: &str, asker: &str, why: &str) -> Result<(), String> {
+        self.withdrawn.push((id.into(), asker.into(), why.into()));
+        Ok(())
     }
     fn tell(&mut self, _to: &str, _text: &str) -> Result<(), String> {
         Ok(())
@@ -893,6 +901,245 @@ fn an_out_of_order_line_halts_the_run_with_one_card() {
         |_| json!({"seq": 3, "at": "2026-01-01T00:00:00+00:00", "by": "x", "event": "cost", "usd": 1}),
         "line 3 (seq 3): its at, 2026-01-01T00:00:00+00:00, is before the event before it",
     );
+}
+
+/// A run halted by one line appended by hand: seq 5 where seq 3 is next.
+fn halted_run(name: &str, cards: &mut Fake) -> (Ws, Run, i64) {
+    let ws = Ws::new(name);
+    let now = t0();
+    let run = new_run(&ws.0, &pipeline());
+    work(&run, now, &[started("intake")]);
+    append_bad(&run, 5);
+    advance(&run, now, cards).unwrap();
+    assert_eq!(run.state().unwrap().status(), "halted");
+    (ws, run, now)
+}
+
+fn append_bad(run: &Run, seq: u64) {
+    let at = run.state().unwrap().updated_at;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(
+        &mut f,
+        format!(
+            "{}\n",
+            json!({"seq": seq, "at": at, "by": "x", "event": "cost", "usd": 1})
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+}
+
+/// b51 review: a problem is keyed by where its line SITS in the run (the seq it should have
+/// had, which the problem's own words name), not by the seq it claims.
+/// A line claiming seq 0 is acknowledged from the seq it should be.
+#[test]
+fn a_line_claiming_seq_zero_is_acknowledged_from_the_seq_it_should_be() {
+    let mut cards = Fake::default();
+    let ws = Ws::new("ack-zero");
+    let now = t0();
+    let run = new_run(&ws.0, &pipeline());
+    work(&run, now, &[started("intake")]);
+    append_bad(&run, 0);
+    advance(&run, now, &mut cards).unwrap();
+    assert!(run.state().unwrap().problems[0].contains("its seq should be 3"));
+    owners_acknowledge(&run, now, 3, None, None, &mut cards).unwrap();
+    assert_ne!(run.state().unwrap().status(), "halted");
+}
+
+/// A line repeated by hand (its seq the one before it) is acknowledged as its problem says:
+/// "its seq should be 3".
+#[test]
+fn a_duplicated_line_is_acknowledged_from_the_seq_its_problem_names() {
+    let mut cards = Fake::default();
+    let ws = Ws::new("ack-dup");
+    let now = t0();
+    let run = new_run(&ws.0, &pipeline());
+    work(&run, now, &[started("intake")]);
+    let text = std::fs::read_to_string(run.events_path()).unwrap();
+    let last = text.lines().last().unwrap().to_string();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(&mut f, format!("{last}\n").as_bytes()).unwrap();
+    advance(&run, now, &mut cards).unwrap();
+    assert!(run.state().unwrap().problems[0].contains("its seq should be 3"));
+    owners_acknowledge(&run, now, 3, None, None, &mut cards).unwrap();
+    assert_ne!(run.state().unwrap().status(), "halted");
+}
+
+/// An acknowledgement that would accept nothing is refused and writes nothing: the log stays
+/// byte for byte, and the refusal names the lowest seq that would cover the problems.
+#[test]
+fn an_acknowledge_that_accepts_nothing_is_refused_and_writes_nothing() {
+    let mut cards = Fake::default();
+    let (_ws, run, now) = halted_run("ack-nothing", &mut cards);
+    let before = std::fs::read(run.events_path()).unwrap();
+    for from in [4u64, 9] {
+        match owners_acknowledge(&run, now, from, None, None, &mut cards) {
+            Err(RunError::Refused(why)) => {
+                assert!(why.contains("from seq 3"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+    assert_eq!(run.state().unwrap().status(), "halted");
+    // and from the seq it names, it is accepted
+    owners_acknowledge(&run, now, 3, None, None, &mut cards).unwrap();
+}
+
+/// The halt card offers acknowledging, in its text and in the repair option.
+#[test]
+fn the_halt_card_offers_to_accept_the_record_as_it_is() {
+    let mut cards = Fake::default();
+    let (_ws, run, _now) = halted_run("ack-card-offer", &mut cards);
+    let c = &cards.asked[0].1;
+    let cmd = format!("cel pipeline run acknowledge widget {} --from 3", run.id());
+    assert!(c.happened.contains(&cmd), "{}", c.happened);
+    assert!(c.options[0].1.contains(&cmd), "{}", c.options[0].1);
+}
+
+/// b51 a1 + a2: the owner accepts the record from seq 3, one `acknowledged`
+/// line is added (who, when, the seq), the old lines are byte for byte as
+/// they were, and the run is written to and moves again.
+#[test]
+fn the_owner_acknowledging_a_halted_runs_record_lets_it_move_with_its_log_only_added_to() {
+    let mut cards = Fake::default();
+    let (_ws, run, now) = halted_run("ack", &mut cards);
+    let before = std::fs::read(run.events_path()).unwrap();
+    let said = owners_acknowledge(
+        &run,
+        now,
+        3,
+        Some("seen, the line is harmless"),
+        None,
+        &mut cards,
+    )
+    .unwrap();
+    assert!(
+        said.contains("from seq 3") && said.contains("the run goes on"),
+        "{said}"
+    );
+    // the halt's card is closed, by the product agent that filed it
+    assert!(said.contains("card card-1 is closed"), "{said}");
+    assert_eq!(cards.withdrawn.len(), 1);
+    assert_eq!(
+        (cards.withdrawn[0].0.as_str(), cards.withdrawn[0].1.as_str()),
+        ("card-1", "widget-orch")
+    );
+    let after = std::fs::read(run.events_path()).unwrap();
+    assert!(
+        after.starts_with(&before),
+        "an existing line of the log changed"
+    );
+    let added = String::from_utf8(after[before.len()..].to_vec()).unwrap();
+    assert_eq!(added.lines().count(), 1, "{added}");
+    let l: Value = serde_json::from_str(added.trim()).unwrap();
+    assert_eq!(l["event"], "acknowledged");
+    assert_eq!(l["by"], "owner");
+    assert_eq!(l["from"], 3);
+    assert_eq!(l["via"], "shell");
+    assert_eq!(l["seq"], 3);
+    assert!(l["at"].as_str().is_some_and(|t| !t.is_empty()));
+    // it moves again: no marker, written to
+    assert!(run.halt().unwrap().is_none());
+    assert_eq!(run.state().unwrap().status(), "running");
+    work(&run, now, &[returned("intake", json!({"task": "x"}))]);
+    assert_eq!(
+        advance(&run, now, &mut cards).unwrap(),
+        ["moved intake > implement, the next step in the file"]
+    );
+    // the bad line is still in the log, and is not a problem now
+    assert!(std::fs::read_to_string(run.events_path())
+        .unwrap()
+        .contains("\"seq\":5"));
+}
+
+/// The halt's card says how to accept the record, with the seq to give.
+#[test]
+fn the_halt_card_says_which_seq_to_acknowledge_from() {
+    let mut cards = Fake::default();
+    let (_ws, run, _now) = halted_run("ack-card", &mut cards);
+    let happened = &cards.asked[0].1.happened;
+    assert!(
+        happened.contains(&format!(
+            "cel pipeline run acknowledge widget {} --from 3",
+            run.id()
+        )),
+        "{happened}"
+    );
+}
+
+/// A run that is done has nothing to acknowledge: refused, never "acknowledged".
+#[test]
+fn acknowledging_a_finished_run_is_refused() {
+    let mut cards = Fake::default();
+    let ws = Ws::new("ack-done");
+    let run = new_run(&ws.0, &pipeline());
+    let now = t0();
+    end(&run, now, "card-9", "shell", "no longer wanted").unwrap();
+    let before = std::fs::read(run.events_path()).unwrap();
+    match owners_acknowledge(&run, now, 1, None, None, &mut cards) {
+        Err(RunError::Refused(why)) => assert!(why.contains("is done already"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+}
+
+/// b51 a3: only the owner, as a person, acknowledges. An agent is refused,
+/// a way that is not a person's is refused, and no other writer may write the
+/// event. Nothing is written for any of them.
+#[test]
+fn an_agent_cannot_acknowledge_a_halted_runs_record() {
+    let mut cards = Fake::default();
+    let (_ws, run, now) = halted_run("ack-agent", &mut cards);
+    let before = std::fs::read(run.events_path()).unwrap();
+    match owners_acknowledge(&run, now, 3, None, Some("widget-orch"), &mut cards) {
+        Err(RunError::Refused(why)) => assert!(why.contains("is the owner's"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    match acknowledge(&run, now, 3, "core", None, &mut cards) {
+        Err(RunError::Refused(why)) => assert!(why.contains("a person's act"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let ev = Event::Acknowledged {
+        from: 3,
+        via: Some("shell".into()),
+        note: None,
+    };
+    assert!(run.append_at("owner", now, &ev).is_err());
+    assert!(run.append_at("widget-orch", now, &ev).is_err());
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+    assert_eq!(run.state().unwrap().status(), "halted");
+}
+
+/// b51 a4: a problem line after the acknowledgement halts the run again,
+/// with a card of its own; and an acknowledgement from a seq after the
+/// problem leaves the run halted.
+#[test]
+fn a_new_problem_after_the_acknowledged_seq_halts_the_run_again() {
+    let mut cards = Fake::default();
+    let (_ws, run, now) = halted_run("ack-again", &mut cards);
+    // from seq 4 does not reach the problem at seq 3: refused, still halted
+    assert!(owners_acknowledge(&run, now, 4, None, None, &mut cards).is_err());
+    assert_eq!(run.state().unwrap().status(), "halted");
+    owners_acknowledge(&run, now, 3, None, None, &mut cards).unwrap();
+    assert_ne!(run.state().unwrap().status(), "halted");
+    assert_eq!(cards.asked.len(), 1);
+    // a new bad line, after it
+    append_bad(&run, 40);
+    let did = advance(&run, now, &mut cards).unwrap();
+    assert!(
+        did[0].starts_with("halted: its record has a problem"),
+        "{did:?}"
+    );
+    assert!(did[0].contains("seq 40"), "{did:?}");
+    assert_eq!(cards.asked.len(), 2);
+    assert_eq!(run.state().unwrap().status(), "halted");
 }
 
 #[test]
