@@ -21,8 +21,11 @@ _new() { # [create flags...] -> the new sandbox's id on stdout
   _cel sandbox create --provider fake --owner alice --workspace demo "$@" | jq -r .id
 }
 _field() { _cel sandbox status "$1" | jq -r ".$2"; }
-_repo() { # <dir> - a repository with one commit on main
-  git init -q -b main "$1" && printf 'one\n' >"$1/README" && git -C "$1" add README \
+_repo() { # <dir> - a repository with one commit on main, and no background maintenance
+  # (see test_sandbox_collect_fixture_repo_runs_no_background_maintenance: git 2.4x+ detaches a repack after every fetch
+  # and commit, and it deletes packs under the `git clone <path>` the collect test makes of this repository)
+  git init -q -b main "$1" && git -C "$1" config maintenance.auto false && git -C "$1" config gc.auto 0 \
+    && printf 'one\n' >"$1/README" && git -C "$1" add README \
     && git -C "$1" commit -qm one
 }
 
@@ -96,6 +99,42 @@ test_sandbox_dispatch_runs_a_job_returns_files_mails_the_result_and_destroys() {
   rm -rf "$T"
 }
 
+# THE CAUSE OF THE COLLECT TEST'S ONE-IN-HUNDREDS "failed to copy file to .../w-linked/.git/objects/pack/pack-<id>.pack:
+# No such file or directory" (CI, git 2.56.1): after every fetch, commit and merge git runs `git maintenance run --auto
+# --detach`, and since git 2.4x that DETACHES a repack (`repack -d -l --cruft --write-midx`, geometric) even for a
+# repository of a handful of objects. It deletes the old packs while the next `git clone <path>` of the fixture repo is
+# copying them, and the clone dies on a pack that was there when it listed the folder. (Reproduced with git 2.56.1:
+# a repack loop against a clone loop gives this very message, and also "hardlink different from source".) Older git
+# (2.39, the box) only runs a gc past 6,700 loose objects, which is why it never showed here.
+# cel sandbox collect itself only reads the repository after its fetch (git copes with a pack that moves under a
+# read), and nothing of ours clones a repository by path while collect works on it; the fixture's clones do. So the
+# fixture repos run no background maintenance: _repo says so, and this test fails if a collect against it starts any.
+test_sandbox_collect_fixture_repo_runs_no_background_maintenance() {
+  _sbx || return 1
+  _repo "$T/repo" || return 1
+  local id out rc=0
+  id="$(_new)"
+  git clone -q "$T/repo" "$T/w" && git -C "$T/w" checkout -qb feature && mkdir -p "$T/w/docs" && printf 'doc\n' >"$T/w/docs/a.md" \
+    && git -C "$T/w" add -A && git -C "$T/w" commit -qm feature \
+    && git -C "$T/w" bundle create -q "$T/feature.bundle" main..feature || return 1
+  _cel sandbox put "$id" "$T/feature.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  # what git runs, in the repository collect fetches into, is traced for the three collects
+  local n
+  for n in 1 2 3; do
+    GIT_TRACE="$T/git.trace" _cel sandbox collect "$id" --repo "$T/repo" --branch feature --base main --allow 'docs/**' >/dev/null 2>&1 || rc=$?
+  done
+  assert_eq "$rc" 0 || return 1
+  grep -q 'index-pack' "$T/git.trace" || { echo "the collect fetched nothing: the trace shows no fetch"; return 1; }
+  if grep -Eq 'maintenance run|repack|gc --auto' "$T/git.trace"; then
+    echo "a fixture repo started background maintenance (it deletes packs under a clone):"
+    grep -E 'maintenance run|repack|gc --auto' "$T/git.trace" | head -3
+    return 1
+  fi
+  assert_eq "$(git -C "$T/repo" config --type=bool --get maintenance.auto)" false || return 1
+  assert_eq "$(git -C "$T/repo" config --get gc.auto)" 0 || return 1
+  rm -rf "$T"
+}
+
 test_sandbox_collect_accepts_a_good_bundle_and_refuses_each_failed_check() {
   _sbx || return 1
   _repo "$T/repo" || return 1
@@ -105,7 +144,8 @@ test_sandbox_collect_accepts_a_good_bundle_and_refuses_each_failed_check() {
   # The sandbox's work: a clone that commits on a branch and bundles it.
   _work() { # <branch> <commands...> - a branch of main in $T/w-<branch>, bundled into the sandbox
     local b="$1"; shift
-    rm -rf "$T/w-$b"; git clone -q "$T/repo" "$T/w-$b" && git -C "$T/w-$b" checkout -qb "$b" || return 1
+    rm -rf "$T/w-$b"; git clone -q "$T/repo" "$T/w-$b" && git -C "$T/w-$b" config maintenance.auto false \
+      && git -C "$T/w-$b" config gc.auto 0 && git -C "$T/w-$b" checkout -qb "$b" || return 1
     ( cd "$T/w-$b" && eval "$*" && git add -A && git commit -qm "$b" ) || return 1
     git -C "$T/w-$b" bundle create -q "$T/$b.bundle" "main..$b" || return 1
     _cel sandbox put "$id" "$T/$b.bundle" /cel/out/branch.bundle >/dev/null
