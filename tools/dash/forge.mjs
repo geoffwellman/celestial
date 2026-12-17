@@ -94,10 +94,39 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     return rows ? { rows: rows.map(fromForge) } : null;
   };
 
+  // A Forgejo PR's list carries no checks, so each open one's are read from
+  // its head's combined status (`cel pr checks`, the latest status of each
+  // context) and given in GitHub's rollup shape for checksOf. A read that
+  // fails, or that answers for another head than the list's, leaves the PR's
+  // checks unknown - never none, never green.
+  const rollupOf = async (ws, repo, p) => {
+    const r = await exec(cel(), ['pr', 'checks', `${repo}#${p.number}`, '--workspace', ws.name, '--json'], 60000);
+    if (!r.ok) return null;
+    let j; try { j = JSON.parse(r.out); } catch { return null; }
+    if (!j || !Array.isArray(j.checks)) return null;
+    if (p.headRefOid && j.head_sha && j.head_sha !== p.headRefOid) return null;
+    return j.checks.map((c) => ({ name: c.name || '', status: String(c.status || '').toUpperCase(), conclusion: c.conclusion ? String(c.conclusion).toUpperCase() : null }));
+  };
+  const withChecks = async (ws, repo, rows) => {
+    const out = new Array(rows.length);
+    let next = 0;
+    const worker = async () => {
+      for (let i = next++; i < rows.length; i = next++) {
+        const roll = await rollupOf(ws, repo, rows[i]);
+        out[i] = roll ? { ...rows[i], statusCheckRollup: roll } : rows[i];
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
+    return out;
+  };
+
   // { rows } | { denied: <why> } | null - the open PRs, gh's field names
   const openPrs = async (ws, r, how, fields, limit = 200) => {
     const provider = how && how.forge;
-    if (provider === 'forgejo') return celList(ws, r.name, 'open', limit);
+    if (provider === 'forgejo') {
+      const got = await celList(ws, r.name, 'open', limit);
+      return got && got.rows ? { rows: await withChecks(ws, r.name, got.rows) } : got;
+    }
     if (provider !== 'github' || !r.slug) return null;
     const g = await wsGh(ws, ['pr', 'list', '--repo', r.slug, '--state', 'open', '--json', fields, '--limit', String(limit)], 30000);
     if (!g.ok) { const why = ghDenied(how.user, g.err); return why ? { denied: why } : null; }
