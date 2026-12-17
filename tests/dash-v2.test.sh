@@ -1982,3 +1982,55 @@ console.log(JSON.stringify(out));
   assert_eq "$(jq -c '[.first, .calls1, .calls_unchanged, .second, .calls2]' <<<"$out")" '["v1",1,1,"v2",2]'
   [ "$(jq -r .calls_failing <<<"$out")" -le 2 ] || { echo "a failing read was started $(jq -r .calls_failing <<<"$out") times in 8 asks"; return 1; }
 }
+
+# A CHANGE MADE INSIDE AN INNER READ'S FLOOR SHOWS ONCE THAT FLOOR HAS PASSED. The backlog feed is composed from
+# backlogRead, a read with its own floor. The Activity feed (news) reads the same backlog again after a change, and that
+# read's floor starts then; a second change, asked while that floor has not passed, must not be kept under the files' new
+# stamp for the feed's five minutes: the ask once the floor has passed shows it.
+_v2_titles() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")'; }
+test_v2_a_backlog_change_inside_an_inner_read_floor_shows_once_the_floor_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=2500
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null   # the list is read
+  _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null   # its read is current for the files: the answer is kept
+  assert_eq "$(_v2_titles)" "first item"
+  sleep 2.6   # the feed's floor and the read's floor have both passed
+  # a change, then the backlog is read again through news (the Activity feed composes the same backlog read): that
+  # read's floor starts at that read
+  printf 'two\n' >> "$d/backlog.yaml"; sed -i 's/first item/second item/' "$T/backlog"
+  _v2_get "$(_v2_url 'news?ws=alpha')" >/dev/null || { echo "news failed"; _v2_down; return 1; }
+  # a second change, asked inside that read's floor: the feed's floor has passed, the read's has not
+  printf 'three\n' >> "$d/backlog.yaml"; sed -i 's/second item/third item/' "$T/backlog"
+  _v2_titles >/dev/null
+  sleep 2.6   # the read's floor has passed: this ask reads the list again
+  assert_eq "$(_v2_titles)" "third item"
+  _v2_down
+}
+
+# THE SAME FOR THE PIPELINE FILES: the pipelines feed and the runs feed compose from the one pipeline read of each workspace
+# (pfiles), which has its own floor. A file added after another path (runs) read it is shown by the next pipelines ask once
+# that floor has passed, not kept for five minutes under the new stamp.
+_v2_pipelines_has() { _v2_get "$(_v2_url 'pipelines?ws=alpha')" | jq -e --arg n "$1" '[.products[] | select(.ws == "alpha" and .name == $n and (.pipeline == "valid" or .pipeline == "invalid"))] | length == 1' >/dev/null; }
+_v2_runs_settled() { local i; for i in $(seq 1 40); do _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -e '.loading == []' >/dev/null && return 0; sleep 0.25; done; return 1; }
+test_v2_a_pipeline_change_inside_an_inner_read_floor_shows_once_the_floor_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=2500
+  _v2_boot || return 1
+  local p="$T/alpha/.cel/pipelines"
+  mkdir -p "$p"; printf 'pipeline: widget\nversion: 1\nsteps: []\n' > "$p/widget.yaml"
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null   # the files are read
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null   # and the read is current for them: the answer is kept
+  _v2_pipelines_has widget || { echo "widget's pipeline was not read"; _v2_down; return 1; }
+  sleep 2.6   # the feed's floor and the read's floor have both passed
+  # a file added, then the runs are read: the workspace's one pipeline read is read again, and its floor starts then
+  printf 'pipeline: gadget\nversion: 1\nsteps: []\n' > "$p/gadget.yaml"
+  _v2_runs_settled || { echo "runs did not settle"; _v2_down; return 1; }
+  # a second file, asked inside that read's floor
+  printf 'pipeline: plain\nversion: 1\nsteps: []\n' > "$p/plain.yaml"
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
+  sleep 2.6   # the read's floor has passed
+  _v2_pipelines_has plain || { echo "plain's pipeline, added inside the read's floor, is not shown"; _v2_down; return 1; }
+  _v2_down
+}
