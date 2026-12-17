@@ -215,12 +215,14 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
     --arg repo "$repo" --argjson pr "$num" --arg head "$head" --arg base "$base" --arg base_sha "$base_sha" \
     --arg mb "$mb" --arg via "$via" --arg by "${CEL_INBOX_ME:-}" --arg role "${CEL_ROLE:-}" \
     --arg author "$(jq -r '.author // ""' <<<"$pr")" --arg title "$(jq -r '.title // ""' <<<"$pr")" \
+    --arg branch "$(jq -r '.head_ref // ""' <<<"$pr")" \
     --arg summary "$(jq -r '(.body // "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")' <<<"$pr")" \
     --argjson runs "$(jq -c '.runs // null' <<<"$facts")" '
     def n: if . == "" then null else . end;
     {kind: "call", id: "\($repo)#\($pr)@\($head)", at: $at, workspace: $ws, product: $product,
      repo: $repo, pr: $pr, head: $head, base: $base, base_sha: $base_sha, merge_base: $mb,
      author: ($author | n), title: ($title | n), summary: ($summary | n), mode: "record", via: $via, by: ($by | n),
+     branch: ($branch | n),
      role: (if $role == "" then "person" else $role end), runs: $runs}
     + .' <<<"$out"
 }

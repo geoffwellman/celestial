@@ -233,6 +233,7 @@
         "pr": { "type": "integer" },
         "head": { "type": "string" },
         "at": { "type": "string" },
+        "branch": { "$ref": "#/$defs/text", "description": "the PR's branch, as the call recorded it (null for calls recorded before b159)" },
         "rules": { "$ref": "#/$defs/text" },
         "call": { "$ref": "#/$defs/call3" },
         "score": { "type": ["number", "null"] },

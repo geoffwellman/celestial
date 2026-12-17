@@ -19,7 +19,7 @@ import { checksOf, createForge } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
-import { createPulls, sendMedia, summaryOf } from './pulls.mjs';
+import { createPulls, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -891,6 +891,41 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // gives it through the server's one reader, for the workspaces asked - the
   // routine notices too, which the screen keeps apart. A read still going or
   // failed is said, never an empty list.
+  // A risk card's PR, with its head's visuals and whether the PR changes a UI (pulls.mjs). The call is the one at the head
+  // the card's title names, else that PR's latest call; a card whose call is not in the record, or whose pictures cannot be read, has
+  // visuals null: unknown, never none.
+  const RISK_GROUP = 'checkpoint-labels:';
+  const riskCardOf = (d) => !!d && d.asker === 'checkpoint' && typeof d.group_key === 'string' && d.group_key.startsWith(RISK_GROUP);
+  const attachRisk = async (items) => {
+    const risk = items.filter(riskCardOf);
+    if (!risk.length) return items;
+    const names = new Set(risk.map((d) => d.workspace));
+    const wss = (await workspaces()).filter((w) => names.has(w.name));
+    const [ck, hm] = await Promise.all([
+      checkpointFeed(wss),
+      slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)).catch(() => null),
+    ]);
+    const targets = [];
+    for (const d of risk) {
+      const product = d.group_key.slice(RISK_GROUP.length);
+      const head = /\bat ([0-9a-f]{7,40})$/.exec(d.title || '')?.[1] ?? null;
+      for (const p of d.prs ?? []) {
+        const m = /^(.+)#([0-9]+)$/.exec(p.ref || '');
+        if (!m) continue;
+        const repo = m[1]; const number = Number(m[2]);
+        const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
+        const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
+        const pr = ckArr(hm?.prs).find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
+        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: call?.branch || pr?.branch || '', head: call?.head ?? null } });
+      }
+    }
+    const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
+    const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], ui: t.ui }]));
+    return items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, ui: null }) })) } : d));
+  };
+  // a failed visuals read says so on each risk card (visuals null: the strip says the pictures are unavailable, never none)
+  const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, ui: null })) } : d)));
+
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.
   const decisionsFeed = async (wss, all) => {
@@ -899,7 +934,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const list = r && read && Array.isArray(r.v) ? r.v : null;
     return {
       at: new Date().toISOString(),
-      items: list && list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))),
+      items: list && (await withRiskVisuals(list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))))),
       // the cards put off (cel decide defer), each with when it returns; read with the list
       deferred: list ? deferredDecisions().filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))) : [],
       loading: r ? [] : ['decisions'],
@@ -2270,6 +2305,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
     checkpointOf: (wss) => checkpointFeed(wss),
     backlogOf: (wss) => backlogFeed(wss),
+    // a legacy call's PR branch: `cel pr view`'s head ref (pulls.mjs keeps it in the dashboard's state, looked up once)
+    branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => { const b = JSON.parse(out || '{}').head_ref || ''; return /^refs\//.test(b) ? '' : b; }),
+    stateFile: join(STATE_DIR, 'dash-pr-branches.json'),
   });
 
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
