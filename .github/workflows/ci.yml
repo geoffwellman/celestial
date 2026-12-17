@@ -277,6 +277,10 @@ jobs:
       - name: Scan source and every published local ref
         env:
           CEL_PRIVATE_PATTERNS: ${{ secrets.CEL_PRIVATE_PATTERNS }}
+          # event values reach the script as variables, never pasted into it (a ref name may hold $( ))
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          GIT_REF: ${{ github.ref }}
         run: |
           # The private vocabulary - workspace, product and employer names, real
           # ticket prefixes - lives in a repository secret, one regex per line,
@@ -293,13 +297,12 @@ jobs:
           # force-pushed branch is judged whole. Main's full history and every
           # other ref are the nightly every-ref scan's below, so one dirty branch
           # cannot fail every other PR.
-          before="${{ github.event.before }}"
-          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-            range="${{ github.event.pull_request.base.sha }}..HEAD"
-          elif [ "${{ github.ref }}" != refs/heads/main ]; then
+          if [ -n "$PR_BASE" ]; then
+            range="$PR_BASE..HEAD"
+          elif [ "$GIT_REF" != refs/heads/main ]; then
             range="origin/main..HEAD"
-          elif [ -n "$before" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
-            range="$before..HEAD"
+          elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            range="$PUSH_BEFORE..HEAD"
           else
             range=HEAD
           fi
