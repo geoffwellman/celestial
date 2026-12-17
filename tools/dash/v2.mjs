@@ -2516,6 +2516,73 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
   };
 
+  // ---- settings (tools/dash/app's Settings screen) ---------------------------
+  // Every setting cel reads, as `cel settings list --json` gives it, and a change as
+  // `cel settings set <key> <value> --json` (with --check for Check). NOTHING HERE READS
+  // OR WRITES A CONFIG FILE: cel reads them, validates a value and writes it, and says
+  // why it refuses in its own words. Secrets reach this server as set or not set only.
+  // A save is the owner's: the POST carries the dashboard's control token, and a
+  // dashboard an agent started refuses it (the same mark Land all approved checks).
+  const SETTING_KEY = /^[A-Za-z0-9_.\[\]/-]{1,120}$/;
+  const SETTINGS_TTL = () => Number(process.env.CEL_DASH_SETTINGS_TTL_MS) || 5000;
+  let settingsKept = null;
+  let settingsGen = 0;
+  const settingsCel = (args) => new Promise((done) => {
+    execFile(CEL(), ['settings', ...args], { timeout: 45000, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+  });
+  // ONE READ AT A TIME: concurrent asks share the read in flight, and a read that failed is kept for a few
+  // seconds, so a page polling a broken cel (or many tabs) never starts a full `cel settings list` each.
+  let settingsFlight = null;
+  const SETTINGS_FAIL_TTL = () => Number(process.env.CEL_DASH_SETTINGS_FAIL_TTL_MS) || 5000;
+  const settingsRead = async () => {
+    const r = await settingsCel(['list', '--json']);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* answered below */ }
+    if (r.code !== 0 || !isObj(v) || !Array.isArray(v.keys)) {
+      return { ok: false, v: { keys: [], workspaces: [], unused: [], box_config: null,
+        error: String(r.err || '').trim().split('\n').pop() || 'cel settings list did not answer' } };
+    }
+    return { ok: true, v: { keys: v.keys.filter(isObj), workspaces: Array.isArray(v.workspaces) ? v.workspaces.filter(isObj) : [],
+      unused: Array.isArray(v.unused) ? v.unused.filter(isObj) : [], box_config: typeof v.box_config === 'string' ? v.box_config : null, error: null } };
+  };
+  const settingsFeed = async () => {
+    if (settingsKept && Date.now() - settingsKept.at < (settingsKept.failed ? SETTINGS_FAIL_TTL() : SETTINGS_TTL())) return settingsKept.v;
+    if (!settingsFlight) {
+      const gen = settingsGen;
+      const mine = settingsRead().then((r) => {
+        // a save that ran while this read was in flight made it stale: it is served to those waiting, not kept
+        if (gen === settingsGen) settingsKept = { at: Date.now(), v: r.v, failed: !r.ok };
+        return r.v;
+      }).finally(() => { if (settingsFlight === mine) settingsFlight = null; });
+      settingsFlight = mine;
+    }
+    return settingsFlight;
+  };
+  // [status, answer]: cel's JSON answer passed through; a refusal is cel's own words
+  const settingsWrite = async (body, check) => {
+    if (!isObj(body) || typeof body.key !== 'string' || !SETTING_KEY.test(body.key)
+      || !(typeof body.value === 'string' || typeof body.value === 'number' || typeof body.value === 'boolean')) {
+      return [400, { ok: false, message: 'a change is one setting name and one value' }];
+    }
+    const value = String(body.value);
+    if (value.length > 200 || /[\n\r\0]/.test(value) || value.startsWith('-')) return [400, { ok: false, key: body.key, message: 'that value is not one cel takes; nothing written' }];
+    // the other changes saved together, as assumptions for cel's rules that span keys
+    const assume = [];
+    if (body.assume !== undefined && body.assume !== null) {
+      const ok = isObj(body.assume) && Object.keys(body.assume).length <= 16 && Object.entries(body.assume)
+        .every(([k, v]) => SETTING_KEY.test(k) && /^[0-9]{1,9}$/.test(String(v)));
+      if (!ok) return [400, { ok: false, key: body.key, message: 'the other changes are setting names with whole numbers' }];
+      for (const [k, v] of Object.entries(body.assume)) assume.push('--assume', `${k}=${v}`);
+    }
+    const r = await settingsCel(['set', body.key, value, ...assume, '--json', ...(check ? ['--check'] : [])]);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* said below */ }
+    if (!check) { settingsKept = null; settingsFlight = null; settingsGen++; }
+    if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
+    return [502, { ok: false, key: body.key, message: String(r.err || '').trim().split('\n').pop() || 'cel settings did not answer; nothing written' }];
+  };
+
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
   // The box's skills and sets as `cel skills list --json` and `cel skills sets
   // --json` give them, one skill's text and files as `cel skills show <name>
@@ -2858,6 +2925,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
+      // a change to one setting, or the check of it (the Settings screen): one cel verb, the owner's
+      if (name === 'settings/check' || name === 'settings/save') {
+        if (name === 'settings/save') {
+          const mark = agentMarkOf(process.env);
+          if (mark) { json(res, 403, { ok: false, message: `a settings change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed` }); return true; }
+        }
+        let body;
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, answer] = await settingsWrite(body, name === 'settings/check');
+        json(res, code, answer);
+        return true;
+      }
       // a change to the skills (the Skills screen): one cel verb, the owner's
       if (name.startsWith('skills/')) {
         let body;
@@ -2889,6 +2968,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     // the box's shared agents, for the Runs screen: box-wide, whatever ?ws=
     if (name === 'shared') { json(res, 200, await sharedFeed()); return true; }
+    // every setting cel reads, for the Settings screen: box-wide, whatever ?ws=
+    if (name === 'settings') { json(res, 200, await settingsFeed()); return true; }
     // the box's skills and their sets, for the Skills screen: box-wide, whatever ?ws=
     if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
     // one skill's text and files (cel skills show --json), for the Skills screen

@@ -194,6 +194,9 @@ function Settings({ row }: { row: ProductRow }) {
   return (
     <>
       <p className="meta">This product's own settings, as the app reads them from the workspace. It cannot change them yet.</p>
+      <p className="meta">
+        <Link href={hrefFor("/settings", row.ws, { page: `product:${row.ws}/${row.name}` })}>Every setting for {row.name}, and how each is changed</Link>
+      </p>
       <dl className="kv">
         <dt>Mode</dt>
         <dd>{row.mode}</dd>

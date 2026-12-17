@@ -560,6 +560,10 @@ cel - the celestial plane
                                 one skill's text, the vendored skill sets (docs/skills.md)
   cel skills edit|rm|restore|scope|add|set-on|set-off  owner only: change skills, moved or
                                 removed in trash, with an audit line (docs/skills.md)
+  cel settings list|unused [--json]  the Settings screen's read: every setting, where it is set,
+                                its value and default, who reads it (secrets: set or not)
+  cel settings set <key> <value> [--check] [--json]  owner only: change a box setting that has
+                                a setter; validated first, nothing written when refused
   cel a2a on|off|status         core as an A2A v1.0 agent for the owner's own apps
                                 (cel-a2a.service, loopback and optionally the
                                 tailnet; on/off from the owner's own terminal)
@@ -797,6 +801,7 @@ case "${1:-help}" in
             esac;;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;
   skills)   shift; . "$CEL_ROOT/lib/skills.sh";   cmd_skills "$@";;
+  settings) shift; . "$CEL_ROOT/lib/settings.sh"; cmd_settings "$@";;
   hermes)   shift; . "$CEL_ROOT/lib/hermes.sh";   cmd_hermes "$@";;
   services) shift; . "$CEL_ROOT/lib/services.sh"; cmd_services "$@";;
   serve)    shift

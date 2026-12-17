@@ -26,6 +26,33 @@ overrides the file for one process; the file is read when the value is read.
 | `repos[].prefix_aliases` | none | `ws_repo_prefixes` (`lib/workspace.sh`) | Old ticket prefixes a repo still answers to after its tracker re-keyed. Branches cut under an old prefix keep their ticket instead of reading as unticketed. |
 | workspace `tools:` (top level) | `[]` | `_ws_sync_one` (`lib/ws.sh`) | Commands the workspace expects on PATH. `cel ws sync` warns for each one that is missing; nothing is installed. |
 
+## Seeing and changing settings (`cel settings`)
+
+The dashboard's Settings screen (`⌘,`) is the one place that lists every key
+cel reads, at the box, workspace, product, repo and pipeline level. It is a
+view of `cel settings`; the screen reads and writes no file itself.
+
+```
+cel settings list [--json]                       # every key: value, default, source, reader, effect
+cel settings set <key> <value> [--check] [--json]  # owner only: change a box setting that has a setter
+cel settings unused [--json]                     # keys in live files that nothing reads
+```
+
+The list of keys is `lib/settings-registry.json`: one row per key, with its
+scope, default, range, reader and how it is changed. A row says where its value
+comes from: the committed `workspace.yaml`, this box's `workspace.local.yaml`,
+the box config, a pipeline file, the environment, or the default. A key is
+changed one of three ways: by `cel settings set` (a box config value with a
+range or a list of choices, checked before anything is written), on its own
+screen (the gateway pools on Accounts, the steps of a pipeline on Pipelines),
+or by hand in the file it names. `cel settings set` refuses an agent, and
+`--check` (which writes nothing) is open to everyone. A value is checked against what the key's reader takes (its range and
+characters), and a rule that spans keys (a floor and its warning) against the box as it would be with the change;
+`--assume key=number` lets a save judge several changes together, in either order. Secrets (provider keys,
+`env.local`, a service's `health_auth` and `env`) are shown as set or not set,
+never as a value, and cannot be set here. Each save appends a line to
+`settings-audit.jsonl` beside the box config.
+
 ## Names that do nothing
 
 `cel doctor` names each of these when it finds one, with the line to delete.

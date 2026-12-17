@@ -54,15 +54,19 @@ cel_config_set() { # <section> <key> <value>
     fi
     tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 1
     chmod 600 "$tmp"
+    # A KEY IS A DIRECT CHILD OF ITS SECTION: a line indented like the section's first key. A deeper line
+    # (classifier.router.key_env under classifier:) is another key that happens to end the same way.
     awk -v want="$1" -v key="$2" -v val="$3" '
-      function emit() { if (!done) { printf "  %s: %s\n", key, val; done = 1 } }
+      function emit() { if (!done) { printf "%s%s: %s\n", (ind == "" ? "  " : ind), key, val; done = 1 } }
       /^[A-Za-z0-9_.-]+:/ {
         if (insec && !done) emit()
         insec = (index($0, want ":") == 1)
+        ind = ""
         if (insec) seen = 1
         print; next
       }
-      insec && $0 ~ ("^[ \t]+" key ":") { emit(); next }
+      insec && ind == "" && /^[ \t]+[^ \t#]/ { match($0, /^[ \t]+/); ind = substr($0, 1, RLENGTH) }
+      insec && ind != "" && index($0, ind key ":") == 1 && substr($0, length(ind) + 1, 1) != " " && substr($0, length(ind) + 1, 1) != "\t" { emit(); next }
       { print }
       END {
         if (insec && !done) emit()

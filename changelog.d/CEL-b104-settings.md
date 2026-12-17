@@ -1,0 +1,3 @@
+### Added
+- A Settings screen (⌘, or Settings in the rail) with every setting cel reads, grouped as You, Accounts & spend, Agents & models, Workspaces, Products, This box and Advanced. Each setting shows its value, its default, the file it comes from, what reads it, when a change takes effect and its key, and the page has a search across all of them. Secrets show only set or not set.
+- `cel settings list|set|unused`: `list` and `unused` read, `set` changes a box setting that has a setter, checks the value first, writes nothing if it is refused, and is the owner's alone (`--check` is open to agents). The dashboard saves through it.

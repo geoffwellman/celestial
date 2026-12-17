@@ -26,6 +26,12 @@ export function useGoKeys(ws: string) {
   const armed = useRef(0)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // ⌘, (Ctrl+, off a Mac) opens Settings from anywhere, even in a field
+      if (event.key === "," && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+        event.preventDefault()
+        navigate(hrefFor("/settings", ws))
+        return
+      }
       if (event.altKey || event.ctrlKey || event.metaKey) return
       if (keysAreTaken(event.target)) return
       if (event.key === "g") {
