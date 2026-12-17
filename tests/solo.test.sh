@@ -1269,6 +1269,34 @@ test_solo_owned_prs_newest_first_and_a_failing_author_skips_only_itself() {
   out="$(solo_owned_prs "$T" widget 2>/dev/null)" && { echo "answered with no list read: $out"; unset STUB_LIST_DIR; rm -rf "$T"; return 1; }
   unset STUB_LIST_DIR; rm -rf "$T"
 }
+# One author with many open PRs: a GitHub row is about 10 KB, so 30 of them are over
+# 128 KiB, more than one argument can carry (b162: "Argument list too long" made
+# the steward skip the repo). Every PR is still seen, on the GitHub fallback and
+# on a Forgejo repo's listing.
+_solo_big_list() { # <count> -> a JSON array of that many fat gh-shaped PRs on stdout
+  jq -nc --argjson n "$1" --arg pad "$(head -c 10000 /dev/zero | tr '\0' x)" \
+    '[range(1; $n + 1) | {number: ., state: "OPEN", headRefOid: "'"$H"'", isDraft: false, mergeable: "MERGEABLE", labels: [], body: $pad}]'
+}
+test_solo_owned_prs_reads_30_open_prs_of_one_author_on_the_github_fallback() {
+  _solo_setup
+  mkdir -p "$T/lists"; export STUB_LIST_DIR="$T/lists"
+  _solo_big_list 30 > "$T/lists/@me.json"
+  [ "$(wc -c < "$T/lists/@me.json")" -gt 131072 ] || { echo "the list is not over 128 KiB"; unset STUB_LIST_DIR; rm -rf "$T"; return 1; }
+  local out
+  out="$(solo_owned_prs "$T" widget 2>"$T/err")" || { cat "$T/err"; unset STUB_LIST_DIR; rm -rf "$T"; return 1; }
+  unset STUB_LIST_DIR
+  assert_eq "$(jq 'length' <<<"$out")" 30 || { head -c 300 "$T/err"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_solo_owned_prs_reads_30_open_prs_of_one_author_on_forgejo() {
+  _solo_setup; _solo_forgejo
+  local big; big="$(_solo_big_list 30)"
+  [ "${#big}" -gt 131072 ] || { echo "the list is not over 128 KiB"; rm -rf "$T"; return 1; }
+  local out
+  out="$(forge_pr_list() { printf '%s\n' "$big"; }; solo_owned_prs "$T" widget 2>"$T/err")" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq 'length' <<<"$out")" 30 || { head -c 300 "$T/err"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # ONE LISTING PER REPO PER TICK: loaded once in the tick's shell, the
 # ready-to-land list and the changes sweep (subshells) read it, and the
 # review sweep's gh fields come from the same call.
