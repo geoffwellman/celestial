@@ -14,6 +14,7 @@ TO_KEY="test-openai-key-never-shown-0123456789"
 # TO_ENV is the key the adapter finds (default: TO_KEY; "" for none).
 _to_run() {
   local T rc=0; T="$(mktemp -d)"
+  export TO_STATE="$T/state"
   export TO_ENV="${TO_ENV-$TO_KEY}"
   mkdir -p "$T/ws" && printf 'name: alpha\nproducts:\n  - {name: widget, repos: [widget], lead: true}\n' > "$T/ws/workspace.yaml"
   printf 'talk:\n%s' "${TO_CONFIG:-}" > "$T/config.yaml"
@@ -262,4 +263,19 @@ out.checked = k.body.provider;
   assert_eq "$(jq -r .same <<<"$out")" "true"
   assert_eq "$(jq -c .checks <<<"$out")" '[["gemini",null],["openai","openai"]]'
   assert_eq "$(jq -c .default <<<"$out")" "null"
+}
+
+# the old single check.json held the DEFAULT voice's check: it is read as a
+# voice's own only when it says it is that voice's
+test_talk_a_legacy_check_file_is_read_only_as_the_voice_it_names() {
+  local out
+  out="$(_to_run '
+import { mkdirSync, writeFileSync } from "node:fs";
+mkdirSync(process.env.TO_STATE + "/talk", { recursive: true });
+writeFileSync(process.env.TO_STATE + "/talk/check.json", JSON.stringify({ at: "2026-12-01T00:00:00.000Z", provider: "openai", ok: true, reply: "old" }));
+const st = (await call("GET", "/api/talk/status")).body;
+out.checks = st.voices.map((v) => [v.name, v.check ? v.check.provider : null]);
+out.box = st.check;
+')"
+  assert_eq "$(jq -c .checks <<<"$out")" '[["gemini",null],["openai","openai"]]'
 }

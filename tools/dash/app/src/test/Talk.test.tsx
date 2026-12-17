@@ -1227,3 +1227,20 @@ test("Check the connection names the voice it checks, the picked one, not the bo
   await waitFor(() => expect(posts.some((p) => p.url === "/api/talk/check")).toBe(true))
   expect(posts.find((p) => p.url === "/api/talk/check")?.body).toEqual({ provider: "openai" })
 })
+
+test("what Check said about one voice is shown only while that voice is picked", async () => {
+  status = talkStatus({ voices })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  vi.mocked(fetch).mockImplementationOnce(async (url) => {
+    posts.push({ url: String(url), body: {} })
+    return Response.json({ at: "2026-12-17T10:00:00.000Z", provider: "openai", ok: true, line: null, setupComplete: true, setupMs: 400, firstReplyMs: 900, reply: "Hi there you", closeCode: 1000, closeReason: "" })
+  })
+  await user.click(screen.getByRole("button", { name: "Check the connection" }))
+  expect(await screen.findByText(/OpenAI answered in 0.9 s/)).toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "Gemini Live" }))
+  expect(screen.queryByText(/OpenAI answered in 0.9 s/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  expect(screen.getByText(/OpenAI answered in 0.9 s/)).toBeInTheDocument()
+})

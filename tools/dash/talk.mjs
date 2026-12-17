@@ -515,13 +515,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
   // the last connection check, one file per voice (the first build kept one
-  // check.json, which is read as Gemini's until it is checked again)
+  // check.json, which is read as the voice it names until that voice is checked again)
   const checkFile = (name) => join(DIR, `check-${name}.json`);
   const lastCheck = (name) => {
-    for (const f of name === 'gemini' ? [checkFile(name), join(DIR, 'check.json')] : [checkFile(name)]) {
-      try { return JSON.parse(readFileSync(f, 'utf8')); } catch { /* none yet */ }
-    }
-    return null;
+    try { return JSON.parse(readFileSync(checkFile(name), 'utf8')); } catch { /* none yet */ }
+    // the old single file held the DEFAULT voice's check: it is this voice's only if it says so
+    try {
+      const old = JSON.parse(readFileSync(join(DIR, 'check.json'), 'utf8'));
+      return old && old.provider === name ? old : null;
+    } catch { return null; }
   };
   const ensureDir = (d) => mkdirSync(d, { recursive: true, mode: 0o700 });
 
