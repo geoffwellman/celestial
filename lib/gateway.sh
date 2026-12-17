@@ -1388,7 +1388,10 @@ gateway_pools_json() {
     fi
   done < <(jq -r '.[]' <<<"$names")
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
-  if [ "$set_on" = true ] && [ -z "$(cel_config_get core pool)" ] && [ -z "$dp" ]; then
+  # core.pool is the box config's, else agents.yaml defaults.core.pool - the same two places a launch reads
+  local core_pool; core_pool="$(cel_config_get core pool)"
+  [ -n "$core_pool" ] || core_pool="$(manifest_default core 2>/dev/null | jq -r '.pool // empty' 2>/dev/null)" || core_pool=""
+  if [ "$set_on" = true ] && [ -z "$core_pool" ] && [ -z "$dp" ]; then
     unp="$unp"$'core.pool\tcore.pool: core would get no pool - set core.pool, or set gateway.default_pool\n'
   fi
   # A map entry for a workspace this box does not have maps nothing yet: a

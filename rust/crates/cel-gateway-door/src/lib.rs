@@ -1443,6 +1443,158 @@ mod tests {
         );
     }
 
+    /// A fake gateway that takes a body slowly but never stops: it reads 32 KiB,
+    /// waits 100 ms, and reads again, so no gap between two reads is anywhere near
+    /// the write stall while the whole body takes several times longer. It counts
+    /// what it read in `got` and answers 200 once it has the whole body.
+    async fn trickling_gateway(got: Arc<std::sync::atomic::AtomicUsize>) -> std::net::SocketAddr {
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(16 << 10).unwrap();
+        sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let l = sock.listen(64).unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let got = got.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = vec![0u8; 32 << 10];
+                    let head_end = loop {
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i;
+                        }
+                        match s.read(&mut tmp).await {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                            _ => return,
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len = head
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut have = buf.len() - (head_end + 4);
+                    got.store(have, std::sync::atomic::Ordering::Relaxed);
+                    while have < len {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match s.read(&mut tmp).await {
+                            Ok(n) if n > 0 => {
+                                have += n;
+                                got.store(have, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            _ => return,
+                        }
+                    }
+                    let body = r#"{"ok":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// A body the gateway keeps taking, slowly, for longer than the write stall
+    /// (with no single gap near it) is never cut: it reaches the gateway whole and
+    /// the caller gets the gateway's 200, not a 504 from the door.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_body_the_gateway_takes_slowly_but_steadily_is_never_cut() {
+        let got = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gw = trickling_gateway(got.clone()).await;
+        let door = start_door_timed(
+            state_dir("slow-moving"),
+            gw,
+            TEST_WRITE_STALL,
+            TEST_SLOT_WAIT,
+        )
+        .await;
+        let body = Arc::new(model_request(LARGE_BODY));
+        let started = std::time::Instant::now();
+        let (status, text) = post_body(door, body.clone()).await;
+        let took = started.elapsed();
+        assert_eq!(status, 200, "a body that keeps moving was cut: {text}");
+        assert_eq!(
+            got.load(std::sync::atomic::Ordering::Relaxed),
+            body.len(),
+            "the gateway got the whole body"
+        );
+        assert!(
+            took > TEST_WRITE_STALL,
+            "the test proved nothing: the body took only {took:?}, under the write stall"
+        );
+    }
+
+    /// A client that sends the head and part of a body, then goes away, frees the
+    /// slot it held at once. Seven bodies are pinned at the gateway and the eighth
+    /// slot is held by a half-sent body (a ninth request proves that: it is refused
+    /// busy); once that client drops, the next request is served, while the seven
+    /// are still held, so the slot freed was the dropped client's and not one the
+    /// write stall cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_drops_mid_body_frees_its_slot_at_once() {
+        let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
+        let gw = pinning_gateway(pinned_tx).await;
+        let door =
+            start_door_timed(state_dir("dropped"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
+        let body = Arc::new(model_request(LARGE_BODY));
+        let pinned: Vec<_> = (0..BUFFER_SLOTS - 1)
+            .map(|_| tokio::spawn(post_body(door, body.clone())))
+            .collect();
+        for _ in 0..BUFFER_SLOTS - 1 {
+            pinned_rx.recv().await.expect("the gateway holds each body");
+        }
+        // the eighth: its head and the first 64 KiB of a body it never finishes
+        let mut half = TcpStream::connect(door).await.unwrap();
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\nauthorization: Bearer {WORK}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        );
+        half.write_all(head.as_bytes()).await.unwrap();
+        half.write_all(&body.as_bytes()[..64 << 10]).await.unwrap();
+        // every slot is now held: another request is refused busy
+        let (status, text) = post_body(door, body.clone()).await;
+        assert_eq!(
+            status, 503,
+            "the half-sent body holds the eighth slot: {text}"
+        );
+        assert!(
+            json(&text)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("the model door is busy"),
+            "the 503 says the door is busy: {text}"
+        );
+        // the client goes away mid-body
+        drop(half);
+        let started = std::time::Instant::now();
+        let (status, text) = send(
+            door,
+            "POST",
+            "/v1/messages",
+            Some(WORK),
+            r#"{"model":"work/claude-opus-5-5"}"#,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "the dropped client's slot was not freed: {text}"
+        );
+        assert!(
+            started.elapsed() < TEST_SLOT_WAIT,
+            "the slot came free only after a wait: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            pinned.iter().all(|p| !p.is_finished()),
+            "the seven are still held: the freed slot was the dropped client's"
+        );
+    }
+
     #[test]
     fn the_request_bodies_held_at_once_fit_their_ceiling() {
         assert!(fits_memory_ceiling());
