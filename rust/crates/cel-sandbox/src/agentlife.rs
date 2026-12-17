@@ -326,7 +326,9 @@ done"#;
 /// The uncommitted and untracked work of the checkout `$1` as one commit,
 /// made with a copy of its index (the agent's own index, branch and HEAD
 /// are untouched), with fixed dates so the same work is the same commit;
-/// held by `refs/cel-save/wip` until it is bundled. Prints the commit.
+/// held by the ref `$2` (one of this save's own: `refs/cel-save/wip-<nonce>`, so a second
+/// save never overwrites or deletes the one a running save has) until it is bundled.
+/// Prints the commit.
 const SNAPSHOT: &str = r#"cd "$1" || exit 3
 idx="$(mktemp)" || exit 3
 trap 'rm -f "$idx"' EXIT
@@ -339,7 +341,7 @@ git add -A . >/dev/null || exit 4
 t="$(git write-tree)" || exit 4
 p="$(git rev-parse -q --verify HEAD)"
 c="$(git commit-tree "$t" ${p:+-p "$p"} -m "cel sandbox: the uncommitted work in $1")" || exit 4
-git update-ref refs/cel-save/wip "$c" || exit 4
+git update-ref "$2" "$c" || exit 4
 printf '%s\n' "$c""#;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -383,14 +385,12 @@ fn inventory(out: &str) -> Vec<Item> {
         .collect()
 }
 
-/// Where a sandbox checkout's work is saved on the host: `/cel/work`'s
-/// under `refs/cel-sandbox/<id>/`, another checkout's under
-/// `refs/cel-sandbox/<id>/checkouts/<checkout>/` (its path %-encoded, so no
-/// two checkouts share one).
 /// The line a save says when it removes the lock an earlier, interrupted save left.
 const STALE_LOCK_SAID: &str = "removed a stale save lock from ";
 /// The exit of the bundle step that found another save of this sandbox running.
 const SAVE_BUSY: i64 = 75;
+/// Makes each save's wip ref its own, whatever the pid and second.
+static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The first part of the shell a save runs in the sandbox, up to the refs to bundle: one save
 /// at a time (an advisory `flock` on out/cel-save/.save.lock, which the system releases when
@@ -418,6 +418,10 @@ rm -f {n} && git -C {cq} bundle create -q \"$PWD/\"{n}",
     )
 }
 
+/// Where a sandbox checkout's work is saved on the host: `/cel/work`'s
+/// under `refs/cel-sandbox/<id>/`, another checkout's under
+/// `refs/cel-sandbox/<id>/checkouts/<checkout>/` (its path %-encoded, so no
+/// two checkouts share one).
 fn save_root(id: &str, checkout: &str) -> String {
     if checkout == "work" {
         return format!("refs/cel-sandbox/{id}/");
@@ -762,18 +766,25 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
     let mut checkouts: Vec<&str> = todo.iter().map(|i| i.checkout.as_str()).collect();
     checkouts.dedup();
     let ts = util::now();
+    // this save's own ref for its snapshot of uncommitted work: unlike one name for every save,
+    // a second save (refused at the bundle, or not) never touches the one a running save holds
+    let wip = format!(
+        "refs/cel-save/wip-{}-{ts}-{}",
+        std::process::id(),
+        SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     for (k, c) in checkouts.iter().enumerate() {
         let mut mine: Vec<Item> = todo
             .iter()
             .filter(|i| i.checkout == *c)
             .map(|i| (*i).clone())
             .collect();
-        // Its uncommitted work, as a commit held by refs/cel-save/wip.
+        // Its uncommitted work, as a commit held by this save's own wip ref.
         if let Some(d) = mine.iter_mut().find(|i| i.kind == Kind::Dirty) {
             match p
                 .exec(
                     pid,
-                    &argv(SNAPSHOT, &[c]),
+                    &argv(SNAPSHOT, &[c, &wip]),
                     "/cel",
                     crate::provider::deadline(),
                 )
@@ -834,7 +845,7 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
                     save_ref(&r.id, c, &format!("HEAD-{}", short(&i.sha))),
                 ),
                 Kind::Dirty => (
-                    "refs/cel-save/wip".to_string(),
+                    wip.clone(),
                     host_wip
                         .iter()
                         .find(|(sha, _)| *sha == i.sha)
@@ -853,8 +864,9 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
             script.push_str(&util::sh_quote(from));
         }
         script.push_str(&format!(
-            " --not --remotes); rc=$?; git -C {} update-ref -d refs/cel-save/wip 2>/dev/null; exit $rc",
-            util::sh_quote(c)
+            " --not --remotes); rc=$?; git -C {} update-ref -d {} 2>/dev/null; exit $rc",
+            util::sh_quote(c),
+            util::sh_quote(&wip)
         ));
         let made = p
             .exec(
@@ -864,17 +876,18 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
                 crate::provider::deadline(),
             )
             .await;
+        // a stale lock the script removed says so, once, in its one line - whether or not
+        // the save went on to succeed
+        if let Ok(o) = &made {
+            s.notes.extend(
+                o.stderr
+                    .lines()
+                    .filter(|l| l.starts_with(STALE_LOCK_SAID))
+                    .map(String::from),
+            );
+        }
         let bytes = match made {
-            Ok(o) if o.exit == 0 => {
-                // a stale lock the script removed says so, once, in its one line
-                s.notes.extend(
-                    o.stderr
-                        .lines()
-                        .filter(|l| l.starts_with(STALE_LOCK_SAID))
-                        .map(String::from),
-                );
-                p.get(pid, &format!("/cel/{name}"), BUNDLE_MAX).await
-            }
+            Ok(o) if o.exit == 0 => p.get(pid, &format!("/cel/{name}"), BUNDLE_MAX).await,
             Ok(o) if o.exit == SAVE_BUSY => Err(Error(o.stderr.trim().to_string())),
             Ok(o) => Err(Error(format!(
                 "git bundle in {c} exited {}: {}",
