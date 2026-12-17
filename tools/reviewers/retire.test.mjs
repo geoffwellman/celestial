@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts, preservedScan } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -828,10 +828,11 @@ test('private prepared evidence vetoes deletion without granting retirement', ()
 });
 
 // gc reads every retained packet once per sweep, not once per checkout, and
-// must count exactly the checkouts the one-checkout lookup counted: a packet
-// that cannot be read is passed over; one that stops the scan (JSON null)
-// leaves counted what came before it (Node lists the directory sorted by
-// name) and nothing after; a directory others can read counts nothing.
+// must count exactly the checkouts the one-checkout lookup counted: a file
+// that is not a packet of ours (not JSON, JSON null, a mode others can read)
+// is passed over and the scan goes on to the packets after it (before b172 a
+// null stopped the scan, so a packet after it went uncounted and its checkout
+// was removed); a directory others can read counts nothing.
 test('one read of the retained packets counts the checkouts the one-checkout lookup counted', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-retirements-'));
   try {
@@ -853,10 +854,8 @@ test('one read of the retained packets counts the checkouts the one-checkout loo
     write('d-6.json', packet(at(6)));
     write('m-null.json', 'null');
     write('z-7.json', packet(at(7)));
-    assert.deepEqual([...preservedCheckouts(state)].sort(), [at(1), at(6)]);
-    for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.equal(checkoutPreserved(at(n), state), n === 1 || n === 6, `widget-pr-${n}`);
-    fs.rmSync(path.join(directory, 'm-null.json'));
     assert.deepEqual([...preservedCheckouts(state)].sort(), [at(1), at(6), at(7)]);
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.equal(checkoutPreserved(at(n), state), n === 1 || n === 6 || n === 7, `widget-pr-${n}`);
     assert.equal(checkoutPreserved('widget-pr-1', state), false);
     fs.chmodSync(directory, 0o755);
     assert.deepEqual([...preservedCheckouts(state)], []);
@@ -1048,4 +1047,71 @@ test('a .venv beside pyproject.toml and its lockfile is one cache entry; without
       assert.equal(hashed(inventory, '.venv/pkg-0/f0.js'), !lock, String(lock));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+// GC FAILS CLOSED. A folder of packets that cannot be read in full is not "nothing is cited":
+// gc is told so, and keeps every checkout.
+function packetFolder(n, { entriesPerPacket = 1 } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-closed-'));
+  const state = path.join(root, 'state'), directory = path.join(state, 'retirements');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  for (let i = 0; i < n; i++) {
+    const checkout = path.join(root, `widget-pr-${i}`);
+    const stem = path.join(directory, `widget-review-${i}-x`);
+    fs.writeFileSync(`${stem}.json`, JSON.stringify({ version: 3, stage: 'prepared', identity: { name: 'widget-review', backend: 'rex', role: 'reviewer', agent: 'pi', cwd: checkout }, checkout: { path: checkout }, artifacts: { cwd: checkout }, receipt: { path: path.join(state, 'widget-review.json') } }), { mode: 0o600 });
+    if (entriesPerPacket > 1) {
+      fs.writeFileSync(`${stem}.retired.json`, '{}', { mode: 0o600 });
+      fs.writeFileSync(`${stem}.exit.json`, '{}', { mode: 0o600 });
+      fs.writeFileSync(`${stem}.settled.json`, '{}', { mode: 0o600 });
+      fs.mkdirSync(`${stem}.files`);
+    }
+  }
+  return { root, state, directory };
+}
+const cliOut = (flag, ...args) => spawnSync(process.execPath, [new URL('./retire.mjs', import.meta.url).pathname, flag, ...args], { encoding: 'utf8' });
+
+test('a folder gc cannot read in full keeps every checkout, and says so', () => {
+  const f = packetFolder(3);
+  try {
+    const a = path.join(f.root, 'widget-pr-1');
+    assert.deepEqual(JSON.parse(cliOut('--checkouts-preserved', f.state).stdout).length, 3);
+    // not cited, and the folder read in full: `clear`, said out loud
+    assert.equal(cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state).stdout.trim(), 'clear');
+    assert.equal(cliOut('--checkout-preserved', path.join(f.root, 'widget-pr-1'), f.state).stdout.trim(), '', 'a cited checkout is not clear');
+    // others can read the folder: unsafe
+    fs.chmodSync(f.directory, 0o755);
+    const many = JSON.parse(cliOut('--checkouts-preserved', f.state).stdout);
+    assert.equal(many.unknown, 'unsafe_preservation_directory');
+    const one = cliOut('--checkout-preserved', '/nowhere/widget-pr-x', f.state);
+    assert.equal(one.stdout.trim(), 'unknown unsafe_preservation_directory', 'a checkout no packet names is not clear when the folder was not read');
+    assert.match(one.stderr, /every checkout is kept/);
+    assert.equal(preservedScan(f.state).complete, false);
+    fs.chmodSync(f.directory, 0o700);
+    // too many packets
+    const scan = preservedScan(f.state, { maxPackets: 2 });
+    assert.equal(scan.complete, false);
+    assert.equal(scan.reason, 'preservation_lookup_too_large');
+    assert.equal(a.length > 0, true);
+    // a file of JSON that is no object is read in full and cites nothing: passed over, as before
+    fs.writeFileSync(path.join(f.directory, 'm-null.json'), 'null', { mode: 0o600 });
+    const withNull = preservedScan(f.state);
+    assert.equal(withNull.complete, true);
+    assert.equal(withNull.cited.size, 3);
+    // no folder at all is whole, and cites nothing
+    assert.deepEqual(preservedScan(path.join(f.root, 'no-state')), { cited: new Set(), complete: true, reason: null });
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('5,000 settled packets (about 25,000 entries) are read in full, correctly and quickly', () => {
+  const f = packetFolder(5000, { entriesPerPacket: 5 });
+  try {
+    const t0 = Date.now();
+    const scan = preservedScan(f.state);
+    const ms = Date.now() - t0;
+    console.log(`# 5,000 packets, 25,000 entries: read in ${ms} ms`);
+    assert.equal(scan.complete, true);
+    assert.equal(scan.cited.size, 5000);
+    assert.ok(ms < 20000, `took ${ms} ms`);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });

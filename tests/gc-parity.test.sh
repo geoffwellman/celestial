@@ -743,7 +743,8 @@ _gpe_fixture() {
   _gpe_packet b-83.json "$rv/widget-pr-83" '.artifacts.cwd = "/elsewhere"'
   printf 'not json\n' > "$CEL_REX_STATE/retirements/c-bad.json"; chmod 600 "$CEL_REX_STATE/retirements/c-bad.json"
   _gpe_packet d-80.json "$rv/widget-pr-80"
-  printf 'null\n' > "$CEL_REX_STATE/retirements/m-null.json"; chmod 600 "$CEL_REX_STATE/retirements/m-null.json"
+  # (no JSON-null file here: before b172 a null stopped the base's scan and the packet after
+  # it went uncounted; this checkout reads on past it - retire.test.mjs covers that change)
   _gpe_packet z-81.json "$rv/widget-pr-81"
   cat > "$T/bin/herdr" <<'SH'
 #!/usr/bin/env bash
@@ -827,16 +828,16 @@ test_gc_reads_the_retirement_evidence_once_and_decides_as_before() {
   done
   # every row reached, each with its decision
   for want in "kept review checkout $rv/widget-pr-71: evidence" "kept review checkout $rv/widget-pr-73: unique" \
-      "kept review checkout $rv/widget-pr-80: evidence" "kept review checkout $rv/widget-pr-90: evidence" \
+      "kept review checkout $rv/widget-pr-80: evidence" "kept review checkout $rv/widget-pr-81: evidence" "kept review checkout $rv/widget-pr-90: evidence" \
       "review checkout kept - look at it: $rv/widget-pr-73 (1 untracked or modified: notes.txt)"; do
     assert_contains "$(cat "$o/dry/out" "$o/dry/err")" "$want" || { _gpe_teardown; return 1; }
   done
-  for n in 72 74 75 76 77 78 79 81 82 83 84; do
+  for n in 72 74 75 76 77 78 79 82 83 84; do
     assert_contains "$(cat "$o/dry/out" "$o/dry/err")" "would remove review checkout $rv/widget-pr-$n (" || { _gpe_teardown; return 1; }
     ! grep -qx "worktree $rv/widget-pr-$n" "$o/real/left" || { echo "the real run kept widget-pr-$n"; _gpe_teardown; return 1; }
     grep -qx "worktree $rv/widget-pr-$n" "$o/dry/left" || { echo "a dry run removed widget-pr-$n"; _gpe_teardown; return 1; }
   done
-  for n in 71 80 90; do
+  for n in 71 80 81 90; do
     grep -qx "worktree $rv/widget-pr-$n" "$o/real/left" || { echo "the real run removed cited widget-pr-$n"; _gpe_teardown; return 1; }
   done
   # A planted difference: one more packet, on this side only, citing 72.

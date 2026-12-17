@@ -215,6 +215,74 @@ test_rc_keeps_a_checkout_a_retained_rex_retirement_packet_cites() {
   rm -rf "$T"
 }
 
+# A FOLDER OF PACKETS GC CANNOT READ IN FULL JUDGES NOTHING. Here the folder is readable by
+# others (unsafe, so refused whole): the one checkout is still kept, as evidence, and gc says
+# once that it could not read the packets - not "no packet cites it".
+test_rc_keeps_every_checkout_when_the_retirement_packets_cannot_be_read_in_full() {
+  _rc_fixture
+  local co; co="$(_rc_checkout widget-pr-71)"
+  _rc_packet "$co" widget-pr-71-review
+  # the packet is for another checkout: only a failed read could keep this one
+  mv "$T/rex/retirements/widget-pr-71-review.json" "$T/rex/retirements/other.json"
+  sed -i "s#$co#$T/elsewhere#g" "$T/rex/retirements/other.json"
+  chmod 755 "$T/rex/retirements"
+  _rc_run 0
+  chmod 700 "$T/rex/retirements"
+  [ -d "$co" ] || { echo "removed a checkout while the packets could not be read"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$(grep -c 'could not be read in full' "$T/out")" = 1 ] || { echo "not said exactly once"; cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE PER-CHECKOUT VETO FAILS CLOSED TOO. "Not cited" is something retire.mjs says out loud
+# (`clear`); a node that is missing (127), a script that fails to run or throws (1), or one
+# killed says nothing, and the checkout stays - in gc's final check and in the land/close
+# path (_reviewer_worktree_drop). Each case is red on a status-only veto.
+test_rc_keeps_the_checkout_when_the_one_checkout_lookup_cannot_run() {
+  local mode co
+  for mode in 'exit 127' 'exit 1' 'kill -KILL $$'; do
+    _rc_fixture
+    co="$(_rc_checkout widget-pr-71)"
+    printf '#!/usr/bin/env bash\ncase "${1##*/}" in retire.mjs) %s;; esac\nexec "%s" "$@"\n' "$mode" "$(command -v node)" > "$T/bin/node"
+    chmod +x "$T/bin/node"
+    _rc_run 0
+    [ -d "$co" ] || { echo "removed a checkout when the lookup could not run ($mode)"; cat "$T/out"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+  # with a working lookup and no packet the same pass removes it (the control)
+  _rc_fixture
+  co="$(_rc_checkout widget-pr-71)"
+  _rc_run 0
+  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_rc_land_and_close_keep_a_checkout_when_the_lookup_cannot_run() {
+  local mode co
+  source "$CEL_ROOT/lib/reviewer-retirement.sh"
+  for mode in 'exit 127' 'exit 1' 'kill -KILL $$' 'none'; do
+    _rc_fixture
+    co="$(_rc_checkout widget-pr-71)"
+    if [ "$mode" = none ]; then
+      # retire.mjs cannot load: CEL_ROOT names a folder without it
+      mkdir -p "$T/empty-root"
+      ( CEL_ROOT="$T/empty-root" _reviewer_worktree_drop "$T/ws/repos/widget" "$co" ) >/dev/null 2>&1 && { echo "dropped with no retire.mjs"; rm -rf "$T"; return 1; }
+    else
+      printf '#!/usr/bin/env bash\ncase "${1##*/}" in retire.mjs) %s;; esac\nexec "%s" "$@"\n' "$mode" "$(command -v node)" > "$T/bin/node"
+      chmod +x "$T/bin/node"
+      _reviewer_worktree_drop "$T/ws/repos/widget" "$co" >/dev/null 2>&1 && { echo "dropped when the lookup could not run ($mode)"; rm -rf "$T"; return 1; }
+    fi
+    [ -d "$co" ] || { echo "removed ($mode)"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+  # the control: a lookup that works and finds no packet lets it go
+  _rc_fixture
+  co="$(_rc_checkout widget-pr-71)"
+  _reviewer_worktree_drop "$T/ws/repos/widget" "$co" >/dev/null 2>&1 || { echo "the control was kept"; rm -rf "$T"; return 1; }
+  _rc_gone "$co" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_rc_keeps_a_checkout_whose_pr_state_cannot_be_read() {
   _rc_fixture
   local co; co="$(_rc_checkout widget-pr-71)"

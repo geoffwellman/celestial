@@ -1268,7 +1268,7 @@ _gc_qa_fixture() {
     > "$CEL_SERVE_STATE/previews/preview-widget-pr71-qa-browser.json"
   printf '{"name":"preview-widget-pr71-qa-browser"}' > "$CEL_SERVE_STATE/preview-widget-pr71-qa-browser.json"
   _gc_rv_stub 'serve_stop() { printf "serve-stop %s\n" "$1" >> "$GC_SINK"; rm -f "$CEL_SERVE_STATE/$1.json"; }
-rex_reviewer_checkout_preserved() { return 1; }'
+rex_reviewer_checkout_preserved() { printf clear; return 1; }'
   _gc_reviewer_agents() {
     jq -n --arg s "$GC_REVIEW_STATUS" --arg c "$QA_CO" \
       '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-qa-browser",cwd:$c,agent_status:$s}]}}'

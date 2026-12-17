@@ -1299,29 +1299,56 @@ export async function retire(options) {
 // The checkouts a retained prepared packet cites: its checkout, its
 // identity's cwd and its artifacts' cwd all one path, and its receipt this
 // state's. One read of the packets answers a whole gc pass (rather than one
-// read per checkout); checkoutPreserved asks it about one checkout. A packet
-// that cannot be read is passed over; anything else that stops the scan stops
-// it there, and what it found before stands - exactly what the one-checkout
-// lookup answered, which returned at its first match.
-export function preservedCheckouts(state) {
+// read per checkout); checkoutPreserved asks it about one checkout.
+//
+// A LOOKUP THAT CANNOT READ THE FOLDER IN FULL IS NOT "NOTHING IS CITED". preservedScan says
+// whether it read everything (complete) and why not; the callers that decide a removal (the
+// CLI below, which gc asks) keep EVERY checkout when it did not. A file that is not a packet
+// of ours (wrong mode, not JSON, JSON that is not an object) is read in full and cites
+// nothing, so it is passed over, as it always was; anything else that stops the scan - the
+// folder unsafe, too many packets, a listing or a read that fails - leaves it incomplete.
+//
+// The limit counts PACKETS (the prepared files), not entries: a settled packet is four or
+// five entries (.json, .retired.json, .exit.json, .settled.json, .files/), and the folder
+// grows with them. Names are listed once and the rest of the work is per packet.
+export const MAX_PACKETS = 50000;
+const MAX_ENTRIES = 1000000;
+const isPacketName = filename => filename.endsWith('.json') && !/\.(retired|exit|settled)\.json$/.test(filename);
+export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
   const cited = new Set();
+  let reason = null;
   try {
     requireProof(path.isAbsolute(state), 'invalid_preservation_lookup');
     const directory = path.join(state, 'retirements');
+    try { fs.lstatSync(directory); } catch (error) {
+      if (error.code === 'ENOENT') return { cited, complete: true, reason }; // no packets yet: nothing to cite
+      throw error;
+    }
     noSymlinks(directory);
     const stat = fs.lstatSync(directory);
     requireProof(stat.isDirectory() && stat.uid === uid && (stat.mode & 0o077) === 0, 'unsafe_preservation_directory');
     const files = fs.readdirSync(directory);
-    requireProof(files.length <= 10000, 'preservation_lookup_too_large');
-    for (const filename of files) {
-      if (!filename.endsWith('.json') || filename.endsWith('.retired.json')) continue;
+    requireProof(files.length <= MAX_ENTRIES, 'preservation_lookup_too_large');
+    const packets = files.filter(isPacketName);
+    requireProof(packets.length <= maxPackets, 'preservation_lookup_too_large');
+    for (const filename of packets) {
       let packet;
-      try { packet = jsonFile(path.join(directory, filename), true).value; } catch { continue; }
+      try { packet = jsonFile(path.join(directory, filename), true).value; } catch (error) {
+        // a packet mid-rewrite could be one of ours: it was not read, so the scan is not whole
+        if (error instanceof Refusal && error.message === 'evidence_changed_during_read') throw error;
+        if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours (wrong mode, too large, not JSON)
+        throw error; // a read that failed
+      }
+      if (packet === null || typeof packet !== 'object') continue; // read in full, and no packet of ours
       const r = packet.identity, checkout = packet.checkout?.path;
       if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && typeof checkout === 'string' && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) cited.add(checkout);
     }
-  } catch { /* An unknown lookup is not close authority. */ }
-  return cited;
+  } catch (error) { reason = error?.message || error?.code || 'unreadable'; }
+  return { cited, complete: reason === null, reason };
+}
+// What it found, whether or not it was whole (the library's view; gc asks preservedScan).
+export function preservedCheckouts(state) {
+  return preservedScan(state).cited;
 }
 
 export function checkoutPreserved(checkout, state) {
@@ -1330,9 +1357,19 @@ export function checkoutPreserved(checkout, state) {
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--checkout-preserved') {
-    process.exitCode = checkoutPreserved(process.argv[3], process.argv[4]) ? 0 : 1;
+    // "NOT CITED" IS A POSITIVE ANSWER. Only a complete scan that does not cite the checkout
+    // prints `clear` on stdout; a folder not read in full prints `unknown <why>` (gc says it
+    // once); anything else - cited, or this script failing to run at all (exit 1, 127, killed:
+    // nothing on stdout) - is "kept" to every caller, which compares the output, never the status.
+    const scan = preservedScan(process.argv[4]);
+    if (!scan.complete) {
+      process.stderr.write(`gc: the retirement packets could not be read in full (${scan.reason}); every checkout is kept\n`);
+      process.stdout.write(`unknown ${scan.reason}\n`);
+    } else if (path.isAbsolute(process.argv[3] ?? '') && !scan.cited.has(process.argv[3])) process.stdout.write('clear\n');
   } else if (process.argv[2] === '--checkouts-preserved') {
-    process.stdout.write(`${JSON.stringify([...preservedCheckouts(process.argv[3])])}\n`);
+    // a JSON array of the cited checkouts; an object {"unknown": <why>} when it could not read in full
+    const scan = preservedScan(process.argv[3]);
+    process.stdout.write(`${JSON.stringify(scan.complete ? [...scan.cited] : { unknown: scan.reason })}\n`);
   } else {
     const [repo, pr, pane, agent, dry, receipt, wsname, slug, helpers = '', githubUser = '', repodir = '', ghBin = '', toolPath = '', forge = ''] = process.argv.slice(2);
     const result = await retire({ repo, pr, pane, agent, dry: dry === '1', receipt, wsname, slug, forge, declared: helpers.split('\n').filter(Boolean).map(line => line.split('\t')), githubUser, repodir, ghBin, toolPath });

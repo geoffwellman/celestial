@@ -249,6 +249,10 @@ struct Gc {
     /// lines, read once a sweep.
     clones: String,
     home: String,
+    /// Why the retirement packets could not be read in full this pass, once a
+    /// lookup said so (`checkouts::rc_cited`): every checkout judged from
+    /// them is kept.
+    cited_unknown: Option<String>,
     kept: u64,
     removed: u64,
     counts: HashMap<&'static str, u64>,
@@ -389,6 +393,7 @@ impl Gc {
             idmemo: ident::Memo::default(),
             clones: String::new(),
             home: std::env::var("HOME").unwrap_or_default(),
+            cited_unknown: None,
             kept: 0,
             removed: 0,
             counts: HashMap::new(),
