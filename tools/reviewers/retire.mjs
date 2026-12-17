@@ -762,11 +762,15 @@ export function verdictTime(basis) {
   const verdict = ownVerdict(basis);
   return verdict ? timestamp(verdict.round.at) : -Infinity;
 }
-function saveProof(filename, value) {
+function fsyncDirectory(directory) {
+  settleStats.directoryFsyncs++; // every directory fsync made, wherever it is asked for
+  const dir = fs.openSync(directory, fs.constants.O_RDONLY);
+  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+}
+function saveProof(filename, value, { syncDirectory = true } = {}) {
   const fd = fs.openSync(filename, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
   try { fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  const dir = fs.openSync(path.dirname(filename), fs.constants.O_RDONLY);
-  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+  if (syncDirectory) fsyncDirectory(path.dirname(filename));
 }
 
 function nativePrefixPreserved(first) {
@@ -1296,10 +1300,136 @@ export async function retire(options) {
   }
 }
 
+// A prepared packet whose retirement completed (a .retired.json names it) and
+// whose PR has ended no longer needs its checkout kept: the evidence the
+// packet inventories there is tasks.files (pi background-task metadata). gc
+// copies those files beside the packet (<stem>.files/), byte-capped, checks
+// each copy against the inventory's hash, and records it in <stem>.settled.json.
+// Only then is the checkout no longer cited. A checkout already gone, or task
+// files already removed, are recorded the same way, as removed and by what, so
+// no record claims files are kept that are not. The packet and its .retired.json
+// are never rewritten (the retirement pins their hashes).
+export const SETTLED_FILES_CAP = 16 * 1024 * 1024;
+// A real call settles at most this many packets: a first pass over hundreds must not run past
+// the deadline of the service or the tool that calls it. What it wrote persists; the next call
+// carries on. A dry run writes nothing and so is not limited.
+export const SETTLE_PER_CALL = 50;
+// What the passes did, for tests: settle passes started, directory fsyncs made.
+export const settleStats = { passes: 0, directoryFsyncs: 0 };
+const PR_ENDED_STATES = ['MERGED', 'CLOSED'];
+const packetEnded = packet => PR_ENDED_STATES.includes(packet.remote?.state) || packet.round?.kind === PULL_REQUEST_ENDED;
+const isReviewerPacket = (packet, state) => {
+  const r = packet.identity, checkout = packet.checkout?.path;
+  return preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && typeof checkout === 'string' && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`);
+};
+function safeDirectory(state, { maxPackets = MAX_PACKETS } = {}) {
+  requireProof(path.isAbsolute(state), 'invalid_preservation_lookup');
+  const directory = path.join(state, 'retirements');
+  noSymlinks(directory);
+  const stat = fs.lstatSync(directory);
+  requireProof(stat.isDirectory() && stat.uid === uid && (stat.mode & 0o077) === 0, 'unsafe_preservation_directory');
+  const files = fs.readdirSync(directory);
+  // THE SAME LIMITS AS THE SCAN (preservedScan): entries and PACKETS, not one number of
+  // entries - settling adds a .settled.json (and a .files folder) to a packet, so a limit on
+  // entries would stop the settle that makes room, and the scan would call the folder whole.
+  requireProof(files.length <= MAX_ENTRIES, 'preservation_lookup_too_large');
+  requireProof(files.filter(isPacketName).length <= maxPackets, 'preservation_lookup_too_large');
+  return { directory, files };
+}
+const settledPath = prepared => `${prepared.slice(0, -'.json'.length)}.settled.json`;
+// The settled record of a packet, when it is whole: it names this packet's
+// hash and every copy it lists is still there with its hash.
+function settledRecord(prepared, preparedHash) {
+  let record;
+  try { record = jsonFile(settledPath(prepared), true).value; } catch { return null; }
+  if (!object(record) || record.version !== 1 || record.stage !== 'files-settled' || record.prepared !== prepared || record.preparedHash !== preparedHash || !Array.isArray(record.copied) || !Array.isArray(record.removed)) return null;
+  try {
+    const dir = path.resolve(`${prepared.slice(0, -'.json'.length)}.files`);
+    for (const c of record.copied) {
+      if (typeof c.copy !== 'string' || !path.resolve(dir, c.copy).startsWith(dir + path.sep)) return null;
+      if (ownedFile(path.join(dir, c.copy), SETTLED_FILES_CAP + 1, true).hash !== c.hash) return null;
+    }
+  } catch { return null; }
+  return record;
+}
+export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => new Date(), dry = false, limit = SETTLE_PER_CALL, maxPackets = MAX_PACKETS } = {}) {
+  settleStats.passes++;
+  const result = { settled: [], kept: [], more: false };
+  let wrote = 0;
+  let listing;
+  try { listing = safeDirectory(state, { maxPackets }); } catch { return result; }
+  const { directory, files } = listing;
+  const completedFor = new Set();
+  for (const filename of files.sort()) {
+    if (!filename.endsWith('.retired.json')) continue;
+    try {
+      const c = jsonFile(path.join(directory, filename), true).value;
+      if (object(c) && c.version === 1 && c.stage === 'retired' && c.processesExited === true && typeof c.prepared === 'string' && path.dirname(c.prepared) === directory) completedFor.add(c.prepared);
+    } catch { /* an unreadable completion completes nothing */ }
+  }
+  // EVERY prepared reviewer packet is looked at, whatever its retirement's state: a checkout
+  // that is gone is recorded as gone (nothing is kept for it, and no record may claim there is);
+  // one that stands is settled only when its retirement completed and its PR ended.
+  for (const filename of files) {
+    if (!isPacketName(filename)) continue;
+    const prepared = path.join(directory, filename);
+    try {
+      const saved = jsonFile(prepared, true), packet = saved.value;
+      if (!isReviewerPacket(packet, state) || settledRecord(prepared, saved.hash)) continue;
+      const checkout = packet.checkout.path, inventory = Array.isArray(packet.tasks?.files) ? packet.tasks.files : [];
+      const checkoutGone = !fs.existsSync(checkout);
+      if (!checkoutGone && !completedFor.has(prepared)) continue; // a retirement not completed keeps its checkout
+      if (!checkoutGone && !packetEnded(packet)) { result.kept.push({ checkout, reason: 'pull_request_not_ended' }); continue; }
+      if (!dry && wrote >= limit) { result.more = true; continue; } // the next call carries on
+      if (!dry && fs.existsSync(settledPath(prepared))) fs.unlinkSync(settledPath(prepared)); // no longer whole: settle again
+      const copyDir = `${prepared.slice(0, -'.json'.length)}.files`;
+      const copied = [], removed = [], plan = [];
+      let total = 0, hold = null;
+      for (const item of inventory) {
+        const rel = typeof item?.path === 'string' ? path.relative(checkout, item.path) : '';
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || typeof item.hash !== 'string') { hold = 'inventory_entry_outside_checkout'; break; }
+        let file = null;
+        if (!checkoutGone) {
+          try { file = ownedFile(item.path, cap); } catch (error) {
+            if (error.code !== 'ENOENT') { hold = 'task_file_unreadable_or_over_cap'; break; }
+          }
+        }
+        if (!file) { removed.push({ path: item.path, hash: item.hash, size: item.size }); continue; }
+        if (file.hash !== item.hash) { hold = 'task_file_differs_from_inventory'; break; }
+        total += file.size;
+        if (total > cap) { hold = 'task_files_over_cap'; break; }
+        plan.push({ rel, item, file });
+      }
+      if (hold) { result.kept.push({ checkout, reason: hold }); continue; }
+      // A DRY RUN WRITES NOTHING: it says what it would settle, and creates no folder or file.
+      if (dry) { result.settled.push({ checkout, copied: plan.length, removed: removed.length }); continue; }
+      if (plan.length) {
+        fs.mkdirSync(copyDir, { recursive: true, mode: 0o700 });
+        for (const { rel, item, file } of plan) {
+          const target = path.join(copyDir, rel);
+          fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+          const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o600);
+          try { fs.writeFileSync(fd, file.bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+          requireProof(ownedFile(target, cap + 1, true).hash === item.hash, 'task_file_copy_differs');
+          copied.push({ path: item.path, copy: rel, hash: item.hash, size: file.size });
+        }
+      }
+      // recordedBy is who wrote this record; removedBy is who removed the files it lists (gc did
+      // not: they were gone, or their checkout was, before it looked).
+      saveProof(settledPath(prepared), { version: 1, stage: 'files-settled', at: now().toISOString(), recordedBy: 'cel gc (retire.mjs settleCompleted)', removedBy: removed.length || checkoutGone ? 'unknown - gone before gc looked' : 'nothing removed them: all are kept', prepared, preparedHash: saved.hash, checkout, checkoutGone, pullRequestEnded: packetEnded(packet), copyDir, cap, copied, removed, note: 'Files in removed were already gone when gc settled this packet; nothing is kept for them. The retired record\'s artifactsPreserved does not cover them.' }, { syncDirectory: false });
+      wrote++;
+      result.settled.push({ checkout, copied: copied.length, removed: removed.length });
+    } catch (error) { result.kept.push({ prepared, reason: error?.message ?? 'unknown' }); }
+  }
+  // one directory fsync for the call, not one per record
+  if (wrote > 0) fsyncDirectory(directory);
+  return result;
+}
+
 // The checkouts a retained prepared packet cites: its checkout, its
 // identity's cwd and its artifacts' cwd all one path, and its receipt this
 // state's. One read of the packets answers a whole gc pass (rather than one
-// read per checkout); checkoutPreserved asks it about one checkout.
+// read per checkout); the one-checkout CLI asks the same scan about one.
 //
 // A LOOKUP THAT CANNOT READ THE FOLDER IN FULL IS NOT "NOTHING IS CITED". preservedScan says
 // whether it read everything (complete) and why not; the callers that decide a removal (the
@@ -1307,6 +1437,9 @@ export async function retire(options) {
 // of ours (wrong mode, not JSON, JSON that is not an object) is read in full and cites
 // nothing, so it is passed over, as it always was; anything else that stops the scan - the
 // folder unsafe, too many packets, a listing or a read that fails - leaves it incomplete.
+//
+// A packet whose retirement completed and whose files are settled (settleCompleted), or whose
+// checkout is gone and recorded so, no longer cites its checkout.
 //
 // The limit counts PACKETS (the prepared files), not entries: a settled packet is four or
 // five entries (.json, .retired.json, .exit.json, .settled.json, .files/), and the folder
@@ -1331,17 +1464,31 @@ export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
     requireProof(files.length <= MAX_ENTRIES, 'preservation_lookup_too_large');
     const packets = files.filter(isPacketName);
     requireProof(packets.length <= maxPackets, 'preservation_lookup_too_large');
+    // the retirements that completed (their packet may stop citing its checkout once settled)
+    const completed = new Set();
+    for (const filename of files) {
+      if (!filename.endsWith('.retired.json')) continue;
+      try {
+        const c = jsonFile(path.join(directory, filename), true).value;
+        if (object(c) && c.version === 1 && c.stage === 'retired' && c.processesExited === true && typeof c.prepared === 'string') completed.add(c.prepared);
+      } catch { /* not a completion */ }
+    }
     for (const filename of packets) {
-      let packet;
-      try { packet = jsonFile(path.join(directory, filename), true).value; } catch (error) {
+      let saved;
+      try { saved = jsonFile(path.join(directory, filename), true); } catch (error) {
         // a packet mid-rewrite could be one of ours: it was not read, so the scan is not whole
         if (error instanceof Refusal && error.message === 'evidence_changed_during_read') throw error;
         if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours (wrong mode, too large, not JSON)
         throw error; // a read that failed
       }
+      const packet = saved.value;
       if (packet === null || typeof packet !== 'object') continue; // read in full, and no packet of ours
-      const r = packet.identity, checkout = packet.checkout?.path;
-      if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && typeof checkout === 'string' && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) cited.add(checkout);
+      if (isReviewerPacket(packet, state)) {
+        const full = path.join(directory, filename);
+        const record = settledRecord(full, saved.hash);
+        if (record && (completed.has(full) || record.checkoutGone === true)) continue;
+        cited.add(packet.checkout.path);
+      }
     }
   } catch (error) { reason = error?.message || error?.code || 'unreadable'; }
   return { cited, complete: reason === null, reason };
@@ -1351,9 +1498,18 @@ export function preservedCheckouts(state) {
   return preservedScan(state).cited;
 }
 
-export function checkoutPreserved(checkout, state) {
-  return typeof checkout === 'string' && path.isAbsolute(checkout) && preservedCheckouts(state).has(checkout);
+// ONE settle pass per call, whatever is asked, then ONE scan. In a dry run what the pass
+// would settle is not cited (the real run will have settled it). The answer is the scan's:
+// {cited, complete, reason} - a folder the pass could not read in full is `complete: false`
+// (the settle wrote nothing: it refuses the same folders), and gc keeps every checkout.
+export function lookupScan(state, dry = false) {
+  let would = [];
+  try { would = settleCompleted(state, { dry }).settled.map(x => x.checkout); } catch { /* settling is best effort */ }
+  const scan = preservedScan(state);
+  if (dry) for (const c of would) scan.cited.delete(c);
+  return scan;
 }
+export const lookupCited = (state, dry = false) => lookupScan(state, dry).cited;
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--checkout-preserved') {
@@ -1361,15 +1517,17 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     // prints `clear` on stdout; a folder not read in full prints `unknown <why>` (gc says it
     // once); anything else - cited, or this script failing to run at all (exit 1, 127, killed:
     // nothing on stdout) - is "kept" to every caller, which compares the output, never the status.
-    const scan = preservedScan(process.argv[4]);
+    const scan = lookupScan(process.argv[4], process.argv[5] === '--dry');
     if (!scan.complete) {
       process.stderr.write(`gc: the retirement packets could not be read in full (${scan.reason}); every checkout is kept\n`);
       process.stdout.write(`unknown ${scan.reason}\n`);
     } else if (path.isAbsolute(process.argv[3] ?? '') && !scan.cited.has(process.argv[3])) process.stdout.write('clear\n');
   } else if (process.argv[2] === '--checkouts-preserved') {
     // a JSON array of the cited checkouts; an object {"unknown": <why>} when it could not read in full
-    const scan = preservedScan(process.argv[3]);
+    const scan = lookupScan(process.argv[3], process.argv[4] === '--dry');
     process.stdout.write(`${JSON.stringify(scan.complete ? [...scan.cited] : { unknown: scan.reason })}\n`);
+  } else if (process.argv[2] === '--settle-completed') {
+    process.stdout.write(`${JSON.stringify(settleCompleted(process.argv[3], { dry: process.argv[4] === '--dry' }))}\n`);
   } else {
     const [repo, pr, pane, agent, dry, receipt, wsname, slug, helpers = '', githubUser = '', repodir = '', ghBin = '', toolPath = '', forge = ''] = process.argv.slice(2);
     const result = await retire({ repo, pr, pane, agent, dry: dry === '1', receipt, wsname, slug, forge, declared: helpers.split('\n').filter(Boolean).map(line => line.split('\t')), githubUser, repodir, ghBin, toolPath });

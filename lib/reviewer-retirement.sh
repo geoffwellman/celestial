@@ -145,11 +145,14 @@ reviewer_count_owner() { # <reviewer alias> <mailbox> <caller's wsdir> -> 0 when
 # cannot load or throws, a lookup that was killed - nothing on stdout - all keep
 # the checkout. A folder of packets it could not read in full keeps it too and
 # prints `unknown <why>`, so gc can say so once. Callers that cannot rely on the
-# status (a bridge) compare the output with `clear`.
-rex_reviewer_checkout_preserved() (
-  [ $# -eq 1 ] || return 0
+# status (a bridge) compare the output with `clear`. It is not read-only: before
+# it answers it settles the packets of finished reviews (retire.mjs
+# settleCompleted: copies their task files beside the packet and writes a
+# .settled.json, at most 50 packets a call) unless --dry is given.
+rex_reviewer_checkout_preserved() ( # <checkout> [--dry]: --dry writes nothing
+  { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --dry ]; }; } || return 0
   local out
-  out="$(node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)" 2>/dev/null)" || out=""
+  out="$(node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-preserved "$1" "$(_rex_state)" ${2:+"$2"} 2>/dev/null)" || out=""
   if [ "$out" = clear ]; then printf 'clear'; return 1; fi
   case "$out" in "unknown "*) printf '%s' "$out" ;; esac
   return 0
@@ -157,10 +160,11 @@ rex_reviewer_checkout_preserved() (
 
 # The same veto for every checkout at once: the paths a retained packet cites,
 # one JSON array (empty when none) - or, when the packets could not be read in
-# full, an object {"unknown": <why>} that gc takes for "keep everything". One read of
+# full, an object {"unknown": <why>} that gc takes for "keep everything". It
+# settles finished reviews' packets first, as above, unless --dry. One read of
 # the packets for a whole gc pass, where asking per checkout read them all
 # once per checkout.
-rex_reviewer_checkouts_preserved() (
-  [ $# -eq 0 ] || return 1
-  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkouts-preserved "$(_rex_state)"
+rex_reviewer_checkouts_preserved() ( # [--dry]: --dry writes nothing
+  { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --dry ]; }; } || return 1
+  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkouts-preserved "$(_rex_state)" ${1:+"$1"}
 )

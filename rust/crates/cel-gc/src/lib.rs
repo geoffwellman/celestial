@@ -253,6 +253,10 @@ struct Gc {
     /// lookup said so (`checkouts::rc_cited`): every checkout judged from
     /// them is kept.
     cited_unknown: Option<String>,
+    /// A dry run's one read of the packets (`checkouts::rc_cited`): nothing
+    /// changes on disk between its asks, so the final check of each removal
+    /// candidate reuses it rather than reading them all again.
+    dry_cited: Option<std::collections::HashSet<String>>,
     kept: u64,
     removed: u64,
     counts: HashMap<&'static str, u64>,
@@ -394,6 +398,7 @@ impl Gc {
             clones: String::new(),
             home: std::env::var("HOME").unwrap_or_default(),
             cited_unknown: None,
+            dry_cited: None,
             kept: 0,
             removed: 0,
             counts: HashMap::new(),
