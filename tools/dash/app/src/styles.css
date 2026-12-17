@@ -4297,8 +4297,9 @@ main a:not([data-slot]) {
 .st-nav:hover {
   background: var(--panel);
 }
+/* the current page is shown by the bar and the weight, not a fill: a fill only 1.2:1 off the tree reads as an
+   edge the button draws (dash-contrast edges), and no fill is needed beside a bar in the foreground colour */
 .st-nav[aria-current="page"] {
-  background: var(--panel2);
   border-inline-start-color: var(--ui-foreground);
   font-weight: 600;
 }
