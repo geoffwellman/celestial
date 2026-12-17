@@ -41,13 +41,13 @@ function placeOf(cwd, wss) {
 // Only orchestrators are listed: an `-orch` name, or root.
 const isOrch = (n) => typeof n === "string" && (/-orch$/.test(n) || n === "root");
 
-async function list() {
-  const [agents, panes] = await Promise.all([readJson(CEL, ["agent", "list", "--json"], 15000), readJson("herdr", ["pane", "list"], 5000)]);
+async function list(all = false) { // every agent that has a conversation when all; the orchestrators otherwise
+  const [agents, panes] = await Promise.all([readJson(CEL, ["agent", "list", "--json"], 30000), readJson("herdr", ["pane", "list"], 5000)]);
   const arr = agents && agents.result && Array.isArray(agents.result.agents) ? agents.result.agents : null;
   if (!arr) return null;
   const byPane = new Map(((panes && panes.result && panes.result.panes) || []).map((p) => [p.pane_id, p]));
   const wss = workspaces();
-  return arr.filter((a) => a && isOrch(a.name)).map((a) => {
+  return arr.filter((a) => a && (all || isOrch(a.name))).map((a) => {
     const backend = a.backend || "herdr";
     // a Rex block (rex/<session>/<block>) is no Herdr pane
     const p = (backend === "herdr" && byPane.get(a.pane_id)) || {};
@@ -62,7 +62,7 @@ async function list() {
   });
 }
 async function find(name) {
-  const all = await list();
+  const all = await list(true);
   if (!all) die("the agent inventory (cel agent list) did not answer - unknown, not empty", 3);
   const o = all.find((x) => x.name === name);
   if (!o) die(`no orchestrator named '${name}' (cel agent list --orchestrators)`, 2);
@@ -104,7 +104,7 @@ async function tail(args) {
     await new Promise((r) => setTimeout(r, ms));
     // re-resolve the session every few ticks: a restart or /new swaps the file
     if (++tick % 2 === 0) {
-      const all = await list().catch(() => null);
+      const all = await list(true).catch(() => null);
       const now = all && all.find((x) => x.name === name);
       if (now && now.session && now.session !== o.session) {
         o = now; t = new Tailer(o.session); n = new Normaliser(o.runtime);
@@ -164,7 +164,7 @@ async function receipt(args) {
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "list") {
-  const all = await list();
+  const all = await list(rest.includes("--all"));
   if (!all) die("the agent inventory (cel agent list) did not answer - unknown, not empty", 3);
   if (rest.includes("--json")) process.stdout.write(JSON.stringify(all) + "\n");
   else for (const o of all) process.stdout.write(`${o.name}\t${o.status}\t${o.runtime}\t${o.workspace || "-"}\t${o.session || "-"}\n`);

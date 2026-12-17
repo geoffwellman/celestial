@@ -9,6 +9,7 @@ import { useTalkStatus } from "../talk"
 import { Backlog } from "./Backlog"
 import { PipelinePanel } from "./Pipelines"
 import { Runs } from "./Runs"
+import { AgentsPanel } from "./Agents"
 
 const TABS = [
   { value: "overview", label: "Overview" },
@@ -205,38 +206,6 @@ function stateOf(a: { status: string; error?: AgentError | null }) {
   return a.error.since ? `error since ${resetAt(a.error.since)}: ${a.error.message}` : `error: ${a.error.message}`
 }
 
-function Agents({ row, home }: { row: ProductRow; home: Home }) {
-  const agents = home.agents.filter((a) => a.ws === row.ws && a.product === row.name)
-  // never "no agents" for a roster not read yet: it is reading, or it could not be read
-  if (home.loading.includes("agents")) return <p className="empty">Reading the agent roster.</p>
-  if (home.unavailable.includes("agents")) return <p className="empty">The agent roster could not be read, so this product's agents are unknown.</p>
-  return agents.length ? (
-    <div className="table-scroll">
-    <table aria-label="Agents">
-      <thead>
-        <tr>
-          <th scope="col">Agent</th>
-          <th scope="col">Role</th>
-          <th scope="col">State</th>
-          <th scope="col">Model</th>
-        </tr>
-      </thead>
-      <tbody>
-        {agents.map((a) => (
-          <tr key={`${a.ws}/${a.name}`}>
-            <th scope="row">{a.name}</th>
-            <td>{a.role}</td>
-            <td>{stateOf(a)}</td>
-            <td>{a.model ?? a.runtime ?? "-"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-    </div>
-  ) : (
-    <p className="empty">No agents for {row.name} right now.</p>
-  )
-}
 
 // What the app reads of the product's settings. It cannot change them yet.
 function Settings({ row }: { row: ProductRow }) {
@@ -328,7 +297,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="pulls">{tab === "pulls" && <PullRequests row={row} home={home} />}</TabsPanel>
-        <TabsPanel value="agents">{tab === "agents" && <Agents row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="agents">{tab === "agents" && <AgentsPanel agents={home.agents.filter((a) => a.ws === row.ws && a.product === row.name)} reading={home.loading.includes("agents")} unavailable={home.unavailable.includes("agents")} scope={`for ${row.name}`} />}</TabsPanel>
         <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
         <TabsPanel value="settings">{tab === "settings" && <Settings row={row} />}</TabsPanel>
       </Tabs>

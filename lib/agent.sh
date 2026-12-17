@@ -50,11 +50,11 @@ cmd_agent() {
     stop)     [ "${1:-}" = reviewer ] || die "cel agent stop: only a PR's reviewer is stopped here (cel agent stop reviewer <repo>#<pr>); cel ws down stops a workspace's agents"
               shift
               exec "$CEL_ROOT/bin/cel" gc retire-reviewer "$@" ;;
-    list)     if [ "${1:-}" = --orchestrators ]; then
-                shift; . "$CEL_ROOT/lib/drive.sh"; cmd_drive list "$@"
-              else
-                . "$CEL_ROOT/lib/rex.sh"; cmd_sessions "$@"
-              fi ;;
+    list)     case "${1:-}" in
+                --orchestrators) shift; . "$CEL_ROOT/lib/drive.sh"; cmd_drive list "$@" ;;
+                --all) . "$CEL_ROOT/lib/drive.sh"; cmd_drive list "$@" ;;
+                *) . "$CEL_ROOT/lib/rex.sh"; cmd_sessions "$@" ;;
+              esac ;;
     tail|send) . "$CEL_ROOT/lib/drive.sh"; cmd_drive "$verb" "$@" ;;
     runtimes) cmd_agents "$@" ;;
     rex-upgrade|owed|note) . "$CEL_ROOT/lib/rex.sh"; cmd_sessions "$verb" "$@" ;;

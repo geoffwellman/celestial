@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react"
 import { plural } from "../format"
 import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
 import { useTalkSession } from "../talkSession"
+import { useLocation } from "../router"
 
 const keyOf = (ws: string, name: string) => `${ws}/${name}`
 const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
@@ -190,8 +191,11 @@ function Earlier({ products, first, all }: { products: TalkProduct[]; first: Tal
 export function Talk({ ws }: { ws: string }) {
   const status = useTalkStatus(ws)
   const session = useTalkSession()
-  const [pick, setPick] = useState<string | null>(null)
-  const [toPick, setToPick] = useState<Recipient | null>(null)
+  // the Agents screen's Talk opens this page with its recipient and product chosen (`?to=&product=`)
+  const asked = useLocation().query
+  const askedTo = asked.get("to")
+  const [pick, setPick] = useState<string | null>(asked.get("product"))
+  const [toPick, setToPick] = useState<Recipient | null>(askedTo === "lead" || askedTo === "orchestrator" || askedTo === "core" ? askedTo : null)
   const [voicePick, setVoicePick] = useState<string | null>(null)
   // what Check said, by the voice it checked: one voice's answer is never shown under another
   const [checks, setChecks] = useState<Record<string, string>>({})

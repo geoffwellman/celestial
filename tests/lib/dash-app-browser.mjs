@@ -312,6 +312,35 @@ const main = async () => {
     await shot('app-run-1280.png');
     await send('Emulation.clearDeviceMetricsOverride');
     out.runs = runs;
+    // the Agents screen at 1280x800: every agent on the box is a row, the first one's detail beside it; J moves to the next
+    // row with its detail; a product chip narrows the list; the rows are drawn within one second of the page's request
+    const agentList = `document.querySelector('[role=listbox][aria-label="Agents on this box"]')`;
+    const asked = Date.now();
+    await send('Page.navigate', { url: base + '/agents' });
+    const agents = { loaded: await until(`${agentList} && ${agentList}.querySelectorAll('[role=option]').length`) };
+    agents.opensMs = Date.now() - asked;
+    agents.names = await ev(`[...${agentList}.querySelectorAll('[role=option] b')].map((b) => b.textContent)`);
+    agents.detail = await ev(`document.querySelector('.ag-title')?.textContent ?? null`);
+    agents.facts = await ev(`[...document.querySelectorAll('.ag-facts dt')].map((t) => t.textContent)`);
+    await key('j');
+    agents.afterJ = await ev(`document.querySelector('.ag-title')?.textContent ?? null`);
+    // Enter on the selected row moves into its detail; Tab reaches its actions; Enter on Message opens the message box;
+    // Escape brings focus back to the selected row
+    await ev(`document.querySelector('[role=listbox][aria-label="Agents on this box"] [role=option][aria-selected=true]').focus()`);
+    await key('Enter');
+    agents.enterDetail = await ev(`document.querySelector('section[aria-label$=", detail"]').contains(document.activeElement)`);
+    agents.tabs = [];
+    for (let i = 0; i < 8 && !agents.tabs.includes('button Message'); i++) { await key('Tab'); agents.tabs.push(await focused()); }
+    await key('Enter');
+    agents.messageBox = await until(`document.querySelector('.ag-message textarea')`, 2000);
+    await key('Escape');
+    await sleep(300);
+    agents.afterEscape = await ev(`document.activeElement.getAttribute('role') + ' ' + document.activeElement.querySelector('b')?.textContent + ' ' + document.activeElement.getAttribute('aria-selected')`);
+    await ev(`[...document.querySelectorAll('.ag-chips button')].find((b) => b.textContent === 'widget').click()`);
+    await sleep(300);
+    agents.narrowed = await ev(`[...document.querySelector('[role=listbox][aria-label^="Agents"]').querySelectorAll('[role=option] b')].map((b) => b.textContent)`);
+    await shot('app-agents-1280.png');
+    out.agents = agents;
     // Home on a phone (360 wide): a row's status beside a long title is cut, never squeezed to nothing - the age and
     // workspace a Needs you row carries stay on screen, where no hover title can be reached
     await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });

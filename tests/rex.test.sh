@@ -332,6 +332,37 @@ SH
   _rext_down
 }
 
+# THE ROSTER AS JSON SAYS WHAT EACH AGENT COSTS THE BOX, ON REQUEST: `--resources` gives each row its memory, its
+# start and its gateway pool. Memory is its folder's whole process tree (a process in a sibling folder that merely shares
+# its name's prefix is not its memory); it is null when no process of its folder is found, never zero. The plain list
+# carries none of these fields, so every screen that polls it stays fast.
+test_rex_agent_list_json_says_each_agents_memory_and_pool() {
+  _rext_setup
+  local W="$RT/ws" out
+  mkdir -p "$RT/proc/101" "$RT/proc/102" "$RT/proc/103"
+  ln -s "$W/repos/widget" "$RT/proc/101/cwd"
+  ln -s "$W/repos/widget/sub" "$RT/proc/102/cwd"
+  ln -s "$RT/elsewhere" "$RT/proc/103/cwd"
+  printf 'Pss:          204800 kB\n' > "$RT/proc/101/smaps_rollup"
+  printf 'Pss:          102400 kB\n' > "$RT/proc/102/smaps_rollup"
+  printf 'Pss:          999999 kB\n' > "$RT/proc/103/smaps_rollup"
+  cat > "$RT/bin/herdr" <<SH
+#!/bin/bash
+[ "\$*" = 'agent list' ] || exit 1
+jq -cn '{result: {agents: [
+  {name: "widget-orch", cwd: "$W/repos/widget", pane_id: "w1:p2", agent: "omp", agent_status: "idle"},
+  {name: "widget-ui", cwd: "$W/repos/widget/sub", pane_id: "w1:p4", agent: "omp", agent_status: "working"},
+  {name: "widget-idle", cwd: "$RT/nowhere", pane_id: "w1:p5", agent: "omp", agent_status: "idle"}]}}'
+SH
+  out="$(cd "$W" && CEL_PROC="$RT/proc" "$CEL_ROOT/bin/cel" agent list --json --resources 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | [.name, .memory_mb, .pool, .pool_applied]]' <<<"$out")" \
+    '[["widget-orch",300,null,false],["widget-ui",100,null,false],["widget-idle",null,null,false]]' || { echo "$out"; _rext_down; return 1; }
+  out="$(cd "$W" && CEL_PROC="$RT/proc" "$CEL_ROOT/bin/cel" agent list --json 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | (has("memory_mb") or has("started") or has("pool"))] | any' <<<"$out")" "false" || { echo "$out"; _rext_down; return 1; }
+  _rext_down
+}
+
+
 # THE ROSTER LISTS EVERY AGENT OF ONE SHARED SESSION. A product's agents are
 # windows of one Rex session; each receipt is read on its own, by its own window
 # and terminal, so every one is a row. (Passes before and after the readers
@@ -852,5 +883,43 @@ test_rex_launch_clears_the_sandbox_it_was_given() {
   _rex_launch plain-agent omp "$RT/ws/repos/widget" plain-agent "" > "$RT/out" 2>&1 || rc=$?
   [ "$rc" = 0 ] || { cat "$RT/out"; _rext_down; return 1; }
   _rext_wait_runtime || { echo 'the next launch did not start its runtime here'; _rext_down; return 1; }
+  _rext_down
+}
+
+# THE MODEL OF EACH AGENT, as cel knows it: the model its conversation's newest assistant message names (what it
+# runs now), else the --model its launch was given (its receipt's relaunch line), else none. An agent with neither
+# says null, never a guess.
+test_rex_agent_list_json_says_each_agents_model() {
+  _rext_setup
+  _rext_herdr_down
+  local out pid start S="$RT/sessions"
+  mkdir -p "$S"
+  printf '%s\n' '{"type":"message","message":{"role":"user","content":"hi"}}' \
+    '{"type":"message","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}' \
+    > "$S/orch.jsonl"
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"
+  jq -n --arg n widget-orch --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" --arg s "$S/orch.jsonl" \
+    --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:w",rex_block:"block:w",
+      rex_scope:"session",pane_id:"rex/session:w/block:w",pid:$pid,pid_start:$start,agent_status:"idle",
+      agent_session:{value:$s},relaunch:["agent","start","orchestrator","--model","celgw/omp/claude-sonnet-5-5"]}' \
+    > "$CEL_REX_STATE/widget-orch.json"
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"
+  jq -n --arg n widget-lane --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" \
+    --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:l",rex_block:"block:l",
+      rex_scope:"session",pane_id:"rex/session:l/block:l",pid:$pid,pid_start:$start,agent_status:"idle",
+      relaunch:["agent","start","solo","--lane","l","--model","celgw/omp/claude-sonnet-5-5"]}' \
+    > "$CEL_REX_STATE/widget-lane.json"
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"
+  jq -n --arg n widget-idle --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" \
+    --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:i",rex_block:"block:i",
+      rex_scope:"session",pane_id:"rex/session:i/block:i",pid:$pid,pid_start:$start,agent_status:"idle"}' \
+    > "$CEL_REX_STATE/widget-idle.json"
+  out="$(cd "$RT/ws" && "$CEL_ROOT/bin/cel" agent list --json --resources 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | [.name, .model]] | sort' <<<"$out")" \
+    '[["widget-idle",null],["widget-lane","celgw/omp/claude-sonnet-5-5"],["widget-orch","claude-opus-5-5"]]' \
+    || { echo "$out"; _rext_down; return 1; }
   _rext_down
 }

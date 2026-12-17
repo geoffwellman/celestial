@@ -111,6 +111,12 @@ const VIEWS = [
     open: `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Canvas').click()`, opened: `document.querySelector('[data-slot=pipeline-canvas-item]')` },
   // the product page: its tabs, on Overview
   { view: 'product', path: '/product?product=alpha%2Fwidget&tab=overview', ready: `document.querySelector('[role=tablist][aria-label="Product views"] [role=tab]')` },
+  // the Agents screen: the box's agents, and one agent's detail (its recent feed, actions and facts) opened
+  { view: 'agents', path: '/agents', ready: `document.querySelector('[role=listbox][aria-label="Agents on this box"] [role=option]')` },
+  { view: 'agents-detail', path: '/agents', ready: `document.querySelector('[role=listbox][aria-label="Agents on this box"] [role=option]')`,
+    open: `document.querySelectorAll('[role=listbox][aria-label="Agents on this box"] [role=option]')[3].click()`, opened: `document.querySelector('section[aria-label="widget-pr-8-review, detail"] .ag-actions')` },
+  // the product's Agents tab: the same list and detail, for that product's agents
+  { view: 'product-agents', path: '/product?product=alpha%2Fwidget&tab=agents', ready: `document.querySelector('[role=listbox][aria-label="Agents for widget"] [role=option]')` },
   // Give work: the destinations open
   { view: 'give-open', path: '/', ready: `document.querySelector('section[aria-label="Give work"] [role=combobox]')`,
     open: `document.querySelector('section[aria-label="Give work"] [role=combobox]').click()`, opened: `document.querySelector('[role=listbox] [role=option]')` },

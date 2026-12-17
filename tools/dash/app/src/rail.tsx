@@ -202,6 +202,7 @@ export function Rail({
       count: shell?.counts.risk === 0 ? undefined : (shell?.counts.risk ?? null),
       age: shell?.counts.risk === 0 ? null : shell?.ages.risk,
     },
+    { label: "Agents", href: hrefFor("/agents", ws), current: path === "/agents", count: home ? home.agents.length : null },
     { label: "Talk", href: hrefFor("/talk", ws), current: path === "/talk" },
   ]
   const settings: Page[] = SETTINGS.map((p) => ({ label: p.label, href: hrefFor(p.path, ws), current: path === p.path }))

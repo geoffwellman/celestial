@@ -3313,6 +3313,60 @@ cel_agent_classed() { # <jq filter over the roster, agent_class defined>
     "$_CEL_AGENT_CLASS_JQ $1" <<<"$roster"
 }
 
+# The roster as `cel agent list --json --resources` gives it: the same rows as the plain list, each with what it
+# costs the box and bills. memory_mb is its folder's whole process tree (PSS, RSS fallback), null when no process
+# of its folder was found; started is when its process began, in unix seconds; pool is the gateway pool its
+# workspace bills (gateway.workspace_pools), null when none; pool_applied says whether that pool refuses anyone
+# yet (cel gateway pools --apply). The plain list does none of these reads: every screen polls it.
+# THE MODEL AN AGENT RUNS: the model named by the newest assistant message of its session file (the conversation it is
+# in, so a switch shows), else the --model its launch was given (its receipt's relaunch line). Nothing when neither says.
+_rex_session_model() { # session file -> its newest assistant message's model
+  [ -f "$1" ] || return 0
+  { tail -c 262144 "$1" 2>/dev/null | grep '"role":"assistant"' | grep -o '"model":"[^"]*"' | tail -1 | sed 's/^"model":"//; s/"$//'; } || true
+}
+
+cel_agent_enriched() {
+  local roster pids names models wp st mem applied
+  roster="$(cel_agent_list)" || return 1
+  . "$CEL_ROOT/lib/memory.sh"
+  . "$CEL_ROOT/lib/gateway.sh"
+  mem_tree_snapshot
+  mem="$(jq -r '[.result.agents[] | .cwd // empty] | unique[]' <<<"$roster" | while IFS= read -r d; do
+    d="${d%/}"
+    kb="$(printf '%s\n' "$MEM_SNAPSHOT" | awk -F'\t' -v d="$d" '$2 == d || index($2, d "/") == 1 { kb += $1; n++ } END { if (n) printf "%d", kb / 1024 }')"
+    if [ -n "$kb" ]; then jq -cn --arg d "$d" --argjson m "$kb" '{($d): $m}'; fi
+  done | jq -cs 'add // {}')"
+  mem_tree_snapshot_clear
+  pids="$(jq -r '[.result.agents[] | .pid // empty | tostring] | join(",")' <<<"$roster")"
+  st='{}'
+  [ -n "$pids" ] && st="$(ps -o pid=,etimes= -p "$pids" 2>/dev/null | jq -Rsc --argjson now "$(date +%s)" 'split("\n") | map(select(length > 0) | split(" ") | map(select(length > 0)) | {key: .[0], value: ($now - (.[1] | tonumber))}) | from_entries')" || st='{}'
+  names="$({ registry_names 2>/dev/null || true; } | while IFS= read -r n; do
+    jq -cn --arg n "$n" --arg p "$(registry_path "$n")" '{($p): $n}'
+  done | jq -cs 'add // {}')"
+  models="$(jq -r '.result.agents[] | [.name, ((.agent_session | if type == "object" then .value else . end) // "-"),
+      ((.relaunch // []) as $a | ($a | index("--model")) as $i | if $i == null then "-" else ($a[$i + 1] // "-") end)] | @tsv' <<<"$roster" \
+    | while IFS=$'\t' read -r n sess launched; do
+      if [ "$sess" = - ]; then sess=""; fi
+      if [ "$launched" = - ]; then launched=""; fi
+      m="$(_rex_session_model "$sess")"
+      [ -n "$m" ] || m="$launched"
+      if [ -n "$m" ]; then jq -cn --arg n "$n" --arg m "$m" '{($n): $m}'; fi
+    done | jq -cs 'add // {}')"
+  wp="$(cel_config_get_json gateway workspace_pools)"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$wp" || wp='{}'
+  if gateway_pools_applied; then applied=true; else applied=false; fi
+  jq -c --arg step_lane "$CEL_STEP_LANE_RE" --arg job_lane "$CEL_JOB_LANE_PREFIX" \
+    --argjson mem "$mem" --argjson st "$st" --argjson names "$names" --argjson wp "$wp" --argjson applied "$applied" \
+    --argjson models "$models" \
+    "$_CEL_AGENT_CLASS_JQ"'.result.agents |= map(. + {class: agent_class,
+      memory_mb: ($mem[.cwd // ""] // null),
+      started: (if (.pid | type) == "number" then ($st[(.pid | tostring)] // null) else null end),
+      pool: (($names[.workspace // ""] // null) as $w | if $w == null then null else ($wp[$w] // null) end),
+      pool_applied: $applied,
+      model: ($models[.name] // null)})' <<<"$roster"
+}
+
+
 cmd_sessions() {
   case "${1:-}" in
     note)
@@ -3352,7 +3406,7 @@ cmd_sessions() {
           CEL_REX_UPGRADE_FORCE=1 exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
         *) die 'usage: cel agent rex-upgrade [--check | --force]' ;;
       esac ;;
-    --json) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;;
+    --json) shift; case " $* " in *" --resources "*) cel_agent_enriched ;; *) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;; esac ;;
     owed) shift; _rex_owed_cmd "$@" ;;
     '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (if (.agent_error | type) == "object" then "error since \(.agent_error.since | todate): \(.agent_error.message | gsub("[\\t\\n\\r]"; " "))" else (.agent_status // "unknown") end), .pane_id ] | @tsv' -r ;;
     *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;

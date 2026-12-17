@@ -27,6 +27,7 @@ import { Hosts } from "./screens/Hosts"
 import { Talk } from "./screens/Talk"
 import { PullRequests } from "./screens/PullRequests"
 import { PullRequest } from "./screens/PullRequest"
+import { Agents } from "./screens/Agents"
 import { WITH } from "./talk"
 import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
 
@@ -200,6 +201,8 @@ function Shell() {
               <Settings ws={ws} />
             ) : screen.path === "/subagents" ? (
               <Subagents ws={ws} />
+            ) : screen.path === "/agents" ? (
+              <Agents ws={ws} home={feed.data} />
             ) : screen.path === "/talk" ? (
               <Talk ws={ws} />
             ) : null}
