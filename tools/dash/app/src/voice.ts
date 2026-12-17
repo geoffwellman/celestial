@@ -301,6 +301,8 @@ interface QwenMessage {
   call_id?: string
   name?: string
   arguments?: string
+  response?: { status?: string }
+  error?: { code?: string; message?: string }
 }
 
 const qwen: LiveProvider = (grant, ev) => {
@@ -311,6 +313,7 @@ const qwen: LiveProvider = (grant, ev) => {
   }
   let ready = false
   let calls: ToolCall[] = []
+  let again = false
   ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
     let m: QwenMessage
     try {
@@ -326,9 +329,19 @@ const qwen: LiveProvider = (grant, ev) => {
     else if (m.type === "response.audio_transcript.delta" && m.delta) ev.heard("model", m.delta)
     else if (m.type === "response.audio.delta" && m.delta) ev.audio(fromBase64(m.delta), 24000)
     else if (m.type === "response.function_call_arguments.done" && m.call_id && m.name) calls.push({ id: m.call_id, name: m.name, args: parseArgs(m.arguments) })
-    else if (m.type === "response.done") {
-      const asked = calls
+    else if (m.type === "error") {
+      // a reply asked for while one is still going is refused: ask again once that one ends
+      if (m.error?.code === "conversation_already_has_active_response") again = true
+    } else if (m.type === "response.done") {
+      // calls of a response that was cut off (talked over) are dropped, never answered
+      const asked = m.response?.status === "completed" ? calls : []
       calls = []
+      // a reply refused as busy is asked for now, unless this response ran calls:
+      // their answers ask for a reply themselves, and one reply covers both
+      if (again) {
+        again = false
+        if (!asked.length) send({ type: "response.create" })
+      }
       if (!asked.length) return
       const answers = await ev.tools(asked)
       for (const a of answers) send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: a.id, output: JSON.stringify(a.response) } })

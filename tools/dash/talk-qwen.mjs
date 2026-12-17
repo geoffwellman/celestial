@@ -43,6 +43,8 @@ const REGIONS = ['ap-southeast-1', 'cn-beijing'];
 const WORKSPACE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const START_MS = 60000;
 const CREDIT = /quota|balance|arrear|overdue|insufficient|credit|bill/i;
+// an error after setup that still ends the talk: the key is refused
+const AUTH = /invalid[_ ]?api[_ ]?key|unauthori[sz]ed|forbidden|access denied/i;
 const TICKET = /^[0-9a-f]{36}$/;
 // the codes a server may put in a close frame
 const SENDABLE = (c) => c === 1000 || (c >= 1001 && c <= 1003) || (c >= 1007 && c <= 1011) || (c >= 3000 && c <= 4999);
@@ -102,15 +104,21 @@ export const createQwen = ({ key = () => process.env.DASHSCOPE_API_KEY || '', ba
     }
     let up = false;
     ws.onopen = () => { up = true; };
+    let setUp = false;
     ws.onmessage = (ev) => {
       let m;
       try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; }
       if (m.type === 'session.created') ws.send(JSON.stringify(sessionUpdate(cfg)));
-      else if (m.type === 'session.updated') ready();
+      else if (m.type === 'session.updated') { setUp = true; ready(); }
       else if (m.type === 'error') {
-        const why = (m.error && (m.error.message || m.error.code)) || 'error';
-        finish(CREDIT.test(why) ? 1011 : 1008, `Alibaba refused: ${why}`);
-        return;
+        // An `error` answers an invalid client event; it is not the end of the
+        // session. It ends it only before the setup took, or when it says the
+        // account cannot pay or the key is refused; otherwise the page gets it.
+        const why = (m.error && [m.error.code, m.error.message].filter(Boolean).join(' ')) || 'error';
+        if (!setUp || CREDIT.test(why) || AUTH.test(why)) {
+          finish(CREDIT.test(why) ? 1011 : 1008, `Alibaba refused: ${why}`);
+          return;
+        }
       }
       on(m);
     };

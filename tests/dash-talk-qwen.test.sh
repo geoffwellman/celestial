@@ -267,3 +267,70 @@ out.q = [q.configured, q.line.includes("talk.qwen.usd_per_minute"), q.budget.rat
 ')"
   assert_eq "$(jq -c '.q' <<<"$out")" '[false,true,0]'
 }
+
+# an upstream `error` answers a bad client event; it does not end the session
+test_talk_qwen_a_busy_error_mid_talk_does_not_close_the_relay() {
+  local out
+  out="$(_tq_run '
+const g = await grant({ provider: "qwen" });
+const b = open(g.body.connect.token);
+await wait(() => b.got.some((m) => m.type === "session.updated"));
+dash.say({ type: "error", error: { code: "conversation_already_has_active_response", message: "busy" } });
+await wait(() => b.got.some((m) => m.type === "error"));
+dash.say({ type: "response.audio_transcript.delta", delta: "still here" });
+await wait(() => b.got.some((m) => m.type === "response.audio_transcript.delta"));
+out.open = [b.got.filter((m) => m.type === "error").map((m) => m.error.code), b.got.some((m) => m.delta === "still here")];
+// a credit failure after setup does end it
+dash.say({ type: "error", error: { code: "Arrearage", message: "Access denied, account balance is insufficient" } });
+const [code, reason] = await b.closed;
+out.credit = [code, reason.startsWith("Alibaba refused")];
+')"
+  assert_eq "$(jq -c .open <<<"$out")" '[["conversation_already_has_active_response"],true]'
+  assert_eq "$(jq -c .credit <<<"$out")" '[1011,true]'
+}
+
+# ws-lite: no message after the connection is closed, control frames over 125
+# bytes and an orphan continuation frame close it with 1002
+test_talk_ws_lite_is_strict_about_frames_and_stops_after_close() {
+  local out
+  out="$(cat >"${TMPDIR:-/tmp}/wsl.$$.mjs" <<JS
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { accept } from '$CEL_ROOT/tools/dash/ws-lite.mjs';
+const nonce = Buffer.from('the sample nonce').toString('base64');
+const masked = (op, payload, fin = true) => {
+  const p = Buffer.from(payload); const mask = Buffer.from([1, 2, 3, 4]);
+  const head = p.length < 126 ? Buffer.from([(fin ? 128 : 0) | op, 128 | p.length]) : Buffer.from([(fin ? 128 : 0) | op, 128 | 126, p.length >> 8, p.length & 255]);
+  return Buffer.concat([head, mask, Buffer.from(p.map((x, i) => x ^ mask[i & 3]))]);
+};
+const trial = (frames, onmsg) => new Promise((resolve) => {
+  const seen = { messages: 0, close: null };
+  const srv = createServer();
+  setTimeout(() => { srv.close(); resolve(seen); }, 800).unref();
+  srv.on('upgrade', (req, sock, head) => {
+    const c = accept(req, sock, head);
+    c.onmessage = () => { seen.messages++; if (onmsg) c.close(1000, ''); };
+    c.onclose = (code) => { seen.close = code; setTimeout(() => { srv.close(); resolve(seen); }, 100); };
+  });
+  srv.listen(0, '127.0.0.1', () => {
+    const s = connect(srv.address().port, '127.0.0.1', () => {
+      s.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Version: 13\\r\\nSec-WebSocket-Key: ' + nonce + '\\r\\n\\r\\n');
+      setTimeout(() => s.write(Buffer.concat(frames)), 50);
+    });
+    s.on('data', () => {}); s.on('error', () => {});
+  });
+});
+const out = {};
+out.afterClose = await trial([masked(1, 'one'), masked(1, 'two'), masked(1, 'three')], true);
+out.bigPing = await trial([masked(9, 'x'.repeat(126))]);
+out.okPing = await trial([masked(9, 'x'.repeat(125)), masked(1, 'hi')]);
+out.orphan = await trial([masked(0, 'tail')]);
+console.log(JSON.stringify(out));
+process.exit(0);
+JS
+  timeout 60 node "${TMPDIR:-/tmp}/wsl.$$.mjs" 2>/dev/null; rm -f "${TMPDIR:-/tmp}/wsl.$$.mjs")"
+  assert_eq "$(jq -c '.afterClose' <<<"$out")" '{"messages":1,"close":1000}'
+  assert_eq "$(jq -c '.bigPing' <<<"$out")" '{"messages":0,"close":1002}'
+  assert_eq "$(jq -c '.okPing.messages' <<<"$out")" '1'
+  assert_eq "$(jq -c '.orphan' <<<"$out")" '{"messages":0,"close":1002}'
+}

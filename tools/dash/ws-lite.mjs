@@ -63,7 +63,7 @@ export const accept = (req, socket, head, { maxBytes = 1 << 20 } = {}) => {
   };
   const drain = () => {
     for (;;) {
-      if (buf.length < 2) return;
+      if (!conn.open || buf.length < 2) return;
       const op = buf[0] & 15;
       const fin = (buf[0] & 128) !== 0;
       const masked = (buf[1] & 128) !== 0;
@@ -72,6 +72,9 @@ export const accept = (req, socket, head, { maxBytes = 1 << 20 } = {}) => {
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); at = 10; }
       if (!masked) return conn.close(1002, 'client frames must be masked');
+      // control frames (close, ping, pong) are whole and at most 125 bytes
+      if (op >= 8 && (len > 125 || !fin)) return conn.close(1002, 'bad control frame');
+      if (op === 0 && !text.length) return conn.close(1002, 'continuation with nothing to continue');
       if (len > maxBytes) return conn.close(1009, 'message too big');
       if (buf.length < at + 4 + len) return;
       const mask = buf.subarray(at, at + 4);
