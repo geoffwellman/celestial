@@ -16,6 +16,7 @@ export interface TaskClass {
 export interface WorkspaceModels {
   name: string
   pool: string | null
+  pool_set: string | null
   models: Record<string, string>
   overrides: Record<string, string>
 }

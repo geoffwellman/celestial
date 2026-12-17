@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
@@ -15,18 +15,21 @@ const feedOf = (): SubagentsFeed => ({
   ],
   default: { scout: "claude-haiku-5-5", plan: "claude-fable-5:auto" },
   workspaces: [
-    { name: "alpha", pool: "work", models: { scout: "claude-haiku-5-5", routine: "claude-sonnet-5-5", plan: "claude-fable-5:auto" }, overrides: { routine: "claude-sonnet-5-5" } },
-    { name: "beta", pool: "personal", models: { scout: "claude-haiku-5-5", plan: "claude-fable-5:auto" }, overrides: {} },
+    { name: "alpha", pool: "work", pool_set: "work", models: { scout: "claude-haiku-5-5", routine: "claude-sonnet-5-5", plan: "claude-fable-5:auto" }, overrides: { routine: "claude-sonnet-5-5" } },
+    { name: "beta", pool: "personal", pool_set: "personal", models: { scout: "claude-haiku-5-5", plan: "claude-fable-5:auto" }, overrides: {} },
   ],
   spend: { attributable: false, message: "The gateway does not count usage per model or per task class. Spend per class cannot be shown." },
 })
 
 let feed: SubagentsFeed = feedOf()
 let reply: { status: number; body: object } | null = null
+// list answers queued ahead of the feed: a refresh that still answers the list as it was, once
+let answers: SubagentsFeed[] = []
 const posted: { url: string; body: { class: string; model: string; ws?: string }; csrf: string | null }[] = []
 
 beforeEach(() => {
   feed = feedOf()
+  answers = []
   reply = null
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -42,7 +45,7 @@ beforeEach(() => {
         if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status })
         return Response.json({ ok: true, message: "saved" })
       }
-      if (url === "/api/v2/subagents") return Response.json(feed)
+      if (url === "/api/v2/subagents") return Response.json(answers.shift() ?? feed)
       return Response.json(home())
     }),
   )
@@ -156,4 +159,46 @@ test("clearing a cell takes its model out through cel: an override goes back to 
     { class: "scout", model: "" },
   ])
   expect(await screen.findByText(/Saved through cel: 2 models/)).toBeInTheDocument()
+})
+
+test("a saved model stays on its cell until a refreshed list shows it, even when the refresh still answers the list as it was", async () => {
+  const user = userEvent.setup()
+  await open()
+  await screen.findByRole("table", { name: "Subagent models" })
+  // the refresh after the save still answers the list as it was; the refresh after the next save has the new one
+  answers.push(feedOf())
+  feed = { ...feedOf(), workspaces: feedOf().workspaces.map((w) => (w.name === "beta" ? { ...w, models: { ...w.models, scout: "claude-sonnet-5-5" }, overrides: { scout: "claude-sonnet-5-5" } } : w)) }
+  await user.type(cell("Scouting and search", "beta"), "claude-sonnet-5-5")
+  await user.click(within(screen.getByRole("region", { name: "Save changes" })).getByRole("button", { name: "Save" }))
+  expect(await screen.findByText(/Saved through cel: 1 model/)).toBeInTheDocument()
+  expect(cell("Scouting and search", "beta")).toHaveValue("claude-sonnet-5-5")
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v2/subagents")).toHaveLength(2))
+  const { promise: landed, resolve: landedNow } = Promise.withResolvers<void>()
+  setTimeout(landedNow, 30)
+  await act(() => landed)
+  expect(cell("Scouting and search", "beta")).toHaveValue("claude-sonnet-5-5")
+  await user.clear(cell("Planning", "box default"))
+  await user.type(cell("Planning", "box default"), "claude-opus-5-5")
+  await user.click(within(screen.getByRole("region", { name: "Save changes" })).getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v2/subagents")).toHaveLength(3))
+  const { promise: shown, resolve: shownNow } = Promise.withResolvers<void>()
+  setTimeout(shownNow, 30)
+  await act(() => shown)
+  expect(cell("Scouting and search", "beta")).toHaveValue("claude-sonnet-5-5")
+  expect(screen.queryByText(/Unsaved changes/)).toBeNull()
+})
+
+test("until pools apply, a workspace's set pool is named as set, not applied", async () => {
+  feed = { ...feedOf(), workspaces: feedOf().workspaces.map((w) => ({ ...w, pool: null })) }
+  await open()
+  const table = await screen.findByRole("table", { name: "Subagent models" })
+  expect(within(table).getByRole("columnheader", { name: "alpha pool work (set, not applied)" })).toBeInTheDocument()
+  expect(within(table).getByRole("columnheader", { name: "beta pool personal (set, not applied)" })).toBeInTheDocument()
+})
+
+test("once pools apply, a workspace's pool is the one that pays for it", async () => {
+  await open()
+  const table = await screen.findByRole("table", { name: "Subagent models" })
+  expect(within(table).getByRole("columnheader", { name: "alpha pool work" })).toBeInTheDocument()
+  expect(within(table).getByRole("columnheader", { name: "beta pool personal" })).toBeInTheDocument()
 })

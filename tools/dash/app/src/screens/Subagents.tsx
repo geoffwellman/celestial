@@ -1,9 +1,20 @@
 import { Button } from "@ui-sdk/react/button"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { PageHelp } from "../pageHelp"
 import { Link, hrefFor } from "../router"
-import { cellKey, change, useSubagents, type Outcome } from "../subagents"
+import { cellKey, change, useSubagents, type Outcome, type SubagentsFeed, type WorkspaceModels } from "../subagents"
 
+// the model a list shows for one cell key: a workspace's override or the box default, "" when unset
+function shownIn(feed: SubagentsFeed, key: string): string {
+  const [place, cls] = key.split("\u0000")
+  return place ? (feed.workspaces.find((w) => w.name === place)?.overrides[cls] ?? "") : (feed.default[cls] ?? "")
+}
+// a workspace's pool pays once pools apply; a set pool that does not apply yet is said so
+function poolWording(w: WorkspaceModels): string {
+  if (w.pool) return `pool ${w.pool}`
+  if (w.pool_set) return `pool ${w.pool_set} (set, not applied)`
+  return "no pool"
+}
 // Subagent models: a subagent is a helper an agent starts mid-task. Each task class names a model, as a box
 // default and a workspace's own override. A subagent bills its parent's pool, so a model must be one that pool
 // serves; cel checks that before it writes anything.
@@ -11,12 +22,22 @@ export function Subagents({ ws }: { ws: string }) {
   const { feed, error, refresh } = useSubagents()
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [notes, setNotes] = useState<Record<string, Outcome>>({})
+  const [awaiting, setAwaiting] = useState<Record<string, string>>({})
   const [said, setSaid] = useState("")
   const [busy, setBusy] = useState(false)
   const dirty = Object.keys(drafts)
+  // a saved model stays on its cell until a list shows it: a list that still answers the old model does not clear it
+  useEffect(() => {
+    if (!feed) return
+    setAwaiting((a) => Object.fromEntries(Object.entries(a).filter(([key, model]) => shownIn(feed, key) !== model)))
+  }, [feed])
 
   const edit = (key: string, value: string | null) => {
     setSaid("")
+    setAwaiting((a) => {
+      const { [key]: _gone, ...rest } = a
+      return rest
+    })
     setNotes((n) => {
       const { [key]: _gone, ...rest } = n
       return rest
@@ -34,15 +55,18 @@ export function Subagents({ ws }: { ws: string }) {
     setSaid("")
     const next: Record<string, Outcome> = {}
     const left: Record<string, string> = {}
+    const landed: Record<string, string> = {}
     for (const key of dirty) {
       const [place, cls] = key.split("\u0000")
       const out = await change(verb, cls, drafts[key].trim(), place || null)
       next[key] = out
       if (verb === "check" || !out.ok) left[key] = drafts[key]
+      if (verb === "save" && out.ok) landed[key] = drafts[key].trim()
     }
     setNotes(next)
     if (verb === "save") {
       setDrafts(left)
+      setAwaiting((a) => ({ ...a, ...landed }))
       const saved = dirty.length - Object.keys(left).length
       setSaid(saved ? `Saved through cel: ${saved} ${saved === 1 ? "model" : "models"}. They take effect at each agent's next launch.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
       refresh()
@@ -83,7 +107,7 @@ export function Subagents({ ws }: { ws: string }) {
                   <th scope="col">Box default</th>
                   {feed.workspaces.map((w) => (
                     <th scope="col" key={w.name}>
-                      {w.name} <span className="sa-pool">{w.pool ? `pool ${w.pool}` : "no pool"}</span>
+                      {w.name} <span className="sa-pool">{poolWording(w)}</span>
                     </th>
                   ))}
                 </tr>
@@ -96,7 +120,7 @@ export function Subagents({ ws }: { ws: string }) {
                       <span className="sa-help">{c.help}</span>
                     </th>
                     <td>
-                      <Cell cls={c} place={null} shown={feed.default[c.id] ?? ""} own placeholder="not set" draft={drafts[cellKey(c.id, null)]} note={notes[cellKey(c.id, null)]} onEdit={edit} />
+                      <Cell cls={c} place={null} shown={feed.default[c.id] ?? ""} own placeholder="not set" draft={drafts[cellKey(c.id, null)] ?? awaiting[cellKey(c.id, null)]} note={notes[cellKey(c.id, null)]} onEdit={edit} />
                     </td>
                     {feed.workspaces.map((w) => (
                       <td key={w.name}>
@@ -106,7 +130,7 @@ export function Subagents({ ws }: { ws: string }) {
                           shown={w.overrides[c.id] ?? ""}
                           own={c.id in w.overrides}
                           placeholder={w.models[c.id] ? `follows default: ${w.models[c.id]}` : "not set"}
-                          draft={drafts[cellKey(c.id, w.name)]}
+                          draft={drafts[cellKey(c.id, w.name)] ?? awaiting[cellKey(c.id, w.name)]}
                           note={notes[cellKey(c.id, w.name)]}
                           onEdit={edit}
                         />
