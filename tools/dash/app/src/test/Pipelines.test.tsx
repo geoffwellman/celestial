@@ -19,6 +19,8 @@ const BUDGET = { field: "limits.budget_usd", reason: "missing: every run needs a
 let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
 let saveReply: { status: number; body: string } | null = null
+// a pipeline file read held until the test lets it go: a slow load, forced (a loaded box makes one by itself)
+let fileHeld: Promise<void> | null = null
 let shared: SharedFeed | Error = sharedFeed()
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
@@ -46,6 +48,7 @@ beforeEach(() => {
     }),
   }
   saveReply = null
+  fileHeld = null
   shared = sharedFeed()
   asked.length = 0
   posted.length = 0
@@ -69,6 +72,7 @@ beforeEach(() => {
       asked.push(url)
       if (url.startsWith("/api/v2/pipelines?")) return Response.json(feed)
       if (url.startsWith("/api/v2/pipeline?")) {
+        if (fileHeld) await fileHeld
         const p = new URLSearchParams(url.split("?")[1])
         const f = files[`${p.get("ws")}/${p.get("product")}`]
         return f ? Response.json(f) : new Response("unknown workspace", { status: 400 })
@@ -587,10 +591,34 @@ test("/pipelines opens the first product's Pipeline tab, and the address moves t
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^widget$/)
 })
 
+// THE WAIT IS FOR THE SCREEN'S OWN STATE, not for a clock. While a product's file is being read the tab says so
+// ("Reading gadget's pipeline file."); the heading is what it shows once the file has come. The read is held here,
+// so the loading state is seen for certain, however fast or slow the box is, and the heading is waited for after
+// it ends - findBy's default 1 s was a guess at how long a loaded box takes (it failed once under load).
+const TAB_LOADING = "Reading gadget's pipeline file."
+const NO_FILE = { name: "gadget has no pipeline file yet" }
+const loaded = () => waitFor(() => expect(screen.queryByText(TAB_LOADING)).toBeNull(), { timeout: 15_000 }) // only a hang ends this by its limit
+
 test("/pipelines?pipeline=<ws>/<product> opens that product's Pipeline tab", async () => {
+  let release = () => {}
+  fileHeld = new Promise<void>((resolve) => (release = resolve))
   history.replaceState(null, "", "/pipelines?pipeline=beta%2Fgadget")
   render(<App />)
-  expect(await screen.findByRole("heading", { name: "gadget has no pipeline file yet" })).toBeInTheDocument()
+  expect(await screen.findByText(TAB_LOADING, {}, { timeout: 15_000 })).toBeInTheDocument()
+  expect(screen.queryByRole("heading", NO_FILE)).toBeNull()
+  release()
+  await loaded()
+  expect(await screen.findByRole("heading", NO_FILE, { timeout: 15_000 })).toBeInTheDocument()
+  expect(location.search).toBe("?product=beta%2Fgadget&tab=pipeline")
+})
+
+test("a slow read of the product's file (here 2.5 s, past findBy's default 1 s) still ends in the same tab", async () => {
+  fileHeld = new Promise<void>((resolve) => setTimeout(resolve, 2500))
+  history.replaceState(null, "", "/pipelines?pipeline=beta%2Fgadget")
+  render(<App />)
+  expect(await screen.findByText(TAB_LOADING, {}, { timeout: 15_000 })).toBeInTheDocument()
+  await loaded()
+  expect(await screen.findByRole("heading", NO_FILE, { timeout: 15_000 })).toBeInTheDocument()
   expect(location.search).toBe("?product=beta%2Fgadget&tab=pipeline")
 })
 
