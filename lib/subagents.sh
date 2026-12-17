@@ -61,27 +61,38 @@ _sub_classes_json() {
   done | jq -sc .
 }
 
-# The box default for a class, or a workspace's override; empty when unset.
-# A key is read by name, never as a path: an override's key <ws>.<class> has a dot in it.
-_sub_cfg() { # <key>
-  local f v; f="$(cel_config_file)"
-  [ -f "$f" ] || return 0
-  v="$(yq -r --arg k "$1" '.subagents[$k] // ""' "$f" 2>/dev/null || true)"
-  [ "$v" = null ] || printf '%s' "$v"
+# The box config's `subagents:` section as compact JSON, {} when there is none: ONE yq read per call, and every lookup
+# after it is jq. A key is looked up by name, never as a path: an override's key <ws>.<class> has a dot in it.
+_sub_section() {
+  local f; f="$(cel_config_file)"
+  [ -f "$f" ] || { printf '{}'; return 0; }
+  yq -c 'if (.subagents | type) == "object" then .subagents else {} end' "$f" 2>/dev/null || printf '{}'
 }
-subagent_model_default() { _sub_cfg "$1"; }
-subagent_model_override() { _sub_cfg "$1.$2"; } # <ws> <class>
 
-# <ws> -> {class: model} for every class that has one: the workspace's override, else the box default.
+# <section JSON> <prefix> -> {class: model} for each class with a value under <prefix><class>: "" for the box default,
+# "<ws>." for a workspace's override. An empty value is no value.
+_sub_values() {
+  jq -nc --argjson sec "$1" --arg p "$2" --arg ids "$(subagent_class_ids | paste -sd ' ' -)" '
+    reduce ($ids | split(" ")[]) as $id ({};
+      ($sec[$p + $id]) as $v
+      | if $v == null or $v == "" then . else . + {($id): ($v | tostring)} end)'
+}
+
+# <section JSON> <ws|-> -> {class: model} for every class that has one: the workspace's override, else the box default.
+_sub_effective() {
+  local defaults; defaults="$(_sub_values "$1" "")"
+  if [ "$2" = - ] || [ -z "$2" ]; then printf '%s' "$defaults"; return 0; fi
+  jq -nc --argjson d "$defaults" --argjson o "$(_sub_values "$1" "$2.")" '$d + $o'
+}
+
+# <section JSON> <key> -> that key's value, "" when absent (a dotted key is one key).
+_sub_get() { jq -r --arg k "$2" '.[$k] // empty' <<<"$1"; }
+
+# <ws|-> -> {class: model}: the launch path's read. One yq for the section, and nothing more when it is absent.
 subagent_models_for() {
-  local c id out="{}" m
-  while IFS= read -r id; do
-    m=""
-    [ "$1" = - ] || [ -z "$1" ] || m="$(subagent_model_override "$1" "$id")"
-    [ -n "$m" ] || m="$(subagent_model_default "$id")"
-    [ -z "$m" ] || out="$(jq -c --arg k "$id" --arg v "$m" '. + {($k): $v}' <<<"$out")"
-  done < <(subagent_class_ids)
-  printf '%s' "$out"
+  local sec; sec="$(_sub_section)"
+  [ "$sec" != "{}" ] || { printf '{}'; return 0; }
+  _sub_effective "$sec" "$1"
 }
 
 _sub_die() { # <message> - one JSON line with --json (on fd 7), else stderr; exit 1
@@ -124,52 +135,52 @@ _sub_workspaces() { registry_names 2>/dev/null || true; }
 # Every effective class model is checked in the pool of each workspace it reaches. One line per refusal,
 # naming the class, the model and the workspace. rc 1 when any is refused.
 _sub_check_all() { # -> lines on stdout
-  local ws id m rc=0
-  while IFS= read -r id; do
-    m="$(subagent_model_default "$id")"
-    if [ -n "$m" ] && ! _sub_model_shape "$m"; then printf 'subagents.%s: %s is not a Claude model id (claude-<name>, with an optional :thinking suffix)\n' "$id" "$m"; rc=1; fi
-  done < <(subagent_class_ids)
+  local sec ws id m rc=0
+  sec="$(_sub_section)"
+  while IFS=$'\t' read -r id m; do
+    _sub_model_shape "$m" || { printf 'subagents.%s: %s is not a Claude model id (claude-<name>, with an optional :thinking suffix)\n' "$id" "$m"; rc=1; }
+  done < <(_sub_values "$sec" "" | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
   # core takes the box default of each class, in core's own pool
   while IFS=$'\t' read -r id m; do
     [ -n "$id" ] && _sub_model_shape "$m" || continue
     _sub_served core "$m" || { printf 'class %s: %s - %s\n' "$id" "$m" "$SUB_WHY"; rc=1; }
-  done < <(subagent_models_for - | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
+  done < <(_sub_effective "$sec" - | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
   while IFS= read -r ws; do
     [ -n "$ws" ] || continue
-    while IFS= read -r id; do
-      m="$(subagent_model_override "$ws" "$id")"
-      if [ -n "$m" ] && ! _sub_model_shape "$m"; then printf 'subagents.%s.%s: %s is not a Claude model id\n' "$ws" "$id" "$m"; rc=1; fi
-    done < <(subagent_class_ids)
+    while IFS=$'\t' read -r id m; do
+      _sub_model_shape "$m" || { printf 'subagents.%s.%s: %s is not a Claude model id\n' "$ws" "$id" "$m"; rc=1; }
+    done < <(_sub_values "$sec" "$ws." | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
     while IFS=$'\t' read -r id m; do
       [ -n "$id" ] || continue
       _sub_model_shape "$m" || continue
       _sub_served "$ws" "$m" || { printf 'class %s: %s - %s\n' "$id" "$m" "$SUB_WHY"; rc=1; }
-    done < <(subagent_models_for "$ws" | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
+    done < <(_sub_effective "$sec" "$ws" | jq -r 'to_entries[] | "\(.key)\t\(.value)"')
   done < <(_sub_workspaces)
   return $rc
 }
 
 _sub_list() {
   [ "${1:-}" != --json ] || _SUB_JSON=1
-  local ws id js="" rows="" def="{}" pool pools
-  while IFS= read -r id; do
-    m="$(subagent_model_default "$id")"; [ -z "$m" ] || def="$(jq -c --arg k "$id" --arg v "$m" '. + {($k): $v}' <<<"$def")"
-  done < <(subagent_class_ids)
-  pools="[]"
-  if gateway_pools_applied || [ "$(jq -r .set <<<"$(gateway_pools_json 2>/dev/null || echo '{}')")" = true ]; then
-    pools="$(gateway_pools_json 2>/dev/null | jq -c '.workspaces // []' 2>/dev/null || echo '[]')"
-  fi
+  local sec def ws gws set_on pool_set pool ov eff rows="" js wl
+  sec="$(_sub_section)"
+  def="$(_sub_values "$sec" "")"
+  # a workspace's pool is the one gateway.pools names for it (the rule gateway_pools_json applies); it PAYS only once pools apply
+  gws="$(gateway_pool_settings_json)"
+  set_on="$(jq -r .set <<<"$gws")"
   while IFS= read -r ws; do
     [ -n "$ws" ] || continue
-    pool="$(jq -r --arg w "$ws" '[.[] | select(.name == $w) | .pool // empty][0] // empty' <<<"$pools")"
-    rows="$rows$(jq -nc --arg n "$ws" --arg p "$pool" --argjson eff "$(subagent_models_for "$ws")" --argjson def "$def" \
-      --argjson ov "$(while IFS= read -r id; do v="$(subagent_model_override "$ws" "$id")"; [ -z "$v" ] || jq -nc --arg k "$id" --arg v "$v" '{($k): $v}'; done < <(subagent_class_ids) | jq -sc 'add // {}')" \
-      '{name: $n, pool: (if $p == "" then null else $p end), models: $eff, overrides: $ov}')"$'\n'
+    pool_set="$(_gateway_pool_of "$set_on" "$(jq -r --arg w "$ws" '.workspace_pools[$w] // empty' <<<"$gws")" "$(jq -r '.default_pool // empty' <<<"$gws")")"
+    pool=""; if gateway_pools_applied; then pool="$pool_set"; fi
+    ov="$(_sub_values "$sec" "$ws.")"
+    eff="$(jq -nc --argjson d "$def" --argjson o "$ov" '$d + $o')"
+    rows="$rows$(jq -nc --arg n "$ws" --arg p "$pool" --arg s "$pool_set" --argjson m "$eff" --argjson o "$ov" \
+      '{name: $n, pool: (if $p == "" then null else $p end), pool_set: (if $s == "" then null else $s end), models: $m, overrides: $o}')"$'\n'
   done < <(_sub_workspaces)
   js="$(jq -nc --argjson c "$(_sub_classes_json)" --argjson d "$def" --argjson w "$(printf '%s' "$rows" | jq -sc .)" '{classes: $c, default: $d, workspaces: $w}')"
-  if [ "$_SUB_JSON" = 1 ]; then printf '%s\n' "$js"; else
-    jq -r '.classes[] as $c | "\($c.id)\t\($c.label)\t\(.default[$c.id] // "-")"' <<<"$js" | column -t -s "$(printf '\t')"
-  fi
+  if [ "$_SUB_JSON" = 1 ]; then printf '%s\n' "$js"; return 0; fi
+  jq -r '.classes[] as $c | "\($c.id)\t\($c.label)\t\(.default[$c.id] // "-")"' <<<"$js" | column -t -s "$(printf '\t')"
+  wl="$(jq -r '.workspaces[] | "\(.name)\t\(if .pool then "pool \(.pool)" elif .pool_set then "pool \(.pool_set) (set, not applied)" else "no pool" end)"' <<<"$js")"
+  if [ -n "$wl" ]; then printf '\n'; printf '%s\n' "$wl" | column -t -s "$(printf '\t')"; fi
 }
 
 _sub_check() {
@@ -214,13 +225,13 @@ _sub_set() {
   [ "$check" = 1 ] || _sub_person
   subagent_omp_role "$class" >/dev/null || _sub_die "cel subagents set: no task class named $class (classes: $(subagent_class_ids | paste -sd, -)); nothing written"
   _sub_model_shape "$model" || _sub_die "cel subagents set: class $class: $model is not a Claude model id (claude-<name>, with an optional :thinking suffix); nothing written"
-  local targets=() w
+  local targets=() w sec="$(_sub_section)"
   if [ -n "$ws" ]; then
-    _sub_workspaces | grep -qx -- "$ws" || _sub_die "cel subagents set: no workspace named $ws (cel ws list shows them); nothing written"
+    _sub_workspaces | grep -Fqx -- "$ws" || _sub_die "cel subagents set: no workspace named $ws (cel ws list shows them); nothing written"
     targets=("$ws")
   else
     # a default reaches every workspace that does not override the class
-    while IFS= read -r w; do [ -z "$w" ] || [ -n "$(subagent_model_override "$w" "$class")" ] || targets+=("$w"); done < <(_sub_workspaces)
+    while IFS= read -r w; do [ -z "$w" ] || [ -n "$(_sub_get "$sec" "$w.$class")" ] || targets+=("$w"); done < <(_sub_workspaces)
     targets+=(core)
   fi
   for w in ${targets[@]+"${targets[@]}"}; do
@@ -258,13 +269,13 @@ _sub_unset() {
   [ -n "$class" ] || _sub_die "usage: cel subagents unset <class> [--ws <workspace>] [--check] [--json]"
   [ "$check" = 1 ] || _sub_person unset
   subagent_omp_role "$class" >/dev/null || _sub_die "cel subagents unset: no task class named $class (classes: $(subagent_class_ids | paste -sd, -)); nothing changed"
-  local key="$class" had msg
+  local key="$class" had msg sec
+  sec="$(_sub_section)"
   if [ -n "$ws" ]; then
-    _sub_workspaces | grep -qx -- "$ws" || _sub_die "cel subagents unset: no workspace named $ws (cel ws list shows them); nothing changed"
-    key="$ws.$class"; had="$(subagent_model_override "$ws" "$class")"
-  else
-    had="$(subagent_model_default "$class")"
+    _sub_workspaces | grep -Fqx -- "$ws" || _sub_die "cel subagents unset: no workspace named $ws (cel ws list shows them); nothing changed"
+    key="$ws.$class"
   fi
+  had="$(_sub_get "$sec" "$key")"
   [ -n "$had" ] || _sub_die "cel subagents unset: class $class has no ${ws:+override for $ws}${ws:-box default} to remove; nothing changed"
   if [ "$check" = 1 ]; then
     msg="class $class${ws:+ for $ws} can be removed; nothing changed"

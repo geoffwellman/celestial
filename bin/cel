@@ -574,6 +574,8 @@ cel - the celestial plane
   cel subagents list|check|spend [--json]  task-class models for subagents, per workspace
   cel subagents set <class> <model> [--ws <ws>] [--check] [--json]  owner only: set the box
                                 default or one workspace's model for a class, checked against its pool
+  cel subagents unset <class> [--ws <ws>] [--check] [--json]  owner only: take a class's model back out
+                                (a workspace follows the box default again)
   cel a2a on|off|status         core as an A2A v1.0 agent for the owner's own apps
                                 (cel-a2a.service, loopback and optionally the
                                 tailnet; on/off from the owner's own terminal)

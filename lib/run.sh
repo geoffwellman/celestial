@@ -192,7 +192,10 @@ _run_subagent_overlay_args() { # <runtime> <agent> <workspace|-> <model> <pool> 
     # Before pools apply only the owner's class models are written, on omp's own route; with none
     # set, nothing is written and the launch line is the one it was before.
     [ "$(jq length <<<"$classes")" -gt 0 ] || return 0
-    [ -z "$sandboxed" ] || return 0
+    if [ -n "$sandboxed" ]; then
+      printf "cel agent start --sandbox: the subagent models (%s) are not carried into a sandbox before gateway pools apply; subagents use the runtime's own models\n" "$(jq -r 'keys_unsorted | join(", ")' <<<"$classes")" >&2
+      return 0
+    fi
   fi
   # An omp agent's subagent roles are not carried into a sandbox: a sandbox has no
   # omp provider for a pool, and its model token names only --sandbox-models.

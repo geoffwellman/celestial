@@ -4961,6 +4961,111 @@ test_cel_subagents_unset_takes_a_model_back_out_and_an_agent_cannot() {
   _subagent_clean
 }
 
+# A yq shim on PATH logs every call. The box config's subagents section is read through yq, so the count of those
+# reads is what a list or a launch costs: one read, however many workspaces there are.
+_subagent_yq_shim() {
+  local real; real="$(command -v yq)"
+  mkdir -p "$GWT/yqbin"
+  cat >"$GWT/yqbin/yq" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$GWT/yq.log"
+exec "$real" "\$@"
+SH
+  chmod +x "$GWT/yqbin/yq"
+  : >"$GWT/yq.log"
+  export PATH="$GWT/yqbin:$PATH"
+}
+_subagent_yq_off() { export PATH="${PATH#"$GWT/yqbin:"}"; }
+_subagent_section_reads() { grep -c subagents "$GWT/yq.log" || true; }
+
+test_cel_subagents_list_reads_the_config_section_once_whatever_the_workspace_count() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_config
+  printf 'workspaces:\n  alpha: {path: "%s"}\n  beta: {path: "%s"}\n  gamma: {path: "%s"}\n' "$T" "$T" "$T" >"$GWT/registry.yaml"
+  export CEL_REGISTRY="$GWT/registry.yaml"
+  _subagent_yq_shim
+  local out; out="$(cmd_subagents list --json)" || { _subagent_yq_off; _subagent_clean; return 1; }
+  _subagent_yq_off
+  assert_eq "$(jq -c '[.workspaces[].name, .default.scout, .workspaces[0].models.routine]' <<<"$out")" '["alpha","beta","gamma","claude-haiku-5-5","claude-sonnet-5-5"]' || { _subagent_clean; return 1; }
+  assert_eq "$(_subagent_section_reads)" 1 || { echo "the subagents section was read $(_subagent_section_reads) times for three workspaces, want 1"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_a_subagent_omp_launch_reads_the_config_section_once() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _subagent_herdr; _classes_config
+  _subagent_yq_shim
+  _subagent_launch gomp || { cat "$T/launch.out"; _subagent_yq_off; _subagent_clean; return 1; }
+  _subagent_yq_off
+  assert_eq "$(_subagent_section_reads)" 1 || { echo "the launch read the subagents section $(_subagent_section_reads) times, want 1"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_names_a_set_pool_as_not_applied_until_pools_apply() {
+  _pools_ws; _pools_config; _subagent_box; _classes_registry
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0] | [.pool, .pool_set]')" '[null,"work"]' || { _subagent_clean; return 1; }
+  assert_contains "$(cmd_subagents list)" "pool work (set, not applied)" || { _subagent_clean; return 1; }
+  _pools_apply
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0] | [.pool, .pool_set]')" '["work","work"]' || { _subagent_clean; return 1; }
+  local out; out="$(cmd_subagents list)"
+  assert_contains "$out" "pool work" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  ! grep -q 'not applied' <<<"$out" || { echo "applied pools still say not applied"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_checks_a_workspace_name_as_written_not_as_a_pattern() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box
+  printf 'workspaces:\n  planeXscout: {path: "%s"}\n' "$T" >"$GWT/registry.yaml"
+  export CEL_REGISTRY="$GWT/registry.yaml"
+  local out rc=0
+  out="$(cmd_subagents set scout claude-haiku-5-5 --ws plane.scout --check 2>&1)" || rc=$?
+  [ "$rc" != 0 ] && assert_contains "$out" "no workspace named plane.scout" || { printf '%s\n' "$out"; _subagent_clean; return 1; }
+  _subagent_clean
+}
+
+test_cel_subagents_unset_takes_out_a_quoted_override_and_leaves_a_near_miss() {
+  _pools_ws; _pools_config; _pools_apply; _subagent_box; _classes_registry
+  export CEL_DECIDE_TTY=1
+  printf 'subagents:\n  "alpha.routine": claude-sonnet-5-5\n  alphaXroutine: claude-opus-5-5\n' >>"$CEL_CONFIG_FILE"
+  cmd_subagents unset routine --ws alpha --json | jq -e '.ok == true' >/dev/null || { unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  ! grep -q 'alpha\.routine' "$CEL_CONFIG_FILE" || { echo "the quoted override is still in the file"; unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  grep -qF 'alphaXroutine: claude-opus-5-5' "$CEL_CONFIG_FILE" || { echo "a near-miss key was lost"; unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  assert_eq "$(cmd_subagents list --json | jq -c '.workspaces[0].overrides')" '{}' || { unset CEL_DECIDE_TTY; _subagent_clean; return 1; }
+  unset CEL_DECIDE_TTY
+  _subagent_clean
+}
+
+# A dotted key is one literal key: plane.scout is not planeXscout, for a set or an unset.
+test_subagent_config_keys_match_a_dotted_key_literally() {
+  local d; d="$(mktemp -d)"
+  printf 'subagents:\n  planeXscout: claude-a\n  plane.scout: claude-b\n' >"$d/config.yaml"
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_set subagents plane.scout claude-c || { rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"planeXscout":"claude-a","plane.scout":"claude-c"}' || { rm -rf "$d"; return 1; }
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_unset subagents plane.scout || { rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"planeXscout":"claude-a"}' || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+# A quoted key is the same key: a set replaces its line, and no second line is written beside it.
+test_subagent_config_set_replaces_a_quoted_key_in_place() {
+  local d; d="$(mktemp -d)"
+  printf 'subagents:\n  "plane.scout": claude-q\n  other: claude-o\n' >"$d/config.yaml"
+  CEL_CONFIG_FILE="$d/config.yaml" cel_config_set subagents plane.scout claude-new || { rm -rf "$d"; return 1; }
+  assert_eq "$(grep -c 'plane.scout' "$d/config.yaml")" 1 || { cat "$d/config.yaml"; rm -rf "$d"; return 1; }
+  assert_eq "$(yq -c '.subagents' "$d/config.yaml")" '{"plane.scout":"claude-new","other":"claude-o"}' || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+test_cel_help_names_the_subagents_unset_verb() {
+  assert_contains "$("$CEL_ROOT/bin/cel" help 2>&1)" "cel subagents unset <class>"
+}
+
+test_a_sandboxed_omp_launch_before_pools_apply_says_the_subagent_models_are_not_carried() {
+  _pools_ws; _pools_config; _subagent_box; _subagent_herdr; _classes_config
+  local err; err="$(AGENT_ARGS=(); _run_subagent_overlay_args omp gomp alpha claude-opus-5-5 work "" "" 0 1 2>&1)" || true
+  assert_eq "$(grep -c 'not carried into a sandbox' <<<"$err")" 1 || { printf '%s\n' "$err"; _subagent_clean; return 1; }
+  local c; for c in scout routine plan; do assert_contains "$err" "$c" || { printf '%s\n' "$err"; _subagent_clean; return 1; }; done
+  _subagent_clean
+}
+
 # A box default is checked against core's pool too: core takes the default of each class, and a default
 # core's pool does not serve would stop core's next launch.
 test_a_box_default_core_s_pool_does_not_serve_is_refused_and_named() {

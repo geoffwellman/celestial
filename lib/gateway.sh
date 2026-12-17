@@ -1365,9 +1365,8 @@ gateway_pools_json() {
     kind=""; [ -z "$path" ] || kind="$(ws_kind "$path" 2>/dev/null)" || kind=""
     mapped=""
     [ "$set_on" != true ] || mapped="$(jq -r --arg w "$name" '.[$w] // empty' <<<"$wmap")"
-    if [ -n "$mapped" ]; then pool="$mapped"; from="map"
-    elif [ "$set_on" = true ] && [ -n "$dp" ]; then pool="$dp"; from="box default"
-    else pool=""; from="none"; fi
+    pool="$(_gateway_pool_of "$set_on" "$mapped" "$dp")"
+    if [ -n "$mapped" ]; then from="map"; elif [ -n "$pool" ]; then from="box default"; else from="none"; fi
     # With pools set, a workspace that would get no pool is a fault of apply: its map, else the box default, must name one
     if [ -z "$pool" ] && [ "$set_on" = true ]; then
       unp="$unp$(printf 'gateway.workspace_pools.%s\t%s' "$name" "gateway.workspace_pools.$name: $name would get no pool - map it to a pool in gateway.workspace_pools, or set gateway.default_pool")"$'\n'
@@ -1491,6 +1490,23 @@ gateway_pools_doctor_line() {
 # before pools existed, and merging the code changes nothing on a box.
 gateway_pools_applied_file() { printf '%s/pools-applied.json' "$(gateway_state_dir)"; }
 gateway_pools_applied() { [ -f "$(gateway_pools_applied_file)" ]; }
+
+# THE POOL A WORKSPACE PAYS WITH - the one rule gateway.pools is read by: its gateway.workspace_pools entry, else
+# gateway.default_pool, and none when gateway.pools is not set. Args: <set true|false> <mapped entry, may be empty>
+# <default pool, may be empty>. Prints the pool, or nothing.
+_gateway_pool_of() {
+  [ "$1" = true ] || return 0
+  if [ -n "$2" ]; then printf '%s' "$2"; else printf '%s' "$3"; fi
+}
+
+# gateway.pools' own settings in ONE yq read: {set, default_pool, workspace_pools}. No vault and no profiles, so a list
+# that needs each workspace's pool name does not pay for the checks gateway_pools_json makes.
+gateway_pool_settings_json() {
+  local f; f="$(cel_config_file)"
+  [ -f "$f" ] || { printf '%s' '{"set":false,"default_pool":null,"workspace_pools":{}}'; return 0; }
+  yq -c '(.gateway // {}) | {set: (.pools != null), default_pool: (.default_pool // null), workspace_pools: (.workspace_pools // {})}' "$f" 2>/dev/null \
+    || printf '%s' '{"set":false,"default_pool":null,"workspace_pools":{}}'
+}
 
 # --- the door (cel gateway-door, rust/crates/cel-gateway-door) --------------
 #

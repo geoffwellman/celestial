@@ -85,6 +85,8 @@ workspace leave those two fields unset, or name the mapped pool.
 
 SUBAGENT MODELS BY TASK CLASS. A subagent is a helper an agent starts mid-task. The box config's `subagents:` section names a Claude model for each task class (`scout` searching, `routine` everyday work, `plan`, `review`, `quick` tiny jobs, `vision`) as a box default, and `<workspace>.<class>` overrides it for one workspace. `cel subagents list` shows them, `cel subagents check` proves each is served in its workspace's pool, and `cel subagents set <class> <model> [--ws <workspace>]` (the owner's; `--check` is open) validates and writes one, in the pool of every workspace it reaches and in core's, and `cel subagents unset <class> [--ws <workspace>]` takes one back out (clear the cell on the screen). Every omp launch writes the classes into its `modelRoles` overlay (scout is `smol`, routine `task`, plan `plan`, review `advisor`, quick `tiny`) and every Claude Code launch into its subagent env (`CLAUDE_CODE_SUBAGENT_MODEL` is the routine model, the haiku alias the scouting one), in the launch's pool, so a subagent bills its parent's pool. Pi subagents use their parent's model. The gateway keeps usage per account and window, not per model, so `cel subagents spend` says that spend per class cannot be told.
 
+Until `cel gateway pools --apply` has run, a workspace's pool is shown as set, not applied, and no pool pays for its subagents yet; `cel subagents list` and the Subagent models screen say so.
+
 An omp profile needs no setting for its subagents: once pools apply, every omp launch in the workspace names its subagents' Claude roles in the launch's pool ([gateway](gateway.md)).
 
 ## Team workspaces
