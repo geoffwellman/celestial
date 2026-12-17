@@ -4,12 +4,15 @@
 // it was with (RECIPIENTS).
 //
 // A PROVIDER ADAPTER is what Talk needs of a live voice service; the Talk
-// screen and the lead handoff never see which one runs. One implementation
-// today, Gemini Live (talk-gemini.mjs):
+// screen and the lead handoff never see which one runs. Two implementations
+// today: Gemini Live (talk-gemini.mjs) and ChatGPT Realtime (talk-openai.mjs);
+// the grant's `provider` picks one for a talk, else the box config's is used:
 //   name, label         - what the screen says is talking
 //   configured()        - whether its key is on this box; never the key
 //   missingLine         - what to do when it is not
 //   usdPerMinute, rateSource - the rate a granted minute is counted at, and where it came from
+//   defaultModel, defaultVoice - what a talk with it uses when the box config
+//                         names another provider's (optional; Gemini's are DEFAULTS)
 //   startMs             - how long a granted session can still be OPENED
 //                         after its grant (the token's start window)
 //   grant(cfg, minutes) - mint a single-use, short-lived session for the
@@ -530,22 +533,28 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   };
   // box config, `talk:` in cel's config.yaml; read per ask, so an edit
   // takes effect without a restart
-  const config = async () => {
+  const config = async (pick) => {
     let doc = {};
     if (existsSync(configFile())) {
       try { doc = JSON.parse(await yqOf(configFile(), '.talk // {}', 5000) || '{}') || {}; } catch { doc = {}; }
     }
     const num = (v, d, lo, hi) => (Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : d);
+    const named = typeof doc.provider === 'string' && providers[doc.provider] ? doc.provider : DEFAULTS.provider;
+    // a session's own pick (the grant's `provider`) is one of the providers
+    // the server has; the box's model, voice and rate belong to the provider
+    // the config names, so another one is counted at its own
+    const prov = typeof pick === 'string' && Object.hasOwn(providers, pick) ? pick : named;
+    const own = prov === named;
+    const p = providers[prov];
     const c = {
-      provider: typeof doc.provider === 'string' && providers[doc.provider] ? doc.provider : DEFAULTS.provider,
+      provider: prov,
       cap: num(doc.monthly_cap_usd, DEFAULTS.monthly_cap_usd, 0, 100000),
       minutes: Math.floor(num(doc.session_minutes, DEFAULTS.session_minutes, 1, 60)),
-      model: typeof doc.model === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.model) ? doc.model : DEFAULTS.model,
-      voice: typeof doc.voice === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.voice) ? doc.voice : DEFAULTS.voice,
+      model: own && typeof doc.model === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.model) ? doc.model : p.defaultModel || DEFAULTS.model,
+      voice: own && typeof doc.voice === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(doc.voice) ? doc.voice : p.defaultVoice || DEFAULTS.voice,
     };
-    const p = providers[c.provider];
-    c.rate = num(doc.usd_per_minute, p.usdPerMinute, 0, 100);
-    c.rateSource = doc.usd_per_minute !== undefined && c.rate !== p.usdPerMinute ? 'talk.usd_per_minute in the box config' : p.rateSource;
+    c.rate = num(own ? doc.usd_per_minute : undefined, p.usdPerMinute, 0, 100);
+    c.rateSource = own && doc.usd_per_minute !== undefined && c.rate !== p.usdPerMinute ? 'talk.usd_per_minute in the box config' : p.rateSource;
     return c;
   };
 
@@ -1619,7 +1628,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const p = providers[c.provider];
     let check = null;
     try { check = JSON.parse(readFileSync(CHECK, 'utf8')); } catch { check = null; }
-    return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check };
+    return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check,
+      // every voice the owner can pick for a talk, and whether its key is here
+      voices: Object.values(providers).map((x) => ({ name: x.name, label: x.label, configured: x.configured() })) };
   };
 
   const handle = async (req, res, readBody) => {
@@ -1650,11 +1661,17 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return true;
     }
     if (req.method !== 'POST') { res.writeHead(404).end('not found'); return true; }
-    const c = await config();
-    const p = providers[c.provider];
+    let c = await config();
+    let p = providers[c.provider];
     if (name === 'grant') {
       const b = await body(2000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
+      // the voice for THIS talk: one the server has, else the box's own
+      if (b.provider !== undefined && b.provider !== null) {
+        if (typeof b.provider !== 'string' || !Object.hasOwn(providers, b.provider)) { refuse(res, 400, `There is no voice ${String(JSON.stringify(b.provider)).slice(0, 60)}.`); return true; }
+        c = await config(b.provider);
+        p = providers[c.provider];
+      }
       const found = PRODUCT.test(String(b.product || '')) ? await productOf(String(b.ws || ''), String(b.product)) : null;
       if (!found) { refuse(res, 404, `There is no product ${String(b.product || '').slice(0, 64)} in ${String(b.ws || '').slice(0, 64)}.`); return true; }
       // who the talk is with: one of this product's choices, by the server's
@@ -1779,7 +1796,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const b = await body(400000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const close = b.close && typeof b.close === 'object' ? { code: Number(b.close.code) || null, reason: String(b.close.reason || '').slice(0, 300) } : null;
-      const line = close ? p.explainClose(close.code, close.reason) : null;
+      // said in the words of the voice the talk was granted with, not the box's default
+      const was = load(b.session);
+      const line = close ? ((was && providers[was.provider]) || p).explainClose(close.code, close.reason) : null;
       const sent = linesOf(b.transcript);
       // ended and saved under the talk's lock BEFORE the handoff: a second
       // End finds it ended and hands nothing over
@@ -1806,6 +1825,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return true;
     }
     if (name === 'check') {
+      const b = (await body(2000)) || {};
+      if (typeof b.provider === 'string' && Object.hasOwn(providers, b.provider)) {
+        c = await config(b.provider);
+        p = providers[c.provider];
+      }
       if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
       const need = c.rate * 2;
       const over = reserve(c, need, { kind: 'check', provider: p.name });

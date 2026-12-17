@@ -661,7 +661,8 @@ and same-user processes are trusted the same way everywhere else on the box
 
 ## The key
 
-Talk uses Gemini Live. The Google key is `GEMINI_API_KEY`, set in a
+Talk uses Gemini Live by default (ChatGPT Realtime is a second voice, below).
+The Google key is `GEMINI_API_KEY`, set in a
 workspace's `env.local`. `cel dash` loads every registered workspace's
 `env.local` into the dashboard server, so the server reads the key from its
 environment and nothing else does. After adding the key, run
@@ -687,6 +688,41 @@ picked-up talk gets no extra time.
 With no key, the screen says so in one line and offers no talk. A key Google
 refuses, or one with no credit left, ends the attempt with one plain line
 saying what to fix.
+
+## ChatGPT Realtime
+
+ChatGPT Realtime is a second voice. Its key is `OPENAI_API_KEY`, set in a
+workspace's `env.local` like the Google key, then `cel dash --restart`. With
+both keys on the box the Talk screen shows a **Voice** choice next to
+**Talk to**, and the voice is picked for each talk. With one key, that voice
+is the only one that can be picked. The box's `talk.provider` is the voice
+used when the page does not pick one (and for `POST /api/talk/grant` with no
+`provider`).
+
+The key never reaches the browser. To start a talk the server asks OpenAI for
+a client secret (`POST /v1/realtime/client_secrets`) that is good for one
+minute to open a session. The model, voice, transcription, system prompt and
+tools are set in it. The browser gets the secret and where to connect, never
+the key, and the status, the grant and the session never carry it.
+
+OpenAI lets a session's own client change its setup, which Google's token does
+not. That changes only what the voice says: every tool call is still answered
+by the server for the product and the agent the talk was granted for.
+
+A talk's end is the same: its transcript and drafts go to the same agent as a
+Gemini talk's. A dropped ChatGPT Realtime connection cannot be picked up
+(OpenAI gives no handle to resume from), so that talk ends and is handed over.
+
+Its minutes count toward the same monthly cap. A minute is counted at USD
+0.10. That comes from OpenAI's pricing page (`gpt-realtime-2.1` audio, USD 32
+per 1M tokens in and USD 64 out, read 2026-12-17) and its Realtime cost guide
+(600 audio tokens a minute in, 1,200 out): USD 0.0192 + USD 0.0768 = USD
+0.096, rounded up and counted as both in and out, as Gemini's is. Text and the
+conversation re-read each turn are billed on top and are not in it; set
+`usd_per_minute` if the bill says more. The Spend panel names the source. The
+box's `model`, `voice` and `usd_per_minute` belong to the provider
+`talk.provider` names: a talk with the other voice uses that voice's own
+(`gpt-realtime-2.1`, `marin`, USD 0.10).
 
 ## Spend
 
@@ -877,7 +913,8 @@ the owner, so a trusted origin must only be reachable on the tailnet.
 
 The provider sits behind an adapter. On the server it is an object in
 `tools/dash/talk.mjs` (contract at the top of the file; Gemini is
-`tools/dash/talk-gemini.mjs`). In the browser it is an entry in `PROVIDERS` in
+`tools/dash/talk-gemini.mjs`; ChatGPT Realtime is `tools/dash/talk-openai.mjs`).
+In the browser it is an entry in `PROVIDERS` in
 `tools/dash/app/src/voice.ts`. Adding a provider adds one of each. The Talk
 screen, the tools, the spend and the handoff do not change. `talk.provider`
 in the box config picks it.

@@ -1136,3 +1136,35 @@ test("an agent can find every Talk control by name and start a talk", async () =
   await waitFor(() => expect(events).not.toBeNull())
   expect(posts[0].body.to).toBe("core")
 })
+
+const voices = [
+  { name: "gemini", label: "Gemini Live", configured: true },
+  { name: "openai", label: "ChatGPT Realtime", configured: true },
+]
+
+test("with two voices on the box the owner picks one per talk, and the box's own is asked for by leaving it out", async () => {
+  status = talkStatus({ voices })
+  const user = userEvent.setup()
+  const start = await open()
+  const group = screen.getByRole("radiogroup", { name: "Voice" })
+  expect(within(group).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Gemini Live", "ChatGPT Realtime"])
+  expect(within(group).getByRole("radio", { name: "Gemini Live" })).toBeChecked()
+  await user.click(start)
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0].body).not.toHaveProperty("provider")
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await user.click(await screen.findByRole("radio", { name: "ChatGPT Realtime" }))
+  await user.click(await screen.findByRole("button", { name: "Start talking" }))
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(2))
+  expect(posts.filter((p) => p.url === "/api/talk/grant")[1].body).toMatchObject({ product: "widget", to: "lead", provider: "openai" })
+})
+
+test("a voice whose key is not on the box cannot be picked, and with only that one the talk cannot start", async () => {
+  status = talkStatus({ configured: false, line: "Talk needs a Google Gemini key.", voices: [{ ...voices[0], configured: false }, voices[1]] })
+  const user = userEvent.setup()
+  const start = await open()
+  expect(screen.getByRole("radio", { name: "Gemini Live" })).toHaveAttribute("data-disabled")
+  expect(start).toBeDisabled()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  expect(start).toBeEnabled()
+})
