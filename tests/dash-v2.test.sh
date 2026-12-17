@@ -1798,3 +1798,37 @@ test_v2_an_archive_that_cannot_be_read_keeps_the_last_one_and_is_named() {
   _v2_wait_for 40 _v2_archive_unnamed || { echo "the archive stayed named after it read again"; _v2_down; return 1; }
   _v2_down
 }
+
+# THE SPAWN BUDGET (b167). The dashboard server used to run cel, yq or bash on every read of every
+# feed, which cost most of a core with one page open and a good part of one with none. The server's
+# children are counted (tests/lib/spawn-count.mjs) over a fixed 60 s window on fixture data: one page
+# polling as the Home screen does may start at most 20 a minute, and no page at most 5. A cold start
+# is not counted: the page is opened first and given 20 s to fill each feed's cache.
+_v2_fail() { printf '%s\n' "$1" >&2; _v2_down; exit 1; }
+SPAWN_PAGE_MAX=${SPAWN_PAGE_MAX:-20}
+SPAWN_IDLE_MAX=${SPAWN_IDLE_MAX:-5}
+_v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the server started in a 60 s window
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
+  _v2_boot || return 1
+  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null; fi
+  sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
+  local before; before="$(wc -l < "$CEL_SPAWN_LOG")"
+  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 >"$T/page.out"; else sleep 60; fi
+  SPAWN_TOTAL=$(( $(wc -l < "$CEL_SPAWN_LOG") - before ))
+  echo "spawns in 60 s: $SPAWN_TOTAL (page=$1)" >&2
+  SPAWN_LOG_COPY="$(tail -n "$SPAWN_TOTAL" "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -12)"
+  [ "$1" != 1 ] || assert_eq "$(awk '{print $2}' "$T/page.out")" "0"
+  rm -f "$CEL_SPAWN_LOG"
+}
+test_v2_one_open_page_starts_at_most_20_children_a_minute() {
+  _v2_spawns_in_window 1
+  [ "$SPAWN_TOTAL" -le "$SPAWN_PAGE_MAX" ] || _v2_fail "one page started $SPAWN_TOTAL children in 60 s (limit $SPAWN_PAGE_MAX):
+$SPAWN_LOG_COPY"
+  _v2_down
+}
+test_v2_no_open_page_starts_at_most_5_children_a_minute() {
+  _v2_spawns_in_window 0
+  [ "$SPAWN_TOTAL" -le "$SPAWN_IDLE_MAX" ] || _v2_fail "with no page the server started $SPAWN_TOTAL children in 60 s (limit $SPAWN_IDLE_MAX):
+$SPAWN_LOG_COPY"
+  _v2_down
+}
