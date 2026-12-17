@@ -383,6 +383,37 @@ test_no_agent_sources_lib_forge_or_calls_its_functions() {
     done
   done
 }
+# lib/qa-record.sh writes the QA status the risk checkpoint trusts to lift its ui-no-qa floor: sourcing it and
+# calling _qa_write_record / _qa_fail would write that status for an agent's own head. Refused to every role with
+# the spellings forge's rule covers; `cel qa record`, reading the file and running its tests stay open (cel's own
+# runs of it - the steward's qa_record step, the recorder - are cel's process, not an agent's command line).
+test_no_agent_sources_lib_qa_record_or_calls_its_writers() {
+  local role c
+  local -a calls=(
+    "/bin/bash -c '. lib/qa-record.sh; _qa_fail /w widget 7 abc stage why'"
+    "bash --noprofile --norc -c '. \$CEL_ROOT/lib/checkpoint.sh; . \$CEL_ROOT/lib/qa-record.sh; _qa_write_record /w widget 7 {\"head\":\"abc\",\"status\":\"ok\"}'"
+    'source /home/u/celestial/lib/qa-record.sh && _qa_write_record /w widget 7 x'
+    '. lib/qa-record.sh' 'source "$CEL_ROOT/lib/qa-record.sh"'
+    "bash -c '_qa_write_record /w widget 7 {}'"
+    '_qa_mark_checked /w widget 7 abc'
+    'qa_record_pr /w widget 7 abc'
+    "bash -c 'qa_record_tick'"
+    'x=_qa_write_record; $x /w widget 7 {}'
+    "f='_qa_fail'; \$f /w widget 7 abc s w"
+    'eval "_qa_write_record /w widget 7 {}"'
+    'eval "$(cat lib/qa-record.sh)"; _qa_fail /w widget 7 abc s w'
+    'source <(cat /home/u/celestial/lib/qa-record.sh)'
+  )
+  for role in orchestrator root core solo other; do
+    for c in "${calls[@]}"; do
+      case "$(guard_classify "$role" "$c")" in "deny lib/qa-record.sh is cel"*"cel qa record"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    for c in 'cat lib/qa-record.sh' 'grep -n _qa_write_record lib/qa-record.sh' 'sed -n 1,40p lib/qa-record.sh' 'bash -n lib/qa-record.sh' \
+             'bash tests/run.sh qa-record.test.sh' 'cel qa record gizmo#3' 'cel qa status' 'echo qa_record_pr is a function'; do
+      case "$(guard_classify "$role" "$c")" in "deny lib/qa-record.sh"*) echo "$role refused: $c"; return 1;; esac
+    done
+  done
+}
 # `cel forge run list|view|logs` reads CI: every role, read-only members too.
 # `pr close|ready` and `run rerun` change the forge: the product's own agent
 # (solo, orchestrator) and the owner; never core, root, a member or a
