@@ -511,6 +511,58 @@ test_sandbox_life_a_destroy_that_finds_a_save_running_leaves_the_sandbox_alone_a
   _lc_down
 }
 
+# "A save is running" is answered only by a save that was running: a busy answer kept in the receipt
+# of a sandbox that has since stopped is a sandbox stopped without a complete save - kept, root told
+# (b169 review: it used to be put off for ever, never kept and never told).
+test_sandbox_life_a_busy_answer_kept_in_a_stopped_sandbox_is_not_put_off() {
+  _lc || return 1
+  local id root n
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; _lc_down; return 1; }
+  # it stops (idle stop, owner stop, provider stop) once the save is over, and its receipt still
+  # holds the busy answer the reaper's pass recorded
+  _release_save_lock
+  _cel sandbox stop "$id" >/dev/null 2>&1 || { echo "stop failed"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _rset "$id" '.life.saved = {at: 1, complete: false, error: "a save of it is running: a save of this sandbox is already running"} | .life.kept_at = 0'
+  # a destroy asked for: its save stands at what the receipt says - not complete - so it is kept,
+  # stopped, as before #708; it is not left asked-for and never answered
+  local rc=0 out
+  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { echo "$out"; _cel sandbox status "$id" | jq -c '[.state, .life.saved]'; _lc_down; return 1; }
+  _lc_down
+}
+
+# A lock held past a save's own limit (and a margin) is not a live save: the sandbox is no longer put
+# off but dealt with as one whose work is not saved - stopped, kept, root told.
+test_sandbox_life_a_lock_held_past_a_saves_limit_stops_putting_the_destroy_off() {
+  _lc || return 1
+  local id root n
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; _lc_down; return 1; }
+  _reap "$(( n + 60 ))"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; echo "put off within the bound, expected"; _lc_down; return 1; }
+  _reap "$(( n + 1000 ))"
+  assert_eq "$(_field "$id" state)" stopped || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/reap.err")" "not a live save" || { _release_save_lock; cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id" || true)" 1 || { _release_save_lock; _lc_down; return 1; }
+  _release_save_lock
+  _lc_down
+}
+
 # Uncommitted work that is not saved blocks every destroy: the end of life
 # (stopped, kept, root told) and an explicit one; only --discard goes on. A
 # work tree past the snapshot's bound is not saved either.

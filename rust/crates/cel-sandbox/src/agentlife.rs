@@ -389,6 +389,8 @@ fn inventory(out: &str) -> Vec<Item> {
 const STALE_LOCK_SAID: &str = "removed a stale save lock from ";
 /// The exit of the bundle step that found another save of this sandbox running.
 const SAVE_BUSY: i64 = 75;
+/// Seconds past a save's own time limit a lock may be held before it is no live save.
+const BUSY_BOUND_MARGIN: u64 = 60;
 /// What a save that found another one running says first (both the lock's and the old lock's
 /// spellings start so): the reaper reads it to leave that sandbox alone until the save ends.
 pub const SAVE_BUSY_SAID: &str = "a save of it is running: ";
@@ -1024,18 +1026,43 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
     if saved.complete {
         return Ok(Go::Destroy);
     }
-    // another save of it holds the lock: not a failed save. Stopping the sandbox now would cut
-    // that save off, so nothing is stopped and root is not told; the next pass asks again.
-    if saved
-        .error
-        .as_deref()
-        .is_some_and(|e| e.starts_with(SAVE_BUSY_SAID))
-    {
+    // another save of it holds the lock: not a failed save, and stopping the sandbox now would cut
+    // that save off - so nothing is stopped and root is not told, and the next pass asks again.
+    // ONLY when this call ran the save and it just came back busy: a busy answer kept in the
+    // receipt of a sandbox that has since stopped is a sandbox stopped without a complete save.
+    // And not for ever: a lock held past a save's own limit (and a margin) is not a live save.
+    let busy = running
+        && saved
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(SAVE_BUSY_SAID));
+    if busy {
+        let bound = crate::provider::deadline().as_secs() + BUSY_BOUND_MARGIN;
+        let since = if r.life.busy_since == 0 {
+            receipt::update(&r.id, |x| {
+                x.life.busy_since = now.max(1);
+                Ok(())
+            })?;
+            now.max(1)
+        } else {
+            r.life.busy_since
+        };
+        if now.saturating_sub(since) <= bound {
+            eprintln!(
+                "cel sandbox: {}: not destroyed yet: a save of it is running - left as it is, asked again on the next pass (for at most {bound}s from the first time it was found running)",
+                r.id
+            );
+            return Ok(Go::Later);
+        }
         eprintln!(
-            "cel sandbox: {}: not destroyed yet: a save of it is running - left as it is, asked again on the next pass",
+            "cel sandbox: {}: a save of it has held its lock for over {bound}s, more than a save runs: not a live save - dealt with as work not saved",
             r.id
         );
-        return Ok(Go::Later);
+    } else if r.life.busy_since != 0 {
+        receipt::update(&r.id, |x| {
+            x.life.busy_since = 0;
+            Ok(())
+        })?;
     }
     let what = if saved.unsaved.is_empty() {
         saved.error.clone().unwrap_or_default()
