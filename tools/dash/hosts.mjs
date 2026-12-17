@@ -182,17 +182,17 @@ export function createHosts({ sources, env = process.env, now = () => Date.now()
         }
       : null;
 
-    // the week's finished runs, newest first; a run still running counts once it ends, so it is not shown
-    // until then. Runs whose steps are not cached are shown, at most SHOWS_PER_REFRESH a refresh.
-    const finished = (Array.isArray(runs) ? runs : [])
-      .filter((r) => Date.parse(r.updated_at) >= start * 1000 && r.status !== 'running')
+    // the week's runs, newest first: open ones too, so a run still going counts the steps that have ended in
+    // it; each run's steps are read again only when its updated_at moves. At most SHOWS_PER_REFRESH a refresh.
+    const recent = (Array.isArray(runs) ? runs : [])
+      .filter((r) => Date.parse(r.updated_at) >= start * 1000)
       .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-    const pass = finished.slice(0, RUNS_PER_PASS);
+    const pass = recent.slice(0, RUNS_PER_PASS);
     const shown = pass.filter((r) => cachedSteps(r) === undefined).slice(0, SHOWS_PER_REFRESH);
     const readAll = await mapLimit(shown, SHOW_CONCURRENCY, readSteps);
     const got = new Map(shown.map((r, i) => [r, readAll[i]]));
     let read = 0;
-    let unread = finished.length - pass.length;
+    let unread = recent.length - pass.length;
     const steps = [];
     for (const r of pass) {
       const s = got.has(r) ? got.get(r) : (cachedSteps(r) ?? null);
@@ -207,5 +207,36 @@ export function createHosts({ sources, env = process.env, now = () => Date.now()
       ? { since: new Date(start * 1000).toISOString(), rows: weekOf({ steps, nowS }), runs_read: read, runs_unread: unread }
       : null;
     return { at: new Date(nowMs).toISOString(), sandboxes, week };
+  };
+}
+
+// The box card's agent count, as the last one read. `read()` gives { count, at } - the count and when the roster
+// it came from was read (ms) - or throws or gives null when there is no good read; a bare number is taken as read
+// now. A read runs behind the ask, at most once per AGENTS_TTL_MS whether the last one succeeded or not, so the
+// feed never waits on it (the roster is slow on a busy box); a failed read keeps the last count and its time. A
+// read that has not settled after AGENTS_READ_MS is given up, so a hung roster cannot stop the count being read again.
+export const AGENTS_TTL_MS = 15000;
+export const AGENTS_READ_MS = 60000;
+export function createAgentCount({ read, now = () => Date.now(), readMs = AGENTS_READ_MS }) {
+  const kept = { count: null, at: null };
+  let flight = null;
+  let tried = null;
+  return function agentCount() {
+    if (!flight && (tried === null || now() - tried >= AGENTS_TTL_MS)) {
+      tried = now();
+      let timer;
+      const giveUp = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('the roster did not answer')), readMs); });
+      flight = Promise.race([Promise.resolve().then(read), giveUp])
+        .then((r) => {
+          const count = typeof r === 'number' ? r : r?.count;
+          const at = typeof r === 'number' ? now() : r?.at;
+          if (Number.isFinite(count) && Number.isFinite(at)) {
+            kept.count = count;
+            kept.at = at;
+          }
+        }, () => {})
+        .finally(() => { clearTimeout(timer); flight = null; });
+    }
+    return kept.count === null ? null : { count: kept.count, at: new Date(kept.at).toISOString() };
   };
 }

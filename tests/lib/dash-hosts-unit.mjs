@@ -289,7 +289,7 @@ check('the monitor status: a torn status.json is not cached, so the rewrite is r
   assert.equal(box.monitorState(d, 2000, cache).target_gib, 1.86, 'the rewrite is read');
 });
 
-await checkAsync('the hosts feed: a finished run is shown at most forty times a refresh, four at a time; a running one not until it ends', async () => {
+await checkAsync('the hosts feed: a run is shown at most forty times a refresh, four at a time; an open one is read with the rest', async () => {
   const d = dir();
   mkdirSync(join(d, 'cel', 'sandbox'), { recursive: true });
   writeFileSync(join(d, 'cel', 'sandbox', 'spend.jsonl'), `${JSON.stringify({ ts: NOW - 60, month: '2026-12', provider: 'daytona', usd: 3, kind: 'compute' })}\n`);
@@ -319,14 +319,49 @@ await checkAsync('the hosts feed: a finished run is shown at most forty times a 
   const first = await feed();
   assert.equal(shows.length, 40, 'forty shown on the first refresh');
   assert.ok(peak > 1 && peak <= 4, `four at a time, a peak of ${peak}`);
-  assert.equal(shows.includes('live'), false, 'a running run is not shown');
-  assert.equal(first.week.runs_unread, 20, 'the rest wait for the next refresh');
+  assert.equal(shows.includes('live'), true, 'an open run is read as it stands');
+  assert.equal(first.week.runs_unread, 21, 'the rest wait for the next refresh');
   const second = await feed();
-  assert.equal(shows.length, 60, 'the rest are shown on the next refresh');
-  assert.equal(new Set(shows).size, 60, 'no run is shown twice');
+  assert.equal(shows.length, 61, 'the rest are shown on the next refresh');
+  assert.equal(new Set(shows).size, 61, 'no run is shown twice');
   assert.equal(second.week.runs_unread, 0);
   await feed();
-  assert.equal(shows.length, 60, 'an unchanged run is not shown again');
+  assert.equal(shows.length, 61, 'an unchanged run is not shown again');
+});
+
+await checkAsync('an open run counts the steps that ended in the week, not its running one; it is read again once it changes', async () => {
+  const d = dir();
+  mkdirSync(join(d, 'cel', 'sandbox'), { recursive: true });
+  writeFileSync(join(d, 'cel', 'sandbox', 'spend.jsonl'), '');
+  let updated = iso(NOW - 600);
+  const shows = [];
+  const feed = hosts.createHosts({
+    env: { XDG_DATA_HOME: d },
+    now: () => NOW * 1000,
+    sources: {
+      sandboxList: async () => [],
+      ceiling: async () => null,
+      runs: async () => [{ ws: 'plane', product: 'celestial', id: 'open', status: 'running', updated_at: updated }],
+      show: async (r) => {
+        shows.push(r.id);
+        return { steps: [
+          { id: 'implement', runs_on: { sandbox: 'daytona' }, active_secs: 3600, ended_at: iso(NOW - 1800) },
+          { id: 'review', runs_on: { sandbox: 'daytona' }, active_secs: 900, ended_at: null },
+        ] };
+      },
+    },
+  });
+  const first = await feed();
+  assert.deepEqual(shows, ['open'], 'the open run is read');
+  const daytona = first.week.rows.find((r) => r.host === 'daytona');
+  assert.equal(daytona.steps, 1, 'only the step that ended is counted');
+  assert.equal(daytona.agent_hours, 1, 'with its own active time');
+  assert.equal(first.week.runs_read, 1);
+  await feed();
+  assert.deepEqual(shows, ['open'], 'unchanged since, so served from the cache');
+  updated = iso(NOW - 60);
+  await feed();
+  assert.deepEqual(shows, ['open', 'open'], 'read again once its updated_at has moved');
 });
 
 check('the week: a sandbox row sums its steps\' own cost in the week; this box is keyed by the hostname and its spend is a dash', () => {
@@ -344,6 +379,100 @@ check('the week: a sandbox row sums its steps\' own cost in the week; this box i
   assert.equal(hosts.THIS_BOX, hostname());
   assert.equal(me.kind, 'this box');
   assert.equal(me.spend_usd, null);
+});
+
+await checkAsync('the box agent count: never held for a read, the last count kept through a failed one, read again once its ttl has passed', async () => {
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  let t = NOW * 1000;
+  let next = 21;
+  let fail = false;
+  const reads = [];
+  const count = hosts.createAgentCount({
+    now: () => t,
+    read: async () => {
+      reads.push(next);
+      if (fail) throw new Error('the roster is slow');
+      return next;
+    },
+  });
+  assert.equal(count(), null, 'the first ask is not held for the read');
+  await settle();
+  assert.deepEqual(count(), { count: 21, at: iso(NOW) }, 'the count once read, with its age');
+  t += 5000;
+  assert.equal(count().count, 21);
+  await settle();
+  assert.equal(reads.length, 1, 'not read again inside the ttl');
+  t += 20000;
+  next = 30;
+  count();
+  await settle();
+  assert.equal(count().count, 30, 'read again past the ttl');
+  t += 20000;
+  fail = true;
+  count();
+  await settle();
+  assert.equal(count().count, 30, 'a failed read keeps the last count');
+  assert.equal(reads.length, 3);
+  t += 5000;
+  count();
+  await settle();
+  assert.equal(reads.length, 3, 'a failed read is not retried on every ask: the next one waits out the ttl');
+  t += 20000;
+  count();
+  await settle();
+  assert.equal(reads.length, 4, 'and is tried again once the ttl has passed');
+});
+
+await checkAsync('the box agent count: a read that never answers is given up, and the count is read again', async () => {
+  const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+  let t = NOW * 1000;
+  let hang = true;
+  let reads = 0;
+  const count = hosts.createAgentCount({
+    now: () => t,
+    readMs: 20,
+    read: () => { reads += 1; return hang ? new Promise(() => {}) : Promise.resolve(7); },
+  });
+  count();
+  await settle(40);
+  hang = false;
+  t += 20000;
+  count();
+  await settle();
+  assert.equal(reads, 2, 'a hung read does not keep the next one out');
+  assert.deepEqual(count(), { count: 7, at: iso(NOW + 20) });
+});
+
+await checkAsync('the box agent count through the roster cache: no count (not 0) until a good read, and a failing roster keeps its last read time', async () => {
+  const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+  const { createCached } = await import(new URL('cached.mjs', root));
+  const { cache, cached } = createCached();
+  let roster = undefined;
+  const agents = () => cached('agents', 1, async () => roster, []);
+  let t = Date.now();
+  // the read v2 hands in: the count and its time come from the cache's own record of the last good roster read
+  const read = async () => {
+    const list = await agents();
+    const e = cache.agents;
+    if (!e || e.v === undefined || !e.good) return null;
+    return { count: list.length, at: e.good };
+  };
+  const count = hosts.createAgentCount({ now: () => t, read });
+  count();
+  await settle();
+  assert.equal(count(), null, 'a roster that has never read is no count, not 0 agents');
+  roster = ['a', 'b', 'c'];
+  t += 20000;
+  count();
+  await settle();
+  const good = count();
+  assert.equal(good.count, 3);
+  roster = undefined;
+  await settle(20);
+  t += 20000;
+  count();
+  await settle();
+  assert.deepEqual(count(), good, 'a failing roster keeps the count and the time of its last good read');
 });
 
 const failed = results.filter((r) => r.startsWith('FAIL'));
