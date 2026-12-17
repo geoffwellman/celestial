@@ -158,3 +158,19 @@ test("a reply asked for while a response is still going is asked again once, whe
   ws.say({ type: "response.done", response: { status: "completed", output: [] } })
   expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(2)
 })
+
+test("a busy response that ended in tool calls gives one reply, asked for after the tool outputs, with no filler first", async () => {
+  const live = PROVIDERS.openai(grant, events())
+  const ws = FakeSocket.last
+  live.say("The agent answered.")
+  ws.say({ type: "error", error: { code: "conversation_already_has_active_response", message: "busy" } })
+  ws.sent.length = 0
+  ws.say({ type: "response.done", response: { status: "completed", output: [{ type: "function_call", call_id: "c1", name: "list_backlog", arguments: "{}" }] } })
+  // nothing asks for a reply before the tool outputs are in
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(0)
+  await vi.waitFor(() => expect(ws.sent.length).toBe(2))
+  expect(ws.sent.map((m) => (m.item as { type?: string } | undefined)?.type ?? m.type)).toEqual(["function_call_output", "response.create"])
+  // and the one reply covers the re-ask: a later response asks for nothing more
+  ws.say({ type: "response.done", response: { status: "completed", output: [] } })
+  expect(ws.sent.filter((m) => m.type === "response.create").length).toBe(1)
+})
