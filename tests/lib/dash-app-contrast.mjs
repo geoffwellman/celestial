@@ -140,6 +140,9 @@ const VIEWS = [
     open: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Add a skill').click()`,
     opened: `document.querySelector('[role=dialog]:not([hidden])')`, scope: '[role=dialog]:not([hidden])' },
   { view: 'talk', path: '/talk', ready: `document.querySelector('[data-slot=segmented-control]')` },
+  // an earlier talk opened: its transcript, its requests with where each went, and the answers
+  { view: 'talk-open', path: '/talk', ready: `document.querySelector('[aria-label="Open talk 0c0de0c0"]')`,
+    open: `document.querySelector('[aria-label="Open talk 0c0de0c0"]').click()`, opened: `document.querySelector('[aria-label="Transcript of talk 0c0de0c0"] li')` },
 ];
 
 // The Hosts cards' geometry as laid out: no two cards overlap, no content of a card sticks out of it, and the page does not scroll sideways.

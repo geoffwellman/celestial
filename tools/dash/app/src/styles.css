@@ -1747,6 +1747,45 @@ td.meta {
   list-style: none;
 }
 
+.tk-prod h3 {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4) 0;
+  font-size: 0.8125rem;
+}
+
+.tk-prod .tk-talks {
+  max-height: none;
+}
+
+.tk-open {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 2);
+  padding-block: calc(var(--ui-spacing) * 2);
+}
+
+.tk-open h4 {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ui-muted-foreground);
+}
+
+.tk-open .tk-lines,
+.tk-open .tk-drafts {
+  max-height: 16rem;
+  padding: 0;
+}
+
+.tk-openbtn {
+  min-height: 2rem;
+  padding-inline: calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-input);
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
 .tk-lines b {
   margin-inline-end: calc(var(--ui-spacing) * 1);
 }
@@ -1769,6 +1808,19 @@ td.meta {
   padding-inline-start: calc(var(--ui-spacing) * 3);
   border-inline-start: 2px solid var(--working);
   white-space: pre-wrap;
+}
+
+/* the mock's earlier talks: date, what it was with and how long, and Open at the row's end */
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks > li {
+  padding-block: calc(var(--ui-spacing) * 2);
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks > li > [data-slot="collapsible"] > p:first-child {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
 }
 
 /* the mock's two columns: the transcript and drafts beside the talks about the product, the spend under them */

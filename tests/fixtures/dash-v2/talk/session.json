@@ -1,0 +1,5 @@
+{"id": "0c0de0c0", "ws": "alpha", "product": "widget", "to": "core", "at": "2026-12-05T09:00:00.000Z", "ended": "2026-12-05T09:04:00.000Z",
+ "minutes": 10, "test": false, "sent": "2", "file": "/ws/alpha/.cel/products/widget/core/talks/2026-12-05-0c0de0c0.md",
+ "drafts": [{"title": "Put gadget first", "why": "Its launch comes first.", "criteria": [], "at": "2026-12-05T09:02:00.000Z", "sent": "2026-12-05T09:03:00.000Z"}],
+ "reply": {"text": "talk 0c0de0c0: asked gadget-lead to rank the launch first", "at": "2026-12-05T09:30:00.000Z", "by": "core"}, "news": [], "runs": [],
+ "lines": [{"who": "owner", "text": "Put gadget first, its launch comes first."}, {"who": "model", "text": "I will send that to core now."}]}

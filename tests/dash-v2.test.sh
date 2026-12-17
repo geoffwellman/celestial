@@ -1900,11 +1900,19 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   mkdir -p "$T/alpha/.cel/products/widget" "$T/alpha/.cel/pipelines" "$T/alpha/.cel/checkpoint" "$run"
   : > "$T/alpha/.cel/products/widget/backlog.yaml"; : > "$T/alpha/.cel/pipelines/widget.yaml"; : > "$run/events.jsonl"
   local feeds="decisions?ws=alpha backlog?ws=alpha runs?ws=alpha pipelines?ws=alpha checkpoint?ws=alpha shell?ws=alpha news?ws=alpha home?ws=alpha usage fleet services hosts"
+  # Talk's own feeds, outside /api/v2: its status, and an earlier talk opened for its transcript
+  local tk="$T/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md"
+  mkdir -p "$T/state/talk/sessions" "${tk%/*}"
+  printf '# Talk\n\n## Transcript\n\nOwner: Can we drop passwords?\nVoice: I have drafted a magic link item.\n' > "$tk"
+  printf '{"id":"0a1b2c3d","ws":"alpha","product":"widget","to":"lead","who":"owner","at":"2026-12-06T09:00:00.000Z","ended":"2026-12-06T09:05:00.000Z","settled":{"minutes":5,"at":"2026-12-06T09:05:00.000Z"},"minutes":10,"drafts":[],"sent":"1","file":"%s"}\n' "$tk" > "$T/state/talk/sessions/0a1b2c3d.json"
+  local talk="http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha http://127.0.0.1:$DASH_PORT/api/talk/session?id=0a1b2c3d&lines=1"
+  assert_eq "$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -r '[.products[].talks[].id] | join(",")')" "0a1b2c3d"
+  assert_eq "$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/session?id=0a1b2c3d&lines=1" | jq -r '[.lines[].who] | join(",")')" "owner,model"
   local f i
   # warm: every feed asked until none is still reading
-  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; for f in $talk; do _v2_get "$f" >/dev/null || true; done; sleep 1; done
   local before; before="$(_v2_total_spawned)"
-  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; for f in $talk; do _v2_get "$f" >/dev/null || true; done; sleep 1; done
   [ "$(_v2_total_spawned)" = "$before" ] || _v2_fail "feeds asked again with nothing changed started $(( $(_v2_total_spawned) - before )) children: $(tail -n +$((before + 1)) "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -8)"
 
   # a decision arrives in the inbox file: the next ask lists it, and cel decide list ran again

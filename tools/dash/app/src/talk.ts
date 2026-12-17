@@ -233,3 +233,16 @@ export async function readTalk(id: string): Promise<TalkRecord | null> {
     return null
   }
 }
+
+// A past talk's transcript, kept by the server beside the talk; null when it
+// could not be read.
+export async function readTranscript(id: string): Promise<Line[] | null> {
+  try {
+    const response = await fetch(`/api/talk/session?id=${encodeURIComponent(id)}&lines=1`, { headers: { accept: "application/json" } })
+    if (!response.ok) return null
+    const value = (await response.json()) as { id?: string; lines?: Line[] }
+    return value && value.id === id && Array.isArray(value.lines) ? value.lines : null
+  } catch {
+    return null
+  }
+}
