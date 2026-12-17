@@ -326,7 +326,9 @@ done"#;
 /// The uncommitted and untracked work of the checkout `$1` as one commit,
 /// made with a copy of its index (the agent's own index, branch and HEAD
 /// are untouched), with fixed dates so the same work is the same commit;
-/// held by `refs/cel-save/wip` until it is bundled. Prints the commit.
+/// held by the ref `$2` (one of this save's own: `refs/cel-save/wip-<nonce>`, so a second
+/// save never overwrites or deletes the one a running save has) until it is bundled.
+/// Prints the commit.
 const SNAPSHOT: &str = r#"cd "$1" || exit 3
 idx="$(mktemp)" || exit 3
 trap 'rm -f "$idx"' EXIT
@@ -339,7 +341,7 @@ git add -A . >/dev/null || exit 4
 t="$(git write-tree)" || exit 4
 p="$(git rev-parse -q --verify HEAD)"
 c="$(git commit-tree "$t" ${p:+-p "$p"} -m "cel sandbox: the uncommitted work in $1")" || exit 4
-git update-ref refs/cel-save/wip "$c" || exit 4
+git update-ref "$2" "$c" || exit 4
 printf '%s\n' "$c""#;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -381,6 +383,39 @@ fn inventory(out: &str) -> Vec<Item> {
             })
         })
         .collect()
+}
+
+/// The line a save says when it removes the lock an earlier, interrupted save left.
+const STALE_LOCK_SAID: &str = "removed a stale save lock from ";
+/// The exit of the bundle step that found another save of this sandbox running.
+const SAVE_BUSY: i64 = 75;
+/// Makes each save's wip ref its own, whatever the pid and second.
+static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The first part of the shell a save runs in the sandbox, up to the refs to bundle: one save
+/// at a time (an advisory `flock` on out/cel-save/.save.lock, which the system releases when
+/// the holder dies, however it dies - so a save cut off mid-bundle holds nothing), and the
+/// `<bundle>.lock` git leaves when its bundle step is cut off is removed first, saying so.
+/// A second save while one runs is refused at once, naming it. Without `flock` the old lock
+/// stands for as long as the save's own time limit (`limit` seconds), and is removed after.
+/// It ends with `git bundle create`, open in a subshell the caller closes after the refs.
+fn bundle_script(name: &str, checkout: &str, limit: u64) -> String {
+    let n = util::sh_quote(name);
+    format!(
+        "mkdir -p out/cel-save; ( \
+exec 9>out/cel-save/.save.lock; \
+if command -v flock >/dev/null 2>&1; then \
+  flock -n 9 || {{ echo \"a save of this sandbox is already running (its lock is out/cel-save/.save.lock, held for {limit}s at most); try again when it ends\" >&2; exit {SAVE_BUSY}; }}; \
+  stale=1; \
+else stale=0; fi; \
+if [ -e {n}.lock ]; then \
+  age=$(( $(date +%s) - $(stat -c %Y {n}.lock 2>/dev/null || date +%s) )); \
+  if [ \"$stale\" = 1 ] || [ \"$age\" -gt {limit} ]; then rm -f {n}.lock; echo \"{STALE_LOCK_SAID}${{age}}s ago\" >&2; \
+  else echo \"a save of this sandbox started ${{age}}s ago has not ended (its lock is {name}.lock); try again when it ends\" >&2; exit {SAVE_BUSY}; fi; \
+fi; \
+rm -f {n} && git -C {cq} bundle create -q \"$PWD/\"{n}",
+        cq = util::sh_quote(checkout)
+    )
 }
 
 /// Where a sandbox checkout's work is saved on the host: `/cel/work`'s
@@ -731,18 +766,25 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
     let mut checkouts: Vec<&str> = todo.iter().map(|i| i.checkout.as_str()).collect();
     checkouts.dedup();
     let ts = util::now();
+    // this save's own ref for its snapshot of uncommitted work: unlike one name for every save,
+    // a second save (refused at the bundle, or not) never touches the one a running save holds
+    let wip = format!(
+        "refs/cel-save/wip-{}-{ts}-{}",
+        std::process::id(),
+        SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     for (k, c) in checkouts.iter().enumerate() {
         let mut mine: Vec<Item> = todo
             .iter()
             .filter(|i| i.checkout == *c)
             .map(|i| (*i).clone())
             .collect();
-        // Its uncommitted work, as a commit held by refs/cel-save/wip.
+        // Its uncommitted work, as a commit held by this save's own wip ref.
         if let Some(d) = mine.iter_mut().find(|i| i.kind == Kind::Dirty) {
             match p
                 .exec(
                     pid,
-                    &argv(SNAPSHOT, &[c]),
+                    &argv(SNAPSHOT, &[c, &wip]),
                     "/cel",
                     crate::provider::deadline(),
                 )
@@ -803,7 +845,7 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
                     save_ref(&r.id, c, &format!("HEAD-{}", short(&i.sha))),
                 ),
                 Kind::Dirty => (
-                    "refs/cel-save/wip".to_string(),
+                    wip.clone(),
                     host_wip
                         .iter()
                         .find(|(sha, _)| *sha == i.sha)
@@ -816,18 +858,15 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
         // One bundle of all of it past the remotes, made in the sandbox and
         // brought here; the snapshot's ref goes whatever happened.
         let name = format!("out/cel-save/{k}.bundle");
-        let mut script = format!(
-            "mkdir -p out/cel-save && rm -f {n} && git -C {cq} bundle create -q \"$PWD/\"{n}",
-            n = util::sh_quote(&name),
-            cq = util::sh_quote(c)
-        );
+        let mut script = bundle_script(&name, c, crate::provider::deadline().as_secs());
         for (_, from, _) in &plan {
             script.push(' ');
             script.push_str(&util::sh_quote(from));
         }
         script.push_str(&format!(
-            " --not --remotes; rc=$?; git -C {} update-ref -d refs/cel-save/wip 2>/dev/null; exit $rc",
-            util::sh_quote(c)
+            " --not --remotes); rc=$?; git -C {} update-ref -d {} 2>/dev/null; exit $rc",
+            util::sh_quote(c),
+            util::sh_quote(&wip)
         ));
         let made = p
             .exec(
@@ -837,8 +876,19 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
                 crate::provider::deadline(),
             )
             .await;
+        // a stale lock the script removed says so, once, in its one line - whether or not
+        // the save went on to succeed
+        if let Ok(o) = &made {
+            s.notes.extend(
+                o.stderr
+                    .lines()
+                    .filter(|l| l.starts_with(STALE_LOCK_SAID))
+                    .map(String::from),
+            );
+        }
         let bytes = match made {
             Ok(o) if o.exit == 0 => p.get(pid, &format!("/cel/{name}"), BUNDLE_MAX).await,
+            Ok(o) if o.exit == SAVE_BUSY => Err(Error(o.stderr.trim().to_string())),
             Ok(o) => Err(Error(format!(
                 "git bundle in {c} exited {}: {}",
                 o.exit,

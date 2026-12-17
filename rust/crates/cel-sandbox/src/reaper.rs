@@ -831,6 +831,7 @@ fn repair_race_record(r: Receipt) -> (Receipt, bool) {
                 unsaved: Vec::new(),
                 stored: None,
                 error: Some(error),
+                notes: Vec::new(),
             });
         }
         Ok(())
