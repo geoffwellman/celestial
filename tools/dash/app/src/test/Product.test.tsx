@@ -10,6 +10,7 @@ import { openFromPalette } from "./palette-open"
 let feed: Home = home()
 let backlogOver: ReturnType<typeof backlogFeed> | null = null
 const asked: string[] = []
+const held = new Set<"backlog" | "talk">() // feeds held unanswered, so their first read is still pending
 
 const gadgetFile = () =>
   pipelineFile({
@@ -41,6 +42,7 @@ beforeEach(() => {
   feed = home()
   backlogOver = null
   asked.length = 0
+  held.clear()
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
@@ -49,14 +51,14 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (u.startsWith("/api/v2/accounts") || u.startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(u)
-      if (u.startsWith("/api/v2/backlog")) return Response.json(backlogOver ?? backlogFeed())
+      if (u.startsWith("/api/v2/backlog")) return held.has("backlog") ? new Promise<Response>(() => {}) : Response.json(backlogOver ?? backlogFeed())
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/pipeline?")) return Response.json(u.includes("product=gadget") ? gadgetFile() : pipelineFile())
       if (u.startsWith("/api/v2/runs?")) return Response.json(runsFeed())
       if (u.startsWith("/api/v2/run?")) return Response.json(run())
       if (u.startsWith("/api/v2/run-pane?")) return Response.json(pane())
-      if (u.startsWith("/api/talk/status")) return Response.json(talkFeed())
+      if (u.startsWith("/api/talk/status")) return held.has("talk") ? new Promise<Response>(() => {}) : Response.json(talkFeed())
       return Response.json(feed)
     })
   )
@@ -330,7 +332,7 @@ test("This week counts items by their current verdict, set in the seven days bef
 test("Lead and builder names the product's two standing agents with their state, and links to Talk", async () => {
   await openProduct("alpha/widget")
   const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
-  expect(card).toHaveTextContent("widget-lead: not running")
+  await waitFor(() => expect(card).toHaveTextContent("widget-lead: not running"))
   expect(card).toHaveTextContent(/widget-orch: working/)
   expect(within(card).getByRole("link", { name: "Talk to them" })).toHaveAttribute("href", "/talk?ws=alpha")
 })
@@ -372,6 +374,21 @@ test("a product the backlog does not list says This week and Building are unknow
   expect(week).not.toHaveTextContent("accepted")
   await waitFor(() => expect(building).toHaveTextContent("The backlog could not be read, so what is building is unknown."))
   expect(building).not.toHaveTextContent("No item of widget's backlog is building.")
+})
+
+test("while the backlog and the talk feed are first read, the cards say they are being read and the lead is unknown, never could-not-be-read or not running", async () => {
+  held.add("backlog")
+  held.add("talk")
+  await openProduct("alpha/widget")
+  const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
+  const building = screen.getByRole("heading", { name: "Building now" }).closest("section")!
+  const lead = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
+  expect(week).toHaveTextContent("Reading the backlog.")
+  expect(building).toHaveTextContent("Reading the backlog.")
+  expect(lead).toHaveTextContent("widget-lead: unknown")
+  expect(lead).not.toHaveTextContent("not running")
+  expect(week).not.toHaveTextContent("could not be read")
+  expect(building).not.toHaveTextContent("could not be read")
 })
 
 test("every tab is in the address: opening it by link, or reloading, shows the same tab", async () => {

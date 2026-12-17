@@ -41,7 +41,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const accepted = week?.filter((i) => i.verdict?.result === "accepted").length
   const stillRejected = week?.filter((i) => i.verdict?.result === "rejected").length
   // THE LEAD AND BUILDER: the product's two standing agents, by their names, with their state from the roster.
-  // The talk feed says whether the product has a lead at all: one that has none says so, whatever the roster holds.
+  // The talk feed says whether the product has a lead at all: one that has none says so, and a lead the roster lacks is unknown until that feed is read.
   const leadName = `${row.name}-lead`
   const noLead = talk.data?.products.find((p) => p.ws === row.ws && p.name === row.name)?.lead === false
   const standing = [leadName, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
@@ -133,7 +133,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           <ul>
             {standing.map(({ name, agent }) => (
               <li key={name}>
-                {name}: {noLead && name === leadName ? "no lead" : agent ? stateOf(agent) : "not running"}
+                {name}: {name === leadName && noLead ? "no lead" : agent ? stateOf(agent) : name === leadName && !talk.data ? "unknown" : "not running"}
               </li>
             ))}
           </ul>
