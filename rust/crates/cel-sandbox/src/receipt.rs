@@ -457,6 +457,10 @@ pub struct Saved {
     pub stored: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the save did on its own and says once: a stale lock of an earlier,
+    /// interrupted save that it removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A resume, in milliseconds since the epoch: asked, the provider done,

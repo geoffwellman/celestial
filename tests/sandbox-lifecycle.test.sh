@@ -369,6 +369,58 @@ test_sandbox_life_uncommitted_untracked_and_detached_work_is_saved_before_a_dest
   _lc_down
 }
 
+# A save cut off in the middle of its bundle (the host gave up waiting on the provider, the
+# exec was cut) leaves git's own <bundle>.lock in the sandbox, and the next save used to fail
+# on it for good: "Unable to create ... .lock: File exists" (b169). The next save removes it,
+# says so once, and saves.
+test_sandbox_life_a_save_cut_off_mid_bundle_leaves_no_lock_that_stops_the_next_save() {
+  _lc || return 1
+  local id root lock
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"; lock="$root/out/cel-save/0.bundle.lock"
+  # what a bundle step cut off after it made its lock leaves: a lock, and a part of a bundle in it
+  mkdir -p "$root/out/cel-save" && head -c 4096 /dev/urandom >"$lock"
+  _cel sandbox save "$id" >"$T/save.json" 2>"$T/save.err" || { echo "the save after a cut-off save failed:"; cat "$T/save.json" "$T/save.err"; _lc_down; return 1; }
+  assert_eq "$(jq -r '.saved.complete' "$T/save.json")" true || { cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.notes[0] // ""' "$T/save.json")" "removed a stale save lock from " || { cat "$T/save.json"; _lc_down; return 1; }
+  [ ! -e "$lock" ] || { echo "the lock is still there"; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main")" "$(git -C "$root/work" rev-parse HEAD)" || { _lc_down; return 1; }
+  # and a save with no lock about says nothing of one
+  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { _lc_down; return 1; }
+  assert_eq "$(jq -r '.saved.notes // [] | length' "$T/save.json")" 0 || { cat "$T/save.json"; _lc_down; return 1; }
+  _lc_down
+}
+
+# A second save while one is running is refused at once, naming the lock, and leaves the
+# running one alone; once that one ends, a save goes through.
+test_sandbox_life_a_second_save_while_one_runs_is_refused_at_once_naming_its_lock() {
+  _lc || return 1
+  command -v flock >/dev/null || { echo "no flock here"; _lc_down; return 1; }
+  local id root holder
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  mkdir -p "$root/out/cel-save"
+  # a save in flight: it holds the sandbox's save lock
+  flock "$root/out/cel-save/.save.lock" sleep 60 & holder=$!
+  sleep 0.3
+  local rc=0 t0 t1
+  t0=$SECONDS
+  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
+  t1=$SECONDS
+  assert_eq "$rc" 1 || { kill "$holder" 2>/dev/null; cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "a save of this sandbox is already running" || { kill "$holder" 2>/dev/null; cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "out/cel-save/.save.lock" || { kill "$holder" 2>/dev/null; _lc_down; return 1; }
+  [ $((t1 - t0)) -lt 20 ] || { kill "$holder" 2>/dev/null; echo "the refusal waited $((t1 - t0))s"; _lc_down; return 1; }
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true; pkill -f "sleep 60" 2>/dev/null || true
+  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { cat "$T/save.json"; _lc_down; return 1; }
+  assert_eq "$(jq -r '.saved.complete' "$T/save.json")" true || { cat "$T/save.json"; _lc_down; return 1; }
+  _lc_down
+}
+
 # Uncommitted work that is not saved blocks every destroy: the end of life
 # (stopped, kept, root told) and an explicit one; only --discard goes on. A
 # work tree past the snapshot's bound is not saved either.
