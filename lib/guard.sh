@@ -1552,6 +1552,26 @@ _guard_settings_owner() { # <role> <normalised command> <raw command> -> 0 and d
   return 1
 }
 
+# SAVING SUBAGENT MODELS IS THE OWNER'S, AS SETTINGS ARE (cel subagents set,
+# lib/subagents.sh): no agent runs it, however it is wrapped, nor posts to the
+# dashboard's write door (/api/v2/subagents/save). `set --check`, `list`,
+# `check` and `spend` stay open.
+_GUARD_SUBAGENTS_DENY='deny changing subagent models is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - read them with cel subagents list, check a value with cel subagents set <class> <model> --check, and tell the owner what to change'
+_guard_subagents_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *subagents* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  if _guard_sends_request "$3" && [[ "$3" =~ api/v2/subagents/save([^a-z-]|$) ]]; then
+    printf '%s' "$_GUARD_SUBAGENTS_DENY"; return 0
+  fi
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    if [[ "$seg" =~ ^cel\ subagents\ (set|unset)(\ |$) ]] && [[ " $seg " != *" --check "* ]]; then
+      printf '%s' "$_GUARD_SUBAGENTS_DENY"; return 0
+    fi
+  done < <(_guard_segments "$2")
+  return 1
+}
+
 # THE ACCOUNTS SCREEN'S SAVE AND APPLY ARE THE OWNER'S, AS THE PIPELINE'S ARE
 # (tools/dash/app Accounts): the dashboard's doors for them are refused to
 # every agent. The dashboard server runs outside any agent's process, so cel's
@@ -3753,6 +3773,7 @@ guard_classify() { # <role> <command>
   if _guard_pipeline_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_skills_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_settings_owner "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_subagents_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_accounts_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi

@@ -21,6 +21,7 @@ import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
 import { Skills } from "./screens/Skills"
 import { Settings } from "./screens/Settings"
+import { Subagents } from "./screens/Subagents"
 import { Hosts } from "./screens/Hosts"
 import { Talk } from "./screens/Talk"
 import { PullRequests } from "./screens/PullRequests"
@@ -195,6 +196,8 @@ function Shell() {
               <PullRequests ws={ws} />
             ) : screen.path === "/settings" ? (
               <Settings ws={ws} />
+            ) : screen.path === "/subagents" ? (
+              <Subagents ws={ws} />
             ) : screen.path === "/talk" ? (
               <Talk ws={ws} />
             ) : null}

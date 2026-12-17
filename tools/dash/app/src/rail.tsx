@@ -35,6 +35,7 @@ const SETTINGS = [
   { path: "/settings", label: "Settings" },
   { path: "/skills", label: "Skills" },
   { path: "/accounts", label: "Accounts" },
+  { path: "/subagents", label: "Subagent models" },
 ]
 
 function Pages({ label, pages, done }: { label: string; pages: Page[]; done: () => void }) {

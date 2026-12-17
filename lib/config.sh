@@ -76,6 +76,25 @@ cel_config_set() { # <section> <key> <value>
   ) 9>"$f.lock"
 }
 
+# Removes one key from a section and leaves every other line alone, under the same lock as
+# cel_config_set. Nothing when the file, the section or the key is absent. Non-zero when the write fails.
+cel_config_unset() { # <section> <key>
+  local f dir tmp
+  f="$(cel_config_file)"
+  [ -f "$f" ] || return 0
+  dir="$(dirname "$f")"
+  (
+    flock -x 9 || exit 1
+    tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 1
+    chmod 600 "$tmp"
+    awk -v want="$1" -v key="$2" '
+      /^[A-Za-z0-9_.-]+:/ { insec = (index($0, want ":") == 1); print; next }
+      insec && index($0, key ":") > 0 && match($0, "^[ \t]+") && substr($0, RLENGTH + 1, length(key) + 1) == key ":" { next }
+      { print }' "$f" >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 1; }
+    chmod 600 "$f"
+  ) 9>"$f.lock"
+}
+
 # Appends a copy of section <from> under the header <to> - its keys and
 # comments as they are - and leaves <from> and every other section in place,
 # so code that still reads <from> (a rollback to before a section rename)

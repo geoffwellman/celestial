@@ -4455,3 +4455,58 @@ main a:not([data-slot]) {
   color: var(--down);
   font-size: 0.8125rem;
 }
+
+/* Subagent models: task classes by workspace */
+.subagents .sa-help,
+.subagents .sa-pool {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--ui-muted-foreground);
+}
+.subagents .sa-pool {
+  display: block;
+}
+.subagents .sa-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.subagents .sa-input {
+  background: var(--panel);
+  color: var(--ui-foreground);
+  border: 1px solid var(--ui-input);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  min-width: 12rem;
+  max-width: 100%;
+}
+.subagents .sa-input:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
+}
+.subagents .sa-ok {
+  color: var(--ok);
+  font-size: 0.75rem;
+}
+.subagents .sa-savebar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 3);
+  align-items: center;
+  margin-top: calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+  background: var(--panel2);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+}
+.subagents .sa-saymsg {
+  flex: 1;
+}
+.subagents .sa-bad {
+  color: var(--bad);
+  font-size: 0.75rem;
+}

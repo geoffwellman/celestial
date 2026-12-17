@@ -12,6 +12,7 @@ export const SCREENS = [
   { path: "/hosts", label: "Hosts & spend" },
   { path: "/skills", label: "Skills" },
   { path: "/settings", label: "Settings" },
+  { path: "/subagents", label: "Subagent models" },
   { path: "/talk", label: "Talk" },
 ] as const
 
