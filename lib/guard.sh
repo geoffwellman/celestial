@@ -1473,6 +1473,23 @@ _guard_pipeline_run_start() { # <normalised segment> -> 0 when it runs `cel pipe
   done
   return 1
 }
+_GUARD_PIPELINE_ACK_DENY='deny acknowledging a halted run'"'"'s record is the owner'"'"'s, from his own shell, never an agent'"'"'s - cel pipeline run show reads the run; tell the owner which run and from which seq'
+_guard_pipeline_run_ack() { # <normalised segment> -> 0 when it runs `cel pipeline run acknowledge`
+  [[ "$1" =~ ^cel\ pipeline\ run(\ |$) ]] || return 1
+  # --from is acknowledge's alone
+  [[ " $1 " == *" --from"* ]] && return 0
+  local -a w
+  read -ra w <<<"${1#cel pipeline run}"
+  local i=0
+  while [ "$i" -lt "${#w[@]}" ]; do
+    case "${w[i]}" in
+      --latest|--request|--note) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) [ "${w[i]}" = acknowledge ]; return ;;
+    esac
+  done
+  return 1
+}
 _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
   [[ "$3" == *pipeline* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
@@ -1486,6 +1503,7 @@ _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and d
       printf '%s' "$_GUARD_PIPELINE_SAVE_DENY"; return 0
     fi
     if _guard_pipeline_run_start "$seg"; then printf '%s' "$_GUARD_PIPELINE_START_DENY"; return 0; fi
+    if _guard_pipeline_run_ack "$seg"; then printf '%s' "$_GUARD_PIPELINE_ACK_DENY"; return 0; fi
   done < <(_guard_segments "$2")
   return 1
 }

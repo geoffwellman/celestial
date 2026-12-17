@@ -860,6 +860,9 @@ pub struct RunState {
     /// the state is derived from the rest. While there is one, the run is
     /// halted.
     pub problems: Vec<String>,
+    /// The seq each problem is about (the one its line names, or the one a line that
+    /// names none would have had): the seq to give `cel pipeline run acknowledge --from`.
+    pub problem_seqs: Vec<u64>,
     /// How often the owner has let the run go on past each limit, by its
     /// key: each time grants the run that limit once more.
     pub grants: BTreeMap<String, u32>,
@@ -3245,6 +3248,7 @@ pub(crate) fn replay(
         RunError::Unreadable(format!("run {id} of {product}: its log holds no event"))
     })?;
     st.problems = problems;
+    st.problem_seqs = keys;
     Ok(st)
 }
 
@@ -3361,6 +3365,7 @@ fn created(
         decisions: Vec::new(),
         costs: Vec::new(),
         problems: Vec::new(),
+        problem_seqs: Vec::new(),
         grants: BTreeMap::new(),
         card: None,
         parked: None,

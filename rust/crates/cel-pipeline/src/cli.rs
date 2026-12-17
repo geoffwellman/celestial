@@ -708,8 +708,10 @@ fn acknowledge_run(
 ) -> i32 {
     let agent = cel_inbox::agent_mailbox();
     let now = time::epoch_secs();
-    let r = Run::open(ws, product, id)
-        .and_then(|run| engine::owners_acknowledge(&run, now, from, note, agent.as_deref()));
+    let mut cards = Decide::new(ws);
+    let r = Run::open(ws, product, id).and_then(|run| {
+        engine::owners_acknowledge(&run, now, from, note, agent.as_deref(), &mut cards)
+    });
     match r {
         Ok(said) => {
             if json_out {

@@ -118,6 +118,17 @@ impl Cards for Decide {
         })
     }
 
+    fn withdraw(&mut self, id: &str, asker: &str, why: &str) -> Result<(), String> {
+        bash_in(
+            READ_SECS,
+            Some(&self.ws),
+            &[("CEL_INBOX_ME", asker)],
+            r#"exec "$1/bin/cel" decide withdraw "$2" --why "$3""#,
+            &[id, why],
+        )
+        .map(|_| ())
+    }
+
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
         bash_in(
             READ_SECS,

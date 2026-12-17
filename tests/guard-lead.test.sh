@@ -294,6 +294,26 @@ test_pipeline_run_start_is_the_owners_alone() {
   assert_eq "$(guard_classify other 'cel pipeline run start widget --request x')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# ACKNOWLEDGING A HALTED RUN'S RECORD IS THE OWNER'S (docs/pipelines.md "Halted
+# runs"): the command refuses an agent itself, and this is the tripwire in front of it.
+test_pipeline_run_acknowledge_is_the_owners_alone() {
+  _team_ws
+  local c r v="CEL""_ROLE"
+  for r in solo orchestrator root core; do
+    for c in "cel pipeline run acknowledge widget 261207-100000-a1b2 --from 5" "env -u $v cel pipeline run acknowledge widget x --from 5" \
+             "bash -c 'cel pipeline run acknowledge widget x --from 5'" '/home/x/bin/cel pipeline run acknowledge widget x --from 5 --json' \
+             "cel pipeline run --json acknowledge widget x --from 5" "cel pipeline run --note 'seen it' acknowledge widget x --from 5" \
+             "cel pipeline run --from 5 acknowledge widget x" "cel -C /tmp/ws pipeline run --latest 3 acknowledge widget x --from 2"; do
+      case "$(guard_classify "$r" "$c")" in "deny acknowledging a halted run's record is the owner's"*) ;;
+        *) echo "$r allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$r" 'cel pipeline run show widget 261207-100000-a1b2 --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run show acknowledge 261207-100000-a1b2')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run list widget --latest 5')" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify other 'cel pipeline run acknowledge widget x --from 5')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # SAVING OR APPLYING THE GATEWAY POOLS FROM THE ACCOUNTS SCREEN IS THE OWNER'S,
 # as the pipeline's save is: no agent sends a request to the dashboard's save
 # or apply door, however it is wrapped. Reading the feed and the code stay open,

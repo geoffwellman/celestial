@@ -1016,7 +1016,10 @@ halted. A problem line written after the acknowledgement is a new problem
 and halts the run again, with a new card. Only a person acknowledges: the
 command is refused to an agent, and an `acknowledged` event is refused unless
 it is by `owner` through a person's way (`shell`, `dashboard`, `focus_flow`
-or `voice`). A run the owner ended while halted stays halted for good.
+or `voice`); `lib/guard.sh` also refuses an agent's `cel pipeline run acknowledge`
+line. The halt's card names the seq to give `--from`, and is closed once the
+run goes on, so answering it afterwards is not left to do nothing. A run that
+is done has nothing to acknowledge: the command refuses it. A run the owner ended while halted stays halted for good.
 
 **A last line torn by a crash does not halt a run** when every line before
 it is whole and the run's: the next writer, under the run's lock, cuts the
