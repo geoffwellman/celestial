@@ -633,7 +633,7 @@ _checkpoint_append() { # <file> <JSON lines>
   [ -n "$2" ] || return 0
   if [ "${_CK_LOCKED:-}" = "$1" ]; then printf '%s\n' "$2" >> "$1"; return; fi
   mkdir -p "$(dirname "$1")" || return 1
-  ( exec 9>>"$1.lock" && flock -w 10 9 && printf '%s\n' "$2" >> "$1" )
+  ( exec 9>>"$1.lock" && flock -w "${_CK_APPEND_WAIT:-10}" 9 && printf '%s\n' "$2" >> "$1" )
 }
 
 # Runs <fn> holding the record's lock, so what it reads and what it then
@@ -772,23 +772,35 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 
 # THE OUTCOMES, UNDER A DEADLINE: every call in the window, of every product
 # given, whose outcome is not yet final gets one derived, and a line when it
-# differs from the last one recorded. Oldest-checked first (the folder's
-# .labels-checked.json: call id -> when it was last tried), so a step that
-# runs out of time resumes next time where it stopped. Each forge read and
-# git call gets no more than the time left; the first that runs out of time
-# ends the loop - a forge that is down is not asked thirty more times.
+# differs from the last one recorded. The calls are read in turn: a call never
+# tried that has no outcome yet comes first; then every other call, the one
+# tried longest ago first (the folder's .labels-checked.json says when each
+# call was last tried - call id -> epoch - and a call with no mark counts as
+# tried longest ago). So a call whose read fails or runs out of time goes to
+# the back, behind the rest, for the next run. A call's try is on disk before
+# its read starts, and each outcome is kept as it is read, so a run killed
+# during a read keeps the try. The marks are kept only for the calls still open
+# in the window. Each forge read and git call gets no more than the time left;
+# the first that runs out of time ends the loop - a forge that is down is not
+# asked thirty more times.
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
-  local seen item f call prior out at left base rc=0 ok=0 checked='{}'
+  local seen item f call prior out at left base rc=0 ok=0 checked='{}' cid ids
+  local -a items=()
   _CK_LATE=""
-  local -A add=()
   seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
   if [ -s "$seen" ]; then
     checked="$(jq -c 'if type == "object" then . else {} end' "$seen" 2>/dev/null)" || checked='{}'
   fi
   at="$(_ck_iso)"
-  while IFS= read -r item; do
-    [ -n "$item" ] || continue
+  mapfile -t items < <(for f in "$@"; do
+      _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
+        (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
+        | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
+        | {file: $f, call: ., prior: $o[.id]}'
+    done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") '$ck[0] as $ck
+      | sort_by([(if .prior == null and ($ck[.call.id] == null) then 0 else 1 end), ($ck[.call.id] // 0), .call.at]) | .[]')
+  for item in "${items[@]}"; do
     left=$((deadline - EPOCHSECONDS))
     if [ "$left" -le 0 ]; then
       c_warn "cel checkpoint: the labelling step's time budget ran out - the remaining outcomes are read next time"
@@ -796,7 +808,9 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
       break
     fi
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
-    checked="$(jq -c --arg id "$(jq -r .id <<<"$call")" --argjson t "$EPOCHSECONDS" '.[$id] = $t' <<<"$checked")"
+    cid="$(jq -r .id <<<"$call")"
+    checked="$(jq -c --arg id "$cid" --argjson t "$EPOCHSECONDS" '.[$id] = $t' <<<"$checked")"
+    _ck_keep_seen "$seen" "$checked" || rc=1
     ok=0
     # The call's base is fetched here, in this shell, so the mark holds for every later call and for the subshells
     # checkpoint_outcome reads in. A call with no base on record (its PR names it) fetches in checkpoint_outcome.
@@ -820,22 +834,30 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
       break
     fi
     [ "$ok" = 0 ] || continue
-    [ "$(jq -r '.outcome // ""' <<<"$out")" != "" ] || continue
-    jq -e --argjson p "${prior:-null}" '$p != null and [.outcome, .happened, .final] == [$p.outcome, $p.happened, $p.final]' \
-      <<<"$out" >/dev/null && continue
-    add["$f"]+="${add["$f"]:+$'\n'}$(jq -c --argjson c "$call" --arg at "$at" '
-      {kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head, at: $at}
-      + {outcome, happened, final, evidence, merged_at, merged_head}' <<<"$out")"
-  done < <(for f in "$@"; do
-      _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
-        (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
-        | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
-        | {file: $f, call: ., prior: $o[.id]}'
-    done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") '$ck[0] as $ck | sort_by([($ck[.call.id] // 0), .call.at]) | .[]')
-  for f in "${!add[@]}"; do _checkpoint_append "$f" "${add[$f]}" || rc=1; done
-  local tmp; tmp="$(mktemp "$seen.XXXXXX" 2>/dev/null)" || return 1
-  { printf '%s\n' "$checked" > "$tmp" && mv -f -- "$tmp" "$seen"; } || { rm -f -- "$tmp"; rc=1; }
+    if [ "$(jq -r '.outcome // ""' <<<"$out")" != "" ] \
+       && ! jq -e --argjson p "${prior:-null}" '$p != null and [.outcome, .happened, .final] == [$p.outcome, $p.happened, $p.final]' \
+         <<<"$out" >/dev/null; then
+      # The append's lock wait is bounded by the step's time, never past the 10 s it has alone.
+      left=$((deadline - EPOCHSECONDS))
+      _CK_APPEND_WAIT="$(_ck_min 10 "$(( left > 1 ? left : 1 ))")" \
+        _checkpoint_append "$f" "$(jq -c --argjson c "$call" --arg at "$at" '
+        {kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head, at: $at}
+        + {outcome, happened, final, evidence, merged_at, merged_head}' <<<"$out")" || rc=1
+    fi
+  done
+  # The marks are kept for the calls still open in the window only: a final call's mark is never read again.
+  if [ "${#items[@]}" -gt 0 ]; then
+    ids="$(printf '%s\n' "${items[@]}" | jq -sc '[.[].call.id]')"
+    checked="$(jq -c --argjson open "$ids" 'with_entries(select(.key as $k | $open | any(. == $k)))' <<<"$checked")"
+  fi
+  _ck_keep_seen "$seen" "$checked" || rc=1
   return "$rc"
+}
+# THE MARKS OF WHEN EACH CALL WAS LAST TRIED, kept whole in the file beside the record.
+_ck_keep_seen() { # <file> <marks JSON>
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX" 2>/dev/null)" || return 1
+  { printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$1"; } || { rm -f -- "$tmp"; return 1; }
 }
 
 # THE OWNER'S ANSWERS: each card not yet read whose decision is resolved.
