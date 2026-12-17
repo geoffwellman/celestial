@@ -5,6 +5,7 @@ import { productKey, useBacklog, type Item } from "../backlog"
 import { type Decision, type DecisionsState } from "../decisions"
 import { plural, resetAt } from "../format"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
+import { useTalkStatus } from "../talk"
 import { Backlog } from "./Backlog"
 import { PipelinePanel } from "./Pipelines"
 import { Runs } from "./Runs"
@@ -25,17 +26,25 @@ const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED
 // What waits on the owner for this product: its routed cards, and the asks its lead and orchestrator filed.
 function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: DecisionsState }) {
   const backlog = useBacklog(row.ws)
+  const talk = useTalkStatus(row.ws)
   const key = productKey(row)
   const waiting = inbox.data?.items?.filter((d: Decision) => d.workspace === row.ws && !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
-  const building = backlog.data?.items?.filter((i: Item) => productKey(i) === key && i.status === "building")
+  // the backlog's read of this product: unknown while it is unread or unavailable, or while the backlog does not list it
+  const entry = backlog.data?.products.find((p) => p.ws === row.ws && p.name === row.name)
+  const read = backlog.data && entry && entry.state !== "unavailable" ? backlog.data : null
+  const reading = !!backlog.data?.loading.length || (!backlog.data && !backlog.error)
+  const building = read?.items.filter((i: Item) => productKey(i) === key && i.status === "building")
   const landable = home.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.review === "APPROVED")
-  // THIS WEEK: the verdicts the lead recorded on this product's items in the seven days before the backlog was read
-  const weekEnd = backlog.data ? Date.parse(backlog.data.at) : NaN
-  const week = backlog.data?.items?.filter((i: Item) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd)
-  const accepted = week?.filter((i) => i.verdict?.result === "accepted").length ?? 0
-  const rejected = week?.filter((i) => i.verdict?.result === "rejected").length ?? 0
-  // THE LEAD AND BUILDER: the product's two standing agents, by their names, with their state from the roster
-  const standing = [`${row.name}-lead`, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
+  // THIS WEEK: the items whose current verdict the lead set in the seven days before the backlog was read, counted by that verdict
+  const weekEnd = read ? Date.parse(read.at) : NaN
+  const week = read?.items.filter((i: Item) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd)
+  const accepted = week?.filter((i) => i.verdict?.result === "accepted").length
+  const stillRejected = week?.filter((i) => i.verdict?.result === "rejected").length
+  // THE LEAD AND BUILDER: the product's two standing agents, by their names, with their state from the roster.
+  // The talk feed says whether the product has a lead at all: one that has none says so, whatever the roster holds.
+  const leadName = `${row.name}-lead`
+  const noLead = talk.data?.products.find((p) => p.ws === row.ws && p.name === row.name)?.lead === false
+  const standing = [leadName, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
   return (
     <div className="grid">
       <section className="card" aria-labelledby="product-needs-h">
@@ -71,7 +80,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
             <p className="meta">No item of {row.name}'s backlog is building.</p>
           )
         ) : (
-          <p className="meta">{backlog.data?.loading.length ? "Reading the backlog." : "The backlog could not be read, so what is building is unknown."}</p>
+          <p className="meta">{reading ? "Reading the backlog." : "The backlog could not be read, so what is building is unknown."}</p>
         )}
       </section>
       <section className="card" aria-labelledby="product-land-h">
@@ -103,11 +112,14 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
       <section className="card" aria-labelledby="product-week-h">
         <h2 id="product-week-h">This week</h2>
         {week ? (
-          <p>
-            {accepted} accepted · {rejected} rejected
-          </p>
+          <>
+            <p>
+              {accepted} accepted · {stillRejected} still rejected
+            </p>
+            <p className="meta">Items by their current verdict, set in the seven days before the backlog was read: a rejection a later accept replaced is not counted.</p>
+          </>
         ) : (
-          <p className="meta">{backlog.data?.loading.length ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
+          <p className="meta">{reading ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
         )}
         <p className="meta">Spend for one product is not read yet; Hosts &amp; spend shows the box's.</p>
       </section>
@@ -115,11 +127,13 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
         <h2 id="product-lead-h">Lead and builder</h2>
         {home.loading.includes("agents") ? (
           <p className="meta">Reading the agent roster.</p>
+        ) : home.unavailable.includes("agents") ? (
+          <p className="meta">The agent roster could not be read, so this product's agents are unknown.</p>
         ) : (
           <ul>
             {standing.map(({ name, agent }) => (
               <li key={name}>
-                {name}: {agent ? stateOf(agent) : "not running"}
+                {name}: {noLead && name === leadName ? "no lead" : agent ? stateOf(agent) : "not running"}
               </li>
             ))}
           </ul>
