@@ -32,6 +32,7 @@ interface Page {
 // Skills and Accounts are the Settings group until its own screen exists; they stay in view. The colour scheme,
 // Classic and the build fold under the Settings line below them, closed until opened.
 const SETTINGS = [
+  { path: "/settings", label: "Settings" },
   { path: "/skills", label: "Skills" },
   { path: "/accounts", label: "Accounts" },
 ]

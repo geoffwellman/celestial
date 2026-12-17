@@ -23,6 +23,7 @@ const KEYWORDS: Record<string, string[]> = {
   "/": ["home", "factory"],
   "/inbox": ["inbox", "decisions", "needs you"],
   "/risk": ["risk checkpoint", "checkpoint"],
+  "/settings": ["settings", "preferences", "config", "configure", "options"],
 }
 
 // THE ORDER OF THE RESULTS: the groups keep their order whatever matches best (pages, actions,

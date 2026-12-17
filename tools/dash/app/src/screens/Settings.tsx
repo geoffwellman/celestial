@@ -1,0 +1,448 @@
+import { Button } from "@ui-sdk/react/button"
+import { useMemo, useState } from "react"
+import { PageHelp } from "../pageHelp"
+import { GO_KEYS } from "../shortcuts"
+import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
+import {
+  ALL,
+  SHORTCUTS,
+  SKILLS,
+  SOURCE,
+  UNUSED,
+  change,
+  effectWord,
+  pageOf,
+  rowsOf,
+  searchRows,
+  treeOf,
+  useSettings,
+  valueWord,
+  type Outcome,
+  type Setting,
+  type SettingsFeed,
+} from "../settings"
+
+export const SETTINGS_PATH = "/settings"
+const DEFAULT_PAGE = "Memory & safety"
+
+function Chip({ from }: { from: Setting["from"] }) {
+  return (
+    <span className={`st-chip${from === "local" ? " ov" : ""}${from === "def" ? " def" : ""}`} title={SOURCE[from].title}>
+      {SOURCE[from].word}
+    </span>
+  )
+}
+
+// What a row's value is changed with, said in words: on this screen, by a cel command, on another screen, or by hand.
+function howWord(s: Setting): string {
+  if (s.how === "cel") return "Change it here: cel checks it, then writes it."
+  if (s.how === "screen") return `Edited on its own screen: ${s.screen === "/accounts" ? "Accounts" : s.screen === "/pipelines" ? "Pipelines" : s.screen}.`
+  if (s.secret) return `Secret: only set or not set is shown. Set it in ${s.edit_file ?? "its file"} - no setter yet.`
+  return `Edit by hand in ${s.edit_file ?? "workspace.yaml"} · no setter yet`
+}
+
+interface RowProps {
+  s: Setting
+  draft: string | undefined
+  note: Outcome | undefined
+  ws: string
+  product?: string
+  onDraft: (key: string, value: string | null) => void
+}
+
+// One setting: its name and what it does, its control (or its value, read-only), and where it comes from.
+function Row({ s, draft, note, ws, product, onDraft }: RowProps) {
+  const id = `st-${s.scope}-${s.where}-${s.key}`.replace(/[^A-Za-z0-9_-]/g, "-")
+  const current = s.value === null || s.value === undefined ? (s.default === null ? "" : String(s.default)) : String(s.value)
+  const shown = draft ?? current
+  const set = (v: string) => onDraft(s.key, v === current ? null : v)
+  let control
+  if (s.how === "cel" && s.type === "enum") {
+    control = (
+      <select id={id} className="st-input" value={shown} onChange={(e) => set(e.target.value)}>
+        {(s.options ?? []).map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </select>
+    )
+  } else if (s.how === "cel" && s.type === "bool") {
+    control = (
+      <input id={id} type="checkbox" role="switch" className="st-switch" checked={shown === "true"} onChange={(e) => set(e.target.checked ? "true" : "false")} />
+    )
+  } else if (s.how === "cel") {
+    control = (
+      <span className="st-with-unit">
+        <input
+          id={id}
+          className="st-input"
+          inputMode={s.type === "int" || s.type === "num" ? "decimal" : undefined}
+          value={shown}
+          aria-describedby={`${id}-how`}
+          onChange={(e) => set(e.target.value)}
+        />
+        {s.unit && <span aria-hidden="true">{s.unit}</span>}
+      </span>
+    )
+  } else {
+    control = (
+      <span className={`st-value${s.secret ? " secret" : ""}`} id={id}>
+        {valueWord(s)}
+      </span>
+    )
+  }
+  return (
+    <div className="st-field" role="group" aria-labelledby={`${id}-label`}>
+      <div className="st-lbl">
+        {s.how === "cel" ? <label htmlFor={id} id={`${id}-label`}>{s.label}</label> : <b id={`${id}-label`}>{s.label}</b>}
+        <span>{s.help}</span>
+      </div>
+      <div className="st-ctl">
+        {control}
+        <span className="st-how" id={`${id}-how`}>
+          {howWord(s)}{" "}
+          {s.how === "screen" && s.screen && (
+            <Link href={s.scope === "pipeline" ? hrefFor(PRODUCT_PATH, ws, { ...(product ? { product } : {}), tab: "pipeline" }) : hrefFor(s.screen, ws)}>Open it</Link>
+          )}
+        </span>
+        {note && (
+          <span role={note.ok ? "status" : "alert"} className={note.ok ? "st-ok" : "st-bad"}>
+            {note.message}
+          </span>
+        )}
+      </div>
+      <div className="st-src">
+        <Chip from={s.from} />
+        <span>{effectWord(s)}</span>
+        <span>Read by: {s.read_by}</span>
+        <span>{s.default === null ? "No default" : `Default: ${s.default}${s.unit ? ` ${s.unit}` : ""}`}</span>
+        <code>{s.key}</code>
+      </div>
+    </div>
+  )
+}
+
+const Head = ({ title, sub, help }: { title: string; sub: string; help?: string }) => (
+  <div className="screen-head">
+    <h1 tabIndex={-1}>{title}</h1>
+    {help && <PageHelp page={title}>{help}</PageHelp>}
+    <p>{sub}</p>
+  </div>
+)
+
+const SUBS: Record<string, string> = {
+  "Accounts & pools": "Which account each workspace's agents bill. Edited on the Accounts screen.",
+  "Budgets & caps": "Limits that stop spend or load before it happens.",
+  "Memory & safety": "When the box stops starting work, and when it restarts a bloated agent.",
+  "Sandboxes & hosts": "Where work runs when this box is not enough.",
+  Gateway: "The model gateway every agent reaches models through.",
+  Updates: "What this box installs.",
+  "Voice (Talk)": "The voice you talk to products with.",
+  "Dashboard & inbox": "The dashboard, and how the Inbox is ranked.",
+  "Core agent": "The box-level coordinator.",
+}
+
+function Shortcuts() {
+  const rows: [string, string, string][] = [
+    ["Search or do", "⌘K", "always"],
+    ["Settings", "⌘,", "always"],
+    ...Object.entries(GO_KEYS).map(([k, t]): [string, string, string] => [`Go to ${t.path === "/" ? "Home" : t.path.slice(1)}`, `G then ${k.toUpperCase()}`, "not typing"]),
+  ]
+  return (
+    <>
+      <Head title="Shortcuts" sub="Every command, its keys, and when it works." />
+      <div className="table-scroll">
+        <table aria-label="Shortcuts">
+          <thead>
+            <tr>
+              <th>Command</th>
+              <th>Keys</th>
+              <th>When</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([c, k, w]) => (
+              <tr key={c}>
+                <td>{c}</td>
+                <td>
+                  <kbd>{k}</kbd>
+                </td>
+                <td>{w}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+}
+
+function AllSettings({ feed, rows, query, go }: { feed: SettingsFeed; rows: Setting[]; query: string; go: (id: string) => void }) {
+  return (
+    <>
+      <Head
+        title="All settings"
+        sub={`${rows.length} of ${feed.keys.length} settings. Search by name, value, or the file key.`}
+        help="Every key cel reads, at every level: this box, each workspace, each product and repo, and the pipeline. Pick a row to open its page."
+      />
+      <div className="table-scroll">
+        <table aria-label="All settings">
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>Where</th>
+              <th>Value</th>
+              <th>From</th>
+              <th>Key</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => (
+              <tr key={`${s.scope}-${s.where}-${s.key}`}>
+                <td>
+                  <button type="button" className="st-link" onClick={() => go(pageOf(s, feed))}>
+                    {s.label}
+                  </button>
+                </td>
+                <td>{s.where}</td>
+                <td>{valueWord(s)}</td>
+                <td>
+                  <Chip from={s.from} />
+                </td>
+                <td>
+                  <code>{s.key}</code>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length === 0 && <p className="meta">No setting matches{query ? ` "${query}"` : ""}.</p>}
+    </>
+  )
+}
+
+function Unused({ feed }: { feed: SettingsFeed }) {
+  return (
+    <>
+      <Head
+        title="Unused settings"
+        sub="Found in your files but read by nothing. Safe to remove."
+        help="These keys are in a file on this box and no code reads them. Nothing removes them from here yet: delete the line by hand."
+      />
+      {feed.unused.length === 0 ? (
+        <p className="meta">Nothing unused found.</p>
+      ) : (
+        <div className="table-scroll">
+          <table aria-label="Unused settings">
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>In</th>
+                <th>Why unused</th>
+              </tr>
+            </thead>
+            <tbody>
+              {feed.unused.map((u) => (
+                <tr key={`${u.in}-${u.key}`}>
+                  <td>
+                    <code>{u.key}</code>
+                  </td>
+                  <td>{u.in}</td>
+                  <td>{u.why}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+// Rows in the order of their registry page, with the page's name as a group heading when the page holds several.
+function Grouped({ rows, ...rest }: { rows: Setting[] } & Omit<RowProps, "s" | "draft" | "note"> & { drafts: Record<string, string>; notes: Record<string, Outcome> }) {
+  const groups: [string, Setting[]][] = []
+  for (const s of rows) {
+    const g = s.scope === "box" ? "" : s.scope === "repo" ? "Repos" : s.scope === "pipeline" ? "Pipeline" : s.page
+    const last = groups[groups.length - 1]
+    if (last && last[0] === g) last[1].push(s)
+    else groups.push([g, [s]])
+  }
+  return (
+    <>
+      {groups.map(([g, list]) => (
+        <section key={g} aria-label={g || undefined}>
+          {g && <h2 className="st-group">{g}</h2>}
+          {list.map((s) => (
+            <Row key={`${s.where}-${s.key}`} s={s} ws={rest.ws} product={rest.product} onDraft={rest.onDraft} draft={rest.drafts[s.key]} note={rest.notes[s.key]} />
+          ))}
+        </section>
+      ))}
+    </>
+  )
+}
+
+export function Settings({ ws }: { ws: string }) {
+  const { feed, error, refresh } = useSettings()
+  const { query } = useLocation()
+  const search = query.get("q") ?? ""
+  const requested = query.get("page") ?? DEFAULT_PAGE
+  const page = search ? ALL : requested
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [notes, setNotes] = useState<Record<string, Outcome>>({})
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState("")
+  const tree = useMemo(() => treeOf(feed), [feed])
+  const dirty = Object.keys(drafts)
+
+  const go = (id: string, q = "") => {
+    const params = new URLSearchParams(ws === "all" ? {} : { ws })
+    params.set("page", id)
+    if (q) params.set("q", q)
+    navigate(`${SETTINGS_PATH}?${params}`, q !== "")
+  }
+  const onDraft = (key: string, value: string | null) => {
+    setSaid("")
+    setNotes((n) => {
+      const { [key]: _gone, ...rest } = n
+      return rest
+    })
+    setDrafts((d) => {
+      if (value === null) {
+        const { [key]: _gone, ...rest } = d
+        return rest
+      }
+      return { ...d, [key]: value }
+    })
+  }
+  const run = async (verb: "check" | "save") => {
+    setBusy(true)
+    setSaid("")
+    const next: Record<string, Outcome> = {}
+    const left: Record<string, string> = {}
+    for (const key of dirty) {
+      const out = await change(verb, key, drafts[key])
+      next[key] = out
+      if (verb === "check" || !out.ok) left[key] = drafts[key]
+    }
+    setNotes(next)
+    if (verb === "save") {
+      setDrafts(left)
+      const saved = dirty.length - Object.keys(left).length
+      setSaid(saved ? `Saved through cel: ${saved} ${saved === 1 ? "setting" : "settings"}.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
+      refresh()
+    } else {
+      const bad = Object.values(next).filter((o) => !o.ok).length
+      setSaid(bad ? `cel refused ${bad} of ${dirty.length}.` : "cel checked: valid.")
+    }
+    setBusy(false)
+  }
+
+  const all = feed?.keys ?? []
+  const hits = useMemo(() => searchRows(all, search), [all, search])
+
+  let body
+  if (!feed) {
+    body = (
+      <>
+        <Head title="Settings" sub="Every setting cel reads, where it comes from, and how to change it." />
+        <p className="meta" role="status">
+          {error ? `Could not read the settings: ${error}` : "Reading the settings from cel…"}
+        </p>
+      </>
+    )
+  } else if (page === SHORTCUTS) body = <Shortcuts />
+  else if (page === ALL) body = <AllSettings feed={feed} rows={search ? hits : all} query={search} go={(id) => go(id)} />
+  else if (page === UNUSED) body = <Unused feed={feed} />
+  else if (page === SKILLS) {
+    body = (
+      <>
+        <Head title="Skills" sub="What agents know how to do, and where each skill comes from." />
+        <p>
+          Skills have their own screen. <Link href={hrefFor("/skills", ws)}>Open Skills</Link>
+        </p>
+      </>
+    )
+  } else {
+    const rows = rowsOf(feed, page)
+    const label = tree.flatMap((g) => g.pages).find((p) => p.id === page)?.label ?? page
+    const title = page.startsWith("workspace:") ? label : page.startsWith("product:") ? label : page
+    const sub = page.startsWith("workspace:")
+      ? "Rules every product in this workspace shares. A product's page can override some of them."
+      : page.startsWith("product:")
+        ? "This product's own settings, its repos, and its pipeline."
+        : (SUBS[page] ?? "")
+    body = (
+      <>
+        {(page.startsWith("workspace:") || page.startsWith("product:")) && (
+          <p className="meta st-crumb">{page.startsWith("workspace:") ? "Workspace" : "Product"}</p>
+        )}
+        <Head title={title} sub={sub} />
+        {rows.length === 0 ? (
+          <p className="meta">Nothing to show here: cel lists no settings for it.</p>
+        ) : (
+          <Grouped rows={rows} ws={ws} product={page.startsWith("product:") ? page.slice("product:".length) : undefined} drafts={drafts} notes={notes} onDraft={onDraft} />
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div className="st">
+      <nav className="st-tree" aria-label="Settings pages">
+        <input
+          className="st-input st-search"
+          type="search"
+          aria-label="Search settings"
+          placeholder="Search settings…"
+          value={search}
+          onChange={(e) => go(ALL, e.target.value)}
+        />
+        {tree.map((g) => (
+          <div key={g.name} role="group" aria-label={g.name}>
+            <div className="st-g">{g.name}</div>
+            {g.pages.length === 0 && <div className="st-none">None</div>}
+            {g.pages.map((p) => (
+              <button key={p.id} type="button" className="st-nav" aria-current={page === p.id && !search ? "page" : undefined} onClick={() => go(p.id)}>
+                {p.label}
+                {p.note && <span className="st-note"> {p.note}</span>}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+      <div className="st-pane">
+        {feed?.error && (
+          <p role="alert" className="st-bad">
+            cel could not list the settings: {feed.error}
+          </p>
+        )}
+        {body}
+        {(dirty.length > 0 || said) && (
+          <div className="st-savebar" role="region" aria-label="Save changes">
+            <span className="st-saymsg">
+              {dirty.length > 0 && <span>Unsaved changes: {dirty.length}. cel checks them before anything is written. </span>}
+              <span role="status">{said}</span>
+            </span>
+            <Button disabled={busy || dirty.length === 0} onClick={() => void run("check")}>
+              Check
+            </Button>
+            <Button disabled={busy || dirty.length === 0} onClick={() => void run("save")}>
+              Save
+            </Button>
+            <Button
+              disabled={busy || dirty.length === 0}
+              onClick={() => {
+                setDrafts({})
+                setNotes({})
+                setSaid("")
+              }}
+            >
+              Discard
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

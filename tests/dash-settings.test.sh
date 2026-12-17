@@ -43,7 +43,7 @@ test_the_feed_is_cels_list_and_carries_no_secret_value() {
   local feed; feed="$(curl -s -m 30 "http://127.0.0.1:$DASH_PORT/api/v2/settings")"
   assert_eq "$(jq -r '.error' <<<"$feed")" "null" || return 1
   assert_eq "$(jq -r '[.keys[] | select(.key == "box.min_available_mb")] | "\(.[0].value) \(.[0].from) \(.[0].how)"' <<<"$feed")" "4000 box cel" || return 1
-  assert_eq "$(jq -c '.workspaces' <<<"$feed")" '[{"name":"alpha","products":["widget"],"repos":[]}]' || return 1
+  assert_eq "$(jq -c '.workspaces' <<<"$feed")" '[{"name":"alpha","products":["widget"],"repos":[],"product_repos":{"widget":[]}}]' || return 1
   # every key cel lists is on the screen's feed
   assert_eq "$(jq -r '[.keys[].key] | length > 70' <<<"$feed")" true || return 1
   case "$feed" in *PLANTED*) echo "a planted secret reached the browser"; return 1;; esac

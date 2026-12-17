@@ -366,7 +366,7 @@ test("Skills and Accounts stay in the rail's Settings group; g then s opens Skil
   const user = userEvent.setup()
   await ready()
   const settings = screen.getByRole("navigation", { name: "Settings" })
-  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Skills", "Accounts"])
+  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Settings", "Skills", "Accounts"])
   await user.click(within(settings).getByRole("link", { name: "Accounts" }))
   expect(location.pathname).toBe("/accounts")
   expect(within(settings).getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")

@@ -4251,3 +4251,185 @@ main a:not([data-slot]) {
   gap: 0.5rem;
   margin-top: 0.5rem;
 }
+
+/* Settings screen: a tree of pages beside a pane of settings, each with where it comes from */
+.st {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: calc(var(--ui-spacing) * 6);
+  align-items: start;
+}
+.st-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow: auto;
+}
+.st-g {
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ui-muted-foreground);
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 2) var(--ui-spacing);
+}
+.st-none,
+.st-note {
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+  padding: 0 calc(var(--ui-spacing) * 2);
+}
+.st-nav {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--ui-radius);
+  padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 2);
+  color: var(--ui-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.st-nav:hover {
+  background: var(--panel);
+}
+.st-nav[aria-current="page"] {
+  background: var(--panel2);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.st-nav:focus-visible,
+.st-link:focus-visible,
+.st-input:focus-visible,
+.st-switch:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
+}
+.st-input {
+  background: var(--panel);
+  color: var(--ui-foreground);
+  border: 1px solid var(--ui-input);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  max-width: 100%;
+}
+.st-search {
+  width: 100%;
+  margin-bottom: var(--ui-spacing);
+}
+.st-pane {
+  min-width: 0;
+}
+.st-crumb {
+  margin: 0;
+}
+.st-group {
+  margin: calc(var(--ui-spacing) * 5) 0 var(--ui-spacing);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ui-muted-foreground);
+}
+.st-field {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.1fr) minmax(11rem, 1fr) minmax(11rem, 14rem);
+  gap: calc(var(--ui-spacing) * 3);
+  align-items: start;
+  padding: calc(var(--ui-spacing) * 3) 0;
+  border-bottom: 1px solid var(--ui-border);
+}
+.st-lbl b,
+.st-lbl label {
+  display: block;
+  font-weight: 500;
+}
+.st-lbl span,
+.st-how,
+.st-src {
+  font-size: 0.75rem;
+  color: var(--ui-muted-foreground);
+}
+.st-ctl {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 1);
+  align-items: flex-start;
+}
+.st-with-unit {
+  display: inline-flex;
+  gap: calc(var(--ui-spacing) * 2);
+  align-items: center;
+  color: var(--ui-muted-foreground);
+}
+.st-value.secret {
+  font-style: italic;
+}
+.st-src {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+.st-chip {
+  font-size: 0.6875rem;
+  border: 1px solid var(--ui-ring-border);
+  border-radius: 10px;
+  padding: 0 7px;
+  color: var(--ui-muted-foreground);
+}
+.st-chip.ov {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.st-chip.def {
+  border-style: dashed;
+}
+.st-ok {
+  color: var(--ok);
+  font-size: 0.75rem;
+}
+.st-bad {
+  color: var(--bad);
+  font-size: 0.75rem;
+}
+.st-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+  text-align: left;
+}
+.st-savebar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 3);
+  align-items: center;
+  margin-top: calc(var(--ui-spacing) * 4);
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+  background: var(--panel2);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+}
+.st-saymsg {
+  flex: 1;
+}
+@media (max-width: 52rem) {
+  .st {
+    grid-template-columns: 1fr;
+  }
+  .st-tree {
+    position: static;
+    max-height: none;
+  }
+  .st-field {
+    grid-template-columns: 1fr;
+  }
+}

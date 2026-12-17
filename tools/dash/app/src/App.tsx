@@ -20,6 +20,7 @@ import { productKey } from "./backlog"
 import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
 import { Skills } from "./screens/Skills"
+import { Settings } from "./screens/Settings"
 import { Hosts } from "./screens/Hosts"
 import { Talk } from "./screens/Talk"
 import { PullRequests } from "./screens/PullRequests"
@@ -192,6 +193,8 @@ function Shell() {
               <Skills />
             ) : screen.path === "/pulls" ? (
               <PullRequests ws={ws} />
+            ) : screen.path === "/settings" ? (
+              <Settings ws={ws} />
             ) : screen.path === "/talk" ? (
               <Talk ws={ws} />
             ) : null}

@@ -77,7 +77,7 @@ _settings_env_names() { # <file> -> JSON array of names
 # overlay, products, repos and env.local names. Secret values pass through here
 # in memory only; the jq program below decides what is shown.
 _settings_facts() {
-  local facts w p wj lj prods repos names
+  local facts w p q wj lj prods repos names pr_map
   facts="$(jq -nc --argjson box "$(_settings_json_of "$(cel_config_file)")" \
     --arg dk "${DAYTONA_API_KEY:+1}" '{box: $box, env_set: {DAYTONA_API_KEY: ($dk != "")}, workspaces: []}')"
   while IFS= read -r w; do
@@ -89,8 +89,12 @@ _settings_facts() {
     prods="$(ws_product_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || prods='[]'
     repos="$(ws_repo_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || repos='[]'
     names="$(_settings_env_names "$p/env.local")"
-    facts="$(jq -c --arg n "$w" --argjson ws "$wj" --argjson lo "$lj" --argjson pr "${prods:-[]}" --argjson rp "${repos:-[]}" --argjson en "$names" \
-      '.workspaces += [{name: $n, ws: $ws, local: $lo, products: $pr, repos: $rp, envnames: $en}]' <<<"$facts")"
+    pr_map='{}'
+    for q in $(printf '%s' "$prods" | jq -r '.[]'); do
+      pr_map="$(jq -c --arg q "$q" --argjson r "$(ws_product_repos "$p" "$q" 2>/dev/null | jq -R . | jq -sc .)" '. + {($q): $r}' <<<"$pr_map")"
+    done
+    facts="$(jq -c --arg n "$w" --argjson ws "$wj" --argjson lo "$lj" --argjson pr "${prods:-[]}" --argjson rp "${repos:-[]}" --argjson en "$names" --argjson pm "$pr_map" \
+      '.workspaces += [{name: $n, ws: $ws, local: $lo, products: $pr, repos: $rp, envnames: $en, product_repos: $pm}]' <<<"$facts")"
   done < <(registry_names 2>/dev/null || true)
   printf '%s' "$facts"
 }
@@ -164,7 +168,7 @@ def layered($r; $w; $getter):  # the overlay first, then the committed file
 ) as $rows
 | {
     keys: $rows,
-    workspaces: [$f.workspaces[] | {name, products, repos}],
+    workspaces: [$f.workspaces[] | {name, products, repos, product_repos}],
     unused: [
       $reg.unused[] as $u
       | (if $u.file == "box" then [{where: "box config", doc: $f.box}]
