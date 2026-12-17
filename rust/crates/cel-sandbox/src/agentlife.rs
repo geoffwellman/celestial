@@ -389,6 +389,9 @@ fn inventory(out: &str) -> Vec<Item> {
 const STALE_LOCK_SAID: &str = "removed a stale save lock from ";
 /// The exit of the bundle step that found another save of this sandbox running.
 const SAVE_BUSY: i64 = 75;
+/// What a save that found another one running says first (both the lock's and the old lock's
+/// spellings start so): the reaper reads it to leave that sandbox alone until the save ends.
+pub const SAVE_BUSY_SAID: &str = "a save of it is running: ";
 /// Makes each save's wip ref its own, whatever the pid and second.
 static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -405,13 +408,13 @@ fn bundle_script(name: &str, checkout: &str, limit: u64) -> String {
         "mkdir -p out/cel-save; ( \
 exec 9>out/cel-save/.save.lock; \
 if command -v flock >/dev/null 2>&1; then \
-  flock -n 9 || {{ echo \"a save of this sandbox is already running (its lock is out/cel-save/.save.lock, held for {limit}s at most); try again when it ends\" >&2; exit {SAVE_BUSY}; }}; \
+  flock -n 9 || {{ echo \"{SAVE_BUSY_SAID}a save of this sandbox is already running (its lock is out/cel-save/.save.lock; the save that holds it runs for up to {limit}s from the host's side); try again when it ends\" >&2; exit {SAVE_BUSY}; }}; \
   stale=1; \
 else stale=0; fi; \
 if [ -e {n}.lock ]; then \
   age=$(( $(date +%s) - $(stat -c %Y {n}.lock 2>/dev/null || date +%s) )); \
   if [ \"$stale\" = 1 ] || [ \"$age\" -gt {limit} ]; then rm -f {n}.lock; echo \"{STALE_LOCK_SAID}${{age}}s ago\" >&2; \
-  else echo \"a save of this sandbox started ${{age}}s ago has not ended (its lock is {name}.lock); try again when it ends\" >&2; exit {SAVE_BUSY}; fi; \
+  else echo \"{SAVE_BUSY_SAID}a save of this sandbox started ${{age}}s ago has not ended (its lock is {name}.lock); try again when it ends\" >&2; exit {SAVE_BUSY}; fi; \
 fi; \
 rm -f {n} && git -C {cq} bundle create -q \"$PWD/\"{n}",
         cq = util::sh_quote(checkout)
@@ -994,6 +997,8 @@ pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -
 pub enum Go {
     Destroy,
     Kept,
+    /// A save of the sandbox is running: leave it as it is and ask again on the next pass.
+    Later,
 }
 
 /// For the reaper, before an agent sandbox is destroyed (its end of life,
@@ -1018,6 +1023,19 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
     };
     if saved.complete {
         return Ok(Go::Destroy);
+    }
+    // another save of it holds the lock: not a failed save. Stopping the sandbox now would cut
+    // that save off, so nothing is stopped and root is not told; the next pass asks again.
+    if saved
+        .error
+        .as_deref()
+        .is_some_and(|e| e.starts_with(SAVE_BUSY_SAID))
+    {
+        eprintln!(
+            "cel sandbox: {}: not destroyed yet: a save of it is running - left as it is, asked again on the next pass",
+            r.id
+        );
+        return Ok(Go::Later);
     }
     let what = if saved.unsaved.is_empty() {
         saved.error.clone().unwrap_or_default()

@@ -390,9 +390,18 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 
     let wanted_gone = r.state == State::DestroyRequested || now >= r.expires_at;
     if wanted_gone {
-        if agent && agentlife::before_destroy(p, r, found, now).await? == Go::Kept {
-            rep.kept.push(r.id.clone());
-            return Ok(());
+        match if agent {
+            agentlife::before_destroy(p, r, found, now).await?
+        } else {
+            Go::Destroy
+        } {
+            Go::Kept => {
+                rep.kept.push(r.id.clone());
+                return Ok(());
+            }
+            // a save of it is running: neither kept nor destroyed this pass
+            Go::Later => return Ok(()),
+            Go::Destroy => {}
         }
         if let Some(i) = found.filter(|i| i.state != DESTROYING) {
             // What it cost up to now is booked before it goes.
