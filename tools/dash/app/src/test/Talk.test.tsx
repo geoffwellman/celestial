@@ -1184,3 +1184,63 @@ test("on a box with only the second voice keyed and no talk.provider, that voice
   await user.click(start)
   await waitFor(() => expect(posts[0]?.body).toMatchObject({ provider: "openai" }))
 })
+
+test("the spend line and the voice line follow the voice that is picked: its rate, its source and its own last check", async () => {
+  const budgetOf = (rate: number, source: string) => ({ ...talkStatus().budget, rate, rate_source: source, session_usd: rate * 10 })
+  status = talkStatus({
+    voices: [
+      { ...voices[0], budget: budgetOf(0.023, "https://ai.google.dev/pricing"), check: null },
+      { ...voices[1], budget: budgetOf(0.1, "https://platform.openai.com/docs/pricing"), check: { at: "2026-12-17T10:00:00.000Z", provider: "openai", ok: true, line: null, setupComplete: true, setupMs: 400, firstReplyMs: 900, reply: "Hello there", closeCode: null, closeReason: "" } },
+    ],
+  })
+  const user = userEvent.setup()
+  await open()
+  const panel = screen.getByRole("region", { name: "Spend and connection" })
+  expect(panel).toHaveTextContent("USD 0.023 a minute")
+  expect(panel).toHaveTextContent("Rate: https://ai.google.dev/pricing")
+  expect(panel).toHaveTextContent("The connection has not been checked yet.")
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  expect(panel).toHaveTextContent("USD 0.100 a minute")
+  expect(panel).toHaveTextContent("Rate: https://platform.openai.com/docs/pricing")
+  expect(panel).toHaveTextContent("Voice: ChatGPT Realtime.")
+  expect(panel).toHaveTextContent("OpenAI answered in 0.9 s")
+  // the reserve a talk with it takes, for its 10 minutes
+  expect(panel).toHaveTextContent("for its 10 minutes (USD 1.00)")
+  expect(panel).not.toHaveTextContent("USD 0.023")
+  // and back: Gemini's own rate, reserve and (unchecked) connection
+  await user.click(screen.getByRole("radio", { name: "Gemini Live" }))
+  expect(panel).toHaveTextContent("USD 0.023 a minute")
+  expect(panel).toHaveTextContent("(USD 0.23)")
+  expect(panel).toHaveTextContent("Voice: Gemini Live. The connection has not been checked yet.")
+})
+
+test("Check the connection names the voice it checks, the picked one, not the box's default", async () => {
+  status = talkStatus({ voices })
+  const user = userEvent.setup()
+  await open()
+  const panel = screen.getByRole("region", { name: "Spend and connection" })
+  expect(panel).toHaveTextContent("Voice: Gemini Live.")
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  expect(panel).toHaveTextContent("Voice: ChatGPT Realtime.")
+  expect(panel).not.toHaveTextContent("Voice: Gemini Live.")
+  await user.click(screen.getByRole("button", { name: "Check the connection" }))
+  await waitFor(() => expect(posts.some((p) => p.url === "/api/talk/check")).toBe(true))
+  expect(posts.find((p) => p.url === "/api/talk/check")?.body).toEqual({ provider: "openai" })
+})
+
+test("what Check said about one voice is shown only while that voice is picked", async () => {
+  status = talkStatus({ voices })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  vi.mocked(fetch).mockImplementationOnce(async (url) => {
+    posts.push({ url: String(url), body: {} })
+    return Response.json({ at: "2026-12-17T10:00:00.000Z", provider: "openai", ok: true, line: null, setupComplete: true, setupMs: 400, firstReplyMs: 900, reply: "Hi there you", closeCode: 1000, closeReason: "" })
+  })
+  await user.click(screen.getByRole("button", { name: "Check the connection" }))
+  expect(await screen.findByText(/OpenAI answered in 0.9 s/)).toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "Gemini Live" }))
+  expect(screen.queryByText(/OpenAI answered in 0.9 s/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  expect(screen.getByText(/OpenAI answered in 0.9 s/)).toBeInTheDocument()
+})

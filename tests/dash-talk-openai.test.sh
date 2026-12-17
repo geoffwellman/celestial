@@ -14,6 +14,7 @@ TO_KEY="test-openai-key-never-shown-0123456789"
 # TO_ENV is the key the adapter finds (default: TO_KEY; "" for none).
 _to_run() {
   local T rc=0; T="$(mktemp -d)"
+  export TO_STATE="$T/state"
   export TO_ENV="${TO_ENV-$TO_KEY}"
   mkdir -p "$T/ws" && printf 'name: alpha\nproducts:\n  - {name: widget, repos: [widget], lead: true}\n' > "$T/ws/workspace.yaml"
   printf 'talk:\n%s' "${TO_CONFIG:-}" > "$T/config.yaml"
@@ -241,4 +242,40 @@ out.close = e.body.line;
   assert_eq "$(jq -r '.rate[2]' <<<"$out")" "0"
   assert_contains "$(jq -r '.quota[1]' <<<"$out")" "no credit left"
   assert_contains "$(jq -r '.close' <<<"$out")" "rate-limiting this key"
+}
+
+# the status carries each voice's own spend line (rate and source) and its own
+# last connection check, so the screen shows the voice that is picked
+test_talk_status_gives_each_voice_its_own_rate_source_and_check() {
+  local out
+  out="$(_to_run '
+const before = (await call("GET", "/api/talk/status")).body;
+out.rates = before.voices.map((v) => [v.name, v.budget.rate, v.budget.session_usd, v.budget.rate_source.slice(0, 24)]);
+out.same = before.voices.every((v) => v.budget.used === before.budget.used && v.budget.cap === before.budget.cap);
+// a check of the openai voice opens a real session (the stand-in answers the mint only, so it fails)
+const k = await call("POST", "/api/talk/check", { provider: "openai" });
+const st = (await call("GET", "/api/talk/status")).body;
+out.checks = st.voices.map((v) => [v.name, v.check ? v.check.provider : null]);
+out.default = st.check;
+out.checked = k.body.provider;
+')"
+  assert_eq "$(jq -c '.rates' <<<"$out")" '[["gemini",0.023,0.23,"https://ai.google.dev/ge"],["openai",0.1,1,"https://platform.openai."]]'
+  assert_eq "$(jq -r .same <<<"$out")" "true"
+  assert_eq "$(jq -c .checks <<<"$out")" '[["gemini",null],["openai","openai"]]'
+  assert_eq "$(jq -c .default <<<"$out")" "null"
+}
+
+# the old single check.json held the DEFAULT voice's check: it is read as a
+# voice's own only when it says it is that voice's
+test_talk_a_legacy_check_file_is_read_only_as_the_voice_it_names() {
+  local out
+  out="$(_to_run '
+import { mkdirSync, writeFileSync } from "node:fs";
+mkdirSync(process.env.TO_STATE + "/talk", { recursive: true });
+writeFileSync(process.env.TO_STATE + "/talk/check.json", JSON.stringify({ at: "2026-12-01T00:00:00.000Z", provider: "openai", ok: true, reply: "old" }));
+const st = (await call("GET", "/api/talk/status")).body;
+out.checks = st.voices.map((v) => [v.name, v.check ? v.check.provider : null]);
+out.box = st.check;
+')"
+  assert_eq "$(jq -c .checks <<<"$out")" '[["gemini",null],["openai","openai"]]'
 }

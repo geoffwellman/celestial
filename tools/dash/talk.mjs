@@ -514,7 +514,17 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const DIR = join(STATE_DIR, 'talk');
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
-  const CHECK = join(DIR, 'check.json');
+  // the last connection check, one file per voice (the first build kept one
+  // check.json, which is read as the voice it names until that voice is checked again)
+  const checkFile = (name) => join(DIR, `check-${name}.json`);
+  const lastCheck = (name) => {
+    try { return JSON.parse(readFileSync(checkFile(name), 'utf8')); } catch { /* none yet */ }
+    // the old single file held the DEFAULT voice's check: it is this voice's only if it says so
+    try {
+      const old = JSON.parse(readFileSync(join(DIR, 'check.json'), 'utf8'));
+      return old && old.provider === name ? old : null;
+    } catch { return null; }
+  };
   const ensureDir = (d) => mkdirSync(d, { recursive: true, mode: 0o700 });
 
   // a yq read of one file, kept while the file is unchanged (its mtime and size):
@@ -1626,11 +1636,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const refuse = (res, code, line) => json(res, code, { line });
   const statusOf = async (c) => {
     const p = providers[c.provider];
-    let check = null;
-    try { check = JSON.parse(readFileSync(CHECK, 'utf8')); } catch { check = null; }
-    return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check,
-      // every voice the owner can pick for a talk, and whether its key is here
-      voices: Object.values(providers).map((x) => ({ name: x.name, label: x.label, configured: x.configured(), line: x.configured() ? null : x.missingLine })) };
+    // every voice the owner can pick for a talk: whether it can start (and what
+    // to do if not), its own spend line (rate and source) and its own last check
+    const voices = await Promise.all(Object.values(providers).map(async (x) => ({ name: x.name, label: x.label, configured: x.configured(), line: x.configured() ? null : x.missingLine, budget: budget(await config(x.name)), check: lastCheck(x.name) })));
+    return { provider: p.name, label: p.label, configured: p.configured(), line: p.configured() ? null : p.missingLine, budget: budget(c), check: lastCheck(p.name), voices };
   };
 
   const handle = async (req, res, readBody) => {
@@ -1837,7 +1846,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const r = await p.check({ model: c.model, voice: c.voice, system: 'You are checking that this voice connection works. Answer in a few words.', tools: [] });
       const kept = { at: new Date(now()).toISOString(), provider: p.name, model: c.model, ...r };
       ensureDir(DIR);
-      writeFileSync(CHECK, JSON.stringify(kept), { mode: 0o600 });
+      writeFileSync(checkFile(p.name), JSON.stringify(kept), { mode: 0o600 });
       json(res, 200, kept);
       return true;
     }

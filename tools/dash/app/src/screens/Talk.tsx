@@ -103,7 +103,8 @@ export function Talk({ ws }: { ws: string }) {
   const [pick, setPick] = useState<string | null>(null)
   const [toPick, setToPick] = useState<Recipient | null>(null)
   const [voicePick, setVoicePick] = useState<string | null>(null)
-  const [checking, setChecking] = useState<string | null>(null)
+  // what Check said, by the voice it checked: one voice's answer is never shown under another
+  const [checks, setChecks] = useState<Record<string, string>>({})
   const { phase, lines, drafts, news, ended, said, unread, settled, dismiss } = session
   const refresh = status.refresh
 
@@ -143,9 +144,10 @@ export function Talk({ ws }: { ws: string }) {
   const voiceNow = voices.find((v) => v.name === voicePick) ?? voices.find((v) => v.name === data?.provider && v.configured) ?? voices.find((v) => v.configured) ?? voices.find((v) => v.name === data?.provider) ?? null
 
   const check = async () => {
-    setChecking("Opening a short real session with the voice model.")
+    const key = voiceNow?.name ?? data?.provider ?? ""
+    setChecks((c) => ({ ...c, [key]: "Opening a short real session with the voice model." }))
     const r = await post<Check>("check", voiceNow && voiceNow.name !== data?.provider ? { provider: voiceNow.name } : {})
-    setChecking(r.ok ? checkLine(r.value) : r.line)
+    setChecks((c) => ({ ...c, [key]: r.ok ? checkLine(r.value) : r.line }))
     refresh()
   }
 
@@ -156,7 +158,9 @@ export function Talk({ ws }: { ws: string }) {
   if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with its orchestrator or core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
-  const budget = data?.budget
+  const budget = voiceNow?.budget ?? data?.budget
+  const shownCheck = voiceNow ? (voiceNow.check ?? null) : data?.check
+  const checking = checks[voiceNow?.name ?? data?.provider ?? ""] ?? null
   const voiceReady = voiceNow ? voiceNow.configured : !!data?.configured
   const canStart = !!product && !!to && voiceReady && secure && !busy
   // the talk on the screen is labelled by who it was started with; before one, by the choice
@@ -326,7 +330,7 @@ export function Talk({ ws }: { ws: string }) {
                   Counted when a talk starts, at USD {budget.rate.toFixed(3)} a minute for its {budget.session_minutes} minutes ({usd(budget.session_usd)}), and settled to the minutes used when it ends. Resets {resetDay(budget.resets)}. Rate: {budget.rate_source}.
                 </p>
                 <p className="meta">
-                  Voice: {data?.label}.{data?.check ? ` ${checkLine(data.check)}` : " The connection has not been checked yet."}
+                  Voice: {voiceNow?.label ?? data?.label}.{shownCheck ? ` ${checkLine(shownCheck)}` : " The connection has not been checked yet."}
                 </p>
                 <Button disabled={!(voiceNow ? voiceNow.configured : data?.configured) || busy || !!checking?.startsWith("Opening")} onClick={check}>
                   Check the connection
