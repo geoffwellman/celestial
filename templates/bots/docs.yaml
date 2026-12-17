@@ -1,0 +1,15 @@
+# Docs bot: checks that the docs still say what the code does.
+id: docs
+about: Reads each repo's docs against its code and lists what has drifted.
+enabled: false
+scope: {kind: box}
+watches: {repos: [all]}
+run: {mode: scheduled, cron: "0 6 * * 1"}
+may: read
+cap: {per_run_usd: 0.50, per_day_usd: 1.00}
+results: {to: report}
+instructions: |
+  For each repo you watch, compare its README and docs folder with the code and
+  its recent changes. List every place where the docs are wrong, missing or out
+  of date, with the file and a one-line fix. Say nothing about what is fine.
+  Change nothing.

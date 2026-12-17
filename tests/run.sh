@@ -242,6 +242,7 @@ claude-idle.test.py    run by claude-idle.test.sh
 claude-idle-native.py  opt-in, by hand: a real installed Claude (see its header)
 http-server.test.mjs   run by http-server.test.sh, and by the CI dashboard job
 pulls-media.test.mjs   run by pulls-media.test.sh (the Pull requests visuals and checks)
+bots.test.mjs          run by bots.test.sh
 docker-keep.smoke.sh   opt-in, by hand: a real docker daemon (see its header)
 live/                  opt-in, by hand: live providers
 manual/                by hand (docs/sandboxes.md)

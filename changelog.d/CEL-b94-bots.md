@@ -1,0 +1,2 @@
+### Added
+- Bots (first part): a standing bot is declared in its own file, and `cel bot validate` refuses a bad one with the field named (scheduled, heartbeat and triggered each checked). Includes the permission guard (read-only, propose, open PRs; never land; nothing outside the box unless the owner named it), one capped round with its own memory and the owner's stop, report-only-on-change, the housekeeper check, and seven templates that ship off (`cel bot templates`). The live runtime and the dashboard's Bots screen are not built yet; see docs/bots.md.

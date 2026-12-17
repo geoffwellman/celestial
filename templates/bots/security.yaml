@@ -1,0 +1,15 @@
+# Security bot: looks for security problems and puts one card to the owner.
+id: security
+about: Reads each repo for leaked secrets, risky changes and vulnerable dependencies.
+enabled: false
+scope: {kind: box}
+watches: {repos: [all]}
+run: {mode: scheduled, cron: "0 3 * * *"}
+may: read
+cap: {per_run_usd: 0.50, per_day_usd: 1.00}
+results: {to: card}
+instructions: |
+  Read each repo's recent changes and dependency list. Look for secrets in the
+  code, unsafe changes to auth or permissions, and dependencies with known
+  problems. Put what matters on one card, worst first, one line each.
+  Never print a secret you find: name the file and line only. Change nothing.
