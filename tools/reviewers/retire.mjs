@@ -17,6 +17,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const timestamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const uid = process.getuid();
 const MAX_NATIVE = 64 * 1024 * 1024;
+// What ownedFile read, for tests and for the cost of a lookup: files and bytes.
+export const readStats = { files: 0, bytes: 0 };
 
 function noSymlinks(filename) {
   requireProof(path.isAbsolute(filename), 'non_absolute_evidence_path');
@@ -34,6 +36,7 @@ function ownedFile(filename, limit = MAX_NATIVE, privateMode = false) {
     requireProof(before.isFile() && before.uid === uid && before.size <= limit, 'unsafe_evidence_file');
     requireProof((before.mode & (privateMode ? 0o077 : 0o022)) === 0, 'unsafe_evidence_permissions');
     const bytes = fs.readFileSync(fd);
+    readStats.files++; readStats.bytes += bytes.length;
     const after = fs.fstatSync(fd);
     const named = fs.lstatSync(filename);
     requireProof(before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.mtimeMs === after.mtimeMs && named.ino === after.ino && named.dev === after.dev, 'evidence_changed_during_read');
@@ -1336,10 +1339,105 @@ function safeDirectory(state, { maxPackets = MAX_PACKETS } = {}) {
   requireProof(files.filter(isPacketName).length <= maxPackets, 'preservation_lookup_too_large');
   return { directory, files };
 }
+// THE CITE INDEX: the cost of a lookup must not grow with packet BYTES. A packet is hundreds
+// of KiB (503 live ones were 286 MiB), and gc looks at all of them on every pass and every
+// reviewer drop, each time in a new process. What the lookup needs of a packet is small - its
+// hash, whether it is a reviewer's, the checkout it names, whether its PR ended - so those are
+// kept in <retirements>/.cite-index beside the packets, each under the STAMP of the file they
+// came from (device, inode, size, mtime and ctime to the nanosecond, mode, owner). The stamp
+// is taken before the read and again after it; an entry is recorded only if the two agree.
+//
+// The index is never believed beyond what it can vouch for. An entry is used only when the
+// file's stamp is exactly the one recorded AND the file was already older than RACY_MS when it
+// was read (a rewrite inside the clock's granularity would leave the stamp alone). Anything
+// else - no entry, another stamp, a young file, an index that is missing, unreadable, from
+// another version or state, or not ours - is read in full, as before. A dry run reads the index
+// and writes nothing. The index is a cache: deleting it costs one full read.
+const INDEX_NAME = '.cite-index';
+const INDEX_VERSION = 1;
+const INDEX_LIMIT = 256 * 1024 * 1024;
+const racyFromEnv = () => { const v = process.env.CEL_RETIRE_RACY_MS; return v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 2000; };
+const stampOf = st => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.mode}:${st.uid}`;
+// Whether the file is one ownedFile would read at all: a regular file of ours, private, not too big.
+const readable = (st, limit) => st.isFile() && Number(st.uid) === uid && st.size <= BigInt(limit) && (Number(st.mode) & 0o077) === 0;
+class CiteIndex {
+  constructor(directory, state, { readOnly = false, racyMs = racyFromEnv() } = {}) {
+    this.directory = directory; this.state = state; this.readOnly = readOnly; this.racyMs = racyMs;
+    this.entries = new Map(); this.touched = new Set(); this.dirty = false;
+    try {
+      const file = jsonFile(path.join(directory, INDEX_NAME), true);
+      const v = file.value;
+      if (object(v) && v.version === INDEX_VERSION && v.state === state && object(v.entries)) {
+        for (const [k, e] of Object.entries(v.entries)) if (object(e) && typeof e.stamp === 'string' && Number.isFinite(e.seen)) this.entries.set(k, e);
+      } else this.dirty = true;
+    } catch (error) { if (error?.code !== 'ENOENT') this.dirty = true; }
+  }
+  // the entry for `key` when this stamp is the one it was recorded under and was not racy
+  vouch(key, st) {
+    this.touched.add(key);
+    const e = this.entries.get(key);
+    if (!e || e.stamp !== stampOf(st)) return null;
+    const changed = Math.max(Number(st.mtimeNs), Number(st.ctimeNs)) / 1e6;
+    return e.seen - changed > this.racyMs ? e : null;
+  }
+  // `after` is the stamp taken once the file was read: the entry is kept only if it is the same
+  record(key, before, after, facts) {
+    this.touched.add(key);
+    if (stampOf(before) !== stampOf(after)) { this.drop(key); return; }
+    this.entries.set(key, { stamp: stampOf(before), seen: Date.now(), ...facts });
+    this.dirty = true;
+  }
+  drop(key) { if (this.entries.delete(key)) this.dirty = true; }
+  save({ prune = false } = {}) {
+    if (prune) for (const key of [...this.entries.keys()]) if (!this.touched.has(key)) this.drop(key);
+    if (this.readOnly || !this.dirty) return;
+    const target = path.join(this.directory, INDEX_NAME), temporary = `${target}.${process.pid}.tmp`;
+    try {
+      const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+      try { fs.writeFileSync(fd, JSON.stringify({ version: INDEX_VERSION, state: this.state, entries: Object.fromEntries(this.entries) })); } finally { fs.closeSync(fd); }
+      fs.renameSync(temporary, target);
+      this.dirty = false;
+    } catch { try { fs.unlinkSync(temporary); } catch { /* nothing was made */ } } // a cache that cannot be written is only slower
+  }
+}
+// What a lookup needs of one packet file, from the index when it can vouch for the file, else
+// from reading it in full (which the index then remembers). Throws what jsonFile throws.
+function packetFacts(directory, filename, state, index) {
+  const full = path.join(directory, filename);
+  const before = fs.lstatSync(full, { bigint: true });
+  const usable = readable(before, MAX_NATIVE);
+  if (usable) { const hit = index.vouch(filename, before); if (hit) return hit; }
+  let saved;
+  try { saved = jsonFile(full, true); } catch (error) {
+    if (usable && error instanceof SyntaxError) {
+      const facts = { skip: 'syntax', message: error.message };
+      index.record(filename, before, fs.lstatSync(full, { bigint: true }), facts);
+      return facts;
+    }
+    index.drop(filename);
+    throw error;
+  }
+  const packet = saved.value;
+  const facts = packet === null || typeof packet !== 'object' ? { skip: 'not_an_object' } : isReviewerPacket(packet, state)
+    ? { hash: saved.hash, reviewer: true, checkout: packet.checkout.path, ended: packetEnded(packet) } : { hash: saved.hash, reviewer: false };
+  if (usable) index.record(filename, before, fs.lstatSync(full, { bigint: true }), facts);
+  return facts;
+}
+// The hash of a copy settleCompleted kept, from the index when it can vouch for the file.
+function copyHash(directory, file, limit, index) {
+  const key = path.relative(directory, file);
+  let before = null;
+  try { before = fs.lstatSync(file, { bigint: true }); } catch { /* ownedFile says why */ }
+  const usable = before && readable(before, limit);
+  if (usable) { const hit = index.vouch(key, before); if (hit) return hit.hash; }
+  const read = ownedFile(file, limit, true);
+  if (usable) index.record(key, before, fs.lstatSync(file, { bigint: true }), { hash: read.hash });
+  return read.hash;
+}
 const settledPath = prepared => `${prepared.slice(0, -'.json'.length)}.settled.json`;
 // The settled record of a packet, when it is whole: it names this packet's
 // hash and every copy it lists is still there with its hash.
-function settledRecord(prepared, preparedHash) {
+function settledRecord(prepared, preparedHash, index) {
   let record;
   try { record = jsonFile(settledPath(prepared), true).value; } catch { return null; }
   if (!object(record) || record.version !== 1 || record.stage !== 'files-settled' || record.prepared !== prepared || record.preparedHash !== preparedHash || !Array.isArray(record.copied) || !Array.isArray(record.removed)) return null;
@@ -1347,18 +1445,20 @@ function settledRecord(prepared, preparedHash) {
     const dir = path.resolve(`${prepared.slice(0, -'.json'.length)}.files`);
     for (const c of record.copied) {
       if (typeof c.copy !== 'string' || !path.resolve(dir, c.copy).startsWith(dir + path.sep)) return null;
-      if (ownedFile(path.join(dir, c.copy), SETTLED_FILES_CAP + 1, true).hash !== c.hash) return null;
+      if (copyHash(path.dirname(prepared), path.join(dir, c.copy), SETTLED_FILES_CAP + 1, index) !== c.hash) return null;
     }
   } catch { return null; }
   return record;
 }
-export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => new Date(), dry = false, limit = SETTLE_PER_CALL, maxPackets = MAX_PACKETS } = {}) {
+export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => new Date(), dry = false, limit = SETTLE_PER_CALL, maxPackets = MAX_PACKETS, index: shared = null, racyMs } = {}) {
   settleStats.passes++;
   const result = { settled: [], kept: [], more: false };
   let wrote = 0;
   let listing;
   try { listing = safeDirectory(state, { maxPackets }); } catch { return result; }
   const { directory, files } = listing;
+  const index = shared ?? new CiteIndex(directory, state, { readOnly: dry, racyMs });
+  try {
   const completedFor = new Set();
   for (const filename of files.sort()) {
     if (!filename.endsWith('.retired.json')) continue;
@@ -1374,13 +1474,18 @@ export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => ne
     if (!isPacketName(filename)) continue;
     const prepared = path.join(directory, filename);
     try {
-      const saved = jsonFile(prepared, true), packet = saved.value;
-      if (!isReviewerPacket(packet, state) || settledRecord(prepared, saved.hash)) continue;
-      const checkout = packet.checkout.path, inventory = Array.isArray(packet.tasks?.files) ? packet.tasks.files : [];
-      const checkoutGone = !fs.existsSync(checkout);
+      // What the index knows of the packet decides whether it is looked at at all; only a
+      // packet that is to be settled (or held) is read in full.
+      const facts = packetFacts(directory, filename, state, index);
+      if (facts.skip === 'syntax') { result.kept.push({ prepared, reason: facts.message }); continue; }
+      if (!facts.reviewer || settledRecord(prepared, facts.hash, index)) continue;
+      const checkoutGone = !fs.existsSync(facts.checkout);
       if (!checkoutGone && !completedFor.has(prepared)) continue; // a retirement not completed keeps its checkout
-      if (!checkoutGone && !packetEnded(packet)) { result.kept.push({ checkout, reason: 'pull_request_not_ended' }); continue; }
+      if (!checkoutGone && !facts.ended) { result.kept.push({ checkout: facts.checkout, reason: 'pull_request_not_ended' }); continue; }
       if (!dry && wrote >= limit) { result.more = true; continue; } // the next call carries on
+      const saved = jsonFile(prepared, true), packet = saved.value;
+      if (!isReviewerPacket(packet, state)) continue; // changed since the index saw it
+      const checkout = packet.checkout.path, inventory = Array.isArray(packet.tasks?.files) ? packet.tasks.files : [];
       if (!dry && fs.existsSync(settledPath(prepared))) fs.unlinkSync(settledPath(prepared)); // no longer whole: settle again
       const copyDir = `${prepared.slice(0, -'.json'.length)}.files`;
       const copied = [], removed = [], plan = [];
@@ -1424,6 +1529,7 @@ export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => ne
   // one directory fsync for the call, not one per record
   if (wrote > 0) fsyncDirectory(directory);
   return result;
+  } finally { if (!shared) index.save(); }
 }
 
 // The checkouts a retained prepared packet cites: its checkout, its
@@ -1447,9 +1553,9 @@ export function settleCompleted(state, { cap = SETTLED_FILES_CAP, now = () => ne
 export const MAX_PACKETS = 50000;
 const MAX_ENTRIES = 1000000;
 const isPacketName = filename => filename.endsWith('.json') && !/\.(retired|exit|settled)\.json$/.test(filename);
-export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
+export function preservedScan(state, { maxPackets = MAX_PACKETS, index: shared = null, readOnly = false, racyMs } = {}) {
   const cited = new Set();
-  let reason = null;
+  let reason = null, index = shared;
   try {
     requireProof(path.isAbsolute(state), 'invalid_preservation_lookup');
     const directory = path.join(state, 'retirements');
@@ -1464,6 +1570,7 @@ export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
     requireProof(files.length <= MAX_ENTRIES, 'preservation_lookup_too_large');
     const packets = files.filter(isPacketName);
     requireProof(packets.length <= maxPackets, 'preservation_lookup_too_large');
+    index ??= new CiteIndex(directory, state, { readOnly, racyMs });
     // the retirements that completed (their packet may stop citing its checkout once settled)
     const completed = new Set();
     for (const filename of files) {
@@ -1474,23 +1581,25 @@ export function preservedScan(state, { maxPackets = MAX_PACKETS } = {}) {
       } catch { /* not a completion */ }
     }
     for (const filename of packets) {
-      let saved;
-      try { saved = jsonFile(path.join(directory, filename), true); } catch (error) {
+      let facts;
+      try { facts = packetFacts(directory, filename, state, index); } catch (error) {
         // a packet mid-rewrite could be one of ours: it was not read, so the scan is not whole
         if (error instanceof Refusal && error.message === 'evidence_changed_during_read') throw error;
         if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours (wrong mode, too large, not JSON)
         throw error; // a read that failed
       }
-      const packet = saved.value;
-      if (packet === null || typeof packet !== 'object') continue; // read in full, and no packet of ours
-      if (isReviewerPacket(packet, state)) {
+      if (facts.skip) continue; // read in full, and no packet of ours (not JSON, or JSON that is no object)
+      if (facts.reviewer) {
         const full = path.join(directory, filename);
-        const record = settledRecord(full, saved.hash);
+        const record = settledRecord(full, facts.hash, index);
         if (record && (completed.has(full) || record.checkoutGone === true)) continue;
-        cited.add(packet.checkout.path);
+        cited.add(facts.checkout);
       }
     }
   } catch (error) { reason = error?.message || error?.code || 'unreadable'; }
+  // what was not looked at this time (packets and copies that are gone) leaves the index - only
+  // after a whole scan, which looked at everything
+  if (index && !shared) index.save({ prune: reason === null });
   return { cited, complete: reason === null, reason };
 }
 // What it found, whether or not it was whole (the library's view; gc asks preservedScan).
@@ -1502,10 +1611,15 @@ export function preservedCheckouts(state) {
 // would settle is not cited (the real run will have settled it). The answer is the scan's:
 // {cited, complete, reason} - a folder the pass could not read in full is `complete: false`
 // (the settle wrote nothing: it refuses the same folders), and gc keeps every checkout.
-export function lookupScan(state, dry = false) {
+export function lookupScan(state, dry = false, { racyMs } = {}) {
+  // one index for the whole lookup: the settle pass and the scan read it (and the packets it
+  // cannot vouch for) once between them
+  let index = null;
+  try { if (path.isAbsolute(state) && fs.lstatSync(path.join(state, 'retirements')).isDirectory()) index = new CiteIndex(path.join(state, 'retirements'), state, { readOnly: dry, racyMs }); } catch { /* the scan says why */ }
   let would = [];
-  try { would = settleCompleted(state, { dry }).settled.map(x => x.checkout); } catch { /* settling is best effort */ }
-  const scan = preservedScan(state);
+  try { would = settleCompleted(state, { dry, index, racyMs }).settled.map(x => x.checkout); } catch { /* settling is best effort */ }
+  const scan = preservedScan(state, { index, racyMs });
+  if (index) index.save({ prune: scan.complete });
   if (dry) for (const c of would) scan.cited.delete(c);
   return scan;
 }

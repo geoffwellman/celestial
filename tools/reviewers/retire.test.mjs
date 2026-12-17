@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseNative as parseNativeAtLeaf, emptyComposer, preservedCheckouts, validateNativeResponse, validateExitCommitment, validateArchivedRole, archivedInstructionsPreserved, validatedProcessEvidence, sessionTopology, selectedRound, retirementBasis, verdictTime, githubBinary, githubEnv, artifacts, preservedScan, settleCompleted, settleStats, SETTLE_PER_CALL, lookupCited, lookupScan, MAX_PACKETS } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
@@ -1105,7 +1105,7 @@ test('a folder gc cannot read in full keeps every checkout, and says so', () => 
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('5,000 settled packets (about 25,000 entries) are read in full, correctly and quickly', () => {
+test('5,000 TINY settled packets (about 25,000 entries) are listed and read correctly (a count check: real packets are big - see the real-sized tests)', () => {
   const f = packetFolder(5000, { entriesPerPacket: 5, standing: false });
   try {
     const t0 = Date.now();
@@ -1115,6 +1115,127 @@ test('5,000 settled packets (about 25,000 entries) are read in full, correctly a
     assert.equal(scan.complete, true);
     assert.equal(scan.cited.size, 5000);
     assert.ok(ms < 20000, `took ${ms} ms`);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// THE LOOKUP'S COST MUST NOT GROW WITH PACKET BYTES. Live packets are hundreds of KiB each
+// (503 of them were 286 MiB; max 1.8 MiB), and every Fresh veto and every reviewer drop pays
+// for a lookup. These fixtures are REAL-SIZED: a packet is `kib` KiB of incompressible notes.
+// What is read is counted at fs.readFileSync (every read of retire.mjs goes through it).
+function bigPacketFolder(n, kib, extra = {}) {
+  const f = packetFolder(n);
+  for (let i = 0; i < n; i++) {
+    const file = path.join(f.directory, `widget-review-${i}-x.json`);
+    const packet = JSON.parse(fs.readFileSync(file, 'utf8'));
+    packet.notes = randomBytes(kib * 512).toString('hex'); // kib KiB of hex
+    fs.writeFileSync(file, JSON.stringify(packet), { mode: 0o600 });
+  }
+  return f;
+}
+function counting(fn) {
+  const real = fs.readFileSync;
+  const seen = { files: 0, bytes: 0 };
+  fs.readFileSync = (...args) => { const out = real(...args); seen.files++; seen.bytes += out.length; return out; };
+  try { return { result: fn(), ...seen }; } finally { fs.readFileSync = real; }
+}
+const folderBytes = directory => fs.readdirSync(directory).filter(n => n.endsWith('.json')).reduce((t, n) => t + fs.statSync(path.join(directory, n)).size, 0);
+
+test('a lookup with nothing changed reads no packet again, however big the packets are', () => {
+  const f = bigPacketFolder(60, 300);
+  try {
+    const total = folderBytes(f.directory);
+    assert.ok(total > 15 * 1024 * 1024, `fixture is real-sized (${total} bytes)`);
+    // racyMs 0: the packets were just written; the 2 s rule is tested below
+    const first = counting(() => lookupScan(f.state, false, { racyMs: 0 }));
+    assert.ok(first.bytes >= total, 'a first lookup has to read every packet');
+    assert.equal(first.result.cited.size, 60);
+    assert.equal(first.result.complete, true);
+    const t0 = process.hrtime.bigint();
+    const again = counting(() => lookupScan(f.state, false, { racyMs: 0 }));
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    console.log(`# 60 packets, ${(total / 1048576).toFixed(1)} MiB: first read ${(first.bytes / 1048576).toFixed(1)} MiB; unchanged lookup read ${again.bytes} bytes in ${again.files} files, ${ms.toFixed(0)} ms`);
+    assert.deepEqual([...again.result.cited].sort(), [...first.result.cited].sort());
+    assert.equal(again.result.complete, true);
+    assert.ok(again.bytes < 256 * 1024, `an unchanged lookup read ${again.bytes} bytes`);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('what the cache cannot vouch for is read in full: a changed packet, a forged or broken cache, a fresh file', () => {
+  const f = bigPacketFolder(8, 200);
+  try {
+    const opts = { racyMs: 0 };
+    lookupScan(f.state, false, opts);
+    const victim = path.join(f.directory, 'widget-review-3-x.json');
+    const was = JSON.parse(fs.readFileSync(victim, 'utf8'));
+    // a packet rewritten IN PLACE to a path of the same length, its mtime put back: only the
+    // size and mtime are as before - the change time (and so the stamp) is not
+    const old = fs.statSync(victim);
+    const moved = { ...was, checkout: was.checkout.path.replace('widget-pr-3', 'widget-pr-X') };
+    moved.checkout = { path: moved.checkout }; moved.identity = { ...was.identity, cwd: moved.checkout.path }; moved.artifacts = { cwd: moved.checkout.path };
+    fs.mkdirSync(moved.checkout.path); // standing: a packet of a checkout that is gone is settled as gone
+    const body = JSON.stringify(moved);
+    assert.equal(body.length, JSON.stringify(was).length, 'same size');
+    fs.writeFileSync(victim, body);
+    fs.utimesSync(victim, old.atime, old.mtime);
+    const scan = lookupScan(f.state, false, opts);
+    assert.ok(scan.cited.has(moved.checkout.path), 'the rewritten packet is read again');
+    assert.ok(!scan.cited.has(was.checkout.path));
+    // a cache that is garbage, or says what it was not asked: ignored, everything read in full
+    const index = fs.readdirSync(f.directory).filter(n => n.startsWith('.'));
+    assert.equal(index.length, 1, `one cache file: ${index}`);
+    fs.writeFileSync(path.join(f.directory, index[0]), '{"not": a cache', { mode: 0o600 });
+    const broken = counting(() => lookupScan(f.state, false, opts));
+    assert.equal(broken.result.cited.size, 8);
+    assert.ok(broken.bytes >= folderBytes(f.directory), 'a broken cache means a full read');
+    // ... and the cache is whole again afterwards
+    assert.ok(counting(() => lookupScan(f.state, false, opts)).bytes < 256 * 1024);
+    // a cache that claims a packet is something else under a stamp that does not match
+    const forged = JSON.parse(fs.readFileSync(path.join(f.directory, index[0]), 'utf8'));
+    for (const e of Object.values(forged.entries)) { e.reviewer = false; e.checkout = null; e.stamp = e.stamp.replace(/:\d+:\d+:\d+$/, ':1:1:1'); }
+    fs.writeFileSync(path.join(f.directory, index[0]), JSON.stringify(forged), { mode: 0o600 });
+    assert.equal(lookupScan(f.state, false, opts).cited.size, 8, 'a stamp that does not match is not believed');
+    // a packet that was fresh (changed within racyMs) when it was last read is read again
+    const racy = counting(() => lookupScan(f.state, false, { racyMs: 3600 * 1000 }));
+    assert.ok(racy.bytes >= folderBytes(f.directory), 'files younger than the window are not trusted from the cache');
+    // a lookup that is dry writes nothing (not even its cache)
+    fs.rmSync(path.join(f.directory, index[0]));
+    lookupScan(f.state, true, opts);
+    assert.ok(!fs.existsSync(path.join(f.directory, index[0])), 'a dry run writes no cache');
+    // a removed packet leaves the cache; a new one is read
+    fs.rmSync(victim);
+    fs.copyFileSync(path.join(f.directory, 'widget-review-1-x.json'), path.join(f.directory, 'widget-review-new-x.json'));
+    lookupScan(f.state, false, opts);
+    const kept = JSON.parse(fs.readFileSync(path.join(f.directory, index[0]), 'utf8')).entries;
+    assert.ok(!kept['widget-review-3-x.json'] && kept['widget-review-new-x.json']);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a dry lookup reads the index too, and a second lookup is as cheap as the first was dear', () => {
+  const f = bigPacketFolder(20, 200);
+  try {
+    const opts = { racyMs: 0 };
+    lookupScan(f.state, false, opts);
+    const again = counting(() => lookupScan(f.state, false, opts));
+    assert.ok(again.bytes < 256 * 1024, `read ${again.bytes} bytes`);
+    // a dry run reads the cache too
+    assert.ok(counting(() => lookupScan(f.state, true, opts)).bytes < 256 * 1024);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('the CLI is the same: a second lookup, in a new process, reads (almost) nothing', () => {
+  const f = bigPacketFolder(30, 300);
+  const probe = path.join(f.root, 'count-reads.mjs');
+  fs.writeFileSync(probe, "import fs from 'node:fs'; const real = fs.readFileSync; let n = 0; fs.readFileSync = (...a) => { const o = real(...a); n += o.length; return o; }; process.on('exit', () => process.stderr.write(`READ ${n}\\n`));\n");
+  const run = () => {
+    const r = spawnSync(process.execPath, ['--import', probe, new URL('./retire.mjs', import.meta.url).pathname, '--checkouts-preserved', f.state], { encoding: 'utf8', env: { ...process.env, CEL_RETIRE_RACY_MS: '0' } });
+    return { cited: JSON.parse(r.stdout), bytes: Number(/READ (\d+)/.exec(r.stderr)[1]) };
+  };
+  try {
+    const first = run(), second = run();
+    assert.equal(first.cited.length, 30);
+    assert.deepEqual(second.cited.sort(), first.cited.sort());
+    assert.ok(first.bytes > 8 * 1024 * 1024);
+    assert.ok(second.bytes < 256 * 1024, `the second process read ${second.bytes} bytes`);
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
@@ -1139,6 +1260,33 @@ function settleFixture(edit = {}) {
   const retire = () => fs.writeFileSync(path.join(directory, 'widget-review-abc.retired.json'), JSON.stringify({ version: 1, stage: 'retired', prepared, processesExited: true, artifactsPreserved: true }), { mode: 0o600 });
   return { root, state, directory, checkout, files, prepared, retire };
 }
+
+test('a settled packet\'s big task copies are not hashed again while their stamps stand, and a tampered one is', () => {
+  const body = randomBytes(3 * 1024 * 1024);
+  const f = settleFixture();
+  try {
+    const big = f.files[0].path;
+    fs.writeFileSync(big, body, { mode: 0o600 });
+    const packet = JSON.parse(fs.readFileSync(f.prepared, 'utf8'));
+    packet.tasks.files[0] = { path: big, hash: hashOf(body), size: body.length };
+    fs.writeFileSync(f.prepared, JSON.stringify(packet), { mode: 0o600 });
+    f.retire();
+    const opts = { racyMs: 0 };
+    assert.deepEqual(lookupScan(f.state, false, opts).cited.size, 0, 'settled in the lookup');
+    lookupScan(f.state, false, opts);
+    const again = counting(() => lookupScan(f.state, false, opts));
+    assert.equal(again.result.cited.size, 0);
+    assert.ok(again.bytes < 64 * 1024, `read ${again.bytes} bytes`);
+    // the copy rewritten in place, same size, mtime put back: not believed
+    const record = JSON.parse(fs.readFileSync(f.prepared.replace(/\.json$/, '.settled.json'), 'utf8'));
+    const copy = path.join(f.prepared.replace(/\.json$/, '.files'), record.copied.find(c => c.size === body.length).copy);
+    const old = fs.statSync(copy);
+    const flipped = Buffer.from(body); flipped[7] ^= 1;
+    fs.writeFileSync(copy, flipped);
+    fs.utimesSync(copy, old.atime, old.mtime);
+    assert.deepEqual([...preservedScan(f.state, opts).cited], [f.checkout], 'a tampered copy cites the checkout again');
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
 
 test('a completed retirement of an ended PR copies its task files and stops citing the checkout', () => {
   const f = settleFixture();
