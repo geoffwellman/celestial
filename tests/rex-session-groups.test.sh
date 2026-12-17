@@ -839,3 +839,128 @@ test_steward_tick_does_not_scan_sessions_for_an_unplaced_receipt_whose_session_i
     || { echo 'the block left the named list'; _sg_down; return 1; }
   _sg_down
 }
+
+# A RECEIPT WHOSE PID IS GONE WHILE REX'S TERMINAL STILL RUNS THE AGENT (b158):
+# the recorded pid is a process that has exited, and the live runtime is still
+# the program in the block Rex reports for the receipt.
+_sg_stale_pid() { # <name>: the runtime must have started (its proof is its launch environment) before the pid goes stale
+  local f="$CEL_REX_STATE/$1.json" dead tmp i
+  for ((i = 0; i < 100; i++)); do _rex_receipt_runtime "$f" >/dev/null 2>&1 && break; sleep 0.1; done
+  _rex_receipt_runtime "$f" >/dev/null 2>&1 || return 1
+  sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
+  tmp="$(mktemp "$CEL_REX_STATE/.stale.XXXXXX")" || return 1
+  jq --argjson p "$dead" '.pid = $p' "$f" > "$tmp" && mv -f -- "$tmp" "$f"
+}
+# THE LAUNCH SCRIPT STOPPED BEFORE ITS RUNTIME (the b158 flake under CI load). The
+# launch script writes its pid, then waits for its receipt and only then exec's its
+# runtime, the first moment it carries the launch's environment. Here the test stops
+# that script as it publishes its pid, so the receipt is published while the script
+# has no runtime yet. _sg_continue lets it go on.
+_sg_stop_at_pid_file() { # <name>: the stopped pid is kept in $RT/<name>.stopped
+  local pidf="$CEL_REX_STATE/$1.json.pid" k
+  ( for ((k = 0; k < 1000; k++)); do [ -s "$pidf" ] && break; sleep 0.01; done
+    [ -s "$pidf" ] || exit 0
+    p="$(cat "$pidf")"; printf '%s' "$p" > "$RT/$1.stopped"; kill -STOP "$p" ) &
+}
+_sg_continue() { # <name>
+  local p; p="$(cat "$RT/$1.stopped" 2>/dev/null)" || return 0
+  [ -z "$p" ] || kill -CONT "$p" 2>/dev/null || true
+}
+
+# b158 a1. An orchestrator whose receipt pid is gone, while Rex still lists its
+# session and its runtime runs in the terminal, is live: a second orchestrator
+# for its product is refused as for any live agent, and nothing is opened.
+test_rex_orchestrator_with_a_stale_receipt_pid_is_live_so_a_second_is_refused() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local host out rc=0 before
+  host="$(_sg_field widget-orch .rex_session)"
+  _sg_stale_pid widget-orch
+  before="$(wc -l < "$FAKE_REX_DIR/calls")"
+  out="$(cd "$WS" && cmd_run orchestrator --product widget --session-backend rex 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a second orchestrator started beside a live one: $out"; _sg_down; return 1; }
+  assert_contains "$out" "already" || { echo "refusal does not say the agent is live: $out"; _sg_down; return 1; }
+  ! tail -n +"$((before + 1))" "$FAKE_REX_DIR/calls" | grep -qE '^(new |window new |split )' \
+    || { echo 'a launch was made beside the live orchestrator'; _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  _sg_down
+}
+
+# b158 a2. A steward tick corrects a stale receipt pid to the runtime Rex shows in
+# the receipt's own terminal, so the receipt and every later check see that process.
+test_rex_stale_receipt_pid_is_corrected_from_the_live_terminal_on_the_steward_tick() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local f="$CEL_REX_STATE/widget-orch.json" live
+  live="$(jq -r .pid "$f")"
+  _sg_stale_pid widget-orch
+  _rex_live "$f" && { echo 'fixture: the receipt is still live'; _sg_down; return 1; }
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  assert_eq "$(jq -r .pid "$f")" "$live" || { echo "receipt pid was not corrected to $live"; _sg_down; return 1; }
+  _rex_live "$f" || { echo 'the corrected receipt is not live'; _sg_down; return 1; }
+  cel_agent_list | jq -e '.result.agents[] | select(.name == "widget-orch")' >/dev/null \
+    || { echo 'the inventory does not list the corrected agent'; _sg_down; return 1; }
+  _sg_down
+}
+# THE PRE-EXEC WINDOW (b158 flake under CI load): a steward tick that runs while the
+# launch script has published its receipt but has not exec'd its runtime finds no
+# runtime to prove, so it corrects nothing; once the runtime has started, the same
+# tick corrects the pid to it. The test stops the launch script to hold the window.
+test_rex_steward_tick_corrects_a_stale_pid_only_once_the_launch_has_started_its_runtime() {
+  _sg_setup
+  _sg_stop_at_pid_file widget-orch
+  _sg_host || { _sg_down; return 1; }
+  local i f="$CEL_REX_STATE/widget-orch.json" live dead tmp
+  for ((i = 0; i < 50; i++)); do [ -s "$RT/widget-orch.stopped" ] && break; sleep 0.05; done
+  [ -s "$RT/widget-orch.stopped" ] || { echo 'fixture: the launch script was not stopped'; _sg_continue widget-orch; _sg_down; return 1; }
+  live="$(jq -r .pid "$f")"
+  sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
+  tmp="$(mktemp "$CEL_REX_STATE/.stale.XXXXXX")"
+  jq --argjson p "$dead" '.pid = $p' "$f" > "$tmp" && mv -f -- "$tmp" "$f"
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  assert_eq "$(jq -r .pid "$f")" "$dead" || { echo 'a pid was corrected before its launch had a runtime'; _sg_continue widget-orch; _sg_down; return 1; }
+  _sg_continue widget-orch
+  for ((i = 0; i < 100; i++)); do _rex_receipt_runtime "$f" >/dev/null 2>&1 && break; sleep 0.1; done
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  assert_eq "$(jq -r .pid "$f")" "$live" || { echo "the pid was not corrected to the runtime $live"; _sg_down; return 1; }
+  _sg_down
+}
+
+# A terminal Rex restored after a restart holds only the idle login shell: the
+# agent in it is dead, so its stale receipt does not make it live and a relaunch
+# comes back into that terminal as before.
+test_rex_stale_receipt_over_a_restored_idle_shell_is_not_live() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local f="$CEL_REX_STATE/widget-orch.json" B
+  B="$(_sg_field widget-orch .rex_block)"
+  _sg_stale_pid widget-orch
+  # Rex restored the terminal with its login shell: the same process, named as the shell.
+  jq --arg b "$B" '.shells[$b] = true' "$FAKE_REX_DIR/state.json" > "$RT/s" && cp "$RT/s" "$FAKE_REX_DIR/state.json"
+  export CEL_REX_LOGIN_SHELL=sleep FAKE_REX_SHELL=sleep
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  unset CEL_REX_LOGIN_SHELL FAKE_REX_SHELL
+  _rex_live "$f" && { echo 'an idle restored shell made a dead agent live'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A LAUNCH WHOSE RECEIPT IS ABSENT OR UNREADABLE PRINTS NO jq ERROR (b158): the
+# admission reads the receipt's pid through jq, and a missing or corrupt receipt is
+# a normal state, not a diagnostic. A new name opens normally; a corrupt receipt is
+# refused with its own message.
+test_rex_launch_with_no_receipt_or_a_corrupt_one_prints_no_jq_error() {
+  _sg_setup
+  local out rc=0
+  out="$( ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "first launch failed: $out"; _sg_down; return 1; }
+  grep -q 'jq:' <<<"$out" && { echo "a first launch printed a jq error: $out"; _sg_down; return 1; }
+  _sg_down
+
+  _sg_setup
+  printf '{broken' > "$CEL_REX_STATE/widget-orch.json"
+  out="$( ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) 2>&1 )" || true
+  grep -q 'jq:' <<<"$out" && { echo "a corrupt receipt printed a jq error: $out"; _sg_down; return 1; }
+  grep -q 'unreadable Rex receipt' <<<"$out" || { echo "a corrupt receipt was not refused by name: $out"; _sg_down; return 1; }
+  _sg_down
+}

@@ -153,6 +153,29 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
                     .clear(&ws, &key, &format!("{want} is back on the roster"), "root");
                 continue;
             }
+            // A SANDBOXED ORCHESTRATOR IS THE PRODUCT'S, NOT A MISSING ONE (b153): while
+            // cel sandbox says its sandbox is running, or stopped and resumable by mail,
+            // no host orchestrator is started beside it. Gone for good (destroyed, the
+            // owner's stop, past its end of life, its maximum lifetime) it starts on the
+            // host, and says why; sandboxes that cannot be read are no evidence either way.
+            let sandbox = t.ask(&["sandbox_orchestrator_present", &want, &ws])?;
+            let sandbox_why = sandbox.out.trim().to_string();
+            match sandbox.status {
+                0 => {
+                    t.inbox.clear(
+                        &ws,
+                        &key,
+                        &format!("{want} runs in a sandbox ({sandbox_why})"),
+                        "root",
+                    );
+                    continue;
+                }
+                1 => {}
+                _ => {
+                    warn(&format!("{want} for {ws}/{p}: its sandboxes cannot be read (cel sandbox list) - no orchestrator is started until they can"));
+                    continue;
+                }
+            }
             // A DEATH LEFT DOWN FOR A PERSON STAYS DOWN (steps/dead.rs): its
             // second death inside an hour, or a restart that failed. Root
             // has the item and the line; starting it here every half hour
@@ -167,7 +190,13 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
                 continue;
             }
             if t.ok(&["_steward_launch_orch", &p, &ws])? {
-                ok(&format!("started {want} - {ws}/{p} resolves orchestrator: auto (via {src}) and had no live pane (retried at most every 30m)"));
+                // Its sandbox is gone for good, or the owner stopped it: the host one is the only one left.
+                let why = if sandbox_why.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {sandbox_why}, so the host starts it")
+                };
+                ok(&format!("started {want} - {ws}/{p} resolves orchestrator: auto (via {src}) and had no live pane{why} (retried at most every 30m)"));
                 t.inbox
                     .clear(&ws, &key, &format!("{want} was started again"), "root");
                 continue;
