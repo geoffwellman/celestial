@@ -312,3 +312,52 @@ test_every_key_the_code_reads_is_a_row_or_is_named_as_legacy_or_unused() {
   done
   [ -z "${missing// /}" ] || { echo "docs/settings.md lists these as live, the registry lacks them:$missing"; return 1; }
 }
+
+# THE INVENTORY ITSELF (docs/settings-inventory.md, sections 1-5): every key it lists is a row of the registry, a
+# legacy name a row reads, a name the unused list says nothing reads, or is named in `covers` - as part of a row that
+# holds its whole block (profiles.*, steps[].*, services[].*) or read-only with its reason (a host file). Rust readers
+# are in the inventory too, which the cel_config_get scan above cannot see.
+test_every_key_in_the_inventory_sections_1_to_5_is_a_row_or_named_with_its_reason() {
+  python3 - "$CEL_ROOT" <<'PY' || return 1
+import json, re, sys
+root = sys.argv[1]
+reg = json.load(open(root + "/lib/settings-registry.json"))
+norm = lambda k: k.replace("[]", "")
+rows = {norm(r["k"]) for r in reg["keys"]} | {norm(r["alt"]) for r in reg["keys"] if r.get("alt")}
+unused = {norm(u["k"]) for u in reg["unused"]}
+covers = reg["covers"]
+text = open(root + "/docs/settings-inventory.md").read()
+body = text[text.index("\n## 1."):text.index("\n## 6.")]
+keys = []
+for line in body.splitlines():
+    m = re.match(r"^\| `([^`]+)`", line)
+    if m:
+        keys.append(m.group(1))
+assert len(keys) > 150, f"the inventory parse found only {len(keys)} keys"
+missing = []
+for k in keys:
+    if norm(k) in rows or norm(k) in unused:
+        continue
+    c = covers.get(k)
+    if c is None:
+        missing.append(k)
+    elif "row" in c and norm(c["row"]) not in rows:
+        missing.append(f"{k} (covered by {c['row']}, which is not a row)")
+    elif "readonly" in c and len(c["readonly"]) < 10:
+        missing.append(f"{k} (read-only with no reason)")
+if missing:
+    print("in the inventory, not a row or named:", *missing, sep="\n  ")
+    sys.exit(1)
+print(len(keys), "inventory keys, all covered")
+PY
+}
+
+test_the_two_keys_the_lead_named_are_rows() {
+  _st_fixture
+  local feed; feed="$(_st list --json)"
+  assert_eq "$(jq -r '.keys[] | select(.key == "memory.restart") | "\(.how) \(.default)"' <<<"$feed")" "cel true" || return 1
+  assert_eq "$(jq -r '[.keys[] | select(.key == "repos[].review.extra")] | length' <<<"$feed")" 1 || return 1
+  _st set memory.restart false --check --json >/dev/null || return 1
+  _st set memory.restart off --check --json >/dev/null && { echo "off is not a bool the setter writes"; return 1; }
+  return 0
+}

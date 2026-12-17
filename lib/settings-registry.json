@@ -702,14 +702,14 @@
    "scope": "workspace",
    "page": "Landing",
    "label": "Who lands PRs",
-   "help": "self lets agents land approved, green PRs. people leaves it to you.",
+   "help": "self lets the product agent land approved, green PRs. Anything else leaves landing to people.",
    "type": "enum",
-   "def": null,
+   "def": "humans-only",
    "file": "ws",
    "hand": "workspace.yaml",
    "opts": [
     "self",
-    "people"
+    "humans-only"
    ],
    "by": "ws_policy (lib/workspace.sh), cel pr land",
    "eff": "next land"
@@ -721,7 +721,7 @@
    "label": "New PRs open as",
    "help": "draft or ready.",
    "type": "enum",
-   "def": "ready",
+   "def": "draft",
    "file": "ws",
    "hand": "workspace.yaml",
    "opts": [
@@ -770,7 +770,7 @@
    "opts": [
     "auto",
     "manual",
-    "off"
+    "none"
    ],
    "by": "ws_orchestrator_modes (lib/workspace.sh)",
    "eff": "next steward tick"
@@ -1406,6 +1406,562 @@
    "hand": "its file",
    "by": "lib/gateway.sh",
    "eff": "next call"
+  },
+  {
+   "k": "agent_memory.max_mb",
+   "scope": "box",
+   "page": "Memory & safety",
+   "label": "Memory limit for one agent",
+   "help": "MB. Empty means a share of the box memory.",
+   "type": "int",
+   "def": null,
+   "by": "_rex_agent_memory (lib/rex.sh)",
+   "eff": "next agent start",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "agent_memory.slice_high_mb",
+   "scope": "box",
+   "page": "Memory & safety",
+   "label": "Soft limit for all agents together",
+   "help": "MB.",
+   "type": "int",
+   "def": null,
+   "by": "_rex_agent_memory (lib/rex.sh)",
+   "eff": "next agent start",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "agent_memory.slice_max_mb",
+   "scope": "box",
+   "page": "Memory & safety",
+   "label": "Hard limit for all agents together",
+   "help": "MB.",
+   "type": "int",
+   "def": null,
+   "by": "_rex_agent_memory (lib/rex.sh)",
+   "eff": "next agent start",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "agent_memory.swap_max_mb",
+   "scope": "box",
+   "page": "Memory & safety",
+   "label": "Swap limit for one agent",
+   "help": "MB.",
+   "type": "int",
+   "def": null,
+   "by": "_rex_agent_memory (lib/rex.sh)",
+   "eff": "next agent start",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "box.offload_available_mb",
+   "scope": "box",
+   "page": "Sandboxes & hosts",
+   "label": "Free memory an offload needs",
+   "help": "MB. Env CEL_BOX_OFFLOAD_AVAIL_MB wins.",
+   "type": "int",
+   "def": 4096,
+   "by": "lib/offload.sh",
+   "eff": "per call",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "serve.pressure_idle_hours",
+   "scope": "box",
+   "page": "Sandboxes & hosts",
+   "label": "Stop idle previews after, under memory pressure",
+   "help": "Hours. Shorter than the usual idle window.",
+   "type": "int",
+   "def": 1,
+   "by": "servers step (rust/crates/cel-steward)",
+   "eff": "next steward tick",
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "memory.restart",
+   "scope": "box",
+   "page": "Memory & safety",
+   "label": "Restart bloated agents",
+   "help": "On by default. false, no, off or 0 switches the step off.",
+   "type": "bool",
+   "def": true,
+   "by": "mem_restart step (rust/crates/cel-steward/src/steps/mem_restart.rs)",
+   "eff": "next steward tick",
+   "file": "box"
+  },
+  {
+   "k": "talk.usd_per_minute",
+   "scope": "box",
+   "page": "Voice (Talk)",
+   "label": "Rate counted per talk minute",
+   "help": "Dollars, 0 to 100. Empty means the provider's own rate.",
+   "type": "num",
+   "def": null,
+   "by": "tools/dash/talk.mjs",
+   "eff": "next talk ask",
+   "file": "box",
+   "min": 0,
+   "max": 100,
+   "unit": "USD"
+  },
+  {
+   "k": "core.runtime",
+   "scope": "box",
+   "page": "Core agent",
+   "label": "Runtime",
+   "help": "The agent program core runs on.",
+   "type": "text",
+   "def": null,
+   "by": "_run_core_default (lib/run.sh)",
+   "eff": "restart core",
+   "restart": true,
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "core.model",
+   "scope": "box",
+   "page": "Core agent",
+   "label": "Model",
+   "help": "The model core runs on.",
+   "type": "text",
+   "def": null,
+   "by": "_run_core_default (lib/run.sh)",
+   "eff": "restart core",
+   "restart": true,
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "core.thinking",
+   "scope": "box",
+   "page": "Core agent",
+   "label": "Thinking level",
+   "help": "How much core thinks.",
+   "type": "text",
+   "def": null,
+   "by": "_run_core_default (lib/run.sh)",
+   "eff": "restart core",
+   "restart": true,
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "core.via",
+   "scope": "box",
+   "page": "Core agent",
+   "label": "Route",
+   "help": "How core reaches models.",
+   "type": "text",
+   "def": null,
+   "by": "_run_core_default (lib/run.sh)",
+   "eff": "restart core",
+   "restart": true,
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "core.overflow",
+   "scope": "box",
+   "page": "Core agent",
+   "label": "Overflow pool",
+   "help": "The pool core may overflow to.",
+   "type": "text",
+   "def": null,
+   "by": "_run_core_default (lib/run.sh)",
+   "eff": "restart core",
+   "restart": true,
+   "file": "box",
+   "hand": "box config"
+  },
+  {
+   "k": "name",
+   "scope": "workspace",
+   "page": "Identity",
+   "label": "Workspace name",
+   "help": "The name other settings and cel use for it.",
+   "type": "text",
+   "def": null,
+   "by": "ws_name (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "kind",
+   "scope": "workspace",
+   "page": "Identity",
+   "label": "Kind",
+   "help": "personal or work. Used to pick a pool and by doctor.",
+   "type": "text",
+   "def": null,
+   "by": "ws_kind (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "org",
+   "scope": "workspace",
+   "page": "Identity",
+   "label": "Organisation",
+   "help": "The forge organisation.",
+   "type": "text",
+   "def": null,
+   "by": "ws_org (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "policy.pr",
+   "scope": "workspace",
+   "page": "Landing",
+   "label": "PRs required",
+   "help": "required or none. A repo's own setting wins.",
+   "type": "enum",
+   "def": "required",
+   "opts": [
+    "required",
+    "none"
+   ],
+   "by": "ws_repo_pr (lib/workspace.sh)",
+   "eff": "per PR",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "thinking",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Default thinking level",
+   "help": "Any launch in this workspace without its own.",
+   "type": "text",
+   "def": "high",
+   "by": "lib/profiles.sh",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "runtime.orchestrator",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Runtime for product agents",
+   "help": "The agent program product agents run on.",
+   "type": "text",
+   "def": "claude",
+   "by": "ws_runtime (lib/workspace.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "skill_sets",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Skill sets",
+   "help": "Vendored skill sets linked into this workspace's agents.",
+   "type": "list",
+   "def": null,
+   "by": "ws_link_vendored_skills (lib/workspace.sh)",
+   "eff": "next sync or launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "sandbox.providers",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Sandbox providers",
+   "help": "Limits sandboxes to these providers.",
+   "type": "list",
+   "def": null,
+   "by": "ws_sandbox_allows (lib/workspace.sh)",
+   "eff": "next sandbox",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "review.pool",
+   "scope": "workspace",
+   "page": "Review",
+   "label": "Reviewer pool",
+   "help": "The pool reviewers bill to once pools apply.",
+   "type": "text",
+   "def": null,
+   "by": "lib/run.sh, lib/gateway.sh",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "review.overflow",
+   "scope": "workspace",
+   "page": "Review",
+   "label": "Reviewer overflow pool",
+   "help": "The pool reviewers may overflow to.",
+   "type": "text",
+   "def": null,
+   "by": "lib/run.sh, lib/gateway.sh",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "review.thinking",
+   "scope": "workspace",
+   "page": "Review",
+   "label": "Reviewer thinking level",
+   "help": "Empty follows the workspace level.",
+   "type": "text",
+   "def": null,
+   "by": "lib/run.sh",
+   "eff": "next reviewer",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "backlog.archive_after_days",
+   "scope": "workspace",
+   "page": "Backlog",
+   "label": "Archive done items after (workspace default)",
+   "help": "Days. A product's own setting wins.",
+   "type": "int",
+   "def": 7,
+   "by": "lib/backlog.sh",
+   "eff": "next archive",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "backlog.backend",
+   "scope": "workspace",
+   "page": "Backlog",
+   "label": "Backlog backend",
+   "help": "file is the only backend.",
+   "type": "text",
+   "def": "file",
+   "by": "lib/backlog.sh",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "tickets.system",
+   "scope": "workspace",
+   "page": "Tickets",
+   "label": "Ticket system",
+   "help": "Which tracker the workspace uses, if any.",
+   "type": "text",
+   "def": null,
+   "by": "ws_ticket (lib/workspace.sh)",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "tickets.adhoc",
+   "scope": "workspace",
+   "page": "Tickets",
+   "label": "Ad-hoc ticket prefix",
+   "help": "The prefix for work with no ticket.",
+   "type": "text",
+   "def": null,
+   "by": "ws_ticket (lib/workspace.sh)",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "tickets.trigger_state",
+   "scope": "workspace",
+   "page": "Tickets",
+   "label": "Ticket state that starts work",
+   "help": "",
+   "type": "text",
+   "def": null,
+   "by": "ws_ticket (lib/workspace.sh)",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "recurring",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Recurring work",
+   "help": "Jobs the steward starts on a schedule.",
+   "type": "struct",
+   "def": null,
+   "by": "lib/steward.sh",
+   "eff": "next steward tick",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "products[].backlog.backend",
+   "scope": "product",
+   "page": "Backlog",
+   "label": "Backlog backend",
+   "help": "Overrides the workspace backend.",
+   "type": "text",
+   "def": null,
+   "by": "lib/backlog.sh",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "products[].mode",
+   "scope": "product",
+   "page": "Agents",
+   "label": "Build mode",
+   "help": "solo is the only mode.",
+   "type": "text",
+   "def": null,
+   "by": "ws_build_mode (lib/workspace.sh)",
+   "eff": "next start",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].forge",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Forge",
+   "help": "Which forge hosts the repo.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].home",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Home person",
+   "help": "The person a repo answers to.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].lane",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Lane",
+   "help": "The solo lane that owns the repo's PRs.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].lead",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Lead",
+   "help": "Whether the repo has a lead.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].linear_team",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Linear team",
+   "help": "The tracker team for the repo.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].mode",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Mode",
+   "help": "How the repo is built.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].prefix",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Branch prefix",
+   "help": "The ticket prefix of branches.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].url",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "URL",
+   "help": "Where the repo is cloned from.",
+   "type": "text",
+   "def": null,
+   "by": "ws_repo_get (lib/workspace.sh)",
+   "eff": "per read",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].owns_paths",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Paths the repo owns",
+   "help": "Globs that route files to it.",
+   "type": "list",
+   "def": null,
+   "by": "ws_owns_glob (lib/workspace.sh)",
+   "eff": "per PR",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].review.extra",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Extra reviews when files match",
+   "help": "Extra reviewers or QA agents a PR must have.",
+   "type": "struct",
+   "def": null,
+   "by": "review_extra_required (lib/review-policy.sh)",
+   "eff": "per PR",
+   "file": "ws",
+   "hand": "workspace.yaml"
   }
  ],
  "unused": [
@@ -1453,6 +2009,222 @@
    "k": "decide.bridge",
    "file": "box",
    "why": "The bridge is two files in its folder."
+  },
+  {
+   "k": "console.*",
+   "file": "box",
+   "why": "The old name of the classifier section; read until v0.7."
+  },
+  {
+   "k": "host.*",
+   "file": "box",
+   "why": "The old name of the box section; read until v0.7 (the feed reads it as a fallback)."
   }
- ]
+ ],
+ "covers": {
+  "profiles.<name>": {
+   "row": "profiles"
+  },
+  "worker_profiles.<name>": {
+   "row": "profiles"
+  },
+  "profiles.<name>.fallback": {
+   "row": "profiles"
+  },
+  "profiles.<name>.for": {
+   "row": "profiles"
+  },
+  "profiles.<name>.isolated": {
+   "row": "profiles"
+  },
+  "profiles.<name>.model": {
+   "row": "profiles"
+  },
+  "profiles.<name>.overflow": {
+   "row": "profiles"
+  },
+  "profiles.<name>.pool": {
+   "row": "profiles"
+  },
+  "profiles.<name>.runtime": {
+   "row": "profiles"
+  },
+  "profiles.<name>.thinking": {
+   "row": "profiles"
+  },
+  "profiles.<name>.tools": {
+   "row": "profiles"
+  },
+  "profiles.<name>.via": {
+   "row": "profiles"
+  },
+  "role_profiles.<role>": {
+   "row": "role_profiles"
+  },
+  "recurring[].id": {
+   "row": "recurring"
+  },
+  "recurring[].profile": {
+   "row": "recurring"
+  },
+  "recurring[].role": {
+   "row": "recurring"
+  },
+  "recurring[].runs_on": {
+   "row": "recurring"
+  },
+  "recurring[].trigger": {
+   "row": "recurring"
+  },
+  "services[].cmd": {
+   "row": "services"
+  },
+  "services[].cwd": {
+   "row": "services"
+  },
+  "services[].env": {
+   "row": "services"
+  },
+  "services[].health": {
+   "row": "services"
+  },
+  "services[].health_auth": {
+   "row": "services"
+  },
+  "services[].name": {
+   "row": "services"
+  },
+  "services[].restart": {
+   "row": "services"
+  },
+  "services[].url": {
+   "row": "services"
+  },
+  "steps[].budget_usd": {
+   "row": "steps"
+  },
+  "steps[].card": {
+   "row": "steps"
+  },
+  "steps[].decision": {
+   "row": "steps"
+  },
+  "steps[].env": {
+   "row": "steps"
+  },
+  "steps[].id": {
+   "row": "steps"
+  },
+  "steps[].kind": {
+   "row": "steps"
+  },
+  "steps[].lifespan": {
+   "row": "steps"
+  },
+  "steps[].max_rounds": {
+   "row": "steps"
+  },
+  "steps[].mode": {
+   "row": "steps"
+  },
+  "steps[].name": {
+   "row": "steps"
+  },
+  "steps[].next[]": {
+   "row": "steps"
+  },
+  "steps[].owner": {
+   "row": "steps"
+  },
+  "steps[].profile": {
+   "row": "steps"
+  },
+  "steps[].returns": {
+   "row": "steps"
+  },
+  "steps[].rules": {
+   "row": "steps"
+  },
+  "steps[].run": {
+   "row": "steps"
+  },
+  "steps[].runs_on": {
+   "row": "steps"
+  },
+  "steps[].takes": {
+   "row": "steps"
+  },
+  "steps[].timeout": {
+   "row": "steps"
+  },
+  "steps[].unmatched": {
+   "row": "steps"
+  },
+  "steps[].when.paths": {
+   "row": "steps"
+  },
+  "console.*": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "host.*": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "classifier.provider": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "classifier.router.min_confidence": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "decide.bridge": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "gateway.broker_port": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "review.runtime": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "review.post": {
+   "readonly": "dead or legacy: nothing reads it, or it is read only until v0.7 (see Unused settings)"
+  },
+  "<ws>/env.local": {
+   "row": "env.local"
+  },
+  "~/.config/cel/disk-headroom.json": {
+   "readonly": "owner-reviewed pins for the disk controller; hand-edited, not a setting the screen offers"
+  },
+  "~/.config/cel/docker-keep-patterns": {
+   "readonly": "a patterns file the docker sweep reads; hand-edited"
+  },
+  "~/.local/share/cel/a2a/config.json": {
+   "readonly": "written by cel a2a on|off; host-only"
+  },
+  "\u2026/a2a/config.json": {
+   "readonly": "written by cel a2a on|off; host-only"
+  },
+  "~/.local/share/cel/afk/state.json": {
+   "readonly": "the unattended-mode switch, written by cel afk"
+  },
+  "~/.local/share/cel/decide-bridge/token": {
+   "readonly": "a secret file: shown as a set or not set row (decide-bridge/token)"
+  },
+  "~/.local/share/cel/decide-bridge/url": {
+   "readonly": "one line in a file the owner writes; no setter yet"
+  },
+  "~/.local/share/cel/gateway/": {
+   "readonly": "generated gateway config and key files; the key files are set or not set rows"
+  },
+  "~/.local/share/cel/registry.yaml": {
+   "readonly": "the list of workspaces, written by cel ws; not a per-setting file"
+  },
+  "~/.local/share/cel/sandbox/": {
+   "readonly": "sandbox key files and state, written by cel sandbox; host-only"
+  },
+  "~/.local/share/cel/shared/agents.yaml": {
+   "readonly": "the shared agents file, edited by hand; its own validate"
+  },
+  "\u2026/shared/agents.yaml": {
+   "readonly": "the shared agents file, edited by hand; its own validate"
+  }
+ }
 }
