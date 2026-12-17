@@ -34,6 +34,7 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline run list [<product>] [--latest <n>] [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline run start <product> --request <text> [--json]
+       cel pipeline run acknowledge <product> <run-id> --from <seq> [--note <text>] [--json]
        cel pipeline tick [<product>] [--json]
        cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
        cel pipeline key <product> <run-id> <step>
@@ -63,6 +64,10 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   product (the rest are not read).
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
+  run acknowledge is the owner's: it accepts a halted run's record as it is,
+  from <seq> on, with one acknowledged event appended - no line of the log is
+  changed or removed - and the run goes on once no problem is left before
+  <seq>. A problem line written later halts the run again. Refused to an agent.
   run start starts a run of <product>'s pipeline from the owner's own ask,
   --request <text>, its input: at the pipeline's first step, started by
   the owner; the steward's next pass of the run engine starts that step.
@@ -557,11 +562,31 @@ fn run(args: &[String]) -> i32 {
     let mut json_out = false;
     let mut latest: Option<usize> = None;
     let mut request: Option<&str> = None;
+    let mut from_seq: Option<u64> = None;
+    let mut note: Option<String> = None;
     let mut words: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json_out = true,
+            "--from" => match it
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .filter(|n| *n >= 1)
+            {
+                Some(n) => from_seq = Some(n),
+                None => {
+                    eprint!("cel pipeline run: --from takes a seq, 1 or more\n\n{USAGE}");
+                    return 2;
+                }
+            },
+            "--note" => match it.next() {
+                Some(t) => note = Some(t.clone()),
+                None => {
+                    eprint!("cel pipeline run: --note takes words\n\n{USAGE}");
+                    return 2;
+                }
+            },
             "--latest" => match it.next().and_then(|n| n.parse::<usize>().ok()) {
                 Some(n) => latest = Some(n),
                 None => {
@@ -605,7 +630,14 @@ fn run(args: &[String]) -> i32 {
             None => usage("start takes the owner's ask: --request <text>"),
         },
         ["start", ..] => usage("start takes a product and --request <text>"),
+        ["acknowledge", ..] if request.is_some() => usage("--request is for start"),
+        ["acknowledge", product, id] => match from_seq {
+            Some(n) => acknowledge_run(&ws, product, id, n, note.as_deref(), json_out),
+            None => usage("acknowledge takes the seq to accept the record from: --from <seq>"),
+        },
+        ["acknowledge", ..] => usage("acknowledge takes a product and a run id"),
         _ if request.is_some() => usage("--request is for start"),
+        _ if from_seq.is_some() || note.is_some() => usage("--from and --note are for acknowledge"),
         ["list"] => list(&ws, None, latest, json_out),
         ["list", product] => list(&ws, Some(product), latest, json_out),
         ["show", _, _] if latest.is_some() => usage("--latest is for list"),
@@ -654,6 +686,49 @@ fn start_run(ws: &Path, product: &str, request: &str, json_out: bool) -> i32 {
                 let mut o = json!({"product": product, "started": false});
                 o[key] = Value::String(why);
                 println!("{o}");
+            } else {
+                eprintln!("{why}");
+            }
+            1
+        }
+    }
+}
+
+/// `cel pipeline run acknowledge <product> <run-id> --from <seq> [--note <text>]
+/// [--json]`: the owner accepts a halted run's record as it is, from `seq` on
+/// ([`engine::owners_acknowledge`]); refused to an agent. The log is only
+/// added to. With --json, `acknowledged` and what was said.
+fn acknowledge_run(
+    ws: &Path,
+    product: &str,
+    id: &str,
+    from: u64,
+    note: Option<&str>,
+    json_out: bool,
+) -> i32 {
+    let agent = cel_inbox::agent_mailbox();
+    let now = time::epoch_secs();
+    let r = Run::open(ws, product, id)
+        .and_then(|run| engine::owners_acknowledge(&run, now, from, note, agent.as_deref()));
+    match r {
+        Ok(said) => {
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"product": product, "id": id, "from": from, "acknowledged": true, "said": said})
+                );
+            } else {
+                println!("{said}");
+            }
+            0
+        }
+        Err(e) => {
+            let why = format!("cel pipeline run acknowledge: {e}");
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"product": product, "id": id, "acknowledged": false, "refused": why})
+                );
             } else {
                 eprintln!("{why}");
             }

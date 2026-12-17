@@ -296,6 +296,87 @@ fn halt_pass(
     })
 }
 
+/// THE OWNER ACKNOWLEDGES A HALTED RUN'S RECORD, AS IT IS ("Halted runs" in
+/// docs/pipelines.md): an `acknowledged` event, by owner and a person's way
+/// (`via`), appended after the log's good lines. From seq `from` on, the
+/// problems the log holds are accepted: the log is never rewritten, and no
+/// line of it changes. When none is left, the halt marker goes and the run
+/// moves again; a problem before `from` keeps it halted. Whatever problem
+/// line is written after this one halts the run again, as any does. What it
+/// did, in words.
+pub fn acknowledge(
+    run: &Run,
+    now: i64,
+    from: u64,
+    via: &str,
+    note: Option<&str>,
+) -> Result<String, RunError> {
+    let name = format!("{} run {}", run.product(), run.id());
+    run.with_lock(|f, bytes| {
+        let bytes = run.heal(f, bytes, now)?;
+        let st = replay(run.product(), run.id(), &bytes, true)?;
+        if st.at == Position::Done {
+            return Ok(format!("{name} is done already: nothing to acknowledge"));
+        }
+        let m = run.halt()?;
+        if m.as_ref().is_some_and(|m| m.ended) {
+            return Err(RunError::Refused(format!(
+                "{name} was ended while halted: it stays halted for good, and nothing more is written to it"
+            )));
+        }
+        if st.problems.is_empty() && m.is_none() {
+            return Err(RunError::Refused(format!(
+                "{name} is not halted: its record has no problem to acknowledge"
+            )));
+        }
+        run.write_halted_end(
+            f,
+            &bytes,
+            now,
+            &Event::Acknowledged {
+                from,
+                via: Some(via.into()),
+                note: note.map(String::from),
+            },
+        )?;
+        let after = run.state()?;
+        if after.problems.is_empty() {
+            run.set_halt(None, &[])?;
+            Ok(format!(
+                "the owner acknowledged {name}'s record from seq {from}: its log is as it was, and the run goes on"
+            ))
+        } else {
+            run.set_halt(m.as_ref(), &after.problems)?;
+            Ok(format!(
+                "the owner acknowledged {name}'s record from seq {from}, but it still has {} problem{} before it ({}): the run stays halted",
+                after.problems.len(),
+                if after.problems.len() == 1 { "" } else { "s" },
+                after.problems[0]
+            ))
+        }
+    })
+}
+
+/// [`acknowledge`] as a person at a shell asks it, by `cel pipeline run
+/// acknowledge`: `agent` is the agent this process is, when it is one
+/// (`cel_inbox::agent_mailbox`, the rule `cel pipeline run start` refuses an
+/// agent by, and `cel decide answer` too). An agent never acknowledges a
+/// record; nothing is written for it.
+pub fn owners_acknowledge(
+    run: &Run,
+    now: i64,
+    from: u64,
+    note: Option<&str>,
+    agent: Option<&str>,
+) -> Result<String, RunError> {
+    if let Some(own) = agent {
+        return Err(RunError::Refused(format!(
+            "acknowledging a run's record is the owner's, and this is an agent ({own}) - nothing was written; tell the owner which run and from which seq"
+        )));
+    }
+    acknowledge(run, now, from, "shell", note)
+}
+
 /// Files a halted run's card and writes its marker (with no card, when it
 /// could not be filed: the next pass files it).
 fn file_halt(

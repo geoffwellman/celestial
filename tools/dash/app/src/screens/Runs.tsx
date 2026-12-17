@@ -182,6 +182,10 @@ function LogLine({ e }: { e: LogEvent }) {
     case "card":
       what = `card filed · ${s("card")}`
       break
+    case "acknowledged":
+      what = `you accepted the record from seq ${s("from")}`
+      why = s("note")
+      break
     case "step_failed":
     case "step_skipped":
       why = s("reason")

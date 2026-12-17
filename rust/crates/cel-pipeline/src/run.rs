@@ -236,6 +236,17 @@ pub enum Event {
         via: Option<String>,
         note: Option<String>,
     },
+    /// THE OWNER ACCEPTED A RECORD WITH PROBLEMS, as it is (docs/pipelines.md
+    /// "Halted runs"): from the seq `from` on, the problem lines the log holds
+    /// before this line are acknowledged, not repaired - none is changed or
+    /// removed. Written by `owner`, only by [`crate::engine::acknowledge`], and
+    /// only as a person's act (`via`: [`PERSON_VIAS`]). A problem line after
+    /// this one is a new problem and halts the run again.
+    Acknowledged {
+        from: u64,
+        via: Option<String>,
+        note: Option<String>,
+    },
     /// A bill for a step's round that has already ended, arriving while
     /// the run waits (`ask`, `park`) or is done: it counts toward the
     /// run's cost and never moves the run.
@@ -359,6 +370,7 @@ impl Event {
             Event::Decided { .. } => "decided",
             Event::Card { .. } => "card",
             Event::Stopped { .. } => "stopped",
+            Event::Acknowledged { .. } => "acknowledged",
             Event::LateCost { .. } => "late_cost",
             Event::Truncated { .. } => "truncated",
         }
@@ -439,6 +451,11 @@ impl Event {
             Event::Card { card } => put("card", card.clone().into()),
             Event::Stopped { card, via, note } => {
                 put("card", card.clone().into());
+                put("via", opt(via));
+                put("note", opt(note));
+            }
+            Event::Acknowledged { from, via, note } => {
+                put("from", Value::from(*from));
                 put("via", opt(via));
                 put("note", opt(note));
             }
@@ -531,6 +548,15 @@ impl Event {
             "card" => Event::Card { card: s("card")? },
             "stopped" => Event::Stopped {
                 card: s("card")?,
+                via: opt("via"),
+                note: opt("note"),
+            },
+            "acknowledged" => Event::Acknowledged {
+                from: o
+                    .get("from")
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n >= 1)
+                    .ok_or("an acknowledged event has no from (a seq, 1 or more)")?,
                 via: opt("via"),
                 note: opt("note"),
             },
@@ -1604,6 +1630,20 @@ impl RunState {
                     by: by.to_string(),
                     at: at.to_string(),
                 });
+            }
+            Event::Acknowledged { via, .. } => {
+                if by != "owner" {
+                    return Err(format!(
+                        "acknowledging a record is the owner's: it is written by owner, not {by}"
+                    ));
+                }
+                if !via.as_deref().is_some_and(|v| PERSON_VIAS.contains(&v)) {
+                    return Err(format!(
+                        "acknowledging a record is a person's act (via {}), not via {}",
+                        PERSON_VIAS.join(", "),
+                        via.as_deref().unwrap_or("nothing said")
+                    ));
+                }
             }
             Event::LateCost { step, usd, note } => {
                 if !usd.is_finite() || *usd < 0.0 {
@@ -2919,9 +2959,9 @@ impl Run {
         now: i64,
         ev: &Event,
     ) -> Result<(), RunError> {
-        if !matches!(ev, Event::Stopped { .. }) {
+        if !matches!(ev, Event::Stopped { .. } | Event::Acknowledged { .. }) {
             return Err(RunError::Refused(format!(
-                "a halted run is written to only for the owner's end of it, not {}",
+                "a halted run is written to only for the owner's end of it or his acknowledgement of its record, not {}",
                 ev.name()
             )));
         }
@@ -2995,7 +3035,10 @@ impl Run {
                         .is_ok_and(|i| st.owner_decision(i)),
                     _ => false,
                 };
-                let owners = matches!(ev, Event::Decided { .. } | Event::Stopped { .. });
+                let owners = matches!(
+                    ev,
+                    Event::Decided { .. } | Event::Stopped { .. } | Event::Acknowledged { .. }
+                );
                 if !engine && (owners || leaves_wait || answers) {
                     return Err(refuse(format!(
                         "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
@@ -3005,6 +3048,8 @@ impl Run {
                             "an owner decision's answer"
                         } else if matches!(ev, Event::Stopped { .. }) {
                             "the owner's end of the run"
+                        } else if matches!(ev, Event::Acknowledged { .. }) {
+                            "the owner's acknowledgement of a record (cel pipeline run acknowledge)"
                         } else {
                             "the owner's decision"
                         }
@@ -3096,7 +3141,11 @@ pub(crate) fn replay(
     let complete = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
     let mut st: Option<RunState> = None;
-    let mut problems = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    // the seq each problem is about (the one its line names, or the one a line
+    // that names none would have had): an acknowledgement from seq N accepts
+    // the problems at N and after, the ones before it stay
+    let mut keys: Vec<u64> = Vec::new();
     for (n, l) in lines.iter().enumerate() {
         if l.trim().is_empty() {
             continue;
@@ -3112,6 +3161,7 @@ pub(crate) fn replay(
             Ok(e) => e,
             Err(_) if last && !complete && !locked => continue,
             Err(why) if last && !complete => {
+                keys.push(st.as_ref().map_or(1, |s| s.last_seq + 1));
                 problems.push(format!(
                     "line {}: the log ends partway through it ({why}): its writer stopped before finishing it, as in a crash",
                     n + 1
@@ -3119,6 +3169,7 @@ pub(crate) fn replay(
                 continue;
             }
             Err(why) => {
+                keys.push(st.as_ref().map_or(1, |s| s.last_seq + 1));
                 problems.push(format!("line {}: {why}", n + 1));
                 continue;
             }
@@ -3139,6 +3190,7 @@ pub(crate) fn replay(
         };
         let place = format!("line {} (seq {seq})", n + 1);
         if seq != s.last_seq + 1 {
+            keys.push(seq);
             problems.push(format!(
                 "{place}: its seq should be {}, one more than the event before it",
                 s.last_seq + 1
@@ -3147,6 +3199,7 @@ pub(crate) fn replay(
         }
         if let (Some(t), Some(before)) = (time::parse_iso(&at), time::parse_iso(&s.updated_at)) {
             if t < before {
+                keys.push(seq);
                 problems.push(format!(
                     "{place}: its at, {at}, is before the event before it ({}): a log's times never go back",
                     s.updated_at
@@ -3159,14 +3212,22 @@ pub(crate) fn replay(
         let marked = body.get("adopted").is_some_and(|v| !v.is_null());
         let adopting = s.adopted.as_ref().is_some_and(|a| a.events == s.events);
         if marked && !adopting {
+            keys.push(seq);
             problems.push(format!(
                 "{place}: it is marked adopted, but only the first events of a run that cel pipeline adopt made are: none after an event that is not, and none of a run started another way"
             ));
             continue;
         }
         let from = s.name_of(s.at).to_string();
-        match Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at)) {
-            Ok(()) => {
+        match Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at).map(|()| ev)) {
+            Ok(ev) => {
+                // the owner's acknowledgement: the problems before this line, from its
+                // seq on, are accepted as they are; no line is changed (docs/pipelines.md)
+                if let Event::Acknowledged { from, .. } = &ev {
+                    let mut k = keys.iter();
+                    problems.retain(|_| k.next().is_some_and(|key| key < from));
+                    keys.retain(|key| key < from);
+                }
                 if marked {
                     if let Some(a) = s.adopted.as_mut() {
                         a.events += 1;
@@ -3174,7 +3235,10 @@ pub(crate) fn replay(
                 }
                 s.log.push(logged(seq, &at, &by, &event, &body, &from));
             }
-            Err(why) => problems.push(format!("{place}: {why}")),
+            Err(why) => {
+                keys.push(seq);
+                problems.push(format!("{place}: {why}"));
+            }
         }
     }
     let mut st = st.ok_or_else(|| {

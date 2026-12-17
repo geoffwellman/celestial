@@ -731,6 +731,7 @@ fields:
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
 | `verdict` | `step`, `verdict`, `head`, `note`, `scope_drift` | A verdict on a step's work, such as a review's or QA's, at the head it was given at; a review's may say how far the change drifted from its handover (`scope_drift`). See [Review and QA in a run](#review-and-qa-in-a-run). |
 | `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
+| `acknowledged` | `from`, `via`, `note` | The owner accepted a halted run's record as it is, from seq `from` on (see [Halted runs](#halted-runs)). Written by `owner`, only by `cel pipeline run acknowledge`, and only through a person's way (`via`). It changes no earlier line, and moves nothing. |
 | `late_cost` | `step`, `usd`, `note` | A bill for a round of `step` that had already ended, arriving after the run moved on: it counts toward the run's cost and never moves the run. The only way a bill is recorded while the run waits at `ask` or `park`. |
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
 | `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
@@ -1003,6 +1004,19 @@ cannot be trusted to say where the run is, so:
   goes on. Answered `repaired` while a problem is still there, or with an
   answer that is neither option, or a card closed with no answer: one new
   card says so. A finished run (`done`) is left alone.
+
+**The owner can instead accept the record as it is**, without repairing or
+rewriting it: `cel pipeline run acknowledge <product> <run-id> --from <seq>
+[--note <text>]`. It appends one `acknowledged` event, by `owner`, naming the
+seq he accepts the record from, how he asked (`via`) and when. The problems
+the log holds at that seq and after are then accepted; no existing line is
+changed or removed, so the audit trail stays whole. When none is left, the
+halt marker goes and the run goes on. A problem before `<seq>` keeps it
+halted. A problem line written after the acknowledgement is a new problem
+and halts the run again, with a new card. Only a person acknowledges: the
+command is refused to an agent, and an `acknowledged` event is refused unless
+it is by `owner` through a person's way (`shell`, `dashboard`, `focus_flow`
+or `voice`). A run the owner ended while halted stays halted for good.
 
 **A last line torn by a crash does not halt a run** when every line before
 it is whole and the run's: the next writer, under the run's lock, cuts the
