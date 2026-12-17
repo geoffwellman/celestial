@@ -539,11 +539,37 @@ test_pipeline_steps_a_shut_down_agent_whose_sandbox_is_kept_names_it() {
 # A STEP THAT HANDS OVER WITHOUT A FIELD IT DECLARES FAILS, naming it; the
 # run goes to the step's unmatched (park) and the owner gets one card, as
 # a limit's, and its product agent is told.
+# The hold's cleanup, run on every way out of the case (its return, and a signal): every process
+# the holder stopped is continued and the holder is killed, so a test that fails, times out or
+# is killed leaves no stopped tick and no loop behind.
+_ps_hold_cleanup() {
+  local p
+  # every step ends in `|| true`: the suite runs a test under errexit, and a tick that has
+  # already ended must not end the cleanup
+  if [ -n "${_PS_STOPPED:-}" ] && [ -f "$_PS_STOPPED" ]; then
+    for p in $(cat "$_PS_STOPPED"); do kill -CONT "$p" 2>/dev/null || true; done
+  fi
+  if [ -n "${_PS_HOLDER:-}" ]; then
+    kill "$_PS_HOLDER" 2>/dev/null || true
+    wait "$_PS_HOLDER" 2>/dev/null || true
+  fi
+  _PS_HOLDER=""
+  return 0
+}
 _ps_missing_field_case() { # [hold: the starting tick is stopped until its step has ended]
+  local rc=0
+  _PS_HOLDER=""; _PS_STOPPED=""
+  trap '_ps_hold_cleanup; rm -rf "$WS"' EXIT
+  trap '_ps_hold_cleanup; rm -rf "$WS"; exit 130' INT
+  trap '_ps_hold_cleanup; rm -rf "$WS"; exit 143' TERM
+  _ps_missing_field_body "$@" || rc=$?
+  _ps_hold_cleanup
+  return $rc
+}
+_ps_missing_field_body() {
   local hold="${1:-}"
   rt_fixture_install || return 1
   WS="$(mktemp -d)"
-  trap 'rm -rf "$WS"' EXIT
   export CEL_INBOX_DIR="$WS/inbox"
   mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/demo.jsonl"
   printf 'name: demo\nrepos:\n  - name: widget\n' >"$WS/workspace.yaml"
@@ -561,23 +587,37 @@ steps:
     run: 'true'
 YAML
 )" "$WS" || return 1
-  local out first cards holder="" stopped=""
+  local out first cards
   if [ -n "$hold" ]; then
     # the window a loaded box opens by itself: the step has run and ended before the tick that
-    # started it has written that it did. This tick is stopped (SIGSTOP) the moment its step's
-    # folder is made, and let go a second after, by which time the step has ended; that same
-    # tick then collects it, as its pass goes round again.
+    # started it has written that it did. The tick is stopped (SIGSTOP) the moment its step's
+    # folder is made - the step's own process is its child's, and runs on - and let go a second
+    # later, by which time the step has ended; that same tick then collects it, as its pass
+    # goes round again. The pids it stopped are kept in a file the cleanup reads. The wait for
+    # the folder is bounded: a tick that never makes it ends the loop (and the assertions below
+    # say the forcing did not happen).
+    _PS_STOPPED="$WS/stopped.pids"; : >"$_PS_STOPPED"
     (
-      until [ -d "$R/steps/check.1" ]; do sleep 0.001; done
-      for p in $(pgrep -f 'pipeline tick'); do [ "$(readlink "/proc/$p/cwd")" = "$WS" ] && kill -STOP "$p" && stopped="$stopped $p"; done
+      end=$((SECONDS + 10))
+      until [ -d "$R/steps/check.1" ] || [ "$SECONDS" -ge "$end" ]; do sleep 0.001; done
+      for p in $(pgrep -f 'pipeline tick'); do
+        [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$WS" ] && kill -STOP "$p" 2>/dev/null && echo "$p" >>"$_PS_STOPPED"
+      done
       sleep 1
-      for p in $stopped; do kill -CONT "$p"; done
-    ) & holder=$!
+      for p in $(cat "$_PS_STOPPED"); do kill -CONT "$p" 2>/dev/null; done
+    ) & _PS_HOLDER=$!
   fi
   first="$(_ps_tick 2>&1)" || { echo "$first"; return 1; }
   _until "[ -f '$R/steps/check.1/exit' ]" || return 1
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
-  [ -z "$holder" ] || wait "$holder" 2>/dev/null
+  if [ -n "$hold" ]; then
+    wait "$_PS_HOLDER" 2>/dev/null; _PS_HOLDER=""
+    # the forcing happened: the tick was stopped, and it was that tick - not the next one - that
+    # took the step in. Without these the test could pass having forced nothing.
+    [ -s "$_PS_STOPPED" ] || { echo "the hold stopped no tick: nothing was forced"; return 1; }
+    assert_contains "$first" "check failed: its handover does not fit" || { echo "the starting tick did not take its step in"; return 1; }
+    case "$out" in *"check failed"*) echo "the second tick took the step in: the window was not forced"; return 1 ;; esac
+  fi
   # The step ends on its own clock, so either tick may be the one that takes it in: what the
   # engine said is the two ticks' words together (the second says nothing of what the first did).
   out="$first
