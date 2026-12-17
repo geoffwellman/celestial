@@ -131,6 +131,21 @@ test_a_same_name_skill_in_another_place_does_not_stall_the_answered_clear_out() 
   assert_eq "$(jq -r .card.reason <<< "$a")" "null" || return 1
 }
 
+# The card names whole folders: a skill whose folder is a prefix of a carded one (old-rec beside
+# old-recipe), unread but filed after the card, was never on it and stays.
+test_a_skill_whose_folder_is_a_prefix_of_a_carded_one_is_not_moved() {
+  _card_fixture
+  _audit --ask --ws alpha >/dev/null
+  _sk_put "$T/alpha/skills/old-rec" old-rec "Not on the card."
+  touch -d 2026-01-01 "$T/alpha/skills/old-rec/SKILL.md"
+  cmd_skills reads --scan >/dev/null
+  _answer "$(jq -r .id <<< "$(_card)")" "Move them to trash"
+  local a; a="$(_audit --apply --json)"
+  [ ! -e "$T/alpha/skills/old-recipe" ] || { echo "the carded old-recipe did not move"; return 1; }
+  [ -f "$T/alpha/skills/old-rec/SKILL.md" ] || { echo "old-rec moved though it was never on the card"; return 1; }
+  assert_eq "$(jq -r '.trash | map(.name) | sort | join(",")' <<< "$a")" "gadget-notes,old-recipe" || return 1
+}
+
 test_an_unanswered_card_files_no_second_one_next_month() {
   _card_fixture
   _audit --ask --ws alpha >/dev/null

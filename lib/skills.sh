@@ -1239,7 +1239,7 @@ _skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is
   # by path: each place the card named that is still unread; a skill of the same name elsewhere is not on the card
   mapfile -t keep < <(printf '%s\n%s\n' "$(jq -c '.paths // []' <<< "$now")" "$rows" \
     | jq -c -s --arg filed "$(jq -r .filed_at <<< "$now")" '.[0] as $paths | .[1][]
-      | select(.path as $p | $paths | contains([$p])) | select(.kind == "learned" or .kind == "workspace") | select(.scope != "off")
+      | select(.path as $p | any($paths[]; . == $p)) | select(.kind == "learned" or .kind == "workspace") | select(.scope != "off")
       | select((.last_read // "") <= $filed)')
   if [ "${#keep[@]}" -eq 0 ]; then
     _skills_state_put '.card.state = "moved" | .card.moved = 0 | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg at "$at"
