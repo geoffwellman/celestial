@@ -248,6 +248,10 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
   [ $# -ge 3 ] || { printf 'forge %s: usage: forge_%s <wsdir> <repo> ...\n' "$op" "$op" >&2; return 1; }
   local wsdir="$2" repo="$3" desc provider
   shift 3
+  # a read-only repo is never written: no PR opened, merged, closed, marked ready or commented on
+  case "$op" in pr_create|pr_merge|pr_close|pr_comment|pr_ready)
+    ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
+  esac
   desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
   provider="$(printf '%s' "$desc" | jq -r .provider)"
   case "$provider" in

@@ -412,6 +412,16 @@ doctor_repo_pr_authors_lines() { # <wsdir> <workspace name> -> error lines, or n
   done
 }
 
+# repos[].read_only must be a boolean. Anything else is treated as read-only (fail closed), so it is an error to say so.
+doctor_repo_read_only_lines() { # <wsdir> <workspace name> -> error lines, or nothing
+  local wsdir="$1" n="$2" r bad
+  for r in $(ws_repo_names "$wsdir"); do
+    bad="$(_yqr -r --arg n "$r" '.repos // [] | map(select(.name == $n))[0]
+      | if has("read_only") and (.read_only | type) != "boolean" then (.read_only | tojson) else empty end' "$wsdir/workspace.yaml" 2>/dev/null)" || bad=""
+    [ -z "$bad" ] || printf '%s/%s: repos[].read_only is %s, not true or false - the repo is treated as READ-ONLY until it is a boolean\n' "$n" "$r" "$bad"
+  done
+}
+
 # A REPO'S owns_paths (lib/workspace.sh ws_owns_glob) that claims the whole
 # home dir - ~, ~/, / or a glob the home dir, one of its parents, or every
 # name directly in one of them matches (~/*, ~/**, /*, /**) - or the whole
@@ -721,6 +731,9 @@ check_workspaces() {
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || { c_err "$setupline"; fail=1; }
     done < <(doctor_repo_pr_authors_lines "$path" "$n")
+    while IFS= read -r setupline; do
+      [ -z "$setupline" ] || { c_err "$setupline"; fail=1; }
+    done < <(doctor_repo_read_only_lines "$path" "$n")
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || c_warn "$setupline"
     done < <(doctor_repo_owns_paths_lines "$path" "$n")

@@ -1957,6 +1957,47 @@ _guard_pipelines_write() { # <command> -> 0 when a piece writes to the pipelines
 # record; reading stays open to everyone (cel pipeline run show|list is the
 # way). Only the WORKSPACE's folder.
 _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
+# A READ-ONLY REPO IS NEVER PUSHED TO (workspace.yaml repos[].read_only): a client repo the workspace only reads. A
+# `git push` run from that repo's checkout (or a worktree of it: `git -C <dir> push`, or after a cd), or one that
+# names its remote URL, is refused for every role, whatever it pushes. `cel pr open|land|review|close|ready` refuse it
+# in cel itself (lib/forge.sh, lib/solo.sh); this is the git door.
+_GUARD_READ_ONLY_DENY='deny %s is read_only in workspace.yaml - this workspace only reads it; no agent pushes to it, opens a PR on it or lands one'
+_guard_read_only_push() { # <commands> -> 0 and prints the repo's name when a push targets a read-only repo
+  [[ "$1" == *push* ]] || return 1
+  local seg dir w verb skip lib="${BASH_SOURCE[0]%/*}" out
+  local -a words
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^git( |$) ]] || continue
+    read -r -a words <<<"$seg"
+    dir="${_GUARD_CWD:-$PWD}"; verb=""; skip=0
+    local i
+    for ((i = 1; i < ${#words[@]}; i++)); do
+      w="${words[$i]}"
+      if [ "$skip" = 1 ]; then skip=0; continue; fi
+      case "$w" in
+        -C) dir="${words[$((i + 1))]:-$dir}"; skip=1 ;;
+        -c|--git-dir|--work-tree) skip=1 ;;
+        -*) ;;
+        *) verb="$w"; break ;;
+      esac
+    done
+    [ "$verb" = push ] || continue
+    [[ "$dir" = /* ]] || dir="${_GUARD_CWD:-$PWD}/$dir"
+    out="$( . "$lib/workspace.sh" 2>/dev/null || exit 1
+      wsd="$(ws_of_checkout "$dir" 2>/dev/null)" || exit 1
+      common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || exit 1
+      repo="$(basename "$(dirname "$common")")"
+      if ws_repo_read_only "$wsd" "$repo"; then printf '%s' "$repo"; exit 0; fi
+      # a push naming the remote URL of a read-only repo of this workspace
+      for r in $(ws_repo_names "$wsd"); do
+        ws_repo_read_only "$wsd" "$r" || continue
+        u="$(ws_repo_get "$wsd" "$r" url)"; u="${u%.git}"; [ -n "$u" ] || continue
+        case " $* " in *"$u"*) printf '%s' "$r"; exit 0 ;; esac
+      done
+      exit 1 )" 2>/dev/null && [ -n "$out" ] && { _GUARD_RO_REPO="$out"; return 0; }
+  done < <(_guard_segments "$1")
+  return 1
+}
 _GUARD_RUNS_DENY='deny a run'"'"'s record (<ws>/.cel/runs/) is append-only and written only through cel, never by hand - read it with cel pipeline run show|list'
 _guard_runs_target() { _guard_ws_cel_target runs "$@"; }
 _guard_runs_write() { # <command> -> 0 when a piece writes to the runs folder
@@ -3794,6 +3835,7 @@ guard_classify() { # <role> <command>
   if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_read_only_push "$cmd"; then printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO"; return 0; fi
   if _guard_shared_write "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi

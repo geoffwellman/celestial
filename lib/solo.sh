@@ -360,6 +360,8 @@ _solo_resolve() { # <ref> <workspace-or-empty>
   [ "$(ws_build_mode "$SOLO_WSDIR" "$SOLO_PRODUCT")" = solo ] \
     || die "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
   SOLO_REPO="$repo"; SOLO_PR="$pr"
+  # a read-only repo's PRs are not this workspace's to review or land
+  [ "${SOLO_READ_ONLY_OK:-0}" = 1 ] || ws_repo_read_only_refuse "pr" "$SOLO_WSDIR" "$repo" || exit 1
 }
 
 # Forge calls go through gh as GH when a caller (a test) set it,

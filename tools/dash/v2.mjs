@@ -47,17 +47,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
 
   // ---- where to look ------------------------------------------------------
   const BOOT = new Date().toISOString();
-  const slugExpr = '[(.repos // [])[] | {name: .name, slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\\\.git$"; ""))}]';
+  const slugExpr = '[(.repos // [])[] | select((.read_only // false) == false) | {name: .name, slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\\\.git$"; ""))}]';
   // every product the workspace builds (lib/workspace.sh ws_product_names):
   // the declared ones in file order, then each repo no product claims - each
   // with its build mode (ws_build_mode: absent is solo) and its backlog backend
   // (lib/backlog.sh backlog_backend: the product's `backlog.backend`, else the
-  // workspace's, else file; a value that cannot be read is `unreadable`, never file)
+  // workspace's, else file; a value that cannot be read is `unreadable`, never file).
+  // A repo a workspace only reads (repos[].read_only) is no product's agent, so it is left out.
   const productExpr = '(.backlog // null) as $wbl | (.products // []) as $ps | ([$ps[].repos // []] | flatten) as $used'
     + ' | [($ps[] | {name: .name, mode: (.mode // "solo"),'
     + ' backend: (if .backlog != null then (try (.backlog.backend // "file") catch "unreadable") elif $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)}),'
-    + ' ((.repos // [])[] | select(.name as $n | $used | any(. == $n) | not)'
+    + ' ((.repos // [])[] | select((.read_only // false) == false) | select(.name as $n | $used | any(. == $n) | not)'
     + ' | {name: .name, mode: (.mode // "solo"), backend: (if $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)})]';
+  // the repos a workspace only reads (repos[].read_only; anything but false counts, a typo fails closed): none of their PRs or calls is shown
+  const readOnlyExpr = '[(.repos // [])[] | select((.read_only // false) != false) | .name]';
   // Agent and mailbox names are lib/common.sh's cel_alias_norm, asked of that
   // one rule and never re-derived here: raw name -> canonical alias, and no
   // entry when the shell cannot answer, so nothing is matched or mailed by
@@ -93,7 +96,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // one that builds and ships, and its lanes are further solo agents
       let products = [];
       try { products = JSON.parse(await run('yq', ['-c', productExpr, join(w.name === cfg.name ? cfg.wsdir : path, 'workspace.yaml')], 8000) || '[]'); } catch { products = []; }
+      let readOnly = [];
+      try { readOnly = JSON.parse(await run('yq', ['-c', readOnlyExpr, join(w.name === cfg.name ? cfg.wsdir : path, 'workspace.yaml')], 8000) || '[]'); } catch { readOnly = []; }
       out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [],
+        readOnly: Array.isArray(readOnly) ? readOnly.filter((n) => typeof n === 'string') : [],
         products: Array.isArray(products) ? products.filter((p) => p && p.name) : [] });
     }
     if (cfg.wsdir && !out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], products: [] });
@@ -1048,7 +1054,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!isObj(p) || p.unreadable) { unreadable(f.ws, f.name, `checkpoint:${f.ws.name}/${f.name}`); continue; }
       const { file: _file, rows, ...page } = p;
       products.push({ ws: f.ws.name, ...page, product: f.name });
-      for (const r of ckArr(rows)) calls.push({ ws: f.ws.name, product: f.name, ...r });
+      for (const r of ckArr(rows)) {
+        if (isStr(r.repo) && (f.ws.readOnly || []).includes(r.repo)) continue;
+        calls.push({ ws: f.ws.name, product: f.name, ...r });
+      }
     }
     // each product's rows are newest first already; one list across them
     calls.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
