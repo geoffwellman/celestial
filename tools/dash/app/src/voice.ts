@@ -256,13 +256,14 @@ const openai: LiveProvider = (grant, ev) => {
       // a reply asked for while one is still going is refused: ask again once that one ends
       if (m.error?.code === "conversation_already_has_active_response") again = true
     } else if (m.type === "response.done") {
+      // a response cut off (by the owner speaking over it) can hold half a call
+      const calls = m.response?.status === "completed" ? (m.response?.output ?? []).filter((i) => i.type === "function_call" && i.call_id && i.name) : []
+      // a reply refused as busy is asked for now - unless this response ran calls:
+      // their answers ask for a reply themselves, and one reply then covers both
       if (again) {
         again = false
-        send({ type: "response.create" })
+        if (!calls.length) send({ type: "response.create" })
       }
-      // a response cut off (by the owner speaking over it) can hold half a call
-      if (m.response?.status !== "completed") return
-      const calls = (m.response?.output ?? []).filter((i) => i.type === "function_call" && i.call_id && i.name)
       if (!calls.length) return
       const answers = await ev.tools(calls.map((c) => ({ id: c.call_id, name: c.name ?? "", args: parseArgs(c.arguments) })))
       for (const a of answers) send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: a.id, output: JSON.stringify(a.response) } })
