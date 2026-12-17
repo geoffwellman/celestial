@@ -2472,7 +2472,8 @@ _rex_restore_reviewers() { # <names, one per line>
         continue
       fi
     fi
-    from="$(cel_alias_norm "$(ws_product_of_repo "$ws" "$repo" 2>/dev/null || printf '%s' "$repo")-orch")"
+    from="$(ws_product_of_repo "$ws" "$repo" 2>/dev/null)" || from=""
+    if [ -n "$from" ]; then from="$(cel_alias_norm "$from-orch")"; else from=root; fi   # no product owns the repo: the owner
     brief="$from: the Rex server restarted and ended your earlier review of $repo#$pr, so you were started again in a new session that remembers none of it. Re-read the PR from the start - its description, its whole diff, and the review comments and verdicts already on it (cel pr view $repo#$pr, cel pr reviews $repo#$pr) - then continue the review at the current head, $head, and record your verdict for that head as usual."
     rc=0; out="$(_rex_cel inbox send "$name" "$brief" --from "$from" --workspace "$wsname" 2>&1)" || rc=$?
     if [ "$rc" != 0 ]; then

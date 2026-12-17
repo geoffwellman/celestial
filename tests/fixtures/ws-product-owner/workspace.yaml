@@ -1,0 +1,34 @@
+name: owned
+kind: hustle
+org: someone
+tickets: { system: none, adhoc: "AH-<yymmdd>" }
+policy: { merge: humans-only, pr: required, workers: 4, reviewer: null }
+runtime: { orchestrator: claude, worker: omp }
+tools: []
+
+# `bundle` lists widget and gadget; the undeclared repo `bundle` shares its name and belongs to
+# no product. `gizmo` lists no repos, so it owns only the repo `gizmo`.
+products:
+  - name: bundle
+    repos: [widget, gadget]
+    orchestrator: auto
+  - name: gizmo
+    orchestrator: auto
+
+repos:
+  - name: widget
+    url: git@github.com:someone/widget.git
+    prefix: WG
+    gate: bun test
+  - name: gadget
+    url: git@github.com:someone/gadget.git
+    prefix: WGT
+    gate: bun test
+  - name: bundle
+    url: git@github.com:someone/bundle.git
+    prefix: BN
+    gate: bun test
+  - name: gizmo
+    url: git@github.com:someone/gizmo.git
+    prefix: GZ
+    gate: bun test

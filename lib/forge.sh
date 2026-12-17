@@ -1404,6 +1404,8 @@ _forge_cli_authorise() { # <wsdir> <repo> <verb> [pr-number]
   product="$(_forge_cli_agent_product)" \
     || die "cel $3: this agent's CEL_PRODUCT ($CEL_PRODUCT) and mailbox ($CEL_INBOX_ME) name different products - nothing changed"
   [ -n "$product" ] || die "cel $3: cannot tell which product this agent is (no CEL_PRODUCT, no <product>-orch mailbox) - nothing changed"
+  [ -n "$(ws_product_of_repo "$1" "$2")" ] \
+    || die "cel $3: $2 belongs to no product (a product of that name lists other repos) - nothing changed"
   [ "$(ws_product_of_repo "$1" "$2")" = "$product" ] \
     || die "cel $3: $2 is not a repo of product $product - an agent changes only its own product's PRs and runs; nothing changed"
   [ -n "${4:-}" ] || return 0

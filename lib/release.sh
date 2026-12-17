@@ -332,7 +332,9 @@ _release_only_product() { # <wsdir> <value>
   done < <(ws_repo_names "$wsdir")
   [ "${#found[@]}" -eq 1 ] \
     || { _rrefuse "cel release: name what you are releasing: cel release <product> $2 (this workspace has ${#found[@]} releasable repos)"; return 1; }
-  ws_product_of_repo "$wsdir" "${found[0]}"
+  local p; p="$(ws_product_of_repo "$wsdir" "${found[0]}")"
+  [ -n "$p" ] || { _rrefuse "cel release: ${found[0]} belongs to no product (a product of that name lists other repos), so there is no product to release it as"; return 1; }
+  printf '%s\n' "$p"
 }
 
 cmd_release() { # <product> <value> [--repo r] [--dry-run] [--follow|--no-follow] | status
