@@ -511,7 +511,7 @@ test_gh_outside_the_suite_is_never_a_planted_or_named_stub() {
   mkdir -p "$T/ws"; printf 'name: ghws\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/ws/workspace.yaml"
   _fake_tool "$T/pathbin" gh "$T/path-gh.log"; _fake_tool "$T/stub" gh "$T/stub-gh.log"
   # shellcheck disable=SC2016  # expanded by the detached shell
-  OUT_T="$T" setsid -f bash -c '
+  OUT_T="$T" setsid -f env -u CEL_SUITE_GRANT bash -c '
     while p="$(cut -d" " -f4 /proc/$$/stat)"; [ "$(cat "/proc/$p/comm" 2>/dev/null)" = setsid ]; do sleep 0.05; done
     export PATH="$OUT_T/pathbin:$PATH" CEL_TESTING=1
     export CEL_WS_GH_BIN="$OUT_T/stub/gh" CEL_FORGE_GH="$OUT_T/stub/gh" CEL_AFK_GH="$OUT_T/stub/gh"
@@ -1091,7 +1091,7 @@ test_forge_writes_check_the_launch_whatever_the_environment_says() {
   _closed_port_ws "$T/closed"
   _fake_tool "$pc" curl "$T/path-curl.log"
   # shellcheck disable=SC2016  # expanded by the detached shell
-  OUT_P="$P" OUT_T="$T" OUT_PC="$pc" setsid -f bash -c '
+  OUT_P="$P" OUT_T="$T" OUT_PC="$pc" setsid -f env -u CEL_SUITE_GRANT bash -c '
     while p="$(cut -d" " -f4 /proc/$$/stat)"; [ "$(cat "/proc/$p/comm" 2>/dev/null)" = setsid ]; do sleep 0.05; done
     . "$CEL_ROOT/lib/common.sh"
     if cel_under_suite; then echo under; else echo outside; fi

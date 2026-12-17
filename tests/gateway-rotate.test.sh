@@ -593,7 +593,7 @@ _rk_crash_seam_outside_body() {
   local o="$T/outside" out i=0
   cel_under_suite || { echo "this test is not under the suite"; return 1; }
   # shellcheck disable=SC2016  # expanded by the detached shell
-  setsid -f bash -c '
+  setsid -f env -u CEL_SUITE_GRANT bash -c '
     while p="$(cut -d" " -f4 /proc/$$/stat)"; [ "$(cat "/proc/$p/comm" 2>/dev/null)" = setsid ]; do sleep 0.05; done
     . "$CEL_ROOT/lib/common.sh"
     if cel_under_suite; then echo under; else echo outside; fi

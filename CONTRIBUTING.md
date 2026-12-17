@@ -95,18 +95,65 @@ their requests there, and the connection fails at once. `tests/suite-isolation.t
 proves that each of those clients goes to the proxy, using a listener the test owns
 as the proxy.
 
-What this does not fence, and the run does not claim to: a client that ignores the
-proxy variables, a raw socket, and any path that never reads them. Loopback stays
-open, so a box service on 127.0.0.1 (the model gateway, the dashboard) is reachable
-from a test. The real home is not hidden: a test that reads an absolute path into it
-reads it. A kernel-enforced fence (a systemd scope with an IP filter) was built and
-removed: a user manager that cannot load BPF filters does not enforce one, and the
-box's does not, so it claimed a fence it did not give. A bubblewrap namespace is
-AppArmor-confined on this box and cannot read the runner's `/proc`, so the suite's
-own checks that the runner is the ancestor (cel_under_suite, under_suite) fail closed.
-A kernel-enforced fence needs either a user manager that can load BPF filters
-(privileged), or a network namespace, which needs the runner-membership token: filed
-as a follow-up.
+The proxy is the first layer. Under it, the kernel holds the line for a client that
+ignores the proxy variables, a raw socket and any path that never reads them. Every
+test process, and the file-level shell that sources a test file, runs in its own user,
+network, mount and pid namespaces, made without privilege (`tests/run.sh --fence-ns`,
+which the runner calls; the command inside runs as your own user, not as root):
+
+- Network. The namespace has only its own loopback. The box's real loopback services
+  (the model gateway, the dashboard) do not answer, no address outside loopback is
+  routable, and a server a test starts for itself on loopback works. The runner starts
+  a listener on the box's loopback before any test (`CEL_SUITE_CANARY_PORT`) to stand in
+  for the real services: `tests/suite-kernel-fence.test.sh` shows a test is refused it.
+- Home and sockets. In the mount namespace the owner's real home, the real XDG folders and
+  the box's real runtime folder (`/run/user/<uid>`, where rex, dbus and agent sockets are
+  reached by path, which a network namespace does not confine) are covered whole by an empty
+  folder, except what the
+  suite needs and the folders that lead to it: the checkout (and its git folder), this
+  run's directory, the Rust toolchain's homes, mise's, the Chrome lookup and the
+  folders on `PATH`. A test that reads the real home by absolute path reads nothing.
+- Processes. A new pid namespace with its own `/proc`, so `/proc/<pid>/root` of a
+  process outside, which still sees the real home, is not there. A process a test
+  leaves running ends with the test.
+
+A test that opts in to a host that resolves beyond loopback (below) keeps the box's
+network for that one test; its mount and pid namespaces still apply. Every other test,
+including one that opts in to a loopback address, has no route out.
+
+The namespaces are made by bubblewrap (`bwrap`) where it is installed and works, which a
+box whose AppArmor restricts unprivileged user namespaces usually still allows, and by
+`unshare -Urmpf` otherwise. The runner picks the first that works before any test and
+stops, saying so, when neither does (on Ubuntu 24.04: `apt-get install bubblewrap`, or
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; CI installs bubblewrap
+and tries the sysctl). It never runs a suite unfenced. A runner a test starts (a suite in a suite) stands in the
+fence of that test and reuses it, saying so: where AppArmor lets only bubblewrap itself make
+a user namespace, nothing inside a fence can make another. It does so only when the marker
+the fence puts on its processes (`_CEL_IN_FENCE`) is the suite grant the process holds and
+that grant is the outer run's own, a runner holds the lock on its file now, and the loopback
+listener the outer runner started refuses it (it really is in a network namespace of its
+own); anything else fences afresh. `tests/run.sh --fence-ns
+plan <allowed> <swept> --` prints the covers a fence would make, for tests that check them.
+
+"Under the suite" is proved by a token, not by ancestry. The runner makes a secret for
+its run, keeps it in a file only its user can read in the run's directory (beside the path
+of its own `tests/run.sh`), HOLDS A SHARED LOCK on that file for as long as it lives, and
+hands the secret to every process it starts in `CEL_SUITE_GRANT` (in the environment, never
+in an argument). `cel_under_suite` (`lib/common.sh`), `tools/under-suite.mjs` and the Rust
+`under_suite`s (cel-inbox's; cel-watchdog has a copy, cel-a2a calls cel-inbox's) answer yes
+only for a process whose token is that file's, whose file names this checkout's own
+`tests/run.sh`, and while somebody holds the lock. A process that merely descends from a
+runner, or looks as if it does, is outside, and so are two files and two variables written by
+a process outside any suite: nobody holds their lock.
+
+The limit, plainly: a process of the same user that writes the files, holds a lock on one and
+exports the variables is accepted. Anything of that user can already read the forge token and
+call the forge, so it gains nothing it did not have; the token stops the easy route (an
+exported variable, or files left behind), not a determined same-user process.
+
+A test that needs a process outside the suite starts it with `run_outside_suite`
+(`tests/lib/outside-suite.sh`) or with `env -u CEL_SUITE_GRANT`; one that starts a
+server with its own environment passes `CEL_SUITE_GRANT` and `CEL_SUITE_FENCE` on.
 
 Each test also has a scratch HOME under the run's own directory. Nothing of the
 real home comes in except the git identity (`user.name`, `user.email`,
@@ -134,7 +181,7 @@ The test keeps the proxy fence, with its named hosts added to NO_PROXY, exactly 
 (node matches exact hosts only). Clients that honour the proxy variables reach those
 hosts directly and no others: every other host still goes to the dead proxy. The test
 reads its named hosts from `CEL_SUITE_OPTIN_HOSTS`. A client that ignores the variables
-is unfenced for an opted-in test, as for every test. A named host's address can change
+is unfenced for an opted-in test that keeps the box's network. A named host's address can change
 between the resolve and the connect, which is a limit of a name, not of the fence.
 
 One test opts in: vendored-skills.test.sh's

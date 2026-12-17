@@ -7,8 +7,8 @@
 # CONTRIBUTING.md) has exactly those hosts in NO_PROXY and nothing else. These tests prove
 # that the clients that honour the variables go to the proxy the test owns (curl, node,
 # python, bun, and a cel command), and that the fence refuses a real host and admits a named
-# one. What the proxy does not fence is said in CONTRIBUTING.md and is not claimed here: raw
-# sockets, clients that ignore the variables, loopback, and the real home read by path.
+# one. What the kernel fence adds (raw sockets, loopback, the real home) is proved by
+# tests/suite-kernel-fence.test.sh.
 #
 # Nothing here reads the contents of any credential file.
 

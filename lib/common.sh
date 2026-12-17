@@ -310,46 +310,35 @@ tailnet_addr_p() { # <address>
 # IS THIS PROCESS UNDER ITS OWN CHECKOUT'S TEST SUITE? The test seams that
 # redirect what cel trusts - CEL_PROC_DIR (whose /proc an identity is proven
 # from), CEL_FORGE_CURL (which binary the forge token goes to) and the gh
-# stubs (CEL_WS_GH_BIN, fed from CEL_FORGE_GH, GH or CEL_AFK_GH: cel_gh_bin) -
-# are honoured only then, and the environment alone never says so: an agent can
-# export anything (`X=CEL_TESTING; export $X=1` included) but cannot change
-# which processes are its ancestors. So the answer is read from the kernel:
-# some ancestor is the same bash as this shell (its /proc/<pid>/exe) running,
-# as its script, this file's own tests/run.sh - located from where this
-# function was defined, never from CEL_ROOT, which common.sh inherits. Only
-# `bash <that run.sh>` counts: an argument elsewhere (`bash -c '...' run.sh`,
-# `find run.sh -exec ...`) or another program renamed with `exec -a` does not.
-# Reads only, no forks.
-#
-# THE LIMIT, PLAINLY: the seams are trusted for EVERY process beneath this
-# checkout's tests/run.sh, not only for its tests. Any agent code the suite
-# runs - a test file, or a tool a test calls that a PATH put first - can
-# point CEL_PROC_DIR at a tree that vouches for a forged identity, or
-# CEL_FORGE_CURL or a gh stub at a binary that then receives a token. That is
-# accepted: agents run as the owner's Unix user, so they can read the token
-# file and call the forge API directly anyway; nothing in-process stops a
-# determined one. What this does stop is the easy route - an exported
-# variable, from anywhere, outside the suite. tests/run.sh refuses to start
-# with BASH_ENV or ENV set, and the guard refuses an agent line that runs the
-# suite with BASH_ENV, ENV, PATH or exported functions; both are tripwires,
-# not a boundary.
+# stubs (CEL_WS_GH_BIN, fed from CEL_FORGE_GH, GH or CEL_AFK_GH: cel_gh_run) -
+# are honoured only then. The answer is a TOKEN, not ancestry: tests/run.sh
+# makes a secret for its run, writes it to <run dir>/.token (with the path of
+# its own run.sh in <run dir>/.runner, both owned by this user, in the run
+# directory CEL_SUITE_FENCE names), HOLDS A SHARED LOCK on .token for as long
+# as the run lives, and hands the secret to every process it starts in
+# CEL_SUITE_GRANT. A process is under the suite when its token is that file's,
+# the runner it names is this file's own tests/run.sh (located from where this
+# function was defined, never from CEL_ROOT, which common.sh inherits), and
+# somebody holds the lock now. Ancestry proves nothing (each test runs in its
+# own pid namespace): a process that descends from a runner without the token
+# (one a test starts with `env -u CEL_SUITE_GRANT`, as run_outside_suite does)
+# is outside, and so are files someone wrote after the run ended, or without one.
+# THE LIMIT, PLAINLY: a process of the same user that writes the two files,
+# holds a lock on one and exports the two variables IS accepted - as any
+# process of that user can read the forge token and call the forge directly,
+# it gains nothing it did not have. What the token stops is the easy route: an
+# exported variable, or files left behind, outside a live suite.
 cel_under_suite() {
-  local runner="${BASH_SOURCE[0]%/*}/../tests/run.sh" pid="$$" n=0 stat arg
-  local -a argv
-  [ -f "$runner" ] || return 1
-  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 64 ]; do
-    argv=()
-    { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null
-    if [ "${#argv[@]}" -ge 2 ] && [ "/proc/$pid/exe" -ef "/proc/$$/exe" ]; then
-      arg="${argv[1]}"
-      case "$arg" in /*) ;; *) arg="/proc/$pid/cwd/$arg" ;; esac
-      [ "$arg" -ef "$runner" ] && return 0
-    fi
-    { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
-    stat="${stat##*) }"; stat="${stat#* }"; pid="${stat%% *}"
-    n=$((n + 1))
-  done
-  return 1
+  local runner="${BASH_SOURCE[0]%/*}/../tests/run.sh" fence="${CEL_SUITE_FENCE:-}" token="${CEL_SUITE_GRANT:-}" want named fl=/usr/bin/flock rc=0
+  [ -f "$runner" ] && [ "${#token}" -ge 32 ] && [[ "$fence" == /* ]] || return 1
+  [ -d "$fence" ] && [ -O "$fence" ] && [ ! -L "$fence" ] || return 1
+  [ -f "$fence/.token" ] && [ ! -L "$fence/.token" ] && [ -O "$fence/.token" ] || return 1
+  [ -f "$fence/.runner" ] && [ ! -L "$fence/.runner" ] && [ -O "$fence/.runner" ] || return 1
+  { want="$(<"$fence/.token")"; named="$(<"$fence/.runner")"; } 2>/dev/null || return 1
+  [ "$want" = "$token" ] && [ -f "$named" ] && [ "$named" -ef "$runner" ] || return 1
+  [ -x "$fl" ] || fl=flock
+  "$fl" -n -x -E 200 "$fence/.token" /bin/true 2>/dev/null || rc=$?
+  [ "$rc" -eq 200 ]
 }
 
 # THE BINARIES A TRUST DECISION RUNS ARE NOT THE CALLER'S TO CHOOSE. PATH is

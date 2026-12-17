@@ -12,7 +12,7 @@
 //! refuses the spellings too (lib/guard.sh `_guard_a2a_verb`).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn require(what: &str) -> Result<(), String> {
     if !cel_sandbox::util::human_shell() {
@@ -34,7 +34,7 @@ pub fn require(what: &str) -> Result<(), String> {
 /// lib/identity.sh does.
 fn launch_above() -> Option<u32> {
     let start = std::os::unix::process::parent_id();
-    if under_suite() {
+    if cel_inbox::under_suite() {
         let root = std::env::var_os("CEL_PROC_DIR").filter(|v| !v.is_empty())?;
         return launch_in(Path::new(&root), start);
     }
@@ -68,38 +68,6 @@ pub fn launch_in(root: &Path, start: u32) -> Option<u32> {
 fn parent_of(stat: &str) -> Option<u32> {
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// Does this process descend from `bash …/tests/run.sh`? (as cel-watchdog's)
-fn under_suite() -> bool {
-    let mut pid = std::process::id();
-    for _ in 0..64 {
-        let Some(ppid) = fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .as_deref()
-            .and_then(parent_of)
-        else {
-            return false;
-        };
-        if ppid <= 1 {
-            return false;
-        }
-        pid = ppid;
-        let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&raw);
-        let argv: Vec<&str> = text.split('\0').filter(|a| !a.is_empty()).collect();
-        let cwd = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
-        if argv.len() >= 2 && argv[0].ends_with("bash") {
-            let s = PathBuf::from(argv[1]);
-            let s = if s.is_absolute() { s } else { cwd.join(s) };
-            if s.ends_with("tests/run.sh") && s.is_file() {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]

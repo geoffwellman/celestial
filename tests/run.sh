@@ -61,6 +61,213 @@ fi
 unset _SUITE_REAL_BASH _suite_self
 set -uo pipefail
 
+# THE KERNEL FENCE'S ENTRY POINT. Every test process is started through this runner's own
+# `--fence-ns` mode (a copy of this file in a fixture checkout carries it along).
+# THE KERNEL FENCE (CONTRIBUTING.md, "Network and home"). tests/run.sh starts every test
+# process, and the file-level shell that sources a test file, through this script:
+#
+#   tests/run.sh --fence-ns <net|keepnet> <allowed paths, colon-separated> <swept folders, colon-separated> -- <cmd> [args...]
+#
+# It needs no privilege: an unprivileged user namespace owns the others it makes.
+#   - a new network namespace, `net` mode: its only interface is its own loopback, brought
+#     up here. Nothing of the box answers on 127.0.0.1 (the model gateway, the dashboard),
+#     no address outside loopback is routable, and a server a test starts for itself on
+#     loopback works. `keepnet` (a test that named a real host with `# network:`) keeps the
+#     box's network for that one test; the proxy variables still apply.
+#   - a new mount namespace in which the swept folders (the owner's real
+#     home and the real XDG folders) is hidden - a directory is covered by an empty tmpfs,
+#     a file by /dev/null - except the allowed paths (the checkout, the run's directory,
+#     the toolchains, the tools on PATH) and the folders that lead to them. A test that
+#     reads the real home by absolute path reads nothing.
+#   - a new pid namespace with its own /proc, so /proc/<pid>/root of a process outside
+#     (which still sees the real home) is not there to read.
+# The command then runs as the caller's own user (a nested user namespace maps the same
+# uid back), not as the root a bare `unshare -r` makes: cel refuses to run as root.
+# Fails closed: any step that does not work stops with status 98 and the command is not run.
+_suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swept> -- <cmd...>
+  fail() { printf 'cel test fence: %s - the command was not run (CONTRIBUTING.md, "Network and home")\n' "$*" >&2; exit 98; }
+  [ "$#" -ge 4 ] && [ "$4" = -- ] || fail "bad arguments"
+  mode="$1" allow="$2" sweep="$3"; shift 4
+  case "$mode" in net|keepnet) [ "$#" -ge 1 ] || fail "no command" ;; plan) ;; *) fail "unknown mode $mode" ;; esac
+
+  # Which tool makes the namespaces: bubblewrap where it is installed and works (this box's
+  # AppArmor allows it while it restricts a bare `unshare`), else unshare. The runner's
+  # preflight picks the first that works and passes its name in _CEL_FENCE_TOOL.
+  tool="${_CEL_FENCE_TOOL:-}"
+  if [ -z "$tool" ]; then
+    if command -v bwrap >/dev/null 2>&1; then tool=bwrap; else tool=unshare; fi
+  fi
+  [ "$mode" != plan ] || tool=bwrap
+  case "$tool" in bwrap|unshare) ;; *) fail "unknown tool $tool" ;; esac
+
+  # A swept folder is covered WHOLE by an empty tmpfs and what is allowed inside it is bound
+  # back: a handful of mounts or arguments whatever the folder holds (a real home holds
+  # thousands of entries; bwrap takes at most 9000 arguments).
+  declare -a allowed=() bargs=() roots=() links=()
+  is_allowed() { local a; for a in "${allowed[@]}"; do [ "$1" = "$a" ] && return 0; done; return 1; }
+  leads_to_allowed() { local a; for a in "${allowed[@]}"; do case "$a" in "$1"/*) return 0 ;; esac; done; return 1; }
+  cover_dir() { # <dir>: an empty read-only folder over it
+    if [ "$tool" = bwrap ]; then bargs+=(--perms 0555 --tmpfs "$1")
+    else mount -n -t tmpfs -o mode=0555,size=4k tmpfs "$1" 2>/dev/null || fail "cannot hide $1"; fi
+  }
+  keeps_under() { # <root> -> the allowed paths inside it that exist and sit inside no other kept one
+    local a b skip
+    for a in "${allowed[@]}"; do
+      case "$a" in "$1"/*) ;; *) continue ;; esac
+      [ -e "$a" ] || continue
+      skip=0
+      for b in "${allowed[@]}"; do
+        [ "$b" != "$a" ] || continue
+        case "$b" in "$1"/*) case "$a" in "$b"/*) [ "$(realpath -- "$a")" != "$(realpath -- "$b")${a#"$b"}" ] || skip=1 ;; esac ;; esac
+      done
+      [ "$skip" = 1 ] || printf '%s\0' "$a"
+    done
+  }
+  cover_root() { # <root>
+    local root="$1" a i=0 stash
+    local -a keep=()
+    while IFS= read -r -d '' a; do keep+=("$a"); done < <(keeps_under "$root")
+    if [ "$tool" = bwrap ]; then
+      bargs+=(--perms 0555 --tmpfs "$root")
+      for a in "${keep[@]}"; do bargs+=(--bind "$(realpath -- "$a")" "$a"); done
+      return 0
+    fi
+    # unshare: stash what is kept, cover, then move it back
+    stash="$(mktemp -d /tmp/.cel-fence.XXXXXX)" || fail "cannot make a place to stash $root"
+    for a in "${keep[@]}"; do
+      i=$((i + 1))
+      if [ -d "$a" ]; then mkdir "$stash/$i"; else : > "$stash/$i"; fi
+      mount -n --rbind "$(realpath -- "$a")" "$stash/$i" 2>/dev/null || fail "cannot keep $a"
+    done
+    mount -n -t tmpfs -o mode=0755,size=1m tmpfs "$root" 2>/dev/null || fail "cannot hide $root"
+    i=0
+    for a in "${keep[@]}"; do
+      i=$((i + 1))
+      mkdir -p "$(dirname "$a")"
+      if [ -d "$stash/$i" ]; then mkdir "$a"; else : > "$a"; fi
+      mount -n --move "$stash/$i" "$a" 2>/dev/null || fail "cannot keep $a"
+      rmdir "$stash/$i" 2>/dev/null || rm -f "$stash/$i"
+    done
+    rmdir "$stash" 2>/dev/null
+    chmod 0555 "$root" 2>/dev/null
+    return 0
+  }
+  plan_covers() {
+    local p d r a e t skip
+    local -a cand=()
+    allowed=(); roots=(); links=()
+    IFS=: read -r -a _a <<< "$allow"
+    for p in "${_a[@]}"; do
+      [ -n "$p" ] && [[ "$p" == /* ]] || continue
+      allowed+=("${p%/}")
+      r="$(realpath -m -- "$p")"
+      [ "$r" = "${p%/}" ] || allowed+=("$r")
+    done
+    IFS=: read -r -a _s <<< "$sweep"
+    for d in "${_s[@]}"; do
+      [ -n "$d" ] && [[ "$d" == /* ]] && [ -d "$d" ] || continue
+      cand+=("$(realpath -- "$d")")
+    done
+    for d in "${cand[@]}"; do
+      skip=0
+      for a in "${allowed[@]}"; do case "$d" in "$a"|"$a"/*) skip=1 ;; esac; done
+      for r in "${cand[@]}"; do case "$d" in "$r"/*) skip=1 ;; esac; done
+      for r in "${roots[@]}"; do [ "$d" != "$r" ] || skip=1; done
+      [ "$skip" = 1 ] || roots+=("$d")
+    done
+    # a link in a swept folder to a folder outside every swept one: the target is covered as well
+    for d in "${roots[@]}"; do
+      while IFS= read -r -d '' e; do
+        t="$(realpath -- "$e" 2>/dev/null)" || continue
+        [ -d "$t" ] || continue
+        skip=0
+        for r in "${roots[@]}"; do case "$t" in "$r"|"$r"/*) skip=1 ;; esac; done
+        for a in "${allowed[@]}"; do case "$t" in "$a"|"$a"/*) skip=1 ;; esac; done
+        ! leads_to_allowed "$t" || skip=1
+        [ "$skip" = 1 ] || links+=("$t")
+      done < <(find "$d" -maxdepth 1 -type l -print0 2>/dev/null)
+    done
+    # A home can hold thousands of links to folders (a farm of worktrees, say): past 200 they
+    # are covered by their parent folder where it is no shallower than three levels and holds
+    # nothing allowed, and past 500 covers the rest stay as they are, said on stderr. The
+    # arguments bwrap takes are bounded (9000), and so is what is mounted for unshare.
+    if [ "${#links[@]}" -gt 200 ]; then
+      local -A seen=()
+      local -a grouped=()
+      for t in "${links[@]}"; do
+        d="$(dirname "$t")"
+        if [ "$(awk -F/ '{print NF - 1}' <<< "$d")" -ge 3 ] && ! leads_to_allowed "$d" && ! is_allowed "$d"; then t="$d"; fi
+        [ -z "${seen[$t]:-}" ] || continue
+        seen[$t]=1; grouped+=("$t")
+      done
+      links=("${grouped[@]}")
+    fi
+    if [ "${#links[@]}" -gt 500 ]; then
+      printf 'cel test fence: %s links in the swept folders lead to folders of their own; %s of them stay uncovered\n' "${#links[@]}" "$(( ${#links[@]} - 500 ))" >&2
+      links=("${links[@]:0:500}")
+    fi
+    for d in "${roots[@]}"; do cover_root "$d"; done
+    for t in "${links[@]}"; do cover_dir "$t"; done
+  }
+
+  if [ "$mode" = plan ]; then
+    # `plan`: what the covers would be, as bubblewrap's arguments, one per line. Nothing is
+    # made or run: it is how a fence is checked from inside another (none can be nested).
+    plan_covers
+    [ "${#bargs[@]}" -eq 0 ] || printf '%s\n' "${bargs[@]}"
+    exit 0
+  fi
+  # The marker that says the command is fenced is the suite grant: it goes in the ENVIRONMENT
+  # of what is run, never in an argument (bwrap and unshare live as long as the test, and a
+  # process's arguments are readable by every user).
+  export _CEL_IN_FENCE="${CEL_SUITE_GRANT:-}"
+  if [ "$tool" = bwrap ]; then
+    plan_covers
+    local -a net=()
+    [ "$mode" = net ] && net=(--unshare-net)
+    # the preflight asks for the whole argument list to be kept, to say what a refusal was about
+    [ -z "${_CEL_FENCE_ARGS_FILE:-}" ] || printf '%s\n' "${bargs[@]}" > "$_CEL_FENCE_ARGS_FILE" 2>/dev/null
+    [ "${#bargs[@]}" -le 4000 ] || fail "the covers need ${#bargs[@]} bubblewrap arguments (at most 4000)"
+    # bwrap's own init is pid 1; the command is not its direct child (a test's $PPID is a real
+    # process above 1, as under the runner's `timeout`: tests build proc fixtures around it).
+    # The uid stays the caller's; --unshare-net brings the namespace's own loopback up.
+    exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
+      --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
+      -- /bin/bash -c '"$@"; exit $?' _ "$@"
+  fi
+
+  if [ -z "${_CEL_FENCE_INNER:-}" ]; then
+    uid="$(id -u)" gid="$(id -g)"
+    flags=(-Urmpf --mount-proc --kill-child)
+    [ "$mode" = net ] && flags+=(-n)
+    exec unshare "${flags[@]}" /usr/bin/env _CEL_FENCE_INNER=1 _CEL_FENCE_UID="$uid" _CEL_FENCE_GID="$gid" \
+      /bin/bash "${BASH_SOURCE[0]}" --fence-ns "$mode" "$allow" "$sweep" -- "$@"
+  fi
+
+  uid="$_CEL_FENCE_UID" gid="$_CEL_FENCE_GID"
+  unset _CEL_FENCE_INNER _CEL_FENCE_UID _CEL_FENCE_GID
+
+  if [ "$mode" = net ]; then
+    if command -v ip >/dev/null 2>&1; then
+      ip link set lo up 2>/dev/null || fail "cannot bring the namespace's loopback up"
+    else
+      python3 -c 'import fcntl, socket, struct
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+flags = struct.unpack("16sh", fcntl.ioctl(s, 0x8913, struct.pack("16sh", b"lo", 0)))[1]
+fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot bring the namespace's loopback up"
+    fi
+  fi
+  plan_covers
+
+  # This process is the namespace's init (pid 1, whose parent is nothing). The command is
+  # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
+  # the runner's `timeout`, because tests build proc fixtures around it.
+  ( unshare -U "--map-user=$uid" "--map-group=$gid" -- "$@"; exit $? ) &
+  wait "$!"
+  exit $?
+}
+if [ "${1:-}" = --fence-ns ]; then shift; _suite_fence_main "$@"; exit 98; fi
+
 CEL_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 export CEL_ROOT
 # THE SUITE MAY RUN AWAY FROM THIS BOX (opt-in): `--offload`, or
@@ -126,6 +333,8 @@ _suite_caller_me="${CEL_INBOX_ME:-}" _suite_caller_ws="${CEL_INBOX_WS:-}"
 # the caller's PATH and environment, not this runner's (its fence is first on its own
 # PATH, and its XDG homes are its own). Taken before anything is dropped.
 _suite_caller_path="$PATH"
+# the box's real runtime folder (rex, dbus and agent sockets live there), before the run's own replaces it
+_suite_real_runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 _suite_caller_env=()
 for _v in $(compgen -e); do _suite_caller_env+=("$_v=${!_v}"); done
 unset _v
@@ -134,6 +343,38 @@ unset _v
 # drops CEL_SUITE_FENCE with the other CEL_* names.
 _suite_caller_nested=0
 [ -n "${CEL_SUITE_FENCE:-}" ] && _suite_caller_nested=1
+# ALREADY INSIDE A FENCE? A runner a test starts (a suite in a suite) stands in the namespaces
+# of the test that started it: where AppArmor lets only bubblewrap itself make a user namespace
+# (Ubuntu 24.04), nothing inside a fence can make another. It reuses the one it is in, and says
+# so - but only when everything that can be checked is true, because reuse leaves the run with
+# no namespaces of its own. (1) The marker the fence puts on every process it runs
+# (_CEL_IN_FENCE) is the suite grant this process holds. (2) That grant is the one the outer
+# run's file holds, that file is beside the path of a tests/run.sh, and a runner HOLDS A LOCK ON IT NOW (a
+# shared flock it keeps for its whole life; a file somebody wrote has no holder). (3) The
+# loopback listener the outer runner started on the box's loopback - its port read from the
+# outer run's own .canary-port file, never from the environment - REFUSES this process, and
+# this process's network namespace is not the one the outer runner wrote to .netns: it really
+# is in a network namespace of its own. A same-user process that writes those files, holds the
+# lock itself and sits in such a namespace is accepted: nothing here stops a same-user forger
+# who does all that on purpose, and it would then have nothing the user did not already have.
+_suite_flock() { local f=/usr/bin/flock rc=0; [ -x "$f" ] || f=flock; "$f" "$@" || rc=$?; return "$rc"; }
+_suite_lock_held() { # <file>: 0 when some process holds a lock on it
+  local rc=0
+  _suite_flock -n -x -E 200 "$1" /bin/true 2>/dev/null || rc=$?
+  [ "$rc" -eq 200 ]
+}
+_suite_already_fenced=0
+if [ -n "${_CEL_IN_FENCE:-}" ] && [ "${_CEL_IN_FENCE}" = "${CEL_SUITE_GRANT:-}" ] && [ "${#_CEL_IN_FENCE}" -ge 32 ] \
+   && [[ "${CEL_SUITE_FENCE:-}" == /* ]] && [ -f "$CEL_SUITE_FENCE/.token" ] && [ ! -L "$CEL_SUITE_FENCE/.token" ] && [ -O "$CEL_SUITE_FENCE/.token" ] \
+   && [ "$(cat "$CEL_SUITE_FENCE/.token" 2>/dev/null)" = "$_CEL_IN_FENCE" ] \
+   && [ -f "$CEL_SUITE_FENCE/.runner" ] && [ ! -L "$CEL_SUITE_FENCE/.runner" ] && [[ "$(cat "$CEL_SUITE_FENCE/.runner" 2>/dev/null)" == */tests/run.sh ]] \
+   && _suite_lock_held "$CEL_SUITE_FENCE/.token" \
+   && _sf_port="$(cat "$CEL_SUITE_FENCE/.canary-port" 2>/dev/null)" && [[ "$_sf_port" =~ ^[0-9]+$ ]] \
+   && ! (exec 3<>"/dev/tcp/127.0.0.1/$_sf_port") 2>/dev/null \
+   && _sf_host="$(cat "$CEL_SUITE_FENCE/.netns" 2>/dev/null)" && _sf_me="$(readlink /proc/self/ns/net 2>/dev/null)" \
+   && [ -n "$_sf_host" ] && [ -n "$_sf_me" ] && [ "$_sf_me" != "$_sf_host" ]; then
+  _suite_already_fenced=1
+fi
 _suite_clear_caller_env
 # THE PROVIDER KEYS AND FORGE LOGINS NEVER REACH A TEST. Every credential a
 # library, the Rust runtime or an agent CLI reads from the environment is dropped
@@ -408,6 +649,7 @@ SUITE_LOCK_FD=""
 _suite_spawn() ( # <fd> <cmd> [args...] - lock_spawn, inlined
   local _fd="$1"; shift
   [ -n "$_fd" ] && exec {_fd}>&-
+  [ -z "${_SUITE_GRANT_FD:-}" ] || exec {_SUITE_GRANT_FD}<&-
   exec "$@"
 )
 # WHO IS IN FRONT IS THE KERNEL'S ANSWER (lib/common.sh suite_lock_live_holder),
@@ -641,6 +883,51 @@ export PATH="$CEL_SUITE_FENCE/.fence-bin:$PATH"
 export XDG_RUNTIME_DIR="$CEL_SUITE_FENCE/.fence-bin/.run" REX_RUNTIME_DIR="$CEL_SUITE_FENCE/.fence-bin/.run/rex"
 unset DBUS_SESSION_BUS_ADDRESS
 
+# A SUITE PROVES IT RUNS UNDER THIS RUNNER BY A TOKEN, NOT BY ITS ANCESTRY. The runner makes
+# a secret for this run, writes it to a file only its user can read in this run's directory
+# (.token) beside the path of this runner (.runner), and hands it to every process it starts
+# in CEL_SUITE_GRANT. cel_under_suite (lib/common.sh) and its twins in tools/under-suite.mjs
+# and the Rust crates answer yes only for a process that holds the token this run's file
+# holds, for this checkout's own tests/run.sh. A process that merely descends from a runner,
+# or is made to look as if it does, has no token; one a test starts outside the suite
+# (tests/lib/outside-suite.sh) leaves it out.
+CEL_SUITE_GRANT="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+[ "${#CEL_SUITE_GRANT}" -eq 48 ] || { echo "tests/run.sh: cannot make a suite token" >&2; exit 2; }
+( umask 077; printf '%s\n' "$CEL_SUITE_GRANT" > "$CEL_SUITE_FENCE/.token"; printf '%s\n' "$CEL_ROOT/tests/run.sh" > "$CEL_SUITE_FENCE/.runner" )
+export CEL_SUITE_GRANT
+# what this run's own children carry when this run stands inside a fence already
+[ "$_suite_already_fenced" != 1 ] || export _CEL_IN_FENCE="$CEL_SUITE_GRANT"
+
+# A LISTENER ON THE BOX'S LOOPBACK, STARTED HERE, OUTSIDE EVERY TEST'S NAMESPACE. It stands in
+# for the box's real gateway and dashboard: tests/suite-kernel-fence.test.sh connects to
+# CEL_SUITE_CANARY_PORT from inside a test and must be refused.
+_SUITE_CANARY_PID=""
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CEL_SUITE_FENCE/.canary-port" <<'PY' &
+import socket, sys, os
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+tmp = sys.argv[1] + ".tmp"
+open(tmp, "w").write(str(s.getsockname()[1]))
+os.rename(tmp, sys.argv[1])
+while True:
+    c, _ = s.accept()
+    c.close()
+PY
+  _SUITE_CANARY_PID=$!
+  for _i in $(seq 1 100); do [ -s "$CEL_SUITE_FENCE/.canary-port" ] && break; sleep 0.05; done
+  [ ! -s "$CEL_SUITE_FENCE/.canary-port" ] || export CEL_SUITE_CANARY_PORT="$(cat "$CEL_SUITE_FENCE/.canary-port")"
+  # the network namespace the runner (and the listener) sit in: a run that reuses this fence
+  # must be in another one
+  readlink /proc/self/ns/net > "$CEL_SUITE_FENCE/.netns" 2>/dev/null || true
+  unset _i
+fi
+# The run HOLDS A SHARED LOCK on its token file for as long as it lives: that is what makes
+# the file more than something a process wrote (cel_under_suite asks whether anyone holds it).
+# Opened after the listener above is started, so that no child but this shell's own keeps it,
+# and closed on the way into every test (_suite_spawn, the test's subshell).
+exec {_SUITE_GRANT_FD}<"$CEL_SUITE_FENCE/.token" && _suite_flock -s -n "$_SUITE_GRANT_FD" \
+  || { echo "tests/run.sh: cannot lock the suite token file" >&2; exit 2; }
+
 # NO TEST READS OR WRITES THE BOX'S OWN STATE. The libraries keep AFK, inbox,
 # registry, gc and reviewer records, caches and config under the XDG base
 # directories (${XDG_DATA_HOME:-~/.local/share}/cel and its siblings); read
@@ -721,14 +1008,8 @@ _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of t
 # there, and the connection fails at once. tests/suite-isolation.test.sh proves each client
 # goes to the proxy, with a listener the test owns standing in for it.
 #
-# WHAT THIS DOES NOT FENCE (CONTRIBUTING.md): a client that ignores the proxy variables, a
-# raw socket, and any path that never reads them. Loopback stays open: a box service on
-# 127.0.0.1 (the model gateway, the dashboard) is reachable from a test. The real home is not
-# hidden: a test that reads an absolute path into it reads it. A kernel-enforced fence was
-# tried and is not used. A systemd scope with an IP filter (IPAddressDeny) is not enforced by
-# a user manager without the BPF capability, which this box's is not, so it claimed a fence
-# it did not give. A bubblewrap namespace is AppArmor-confined on this box and cannot read
-# the runner's /proc, so the suite's ancestry checks fail closed.
+# The proxy is the first layer; the kernel fence below it (_suite_ns) is the one that holds for a
+# client that ignores the variables.
 #
 # A TEST THAT REALLY NEEDS THE NETWORK opts in by name and names its hosts: one line of its
 # own file, `# network: <test> <host>[,<host>...] <reason>`, read at run start (above). Its
@@ -760,7 +1041,77 @@ _suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a mess
     getent ahosts "$h" >/dev/null 2>&1 || { printf '%s: the named host %s does not resolve (its # network: marker; CONTRIBUTING.md); the test did not run\n' "$test" "$h"; return 1; }
   done
 }
-printf 'test fence: PROXY. Clients that honour the proxy variables (curl, python, bun, node with NODE_USE_ENV_PROXY, the cel commands) go to a dead port; a test that names hosts reaches those hosts directly. NOT fenced: a client that ignores the variables, raw sockets, the box loopback, and the real home read by absolute path (CONTRIBUTING.md). Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2
+# THE NETWORK FENCE: THE KERNEL (tests/run.sh --fence-ns). Every test process, and the file-level
+# shell that sources a test file, runs in its own user, network, mount and pid namespaces,
+# made without privilege: the box's real loopback services (the model gateway, the dashboard)
+# do not answer, no address outside loopback is routable (a raw socket or a client that
+# ignores the proxy variables is refused by the kernel), a server the test starts for itself
+# on loopback works, and the owner's real home and the real XDG folders are hidden except what
+# the suite needs (the checkout, this run's directory, the toolchains, the tools on PATH).
+# A test that opted in to named hosts (`# network:`) whose names do not all resolve to
+# loopback keeps the box's network for that one test (mount and pid namespaces still apply).
+# Fails closed: a box that cannot make the namespaces (a CI image that restricts unprivileged
+# user namespaces: kernel.apparmor_restrict_unprivileged_userns=0, or a container whose
+# seccomp profile forbids unshare) stops the run before any test, saying so.
+_suite_allow_list() {
+  local d v out=""
+  local -a dirs=()
+  dirs+=("$_suite_cargo_home" "$_suite_rustup_home" "$MISE_DATA_DIR" "$MISE_CONFIG_DIR" "$MISE_CACHE_DIR" "$MISE_STATE_DIR" \
+         "$CEL_ROOT" "$CEL_SUITE_FENCE" "$_suite_real_home/.omp/puppeteer" "$_suite_real_home/.cache/ms-playwright")
+  [ -z "${CEL_TEST_CHROME:-}" ] || dirs+=("$(dirname "$CEL_TEST_CHROME")")
+  # a linked worktree's git folder lives beside the main clone
+  v="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && dirs+=("$v")
+  IFS=: read -r -a _paths <<< "$_suite_caller_path"
+  dirs+=("${_paths[@]}")
+  for d in "${dirs[@]}"; do [ -n "$d" ] && out="$out:$d"; done
+  printf '%s' "${out#:}"
+}
+_SUITE_NS_ALLOW="$(_suite_allow_list)"
+export CEL_SUITE_FENCE_ALLOWED="$_SUITE_NS_ALLOW"   # for tests/suite-kernel-fence.test.sh: what a test may see of the real home
+_SUITE_NS_SWEEP="$_suite_real_home:$_suite_real_config:$_suite_real_data:$_suite_real_cache:${XDG_STATE_HOME:-$_suite_real_home/.local/state}:$_suite_real_runtime"
+export CEL_SUITE_FENCE_SWEEP="$_SUITE_NS_SWEEP" CEL_SUITE_REAL_RUNTIME="$_suite_real_runtime"
+_suite_hosts_need_net() { # <named hosts, comma-separated> -> 0 when any resolves beyond loopback
+  local h a
+  local -a names=()
+  IFS=, read -r -a names <<< "$1"
+  for h in "${names[@]}"; do
+    while read -r a _; do
+      case "$a" in 127.*|::1) ;; *) return 0 ;; esac
+    done < <(getent ahosts "$h" 2>/dev/null)
+  done
+  return 1
+}
+_suite_ns() { # <net|keepnet> -> NSCMD, the words that run a command inside the fence
+  if [ "$_suite_already_fenced" = 1 ]; then NSCMD=(); return 0; fi
+  NSCMD=(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
+}
+_suite_ns_preflight() { # the first tool that makes both fences works and is used for the whole run
+  local m t out="" errs=""
+  if [ "$_suite_already_fenced" = 1 ]; then
+    printf 'test fence: this run stands inside the fence of the test that started it and reuses it (no second set of namespaces is made)\n' >&2
+    return 0
+  fi
+  for t in bwrap unshare; do
+    [ "$t" = bwrap ] && ! command -v bwrap >/dev/null 2>&1 && { errs="${errs}bwrap: not installed"$'\n'; continue; }
+    export _CEL_FENCE_TOOL="$t" _CEL_FENCE_ARGS_FILE="$CEL_SUITE_FENCE/fence-args.txt"
+    out=""
+    for m in net keepnet; do
+      _suite_ns "$m"
+      out="$("${NSCMD[@]}" /bin/true 2>&1)" || { errs="${errs}$t ($m): $out"$'\n'; break; }
+      out=""
+    done
+    [ -z "$out" ] && [ "$m" = keepnet ] && { unset _CEL_FENCE_ARGS_FILE; return 0; }
+  done
+  unset _CEL_FENCE_TOOL
+  if [ -s "$CEL_SUITE_FENCE/fence-args.txt" ]; then
+    errs="${errs}the last bwrap argument list is in /tmp/cel-fence-args.$$.txt ($(wc -l < "$CEL_SUITE_FENCE/fence-args.txt") words); the 10 most common path prefixes:"$'\n'"$(awk -F/ 'NF > 3 { print "/" $2 "/" $3 "/" $4 }' "$CEL_SUITE_FENCE/fence-args.txt" | sort | uniq -c | sort -rn | head -10)"$'\n'
+  fi
+  unset _CEL_FENCE_ARGS_FILE
+  [ ! -s "$CEL_SUITE_FENCE/fence-args.txt" ] || cp "$CEL_SUITE_FENCE/fence-args.txt" "/tmp/cel-fence-args.$$.txt" 2>/dev/null
+  printf 'tests/run.sh: the kernel fence cannot be made on this machine, so no test ran:\n%sIt needs bubblewrap (bwrap) or unprivileged user, network, mount and pid namespaces (unshare -Urmpf). On Ubuntu 24.04 install bubblewrap (apt-get install bubblewrap), or: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n' "$errs" >&2
+  exit 2
+}
+printf 'test fence: KERNEL + PROXY. Each test runs in its own user, network, mount and pid namespaces: the box loopback services, every non-loopback address and the real home are out of reach (a loopback server the test starts works). The proxy variables go to a dead port; a test that names hosts reaches those hosts directly. Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks
 # test servers that keep the descriptors they inherited (a delegation ledger
 # lock, for one) and block the fleet. So each test runs in its own process group
@@ -853,14 +1204,15 @@ _run_file() { # <n> <file>
   # level leaves running would hold a pipe open, and the runner with it, long
   # after that child is gone. A top level that never returns meets the same
   # wall limit as a test.
-  if ! ( _suite_child_env "$TMPDIR/home/$n.src" ""; _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'" ) > "$src" 2>&1; then
+  if ! ( _suite_child_env "$TMPDIR/home/$n.src" ""; _suite_ns net; _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" "${NSCMD[@]}" bash -c "$PRELUDE; source '$f'" ) > "$src" 2>&1; then
     printf '  \033[31mFAIL\033[0m %s (could not be sourced)\n%s\n' \
       "$base" "$(sed 's/^/       /' "$src")" >> "$rep"
     printf '0 1\n' > "$RESULTS/$n.count"; return 0
   fi
   local names
   ( _suite_child_env "$TMPDIR/home/$n.src" ""
-    _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" \
+    _suite_ns net
+    _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" "${NSCMD[@]}" \
       bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'" ) > "$src" 2>/dev/null
   names="$(cat "$src")"; rm -f "$src"
   if [ -z "$names" ]; then
@@ -889,6 +1241,7 @@ _run_file() { # <n> <file>
     # timeout exits with it: nothing is left behind because nothing else was
     # started.
     ( [ -n "$SUITE_LOCK_FD" ] && exec {SUITE_LOCK_FD}>&-
+      [ -z "${_SUITE_GRANT_FD:-}" ] || exec {_SUITE_GRANT_FD}<&-
       # numbered, not named: a test's name in the path pushes a unix socket
       # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
@@ -896,11 +1249,12 @@ _run_file() { # <n> <file>
       # test here, with its name in the output, and the test does not run.
       if [ "$optin" = 1 ]; then _suite_resolve_hosts "$t" "$hosts" || exit 1; fi
       _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
+      if [ "$optin" = 1 ] && _suite_hosts_need_net "$hosts"; then _suite_ns keepnet; else _suite_ns net; fi
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
       # append its fixture files to them, and to tests/shard-times.txt after
       unset CEL_TEST_TIMES
-      exec setsid timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
+      exec setsid timeout -k 1 "$TEST_TIMEOUT" "${NSCMD[@]}" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
     CURRENT_GROUP=$!
     rc=0; wait "$CURRENT_GROUP" || rc=$?
     # 124: timed out on TERM; 137 from timeout itself: needed the KILL.
@@ -937,8 +1291,8 @@ _kill_runners() {
   local r; for r in "${RUNNERS[@]:-}"; do [ -n "$r" ] && kill -TERM "$r" 2>/dev/null; done
   return 0
 }
-trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop' EXIT
-trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop; exit 130' INT TERM
+trap '_kill_runners; _kill_current_group; [ -z "$_SUITE_CANARY_PID" ] || kill "$_SUITE_CANARY_PID" 2>/dev/null; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop' EXIT
+trap '_kill_runners; _kill_current_group; [ -z "$_SUITE_CANARY_PID" ] || kill "$_SUITE_CANARY_PID" 2>/dev/null; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop; exit 130' INT TERM
 
 ORDER=()
 # Parallel-safe files first (their pool starts at once), longest first; serial
@@ -952,6 +1306,7 @@ for i in "${!FILES[@]}"; do
   case "$SERIAL_FILES" in *" $(basename "${FILES[$i]}") "*) ORDER+=("$i") ;; esac
 done
 
+_suite_ns_preflight
 pass=0; fail=0
 
 # THE GATE COVERS RUST (docs/runtime.md). The runtime is built for this

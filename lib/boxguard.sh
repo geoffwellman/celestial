@@ -738,6 +738,7 @@ _wd_install() { # [<commit> | --from-clone <commit>]
     [ -z "${CEL_WATCHDOG_REPO_URL:-}" ] || keep+=(CEL_WATCHDOG_REPO_URL="$CEL_WATCHDOG_REPO_URL")
   fi
   [ -z "${CEL_SUITE_FENCE:-}" ] || keep+=(CEL_SUITE_FENCE="$CEL_SUITE_FENCE")
+  [ -z "${CEL_SUITE_GRANT:-}" ] || keep+=(CEL_SUITE_GRANT="$CEL_SUITE_GRANT")
   cd / || die "cel steward guard install: cannot cd /"
   exec env -i "${keep[@]}" "$src/bin/cel" $(_wd_root_verb) install --from-clone "$commit"
 }

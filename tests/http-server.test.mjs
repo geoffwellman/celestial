@@ -37,6 +37,8 @@ esac
   // parallel test's by the time the server binds it.
   const env = {
     PATH: bin, HOME: dir, CALLS: join(dir, 'calls'), CEL_ROOT: dir,
+    // the seam port 0 is honoured only under the suite: the runner's token and its run folder
+    ...(process.env.CEL_SUITE_GRANT ? { CEL_SUITE_GRANT: process.env.CEL_SUITE_GRANT, CEL_SUITE_FENCE: process.env.CEL_SUITE_FENCE } : {}),
     CEL_INBOX_DIR: join(dir, 'inbox'), CEL_EFFECTS_DIR: join(dir, 'effects'),
     CEL_PAGES_ROOT: dir, CEL_PAGES_PUBLIC_ROOT: join(dir, 'pub'),
     CEL_PAGES_PUBLIC_URL: 'https://share.example', CEL_PAGES_HOST: '127.0.0.1',

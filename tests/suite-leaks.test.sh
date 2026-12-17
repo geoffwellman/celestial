@@ -66,7 +66,10 @@ test_a3_a_run_names_a_leaked_rex_session_and_runtime_and_fails() {
   [ "$(cat "$M/rc")" != 0 ] || { printf '%s\n' "$out"; echo "a run that left a session and a runtime passed"; return 1; }
   assert_contains "$out" "LEAK" || return 1
   assert_contains "$out" "/widget\" is registered in the box's Rex, named for this run's folder" || return 1
-  assert_contains "$out" "(pi) runs in this run's folder: " || return 1
+  # A runtime the test leaked cannot outlive it: the test's pid namespace (tests/run.sh
+  # --fence-ns) ends with the test and takes every process in it along. The process half of
+  # the check still reads the box for what a run left outside a test's namespace.
+  case "$out" in *"(pi) runs in this run's folder: "*) printf '%s\n' "$out"; echo "a leaked runtime outlived its test's namespace"; return 1 ;; esac
   assert_contains "$out" "ok   test_probe"
 }
 

@@ -59,55 +59,65 @@ pub fn effective_uid(status: &str) -> Option<u32> {
         .and_then(|u| u.parse().ok())
 }
 
-/// The parent pid from the text of /proc/<pid>/stat (the field after the
-/// state, which follows the last `)` of the command name).
-fn parent_pid(stat: &str) -> Option<u32> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// Is `argv` a `bash <…>/tests/run.sh` invocation?
-pub fn is_suite_runner(argv: &[&str], cwd: &Path) -> bool {
-    let [prog, script, ..] = argv else {
-        return false;
-    };
-    if Path::new(prog).file_name().and_then(|n| n.to_str()) != Some("bash") {
-        return false;
-    }
-    let script = Path::new(script);
-    let script = if script.is_absolute() {
-        script.to_path_buf()
-    } else {
-        cwd.join(script)
-    };
-    script.ends_with("tests/run.sh") && script.is_file()
-}
-
-/// Does this process descend from `bash …/tests/run.sh`? Reads /proc only.
+/// Does this process hold the token tests/run.sh made for its run? As
+/// cel-inbox's `under_suite` (this crate takes no dependency): CEL_SUITE_GRANT
+/// is what `<CEL_SUITE_FENCE>/.token` holds, `.runner` there is the
+/// `tests/run.sh` of the checkout CEL_ROOT names, and a live runner holds a
+/// shared lock on `.token` now. Ancestry proves nothing. A same-user process
+/// that writes the files, holds the lock and exports the variables is
+/// accepted: it gains nothing that user did not already have.
 fn under_suite() -> bool {
-    let mut pid = std::process::id();
-    for _ in 0..64 {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        let Some(ppid) = parent_pid(&stat) else {
-            return false;
-        };
-        if ppid <= 1 {
-            return false;
-        }
-        pid = ppid;
-        let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&raw);
-        let argv: Vec<&str> = text.split('\0').filter(|a| !a.is_empty()).collect();
-        let cwd = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
-        if is_suite_runner(&argv, &cwd) {
-            return true;
-        }
+    let token = std::env::var("CEL_SUITE_GRANT").unwrap_or_default();
+    let fence = PathBuf::from(std::env::var("CEL_SUITE_FENCE").unwrap_or_default());
+    let root = PathBuf::from(std::env::var("CEL_ROOT").unwrap_or_default());
+    under_suite_with(&token, &fence, &root)
+}
+
+fn under_suite_with(token: &str, fence: &Path, root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if token.len() < 32 || !fence.is_absolute() || root.as_os_str().is_empty() {
+        return false;
     }
-    false
+    let Ok(runner) = fs::metadata(root.join("tests/run.sh")) else {
+        return false;
+    };
+    let Ok(me) = fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return false;
+    };
+    let owned = |p: &Path, dir: bool| {
+        fs::symlink_metadata(p)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == me && m.is_dir() == dir)
+    };
+    let (token_file, runner_file) = (fence.join(".token"), fence.join(".runner"));
+    if !(owned(fence, true) && owned(&token_file, false) && owned(&runner_file, false)) {
+        return false;
+    }
+    let (Ok(want), Ok(named)) = (
+        fs::read_to_string(&token_file),
+        fs::read_to_string(&runner_file),
+    ) else {
+        return false;
+    };
+    want.trim_end_matches('\n') == token
+        && fs::metadata(named.trim_end_matches('\n'))
+            .is_ok_and(|m| m.dev() == runner.dev() && m.ino() == runner.ino())
+        && lock_held(&token_file)
+}
+
+/// Does some process hold a lock on `file`? `flock -n -x -E 200` exits 200
+/// exactly then; a missing `flock` or any other status is "no".
+fn lock_held(file: &Path) -> bool {
+    ["/usr/bin/flock", "flock"].iter().any(|bin| {
+        std::process::Command::new(bin)
+            .args(["-n", "-x", "-E", "200"])
+            .arg(file)
+            .arg("/bin/true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.code() == Some(200))
+    })
 }
 
 #[cfg(test)]
@@ -158,26 +168,75 @@ mod tests {
         assert_eq!(effective_uid("Name: x\n"), None);
     }
 
-    #[test]
-    fn parent_pid_survives_a_command_name_with_spaces_and_parens() {
-        assert_eq!(parent_pid("123 (a b) c) S 45 123 123 0"), Some(45));
+    const TOKEN: &str = "tttttttttttttttttttttttttttttttttttttttttttttttt";
+
+    /// A checkout, and a run folder as tests/run.sh leaves it.
+    fn run(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cel-wd-suite-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (root, fence) = (dir.join("checkout"), dir.join("run"));
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::create_dir_all(&fence).unwrap();
+        fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("tests/run.sh"), "").unwrap();
+        fs::write(fence.join(".token"), format!("{TOKEN}\n")).unwrap();
+        fs::write(
+            fence.join(".runner"),
+            format!("{}\n", root.join("tests/run.sh").display()),
+        )
+        .unwrap();
+        (dir, root, fence)
+    }
+
+    fn hold(file: &Path) -> std::process::Child {
+        let mut child = std::process::Command::new("flock")
+            .arg("-s")
+            .arg(file)
+            .args(["sleep", "30"])
+            .spawn()
+            .expect("flock is installed");
+        for _ in 0..100 {
+            if lock_held(file) {
+                return child;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the lock was never taken");
     }
 
     #[test]
-    fn only_bash_running_tests_run_sh_is_the_suite() {
-        let dir = std::env::temp_dir().join(format!("cel-wd-suite-{}", std::process::id()));
-        fs::create_dir_all(dir.join("tests")).unwrap();
-        fs::write(dir.join("tests/run.sh"), "").unwrap();
-        assert!(is_suite_runner(&["/bin/bash", "tests/run.sh"], &dir));
-        let abs = dir.join("tests/run.sh");
-        assert!(is_suite_runner(
-            &["bash", abs.to_str().unwrap()],
-            Path::new("/")
-        ));
-        assert!(!is_suite_runner(&["sh", "tests/run.sh"], &dir));
-        assert!(!is_suite_runner(&["bash", "-c", "tests/run.sh"], &dir));
-        assert!(!is_suite_runner(&["bash", "tests/other.sh"], &dir));
-        assert!(!is_suite_runner(&["bash"], &dir));
+    fn a_forged_trio_with_no_holder_is_not_the_suite() {
+        let (dir, root, fence) = run("forged");
+        assert!(!under_suite_with(TOKEN, &fence, &root));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_live_runner_for_this_checkout_is_the_suite() {
+        let (dir, root, fence) = run("held");
+        let mut holder = hold(&fence.join(".token"));
+        assert!(under_suite_with(TOKEN, &fence, &root));
+        assert!(!under_suite_with("short", &fence, &root));
+        assert!(!under_suite_with(&TOKEN.replace('t', "u"), &fence, &root));
+        assert!(!under_suite_with(TOKEN, Path::new("run"), &root));
+        assert!(!under_suite_with(TOKEN, &dir.join("none"), &root));
+        assert!(!under_suite_with(TOKEN, &fence, Path::new("")));
+        assert!(!under_suite_with(TOKEN, &fence, &dir.join("none")));
+        assert!(!under_suite_with(TOKEN, Path::new("/"), &root));
+        let other = dir.join("other");
+        fs::create_dir_all(other.join("tests")).unwrap();
+        fs::write(other.join("tests/run.sh"), "").unwrap();
+        assert!(!under_suite_with(TOKEN, &fence, &other));
+        let real = dir.join("real-token");
+        fs::write(&real, format!("{TOKEN}\n")).unwrap();
+        fs::remove_file(fence.join(".token")).unwrap();
+        std::os::unix::fs::symlink(&real, fence.join(".token")).unwrap();
+        assert!(!under_suite_with(TOKEN, &fence, &root));
+        holder.kill().unwrap();
+        let _ = holder.wait();
         fs::remove_dir_all(&dir).unwrap();
     }
 }

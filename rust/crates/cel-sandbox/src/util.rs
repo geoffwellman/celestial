@@ -228,16 +228,22 @@ mod tests {
         println!("clock={} {}", now(), crate::agentlife::now_ms());
     }
 
-    /// CEL_SANDBOX_NOW pins the clock only for a process whose ancestor is
-    /// bash running CEL_ROOT's tests/run.sh; a stray value elsewhere (a
-    /// production proxy) leaves the real clock.
+    /// CEL_SANDBOX_NOW pins the clock only for a process the suite vouches
+    /// for (its grant, its run folder's token and runner, the runner's lock
+    /// held; cel_inbox::under_suite); a stray value elsewhere (a production
+    /// proxy) leaves the real clock.
     #[test]
     fn the_test_clock_is_honoured_only_under_the_suite() {
         use std::process::Command;
+        let token = "tttttttttttttttttttttttttttttttt";
         let root = std::env::temp_dir().join(format!("cel-clock-{}", random_hex(6).unwrap()));
+        let fence = root.join("run");
         std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::create_dir_all(&fence).unwrap();
         let runner = root.join("tests/run.sh");
         std::fs::write(&runner, "\"$@\"\nexit $?\n").unwrap();
+        std::fs::write(fence.join(".token"), format!("{token}\n")).unwrap();
+        std::fs::write(fence.join(".runner"), format!("{}\n", runner.display())).unwrap();
         let exe = std::env::current_exe().unwrap();
         let child = [
             "--exact",
@@ -248,6 +254,8 @@ mod tests {
         let clock = |mut c: Command| -> (u64, u64) {
             let out = c
                 .env("CEL_ROOT", &root)
+                .env("CEL_SUITE_FENCE", &fence)
+                .env("CEL_SUITE_GRANT", token)
                 .env("CEL_SANDBOX_NOW", "1000")
                 .output()
                 .unwrap();
@@ -259,16 +267,22 @@ mod tests {
             let (s, ms) = line.split_once(' ').unwrap();
             (s.parse().unwrap(), ms.parse().unwrap())
         };
-        let mut under = Command::new("bash");
-        under.arg(&runner).arg(&exe).args(child);
-        let mut direct = Command::new(&exe);
-        direct.args(child);
         let real = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
+        // the runner's lock held for the child's whole life, as a live run holds it
+        let mut under = Command::new("flock");
+        under
+            .arg("-s")
+            .arg(fence.join(".token"))
+            .arg(&exe)
+            .args(child);
         let honoured = clock(under);
-        let ignored = clock(direct);
+        // the same grant, files and variables with nobody holding the lock
+        let mut forged = Command::new(&exe);
+        forged.args(child);
+        let ignored = clock(forged);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(honoured, (1000, 1_000_000));
         assert!(ignored.0 >= real && ignored.0 < real + 60, "{ignored:?}");
