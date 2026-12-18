@@ -3978,6 +3978,10 @@ main a:not([data-slot]) {
   padding: 0;
 }
 
+.pr-grid-compact {
+  margin-top: calc(var(--ui-spacing) * 3);
+}
+
 .pr-card {
   min-width: 0;
 }
