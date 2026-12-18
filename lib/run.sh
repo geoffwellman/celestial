@@ -813,7 +813,7 @@ _reviewer_checkout_occupant() { # path -> pane<TAB>name<TAB>managed-checkout; 0 
 _reviewer_worktree_drop() { # <repodir> <path>; fails, deleting nothing, while a pane stands in it
   [ -n "${2:-}" ] || return 0
   [ -e "$2" ] || [ -n "$1" ] || return 0
-  local who
+  local who rec
   # kept unless the lookup said, out loud, that no packet cites it (status alone is not trusted)
   if [ -e "$2" ] && [ "$(rex_reviewer_checkout_preserved "$2" 2>/dev/null)" != clear ]; then
     c_warn "kept $2: retained native reviewer evidence"
@@ -823,8 +823,9 @@ _reviewer_worktree_drop() { # <repodir> <path>; fails, deleting nothing, while a
     c_warn "kept $2: pane ${who%%$'\t'*} is standing in it"
     return 1
   fi
+  rec="$(_worktree_record_of "$2")"
   git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || rm -rf -- "$2"
-  git -C "$1" worktree prune >/dev/null 2>&1 || true
+  _worktree_record_drop "$2" "$rec"
   return 0
 }
 
@@ -928,13 +929,13 @@ _run_record_launching() { # <events.jsonl> -> key<TAB>seq<TAB>author, or nothing
 # over. Fails, saying why, when the old one cannot go or the head cannot be
 # checked out.
 _run_repo_review_folder() { # <repodir> <path> <pr> <head>
-  local repodir="$1" path="$2" pr="$3" head="$4" common
+  local repodir="$1" path="$2" pr="$3" head="$4" rec
   mkdir -p -- "$(dirname -- "$path")" || { echo "cannot make its folder $(dirname -- "$path")"; return 1; }
   if [ -e "$path" ] || [ -L "$path" ]; then
-    common="$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    rec="$(_worktree_record_of "$path")"
     rm -rf -- "$path"
     [ ! -e "$path" ] || { echo "the last review's checkout $path could not be removed"; return 1; }
-    [ -z "$common" ] || git --git-dir="$common" worktree prune >/dev/null 2>&1 || true
+    _worktree_record_drop "$path" "$rec"
   fi
   git -C "$repodir" -c maintenance.auto=false fetch -q origin "pull/$pr/head" 2>/dev/null || true
   git -C "$repodir" worktree add -q --detach "$path" "$head" 2>/dev/null \

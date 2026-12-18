@@ -1,0 +1,3 @@
+### Fixed
+- An open PR's reviewer checkout keeps its git entry (b184). cel no longer runs a plain `git worktree prune` against the shared repo. git deregisters any checkout whose folder the pruning process cannot see, so a checkout out of view lost its entry while its files stayed, and its reviewer broke with "not a git repository". A checkout's entry is now removed only together with its own folder, a record whose folder is already gone waits for the seven-day prune of `cel gc`, and the reviewer, preview, run and lane-end paths all follow that rule.
+- `cel review sync` names a checkout whose git entry is lost, saying what was lost, and moves nothing. Before, it reported the checkout as "not in a checkout".

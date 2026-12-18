@@ -636,6 +636,29 @@ _cel_linked_worktree() { # <dir> -> 0 when it is a linked git worktree (a solo o
     && c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
     && [ "$g" != "$c" ]
 }
+# THE GIT RECORD OF A LINKED WORKTREE. git keeps one administrative directory per linked worktree under the repo's common
+# .git/worktrees, and `git worktree prune` deregisters every record whose folder the pruning process cannot see: a checkout
+# out of view loses its record while its files stay. So cel never runs a plain prune. A record goes only with the folder
+# cel removes itself, and a record whose folder is already gone is left to cel gc's seven-day prune.
+_worktree_record_of() { # <folder> -> the record of the linked worktree there; empty when there is none
+  local rec
+  [ -n "${1:-}" ] || return 0
+  rec="$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+  [ "$(basename -- "$(dirname -- "$rec")")" = worktrees ] && [ -f "$rec/gitdir" ] && printf '%s' "$rec"
+  return 0
+}
+_worktree_record_drop() { # <folder> <record>: removes that record once its folder is gone, and nothing else
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -f "$2/gitdir" ] && [ "$(cat -- "$2/gitdir")" = "$1/.git" ] && [ ! -e "$1" ] \
+    || return 0
+  rm -rf -- "$2"
+}
+# A checkout whose .git names a record git no longer has: its folder is there and its entry is lost.
+_reviewer_entry_lost() { # <folder> -> 0 when its entry is lost
+  local gd
+  [ -n "${1:-}" ] && [ -f "$1/.git" ] || return 1
+  gd="$(sed -n 's/^gitdir: //p' -- "$1/.git")"
+  [ -n "$gd" ] && [ ! -d "$gd" ]
+}
 # STRICT, for Claude's guard (lib/link.sh): the `cel` on PATH, and only when
 # it is not a linked git worktree (a solo or review checkout put first on
 # PATH). No fallback to CEL_ROOT: fails when there is no installed plane.

@@ -113,7 +113,7 @@ _preview_wsdir() { # [workspace] -> wsdir
 # caller or steward sweep tries again, rather than leaving a server running
 # with nothing on record.
 _preview_teardown() { # <name>
-  local name="$1" meta repodir wt
+  local name="$1" meta repodir wt rec
   meta="$(_preview_meta "$name")"
   # A permanent server is never a preview's to stop, whatever record shares
   # its name: only `cel serve stop` by its owner or a person ends it.
@@ -130,8 +130,9 @@ _preview_teardown() { # <name>
   wt="$(jq -r '.worktree // empty' "$meta" 2>/dev/null || true)"
   if [[ "$repodir" == /* ]] && [[ "$wt" == /*/.cel/previews/"$name" ]]; then
     if [ -d "$wt" ]; then
+      rec="$(_worktree_record_of "$wt")"
       git -C "$repodir" worktree remove --force "$wt" 2>/dev/null || rm -rf -- "$wt"
-      git -C "$repodir" worktree prune 2>/dev/null || true
+      _worktree_record_drop "$wt" "$rec"
     fi
     rm -rf -- "$wt.state"
     git -C "$repodir" update-ref -d "refs/cel/preview/$name" 2>/dev/null || true

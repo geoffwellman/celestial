@@ -499,7 +499,7 @@ _pipeline_drop_worktree() { # <repodir> <worktree> <agent> <agent's folder>
   key="$(printf '%s' "$rel" | sha256sum | cut -c1-8)" && [ "${#key}" = 8 ] \
     || { echo "no key for its work could be made of its path"; return 1; }
   key="$(basename -- "$wt" | tr -c 'A-Za-z0-9._\n-' '-')-$key"
-  [ -d "$wt" ] || { git -C "$repodir" worktree prune >/dev/null 2>&1; return 0; }
+  [ -d "$wt" ] || return 0   # its folder is gone: its record is cel gc's to prune, seven days on - never a plain prune here
   dirty="$(git -C "$wt" status --porcelain 2>/dev/null)" || { echo "its state cannot be read"; return 1; }
   head="$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
   if [ -n "$head" ] && ! git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1; then
@@ -621,7 +621,6 @@ pipeline_end_agent() { # <ws> <product> <lane>
         case "$(realpath -m -- "$wt")" in "$real"/*) ;; *) continue ;; esac
         why="$(_pipeline_drop_worktree "$repodir" "$wt" "$name" "$real")" || left+=("its worktree $wt is kept: $why")
       done < <(git -C "$repodir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
-      git -C "$repodir" worktree prune >/dev/null 2>&1 || true
     done
     if [ -n "$(find "$dir" -name .git -print -quit 2>/dev/null)" ]; then
       left+=("its folder $dir is kept: a checkout is still in it")
@@ -686,7 +685,6 @@ pipeline_end_job() { # <ws> <product> <name> <seq>
         git -C "$repodir" worktree remove --force --force "$wt" >/dev/null 2>&1 \
           || left+=("its checkout $wt could not be removed from $repo's worktrees")
       done < <(git -C "$repodir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
-      git -C "$repodir" worktree prune >/dev/null 2>&1 || true
     done
     rm -rf -- "$dir" || left+=("its folder $dir could not be removed")
   fi

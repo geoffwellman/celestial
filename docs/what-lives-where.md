@@ -126,7 +126,11 @@ owner's record, and one whose parent directory is missing too
 (`parent-missing`: an unmounted disk or share, a dangling symlink), are kept;
 prune clears every due record of a clone at once, so one such record keeps
 all of that clone's stale records (`stale`), as does a record younger than the
-grace. `--dry-run` names what would be pruned.
+grace. `--dry-run` names what would be pruned. cel itself never runs a plain
+`git worktree prune`: git deregisters any record whose folder the pruning process
+cannot see, even while its files are there. A checkout's record goes only with the
+folder cel removes itself, and a record whose folder is already gone waits for this
+seven-day prune.
 
 **Reviewer checkouts** under `~/.local/state/cel/reviews` go once all of these
 are facts: the PR is merged or closed - asked of the repo's own forge, the
@@ -139,7 +143,10 @@ commit only it has keeps it, and the sweep names it. A private clone must
 also be the PR's (HEAD at or behind the PR's head, or cloned from the repo).
 All of it is asked again right before the remove, under the lock `cel agent start`
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
-(default 30) are asked of the forge per pass, oldest first.
+(default 30) are asked of the forge per pass, oldest first. A checkout whose git
+entry is lost (its folder and files are there, the record its `.git` names is gone)
+is not rebuilt: `cel review sync` names the loss and moves nothing, and the folder
+is kept until someone removes it.
 A retirement packet of a finished review (its retirement completed and its PR
 ended) stops citing its checkout once gc has copied the task files the packet
 lists beside it and written a `.settled.json` record; where the checkout or the
