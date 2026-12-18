@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
-import type { PullsFeed } from "../prs"
+import type { PullCard, PullsFeed } from "../prs"
 import { PullRequest } from "../screens/PullRequest"
 import { PullRequests } from "../screens/PullRequests"
 import { PICTURE, card, pulls } from "./pulls-fixture"
@@ -141,4 +141,33 @@ test("a PR not in the list its page was opened from says which list and period i
   feed = pulls([], { state: "closed" })
   render(<PullRequest ws="all" />)
   expect(await screen.findByText("This PR is not in the closed list for the last 90 days, or its workspace does not list it.")).toBeInTheDocument()
+})
+
+const ledItem = (over: Partial<NonNullable<PullCard["item"]>>) => ({ id: "b43", title: "Verdicts", status: "rejected", verdict: "rejected", verdict_heads: {}, product: "gadget", ws: "alpha", ...over })
+
+test("the ended page's lead's verdict counts only for the head it judged: another PR's verdict reads as given at an earlier head", async () => {
+  history.replaceState(null, "", "/pr?pr=alpha%2Fgadget%23861&state=merged&days=30")
+  feed = pulls([endedCard({ repo: "gadget", number: 861, product: "gadget", item: ledItem({ verdict_heads: { "gadget#800": "a".repeat(40) } }) })], { state: "merged" })
+  render(<PullRequest ws="all" />)
+  const ended = await screen.findByRole("region", { name: "Merged" })
+  expect(within(ended).getByText("rejected an earlier head")).toBeInTheDocument()
+  expect(within(ended).queryByText("rejected")).toBeNull()
+})
+
+test("the ended page says the verdict when the lead judged this PR's head, and says none yet for a linked item with no verdict", async () => {
+  history.replaceState(null, "", "/pr?pr=alpha%2Fgadget%23861&state=merged&days=30")
+  feed = pulls([endedCard({ repo: "gadget", number: 861, product: "gadget", item: ledItem({ verdict_heads: { "gadget#861": "a".repeat(40) } }) })], { state: "merged" })
+  const { unmount } = render(<PullRequest ws="all" />)
+  expect(within(await screen.findByRole("region", { name: "Merged" })).getByText("rejected")).toBeInTheDocument()
+  unmount()
+  feed = pulls([endedCard({ repo: "gadget", number: 861, product: "gadget", item: ledItem({ status: "building", verdict: null }) })], { state: "merged" })
+  render(<PullRequest ws="all" />)
+  expect(within(await screen.findByRole("region", { name: "Merged" })).getByText("none yet")).toBeInTheDocument()
+})
+
+test("the ended page says not linked for a PR with no backlog item", async () => {
+  history.replaceState(null, "", "/pr?pr=alpha%2Fgadget%23861&state=merged&days=30")
+  feed = pulls([endedCard({ repo: "gadget", number: 861, product: "gadget", item: null })], { state: "merged" })
+  render(<PullRequest ws="all" />)
+  expect(within(await screen.findByRole("region", { name: "Merged" })).getByText("not linked")).toBeInTheDocument()
 })

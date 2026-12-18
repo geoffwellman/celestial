@@ -94,7 +94,7 @@ export function PullRequest({ ws }: { ws: string }) {
                 <dt>CI</dt>
                 <dd>{CI[card.checks]}</dd>
                 <dt>Lead&apos;s verdict</dt>
-                <dd>{card.item ? (card.item.verdict ? (judgedHere(card) ? card.item.verdict : `${card.item.verdict} an earlier head`) : "none yet") : "not linked"}</dd>
+                <dd>{leadVerdict(card)}</dd>
               </dl>
               <div className="actions">
                 <Button className="primary" disabled={held !== null} onClick={() => setLanding(true)}>
@@ -127,7 +127,7 @@ export function PullRequest({ ws }: { ws: string }) {
                 <dt>When</dt>
                 <dd>{endedLabel(card)}</dd>
                 <dt>Lead&apos;s verdict</dt>
-                <dd>{card.item?.verdict ?? "not linked"}</dd>
+                <dd>{leadVerdict(card)}</dd>
               </dl>
             </section>
           )}
@@ -231,6 +231,10 @@ const judgedHere = (card: PullCard) => {
   const stands = it.status === it.verdict || (it.verdict === "accepted" && it.status === "landed")
   return stands && it.verdict_heads?.[`${card.repo}#${card.number}`] === card.head
 }
+
+// the lead's verdict as the Land box words it: given at this head, given at an earlier head, or none yet; an item with no
+// link says so
+const leadVerdict = (card: PullCard) => (card.item ? (card.item.verdict ? (judgedHere(card) ? card.item.verdict : `${card.item.verdict} an earlier head`) : "none yet") : "not linked")
 
 // the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
 function Criteria({ card, ws }: { card: PullCard; ws: string }) {
