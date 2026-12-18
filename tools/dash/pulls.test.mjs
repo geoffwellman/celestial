@@ -83,3 +83,72 @@ test("a legacy call's branch is looked up once, kept in the state, and its .shot
   assert.equal(lookups, 1, 'a kept branch is never looked up again');
   assert.ok(kept.some((v) => v.name === 'after.png'));
 });
+
+// The Merged and Closed states (pulls.mjs feed): the PRs the forge's dated lists give, that ended within the window, with the
+// visuals they had while open - their branch's shots folder and the diffmedia picture at their last head.
+const DAY_MS = 86400e3;
+const ago = (days) => new Date(Date.now() - days * DAY_MS).toISOString();
+const home = { products: [{ ws: 'alpha', name: 'widget', repos: ['widget'] }], prs: [], unavailable: [], loading: [], reasons: {} };
+const listedPr = (over) => ({ ws: 'alpha', repo: 'widget', number: 12, title: 'Widget page', url: 'https://example.invalid/widget/pull/12', headRefName: 'CEL-x', headRefOid: null, body: 'The widget page lists every account.\n\nDetails below.', mergedAt: null, closedAt: null, ...over });
+const noneListed = { list: [], access: [], unavailable: [], reading: [] };
+
+test('a merged PR in the window is a merged card with the visuals it had while open; an older one is left out', async () => {
+  const { ws, head } = fixture();
+  const list = [listedPr({ headRefOid: head, mergedAt: ago(3), closedAt: ago(3) }), listedPr({ number: 11, headRefOid: head, mergedAt: ago(60), closedAt: ago(60) })];
+  const calls = [];
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+    listedOf: async (kind, wss, days) => { calls.push([kind, wss.map((w) => w.name), days]); return { list, access: [], unavailable: [], reading: [] }; } });
+  const feed = await pulls.feed([ws], { state: 'merged', days: 30 });
+  assert.deepEqual(calls, [['merged', ['alpha'], 30]]);
+  assert.equal(feed.state, 'merged');
+  assert.deepEqual(feed.prs.map((p) => [p.number, p.state, p.product]), [[12, 'merged', 'widget']]);
+  const card = feed.prs[0];
+  assert.equal(card.merged_at, list[0].mergedAt);
+  assert.equal(card.closed_at, list[0].closedAt);
+  assert.equal(card.summary, 'The widget page lists every account.');
+  assert.ok(card.visuals.some((v) => v.name === 'shot.png'), 'the diffmedia picture at its last head is listed');
+  assert.ok(card.visuals.some((v) => v.name === 'after.png'), "its branch's shots folder is listed");
+  const served = await pulls.media(new URL(`http://x${card.visuals.find((v) => v.name === 'after.png').src}`).searchParams.get('src'));
+  assert.equal(served.ok, true, 'a visual of a merged PR is served like any other');
+});
+
+test('a closed PR (closed without merging) is a closed card, and a merged PR is not one', async () => {
+  const { ws, head } = fixture();
+  const closed = [listedPr({ number: 13, headRefOid: head, closedAt: ago(2) })];
+  const merged = [listedPr({ mergedAt: ago(1), closedAt: ago(1) })];
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+    listedOf: async (kind) => ({ list: kind === 'closed' ? closed : merged, access: [], unavailable: [], reading: [] }) });
+  const feed = await pulls.feed([ws], { state: 'closed', days: 30 });
+  assert.deepEqual(feed.prs.map((p) => [p.number, p.state, p.merged_at, p.closed_at]), [[13, 'closed', null, closed[0].closedAt]]);
+});
+
+test('a PR that ended outside the window is left out, and the window asked for decides it', async () => {
+  const { ws, head } = fixture();
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+    listedOf: async () => ({ list: [listedPr({ headRefOid: head, closedAt: ago(45) }), listedPr({ number: 14, headRefOid: head, closedAt: ago(200) })], access: [], unavailable: [], reading: [] }) });
+  const thirty = await pulls.feed([ws], { state: 'closed', days: 30 });
+  assert.deepEqual(thirty.prs, []);
+  const year = await pulls.feed([ws], { state: 'closed', days: 365 });
+  assert.deepEqual(year.prs.map((p) => p.number), [12, 14], 'newest first');
+});
+
+test('a repo that cannot be read says why, is named unavailable, and a repo still being read is loading', async () => {
+  const { ws } = fixture();
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => ({ calls: [] }), backlogOf: async () => ({ items: [] }),
+    listedOf: async () => ({ list: [], access: [{ repo: 'gizmo', why: "no account with access: gh account 'bot' cannot read it" }], unavailable: ['flange'], reading: ['lever'] }) });
+  const feed = await pulls.feed([ws], { state: 'merged', days: 30 });
+  assert.deepEqual(feed.unavailable.sort(), ['prs:flange', 'prs:gizmo']);
+  assert.deepEqual(feed.loading, ['prs:lever']);
+  assert.equal(feed.reasons['prs:gizmo'], "no account with access: gh account 'bot' cannot read it");
+});
+
+test("the open state reads home's open PRs and never asks the dated lists", async () => {
+  const { ws } = fixture();
+  let asked = 0;
+  const openRow = { ws: 'alpha', repo: 'widget', number: 12, title: 'Open', url: 'u', branch: 'CEL-x', head: null, review: 'REVIEW_REQUIRED', mergeable: 'MERGEABLE', draft: false, checks: 'pending', waiting: [], product: 'widget', summary: null };
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => ({ ...home, prs: [openRow] }), checkpointOf: async () => null, backlogOf: async () => null,
+    listedOf: async () => { asked += 1; return noneListed; } });
+  const feed = await pulls.feed([ws], { state: 'open' });
+  assert.equal(asked, 0);
+  assert.deepEqual(feed.prs.map((p) => [p.number, p.state]), [[12, 'open']]);
+});

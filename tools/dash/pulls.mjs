@@ -21,6 +21,7 @@ import { store } from './store.mjs';
 const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_VISUALS = 24;
 const RECORDS_TTL = 30000;
+const DAY = 86400e3;
 const SEG = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,120}$/;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,200}$/;
 const SAFE_PATH = /^[A-Za-z0-9._/-]{1,400}$/;
@@ -127,7 +128,7 @@ export const sendMedia = (req, res, got) => {
   body(0, size - 1);
 };
 
-export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branchOf = null, stateFile = null }) => {
+export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, listedOf = null, branchOf = null, stateFile = null }) => {
   // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
   // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
   // only after BRANCH_RETRY_MS; at most LOOKUPS_PER_REFRESH start per visuals read, in the background, so a poll never waits.
@@ -279,7 +280,12 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
     return 'video';
   };
 
-  const feed = async (wss) => {
+  // THE PR CARDS OF ONE STATE. open: home's open rows, each with its head's risk call, explanation and visuals. merged or
+  // closed: the PRs the forge's dated lists give (listedOf) that ended within `days`, the same cards with the same visuals,
+  // which are the shots of the PR's branch and its diffmedia at its last head, as they were while it was open. A closed PR
+  // is one closed without merging. Each card names its state and when it ended; a merged or closed one has no review or CI.
+  const feed = async (wss, { state = 'open', days = 30 } = {}) => {
+    const listed = state === 'merged' || state === 'closed';
     const [home, ck, bl] = await Promise.all([
       homeOf(wss).catch(() => null),
       checkpointOf(wss).catch(() => null), backlogOf(wss).catch(() => null),
@@ -299,11 +305,27 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
       }
     }
     const wsByName = new Map(wss.map((w) => [w.name, w]));
-    const prs = await Promise.all(ckArr(home?.prs).map(async (p) => {
+    const products = ckArr(home?.products);
+    let rows; let access = []; let unavailable = []; let reading = [];
+    if (listed) {
+      const got = listedOf ? await listedOf(state, wss, days) : { list: [], access: [], unavailable: [], reading: [] };
+      const floor = Date.now() - days * DAY;
+      rows = got.list.filter((p) => Date.parse(state === 'merged' ? p.mergedAt : p.closedAt) >= floor).map((p) => {
+        const k = keyOf(p.ws, p.repo, p.number);
+        return { ws: p.ws, repo: p.repo, number: p.number, title: p.title || '', url: p.url || '', branch: p.headRefName || '', head: p.headRefOid || null,
+          review: '', mergeable: '', draft: false, checks: 'unknown', waiting: [], summary: summaryOf(p.body), state,
+          merged_at: p.mergedAt || null, closed_at: p.closedAt || null,
+          product: products.find((x) => x.ws === p.ws && ckArr(x.repos).includes(p.repo))?.name ?? callsOf.get(k)?.[0]?.product ?? items.get(k)?.product ?? null };
+      });
+      access = got.access; unavailable = got.unavailable; reading = got.reading;
+    } else {
+      rows = ckArr(home?.prs).map((p) => ({ ...p, state: 'open', merged_at: null, closed_at: null }));
+    }
+    const cards = await Promise.all(rows.map(async (p) => {
       const k = keyOf(p.ws, p.repo, p.number);
-      const head = p.head ?? null;
       const ws = wsByName.get(p.ws);
       const calls = callsOf.get(k) || [];
+      const head = p.head ?? null;
       const call0 = calls.find((c) => head && c.head === head) || calls[0] || null;
       const current = !!call0 && !!head && call0.head === head;
       const recs = ws ? recordsOf(ws) : null;
@@ -324,11 +346,13 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
       } : null;
       const ui = call0 ? uiOf(ev) : null;
       const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
-      const visuals = ws ? await visualsOf(ws, pr, current && rec ? rec.media.get(`${p.repo}#${p.number}@${call0.head}`) : null) : [];
+      const dm = head && rec ? rec.media.get(`${p.repo}#${p.number}@${head}`) || null : null;
+      const visuals = ws ? await visualsOf(ws, pr, dm) : [];
       const it = items.get(k) || null;
       return {
         ws: p.ws, product: pr.product, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: pr.branch,
         head, review: p.review, mergeable: p.mergeable, draft: !!p.draft, checks: p.checks, waiting: ckArr(p.waiting),
+        state: p.state, merged_at: p.merged_at, closed_at: p.closed_at,
         ui,
         summary: current && explanation && typeof explanation.explanation === 'string' ? explanation.explanation : (p.summary ?? null),
         risk,
@@ -338,13 +362,23 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, branc
         criteria: it ? ckArr(it.acceptance).map((a) => ({ id: a.id, text: a.text, evidence: a.evidence })) : [],
       };
     }));
-    prs.sort((a, b) => a.ws.localeCompare(b.ws) || String(a.product).localeCompare(String(b.product)) || a.repo.localeCompare(b.repo) || b.number - a.number);
-    const unavailable = [
+    const at = new Date().toISOString();
+    const checkpointGone = ck ? [] : ['checkpoint'];
+    const backlogGone = bl ? [] : ['backlog'];
+    if (listed) {
+      cards.sort((a, b) => Date.parse(b.merged_at || b.closed_at) - Date.parse(a.merged_at || a.closed_at) || a.ws.localeCompare(b.ws) || a.repo.localeCompare(b.repo) || b.number - a.number);
+      const reasons = {};
+      for (const a of access) reasons[`prs:${a.repo}`] = a.why;
+      const gone = [...access.map((a) => `prs:${a.repo}`), ...unavailable.map((r) => `prs:${r}`), ...checkpointGone, ...backlogGone];
+      return { at, workspaces: wss.map((w) => w.name), state, days, prs: cards, loading: reading.map((r) => `prs:${r}`), unavailable: [...new Set(gone)], reasons };
+    }
+    cards.sort((a, b) => a.ws.localeCompare(b.ws) || String(a.product).localeCompare(String(b.product)) || a.repo.localeCompare(b.repo) || b.number - a.number);
+    const unavailableOpen = [
       ...(home ? ckArr(home.unavailable).filter((x) => x === 'prs' || String(x).startsWith('prs:')) : ['prs']),
-      ...(ck ? [] : ['checkpoint']), ...(bl ? [] : ['backlog']),
+      ...checkpointGone, ...backlogGone,
     ];
     const loading = ckArr(home?.loading).filter((x) => x === 'prs' || String(x).startsWith('prs:'));
-    return { at: new Date().toISOString(), workspaces: wss.map((w) => w.name), prs, loading, unavailable: [...new Set(unavailable)], reasons: home?.reasons ?? {} };
+    return { at, workspaces: wss.map((w) => w.name), state, prs: cards, loading, unavailable: [...new Set(unavailableOpen)], reasons: home?.reasons ?? {} };
   };
 
   // one visual's bytes, or why not: { ok: true, type, size, fd | bytes } | { ok: false, code, text }
