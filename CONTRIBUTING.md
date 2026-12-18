@@ -123,6 +123,11 @@ which the runner calls; the command inside runs as your own user, not as root):
   says so in a `# docker: <reason>` line and keeps the socket for its own tests (`tests/sandbox-docker.test.sh`
   and `tests/sandbox-image.test.sh`). Their image builds pull base images, which the fence's proxy refuses, so
   CI builds the image in a step before the suite (`tests/lib/sandbox-image.sh`).
+- The repo's worktree records. Every other checkout's folder is hidden, so `git worktree prune` inside a test would
+  see them all as gone and drop their records from the real repo. So the checkout's git common folder's `worktrees/`
+  is READ ONLY inside a test, and only this checkout's own record stays writable (git keeps its index and HEAD
+  there); with bubblewrap and with `unshare` alike. A test therefore cannot `git worktree add` against the real
+  repo, which none needs: tests make worktrees of their own fixture repos.
 - Processes. A new pid namespace with its own `/proc`, so `/proc/<pid>/root` of a
   process outside, which still sees the real home, is not there. A process a test
   leaves running ends with the test.

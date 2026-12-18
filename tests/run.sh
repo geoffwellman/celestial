@@ -189,14 +189,22 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   # bound writable again: no test can remove or add a record of the real repo, and this checkout still writes its own.
   cover_records() {
     local common own
-    [ "$tool" = bwrap ] || return 0
     common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
     [ -d "$common/worktrees" ] || return 0
     common="$(realpath -- "$common")"
-    bargs+=(--ro-bind "$common/worktrees" "$common/worktrees")
-    own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
-    own="$(realpath -- "$own")"
-    case "$own" in "$common/worktrees"/*) bargs+=(--bind "$own" "$own") ;; esac
+    own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && own="$(realpath -- "$own")" || own=""
+    case "$own" in "$common/worktrees"/*) ;; *) own="" ;; esac
+    if [ "$tool" = bwrap ]; then
+      bargs+=(--ro-bind "$common/worktrees" "$common/worktrees")
+      [ -z "$own" ] || bargs+=(--bind "$own" "$own")
+      return 0
+    fi
+    # unshare: the same, made here. A bind of the checkout's own record inside the read-only one inherits read-only, so it is
+    # made writable again on its own.
+    mount -n --bind "$common/worktrees" "$common/worktrees" 2>/dev/null && mount -n -o remount,bind,ro "$common/worktrees" 2>/dev/null \
+      || fail "cannot keep the repo's worktree records read only"
+    [ -z "$own" ] || { mount -n --bind "$own" "$own" 2>/dev/null && mount -n -o remount,bind,rw "$own" 2>/dev/null; } \
+      || fail "cannot keep this checkout's own worktree record writable"
   }
   plan_covers() {
     local p d r a e t skip
@@ -336,6 +344,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
     fi
   fi
   plan_covers
+  cover_records
   unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
 
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
