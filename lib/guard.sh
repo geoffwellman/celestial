@@ -1992,7 +1992,10 @@ _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
 # A READ-ONLY REPO IS WRITTEN BY NO AGENT (workspace.yaml repos[].read_only, lib/workspace.sh): a client repo the workspace
 # only reads. A write reaches one by its checkout - the directory it runs in, its own or a worktree's, or one a cd before it
 # named, git -C / --git-dir / --work-tree moving it - or by a word naming the repo: its owner/name in a URL or remote, gh's
-# --repo or -R, or a repos/owner/name API path. The repos are those of the agent's own workspace (CEL_WORKSPACE) and of the
+# --repo or -R, or a repos/owner/name API path. A variable the line sets stands for its value, and GH_REPO, set on the line
+# (quoted or not), names the repo for a gh write. A command's output whose text names the repo (owner/name, a URL, or the
+# name as a path's last part) refuses the line. A find's -exec command is a write in the directories find runs in; -execdir
+# runs it in a directory that cannot be told. The repos are those of the agent's own workspace (CEL_WORKSPACE) and of the
 # workspace that holds the checkout. The writes read are git push, gh's write verbs and gh api writes, tea's writes and curl's
 # forge writes; reads (gh pr view, git fetch, tea pr list) stay open. While a workspace has such a repo, a write from a
 # directory that cannot be told is refused too: the guard cannot rule it out. Every agent role is refused.
@@ -2029,7 +2032,7 @@ _guard_ro_names() { # <owner/name> <segment> -> 0 when a word names it
   local s="${1,,}" t
   local -a w
   [ -n "$s" ] || return 1
-  read -r -a w <<< "${2,,}"
+  read -r -d '' -a w <<< "${2,,}"
   for t in "${w[@]}"; do
     t="${t#--repo=}"; t="${t#-r=}"; t="${t#gh_repo=}"; t="${t%.git}"
     case "$t" in "$s"|"$s"/*|*/"$s"|*/"$s"/*|*:"$s"|*:"$s"/*) return 0 ;; esac
@@ -2114,7 +2117,7 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
     common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && here_repo="$(basename "$(dirname "$common")")"
     any=0
     for wsd in "${wsds[@]}"; do
-      rows="$(_yqr -r '.repos // [] | .[] | select(has("read_only") and .read_only != false) | [.name, (.url // "")] | @tsv' "$wsd/workspace.yaml")" || { printf '?'; exit 0; }
+      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
       [ -n "$rows" ] && any=1
       while IFS=$'\t' read -r name url; do
         [ -n "$name" ] || continue
@@ -2128,44 +2131,156 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
   if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
   return 1
 }
-# A write that reaches a read-only repo (above): 0 and _GUARD_RO_REPO set to its name, or to ? when it cannot be told.
-_guard_read_only_write() { # <commands> -> 0 when a write piece reaches one
-  [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]] || return 1
-  local i d seg bare pd hit line_ro="" named
-  local -a ds
+# A write reaches a read-only repo BY NAME, for _guard_folder: the line as written (its commands, $2), then spelt out, then with
+# each substitution's absolute path. A substitution whose text names one refuses the line whatever its value. An unknown
+# directory or remote is judged by _guard_read_only_final, so a name that a later step resolves wins - except the one a GIT_
+# assignment makes, which no value changes, and is refused here.
+_guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name
+  local text="${2-$1}" sub
+  [[ "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
+  if [[ "$text" == *'$('* || "$text" == *'`'* ]] && sub="$(_guard_ro_subst_names "$text")"; then
+    _GUARD_RO_REPO="$sub"; return 0
+  fi
+  _guard_ro_scan "$(_guard_lines "$text")" || return 1
+  { [ "$_GRO" != '?' ] || [ "$_GRO_STATIC" = 1 ]; } || return 1
+  _GUARD_RO_REPO="$_GRO"; return 0
+}
+# A write whose directory or remote the spelt line leaves unknown: refused, since the guard cannot tell which repo it reaches.
+# A variable the line sets is spelt out first, so what is left unknown is a variable it does not set, the mark xargs -I puts on
+# each path, and a substitution that gives no absolute path to resolve it by (as an unset variable would be unknown). A
+# substitution that does give one is judged by that path in _guard_folder, and then is not unknown here.
+_guard_read_only_final() { # <commands> -> 0 and _GUARD_RO_REPO when the spelt line has such a write
+  local sp
+  _guard_spell "$1"; sp="$_GSP"
+  if [[ "$sp" == *'$('* || "$sp" == *'`'* ]]; then
+    _guard_subst_candidates "$1"
+    if [ "${#_GSC[@]}" -eq 0 ]; then _guard_subst_replace "$sp" "$_GUARD_U"; sp="$_GSR"; fi
+  fi
+  [ "$sp" != "$1" ] || return 1
+  _guard_ro_scan "$(_guard_lines "$sp")" || return 1
+  _GUARD_RO_REPO="$_GRO"; return 0
+}
+# The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
+# walk's pieces, then each command a find runs with -exec or -ok (in the directories the find runs in), and with -execdir or
+# -okdir (in a directory that cannot be told).
+_guard_ro_pieces() { # <commands>
+  local i k p dirs
+  local -a t
   _guard_walk "$1"
-  # a remote added on this line to a read-only repo (git remote add|set-url): a push on the same line goes to it
+  _GRP_SEG=(); _GRP_DIRS=()
   for i in "${!_GW_SEG[@]}"; do
-    seg="${_GW_SEG[i]}"
-    bare="$(_guard_ro_strip "$seg")"
-    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
-    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
-    for d in "${ds[@]}"; do
-      if hit="$(_guard_read_only_reach "$d" "$bare" "$seg")"; then line_ro="$hit"; break 2; fi
+    _GRP_SEG+=("${_GW_SEG[i]}"); _GRP_DIRS+=("${_GW_DIRS[i]}")
+    read -r -a t <<< "${_GW_SEG[i]}"
+    [ "${t[0]-}" = find ] || continue
+    for ((k = 1; k < ${#t[@]}; k++)); do
+      case "${t[k]}" in
+        -exec|-ok) dirs="${_GW_DIRS[i]}" ;;
+        -execdir|-okdir) dirs='?' ;;
+        *) continue ;;
+      esac
+      p=""
+      for ((k++; k < ${#t[@]}; k++)); do
+        case "${t[k]}" in '\'|'\;'|';'|'+') break ;; esac
+        p+="${t[k]} "
+      done
+      p="$(printf '%s\n' "$p" | _guard_normalise)"
+      [ -n "$p" ] || continue
+      _GRP_SEG+=("$p"); _GRP_DIRS+=("$dirs")
     done
   done
-  for i in "${!_GW_SEG[@]}"; do
-    seg="${_GW_SEG[i]}"
-    bare="$(_guard_ro_strip "$seg")"
+}
+# Does a piece of the commands write: a git push, a forge write (gh, tea, curl) or a gh api write?
+_guard_ro_line_writes() { # <commands> -> 0 when one does
+  local i bare
+  _guard_ro_pieces "$1"
+  for i in "${!_GRP_SEG[@]}"; do
+    bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
+    if [[ "$bare" == git\ * ]]; then
+      _guard_git_push_dir "$bare" / >/dev/null && return 0
+    elif _guard_ro_is_write "$bare"; then
+      return 0
+    fi
+  done
+  return 1
+}
+# The read-only repo a write piece of the commands reaches: _GRO is its name, or ? where a write's directory or remote cannot be
+# told. 0 when either, 1 when none. A git push is judged by its own directory (git -C moves it); a remote the line adds to a
+# read-only repo is that repo. A forge write is judged by the words of the whole line (its repo may be set by GH_REPO).
+_guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or one whose place cannot be told
+  local cmd="$1" i seg bare d pd hit line_ro="" named unk=0 static=0 genv=0 over
+  local -a ds
+  _GRO=""; _GRO_STATIC=0
+  [[ "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
+  _guard_ro_pieces "$cmd"
+  # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, whatever their value: a git push on a line
+  # that sets one is judged from a directory that cannot be told, however the line is spelt out
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then genv=1; fi
+  for i in "${!_GRP_SEG[@]}"; do
+    bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
+    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
+    IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
+    for d in "${ds[@]}"; do
+      line_ro="$(_guard_read_only_reach "$d" "$bare" "${_GRP_SEG[i]}")"
+      [ -z "$line_ro" ] || break 2
+    done
+  done
+  for i in "${!_GRP_SEG[@]}"; do
+    seg="${_GRP_SEG[i]}"; bare="$(_guard_ro_strip "$seg")"
     if [[ "$bare" != git\ * ]]; then _guard_ro_is_write "$bare" || continue; fi
-    # a forge write names its repo by any word on the line (gh --repo X pr close, GH_REPO=X gh ...): the normaliser drops those
-    # words from the segment, so the whole line is read; a git push is read by its own segment
-    named="$seg"; [[ "$bare" == git\ * ]] || named="$1"
-    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
-    # GIT_DIR and its kin (GIT_DIR=x git push: the segment walk drops the assignment) move git out of the directory it runs
-    # in, so a push the command sets one for is judged from an unknown directory
-    if [[ "$bare" == git\ * ]] && [[ "$1" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then ds=('?'); fi
+    named="$cmd"; [[ "$bare" == git\ * ]] && named="$seg"
+    IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
+    over=0
+    if [ "$genv" = 1 ] && [[ "$bare" == git\ * ]]; then ds=('?'); over=1; fi
     for d in "${ds[@]}"; do
       if [[ "$bare" == git\ * ]]; then
         pd="$(_guard_git_push_dir "$bare" "$d")" || continue
-        if [ -n "$line_ro" ]; then _GUARD_RO_REPO="$line_ro"; return 0; fi
+        hit="${line_ro:-$(_guard_read_only_reach "$pd" "$bare" "$named")}"
       else
-        pd="$d"
+        hit="$(_guard_read_only_reach "$d" "$bare" "$named")"
       fi
-      if hit="$(_guard_read_only_reach "$pd" "$bare" "$named")"; then _GUARD_RO_REPO="$hit"; return 0; fi
+      if [ -n "$hit" ]; then
+        [ "$hit" = '?' ] || { _GRO="$hit"; return 0; }
+        unk=1
+        if [ "$over" = 1 ]; then static=1; fi
+      fi
     done
   done
-  return 1
+  [ "$unk" = 1 ] || return 1
+  _GRO='?'; _GRO_STATIC="$static"
+}
+# A substitution whose text names a read-only repo, on a line that writes: that repo's name (its value need not be worked out,
+# so the text alone refuses the line). 1 when no substitution's text names one, or the line does not write.
+_guard_ro_subst_names() { # <the line as written> -> the name, or ? when a workspace.yaml cannot be read
+  _guard_subst_bodies "$1"
+  [ "${#_GSB[@]}" -gt 0 ] || return 1
+  _guard_subst_replace "$1" x
+  _guard_ro_line_writes "$_GSR" || return 1
+  _guard_ro_text_names "${_GSB[*]}"
+}
+# The read-only repo a text names: by its owner and name (in a URL, an API path, --repo, or GH_REPO=), or by its name as a word
+# or a path's last part. The workspaces are CEL_WORKSPACE's and the checkout's own (_GUARD_CWD). Prints the name; ? when a
+# workspace.yaml cannot be read; 1 when no read-only repo is named.
+_guard_ro_text_names() { # <text> -> the name
+  local text="$1" out lib="${BASH_SOURCE[0]%/*}"
+  out="$( exec 2>/dev/null
+    . "$lib/workspace.sh" || exit 1
+    wsds=()
+    [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
+    here="$(ws_of_checkout "${_GUARD_CWD:-$PWD}" 2>/dev/null)" && [ -n "$here" ] && wsds+=("$here")
+    for wsd in "${wsds[@]}"; do
+      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
+      while IFS=$'\t' read -r name url; do
+        [ -n "$name" ] || continue
+        if _guard_ro_names "$(_guard_ro_slug "$url")" "$text" || _guard_ro_names "$name" "$text"; then printf '%s' "$name"; exit 0; fi
+      done <<< "$rows"
+    done
+    exit 1 )"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+# The read-only repos of a workspace folder, one a line: name, tab, url. Fails when its workspace.yaml cannot be read.
+_guard_ro_rows() { # <workspace folder>
+  _yqr -r '.repos // [] | .[] | select(has("read_only") and .read_only != false) | [.name, (.url // "")] | @tsv' "$1/workspace.yaml"
 }
 _GUARD_RUNS_DENY='deny a run'"'"'s record (<ws>/.cel/runs/) is append-only and written only through cel, never by hand - read it with cel pipeline run show|list'
 _guard_runs_target() { _guard_ws_cel_target runs "$@"; }
@@ -4111,7 +4226,7 @@ guard_classify() { # <role> <command>
   if _guard_folder _guard_checkpoint_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_folder _guard_pipelines_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_folder _guard_runs_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
-  if _guard_read_only_write "$cmd"; then
+  if _guard_folder _guard_read_only_write _guard_none "$raw" "$code" || _guard_read_only_final "$code"; then
     if [ "$_GUARD_RO_REPO" = '?' ]; then printf 'deny the guard cannot tell which repo this command writes to, and this workspace has a repo it only reads - nothing ran'; else printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO"; fi
     return 0
   fi

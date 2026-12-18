@@ -173,6 +173,15 @@ _ro_guard_refused() {
   printf 'not refused (%s): %s\n' "$2" "$out"
   return 1
 }
+# <cwd> <reason>: each command is refused, and its refusal names <reason> (a refusal by another rule does not count)
+_ro_guard_reason() {
+  local cwd="$1" want="$2" c out
+  shift 2
+  for c in "$@"; do
+    _GUARD_CWD="$cwd"; out="$(guard_classify solo "$c")"
+    case "$out" in *"$want"*) ;; *) printf 'not refused for "%s" (%s): %s\n' "$want" "$c" "$out"; return 1 ;; esac
+  done
+}
 
 # A gh write with a flag before its verb: gh's --repo / -R may come before pr, and the verb is then not second
 test_ro_w_refuses_a_gh_write_with_a_flag_before_the_verb() {
@@ -283,5 +292,105 @@ test_ro_c_refuses_afk_rebase_retry_of_a_read_only_repos_worktree() {
   out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" afk rebase-retry "$wt" 2>&1)" || rc=$?
   assert_eq "$rc" "1" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "client-infra is read_only in workspace.yaml" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A write reaches a read-only repo through what its line gives it, not only its own words - a variable the line sets, a
+# quoted or variable GH_REPO, a command's output, or a find that runs the write. Each is judged spelt out, as the walk reads it.
+# A repo or checkout held in a variable the line sets: gh's -R or --repo, braced and quoted uses, and a git -C path.
+test_ro_w_refuses_a_write_whose_repo_or_checkout_is_a_variable() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'r=alpha-org/client-infra; gh -R $r pr create --title t --body b' \
+    'r=alpha-org/client-infra; gh pr create -R ${r} --title t' \
+    'r=alpha-org/client-infra; gh --repo "$r" pr create --title t' \
+    "d=$RO_DIR; git -C \"\$d\" push origin main" \
+    "d=$RO_DIR; git -C \$d push origin main" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Reads through a variable stay open, and so does a write to the writable repo through one
+test_ro_r_allows_reads_and_writes_to_the_writable_repo_through_variables() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" \
+    'r=alpha-org/client-infra; gh -R $r pr view 3' \
+    "d=$RO_DIR; git -C \"\$d\" fetch origin" \
+    "d=$RO_DIR; git -C \"\$d\" log --oneline -3" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'r=alpha-org/widget; gh -R $r pr create --title t' \
+    "d=$OK_DIR; git -C \"\$d\" push origin main" \
+    'r=alpha-org/widget; git push git@github.com:$r.git main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# GH_REPO set on the line before a gh write - exported, quoted, built from a variable, or declared - names the repo it sets
+test_ro_w_refuses_a_gh_repo_set_by_quotes_or_a_variable() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'GH_REPO="alpha-org/client-infra" gh pr comment 3 --body x' \
+    'export GH_REPO="alpha-org/client-infra"; gh pr comment 3 --body x' \
+    "export GH_REPO='alpha-org/client-infra'; gh pr comment 3 --body x" \
+    'o=alpha-org; export GH_REPO=$o/client-infra; gh pr comment 3 --body x' \
+    'declare -x GH_REPO=alpha-org/client-infra; gh pr comment 3 --body x' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'export GH_REPO="alpha-org/client-infra"; gh pr view 3' \
+    'export GH_REPO="alpha-org/widget"; gh pr comment 3 --body x' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A repo, remote or checkout a command's output gives is refused when its text names the read-only repo: by owner and
+# name, by a URL, or by its name as a path's last part (../client-infra). A git -C holding the repo is refused the same way
+test_ro_w_refuses_a_repo_named_by_command_output() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'git push $(printf %s git@github.com:alpha-org/client-infra.git) main' \
+    'git push "$(printf %s git@github.com:alpha-org/client-infra.git)" main' \
+    'gh -R "$(echo alpha-org/client-infra)" issue create --title t' \
+    'gh -R $(echo alpha-org/client-infra) issue create --title t' \
+    "git -C \"\$(realpath $RO_DIR)\" push" \
+    'git -C "$(realpath ../client-infra)" push' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The same names in a read stay open, and so does a write whose command output names the writable repo
+test_ro_r_allows_reads_and_writable_repos_named_by_command_output() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" \
+    'gh -R "$(echo alpha-org/client-infra)" pr view 3' \
+    "git -C \"\$(realpath $RO_DIR)\" fetch origin" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'gh -R "$(echo alpha-org/widget)" issue create --title t' \
+    "git -C \"\$(realpath $OK_DIR)\" push origin main" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A find that runs a write in the read-only checkout (-exec), or a write in any checkout it finds (-execdir, or xargs
+# handing the found paths over), is refused; a find that runs a read there, or a write in the writable checkout, stays open
+test_ro_w_refuses_a_write_a_find_runs_in_a_read_only_checkout() {
+  _ro_guard_fixture
+  local dir="$T/alpha/repos"
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    "find $dir -maxdepth 1 -name client-infra -exec git -C $RO_DIR push \\;" \
+    "find $dir -maxdepth 1 -name client-infra -exec gh pr comment 3 -R alpha-org/client-infra --body x \\;" || { rm -rf "$T"; return 1; }
+  _ro_guard_refused "$OK_DIR" "find $dir -maxdepth 1 -name client-infra -execdir git push \\;" || { rm -rf "$T"; return 1; }
+  _ro_guard_refused "$OK_DIR" "find $dir -maxdepth 1 -name client-infra -print0 | xargs -0 -I{} git -C {} push" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A find's read of the read-only checkout, and a write it runs in the writable one, stay open
+test_ro_r_allows_a_find_that_reads_the_read_only_checkout_or_writes_the_writable_one() {
+  _ro_guard_fixture
+  local dir="$T/alpha/repos"
+  _ro_guard_all allow "$OK_DIR" "find $dir -maxdepth 1 -name client-infra -exec git -C $RO_DIR fetch \\;" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "find $dir -maxdepth 1 -name widget -exec git -C $OK_DIR push origin main \\;" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push whose directory is a command's output that names no repo or path (git -C "$(pwd)") is one the guard cannot tell the
+# repo of, as an unset variable's directory is: refused, from the read-only checkout too. A read through the same output stays open
+test_ro_w_refuses_a_push_whose_directory_is_command_output_naming_no_repo() {
+  _ro_guard_fixture
+  _ro_guard_reason "$RO_DIR" "cannot tell which repo" 'git -C "$(pwd)" push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'git -C "$(pwd)" push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'git -C "$(pwd)" fetch origin' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
