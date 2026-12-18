@@ -1,14 +1,34 @@
 import { sendControl, type PullRequest, type Sent } from "./api"
 import { usePoll } from "./runs"
 
-// The Pull requests screen and PR page read GET /api/v2/pulls (tools/dash/pulls.mjs): every open PR the Home feed
-// reads, with its head's risk call, explanation, visuals and backlog item. Every field is cel's or the forge's;
-// nothing here counts a PR's state from its own words, except to group it.
+// The Pull requests screen and PR page read GET /api/v2/pulls (tools/dash/pulls.mjs): the open PRs the Home feed reads, or the
+// merged or closed ones that ended within the period asked for, each with its head's risk call, explanation, visuals and
+// backlog item. Every field is cel's or the forge's; nothing here counts a PR's state from its own words, except to group it.
 
 export type Group = "Ready to land" | "Needs review" | "Waiting on agent" | "Conflicting"
 export const GROUPS: Group[] = ["Ready to land", "Needs review", "Waiting on agent", "Conflicting"]
 
 export type Call = "land" | "ask" | "block"
+
+// the state a list shows: open PRs as they stand, or the PRs merged or closed without merging in the period
+export type PullState = "open" | "merged" | "closed"
+export const PULL_STATES: { value: PullState; label: string }[] = [
+  { value: "open", label: "Open" },
+  { value: "merged", label: "Merged" },
+  { value: "closed", label: "Closed" },
+]
+// how far back a merged or closed list reaches, in days: the periods the screen offers, and the default one
+export const PULL_DAYS: { value: number; label: string }[] = [
+  { value: 30, label: "30 days" },
+  { value: 90, label: "90 days" },
+  { value: 365, label: "1 year" },
+]
+export const DEFAULT_DAYS = 30
+export const pullState = (v: string | null | undefined): PullState => (v === "merged" || v === "closed" ? v : "open")
+export const pullDays = (v: string | null | undefined): number => {
+  const n = Number(v)
+  return PULL_DAYS.some((d) => d.value === n) ? n : DEFAULT_DAYS
+}
 
 export interface Visual {
   name: string
@@ -59,11 +79,16 @@ export interface PullCard extends PullRequest {
   visualsKind: "before/after" | "screenshot" | "video" | null
   item: ItemRef | null
   criteria: Criterion[]
+  // the state the card was listed under, and when a merged or closed PR ended (null for an open PR)
+  state: PullState
+  merged_at: string | null
+  closed_at: string | null
 }
 
 export interface PullsFeed {
   at: string
   workspaces: string[]
+  state: PullState
   prs: PullCard[]
   loading: string[]
   unavailable: string[]
@@ -104,6 +129,10 @@ export const CI: Record<PullRequest["checks"], string> = {
   unknown: "CI unknown",
 }
 
+// when a merged or closed PR ended, as its day (UTC), and what the card says about it
+export const endedLabel = (p: Pick<PullCard, "state" | "merged_at" | "closed_at">) =>
+  p.state === "merged" ? `Merged ${p.merged_at?.slice(0, 10)}` : `Closed without merging ${p.closed_at?.slice(0, 10)}`
+
 export const prKey = (p: { ws: string; repo: string; number: number }) => `${p.ws}/${p.repo}#${p.number}`
 
 // a PR's key as the PR page's address names it: `<ws>/<repo>#<number>`
@@ -120,7 +149,8 @@ export function sendToOrchestrator(ws: string, product: string, text: string, as
   return sendControl("/api/v2/act", JSON.stringify({ action: "message", target: `${product}-orch`, args: { ws, text, ...(ask ? { kind: "ask" } : {}) } }))
 }
 
-export const usePulls = (ws: string) => usePoll<PullsFeed>(`/api/v2/pulls?${new URLSearchParams({ ws })}`)
+export const usePulls = (ws: string, state: PullState = "open", days = DEFAULT_DAYS) =>
+  usePoll<PullsFeed>(`/api/v2/pulls?${new URLSearchParams({ ws, state, ...(state === "open" ? {} : { days: String(days) }) })}`)
 
 // the first picture a card shows: the PR's after screenshot, else its first picture, else its first video
 export function coverOf(visuals: Visual[]): Visual | null {

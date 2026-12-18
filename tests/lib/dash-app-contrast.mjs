@@ -87,6 +87,7 @@ const VIEWS = [
     open: `[...document.querySelectorAll('.card button')].find((b) => b.textContent.startsWith('Later')).click()`, opened: `document.querySelector('.card .defer')` },
   { view: 'backlog', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')` },
   { view: 'pulls', path: '/pulls', ready: `document.querySelector('.pr-card')` },
+  { view: 'pulls-merged', path: '/pulls?state=merged', ready: `document.querySelector('.pr-card')` },
   { view: 'pr', path: `/pr?pr=${encodeURIComponent('alpha/widget#7')}`, ready: `document.querySelector('.pr-page h1')` },
   { view: 'backlog-detail', path: '/backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')`,
     open: `document.querySelectorAll('[role=listbox][aria-label="Backlog items"] [role=option]')[1].click()`,
@@ -205,7 +206,8 @@ const main = async () => {
         const { requestId, request } = d.params;
         const name = new URL(request.url).pathname.replace(/^\/api\/(v2\/)?/, '');
         let body = null;
-        try { body = readFileSync(join(fixDir, name + '.json'), 'utf8'); } catch { /* 404 */ }
+        const st = new URL(request.url).searchParams.get('state');
+        try { body = readFileSync(join(fixDir, (name === 'pulls' && st && st !== 'open' ? `pulls-${st}` : name) + '.json'), 'utf8'); } catch { /* 404 */ }
         await send('Fetch.fulfillRequest', { requestId, responseCode: body === null ? 404 : 200,
           responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(body ?? '{}').toString('base64') });
       }

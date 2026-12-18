@@ -81,14 +81,26 @@ test("a conflicting PR asks the orchestrator of its product to rebase it, and sa
   expect(await screen.findByRole("status")).toHaveTextContent("Asked gadget-orch to rebase gadget#861.")
 })
 
-test("a UI PR with no screenshots says so on its card, and a PR that changes no UI says it has no visuals", async () => {
+test("when no PR in the view has visuals, one line says why and the cards draw no empty boxes", async () => {
   feed = pulls([
     card({ repo: "celestial", number: 583, ui: true, visuals: [] }),
     card({ repo: "celestial", number: 584, ui: false, visuals: [] }),
   ])
+  const { container } = render(<PullRequests ws="all" />)
+  expect(await screen.findByText("None of these PRs has visuals: none of them changes a screen, or their recordings are missing.")).toBeInTheDocument()
+  expect(await cardOf("celestial#583")).toBeInTheDocument()
+  expect(screen.queryByText("No screenshots attached · UI PRs must add them")).toBeNull()
+  expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
+})
+
+test("a PR that has no visuals shows its own note on its card when another PR in the view has some", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 583, ui: true, visuals: [] }),
+    card({ repo: "celestial", number: 584, ui: false, visuals: [{ name: "after.png", kind: "image", role: "after", src: PICTURE.after }] }),
+  ])
   render(<PullRequests ws="all" />)
   expect(within(await cardOf("celestial#583")).getByText("No screenshots attached · UI PRs must add them")).toBeInTheDocument()
-  expect(await screen.findByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+  expect(screen.queryByText(/None of these PRs has visuals/)).toBeNull()
 })
 
 test("a card shows its after picture, the before and after badge, and the video badge when the PR has a video", async () => {
@@ -154,7 +166,8 @@ test("in View: cards every PR is a card, even one with no visuals; View: rows ma
   const user = userEvent.setup()
   feed = pulls([card({ repo: "celestial", number: 584, ui: false, visuals: [], review: "REVIEW_REQUIRED", checks: "pending" })])
   render(<PullRequests ws="all" />)
-  expect(within(await cardOf("celestial#584")).getByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+  expect(await cardOf("celestial#584")).toBeInTheDocument()
+  expect(screen.getByText("None of these PRs has visuals: none of them changes a screen, or their recordings are missing.")).toBeInTheDocument()
   await user.click(screen.getByText("rows"))
   expect((await screen.findByRole("link", { name: "celestial#584" })).closest("li")).toHaveClass("pr-row")
 })

@@ -1,0 +1,66 @@
+{
+  "at": "2026-12-17T08:00:00.000Z",
+  "workspaces": ["alpha", "bundle"],
+  "state": "merged",
+  "prs": [
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "repo": "widget",
+      "number": 7,
+      "title": "Sign-in remembers the last workspace",
+      "url": "https://example.invalid/widget/pull/7",
+      "branch": "CEL-b1-sign-in",
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "review": "",
+      "mergeable": "",
+      "draft": false,
+      "checks": "unknown",
+      "waiting": [],
+      "state": "merged",
+      "merged_at": "2026-12-16T10:00:00.000Z",
+      "closed_at": "2026-12-16T10:00:00.000Z",
+      "ui": true,
+      "summary": "Sign-in reopens the workspace the person used last, and says so on the sign-in screen.",
+      "risk": null,
+      "visuals": [
+        { "name": "before.png", "kind": "image", "role": "before", "src": "/api/v2/pr-media?src=before.png" },
+        { "name": "after.png", "kind": "image", "role": "after", "src": "/api/v2/pr-media?src=after.png" },
+        { "name": "clip.webm", "kind": "video", "role": "shot", "src": "/api/v2/pr-media?src=clip.webm" }
+      ],
+      "visualsKind": "before/after",
+      "item": { "id": "b1", "title": "Sign-in remembers the last workspace", "status": "landed", "verdict": "accepted", "verdict_heads": {}, "product": "widget", "ws": "alpha" },
+      "criteria": [
+        { "id": "a1", "text": "Reopens the last workspace on sign-in", "evidence": "Vitest + headless walk" }
+      ]
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "repo": "widget",
+      "number": 8,
+      "title": "Ways hook phases flattened",
+      "url": "https://example.invalid/widget/pull/8",
+      "branch": "CEL-b2-hook-phases",
+      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "review": "",
+      "mergeable": "",
+      "draft": false,
+      "checks": "unknown",
+      "waiting": [],
+      "state": "closed",
+      "merged_at": null,
+      "closed_at": "2026-12-12T09:00:00.000Z",
+      "ui": false,
+      "summary": null,
+      "risk": null,
+      "visuals": [],
+      "visualsKind": null,
+      "item": null,
+      "criteria": []
+    }
+  ],
+  "loading": [],
+  "unavailable": [],
+  "reasons": {}
+}

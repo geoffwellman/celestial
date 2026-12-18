@@ -3,17 +3,21 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, REVIEW, landHeld, orchestratorOf, parsePrKey, sendToOrchestrator, tooLargeNote, usePulls, type PullCard, type Risk } from "../prs"
+import { CI, REVIEW, endedLabel, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
-// THE PR PAGE: one open PR as the Pull requests screen opened it. Its summary, its visuals large (the QA video playable
-// inline, before and after side by side), the backlog item's criteria with the evidence each one has, and on the right
-// Land (always shown, enabled only when nothing holds it), the note to its orchestrator (request changes or ask a question), and the risk call with the file
-// that set it off. Land goes through the same owner-only Land all path the Pull requests cards use.
+// THE PR PAGE: one PR as the Pull requests screen opened it, open or merged or closed (the list's state and period are in
+// its address). Its summary, its visuals large (the QA video playable inline, before and after side by side), the backlog
+// item's criteria with the evidence each one has, and on the right: for an open PR, Land (always shown, enabled only when
+// nothing holds it) and the note to its orchestrator (request changes or ask a question); for a merged or closed PR, when it
+// ended. The risk call with the file that set it off is on the right for either. Land goes through the same owner-only Land
+// all path the Pull requests cards use.
 export function PullRequest({ ws }: { ws: string }) {
   const { query } = useLocation()
   const key = parsePrKey(query.get("pr"))
-  const feed = usePulls(key?.ws ?? ws)
+  const state = pullState(query.get("state"))
+  const days = pullDays(query.get("days"))
+  const feed = usePulls(key?.ws ?? ws, state, days)
   const [landing, setLanding] = useState(false)
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
@@ -29,10 +33,11 @@ export function PullRequest({ ws }: { ws: string }) {
   const card = feed.data?.prs.find((p) => p.ws === key.ws && p.repo === key.repo && p.number === key.number) ?? null
   const back = (
     <div className="muted">
-      <Link href={hrefFor("/pulls", ws)}>Pull requests</Link>
+      <Link href={hrefFor("/pulls", ws, state === "open" ? {} : { state, days: String(days) })}>Pull requests</Link>
     </div>
   )
   if (!card) {
+    const where = state === "open" ? "This PR is not open any more, or its workspace does not list it." : `This PR is not in the ${state} list for the last ${days} days, or its workspace does not list it.`
     return (
       <div className="screen pr-page">
         {back}
@@ -40,7 +45,7 @@ export function PullRequest({ ws }: { ws: string }) {
           {key.repo}#{key.number}
         </h1>
         {feed.data ? (
-          <p className="empty">This PR is not open any more, or its workspace does not list it.</p>
+          <p className="empty">{where}</p>
         ) : feed.error ? (
           <p role="alert">The pull request could not be read: {feed.error}</p>
         ) : (
@@ -49,6 +54,7 @@ export function PullRequest({ ws }: { ws: string }) {
       </div>
     )
   }
+  const open = card.state === "open"
   const to = orchestratorOf(card.product)
   const held = landHeld(card)
   const send = async (prefix: string, ask: boolean) => {
@@ -75,44 +81,56 @@ export function PullRequest({ ws }: { ws: string }) {
       <p className="pr-summary">{card.summary ?? "cel has not written a summary for this head yet."}</p>
       <div className="pr-cols">
         <div className="pr-main">
-          <Visuals card={card} canAsk={to !== null && !sending} onAsk={askVisuals} />
+          <Visuals card={card} canAsk={open && to !== null && !sending} onAsk={askVisuals} />
           <Criteria card={card} ws={ws} />
         </div>
         <div className="pr-side">
-          <section className="card" aria-labelledby="pr-approve-h">
-            <h2 id="pr-approve-h">Land</h2>
-            <dl className="kv">
-              <dt>Review</dt>
-              <dd>{REVIEW[card.review] ?? "not approved"}</dd>
-              <dt>CI</dt>
-              <dd>{CI[card.checks]}</dd>
-              <dt>Lead&apos;s verdict</dt>
-              <dd>{card.item ? (card.item.verdict ? (judgedHere(card) ? card.item.verdict : `${card.item.verdict} an earlier head`) : "none yet") : "not linked"}</dd>
-            </dl>
-            <div className="actions">
-              <Button className="primary" disabled={held !== null} onClick={() => setLanding(true)}>
-                Land
-              </Button>
-              {held && <span className="meta pr-held">{held}</span>}
-            </div>
-            <Field>
-              <FieldLabel>{card.product ? `Note to ${card.product}'s orchestrator` : "Note to the orchestrator"}</FieldLabel>
-              <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
-            </Field>
-            <div className="actions">
-              <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false)}>
-                Request changes
-              </Button>
-              <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`About ${card.repo}#${card.number}: `, true)}>
-                Ask a question
-              </Button>
-            </div>
-            {note && (
-              <p role={note.ok ? "status" : "alert"} className="meta">
-                {note.text}
-              </p>
-            )}
-          </section>
+          {open ? (
+            <section className="card" aria-labelledby="pr-approve-h">
+              <h2 id="pr-approve-h">Land</h2>
+              <dl className="kv">
+                <dt>Review</dt>
+                <dd>{REVIEW[card.review] ?? "not approved"}</dd>
+                <dt>CI</dt>
+                <dd>{CI[card.checks]}</dd>
+                <dt>Lead&apos;s verdict</dt>
+                <dd>{card.item ? (card.item.verdict ? (judgedHere(card) ? card.item.verdict : `${card.item.verdict} an earlier head`) : "none yet") : "not linked"}</dd>
+              </dl>
+              <div className="actions">
+                <Button className="primary" disabled={held !== null} onClick={() => setLanding(true)}>
+                  Land
+                </Button>
+                {held && <span className="meta pr-held">{held}</span>}
+              </div>
+              <Field>
+                <FieldLabel>{card.product ? `Note to ${card.product}'s orchestrator` : "Note to the orchestrator"}</FieldLabel>
+                <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
+              </Field>
+              <div className="actions">
+                <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false)}>
+                  Request changes
+                </Button>
+                <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`About ${card.repo}#${card.number}: `, true)}>
+                  Ask a question
+                </Button>
+              </div>
+              {note && (
+                <p role={note.ok ? "status" : "alert"} className="meta">
+                  {note.text}
+                </p>
+              )}
+            </section>
+          ) : (
+            <section className="card" aria-labelledby="pr-ended-h">
+              <h2 id="pr-ended-h">{card.state === "merged" ? "Merged" : "Closed"}</h2>
+              <dl className="kv">
+                <dt>When</dt>
+                <dd>{endedLabel(card)}</dd>
+                <dt>Lead&apos;s verdict</dt>
+                <dd>{card.item?.verdict ?? "not linked"}</dd>
+              </dl>
+            </section>
+          )}
           <section className="card" aria-labelledby="pr-risk-h">
             <h2 id="pr-risk-h">
               Risk check{" "}
@@ -126,19 +144,19 @@ export function PullRequest({ ws }: { ws: string }) {
           </section>
         </div>
       </div>
-      <LandAll open={landing} onOpenChange={setLanding} prs={[card]} title={`Land ${card.repo}#${card.number}`} />
+      {open && <LandAll open={landing} onOpenChange={setLanding} prs={[card]} title={`Land ${card.repo}#${card.number}`} />}
     </div>
   )
 }
 
 // the PR's pictures and video: the video inline with its own controls, the before and after pair side by side, any other
-// screenshot below them; or what it lacks, with the ask for visuals when it changes what users see
+// screenshot below them; or what it lacks, with the ask for visuals when it changes what users see and is open
 function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onAsk: () => void }) {
   if (!card.visuals.length) {
     return (
       <section className="card" aria-labelledby="pr-visuals-h">
         <h2 id="pr-visuals-h">What it looks like</h2>
-        {card.ui === true ? (
+        {card.ui === true && card.state === "open" ? (
           <>
             <p>
               <b>No screenshots or video attached.</b>
@@ -151,7 +169,7 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
             </div>
           </>
         ) : (
-          <p className="meta">{card.ui === false ? "No screenshots or video: this PR does not change what users see." : "No visuals yet."}</p>
+          <p className="meta">{card.ui === false ? "No screenshots or video: this PR does not change what users see." : "No screenshots or video attached."}</p>
         )}
       </section>
     )
@@ -203,11 +221,10 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
   )
 }
 
-// the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
-// The lead's verdict counts for this PR only when it judged THIS head: the item still stands at that
-// verdict (`cel backlog built` after a reject keeps the old one; an accepted item that has since landed
-// still stands) and the verdict was given at this PR's current head, not another PR's or an earlier
-// push's. `verdict_heads` may be missing while a dashboard server from before it is still running.
+// the lead's verdict counts for this PR only when it judged THIS head: the item still stands at that verdict (`cel backlog
+// built` after a reject keeps the old one; an accepted item that has since landed still stands) and the verdict was given at
+// this PR's current head, not another PR's or an earlier push's. `verdict_heads` may be missing while a dashboard server from
+// before it is still running.
 const judgedHere = (card: PullCard) => {
   const it = card.item
   if (!it?.verdict) return false
@@ -215,6 +232,7 @@ const judgedHere = (card: PullCard) => {
   return stands && it.verdict_heads?.[`${card.repo}#${card.number}`] === card.head
 }
 
+// the backlog item's criteria, each with the evidence cel has for it (a criterion with none is open)
 function Criteria({ card, ws }: { card: PullCard; ws: string }) {
   const judged = judgedHere(card)
   return (
