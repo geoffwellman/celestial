@@ -107,6 +107,11 @@ which the runner calls; the command inside runs as your own user, not as root):
   listener on the box's loopback before any test (`CEL_SUITE_CANARY_PORT`) to stand in for the real services, and probes
   1.1.1.1:443 from outside (`CEL_SUITE_PUBLIC_LIVE`), the address the fence tests refuse from inside:
   `tests/suite-kernel-fence.test.sh` shows a test is refused them.
+  Every run pays these probes once, before its first test, however small the run. The box's loopback ports
+  (`CEL_SUITE_BOX_LIVE`) and, where tailscale reports a tailnet address, the same ports on that address
+  (`CEL_SUITE_TAILNET_LIVE`) are each refused at once where nothing listens; a port that drops its connection
+  instead costs its 2 s timeout. 1.1.1.1:443 has a 5 s timeout: the wait a run pays where the route to it
+  blackholes rather than refuses.
 - Home and sockets. In the mount namespace the owner's real home, the real XDG folders and
   the box's real runtime folder (`/run/user/<uid>`, where rex, dbus and agent sockets are
   reached by path, which a network namespace does not confine) are covered whole by an empty
@@ -201,7 +206,7 @@ before the test starts: a name that does not fails that test, with the name in i
 output, and the test does not run.
 
 A test that names a host beyond loopback is fenced in a namespace of its own. The runner starts a proxy for that one test,
-outside every namespace (`tests/lib/fence-proxy.py egress`), on a socket in its run directory; the fence bridges the test's
+outside every namespace (`tests/lib/fence-proxy.py egress`), on a socket in a folder of its own under the run's `.px` folder. Every other test's namespace hides that `.px` folder, and only this test's namespace keeps its own folder, so no other test can reach the socket, its port file or its log (under bubblewrap and unshare alike); the fence bridges the test's
 loopback to that socket (`_FENCE_CMD_WRAP`), and the proxy variables point at the bridge. The proxy serves CONNECT to the
 named hosts and nothing else: it resolves a named host itself and refuses one that resolves beyond the global internet
 (loopback, the tailnet, private addresses) with 403, refuses every other name with 403 and a request that is not a CONNECT
@@ -210,6 +215,7 @@ the named host's address too, and a client that ignores the proxy variables is r
 from outside the namespace fails the test ("unreachable outside too"); a name that does not resolve fails it before it
 starts. The test reads its named hosts from `CEL_SUITE_OPTIN_HOSTS` and the proxy's decisions from `CEL_SUITE_PROXY_LOG`. A
 named host's address can change between the proxy's connect and the test's, which is a limit of a name, not of the fence.
+A loopback name the test names (one that resolves only to loopback) is kept in NO_PROXY as well as the fixed list, so it is reached directly; a name beyond loopback is left to the proxy.
 
 One test opts in: vendored-skills.test.sh's test_modern_web_guidance_answers_from_the_installed_cli, which names
 registry.npmjs.org, the only host `tools/skills/vendor.py fetch` downloads from (npm tarballs).

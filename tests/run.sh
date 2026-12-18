@@ -101,6 +101,7 @@ if [ -n "${_CEL_FENCE_PROXY:-}" ]; then
   [ -s "$_fb_port" ] || { echo "cel test fence: the proxy bridge did not start - the command was not run" >&2; kill "$_fb_pid" 2>/dev/null; exit 98; }
   _fb_url="http://127.0.0.1:$(cat "$_fb_port")"
   _fb_np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  [ -z "${NO_PROXY:-}" ] || _fb_np="$_fb_np,$NO_PROXY"
   export http_proxy="$_fb_url" HTTP_PROXY="$_fb_url" https_proxy="$_fb_url" HTTPS_PROXY="$_fb_url" \
     all_proxy="$_fb_url" ALL_PROXY="$_fb_url" no_proxy="$_fb_np" NO_PROXY="$_fb_np" NODE_USE_ENV_PROXY=1
   export CEL_SUITE_PROXY_LOG="$_CEL_FENCE_PROXY.log"
@@ -264,6 +265,17 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
       for r in "${roots[@]}"; do [ "$d" != "$r" ] || skip=1; done
       [ "$skip" = 1 ] || roots+=("$d")
     done
+    # THE HIDDEN FOLDERS (_CEL_FENCE_HIDE, colon-separated): a folder no test may see, whatever its parent. It is covered
+    # whole in every namespace, even inside an allowed path (the run's own directory), and only what an allowed path names
+    # under it is kept: a proxy socket's folder, for the one test that owns the socket (_suite_ns).
+    IFS=: read -r -a _hd <<< "${_CEL_FENCE_HIDE:-}"
+    for d in "${_hd[@]}"; do
+      [ -n "$d" ] && [[ "$d" == /* ]] && [ -d "$d" ] || continue
+      r="$(realpath -- "$d")"
+      skip=0
+      for a in "${roots[@]}"; do [ "$r" != "$a" ] || skip=1; done
+      [ "$skip" = 1 ] || roots+=("$r")
+    done
     # a link in a swept folder to a folder outside every swept one: the target is covered as well
     for d in "${roots[@]}"; do
       while IFS= read -r -d '' e; do
@@ -336,7 +348,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     # bwrap's own init is pid 1; the command is not its direct child (a test's $PPID is a real
     # process above 1, as under the runner's `timeout`: tests build proc fixtures around it).
     # The uid stays the caller's; --unshare-net brings the namespace's own loopback up.
-    unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
+    unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE
     exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
       --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
       -- /bin/bash -c "$_FENCE_CMD_WRAP" _ "$@"
@@ -365,7 +377,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
   fi
   plan_covers
   cover_records
-  unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
+  unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE
 
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
   # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
@@ -995,6 +1007,9 @@ export CEL_SUITE_FENCE="$(cd "$TMPDIR" && pwd -P)"
 _SUITE_FENCE_HITS="$CEL_SUITE_FENCE/.fence-hits"
 mkdir -p "$CEL_SUITE_FENCE/.fence-bin/.run"
 chmod 700 "$CEL_SUITE_FENCE/.fence-bin/.run"
+# THE PROXY SOCKETS' FOLDER, made before any test: hidden from every test's namespace (_CEL_FENCE_HIDE). An opted-in test's own
+# folder under it is kept by that test's namespace alone (_suite_ns, _run_file).
+mkdir -p -m 0700 "$CEL_SUITE_FENCE/.px"
 for _b in rex herdr herdr-workspace-manager sudo; do
   cat > "$CEL_SUITE_FENCE/.fence-bin/$_b" <<EOF
 #!/bin/sh
@@ -1081,18 +1096,29 @@ fi
 # refuse from inside, 1.1.1.1:443, is probed the same way (CEL_SUITE_PUBLIC_LIVE): a test that refuses it must find it
 # answering from outside first, or it says so and fails.
 _suite_dash="$(bash -c 'source "$1/lib/dash.sh" && dash_port' _ "$CEL_ROOT" 2>/dev/null)" || _suite_dash=""
-_SUITE_BOX_LIVE=""; _SUITE_PUBLIC_LIVE=""
+_SUITE_BOX_LIVE=""; _SUITE_TAILNET_LIVE=""; _SUITE_PUBLIC_LIVE=""
+# THE BOX'S TAILNET ADDRESS, from tailscale where it is installed (none elsewhere, CI included): the dashboard and the pages
+# listen there as well as on loopback, so the same ports are probed on it. CEL_SUITE_TAILNET_LIVE names each that answers
+# (address:port); CEL_SUITE_TAILNET_ADDR is the address, empty where there is none.
+_suite_ts=""
+command -v tailscale >/dev/null 2>&1 && _suite_ts="$(/usr/bin/timeout 5 tailscale ip -4 2>/dev/null | head -n 1)"
+[[ "$_suite_ts" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || _suite_ts=""
 if command -v python3 >/dev/null 2>&1; then
   for _p in 8318 "${_suite_dash:-7770}" 7780 7781 7790; do
     python3 -c 'import socket, sys
 socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$_p" 2>/dev/null \
       && _SUITE_BOX_LIVE="$_SUITE_BOX_LIVE $_p"
+    if [ -n "$_suite_ts" ] && python3 -c 'import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2).close()' "$_suite_ts" "$_p" 2>/dev/null; then
+      _SUITE_TAILNET_LIVE="$_SUITE_TAILNET_LIVE $_suite_ts:$_p"
+    fi
   done
   python3 -c 'import socket
 socket.create_connection(("1.1.1.1", 443), timeout=5).close()' 2>/dev/null && _SUITE_PUBLIC_LIVE="1.1.1.1:443"
 fi
-export CEL_SUITE_BOX_LIVE="${_SUITE_BOX_LIVE# }" CEL_SUITE_PUBLIC_LIVE="$_SUITE_PUBLIC_LIVE"
-unset _p _suite_dash _SUITE_BOX_LIVE _SUITE_PUBLIC_LIVE
+export CEL_SUITE_BOX_LIVE="${_SUITE_BOX_LIVE# }" CEL_SUITE_TAILNET_ADDR="$_suite_ts" CEL_SUITE_TAILNET_LIVE="${_SUITE_TAILNET_LIVE# }" \
+  CEL_SUITE_PUBLIC_LIVE="$_SUITE_PUBLIC_LIVE"
+unset _p _suite_dash _suite_ts _SUITE_BOX_LIVE _SUITE_TAILNET_LIVE _SUITE_PUBLIC_LIVE
 # The run HOLDS AN EXCLUSIVE LOCK on its token file for as long as it lives: that is what makes the file
 # more than something a process wrote. cel_under_suite probes it with a SHARED lock, which never collides.
 # Opened after the listener above is started, so that no child but this shell's own keeps it,
@@ -1189,12 +1215,24 @@ _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of t
 # dead for everything else). A host beyond loopback is reached through the runner's own proxy, from a namespace
 # of its own (_suite_proxy_start, below). Its named hosts must resolve, or the test fails and does not run.
 _suite_proxy_env() { # <named hosts, comma-separated; empty for a test that did not opt in>
-  local v np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  local v h np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  local -a names=()
   for v in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY NODE_USE_ENV_PROXY; do unset "$v"; done
-  [ -z "$1" ] || np="$np,$1"
+  # THE NAMED LOOPBACK HOSTS (only those: a host beyond loopback must reach the proxy) are kept in NO_PROXY too
+  IFS=, read -r -a names <<< "$1"
+  for h in "${names[@]}"; do [ -n "$h" ] && _suite_loopback_only "$h" && np="$np,$h"; done
   export http_proxy="$_SUITE_DEAD_URL" https_proxy="$_SUITE_DEAD_URL" all_proxy="$_SUITE_DEAD_URL" \
     HTTP_PROXY="$_SUITE_DEAD_URL" HTTPS_PROXY="$_SUITE_DEAD_URL" ALL_PROXY="$_SUITE_DEAD_URL" \
     no_proxy="$np" NO_PROXY="$np" NODE_USE_ENV_PROXY=1
+}
+# A NAME THAT RESOLVES ONLY TO LOOPBACK: every address it resolves to is 127/8 or ::1, and it resolves at all
+_suite_loopback_only() { # <host> -> 0 when it resolves, and every address it resolves to is loopback
+  local a seen=0
+  while read -r a _; do
+    seen=1
+    case "$a" in 127.*|::1) ;; *) return 1 ;; esac
+  done < <(getent ahosts "$1" 2>/dev/null)
+  [ "$seen" = 1 ]
 }
 # WHAT A TEST'S PROCESS GETS: its own scratch HOME, the proxy variables, and, when it opted
 # in, its named hosts in CEL_SUITE_OPTIN_HOSTS (unset otherwise).
@@ -1290,7 +1328,11 @@ _suite_hosts_need_net() { # <named hosts, comma-separated> -> 0 when any resolve
 }
 _suite_ns() { # <net|keepnet> [<proxy socket>] -> NSCMD, the words that run a command inside the fence
   if [ "$_suite_already_fenced" = 1 ]; then NSCMD=(); return 0; fi
-  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" _CEL_FENCE_BRIDGE="$CEL_ROOT/tests/lib/fence-proxy.py" ${2:+_CEL_FENCE_PROXY="$2"} /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
+  # THE PROXY SOCKET'S FOLDER IS ITS TEST'S ALONE: the namespace of a test with a proxy keeps that folder (allowed here), and
+  # every namespace hides the whole .px folder it sits in (_CEL_FENCE_HIDE). A test with no proxy keeps none of it.
+  local allow="$_SUITE_NS_ALLOW"
+  [ -z "${2:-}" ] || allow="$allow:${2%/*}"
+  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" _CEL_FENCE_HIDE="$CEL_SUITE_FENCE/.px" _CEL_FENCE_BRIDGE="$CEL_ROOT/tests/lib/fence-proxy.py" ${2:+_CEL_FENCE_PROXY="$2"} /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$allow" "$_SUITE_NS_SWEEP" --)
 }
 _suite_ns_preflight() { # the first tool that makes both fences works and is used for the whole run
   local m t out="" errs=""
@@ -1396,7 +1438,7 @@ SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
 RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 
 # A KEEPNET TEST'S WAY OUT. The proxy for its named hosts (tests/lib/fence-proxy.py, egress) runs OUTSIDE every namespace,
-# for this one test, on a socket in this run's directory, and serves those names and nothing else (see the proxy). It is
+# for this one test, on a socket in a folder of its own under this run's .px folder (hidden from every other test), and serves those names and nothing else (see the proxy). It is
 # a member of the test's own process group, so the test's end ends it, and PR_SET_PDEATHSIG ends it if the runner dies.
 _suite_proxy_start() { # <named hosts, comma-separated> <socket> -> 0 once the socket listens; else 1 and a message
   local sock="$2" i
@@ -1470,8 +1512,9 @@ _run_file() { # <n> <file>
       _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
       [ "$dock" = 1 ] && export _CEL_FENCE_DOCKER=1
       if [ "$optin" = 1 ] && _suite_hosts_need_net "$hosts"; then
-        _suite_proxy_start "$hosts" "$CEL_SUITE_FENCE/.px-$n.$k.sock" || exit 1
-        _suite_ns keepnet "$CEL_SUITE_FENCE/.px-$n.$k.sock"
+        pxd="$CEL_SUITE_FENCE/.px/$n.$k"
+        mkdir -p -m 0700 "$pxd" && _suite_proxy_start "$hosts" "$pxd/sock" || exit 1
+        _suite_ns keepnet "$pxd/sock"
       else _suite_ns net; fi
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
