@@ -28,12 +28,12 @@ bash tests/run.sh release.test.sh
 A filtered run still waits for the box-wide suite lock, so only one suite runs
 at a time.
 
-CI runs the suite as six parallel shards, `bash tests/run.sh --shard i/6`
+CI runs the suite as eight parallel shards, `bash tests/run.sh --shard i/8`
 (`--list` prints the files a run would take without running them). Every test
 file is in exactly one shard, chosen from the file list and
 `tests/shard-times.txt` alone (the seconds each file took in CI; any run
 also starts its longest files first), and a `Shard plan and coverage` job
-runs `bash tests/run.sh --check-shards 6` before any of them starts: the
+runs `bash tests/run.sh --check-shards 8` before any of them starts: the
 shards together are the whole suite, each file once, and every other file
 under `tests/` is a helper (`tests/lib/`, `tests/fixtures/`) or is named in
 `tests/run.sh` (`_SUITE_NOT_SHARDED`) with how it runs - so a test file that
