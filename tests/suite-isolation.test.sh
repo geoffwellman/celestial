@@ -304,3 +304,30 @@ with open(sys.argv[1], "w") as f:
 srv.serve_forever()
 PY
 }
+
+# NO FIXTURE REPO RUNS BACKGROUND MAINTENANCE. Since git 2.4x every commit, fetch and merge ends with
+# `git maintenance run --auto --detach`, which detaches a repack (`repack -d -l --cruft --write-midx`) even for
+# a repository of a few objects; on CI's git 2.56 it deleted the packs of a fixture repo under the
+# `git clone <path>` another step was making of it ("failed to copy file to .../objects/pack/pack-<id>.pack: No
+# such file or directory", tests/sandbox.test.sh, b175). tests/run.sh's _suite_home gives each test a global git
+# config with maintenance.auto=false and gc.auto=0, so no fixture repo in the suite needs to say so itself.
+# This proves it from outside the sandbox test: a commit and a fetch in a plain `git init` repo are traced, and
+# nothing of maintenance, repack or gc may run.
+test_j_a_fixture_repo_runs_no_background_maintenance_after_a_commit_and_a_fetch() {
+  local d trace
+  d="$(mktemp -d)"; trace="$d/git.trace"
+  git init -q -b main "$d/origin" && git -C "$d/origin" commit -q --allow-empty -m one || { rm -rf "$d"; return 1; }
+  git init -q -b main "$d/repo" || { rm -rf "$d"; return 1; }
+  GIT_TRACE="$trace" git -C "$d/repo" commit -q --allow-empty -m two || { rm -rf "$d"; return 1; }
+  GIT_TRACE="$trace" git -C "$d/repo" fetch -q "$d/origin" main:refs/heads/fetched || { rm -rf "$d"; return 1; }
+  # the commit and the fetch really ran (so an empty trace is not a trace that was never written)
+  grep -q 'built-in: git commit' "$trace" && grep -q 'built-in: git fetch' "$trace" || { echo "the trace shows no commit or fetch"; rm -rf "$d"; return 1; }
+  if grep -Eq 'maintenance run|repack|gc --auto' "$trace"; then
+    echo "git started background maintenance in a fixture repo (it deletes packs under a clone):"
+    grep -E 'maintenance run|repack|gc --auto' "$trace" | head -3
+    rm -rf "$d"; return 1
+  fi
+  assert_eq "$(git config --global --type=bool --get maintenance.auto)" false || { rm -rf "$d"; return 1; }
+  assert_eq "$(git config --global --get gc.auto)" 0 || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}

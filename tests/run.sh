@@ -708,6 +708,9 @@ _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of t
   [ -z "$_suite_name" ] || git config --file "$g" user.name "$_suite_name"
   [ -z "$_suite_mail" ] || git config --file "$g" user.email "$_suite_mail"
   [ -z "$_suite_branch" ] || git config --file "$g" init.defaultBranch "$_suite_branch"
+  # no fixture repo runs background maintenance: git 2.56 detaches a repack after a commit or a fetch, and it
+  # deletes packs under a `git clone <path>` of the same repo (b175, b181)
+  git config --file "$g" maintenance.auto false; git config --file "$g" gc.auto 0
   export HOME="$1" GIT_CONFIG_GLOBAL="$g" CARGO_HOME="$_suite_cargo_home" RUSTUP_HOME="$_suite_rustup_home"
 }
 
