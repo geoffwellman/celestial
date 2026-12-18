@@ -133,3 +133,16 @@ test_review_sync_moves_a_qa_agents_own_checkout() {
   assert_eq "$(git -C "$CEL_REVIEW_DIR/widget-pr-12" rev-parse HEAD)" "$OLD" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A CHECKOUT WHOSE GIT ENTRY IS LOST IS NAMED, NOT CALLED "NOT IN A CHECKOUT": its folder still holds the reviewer's files,
+# so the sync says what was lost, moves nothing and leaves the folder as it is.
+test_review_sync_names_a_checkout_whose_worktree_entry_is_lost_and_moves_nothing() {
+  _rs_setup
+  local mine="$CEL_REVIEW_DIR/widget-pr-12" out
+  rm -rf "$T/ws/repos/widget/.git/worktrees/widget-pr-12"
+  if out="$(_rs_sync "$mine" "$mine")"; then echo "moved a checkout whose entry is lost: $out"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "lost its git worktree entry" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$mine/file.txt")" first || { rm -rf "$T"; return 1; }
+  [ -f "$mine/.git" ] || { echo "its .git file was removed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
