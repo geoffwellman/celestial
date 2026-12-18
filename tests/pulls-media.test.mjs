@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { readdirSync, realpathSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'node:http';
@@ -291,4 +291,107 @@ test('a visual over the cap is flagged too large in the feed, with its size, so 
   const small = feed.prs[0].visuals.find((v) => v.name === 'before.png');
   assert.equal(small.too_large, false);
   assert.equal(small.size, 100);
+});
+
+// The forge's dated reads (forge.mjs mergedPrs, closedPrs) against stubs that answer as the forges do. The gh stub models
+// GitHub's PR search (state, merged: and closed: day ranges, is:unmerged, --limit); the cel stub answers Forgejo's pr list
+// with every PR in the state, merged ones included, as cel does. ws_gh runs the gh stub only under this checkout's suite.
+const DAY_MS = 86400e3;
+const agoIso = (days) => new Date(Date.now() - days * DAY_MS).toISOString();
+const calendarDay = (iso) => iso.slice(0, 10);
+const prRecord = (number, over) => ({ number, createdAt: agoIso(90), mergedAt: null, closedAt: null, ...over });
+const closedUnmerged = (number, days) => prRecord(number, { closedAt: agoIso(days) });
+const mergedPr = (number, days) => prRecord(number, { mergedAt: agoIso(days), closedAt: agoIso(days) });
+const GH_STUB = [
+  `#!${process.execPath}`,
+  "const fs = require('node:fs');",
+  "const args = process.argv.slice(2);",
+  "fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(args) + '\\n');",
+  "const prs = JSON.parse(fs.readFileSync(process.env.STUB_PRS, 'utf8'));",
+  "const opt = (k) => { const i = args.indexOf(k); return i < 0 ? '' : args[i + 1]; };",
+  "const day = (iso) => (iso || '').slice(0, 10);",
+  "const inRange = (d, q) => (q.startsWith('>=') ? d >= q.slice(2) : d >= q.split('..')[0] && d <= q.split('..')[1]);",
+  "const state = opt('--state');",
+  "let rows = prs.filter((p) => (state === 'merged' ? !!p.mergedAt : !!p.closedAt));",
+  "for (const tok of opt('--search').split(' ')) {",
+  "  if (tok === 'is:unmerged') rows = rows.filter((p) => !p.mergedAt);",
+  "  else if (tok.startsWith('closed:')) rows = rows.filter((p) => inRange(day(p.closedAt), tok.slice(7)));",
+  "  else if (tok.startsWith('merged:')) rows = rows.filter((p) => inRange(day(p.mergedAt), tok.slice(7)));",
+  "}",
+  "const key = (p) => (state === 'merged' ? p.mergedAt : p.closedAt);",
+  "rows.sort((a, b) => key(b).localeCompare(key(a)));",
+  "rows = rows.slice(0, Number(opt('--limit'))).map((p) => ({ number: p.number, title: 'pr ' + p.number, url: 'https://example.invalid/o/widget/pull/' + p.number, headRefName: 'b' + p.number, headRefOid: 'f'.repeat(40), body: '', createdAt: p.createdAt, mergedAt: p.mergedAt, closedAt: p.closedAt }));",
+  "process.stdout.write(JSON.stringify(rows));",
+].join('\n') + '\n';
+const CEL_STUB = [
+  `#!${process.execPath}`,
+  "const fs = require('node:fs');",
+  "const args = process.argv.slice(2);",
+  "const prs = JSON.parse(fs.readFileSync(process.env.STUB_PRS, 'utf8'));",
+  "if (args[0] !== 'pr' || args[1] !== 'list') process.exit(1);",
+  "const state = args[3];",
+  "const rows = prs.filter((p) => (state === 'merged' ? !!p.mergedAt : !!p.closedAt)).map((p) => ({ number: p.number, title: 'pr ' + p.number, state: p.mergedAt ? 'merged' : 'closed', url: 'https://forge.example.invalid/o/widget/pulls/' + p.number, head_ref: 'b' + p.number, head_sha: 'e'.repeat(40), body: '', mergeable: 'clean', draft: false, created_at: p.createdAt, updated_at: p.closedAt, merged_at: p.mergedAt, closed_at: p.closedAt }));",
+  "process.stdout.write(JSON.stringify(rows));",
+].join('\n') + '\n';
+// a workspace whose PATH carries the stub gh and cel, and the forge built after that PATH is set (it picks up the gh)
+const datedForge = async (t, prs) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cel-dated-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const [name, body] of [['gh', GH_STUB], ['cel', CEL_STUB]]) {
+    await writeFile(join(dir, name), body);
+    await chmod(join(dir, name), 0o755);
+  }
+  await writeFile(join(dir, 'prs.json'), JSON.stringify(prs));
+  const saved = { PATH: process.env.PATH, STUB_PRS: process.env.STUB_PRS, STUB_LOG: process.env.STUB_LOG };
+  Object.assign(process.env, { PATH: `${dir}:${saved.PATH}`, STUB_PRS: join(dir, 'prs.json'), STUB_LOG: join(dir, 'gh.log') });
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  return {
+    ws: { name: 'plane', path: dir },
+    forge: createForge({ CEL_ROOT: root, cel: () => join(dir, 'cel') }),
+    ghCalls: async () => (await readFile(join(dir, 'gh.log'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l)),
+  };
+};
+
+test('a closed list asks GitHub for the PRs closed without merging, pages past 1000 by closed day, and returns every one in the window', async (t) => {
+  const prs = [
+    ...Array.from({ length: 1003 }, (_, i) => closedUnmerged(i + 1, 1 + i / 24)),
+    mergedPr(6001, 3), mergedPr(6002, 5),
+    closedUnmerged(7001, 90),
+  ];
+  const d = await datedForge(t, prs);
+  const start = agoIso(60);
+  const got = await d.forge.closedPrs(d.ws, { name: 'widget', slug: 'o/widget' }, { forge: 'github', user: '' }, Date.parse(start));
+  assert.deepEqual(got.rows.map((p) => p.number).sort((a, b) => a - b), Array.from({ length: 1003 }, (_, i) => i + 1));
+  assert.equal(got.rows.find((p) => p.number === 1).closedAt, prs[0].closedAt, 'each row keeps its own closed time');
+  const calls = await d.ghCalls();
+  assert.equal(calls.length, 2, 'a full first page is followed by the page ending at its oldest closed day');
+  assert.ok(calls.every((c) => c[c.indexOf('--state') + 1] === 'closed'));
+  assert.equal(calls[0][calls[0].indexOf('--search') + 1], `is:unmerged closed:>=${calendarDay(start)}`);
+  assert.match(calls[1][calls[1].indexOf('--search') + 1], new RegExp(`^is:unmerged closed:${calendarDay(start)}\\.\\.\\d{4}-\\d{2}-\\d{2}$`));
+});
+
+test('a merged list asks GitHub for PRs merged in the window; a PR closed without merging is not among them', async (t) => {
+  const prs = [mergedPr(6001, 3), mergedPr(6002, 20), mergedPr(6003, 90), closedUnmerged(1, 2)];
+  const d = await datedForge(t, prs);
+  const start = agoIso(60);
+  const got = await d.forge.mergedPrs(d.ws, { name: 'widget', slug: 'o/widget' }, { forge: 'github', user: '' }, Date.parse(start));
+  assert.deepEqual(got.rows.map((p) => p.number).sort((a, b) => a - b), [6001, 6002]);
+  assert.equal(got.rows.find((p) => p.number === 6001).mergedAt, prs[0].mergedAt);
+  const calls = await d.ghCalls();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][calls[0].indexOf('--state') + 1], 'merged');
+  assert.equal(calls[0][calls[0].indexOf('--search') + 1], `merged:>=${calendarDay(start)}`);
+});
+
+test('a Forgejo closed list drops the merged PRs and those closed before the window, and keeps each closed time; the merged list keeps merged times', async (t) => {
+  const prs = [closedUnmerged(1, 2), mergedPr(6001, 3), closedUnmerged(7001, 90)];
+  const d = await datedForge(t, prs);
+  const since = Date.parse(agoIso(30));
+  const closed = await d.forge.closedPrs(d.ws, { name: 'widget' }, { forge: 'forgejo' }, since);
+  assert.deepEqual(closed.rows.map((p) => p.number), [1]);
+  assert.equal(closed.rows[0].closedAt, prs[0].closedAt);
+  assert.equal(closed.rows[0].mergedAt, null);
+  const merged = await d.forge.mergedPrs(d.ws, { name: 'widget' }, { forge: 'forgejo' }, since);
+  assert.deepEqual(merged.rows.map((p) => p.number), [6001]);
+  assert.equal(merged.rows[0].mergedAt, prs[1].mergedAt);
 });
