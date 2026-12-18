@@ -298,7 +298,17 @@ pub(crate) fn note(
     };
     match state::locked(file, body) {
         Ok(Some(r)) => r,
-        _ => Ok(()),
+        // a skip is said by `locked`, with which skip it was; this attempt is not counted and the next redoes it
+        Ok(None) => Ok(()),
+        // the lock file cannot be opened: said here, as it must not pass without a word
+        Err(e) => {
+            crate::sys::warn(&format!(
+                "gc: {} is not updated this time: the lock {}.lock cannot be opened ({e}) - this attempt is not counted, the next redoes it",
+                file.display(),
+                file.display()
+            ));
+            Ok(())
+        }
     }
 }
 
@@ -1495,7 +1505,9 @@ mod tests {
     }
 
     /// The same race under load, as a loop: 20 rounds of the concurrent writers, each over a
-    /// fresh file, every one of them must keep all 17 keys.
+    /// fresh file. Sixteen write DISTINCT keys and sixteen more write the SAME key, so the
+    /// round must keep all 17 keys and count all 16 attempts of the shared one: a skipped
+    /// update (a lock not had) shows as a missing key or as fewer attempts, and now says why.
     #[test]
     fn notes_from_concurrent_runs_lose_no_update_over_twenty_rounds() {
         for round in 0..20 {
@@ -1503,31 +1515,106 @@ mod tests {
             let f = d.join("retire.json");
             std::fs::write(&f, "{}\n").unwrap();
             let hs: Vec<_> = (1..=16)
-                .map(|i| {
-                    let f = f.clone();
-                    std::thread::spawn(move || {
-                        note(
-                            &mut Box_::default(),
-                            &f,
-                            "",
-                            "widget",
-                            &i.to_string(),
-                            &format!("rex/r{i}/terminal"),
-                            &format!("widget-pr-{i}-review"),
-                            "unknown",
-                            "fixture",
-                        )
-                        .unwrap();
-                    })
+                .flat_map(|i| {
+                    let (f1, f2) = (f.clone(), f.clone());
+                    [
+                        std::thread::spawn(move || {
+                            note(
+                                &mut Box_::default(),
+                                &f1,
+                                "",
+                                "widget",
+                                &i.to_string(),
+                                &format!("rex/r{i}/terminal"),
+                                &format!("widget-pr-{i}-review"),
+                                "unknown",
+                                "fixture",
+                            )
+                            .unwrap();
+                        }),
+                        std::thread::spawn(move || {
+                            note(
+                                &mut Box_::default(),
+                                &f2,
+                                "",
+                                "widget",
+                                "99",
+                                "rex/r99/terminal",
+                                "widget-pr-99-review",
+                                "unknown",
+                                "fixture",
+                            )
+                            .unwrap();
+                        }),
+                    ]
                 })
                 .collect();
             for h in hs {
                 h.join().unwrap();
             }
             let Value::Obj(o) = read(&f) else { panic!() };
-            assert_eq!(o.len(), 16, "round {round} lost an update");
+            assert_eq!(o.len(), 17, "round {round} lost an update");
+            let same = o
+                .iter()
+                .find(|(k, _)| k == "rex/r99/terminal widget-pr-99-review widget#99")
+                .unwrap();
+            assert_eq!(
+                same.1.get("attempts"),
+                Some(&Value::Num("16".into())),
+                "round {round} lost an attempt of the shared key"
+            );
             std::fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    /// A note whose lock is not had is SKIPPED, and the skip is said: this is what a stress
+    /// test that sometimes finds fewer keys than it wrote was silently doing. Forced in a child
+    /// process (what is said goes to stdout) that holds the lock itself and does not wait.
+    #[test]
+    fn a_note_skipped_for_want_of_the_lock_says_so() {
+        if let Ok(f) = std::env::var("CEL_GC_TEST_HELD") {
+            let f = std::path::PathBuf::from(f);
+            let held = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(format!("{}.lock", f.display()))
+                .unwrap();
+            held.lock().unwrap();
+            note(
+                &mut Box_::default(),
+                &f,
+                "",
+                "widget",
+                "71",
+                "rex/s/t",
+                "a",
+                "unknown",
+                "fixture",
+            )
+            .unwrap();
+            return;
+        }
+        let d = dir("held");
+        let f = d.join("retire.json");
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "retire::tests::a_note_skipped_for_want_of_the_lock_says_so",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("CEL_GC_TEST_HELD", &f)
+            .env("CEL_GC_STATE_LOCK_WAIT", "0")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.contains("is not updated this time") && said.contains("held by another gc"),
+            "a skipped note said nothing: {said}"
+        );
+        assert!(!f.exists(), "a skipped note wrote");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

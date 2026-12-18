@@ -9,7 +9,7 @@
 //! while it is held keeps it.
 
 use std::collections::hash_map::RandomState;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -26,28 +26,74 @@ fn lock_wait() -> Option<Duration> {
     (s.is_finite() && s >= 0.0).then(|| Duration::from_secs_f64(s))
 }
 
-fn take(lock: &File, wait: Duration) -> bool {
-    let until = Instant::now() + wait;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return true,
-            Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            Err(_) => return false,
+/// Why an update was skipped. EVERY skip is said (`locked`), with which one it was: a skip that
+/// is silent is a note that never lands, and the count that escalates a stuck retirement never
+/// rises - it showed only as a test that sometimes found fewer keys than it wrote.
+#[derive(Debug)]
+pub(crate) enum Skip {
+    /// the file has no parent directory
+    NoDirectory,
+    /// the directory the file belongs in cannot be made
+    CreateDir(PathBuf, io::Error),
+    /// CEL_GC_STATE_LOCK_WAIT is no wait flock would take
+    BadWait(String),
+    /// the lock was still held when the wait ran out
+    Timeout(Duration),
+    /// try_lock failed with something other than "held by another"
+    TryLock(io::Error),
+}
+
+impl Skip {
+    pub(crate) fn why(&self, file: &Path) -> String {
+        let lock = format!("{}.lock", file.display());
+        match self {
+            Skip::NoDirectory => format!("{} has no directory to keep a lock in", file.display()),
+            Skip::CreateDir(d, e) => format!("its directory {} cannot be made ({e})", d.display()),
+            Skip::BadWait(w) => format!(
+                "CEL_GC_STATE_LOCK_WAIT={w:?} is not a number of seconds, so the lock {lock} was not tried"
+            ),
+            Skip::Timeout(w) => format!(
+                "the lock {lock} was held by another gc for the whole wait ({}s, CEL_GC_STATE_LOCK_WAIT)",
+                w.as_secs_f64()
+            ),
+            Skip::TryLock(e) => format!("the lock {lock} could not be taken ({e}), not for being held"),
         }
     }
 }
 
-/// `_gc_state_locked <file> <body>`: `body` under the lock. Ok(None) when the
-/// update is skipped (no directory, the lock not had in time); Err when the
-/// lock file cannot be opened, which ended the bash sweep.
-pub(crate) fn locked<T>(file: &Path, body: impl FnOnce() -> T) -> io::Result<Option<T>> {
+/// One take of the lock, `try_lock` being what asks it (a parameter so a failure that cannot be
+/// forced on a real file can be tested): held by another waits and tries again until `wait` is
+/// out; any other error ends it at once.
+fn take_with(
+    mut try_lock: impl FnMut() -> Result<(), TryLockError>,
+    wait: Duration,
+) -> Result<(), Skip> {
+    let until = Instant::now() + wait;
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(TryLockError::WouldBlock) => return Err(Skip::Timeout(wait)),
+            Err(TryLockError::Error(e)) => return Err(Skip::TryLock(e)),
+        }
+    }
+}
+
+/// `body` under the lock, or why it was not run. Err when the lock file cannot be opened, which
+/// ended the bash sweep.
+pub(crate) fn locked_why<T>(
+    file: &Path,
+    wait: Option<Duration>,
+    wait_text: &str,
+    body: impl FnOnce() -> T,
+) -> io::Result<Result<T, Skip>> {
     let Some(dir) = file.parent() else {
-        return Ok(None);
+        return Ok(Err(Skip::NoDirectory));
     };
-    if std::fs::create_dir_all(dir).is_err() {
-        return Ok(None);
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return Ok(Err(Skip::CreateDir(dir.to_path_buf(), e)));
     }
     let mut name = file.as_os_str().to_owned();
     name.push(".lock");
@@ -55,9 +101,31 @@ pub(crate) fn locked<T>(file: &Path, body: impl FnOnce() -> T) -> io::Result<Opt
         .append(true)
         .create(true)
         .open(PathBuf::from(name))?;
-    match lock_wait() {
-        Some(w) if take(&lock, w) => Ok(Some(body())),
-        _ => Ok(None),
+    let Some(w) = wait else {
+        return Ok(Err(Skip::BadWait(wait_text.to_string())));
+    };
+    Ok(take_with(|| lock.try_lock(), w).map(|()| body()))
+}
+
+/// `_gc_state_locked <file> <body>`: `body` under the lock. Ok(None) when the
+/// update is skipped (no directory, the lock not had in time, ...) - and every skip is SAID, with
+/// which it was, here, whoever asked; Err when the lock file cannot be opened, which ended the
+/// bash sweep (its caller says so).
+pub(crate) fn locked<T>(file: &Path, body: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    let text = std::env::var("CEL_GC_STATE_LOCK_WAIT")
+        .ok()
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "30".into());
+    match locked_why(file, lock_wait(), &text, body)? {
+        Ok(t) => Ok(Some(t)),
+        Err(skip) => {
+            crate::sys::warn(&format!(
+                "gc: {} is not updated this time: {} - the next attempt redoes it",
+                file.display(),
+                skip.why(file)
+            ));
+            Ok(None)
+        }
     }
 }
 
@@ -131,6 +199,74 @@ mod tests {
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         assert_eq!(locked(&f, || 7).unwrap(), Some(7));
         assert!(d.join("s.json.lock").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Each way an update is skipped is its own, and names itself.
+    #[test]
+    fn every_skip_says_which_it_was() {
+        let d = std::env::temp_dir().join(format!("cel-gc-skips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("s.json");
+        let why = |r: io::Result<Result<i32, Skip>>| match r.unwrap() {
+            Ok(_) => String::new(),
+            Err(s) => s.why(&f),
+        };
+        // the lock is held (by another descriptor) for the whole wait: Timeout
+        let held = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(d.join("s.json.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let w = why(locked_why(
+            &f,
+            Some(Duration::from_millis(60)),
+            "0.06",
+            || 1,
+        ));
+        assert!(
+            w.contains("held by another gc") && w.contains("0.06s"),
+            "{w}"
+        );
+        held.unlock().unwrap();
+        assert_eq!(
+            locked_why(&f, Some(Duration::ZERO), "0", || 5)
+                .unwrap()
+                .unwrap(),
+            5
+        );
+        // a wait flock would not take: BadWait, naming the value
+        let w = why(locked_why(&f, None, "soon", || 1));
+        assert!(w.contains("\"soon\"") && w.contains("was not tried"), "{w}");
+        // a failure that is not "held": TryLock, at once (no waiting out the wait)
+        let t = Instant::now();
+        let r = take_with(
+            || Err(TryLockError::Error(io::Error::from_raw_os_error(5))),
+            Duration::from_secs(30),
+        );
+        assert!(t.elapsed() < Duration::from_secs(5));
+        let w = r.unwrap_err().why(&f);
+        assert!(
+            w.contains("could not be taken") && w.contains("not for being held"),
+            "{w}"
+        );
+        // a directory that cannot be made (its parent is a file): CreateDir
+        std::fs::write(d.join("plain"), "x").unwrap();
+        let w = why(locked_why(
+            &d.join("plain/sub/x.json"),
+            Some(Duration::ZERO),
+            "0",
+            || 1,
+        ));
+        assert!(w.contains("cannot be made"), "{w}");
+        // no directory at all
+        let w = why(locked_why(Path::new("/"), Some(Duration::ZERO), "0", || 1));
+        assert!(w.contains("no directory"), "{w}");
+        // a lock file that cannot be opened is an Err, not a silent skip
+        std::fs::create_dir_all(d.join("t.json.lock")).unwrap();
+        assert!(locked_why(&d.join("t.json"), Some(Duration::ZERO), "0", || 1).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
