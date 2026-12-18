@@ -3978,7 +3978,8 @@ main a:not([data-slot]) {
   padding: 0;
 }
 
-.pr-grid-compact {
+/* only below a grid of picture cards: a group of compact cards alone sits under its heading as the others do */
+.pr-grid + .pr-grid-compact {
   margin-top: calc(var(--ui-spacing) * 3);
 }
 
