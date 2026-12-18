@@ -357,8 +357,8 @@ _suite_caller_nested=0
 # so - but only when everything that can be checked is true, because reuse leaves the run with
 # no namespaces of its own. (1) The marker the fence puts on every process it runs
 # (_CEL_IN_FENCE) is the suite grant this process holds. (2) That grant is the one the outer
-# run's file holds, that file is beside the path of a tests/run.sh, and a runner HOLDS A LOCK ON IT NOW (a
-# shared flock it keeps for its whole life; a file somebody wrote has no holder). (3) The
+# run's file holds, that file is beside the path of a tests/run.sh, and a runner HOLDS AN EXCLUSIVE LOCK ON IT NOW (a
+# flock it keeps for its whole life; a file somebody wrote has no holder). (3) The
 # loopback listener the outer runner started on the box's loopback - its port read from the
 # outer run's own .canary-port file, never from the environment - REFUSES this process, and
 # this process's network namespace is not the one the outer runner wrote to .netns: it really
@@ -366,9 +366,9 @@ _suite_caller_nested=0
 # lock itself and sits in such a namespace is accepted: nothing here stops a same-user forger
 # who does all that on purpose, and it would then have nothing the user did not already have.
 _suite_flock() { local f=/usr/bin/flock rc=0; [ -x "$f" ] || f=flock; "$f" "$@" || rc=$?; return "$rc"; }
-_suite_lock_held() { # <file>: 0 when some process holds a lock on it
+_suite_lock_held() { # <file>: 0 when an exclusive lock is held on it (a shared probe: see the runner's lock below)
   local rc=0
-  _suite_flock -n -x -E 200 "$1" /bin/true 2>/dev/null || rc=$?
+  _suite_flock -s -n -E 200 "$1" /bin/true 2>/dev/null || rc=$?
   [ "$rc" -eq 200 ]
 }
 _suite_already_fenced=0
@@ -950,11 +950,11 @@ PY
   readlink /proc/self/ns/net > "$CEL_SUITE_FENCE/.netns" 2>/dev/null || true
   unset _i
 fi
-# The run HOLDS A SHARED LOCK on its token file for as long as it lives: that is what makes
-# the file more than something a process wrote (cel_under_suite asks whether anyone holds it).
+# The run HOLDS AN EXCLUSIVE LOCK on its token file for as long as it lives: that is what makes the file
+# more than something a process wrote. cel_under_suite probes it with a SHARED lock, which never collides.
 # Opened after the listener above is started, so that no child but this shell's own keeps it,
 # and closed on the way into every test (_suite_spawn, the test's subshell).
-exec {_SUITE_GRANT_FD}<"$CEL_SUITE_FENCE/.token" && _suite_flock -s -n "$_SUITE_GRANT_FD" \
+exec {_SUITE_GRANT_FD}<"$CEL_SUITE_FENCE/.token" && _suite_flock -x -n "$_SUITE_GRANT_FD" \
   || { echo "tests/run.sh: cannot lock the suite token file" >&2; exit 2; }
 
 # NO TEST READS OR WRITES THE BOX'S OWN STATE. The libraries keep AFK, inbox,

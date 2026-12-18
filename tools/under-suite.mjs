@@ -5,7 +5,7 @@
 // keeps in its run directory (<CEL_SUITE_FENCE>/.token) and the runner it
 // names (<CEL_SUITE_FENCE>/.runner), which must be this checkout's own
 // tests/run.sh - located from this file, never from CEL_ROOT, and a live runner must
-// hold a lock on .token (a shared flock it keeps for its whole life; files someone wrote
+// hold a lock on .token (an exclusive flock it keeps for its whole life; files someone wrote
 // have no holder). A same-user process that writes the files, holds the lock and exports
 // the variables is accepted: it gains nothing that user did not have. Reads only.
 import { spawnSync } from 'node:child_process';
@@ -22,6 +22,18 @@ const same = (a, b) => {
   } catch { return false; }
 };
 
+// Is an exclusive lock held on this file? The probe takes a SHARED lock, which concurrent probes share
+// and never collide on, and it fails (200) only while the runner's exclusive lock is there (lib/common.sh
+// suite_token_locked). The first flock that can be started answers; PATH's is asked only when the
+// system's cannot be started.
+const held = file => {
+  for (const bin of ['/usr/bin/flock', 'flock']) {
+    const r = spawnSync(bin, ['-s', '-n', '-E', '200', file, '/bin/true'], { stdio: 'ignore' });
+    if (!r.error) return r.status === 200;
+  }
+  return false;
+};
+
 export const underSuite = () => {
   try {
     const token = process.env.CEL_SUITE_GRANT ?? '', fence = process.env.CEL_SUITE_FENCE ?? '';
@@ -34,11 +46,7 @@ export const underSuite = () => {
     const want = readFileSync(join(fence, '.token'), 'utf8').replace(/\n+$/, '');
     const named = readFileSync(join(fence, '.runner'), 'utf8').replace(/\n+$/, '');
     if (want !== token || !same(named, RUNNER)) return false;
-    for (const bin of ['/usr/bin/flock', 'flock']) {
-      const r = spawnSync(bin, ['-n', '-x', '-E', '200', join(fence, '.token'), '/bin/true'], { stdio: 'ignore' });
-      if (!r.error) return r.status === 200;
-    }
-    return false;
+    return held(join(fence, '.token'));
   } catch { return false; }
 };
 

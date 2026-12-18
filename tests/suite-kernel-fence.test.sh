@@ -306,8 +306,8 @@ echo "node: $(node --input-type=module -e "import { underSuite } from '$CEL_ROOT
 PROBE
   out="$(CEL_SUITE_FENCE="$T" CEL_SUITE_GRANT="$(cat "$T/.token")" bash "$T/probe.sh" 2>&1)" || true
   assert_contains "$out" "bash: outside" && assert_contains "$out" "node: outside" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
-  # the accepted limit: the same user holding the lock on those files
-  flock -s "$T/.token" sleep 20 & holder=$!
+  # the accepted limit: the same user holding an exclusive lock on those files, as the runner does
+  flock -x "$T/.token" sleep 20 & holder=$!
   sleep 0.5
   out="$(CEL_SUITE_FENCE="$T" CEL_SUITE_GRANT="$(cat "$T/.token")" bash "$T/probe.sh" 2>&1)" || true
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
@@ -334,7 +334,7 @@ test_a1e_a_forged_trio_and_marker_do_not_make_a_run_reuse_a_fence() {
   # nobody holds the lock
   out="$(_kf_reuse_try "$T" "$tok" CEL_SUITE_CANARY_PORT=9)"
   case "$out" in *"reuses it"*) printf '%s\n' "$out" | tail -5; echo "a forged trio with no lock holder was taken for a fence"; rm -rf "$T"; return 1 ;; esac
-  flock -s "$T/run/.token" sleep 60 & holder=$!
+  flock -x "$T/run/.token" sleep 60 & holder=$!
   sleep 0.5
   # the lock held, a made-up port in the environment and no canary file: the port is read from the file only
   out="$(_kf_reuse_try "$T" "$tok" CEL_SUITE_CANARY_PORT=9)"
@@ -405,4 +405,25 @@ test_a11_a_path_allowed_more_than_once_is_covered_once() {
   out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "$f:$f:$f" "$T/home" -- 2>&1)" || true
   rm -rf "$T"
   assert_eq "$(grep -c -- '^--bind$' <<<"$out")" 1 || { printf '%s\n' "$out"; return 1; }
+}
+
+# (a1) CONCURRENT CHECKS OF AN UNHELD FENCE ARE NOT UNDER THE SUITE. A check of a fence's lock is a
+# SHARED probe, and two shared probes never collide. Were it an exclusive probe, two at once would
+# collide and the loser would read "held". With 300 pairs of checks run at once against a token file
+# nobody holds, no pair may read "under the suite".
+test_a1f_concurrent_checks_of_an_unheld_fence_are_not_under_the_suite() {
+  _kf_on || return 1
+  local T tok i held=0 check
+  T="$(mktemp -d "$TMPDIR/kf-race.XXXXXX")"
+  tok="$(printf 't%.0s' $(seq 1 48))"
+  printf '%s\n' "$tok" > "$T/.token"; printf '%s\n' "$CEL_ROOT/tests/run.sh" > "$T/.runner"
+  check='source "$CEL_ROOT/lib/common.sh"; cel_under_suite && echo under || echo outside'
+  for i in $(seq 1 300); do
+    CEL_SUITE_FENCE="$T" CEL_SUITE_GRANT="$tok" bash -c "$check" > "$T/a" 2>&1 &
+    CEL_SUITE_FENCE="$T" CEL_SUITE_GRANT="$tok" bash -c "$check" > "$T/b" 2>&1 &
+    wait
+    grep -qx under "$T/a" "$T/b" && held=$((held + 1))
+  done
+  rm -rf "$T"
+  assert_eq "$held" 0
 }

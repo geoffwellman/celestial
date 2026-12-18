@@ -71,7 +71,7 @@ pub fn leftover_inbox_dir(sub: &str) -> Option<String> {
 /// process holds the token tests/run.sh made for its run (CEL_SUITE_GRANT),
 /// which is what the run's own `.token` file (in the folder CEL_SUITE_FENCE
 /// names) holds; that run's `.runner` is this checkout's own tests/run.sh
-/// (the checkout bin/cel names in CEL_ROOT); and a live runner HOLDS A SHARED
+/// (the checkout bin/cel names in CEL_ROOT); and a live runner HOLDS AN EXCLUSIVE
 /// LOCK on `.token` now (files someone wrote have no holder). Ancestry proves
 /// nothing. A same-user process that writes the files, holds the lock and
 /// exports the variables is accepted: it gains nothing that user did not
@@ -119,20 +119,31 @@ pub fn under_suite_with(token: &str, fence: &Path, root: &Path) -> bool {
         && lock_held(&token_file)
 }
 
-/// Does some process hold a lock on `file`? `flock -n -x` fails with 200
-/// (`-E`) exactly then; a missing `flock` or any other status is "no".
+/// Is an exclusive lock held on `file`? The probe takes a SHARED lock (`flock -s -n -E 200`): concurrent
+/// probes share it and never collide, and it fails with 200 only while the runner's exclusive lock is
+/// there (lib/common.sh `suite_token_locked`).
 fn lock_held(file: &Path) -> bool {
-    ["/usr/bin/flock", "flock"].iter().any(|bin| {
-        std::process::Command::new(bin)
-            .args(["-n", "-x", "-E", "200"])
+    lock_held_by(&["/usr/bin/flock", "flock"], file)
+}
+
+/// [`lock_held`] with the flock programs to ask, in order. The first one that can be started answers;
+/// the next is asked only when a program cannot be started (as lib/common.sh and tools/under-suite.mjs do:
+/// a PATH flock never overrules the system's answer).
+fn lock_held_by(flocks: &[&str], file: &Path) -> bool {
+    for bin in flocks {
+        if let Ok(s) = std::process::Command::new(bin)
+            .args(["-s", "-n", "-E", "200"])
             .arg(file)
             .arg("/bin/true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.code() == Some(200))
-    })
+        {
+            return s.code() == Some(200);
+        }
+    }
+    false
 }
 
 /// The shell's `$PWD`: the inherited one when it names this directory,
@@ -817,10 +828,10 @@ mod tests {
         Run { dir, root, fence }
     }
 
-    /// A process that holds a shared lock on the file, as a live runner does.
+    /// A process that holds an exclusive lock on the file, as a live runner does.
     fn hold(file: &Path) -> std::process::Child {
         let mut child = std::process::Command::new("flock")
-            .arg("-s")
+            .arg("-x")
             .arg(file)
             .args(["sleep", "30"])
             .spawn()
@@ -834,6 +845,51 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         panic!("the lock was never taken");
+    }
+
+    /// Concurrent readers of a file nobody holds never read it as held: their probes are shared, and
+    /// shared probes never collide with one another (an exclusive probe made two at once read each
+    /// other as held).
+    #[test]
+    fn concurrent_readers_of_an_unheld_file_never_read_it_as_held() {
+        let file = std::env::temp_dir().join(format!("cel-inbox-race-{}", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                let file = file.clone();
+                std::thread::spawn(move || (0..40).filter(|_| lock_held(&file)).count())
+            })
+            .collect();
+        let held: usize = readers.into_iter().map(|r| r.join().unwrap()).sum();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            held, 0,
+            "{held} of 320 concurrent reads read the unheld file as held"
+        );
+    }
+
+    /// A flock on PATH is asked only when the system's cannot be started: a stand-in that answers
+    /// "held" must not overrule the system's "not held".
+    #[test]
+    fn a_path_flock_is_asked_only_when_the_system_one_cannot_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cel-inbox-flock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stand_in = dir.join("flock");
+        std::fs::write(&stand_in, "#!/bin/sh\nexit 200\n").unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("unheld");
+        std::fs::write(&file, b"").unwrap();
+        let stand_in = stand_in.to_str().unwrap();
+        assert!(
+            !lock_held_by(&["/usr/bin/flock", stand_in], &file),
+            "the system's flock said not held, and PATH's was asked anyway"
+        );
+        assert!(
+            lock_held_by(&["/nonexistent/flock", stand_in], &file),
+            "a flock that cannot start was not passed over for the next one"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

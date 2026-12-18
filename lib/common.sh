@@ -314,7 +314,7 @@ tailnet_addr_p() { # <address>
 # are honoured only then. The answer is a TOKEN, not ancestry: tests/run.sh
 # makes a secret for its run, writes it to <run dir>/.token (with the path of
 # its own run.sh in <run dir>/.runner, both owned by this user, in the run
-# directory CEL_SUITE_FENCE names), HOLDS A SHARED LOCK on .token for as long
+# directory CEL_SUITE_FENCE names), HOLDS AN EXCLUSIVE LOCK on .token for as long
 # as the run lives, and hands the secret to every process it starts in
 # CEL_SUITE_GRANT. A process is under the suite when its token is that file's,
 # the runner it names is this file's own tests/run.sh (located from where this
@@ -329,15 +329,25 @@ tailnet_addr_p() { # <address>
 # it gains nothing it did not have. What the token stops is the easy route: an
 # exported variable, or files left behind, outside a live suite.
 cel_under_suite() {
-  local runner="${BASH_SOURCE[0]%/*}/../tests/run.sh" fence="${CEL_SUITE_FENCE:-}" token="${CEL_SUITE_GRANT:-}" want named fl=/usr/bin/flock rc=0
+  local runner="${BASH_SOURCE[0]%/*}/../tests/run.sh" fence="${CEL_SUITE_FENCE:-}" token="${CEL_SUITE_GRANT:-}" want named
   [ -f "$runner" ] && [ "${#token}" -ge 32 ] && [[ "$fence" == /* ]] || return 1
   [ -d "$fence" ] && [ -O "$fence" ] && [ ! -L "$fence" ] || return 1
   [ -f "$fence/.token" ] && [ ! -L "$fence/.token" ] && [ -O "$fence/.token" ] || return 1
   [ -f "$fence/.runner" ] && [ ! -L "$fence/.runner" ] && [ -O "$fence/.runner" ] || return 1
   { want="$(<"$fence/.token")"; named="$(<"$fence/.runner")"; } 2>/dev/null || return 1
   [ "$want" = "$token" ] && [ -f "$named" ] && [ "$named" -ef "$runner" ] || return 1
+  suite_token_locked "$fence/.token"
+}
+
+# IS A LOCK HELD ON THIS FILE EXCLUSIVELY? The probe takes a SHARED lock: two probes at once share it and
+# never collide, so a check is never read as held because another check ran at the same moment (an exclusive
+# probe did collide). A shared probe fails with 200 only while an exclusive lock is held. It asks the kernel's
+# own lock table through flock, so it answers the same inside a pid namespace (/proc/locks does not: it omits a
+# lock whose owner the namespace cannot see). A file that cannot be probed is not held: the caller fails closed.
+suite_token_locked() { # <file> -> 0 when an exclusive lock is held on it
+  local fl=/usr/bin/flock rc=0
   [ -x "$fl" ] || fl=flock
-  "$fl" -n -x -E 200 "$fence/.token" /bin/true 2>/dev/null || rc=$?
+  "$fl" -s -n -E 200 "$1" /bin/true 2>/dev/null || rc=$?
   [ "$rc" -eq 200 ]
 }
 

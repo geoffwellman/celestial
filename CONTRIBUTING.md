@@ -137,7 +137,7 @@ plan <allowed> <swept> --` prints the covers a fence would make, for tests that 
 
 "Under the suite" is proved by a token, not by ancestry. The runner makes a secret for
 its run, keeps it in a file only its user can read in the run's directory (beside the path
-of its own `tests/run.sh`), HOLDS A SHARED LOCK on that file for as long as it lives, and
+of its own `tests/run.sh`), HOLDS AN EXCLUSIVE LOCK on that file for as long as it lives, and
 hands the secret to every process it starts in `CEL_SUITE_GRANT` (in the environment, never
 in an argument). `cel_under_suite` (`lib/common.sh`), `tools/under-suite.mjs` and the Rust
 `under_suite`s (cel-inbox's; cel-watchdog has a copy, cel-a2a calls cel-inbox's) answer yes
