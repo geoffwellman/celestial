@@ -4018,6 +4018,12 @@ main a:not([data-slot]) {
   text-align: center;
 }
 
+.pr-reason {
+  margin: 0;
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+}
+
 .pr-badge,
 .pr-play {
   position: absolute;

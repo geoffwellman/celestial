@@ -89,8 +89,36 @@ test("when no PR in the view has visuals, one line names the UI PR with no recor
   const { container } = render(<PullRequests ws="all" />)
   expect(await screen.findByText("None of these PRs has visuals. celestial#583 changes a screen but has no recording.")).toBeInTheDocument()
   expect(within(await cardOf("celestial#583")).getByText("No screenshots attached · UI PRs must add them")).toBeInTheDocument()
-  expect(within(await cardOf("celestial#584")).queryByText(/No visuals/)).toBeNull()
-  expect(container.querySelectorAll(".pr-thumb")).toHaveLength(1)
+  expect(within(await cardOf("celestial#584")).getByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+  expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
+})
+
+test("a card with no pictures draws no picture box and says its reason just under its title; a card with a picture keeps its box", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 584, ui: false, visuals: [] }),
+    card({ repo: "celestial", number: 583, ui: true, visuals: [] }),
+    card({ repo: "celestial", number: 586, ui: true, visuals: [{ name: "after.png", kind: "image", role: "after", src: PICTURE.after }] }),
+  ])
+  render(<PullRequests ws="all" />)
+  const plain = await cardOf("celestial#584")
+  expect(plain.querySelector(".pr-thumb")).toBeNull()
+  expect(within(plain).getByText("No visuals: this PR does not change what users see").previousElementSibling).toBe(plain.querySelector("h3"))
+  const ui = await cardOf("celestial#583")
+  expect(ui.querySelector(".pr-thumb")).toBeNull()
+  expect(within(ui).getByText("No screenshots attached · UI PRs must add them").previousElementSibling).toBe(ui.querySelector("h3"))
+  const picture = await cardOf("celestial#586")
+  expect(picture.querySelector(".pr-thumb img")).toHaveAttribute("src", PICTURE.after)
+  expect(within(picture).queryByText(/No screenshots|No visuals/)).toBeNull()
+})
+
+test("in the cards view the cards with pictures come first, so the compact cards follow them in their own rows", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 584, ui: false, visuals: [] }),
+    card({ repo: "celestial", number: 586, ui: true, visuals: [{ name: "after.png", kind: "image", role: "after", src: PICTURE.after }] }),
+  ])
+  const { container } = render(<PullRequests ws="all" />)
+  await cardOf("celestial#584")
+  expect([...container.querySelectorAll(".pr-card h3 a")].map((a) => a.textContent)).toEqual(["celestial#586", "celestial#584"])
 })
 
 test("when several UI PRs have no recording, the one line names them all", async () => {
