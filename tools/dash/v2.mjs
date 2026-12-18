@@ -86,6 +86,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // a repo the dashboard withholds from a workspace: one it only reads, or any repo of a workspace whose read-only list is unknown
   const withheld = (ws, repo) => !Array.isArray(ws.readOnly) || ws.readOnly.includes(repo);
+  // whether a line of text names a PR of a repo its workspace only reads, spelt repo#n as the messages and card titles spell it
+  const namesWithheld = (text, ws) => typeof text === 'string' && Array.isArray(ws.readOnly)
+    && ws.readOnly.some((r) => new RegExp(`(^|[^A-Za-z0-9_.-])${r.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}#[0-9]+`).test(text));
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     let list = [];
     try {
@@ -431,8 +434,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     for (const ws of wss) items.push(...wsActivity(ws));
     for (const a of readJsonl(ACTIVITY())) if (names.has(a.ws) && iso(a.ts)) items.push({ ...a, ts: iso(a.ts) });
-    items.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
-    return items;
+    // a line that names a PR of a repo withheld from its workspace is not shown: an inbox message or card title names it as text
+    const shown = items.filter((i) => { const ws = wss.find((w) => w.name === i.ws); return !ws || !namesWithheld(i.text, ws); });
+    shown.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
+    return shown;
   };
   // one workspace's inbox items, rebuilt only when the store hands back a new
   // parse (a grown inbox) rather than re-dated on every request. The items
