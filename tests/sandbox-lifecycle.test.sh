@@ -620,6 +620,29 @@ test_sandbox_life_a_destroy_asked_while_a_save_runs_says_it_is_put_off() {
   _lc_down
 }
 
+# "Put off" is what THIS pass found, never a stamp an earlier pass left: after an earlier put-off, a
+# destroy whose save is complete and whose provider destroy then fails says the provider's error and
+# exits 1 - not "a save of it is running" and 75 - and the stamp is cleared (b169 review 4).
+test_sandbox_life_an_earlier_put_off_does_not_mask_a_destroy_that_fails() {
+  _lc || return 1
+  local id root n rc=0 out
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _release_save_lock
+  out="$(CEL_SANDBOX_FAKE_FAIL=destroy _cel sandbox destroy "$id" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_contains "$out" "destroy failed (injected)" || { echo "$out"; _lc_down; return 1; }
+  case "$out" in *"a save of it is running"*) echo "an earlier put-off masked the failure: $out"; _lc_down; return 1 ;; esac
+  assert_eq "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" 0 || { echo "busy_since outlived a complete save"; _lc_down; return 1; }
+  _lc_down
+}
+
 # Uncommitted work that is not saved blocks every destroy: the end of life
 # (stopped, kept, root told) and an explicit one; only --discard goes on. A
 # work tree past the snapshot's bound is not saved either.
