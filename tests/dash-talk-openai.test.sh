@@ -48,7 +48,7 @@ const run = (cmd, args) => new Promise((resolve) => {
 });
 const openai = createOpenAI({ key: () => process.env.TO_ENV, base: () => base });
 const gemini = createGemini({ key: () => 'g-key', base: () => base });
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini, openai }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let text = '';

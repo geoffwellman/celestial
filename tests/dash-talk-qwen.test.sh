@@ -55,7 +55,7 @@ const run = (cmd, args) => new Promise((resolve) => {
 });
 const qwen = createQwen({ key: () => process.env.TQ_ENV, base: () => 'ws://127.0.0.1:' + fake.address().port });
 const gemini = { ...createGemini({ key: () => 'g-key', base: () => 'http://127.0.0.1:1' }), grant: async (cfg, m) => ({ connect: { url: 'x', token: 't' }, expiresAt: new Date(Date.now() + m * 60000).toISOString() }) };
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini, qwen }, configFile: () => '$T/config.yaml' });
 const readBody = (req) => new Promise((resolve) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => resolve(b ? JSON.parse(b) : {})); });
 const dashboard = createServer(async (req, res) => { if (!(await talk.handle(req, res, readBody))) res.writeHead(404).end(); });
