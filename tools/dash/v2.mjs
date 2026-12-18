@@ -50,10 +50,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const slugExpr = '[(.repos // [])[] | {name: .name, slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\\\.git$"; ""))}]';
   // every product the workspace builds (lib/workspace.sh ws_product_names):
   // the declared ones in file order, then each repo no product claims - each
-  // with its build mode (ws_build_mode: absent is solo)
-  const productExpr = '(.products // []) as $ps | ([$ps[].repos // []] | flatten) as $used'
-    + ' | [($ps[] | {name: .name, mode: (.mode // "solo")}),'
-    + ' ((.repos // [])[] | select(.name as $n | $used | any(. == $n) | not) | {name: .name, mode: (.mode // "solo")})]';
+  // with its build mode (ws_build_mode: absent is solo) and its backlog backend
+  // (lib/backlog.sh backlog_backend: the product's `backlog.backend`, else the
+  // workspace's, else file; a value that cannot be read is `unreadable`, never file)
+  const productExpr = '(.backlog // null) as $wbl | (.products // []) as $ps | ([$ps[].repos // []] | flatten) as $used'
+    + ' | [($ps[] | {name: .name, mode: (.mode // "solo"),'
+    + ' backend: (if .backlog != null then (try (.backlog.backend // "file") catch "unreadable") elif $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)}),'
+    + ' ((.repos // [])[] | select(.name as $n | $used | any(. == $n) | not)'
+    + ' | {name: .name, mode: (.mode // "solo"), backend: (if $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)})]';
   // Agent and mailbox names are lib/common.sh's cel_alias_norm, asked of that
   // one rule and never re-derived here: raw name -> canonical alias, and no
   // entry when the shell cannot answer, so nothing is matched or mailed by
@@ -1058,10 +1062,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // and within it is shown as read; it is `stale` only once the refresh behind it has failed.
   const BL_TTL = () => liveTtl(Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000);
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
+  // A backlog whose items are the file backend's is kept while its files are unchanged (keyedTtl: five minutes, a net for
+  // a change no file shows). One on any other backend changes nothing on disk, so it is read every BL_TTL.
+  const fileBacked = (ws) => ws.products.every((p) => p.backend === 'file');
+  const blTtl = (ws, files) => (fileBacked(ws) ? keyedTtl(files, BL_TTL(), 'CEL_DASH_BACKLOG_TTL_MS') : BL_TTL());
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed, probe: the product files' stamp the last read began at, goodProbe: the same for the last GOOD read (the answer's own stamp) }
   const backlogRead = (ws, changed = false) => {
-    const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, tried: 0, probe: null, goodProbe: null, p: null, saved: false, loaded: false });
+    const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, hold: 0, tried: 0, probe: null, goodProbe: null, p: null, saved: false, loaded: false });
     if (!c.v && !c.loaded) {
       c.loaded = true;
       const s = saved.read('backlog', ws.name);
@@ -1095,7 +1103,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
           if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d, archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
         } catch { /* a failed read */ }
-        if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.failed = false; c.saved = false; saved.write('backlog', ws.name, v, c.good); } else c.failed = true;
+        if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.failed = false; c.hold = 0; c.saved = false; saved.write('backlog', ws.name, v, c.good); }
+        else { c.failed = true; c.hold = Date.now() + Math.min(blTtl(ws, productFilesOf(ws)), 60000); }
         return c;
       });
     };
@@ -1105,7 +1114,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // the product files' mtimes say when the list may have changed (read again then), a minute otherwise; a workspace with none is read on BL_TTL
     const files = productFilesOf(ws);
     const moved = c.tried > 0 && stampOf(files) !== c.probe && Date.now() - c.tried >= REREAD_FLOOR();
-    const due = moved || Date.now() - c.tried >= keyedTtl(files, BL_TTL(), 'CEL_DASH_BACKLOG_TTL_MS');
+    // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
+    // whose read failed shows at the first ask past the hold, not after the keyed TTL
+    if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
+    const due = moved || c.failed || Date.now() - c.tried >= blTtl(ws, files);
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
     // a file moved since the last read began: the answer is the read made now (a change is never shown stale)
@@ -2407,14 +2419,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // Not a `feed`: home names its own failed and pending reads, so one gh
       // failure elsewhere must not hold its next answer back as degraded.
       case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
-      // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while those files are unchanged and its read is
-      // current for them (decisionsFresh), and five minutes otherwise, a net for a change no file shows
-      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, inboxFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: decisionsFresh }), at: Date.now() };
+      // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while the inbox and the checkpoint records are
+      // unchanged and its read is current for them (decisionsFresh), and 30 seconds otherwise: the net for what no file shows
+      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: decisionsFresh, kept: DECISIONS_KEPT() }), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
       // gate is gate.py's, kept while no record changes
       case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh }), at: Date.now() };
-      // each workspace's `cel backlog list`, kept 15 s; the reviews file read each ask
-      case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh }), at: Date.now() };
+      // each workspace's `cel backlog list`: kept while its files are unchanged on the file backend (15 s on any other)
+      case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked) }), at: Date.now() };
       // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
       case 'hosts': {
         // the last answer at once (a refresh past its TTL starts behind it); the first read is started, not waited for
@@ -2833,6 +2845,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const inboxFiles = (wss) => wss.map((ws) => join(INBOX_DIR, `${ws.name}.jsonl`));
   // a workspace's .cel/<sub> folder (an entry added or removed moves it) and the files in it that match
   const filesUnder = (wss, sub, re) => wss.flatMap((ws) => (ws.path ? [anchorOf(ws, sub), ...listOf(join(ws.path, '.cel', sub), re)] : []));
+  // the decisions feed's key: the inbox, and each workspace's checkpoint records (and their folder), which attachRisk composes
+  // every risk card's PR and call evidence from (a record that adds a call's UI evidence shows on the next ask)
+  const decisionFiles = (wss) => [...inboxFiles(wss), ...filesUnder(wss, 'checkpoint', /\.jsonl$/)];
+  // the decisions answer's net for what no file shows (a risk card's PR rows and pictures): 30 s, CEL_DASH_DECISIONS_KEPT_MS for tests
+  const DECISIONS_KEPT = () => Number(process.env.CEL_DASH_DECISIONS_KEPT_MS) || 30000;
   // the pipeline files of each workspace: the one pipeline read of a workspace (pfiles) is judged by these
   const pipelineFilesOf = (wss) => filesUnder(wss, 'pipelines', /\.ya?ml$/);
   // A feed still reading, or with a source it could not read, is served but not kept: the next ask reads again.
@@ -2842,10 +2859,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // next ask composes again, the inner caches re-reading once their own floors allow.
   const partial = {};
   const failedRead = {};
-  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true } = {}) => {
+  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true } = {}) => {
     // `feed:` apart from the keys the feed's own reads use (runs:<ws>, pfiles:<ws>): one key is one flight
     const key = `feed:${name}:${wsKey(wss)}`;
-    return slow(key, keyedTtl(srcOf(wss), env && process.env[env] ? Number(process.env[env]) : ttlMs, env, kept), async () => {
+    // a feed whose answer moves with nothing on disk (keyed false: a backlog on a tracker) keeps no answer of its own: its inner
+    // read is kept for its TTL, and a second kept layer would double the age of what is shown
+    const base = env && process.env[env] ? Number(process.env[env]) : ttlMs;
+    return slow(key, keyed(wss) ? keyedTtl(srcOf(wss), base, env, kept) : 0, async () => {
       const current = fresh(wss);
       let v;
       try { v = await fn(); } catch (err) { failedRead[key] = err; delete partial[key]; throw err; }
@@ -2864,10 +2884,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // a product's files, the key of the backlog feed
   const productBacklogFiles = (wss) => wss.flatMap(productFilesOf);
-  // every run's record (<ws>/.cel/runs/<product>/<id>/events.jsonl): the runs folder, each product's folder in it (a run
-  // added or removed moves it) and each record. Nothing in it is written by a read of the list.
+  // every run's record (<ws>/.cel/runs/<product>/<id>/events.jsonl) and its halt marker (halt.json: the engine writes or removes it
+  // with no event): the runs folder, each product's folder in it (a run added or removed moves it), and each run's two files, a
+  // file that is not there being '-' (so its appearance and its removal both count). Nothing in it is written by a read of the list.
   const runEventFiles = (wss) => wss.flatMap((ws) => (ws.path ? [anchorOf(ws, 'runs'), ...listOf(join(ws.path, '.cel', 'runs'), /^/)
-    .flatMap((p) => [p, ...listOf(p, /^/).map((r) => join(r, 'events.jsonl'))])] : []));
+    .flatMap((p) => [p, ...listOf(p, /^/).flatMap((r) => [join(r, 'events.jsonl'), join(r, 'halt.json')])])] : []));
   // An inner slow read (runs:<ws>, pfiles:<ws>) is current for its files when it has a value and its last good read began at
   // their stamp now. `probe` is set by a good read alone, before that read starts, so a failed refresh never moves it.
   const innerFresh = (key, paths) => { const f = flights[key]; return !!f && f.v !== undefined && f.probe === stampOf(paths); };

@@ -49,6 +49,7 @@ if [ "\$1" = fleet ]; then printf '%s' '{"workspaces":[{"name":"alpha","units":[
 if [ "\$1 \$2" = "pr approvals" ] && [ -x "$T/approvals" ]; then "$T/approvals" "\$@"; exit \$?; fi
 if [ "\$1 \$2" = "gateway pools" ] && [ -x "$T/pools" ]; then "$T/pools" "\$@"; exit \$?; fi
 if [ "\$1" = backlog ] && [ -x "$T/backlog" ]; then "$T/backlog" "\$@"; exit \$?; fi
+if [ "\$1 \$2 \$3" = "pipeline run list" ] && [ -x "$T/runlist" ]; then "$T/runlist" "\$@"; exit \$?; fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
@@ -2032,5 +2033,100 @@ test_v2_a_pipeline_change_inside_an_inner_read_floor_shows_once_the_floor_passes
   _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
   sleep 2.6   # the read's floor has passed
   _v2_pipelines_has plain || { echo "plain's pipeline, added inside the read's floor, is not shown"; _v2_down; return 1; }
+  _v2_down
+}
+
+# ---- keyed feeds: every change reaches the feed, a net catches what no file shows ----
+# A HALT IS A CHANGE WITH NO EVENT: the engine writes or removes a run's halt.json without appending an event, so a run going
+# halted, or running again, showed on the runs feed only once its record or the runs folder moved, up to five minutes later.
+_v2_runs_fake() { # `cel pipeline run list`: a run whose halt.json is there is halted (run.rs status), else running
+  cat >"$T/runlist" <<EOF
+#!/usr/bin/env bash
+for r in "$T"/alpha/.cel/runs/*/*/; do
+  [ -d "\$r" ] || continue
+  s=running; [ -f "\$r/halt.json" ] && s=halted
+  printf '{"product":"%s","id":"%s","status":"%s","at":null,"cost_usd":0,"created_at":null,"updated_at":null,"input":{},"said":"","card":null}\n' "\$(basename "\$(dirname "\$r")")" "\$(basename "\$r")" "\$s"
+done | jq -sc '.'
+EOF
+  chmod +x "$T/runlist"
+}
+_v2_run_status() { _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
+test_v2_a_run_halted_with_no_event_shows_on_the_next_ask_past_the_floor() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  local run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$run"; : > "$run/events.jsonl"
+  _v2_runs_fake
+  _v2_runs_settled || { echo "runs did not settle"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null   # kept: no file of the run has moved
+  assert_eq "$(_v2_run_status)" "running"
+  printf '{"at":"2026-12-08T09:00:00Z","ended":false}\n' > "$run/halt.json"   # the engine's halt: no event
+  sleep 0.3
+  assert_eq "$(_v2_run_status)" "halted"
+  rm -f "$run/halt.json"; sleep 0.3   # resumed: the marker's removal is a change too
+  assert_eq "$(_v2_run_status)" "running"
+  _v2_down
+}
+
+# A RISK CARD'S UI LINE IS READ FROM THE CHECKPOINT RECORDS: the decisions feed composes each risk card's PR from
+# the workspace's checkpoint records, so a record that adds the call's UI evidence shows on the next ask past the floor, with no
+# inbox change.
+_v2_call_ui() { # <pr> <ui files>: a checkpoint call on widget's PR, with that many UI files in it
+  printf '{"kind":"call","id":"widget#%s@%s","at":"2026-12-08T09:00:00Z","repo":"widget","pr":%s,"head":"%s","base":"main","call":"block","title":"Settings page","summary":"","score":65,"floors":[],"points":[],"process":[],"signals":{"files":2,"changed_lines":40,"code_files":1,"ui_files":%s,"t2_cases":[],"case_evidence":{}},"mode":"record","rules":"r5","overlay":true}\n' \
+    "$1" "$(printf '%040x' "$1")" "$1" "$(printf '%040x' "$1")" "$2"
+}
+_v2_risk_ui() { _v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -c '[.items[] | select(.group_key == "checkpoint-labels:widget") | .prs[] | .ui]'; }
+_v2_risk_ready() { _v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -e '.loading == [] and ([.items[] | select(.group_key == "checkpoint-labels:widget")] | length) == 1' >/dev/null; }
+test_v2_a_checkpoint_record_adding_a_risk_cards_ui_evidence_shows_on_the_next_ask_past_the_floor() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/checkpoint"
+  _v2_call_ui 8 0 > "$T/alpha/.cel/checkpoint/widget.jsonl"   # another PR's call: widget#9 has none yet
+  printf '{"id":"1000000000000000031","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The check let widget#9 through."}\n' "$(_v2_ago 600)" >> "$T/inbox/alpha.jsonl"
+  _v2_wait_for 20 _v2_risk_ready || { echo "the risk card was not read"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'decisions?ws=alpha')" >/dev/null   # kept: nothing has moved
+  assert_eq "$(_v2_risk_ui)" "[null]"
+  _v2_call_ui 9 2 >> "$T/alpha/.cel/checkpoint/widget.jsonl"; sleep 0.3
+  assert_eq "$(_v2_risk_ui)" "[true]"
+  _v2_down
+}
+
+# THE BACKLOG'S TITLES, WITHIN <asks> HALF-SECOND ASKS
+_v2_titles_become() {
+  local i; for i in $(seq 1 $(( $2 * 2 ))); do [ "$(_v2_titles)" = "$1" ] && return 0; sleep 0.5; done; return 1
+}
+# A BACKLOG WHOSE BACKEND IS NOT THE FILE ONE CHANGES NOTHING ON DISK: a tracker keeps its items elsewhere, so its
+# workspace's files never move, and a keyed five-minute answer would show its change five minutes late. Such a backlog is read
+# every backlog TTL (15 s, the default).
+test_v2_a_backlog_on_a_tracker_is_read_every_backlog_ttl_not_keyed() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\nproducts:\n  - name: widget\n    repos: [widget]\n    backlog: {backend: tracker}\n' > "$T/alpha/workspace.yaml"
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  sleep 0.5
+  _v2_titles_become "first item" 20 || { echo "the tracker's backlog was not read"; _v2_down; return 1; }
+  sed -i 's/first item/second item/' "$T/backlog"   # the tracker's item changes; no file of the workspace does
+  sleep 16
+  _v2_titles_become "second item" 10 || { echo "a tracker's change showed on no ask past the backlog TTL"; _v2_down; return 1; }
+  _v2_down
+}
+
+# A FAILED BACKLOG READ IS HELD OFF, THEN READ AGAIN: a read that fails after the files changed is not made again
+# for min(ttl, 60 s), as slow() holds a failed read off; once that hold has passed, the next ask reads again and the change shows.
+test_v2_a_failed_backlog_read_after_a_change_is_read_again_once_its_hold_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  _v2_titles_become "first item" 20 || { echo "the backlog was not read"; _v2_down; return 1; }
+  printf 'two\n' >> "$d/backlog.yaml"; sed -i 's/first item/second item/' "$T/backlog"; : > "$T/backlog-down"
+  sleep 0.3
+  assert_eq "$(_v2_titles)" "first item"   # this read fails: the last good list stands
+  rm -f "$T/backlog-down"
+  sleep 62   # past the hold: min(ttl, 60 s) of the 300 s file-keyed read
+  _v2_titles_become "second item" 10 || { echo "a failed backlog read was not read again once its hold passed"; _v2_down; return 1; }
   _v2_down
 }
