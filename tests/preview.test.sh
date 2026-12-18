@@ -357,3 +357,27 @@ test_preview_stop_keeps_another_checkouts_entry_while_its_folder_is_out_of_view(
     || { echo "stopping a preview pruned another checkout's entry"; _pv_down; return 1; }
   _pv_down
 }
+
+# A PREVIEW'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: a new head tears the old checkout down
+# (its folder already gone, so its record is the one left) and checks the new head out at the same path. A checkout out of
+# view meanwhile keeps its entry.
+test_preview_new_head_after_its_folder_was_removed_checks_out_again_and_keeps_another_entry() {
+  _pv_setup
+  (cd "$T/ws" && cmd_preview widget#7 --no-wait >/dev/null 2>&1)
+  local other="$T/ws/reviews/widget-pr-9"
+  mkdir -p "$T/ws/reviews"
+  git -C "$T/ws/repos/widget" worktree add -q --detach "$other" HEAD
+  rm -rf "$(_pv_wt)"
+  local w="$T/seedrepo"
+  printf 'v2\n' > "$w/app.txt"; git -C "$w" -c user.email=t@t -c user.name=t commit -qam v2
+  git -C "$w" push -q -f "$T/origin.git" HEAD:refs/pull/7/head; git -C "$w" rev-parse HEAD > "$T/pr-head"
+  mv "$other" "$other.out-of-view"
+  local out rc=0
+  out="$(cd "$T/ws" && cmd_preview widget#7 --no-wait 2>&1)" || rc=$?
+  mv "$other.out-of-view" "$other"
+  [ "$rc" -eq 0 ] || { echo "the new head was not previewed: $out"; _pv_down; return 1; }
+  assert_eq "$(git -C "$(_pv_wt)" rev-parse HEAD)" "$(cat "$T/pr-head")" || { _pv_down; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "the preview's fixed path pruned another checkout's entry"; _pv_down; return 1; }
+  _pv_down
+}

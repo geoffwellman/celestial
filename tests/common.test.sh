@@ -65,3 +65,77 @@ test_regression_no_exec_redirect_silences_stderr_for_the_rest_of_the_process() {
     | grep -vE '^[^:]+\.(md|json|css|html|mjs|js|py):|[<>]\(' || true)"
   assert_eq "$hits" ""
 }
+
+# A FIXED PATH'S STALE RECORD IS CLEARED BY ITS EXACT PATH, WHICH GIT RESOLVES ITSELF: the folder is gone, the checkout
+# was made through a symlink, or the repo writes relative records (worktree.useRelativePaths). A checkout whose folder is
+# still there, or whose parent is gone (an unmounted disk comes back with its checkout), keeps its record, and so does
+# every record at another path.
+_wr_setup() { # -> $T: a repo at $T/repos/widget with one commit, $T/real and $T/link -> $T/real; $WR_HEAD its commit
+  T="$(mktemp -d)"
+  mkdir -p "$T/real" "$T/repos"
+  ln -s "$T/real" "$T/link"
+  git init -q "$T/repos/widget"
+  git -C "$T/repos/widget" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  WR_HEAD="$(git -C "$T/repos/widget" rev-parse HEAD)"
+}
+_wr_records() { git -C "$T/repos/widget" worktree list --porcelain | grep -c '^worktree '; }
+
+test_worktree_record_drop_clears_a_record_found_through_a_symlink() {
+  _wr_setup
+  git -C "$T/repos/widget" worktree add -q --detach "$T/link/wt" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/real/wt"
+  _worktree_record_drop "$T/repos/widget" "$T/link/wt"
+  assert_eq "$(_wr_records)" 1 || { echo "the symlinked spelling left its record"; rm -rf "$T"; return 1; }
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/wt" "$WR_HEAD" \
+    || { echo "the path cannot be checked out again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_worktree_record_drop_clears_a_record_written_with_relative_paths() {
+  _wr_setup
+  git -C "$T/repos/widget" config worktree.useRelativePaths true
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/wt" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  case "$(cat "$T/repos/widget/.git/worktrees/wt/gitdir")" in
+    /*) echo "the record is absolute: this case did not write a relative one"; rm -rf "$T"; return 1 ;;
+  esac
+  rm -rf "$T/real/wt"
+  _worktree_record_drop "$T/repos/widget" "$T/real/wt"
+  assert_eq "$(_wr_records)" 1 || { echo "a relative record was left"; rm -rf "$T"; return 1; }
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/wt" "$WR_HEAD" \
+    || { echo "the path cannot be checked out again"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The stale record goes and a live checkout at another path, out of view while the clear runs, keeps its entry.
+test_worktree_record_drop_clears_only_its_own_stale_record() {
+  _wr_setup
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/gone" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/live" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/real/gone"; mv "$T/real/live" "$T/real/live.out-of-view"
+  _worktree_record_drop "$T/repos/widget" "$T/real/gone"
+  mv "$T/real/live.out-of-view" "$T/real/live"
+  assert_eq "$(_wr_records)" 2 || { echo "the stale record was not cleared, or another record went"; rm -rf "$T"; return 1; }
+  git -C "$T/real/live" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "clearing one record deregistered a live checkout at another path"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_worktree_record_drop_keeps_the_record_of_a_folder_that_is_there() {
+  _wr_setup
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/wt" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  _worktree_record_drop "$T/repos/widget" "$T/real/wt"
+  _worktree_record_drop "$T/repos/widget" "$T/link/wt"
+  assert_eq "$(_wr_records)" 2 || { echo "a record whose folder is there was cleared"; rm -rf "$T"; return 1; }
+  git -C "$T/real/wt" rev-parse --git-dir >/dev/null 2>&1 || { echo "the checkout lost its entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_worktree_record_drop_keeps_the_record_of_a_folder_whose_parent_is_gone() {
+  _wr_setup
+  mkdir -p "$T/real/disk"
+  git -C "$T/repos/widget" worktree add -q --detach "$T/real/disk/wt" "$WR_HEAD" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/real/disk"
+  _worktree_record_drop "$T/repos/widget" "$T/real/disk/wt"
+  assert_eq "$(_wr_records)" 2 || { echo "a record whose parent is gone was cleared"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

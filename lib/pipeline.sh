@@ -499,7 +499,7 @@ _pipeline_drop_worktree() { # <repodir> <worktree> <agent> <agent's folder>
   key="$(printf '%s' "$rel" | sha256sum | cut -c1-8)" && [ "${#key}" = 8 ] \
     || { echo "no key for its work could be made of its path"; return 1; }
   key="$(basename -- "$wt" | tr -c 'A-Za-z0-9._\n-' '-')-$key"
-  [ -d "$wt" ] || return 0   # its folder is gone: its record is cel gc's to prune, seven days on - never a plain prune here
+  [ -d "$wt" ] || { _worktree_record_drop "$repodir" "$wt"; return 0; }   # its folder is gone: its exact record goes, and no other
   dirty="$(git -C "$wt" status --porcelain 2>/dev/null)" || { echo "its state cannot be read"; return 1; }
   head="$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
   if [ -n "$head" ] && ! git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1; then

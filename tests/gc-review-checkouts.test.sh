@@ -626,3 +626,15 @@ test_rc_retiring_one_checkout_keeps_another_checkouts_entry_while_its_folder_is_
     || { echo "retiring one checkout pruned another checkout's entry"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A ROW CEL GC ADOPTED MAY HAVE NO REPO FOLDER: the checkout names its own repo, so its record goes with it.
+test_rc_a_drop_with_no_repo_folder_clears_the_checkouts_own_record() {
+  _rc_fixture
+  local co
+  co="$(_rc_checkout widget-pr-73)"
+  source "$CEL_ROOT/lib/reviewer-retirement.sh"
+  _reviewer_worktree_drop "" "$co" >/dev/null 2>&1 || { echo "the drop kept its own checkout"; rm -rf "$T"; return 1; }
+  [ ! -e "$co" ] || { echo "the checkout is still there"; rm -rf "$T"; return 1; }
+  git -C "$T/ws/repos/widget" worktree list --porcelain | grep -qx "worktree $co" \
+    && { echo "its record was left behind"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

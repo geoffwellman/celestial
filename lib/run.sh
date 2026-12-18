@@ -772,6 +772,7 @@ reviewer_checkout_make() { # <repodir> <repo> <pr> <head> [focus] [kind] -> path
     reserved=1
   fi
   git -C "$repodir" -c maintenance.auto=false fetch -q origin "pull/$pr/head" 2>/dev/null || true
+  _worktree_record_drop "$repodir" "$path"
   if ! git -C "$repodir" worktree add -q --detach "$path" "$head" 2>/dev/null; then
     [ "$reserved" = 0 ] || rmdir -- "$path" 2>/dev/null || true
     return 1
@@ -812,8 +813,10 @@ _reviewer_checkout_occupant() { # path -> pane<TAB>name<TAB>managed-checkout; 0 
 
 _reviewer_worktree_drop() { # <repodir> <path>; fails, deleting nothing, while a pane stands in it
   [ -n "${2:-}" ] || return 0
-  [ -e "$2" ] || [ -n "$1" ] || return 0
-  local who rec
+  local who repodir="${1:-}"
+  # a row cel gc adopted may have no repo folder: the checkout names its own repo while it is there
+  [ -n "$repodir" ] || ! [ -e "$2" ] || repodir="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || repodir=""
+  [ -e "$2" ] || [ -n "$repodir" ] || return 0
   # kept unless the lookup said, out loud, that no packet cites it (status alone is not trusted)
   if [ -e "$2" ] && [ "$(rex_reviewer_checkout_preserved "$2" 2>/dev/null)" != clear ]; then
     c_warn "kept $2: retained native reviewer evidence"
@@ -823,9 +826,8 @@ _reviewer_worktree_drop() { # <repodir> <path>; fails, deleting nothing, while a
     c_warn "kept $2: pane ${who%%$'\t'*} is standing in it"
     return 1
   fi
-  rec="$(_worktree_record_of "$2")"
-  git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || rm -rf -- "$2"
-  _worktree_record_drop "$2" "$rec"
+  git -C "$repodir" worktree remove --force "$2" >/dev/null 2>&1 || rm -rf -- "$2"
+  _worktree_record_drop "$repodir" "$2"
   return 0
 }
 
@@ -929,14 +931,13 @@ _run_record_launching() { # <events.jsonl> -> key<TAB>seq<TAB>author, or nothing
 # over. Fails, saying why, when the old one cannot go or the head cannot be
 # checked out.
 _run_repo_review_folder() { # <repodir> <path> <pr> <head>
-  local repodir="$1" path="$2" pr="$3" head="$4" rec
+  local repodir="$1" path="$2" pr="$3" head="$4"
   mkdir -p -- "$(dirname -- "$path")" || { echo "cannot make its folder $(dirname -- "$path")"; return 1; }
   if [ -e "$path" ] || [ -L "$path" ]; then
-    rec="$(_worktree_record_of "$path")"
     rm -rf -- "$path"
     [ ! -e "$path" ] || { echo "the last review's checkout $path could not be removed"; return 1; }
-    _worktree_record_drop "$path" "$rec"
   fi
+  _worktree_record_drop "$repodir" "$path"
   git -C "$repodir" -c maintenance.auto=false fetch -q origin "pull/$pr/head" 2>/dev/null || true
   git -C "$repodir" worktree add -q --detach "$path" "$head" 2>/dev/null \
     || { echo "$head of #$pr could not be checked out in $path"; return 1; }
@@ -3647,6 +3648,18 @@ _run_member_worktree() { # <repodir> <worktree> <branch> <base> <dry>
     c_ok "reusing the worktree $wt on $branch"
     return 0
   fi
+  # The builder's folder removed behind cel's back leaves its record, which pins the team branch (git branch -D refuses it):
+  # that record is cleared and the branch, with the builder's commits, is checked out there again. A branch with no record
+  # at this path (a retired member's, another team's) is still refused.
+  if git -C "$repodir" worktree list --porcelain 2>/dev/null \
+      | awk -v w="$wt" -v b="refs/heads/$branch" '$1 == "worktree" { p = substr($0, 10) } $1 == "branch" && p == w && $2 == b { f = 1 } END { exit !f }'; then
+    mkdir -p "$(dirname "$wt")"
+    _worktree_record_drop "$repodir" "$wt"
+    git -C "$repodir" worktree add -q "$wt" "$branch" >/dev/null 2>&1 \
+      || die "cel agent start member: git worktree add $wt $branch failed in $repodir"
+    c_ok "the worktree $wt was removed: checked out $branch there again, with its commits"
+    return 0
+  fi
   git -C "$repodir" show-ref --verify -q "refs/heads/$branch" \
     && die "cel agent start member: branch $branch already exists in $repodir without its worktree - nothing started"
   git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
@@ -3654,6 +3667,7 @@ _run_member_worktree() { # <repodir> <worktree> <branch> <base> <dry>
   git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
     || die "cel agent start member: base $base is not in $repodir (fetched origin) - push the integration head first"
   mkdir -p "$(dirname "$wt")"
+  _worktree_record_drop "$repodir" "$wt"
   git -C "$repodir" worktree add -q -b "$branch" "$wt" "$base" >/dev/null 2>&1 \
     || die "cel agent start member: git worktree add -b $branch $wt $base failed in $repodir"
 }

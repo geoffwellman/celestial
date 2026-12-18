@@ -146,3 +146,20 @@ test_review_sync_names_a_checkout_whose_worktree_entry_is_lost_and_moves_nothing
   [ -f "$mine/.git" ] || { echo "its .git file was removed"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A RELATIVE GIT ENTRY (worktree.useRelativePaths) IS READ AGAINST THE CHECKOUT THAT HOLDS IT, FROM ANY DIRECTORY: its
+# .git names the record relative to its own folder, so read from the caller's directory (here /) a healthy checkout
+# was called lost, and the sync stopped there before it could move anything. A record that is really gone is still lost.
+test_review_sync_reads_a_relative_entry_against_its_checkout_from_any_directory() {
+  _rs_setup
+  git -C "$T/ws/repos/widget" config worktree.useRelativePaths true
+  local mine="$CEL_REVIEW_DIR/widget-pr-14"
+  git -C "$T/ws/repos/widget" worktree add -q --detach "$mine" "$OLD" || { rm -rf "$T"; return 1; }
+  case "$(sed -n 's/^gitdir: //p' "$mine/.git")" in
+    /*) echo "the entry is absolute: this case did not write a relative one"; rm -rf "$T"; return 1 ;;
+  esac
+  ( cd / && _reviewer_entry_lost "$mine" ) && { echo "a healthy relative entry was called lost from /"; rm -rf "$T"; return 1; }
+  rm -rf "$T/ws/repos/widget/.git/worktrees/widget-pr-14"
+  ( cd / && _reviewer_entry_lost "$mine" ) || { echo "a relative entry that is gone was not called lost from /"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

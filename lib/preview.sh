@@ -130,10 +130,9 @@ _preview_teardown() { # <name>
   wt="$(jq -r '.worktree // empty' "$meta" 2>/dev/null || true)"
   if [[ "$repodir" == /* ]] && [[ "$wt" == /*/.cel/previews/"$name" ]]; then
     if [ -d "$wt" ]; then
-      rec="$(_worktree_record_of "$wt")"
       git -C "$repodir" worktree remove --force "$wt" 2>/dev/null || rm -rf -- "$wt"
-      _worktree_record_drop "$wt" "$rec"
     fi
+    _worktree_record_drop "$repodir" "$wt"
     rm -rf -- "$wt.state"
     git -C "$repodir" update-ref -d "refs/cel/preview/$name" 2>/dev/null || true
   else
@@ -199,6 +198,7 @@ _preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <po
   cmd="$(ws_repo_preview "$wsdir" "$repo" cmd)"
   meta="$(_preview_meta "$name")"; wt="$wsdir/.cel/previews/$name"; data="$wt.state/data"
   mkdir -p "$wsdir/.cel/previews"
+  _worktree_record_drop "$repodir" "$wt"
   git -C "$repodir" worktree add -q --detach "$wt" "$head" \
     || die "cel serve preview: could not check out ${head:0:12} at $wt"
   # recorded now, so a refusal below (or a failed start) can find and remove it

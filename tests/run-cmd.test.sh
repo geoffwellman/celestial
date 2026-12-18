@@ -3755,6 +3755,39 @@ test_run_member_builder_branch_must_be_the_teams() {
   [ ! -e "$TD/wt/$ALIAS" ] || { echo "a worktree was made on a foreign branch"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A BUILDER'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: cel cut it with `worktree add -b`, so the
+# team branch is still there, pinned by the stale record (git branch -D refuses it). The record goes and the branch, with the
+# builder's commit, is checked out at the path again. Another checkout of the repo, out of view meanwhile, keeps its entry.
+test_run_member_builder_worktree_is_cut_again_after_its_folder_was_removed_and_keeps_another_entry() {
+  _team_fixture builder
+  local repo="$T/repos/widget" wt="$TD/wt/$ALIAS" other="$T/reviews/widget-pr-9" rc=0 work
+  mkdir -p "$TD/wt" "$T/reviews"
+  git -C "$repo" worktree add -q -b team/login/builder "$wt" "$BASE_SHA" || { rm -rf "$T"; return 1; }
+  git -C "$wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "the builder's work" || { rm -rf "$T"; return 1; }
+  work="$(git -C "$wt" rev-parse HEAD)"; rm -rf "$wt"
+  git -C "$repo" worktree add -q --detach "$other" "$BASE_SHA" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  ( _run_member_worktree "$repo" "$wt" team/login/builder "$BASE_SHA" 0 ) >/dev/null 2>&1 || rc=$?
+  mv "$other.out-of-view" "$other"
+  [ "$rc" -eq 0 ] || { echo "the member's worktree was not cut again at $wt"; rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$wt" rev-parse HEAD)" "$work" || { echo "the builder's commit was lost"; rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$wt" symbolic-ref --short HEAD)" team/login/builder || { rm -rf "$T"; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "the member's fixed path pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A TEAM BRANCH WITH NO RECORD AT THE MEMBER'S PATH (a retired member's, kept on purpose) is still refused, and nothing is made.
+test_run_member_builder_branch_without_its_record_is_still_refused() {
+  _team_fixture builder
+  local repo="$T/repos/widget" wt="$TD/wt/$ALIAS" out rc=0
+  git -C "$repo" branch team/login/builder "$BASE_SHA" || { rm -rf "$T"; return 1; }
+  out="$( ( _run_member_worktree "$repo" "$wt" team/login/builder "$BASE_SHA" 0 ) 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a branch with no record here was reused"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "already exists" || { rm -rf "$T"; return 1; }
+  [ ! -e "$wt" ] || { echo "a worktree was made"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_run_member_unconfirmed_start_is_exit_3() {
   _team_fixture qa
   local out rc=0

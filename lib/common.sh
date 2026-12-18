@@ -637,25 +637,25 @@ _cel_linked_worktree() { # <dir> -> 0 when it is a linked git worktree (a solo o
 }
 # THE GIT RECORD OF A LINKED WORKTREE. git keeps one administrative directory per linked worktree under the repo's common
 # .git/worktrees, and `git worktree prune` deregisters every record whose folder the pruning process cannot see: a checkout
-# out of view loses its record while its files stay. So cel never runs a plain prune. A record goes only with the folder
-# cel removes itself, and a record whose folder is already gone is left to cel gc's seven-day prune.
-_worktree_record_of() { # <folder> -> the record of the linked worktree there; empty when there is none
-  local rec
-  [ -n "${1:-}" ] || return 0
-  rec="$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
-  [ "$(basename -- "$(dirname -- "$rec")")" = worktrees ] && [ -f "$rec/gitdir" ] && printf '%s' "$rec"
+# out of view loses its record while its files stay. So cel never runs a plain prune. A fixed path's record is cleared by
+# its exact path, once its folder is gone (_worktree_record_drop); every other record waits for cel gc's seven-day prune.
+_worktree_record_drop() { # <repodir> <folder>: clears the record of the linked worktree at <folder>, once its folder is gone, and nothing else
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 0
+  # A folder, or a link, still there keeps its record; so does one whose parent is gone - an unmounted disk or share comes
+  # back with its checkout, and that record is the checkout's own (cel gc's rule for parent-missing records).
+  [ ! -e "$2" ] && [ ! -L "$2" ] && [ -d "$(dirname -- "$2")" ] || return 0
+  # git resolves the path itself: a symlinked spelling and a relative gitdir both name the record it holds, and no other.
+  # no record at the path is the usual case (a first add): git's refusal is not a failure here, and under errexit it must not abort the caller
+  git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || true
   return 0
 }
-_worktree_record_drop() { # <folder> <record>: removes that record once its folder is gone, and nothing else
-  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -f "$2/gitdir" ] && [ "$(cat -- "$2/gitdir")" = "$1/.git" ] && [ ! -e "$1" ] \
-    || return 0
-  rm -rf -- "$2"
-}
-# A checkout whose .git names a record git no longer has: its folder is there and its entry is lost.
+# A checkout whose .git names a record git no longer has: its folder is there and its entry is lost. A relative gitdir
+# (worktree.useRelativePaths) is relative to the folder its .git file is in, never to the caller's directory.
 _reviewer_entry_lost() { # <folder> -> 0 when its entry is lost
   local gd
   [ -n "${1:-}" ] && [ -f "$1/.git" ] || return 1
   gd="$(sed -n 's/^gitdir: //p' -- "$1/.git")"
+  case "$gd" in ''|/*) ;; *) gd="$1/$gd" ;; esac
   [ -n "$gd" ] && [ ! -d "$gd" ]
 }
 # STRICT, for Claude's guard (lib/link.sh): the `cel` on PATH, and only when
