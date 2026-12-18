@@ -1,0 +1,3 @@
+### Fixed
+- A sandbox's end of life no longer stops a sandbox whose save is still running. It leaves it alone, says so, and tries again on the next pass. The busy message now says the save that holds the lock runs for up to 120 s from the host's side. The save-lock tests wait until the lock is really held and no longer kill other processes on the box.
+- Putting off a destroy while a save runs is now bounded. It only applies when the save was just found running, not to a sandbox that has since stopped, and a lock held longer than a save's own limit plus a minute is dealt with as work not saved: the sandbox is kept and root is told.

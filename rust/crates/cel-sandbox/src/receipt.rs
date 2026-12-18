@@ -299,6 +299,11 @@ pub struct Life {
     /// How many times its life (and its token's) was extended while in use.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub extended: u32,
+    /// When an end of life (or a destroy asked for) first found a save of it running and left it
+    /// alone (unix seconds); 0 none. A lock held longer than a save's own limit is not a live save
+    /// (agentlife::BUSY_BOUND_MARGIN): the sandbox is then dealt with as one whose work is not saved.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub busy_since: u64,
     /// When it was stopped at its maximum lifetime and root told (unix
     /// seconds): kept, never destroyed for its age, never resumed; 0 never.
     #[serde(default, skip_serializing_if = "is_zero")]

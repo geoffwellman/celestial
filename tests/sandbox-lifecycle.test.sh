@@ -393,6 +393,24 @@ test_sandbox_life_a_save_cut_off_mid_bundle_leaves_no_lock_that_stops_the_next_s
   _lc_down
 }
 
+# A save of this sandbox in flight: a process holding the sandbox's save lock. Held means held:
+# wait (bounded) until the lock really is taken, never a fixed sleep (a loaded box may be slow to
+# take it, and a save then goes through and the test is red for nothing).
+_hold_save_lock() { # <root> - sets HOLDER
+  local lock="$1/out/cel-save/.save.lock" i
+  command -v flock >/dev/null || { echo "no flock here"; return 1; }
+  mkdir -p "$1/out/cel-save"
+  flock "$lock" sleep 60 & HOLDER=$!
+  for i in $(seq 1 100); do flock -n "$lock" true 2>/dev/null || return 0; sleep 0.1; done
+  echo "the save lock was never taken"; kill "$HOLDER" 2>/dev/null; return 1
+}
+# Let the holder go: its own child first (killed after its parent, the sleep is reparented and no
+# longer found by its parent), then the holder. Nothing else on the box is touched.
+_release_save_lock() {
+  [ -z "${HOLDER:-}" ] || { pkill -P "$HOLDER" 2>/dev/null || true; kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true; }
+  HOLDER=""
+}
+
 # A second save while one is running is refused at once, naming the lock, and leaves the
 # running one alone; once that one ends, a save goes through.
 test_sandbox_life_a_second_save_while_one_runs_is_refused_at_once_naming_its_lock() {
@@ -405,17 +423,18 @@ test_sandbox_life_a_second_save_while_one_runs_is_refused_at_once_naming_its_loc
   root="$T/fake/fake-$id/root/cel"
   mkdir -p "$root/out/cel-save"
   # a save in flight: it holds the sandbox's save lock
-  flock "$root/out/cel-save/.save.lock" sleep 60 & holder=$!
-  sleep 0.3
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  holder=$HOLDER
   local rc=0 t0 t1
   t0=$SECONDS
   _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
   t1=$SECONDS
-  assert_eq "$rc" 1 || { kill "$holder" 2>/dev/null; cat "$T/save.json"; _lc_down; return 1; }
-  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "a save of this sandbox is already running" || { kill "$holder" 2>/dev/null; cat "$T/save.json"; _lc_down; return 1; }
-  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "out/cel-save/.save.lock" || { kill "$holder" 2>/dev/null; _lc_down; return 1; }
-  [ $((t1 - t0)) -lt 20 ] || { kill "$holder" 2>/dev/null; echo "the refusal waited $((t1 - t0))s"; _lc_down; return 1; }
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true; pkill -f "sleep 60" 2>/dev/null || true
+  assert_eq "$rc" 1 || { _release_save_lock; cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "a save of this sandbox is already running" || { _release_save_lock; cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "runs for up to 120s from the host's side" || { _release_save_lock; cat "$T/save.json"; _lc_down; return 1; }
+  assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "out/cel-save/.save.lock" || { _release_save_lock; _lc_down; return 1; }
+  [ $((t1 - t0)) -lt 20 ] || { _release_save_lock; echo "the refusal waited $((t1 - t0))s"; _lc_down; return 1; }
+  _release_save_lock
   _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { cat "$T/save.json"; _lc_down; return 1; }
   assert_eq "$(jq -r '.saved.complete' "$T/save.json")" true || { cat "$T/save.json"; _lc_down; return 1; }
   _lc_down
@@ -439,11 +458,11 @@ test_sandbox_life_a_refused_second_save_leaves_the_running_saves_snapshot_and_bu
   git -C "$root/work" update-ref refs/cel-save/wip "$wip" && before="$(git -C "$root/work" rev-parse refs/cel-save/wip)" || { _lc_down; return 1; }
   mkdir -p "$root/out/cel-save" && head -c 2048 /dev/urandom >"$root/out/cel-save/0.bundle"
   bsum="$(cksum <"$root/out/cel-save/0.bundle")"
-  flock "$root/out/cel-save/.save.lock" sleep 60 & holder=$!
-  sleep 0.3
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  holder=$HOLDER
   local rc=0
   _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+  _release_save_lock
   assert_eq "$rc" 1 || { cat "$T/save.json"; _lc_down; return 1; }
   assert_contains "$(jq -r '.saved.error // ""' "$T/save.json")" "already running" || { cat "$T/save.json"; _lc_down; return 1; }
   assert_eq "$(git -C "$root/work" rev-parse -q --verify refs/cel-save/wip || echo gone)" "$before" || { echo "the running save's wip ref was changed or deleted"; _lc_down; return 1; }
@@ -466,6 +485,161 @@ test_sandbox_life_a_save_that_removed_a_stale_lock_and_then_fails_still_says_so(
   _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
   assert_eq "$rc" 1 || { cat "$T/save.json"; _lc_down; return 1; }
   assert_contains "$(jq -r '.saved.notes[0] // ""' "$T/save.json")" "removed a stale save lock from " || { cat "$T/save.json"; _lc_down; return 1; }
+  _lc_down
+}
+
+# An end of life (or a destroy asked for) that finds a save of the sandbox RUNNING does not treat that as a
+# failed save: it stops nothing and tells no one - stopping it would cut off the very save that holds the lock -
+# and tries again on the next pass, saying so. Once the save is over, the next pass saves and destroys.
+test_sandbox_life_a_destroy_that_finds_a_save_running_leaves_the_sandbox_alone_and_tries_again() {
+  _lc || return 1
+  local id root n head
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  # the commit the save must bring home (the box folder is gone once it is destroyed)
+  head="$(git -C "$root/work" rev-parse HEAD)" || { _lc_down; return 1; }
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id" || true)" 0 || { _release_save_lock; _root_notes; _lc_down; return 1; }
+  assert_contains "$(cat "$T/reap.err" "$T/reap.json")" "a save of it is running" || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _release_save_lock
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main" 2>/dev/null || echo none)" "$head" || { echo "the saved branch is not the work's commit"; _lc_down; return 1; }
+  _lc_down
+}
+
+# "A save is running" is answered only by a save that was running: a busy answer kept in the receipt
+# of a sandbox that has since stopped is a sandbox stopped without a complete save - kept, root told
+# (b169 review: it used to be put off for ever, never kept and never told).
+test_sandbox_life_a_busy_answer_kept_in_a_stopped_sandbox_is_not_put_off() {
+  _lc || return 1
+  local id root n
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; _lc_down; return 1; }
+  # it stops (idle stop, owner stop, provider stop) once the save is over, and its receipt still
+  # holds the busy answer the reaper's pass recorded
+  _release_save_lock
+  _cel sandbox stop "$id" >/dev/null 2>&1 || { echo "stop failed"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _rset "$id" '.life.saved = {at: 1, complete: false, error: "a save of it is running: a save of this sandbox is already running"} | .life.kept_at = 0'
+  # a destroy asked for: its save stands at what the receipt says - not complete - so it is kept,
+  # stopped, as before #708; it is not left asked-for and never answered
+  local rc=0 out
+  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { echo "$out"; _cel sandbox status "$id" | jq -c '[.state, .life.saved]'; _lc_down; return 1; }
+  _lc_down
+}
+
+# A lock held past a save's own limit (and a margin) is not a live save: the sandbox is no longer put
+# off but dealt with as one whose work is not saved - stopped, kept, root told.
+test_sandbox_life_a_lock_held_past_a_saves_limit_stops_putting_the_destroy_off() {
+  _lc || return 1
+  local id root n
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; _lc_down; return 1; }
+  _reap "$(( n + 60 ))"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; echo "put off within the bound, expected"; _lc_down; return 1; }
+  _reap "$(( n + 1000 ))"
+  assert_eq "$(_field "$id" state)" stopped || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/reap.err")" "not a live save" || { _release_save_lock; cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id" || true)" 1 || { _release_save_lock; _lc_down; return 1; }
+  _release_save_lock
+  _lc_down
+}
+
+# The bound on putting an end of life off runs from the first busy answer of THAT end of life. Once
+# the sandbox's life is extended past now, an earlier put-off is over: at its next end of life, a
+# save running then is put off again, not taken as over the bound at once and cut off
+# (b169 review 3: busy_since outlived an extended life, and the next end of life stopped the
+# sandbox mid-save, the #699 bug again).
+test_sandbox_life_an_extended_life_starts_the_put_off_bound_afresh() {
+  _lc || return 1
+  local id root n m
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  [ "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" != 0 ] || { _release_save_lock; echo "the first busy answer was not recorded"; _lc_down; return 1; }
+  _release_save_lock
+  # its life is extended a day on, as agentlife::extend writes it; a quiet pass before the new end
+  m=$(( n + 86400 ))
+  _rset "$id" ".expires_at = $m"
+  _reap "$(( n + 60 ))"
+  assert_eq "$(_field "$id" state)" running || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" 0 || { echo "busy_since outlived the extended life"; _lc_down; return 1; }
+  # the next end of life finds a save running: put off again, not stopped as over the bound
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  _reap "$(( m + 10 ))"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id" || true)" 0 || { _release_save_lock; _root_notes; _lc_down; return 1; }
+  _release_save_lock
+  _reap "$(( m + 10 ))"
+  assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# An explicit destroy of a running sandbox whose save is running is put off, not failed: it says so,
+# exits 75 (not destroyed YET), the destroy stays asked for, and the next pass after the save destroys it.
+test_sandbox_life_a_destroy_asked_while_a_save_runs_says_it_is_put_off() {
+  _lc || return 1
+  local id root rc=0 out
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 75 || { _release_save_lock; echo "$out"; _lc_down; return 1; }
+  assert_contains "$out" "is not destroyed yet: a save of it is running" || { _release_save_lock; echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroy_requested || { _release_save_lock; _lc_down; return 1; }
+  _release_save_lock
+  _reap "$(date +%s)"
+  assert_eq "$(_field "$id" state)" destroyed || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# "Put off" is what THIS pass found, never a stamp an earlier pass left: after an earlier put-off, a
+# destroy whose save is complete and whose provider destroy then fails says the provider's error and
+# exits 1 - not "a save of it is running" and 75 - and the stamp is cleared (b169 review 4).
+test_sandbox_life_an_earlier_put_off_does_not_mask_a_destroy_that_fails() {
+  _lc || return 1
+  local id root n rc=0 out
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  root="$T/fake/fake-$id/root/cel"
+  _hold_save_lock "$root" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" running || { _release_save_lock; cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _release_save_lock
+  out="$(CEL_SANDBOX_FAKE_FAIL=destroy _cel sandbox destroy "$id" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_contains "$out" "destroy failed (injected)" || { echo "$out"; _lc_down; return 1; }
+  case "$out" in *"a save of it is running"*) echo "an earlier put-off masked the failure: $out"; _lc_down; return 1 ;; esac
+  assert_eq "$(_cel sandbox status "$id" | jq -r '.life.busy_since // 0')" 0 || { echo "busy_since outlived a complete save"; _lc_down; return 1; }
   _lc_down
 }
 
