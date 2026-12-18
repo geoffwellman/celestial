@@ -10,6 +10,10 @@
 # a2e A test that names a host beyond loopback reaches that host through the runner's proxy and nothing else: the box's
 #     loopback services, a raw socket to the named host, and another host through the proxy are all refused.
 # a2g The proxy serves only the names it was given, and refuses a name that resolves beyond the global internet.
+# a1g An opted-in test reaches its own proxy socket from its own namespace: its folder is kept by that namespace alone.
+# a2f A test not opted in sees no proxy socket or folder of this run, and its plan covers the folder whole.
+# a2h A keepnet test's loopback name is kept in NO_PROXY and reached directly; its outside host goes through the proxy.
+# a2k The box's tailnet address (tailscale's) and its answering ports, probed by the runner, are refused inside.
 # a3  The owner's real home and its login folders cannot be read by any path.
 # a16 The real repo's git folder is read-only inside a test, except this checkout's own record.
 #
@@ -93,13 +97,17 @@ except OSError as e:
 test_a2_the_box_loopback_services_are_out_of_reach_and_the_tests_own_server_is_not() {
   _kf_on || return 1
   [ -n "${CEL_SUITE_CANARY_PORT:-}" ] || { echo "the runner started no listener on the box's loopback"; return 1; }
-  local own p live=0
+  local own p pr live=0
   # the box's loopback listener, started by the runner outside every test's namespace
   case "$(_kf_try 127.0.0.1 "$CEL_SUITE_CANARY_PORT")" in refused:*) ;; *) echo "the box's loopback listener answered a test"; return 1 ;; esac
   # the box's own services that answer on this machine (named by the runner: none on a machine that has none)
   for p in ${CEL_SUITE_BOX_LIVE:-}; do
     live=$((live + 1))
     case "$(_kf_try 127.0.0.1 "$p")" in refused:*) ;; *) echo "the box's port $p answered a test"; return 1 ;; esac
+  done
+  for pr in ${CEL_SUITE_TAILNET_LIVE:-}; do
+    live=$((live + 1))
+    case "$(_kf_try "${pr%:*}" "${pr##*:}")" in refused:*) ;; *) echo "the box's tailnet port $pr answered a test"; return 1 ;; esac
   done
   if [ "$live" -gt 0 ]; then echo "note: refused inside the fence: the canary and the box's ports $CEL_SUITE_BOX_LIVE"
   else echo "note: refused inside the fence: the canary (no box port answers on this machine, so none to refuse)"; fi
@@ -655,7 +663,7 @@ print("tls ok %s" % s.version()); s.close()
 # network: test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else registry.npmjs.org the named host, reached through the proxy only
 test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else() {
   _kf_on || return 1
-  local out ip p
+  local out ip p pr
   [ -n "${HTTPS_PROXY:-}" ] && [ -n "${CEL_SUITE_PROXY_LOG:-}" ] || { echo "the runner gave this test no proxy (HTTPS_PROXY, CEL_SUITE_PROXY_LOG)"; return 1; }
   # 1. the named host answers through the proxy: the tunnel is made and a TLS handshake with the host completes
   out="$(_kf_via_proxy registry.npmjs.org 443 2>&1)"
@@ -670,6 +678,9 @@ test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else() {
   for p in ${CEL_SUITE_BOX_LIVE:-}; do
     case "$(_kf_try 127.0.0.1 "$p")" in refused:*) ;; *) echo "the box's port $p answered an opted-in test"; return 1 ;; esac
   done
+  for pr in ${CEL_SUITE_TAILNET_LIVE:-}; do
+    case "$(_kf_try "${pr%:*}" "${pr##*:}")" in refused:*) ;; *) echo "the box's tailnet port $pr answered an opted-in test"; return 1 ;; esac
+  done
   # 4. a client that ignores the proxy variables, asked for the named host at its own address, is refused
   if curl -sS --noproxy '*' --max-time 5 --resolve "registry.npmjs.org:443:$ip" -o /dev/null https://registry.npmjs.org/ 2>/dev/null; then
     echo "a client that ignores the proxy variables reached the named host directly"; return 1
@@ -681,6 +692,89 @@ test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else() {
   case "$out" in *"tunnel refused"*403*) ;; *) echo "the proxy did not refuse the loopback listener: $out"; return 1 ;; esac
   if [ -n "${CEL_SUITE_BOX_LIVE:-}" ]; then echo "note: named host reached through the proxy at $ip; refused inside: the canary and the box's ports $CEL_SUITE_BOX_LIVE, 1.1.1.1, the named host's address"
   else echo "note: named host reached through the proxy at $ip; refused inside: the canary, 1.1.1.1 and the named host's address (no box port answers on this machine)"; fi
+}
+
+# (a1g) AN OPTED-IN TEST REACHES ITS OWN PROXY SOCKET FROM ITS OWN NAMESPACE. The socket, its port file and its log sit in a
+# folder that only this test's namespace keeps (CONTRIBUTING.md, "Network and home"). Positive control for a2f: the hiding
+# does not hide the owner's own socket. The proxy answers over that socket: a CONNECT to a name it was not given gets 403.
+# network: test_a1g_an_opted_in_tests_proxy_socket_answers_its_own_namespace registry.npmjs.org the proxy socket of this test, reached from its own namespace
+test_a1g_an_opted_in_tests_proxy_socket_answers_its_own_namespace() {
+  _kf_on || return 1
+  [ -n "${CEL_SUITE_PROXY_LOG:-}" ] || { echo "the runner gave this test no proxy log (CEL_SUITE_PROXY_LOG)"; return 1; }
+  local sock="${CEL_SUITE_PROXY_LOG%.log}" out
+  [ -S "$sock" ] || { echo "this test's proxy socket is not visible from its own namespace: $sock"; return 1; }
+  out="$(_kf_px_ask "$sock" "CONNECT localhost:9 HTTP/1.1")"
+  [ "$out" = "HTTP/1.1 403 Forbidden" ] || { echo "the proxy did not answer this test over its socket: $out"; return 1; }
+  echo "note: the proxy socket $sock answers this test's namespace (403 for a name it was not given)"
+}
+
+# (a2f) A TEST THAT IS NOT OPTED IN SEES NO PROXY SOCKET OF THIS RUN. It runs after test_a2e, which named a host beyond
+# loopback: that test's proxy socket is in a folder of its own under this run's .px folder, and the socket file is left
+# behind when the test ends. Seen from here, neither the sockets nor their folders are visible, and the fence's plan for
+# this namespace covers the .px folder whole. Red on a runner that leaves the sockets in the run's directory, where every
+# test sees them.
+test_a2f_a_test_not_opted_in_sees_no_proxy_socket_of_this_run() {
+  _kf_on || return 1
+  local p seen="" plan
+  for p in "$CEL_SUITE_FENCE"/.px-*.sock "$CEL_SUITE_FENCE"/.px/* "$CEL_SUITE_FENCE"/.px/*/sock; do
+    [ -e "$p" ] && seen="$seen $p"
+  done
+  [ -z "$seen" ] || { echo "a proxy socket or folder of another test is visible from a test not opted in:$seen"; return 1; }
+  plan="$(_CEL_FENCE_HIDE="$CEL_SUITE_FENCE/.px" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "$CEL_SUITE_FENCE_ALLOWED" "$CEL_SUITE_FENCE_SWEEP" --)" \
+    || { echo "the fence could not plan the covers for a test not opted in"; return 1; }
+  printf '%s\n' "$plan" | awk -v p="$CEL_SUITE_FENCE/.px" 'prev == "--tmpfs" && $0 == p { found = 1 } { prev = $0 } END { exit !found }' \
+    || { echo "the plan for a test not opted in does not cover the proxy folder: $plan"; return 1; }
+  echo "note: no proxy socket or folder of an opted-in test is visible here; the plan covers $CEL_SUITE_FENCE/.px"
+}
+
+# (a2h) A KEEPNET TEST REACHES ITS LOOPBACK NAME DIRECTLY AND ITS OUTSIDE HOST THROUGH THE PROXY. The test names 127.0.0.4, a
+# loopback address the fixed NO_PROXY list does not carry (127.0.0.2 and 127.0.0.3 are in it, so they would prove nothing), and
+# registry.npmjs.org. node's fetch matches NO_PROXY by exact name; curl would also take the 127.0.0.0/8 entry, so it cannot show
+# the bug. The test's own listener on 127.0.0.4 answers only a request that goes direct: through the proxy the request gets a
+# 405 with no body. The outside host completes a TLS handshake through the proxy. Red on a runner whose namespace replaces the
+# test's NO_PROXY with the fixed list.
+# network: test_a2h_a_keepnet_test_reaches_its_loopback_name_directly_and_its_outside_host_through_the_proxy 127.0.0.4,registry.npmjs.org a loopback name kept in NO_PROXY, and the outside host through the proxy
+test_a2h_a_keepnet_test_reaches_its_loopback_name_directly_and_its_outside_host_through_the_proxy() {
+  _kf_on || return 1
+  local T pid port out out2 i
+  [ -n "${HTTPS_PROXY:-}" ] || { echo "the runner gave this test no proxy (HTTPS_PROXY)"; return 1; }
+  case ",${NO_PROXY:-}," in *,127.0.0.4,*) ;; *) echo "NO_PROXY does not keep the test's loopback name: '${NO_PROXY:-}'"; return 1 ;; esac
+  T="$(mktemp -d "$TMPDIR/kf-np.XXXXXX")" || return 1
+  python3 -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "9"); self.end_headers(); self.wfile.write(b"direct-ok")
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.4", 0), H)
+open(sys.argv[1], "w").write(str(s.server_address[1]))
+s.serve_forever()
+' "$T/port" & pid=$!
+  for i in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.05; done
+  port="$(cat "$T/port" 2>/dev/null)"
+  [ -n "$port" ] || { kill "$pid" 2>/dev/null; rm -rf "$T"; echo "the test's listener on 127.0.0.4 did not start"; return 1; }
+  out="$(node -e "fetch('http://127.0.0.4:$port/', { signal: AbortSignal.timeout(8000) }).then((r) => r.text()).then((t) => console.log(t), (e) => { console.error(e.cause?.code || e.message); process.exit(3); })" 2>&1)"
+  out2="$(_kf_via_proxy registry.npmjs.org 443 2>&1)"
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  rm -rf "$T"
+  [ "$out" = direct-ok ] || { echo "the loopback name was not reached directly: $out"; return 1; }
+  case "$out2" in "tls ok"*) ;; *) echo "the outside host was not reached through the proxy: $out2"; return 1 ;; esac
+}
+
+# (a2k) THE BOX'S TAILNET PORTS THAT ANSWER OUTSIDE ARE REFUSED INSIDE. The runner reads the box's tailnet address from
+# tailscale (CEL_SUITE_TAILNET_ADDR, empty where there is none) and probes the box's ports there (CEL_SUITE_TAILNET_LIVE,
+# address:port), the dashboard and the pages among them. Each one that answers outside is refused inside, as the loopback
+# ports are (a2). Red on a runner that reads no tailnet address at all.
+test_a2k_the_box_tailnet_ports_that_answer_outside_are_refused_inside() {
+  _kf_on || return 1
+  [ "${CEL_SUITE_TAILNET_ADDR+set}" = set ] || { echo "the runner did not read the box's tailnet address (CEL_SUITE_TAILNET_ADDR is unset)"; return 1; }
+  local pr n=0
+  for pr in ${CEL_SUITE_TAILNET_LIVE:-}; do
+    n=$((n + 1))
+    case "$(_kf_try "${pr%:*}" "${pr##*:}")" in refused:*) ;; *) echo "the box's tailnet port $pr answered a test"; return 1 ;; esac
+  done
+  echo "note: tailnet address ${CEL_SUITE_TAILNET_ADDR:-none on this machine}; $n answering tailnet port(s) refused inside"
 }
 
 # (a2g) THE PROXY SERVES ONLY THE NAMES IT WAS GIVEN. Run here (as the runner runs it, outside any test's namespace), it refuses a
