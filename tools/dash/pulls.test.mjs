@@ -1,7 +1,7 @@
 // The risk calls' pictures (pulls.mjs visualsAt): a call whose PR adds an image gets a token /api/v2/pr-media serves, and a
 // path the PR's diffmedia record does not name is refused. Run: node --test tools/dash/pulls.test.mjs
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -89,11 +89,14 @@ test("a legacy call's branch is looked up once, kept in the state, and its .shot
 const DAY_MS = 86400e3;
 const ago = (days) => new Date(Date.now() - days * DAY_MS).toISOString();
 const home = { products: [{ ws: 'alpha', name: 'widget', repos: ['widget'] }], prs: [], unavailable: [], loading: [], reasons: {} };
-const listedPr = (over) => ({ ws: 'alpha', repo: 'widget', number: 12, title: 'Widget page', url: 'https://example.invalid/widget/pull/12', headRefName: 'CEL-x', headRefOid: null, body: 'The widget page lists every account.\n\nDetails below.', mergedAt: null, closedAt: null, ...over });
+const listedPr = (over) => ({ ws: 'alpha', repo: 'widget', number: 12, title: 'Widget page', url: 'https://example.invalid/widget/pull/12', headRefName: 'CEL-x', headRefOid: null, summary: 'The widget page lists every account.', mergedAt: null, closedAt: null, ...over });
 const noneListed = { list: [], access: [], unavailable: [], reading: [] };
 
 test('a merged PR in the window is a merged card with the visuals it had while open; an older one is left out', async () => {
   const { ws, head } = fixture();
+  // the shot was kept four days ago, before the PR merged three days ago: a merged card lists only shots kept before it ended
+  const kept = new Date(Date.now() - 4 * 86400e3);
+  utimesSync(join(ws.path, '.cel', 'solo', 'widget', 'CEL-x.shots', 'after.png'), kept, kept);
   const list = [listedPr({ headRefOid: head, mergedAt: ago(3), closedAt: ago(3) }), listedPr({ number: 11, headRefOid: head, mergedAt: ago(60), closedAt: ago(60) })];
   const calls = [];
   const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
