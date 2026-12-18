@@ -187,7 +187,7 @@ export function PullRequests({ ws }: { ws: string }) {
           The risk calls could not be read, so the cards show none yet.
         </p>
       )}
-      {bare && <p className="meta pulls-none">None of these PRs has visuals: none of them changes a screen, or their recordings are missing.</p>}
+      {bare && <p className="meta pulls-none">{noPicturesLine(inView)}</p>}
       {state === "open" &&
         GROUPS.map((g) => (
           <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} failed={!!feed.error && !feed.data} view={view} {...handlers} />
@@ -275,6 +275,15 @@ function noVisuals(card: PullCard) {
   return "No visuals yet"
 }
 
+// the line a view with no picture in it says: none of its PRs changes a screen, or the UI PRs that have no recording, by name
+function noPicturesLine(prs: PullCard[]) {
+  if (prs.every((p) => p.ui === false)) return "None of these PRs has visuals: none of them changes a screen."
+  const missing = prs.filter((p) => p.ui === true).map((p) => `${p.repo}#${p.number}`)
+  if (missing.length === 0) return "None of these PRs has visuals, and none is known to change a screen."
+  const one = missing.length === 1
+  return `None of these PRs has visuals. ${missing.join(", ")} ${one ? "changes a screen but has" : "change a screen but have"} no recording.`
+}
+
 // the actions a PR's card or row offers: an open PR can land or be asked to rebase, and every PR opens its page. A merged or
 // closed PR has nothing to land, so it only opens.
 function Actions({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Omit<Handlers, "bare">) {
@@ -324,7 +333,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
-        {!bare && (
+        {(!bare || card.ui === true) && (
           <div className="pr-thumb">
             {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
             {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
@@ -380,7 +389,7 @@ function Row({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard }
         {card.title}
       </span>
       <span className="meta">{card.state === "open" ? `${REVIEW[card.review] ?? "review pending"} · ${CI[card.checks]}` : endedLabel(card)}</span>
-      {!bare && card.visuals.length === 0 && <span className="meta">{noVisuals(card)}</span>}
+      {card.visuals.length === 0 && (!bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
       <span className="actions">
         <Actions card={card} ws={ws} days={days} asking={asking} onLand={onLand} onAsk={onAsk} />
       </span>

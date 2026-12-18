@@ -108,7 +108,7 @@ test("a merged or closed list where no PR has visuals says why in one line, and 
   history.replaceState(null, "", "/pulls?state=merged")
   feed = pulls([endedCard({ repo: "celestial", number: 11 }), endedCard({ repo: "celestial", number: 12 })], { state: "merged" })
   const { container } = render(<PullRequests ws="all" />)
-  expect(await screen.findByText("None of these PRs has visuals: none of them changes a screen, or their recordings are missing.")).toBeInTheDocument()
+  expect(await screen.findByText("None of these PRs has visuals, and none is known to change a screen.")).toBeInTheDocument()
   expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
 })
 
