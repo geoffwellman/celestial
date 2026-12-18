@@ -464,3 +464,46 @@ test_a2d_the_fence_plans_to_cover_the_docker_socket() {
   out="$(_CEL_FENCE_DOCKER=1 /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "" -- 2>&1)" || true
   case "$out" in *"$s"*) echo "a file that opts in is still planned without the socket: $out"; return 1 ;; esac
 }
+
+# (a12) A PATH TOOL KEEPS ONLY ITS EXECUTABLE INSTALL. A link on PATH into a folder of the real home (a
+# config folder, say) or to a file that is not executable must not make that folder or file visible to the
+# fence: only a regular executable file, its bin/ folder and a Python venv's root are kept. Asked of the
+# function the runner uses (extracted from tests/run.sh), with the real home set to a fixture.
+test_a12_a_path_tool_keeps_only_its_executable_install() {
+  _kf_on || return 1
+  local T H out want
+  T="$(cd "$(mktemp -d "$TMPDIR/kf-tools.XXXXXX")" && pwd -P)"
+  H="$T/home"
+  mkdir -p "$T/path" "$H/.config/gh" "$H/.local/share/pipx/venvs/yq/bin" "$H/.local/state"
+  : > "$H/.local/share/pipx/venvs/yq/pyvenv.cfg"
+  printf '#!/bin/sh\n' > "$H/.local/share/pipx/venvs/yq/bin/yq"; chmod +x "$H/.local/share/pipx/venvs/yq/bin/yq"
+  printf 'notes\n' > "$H/.local/share/notes"
+  ln -s "$H/.config/gh" "$T/path/gh"
+  ln -s "$H/.local/share/notes" "$T/path/notes"
+  ln -s "$H/.local/share/pipx/venvs/yq/bin/yq" "$T/path/yq"
+  out="$(
+    _suite_real_home="$H" _suite_real_config="$H/.config" _suite_real_data="$H/.local/share" \
+    _suite_real_cache="$H/.cache" _suite_real_runtime="$T/run" XDG_STATE_HOME="$H/.local/state"
+    eval "$(sed -n '/^_suite_tool_installs() {/,/^}/p' "$CEL_ROOT/tests/run.sh")"
+    _suite_tool_installs "$T/path" | tr '\0' '\n' | sort
+  )"
+  want="$(printf '%s\n' "$H/.local/share/pipx/venvs/yq" "$H/.local/share/pipx/venvs/yq/bin" \
+    "$H/.local/share/pipx/venvs/yq/bin/yq" | sort)"
+  rm -rf "$T"
+  assert_eq "$out" "$want"
+}
+
+# (a13) A KEPT TOOL INSTALL IS BOUND READ ONLY. The runner hands the fence its tool installs as read-only
+# paths (_CEL_FENCE_RO): the plan binds each one with --ro-bind, and never with --bind. (A write from inside
+# a fence cannot be tried from inside one, since no fence nests; the refused write is checked by hand.)
+test_a13_a_kept_tool_install_is_bound_read_only_in_the_plan() {
+  _kf_on || return 1
+  local T out tool
+  T="$(cd "$(mktemp -d "$TMPDIR/kf-ro.XXXXXX")" && pwd -P)"
+  mkdir -p "$T/home/tools"
+  tool="$T/home/tools/yq"; printf '#!/bin/sh\n' > "$tool"; chmod +x "$tool"
+  out="$(_CEL_FENCE_RO="$tool" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
+  rm -rf "$T"
+  awk -v t="$tool" 'p2 == "--ro-bind" && p1 == t && $0 == t { ro = 1 } p2 == "--bind" && p1 == t && $0 == t { rw = 1 } { p2 = p1; p1 = $0 } END { exit !(ro && !rw) }' <<<"$out" \
+    || { echo "the tool install is not bound read-only alone:"; printf '%s\n' "$out"; return 1; }
+}

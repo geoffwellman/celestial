@@ -112,7 +112,12 @@ which the runner calls; the command inside runs as your own user, not as root):
   folder, except what the
   suite needs and the folders that lead to it: the checkout (and its git folder), this
   run's directory, the Rust toolchain's homes, mise's, the Chrome lookup and the
-  folders on `PATH`. A test that reads the real home by absolute path reads nothing.
+  folders on `PATH`. A test that reads the real home by absolute path reads nothing, but for the tool installs.
+  A link on `PATH` to a regular executable file keeps that file, the `bin/` folder it sits in and a Python venv's
+  root, bound READ ONLY: a test can run them and cannot change them. A link to a folder (`~/.config/gh`, say) or to
+  a file that is not executable keeps nothing. On this box the kept installs are the pipx venvs (yq, git-filter-repo,
+  yt-dlp), uv's tools and Python, `~/.cargo/bin`, the tools in `~/.local/bin` (mise, herdr-core, moshi-hook), the Codex
+  and Claude binaries, cua-driver, fresh, and obsidian-headless's `cli.js`.
   The Docker daemon's socket (`/var/run/docker.sock`, `/run/docker.sock`) is covered by an empty file, so a
   test cannot reach the daemon, whose group is root on this box. A file that tests the Docker engine itself
   says so in a `# docker: <reason>` line and keeps the socket for its own tests (`tests/sandbox-docker.test.sh`

@@ -83,11 +83,30 @@ set -uo pipefail
 #     (which still sees the real home) is not there to read.
 # The command then runs as the caller's own user (a nested user namespace maps the same
 # uid back), not as the root a bare `unshare -r` makes: cel refuses to run as root.
-# Fails closed: any step that does not work stops with status 98 and the command is not run.
+# Fails closed: a step of the fence that does not work stops with status 98 and the command is not run.
+# A command that does run exits with its own status; when bubblewrap itself cannot make the namespaces,
+# bubblewrap's status (1) is the one the command exits with.
 _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swept> -- <cmd...>
-  fail() { printf 'cel test fence: %s - the command was not run (CONTRIBUTING.md, "Network and home")\n' "$*" >&2; exit 98; }
+  stash_dir=""
+  _stash_drop() { # <stash dir>: unmount what the unshare cover moved in there, then remove it. A placeholder
+    # with a mount still on it is never removed: removing it would delete the file that is mounted over it.
+    local e
+    command -v mountpoint >/dev/null 2>&1 || return 0
+    for e in "$1"/*; do
+      [ -e "$e" ] || continue
+      umount -R -n "$e" 2>/dev/null
+      mountpoint -q "$e" && continue
+      rmdir "$e" 2>/dev/null || rm -f -- "$e"
+    done
+    rmdir "$1" 2>/dev/null
+  }
+  fail() { [ -z "$stash_dir" ] || _stash_drop "$stash_dir"; printf 'cel test fence: %s - the command was not run (CONTRIBUTING.md, "Network and home")\n' "$*" >&2; exit 98; }
   [ "$#" -ge 4 ] && [ "$4" = -- ] || fail "bad arguments"
   mode="$1" allow="$2" sweep="$3"; shift 4
+  # The tool installs the runner keeps READ ONLY (_CEL_FENCE_RO, colon-separated): allowed like any path, and bound
+  # with --ro-bind (remounted read-only on the unshare path). ro_paths is ":path:" for each one.
+  ro_paths=":"
+  is_ro() { [[ "$ro_paths" == *":$1:"* ]]; }
   case "$mode" in net|keepnet) [ "$#" -ge 1 ] || fail "no command" ;; plan) ;; *) fail "unknown mode $mode" ;; esac
 
   # Which tool makes the namespaces: bubblewrap where it is installed and works (this box's
@@ -133,11 +152,14 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     while IFS= read -r -d '' a; do keep+=("$a"); done < <(keeps_under "$root")
     if [ "$tool" = bwrap ]; then
       bargs+=(--perms 0555 --tmpfs "$root")
-      for a in "${keep[@]}"; do bargs+=(--bind "$(realpath -- "$a")" "$a"); done
+      for a in "${keep[@]}"; do
+        if is_ro "$a"; then bargs+=(--ro-bind "$(realpath -- "$a")" "$a"); else bargs+=(--bind "$(realpath -- "$a")" "$a"); fi
+      done
       return 0
     fi
     # unshare: stash what is kept, cover, then move it back
     stash="$(mktemp -d /tmp/.cel-fence.XXXXXX)" || fail "cannot make a place to stash $root"
+    stash_dir="$stash"
     for a in "${keep[@]}"; do
       i=$((i + 1))
       if [ -d "$a" ]; then mkdir "$stash/$i"; else : > "$stash/$i"; fi
@@ -151,9 +173,11 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
       # never over a path that exists: `: >` on a file a first copy already mounts truncates the owner's file
       if [ -d "$stash/$i" ]; then mkdir -p "$a"; else [ -e "$a" ] || : > "$a"; fi
       mount -n --move "$stash/$i" "$a" 2>/dev/null || fail "cannot keep $a"
+      if is_ro "$a"; then mount -n -o remount,bind,ro "$a" 2>/dev/null || fail "cannot keep $a read only"; fi
       rmdir "$stash/$i" 2>/dev/null || rm -f "$stash/$i"
     done
     rmdir "$stash" 2>/dev/null
+    stash_dir=""
     chmod 0555 "$root" 2>/dev/null
     return 0
   }
@@ -167,6 +191,14 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
       allowed+=("${p%/}")
       r="$(realpath -m -- "$p")"
       [ "$r" = "${p%/}" ] || allowed+=("$r")
+    done
+    # The tool installs the runner keeps read only: allowed as a path, and recorded as read only.
+    IFS=: read -r -a _ro <<< "${_CEL_FENCE_RO:-}"
+    for p in "${_ro[@]}"; do
+      [ -n "$p" ] && [[ "$p" == /* ]] || continue
+      allowed+=("${p%/}"); ro_paths+="${p%/}:"
+      r="$(realpath -m -- "$p")"
+      [ "$r" = "${p%/}" ] || { allowed+=("$r"); ro_paths+="$r:"; }
     done
     # a path named twice (a tool linked from several PATH folders is named once per link) is one
     # path, kept once: two mounts on one file is how the unshare cover emptied the owner's file
@@ -257,7 +289,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     # bwrap's own init is pid 1; the command is not its direct child (a test's $PPID is a real
     # process above 1, as under the runner's `timeout`: tests build proc fixtures around it).
     # The uid stays the caller's; --unshare-net brings the namespace's own loopback up.
-    unset _CEL_FENCE_DOCKER
+    unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
     exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
       --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
       -- /bin/bash -c '"$@"; exit $?' _ "$@"
@@ -285,7 +317,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
     fi
   fi
   plan_covers
-  unset _CEL_FENCE_DOCKER
+  unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
 
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
   # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
@@ -385,6 +417,9 @@ _suite_caller_nested=0
 # is in a network namespace of its own. A same-user process that writes those files, holds the
 # lock itself and sits in such a namespace is accepted: nothing here stops a same-user forger
 # who does all that on purpose, and it would then have nothing the user did not already have.
+# (4) This process's network namespace lists the loopback alone (/proc/self/net/dev): a run on the host, whose
+# namespace has the box's own interfaces, never reuses a fence, whatever files it finds. Inside a fence the
+# namespace is loopback alone, so a run inside a fence is not affected.
 _suite_flock() { local f=/usr/bin/flock rc=0; [ -x "$f" ] || f=flock; "$f" "$@" || rc=$?; return "$rc"; }
 _suite_lock_held() { # <file>: 0 when an exclusive lock is held on it (a shared probe: see the runner's lock below)
   local rc=0
@@ -398,6 +433,7 @@ if [ -n "${_CEL_IN_FENCE:-}" ] && [ "${_CEL_IN_FENCE}" = "${CEL_SUITE_GRANT:-}" 
    && [ "$(cat "$CEL_SUITE_FENCE/.token" 2>/dev/null)" = "$_CEL_IN_FENCE" ] \
    && [ -f "$CEL_SUITE_FENCE/.runner" ] && [ ! -L "$CEL_SUITE_FENCE/.runner" ] && [[ "$(cat "$CEL_SUITE_FENCE/.runner" 2>/dev/null)" == */tests/run.sh ]] \
    && _suite_lock_held "$CEL_SUITE_FENCE/.token" \
+   && [ "$(awk 'NR > 2 { sub(/:.*/, "", $1); if ($1 != "lo") n++ } END { print n + 0 }' /proc/self/net/dev 2>/dev/null)" = 0 ] \
    && _sf_port="$(cat "$CEL_SUITE_FENCE/.canary-port" 2>/dev/null)" && [[ "$_sf_port" =~ ^[0-9]+$ ]] \
    && ! (exec 3<>"/dev/tcp/127.0.0.1/$_sf_port") 2>/dev/null \
    && _sf_host="$(cat "$CEL_SUITE_FENCE/.netns" 2>/dev/null)" && _sf_me="$(readlink /proc/self/ns/net 2>/dev/null)" \
@@ -1108,10 +1144,11 @@ _suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a mess
 # Fails closed: a box that cannot make the namespaces (a CI image that restricts unprivileged
 # user namespaces: kernel.apparmor_restrict_unprivileged_userns=0, or a container whose
 # seccomp profile forbids unshare) stops the run before any test, saying so.
-# THE TOOLS ON PATH ARE ALLOWED WHERE THEY ARE INSTALLED. A link on PATH into a folder the fence
-# sweeps (a pipx venv's bin/yq under ~/.local/share, say) would dangle inside the fence, and its
-# tool would be missing from every test. What such a link points into is allowed too: the target,
-# the bin/ it sits in, and - for a Python venv (its pyvenv.cfg) - the venv, where its lib/ is.
+# THE TOOLS ON PATH ARE ALLOWED WHERE THEY ARE INSTALLED, READ ONLY. A link on PATH to a regular executable file (a
+# pipx venv's bin/yq under ~/.local/share, say) keeps that file, the bin/ it sits in and - for a Python venv (its
+# pyvenv.cfg) - the venv, where its lib/ is: a tool would otherwise be missing from every test. Nothing else is kept.
+# A link to a folder (~/.config/gh, say) or to a file that is not executable is not a tool's install, and what it
+# names stays covered. Every kept install is bound READ ONLY (_CEL_FENCE_RO): a test cannot change what the box runs.
 # Never a folder that is, or holds, a swept one: the home itself is not a tool's install.
 _suite_tool_installs() { # <PATH folders...> -> NUL-separated paths the fence keeps
   local p e t d x
@@ -1124,6 +1161,7 @@ _suite_tool_installs() { # <PATH folders...> -> NUL-separated paths the fence ke
     while IFS= read -r -d '' e; do
       t="$(realpath -- "$e" 2>/dev/null)" && [ -e "$t" ] || continue
       _suite_under_root "$t" || continue
+      [ -f "$t" ] && [ -x "$t" ] || continue
       want+=("$t")
       d="${t%/*}"
       [ "${d##*/}" = bin ] || continue
@@ -1150,6 +1188,10 @@ _suite_allow_list() {
   printf '%s' "${out#:}"
 }
 _SUITE_NS_ALLOW="$(_suite_allow_list)"
+# The tool installs the fence keeps READ ONLY: the same list the allow list keeps, handed to the fence in _CEL_FENCE_RO.
+IFS=: read -r -a _suite_pp <<< "$_suite_caller_path"
+mapfile -d '' -t _suite_tool_ro < <(_suite_tool_installs "${_suite_pp[@]}")
+_SUITE_NS_RO="$(IFS=:; printf '%s' "${_suite_tool_ro[*]}")"
 export CEL_SUITE_FENCE_ALLOWED="$_SUITE_NS_ALLOW"   # for tests/suite-kernel-fence.test.sh: what a test may see of the real home
 _SUITE_NS_SWEEP="$_suite_real_home:$_suite_real_config:$_suite_real_data:$_suite_real_cache:${XDG_STATE_HOME:-$_suite_real_home/.local/state}:$_suite_real_runtime"
 export CEL_SUITE_FENCE_SWEEP="$_SUITE_NS_SWEEP" CEL_SUITE_REAL_RUNTIME="$_suite_real_runtime"
@@ -1166,7 +1208,7 @@ _suite_hosts_need_net() { # <named hosts, comma-separated> -> 0 when any resolve
 }
 _suite_ns() { # <net|keepnet> -> NSCMD, the words that run a command inside the fence
   if [ "$_suite_already_fenced" = 1 ]; then NSCMD=(); return 0; fi
-  NSCMD=(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
+  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
 }
 _suite_ns_preflight() { # the first tool that makes both fences works and is used for the whole run
   local m t out="" errs=""
