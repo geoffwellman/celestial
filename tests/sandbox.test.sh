@@ -104,9 +104,9 @@ test_sandbox_dispatch_runs_a_job_returns_files_mails_the_result_and_destroys() {
 # --detach`, and since git 2.4x that DETACHES a repack (`repack -d -l --cruft --write-midx`, geometric) even for a
 # repository of a handful of objects. It deletes the old packs while the next `git clone <path>` of the fixture repo is
 # copying them, and the clone dies on a pack that was there when it listed the folder. (Reproduced with git 2.56.1:
-# a repack loop against a clone loop gives this very message, and also "hardlink different from source".) Older git
-# (2.53, the box's: a commit runs `maintenance run --auto --quiet` without --detach; 2.39 in the sandboxes) runs no repack
-# for a repository this small, which is why it never showed here.
+# a repack loop against a clone loop gives this very message, and also "hardlink different from source".) The box's git
+# (2.53) also detaches `maintenance run --auto` after a commit or fetch, but runs no repack for a repository this
+# small; 2.39 in the sandboxes runs none either. That is why it never showed here.
 # cel sandbox collect itself only reads the repository after its fetch (git copes with a pack that moves under a
 # read), and nothing of ours clones a repository by path while collect works on it; the fixture's clones do. So the
 # fixture repos run no background maintenance: _repo says so, and this test fails if a collect against it starts any.

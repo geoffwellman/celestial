@@ -310,7 +310,8 @@ PY
 # a repository of a few objects; on CI's git 2.56 it deleted the packs of a fixture repo under the
 # `git clone <path>` another step was making of it ("failed to copy file to .../objects/pack/pack-<id>.pack: No
 # such file or directory", tests/sandbox.test.sh, b175). tests/run.sh's _suite_home gives each test a global git
-# config with maintenance.auto=false and gc.auto=0, so no fixture repo in the suite needs to say so itself.
+# config with maintenance.auto=false and gc.auto=0, so no fixture repo whose git inherits the test's environment
+# needs to say so itself (git run under `env -i` or another HOME reads another global config).
 # This proves it from outside the sandbox test: a commit and a fetch in a plain `git init` repo are traced, and
 # nothing of maintenance, repack or gc may run.
 test_j_a_fixture_repo_runs_no_background_maintenance_after_a_commit_and_a_fetch() {
