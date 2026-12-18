@@ -601,7 +601,10 @@ YAML
       end=$((SECONDS + 10))
       until [ -d "$R/steps/check.1" ] || [ "$SECONDS" -ge "$end" ]; do sleep 0.001; done
       for p in $(pgrep -f 'pipeline tick'); do
-        [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$WS" ] && kill -STOP "$p" 2>/dev/null && echo "$p" >>"$_PS_STOPPED"
+        # THE PID IS WRITTEN BEFORE THE STOP: a holder killed (the test's wall limit) between
+        # the two would leave a stopped tick no cleanup knows of. CONT on a pid that was
+        # never stopped does nothing.
+        [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$WS" ] && { echo "$p" >>"$_PS_STOPPED"; kill -STOP "$p" 2>/dev/null; }
       done
       sleep 1
       for p in $(cat "$_PS_STOPPED"); do kill -CONT "$p" 2>/dev/null; done
