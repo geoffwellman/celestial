@@ -101,11 +101,12 @@ test process, and the file-level shell that sources a test file, runs in its own
 network, mount and pid namespaces, made without privilege (`tests/run.sh --fence-ns`,
 which the runner calls; the command inside runs as your own user, not as root):
 
-- Network. The namespace has only its own loopback. The box's real loopback services
-  (the model gateway, the dashboard) do not answer, no address outside loopback is
-  routable, and a server a test starts for itself on loopback works. The runner starts
-  a listener on the box's loopback before any test (`CEL_SUITE_CANARY_PORT`) to stand in
-  for the real services: `tests/suite-kernel-fence.test.sh` shows a test is refused it.
+- Network. The namespace has only its own loopback. The box's real loopback services (the model gateway, the dashboard,
+  the pages and a2a: each port that answers on the machine, named by the runner as `CEL_SUITE_BOX_LIVE`) do not answer,
+  no address outside loopback is routable, and a server a test starts for itself on loopback works. The runner starts a
+  listener on the box's loopback before any test (`CEL_SUITE_CANARY_PORT`) to stand in for the real services, and probes
+  1.1.1.1:443 from outside (`CEL_SUITE_PUBLIC_LIVE`), the address the fence tests refuse from inside:
+  `tests/suite-kernel-fence.test.sh` shows a test is refused them.
 - Home and sockets. In the mount namespace the owner's real home, the real XDG folders and
   the box's real runtime folder (`/run/user/<uid>`, where rex, dbus and agent sockets are
   reached by path, which a network namespace does not confine) are covered whole by an empty
@@ -123,18 +124,21 @@ which the runner calls; the command inside runs as your own user, not as root):
   says so in a `# docker: <reason>` line and keeps the socket for its own tests (`tests/sandbox-docker.test.sh`
   and `tests/sandbox-image.test.sh`). Their image builds pull base images, which the fence's proxy refuses, so
   CI builds the image in a step before the suite (`tests/lib/sandbox-image.sh`).
-- The repo's worktree records. Every other checkout's folder is hidden, so `git worktree prune` inside a test would
-  see them all as gone and drop their records from the real repo. So the checkout's git common folder's `worktrees/`
-  is READ ONLY inside a test, and only this checkout's own record stays writable (git keeps its index and HEAD
-  there); with bubblewrap and with `unshare` alike. A test therefore cannot `git worktree add` against the real
-  repo, which none needs: tests make worktrees of their own fixture repos.
+- The repo's git folder. Every checkout works from the real repo's git folder, which no test may change. So inside a test
+  the checkout's whole git common folder (refs, objects, config, hooks, packed-refs, worktrees) is READ ONLY, and only this
+  checkout's own record stays writable (the folder git keeps its index and HEAD in, under the common folder's `worktrees/`).
+  A test cannot delete a branch, write a config or add an object to the real repo, nor run `git worktree prune` against it.
+  Tests make their own fixture repos, which nothing covers. A main checkout (a plain clone) is its own record, so nothing is
+  covered there: run from a main checkout whose repo has linked worktrees, the runner says so in one line ("this checkout's
+  git folder is not protected; run from a worktree"). cel runs the suite from linked worktrees only - CI's shards, reviewer,
+  lane and builder checkouts - so the fence tests check that layout live there.
 - Processes. A new pid namespace with its own `/proc`, so `/proc/<pid>/root` of a
   process outside, which still sees the real home, is not there. A process a test
   leaves running ends with the test.
 
-A test that opts in to a host that resolves beyond loopback (below) keeps the box's
-network for that one test; its mount and pid namespaces still apply. Every other test,
-including one that opts in to a loopback address, has no route out.
+A test that opts in to a host that resolves beyond loopback (below) gets a network namespace of its own, whose only way out
+is the runner's proxy; its mount and pid namespaces still apply. Every other test, including one that opts in to a loopback
+address, has no route out. A passing test's `note: ` lines are shown under its name, so a run's log says what it checked.
 
 What is not fenced: `cargo test --locked` and the dependency fence (the Rust half of the gate) are not test files. An
 unsharded run starts them as its own child in the box's build slot, with the real home, network and suite grant. A
@@ -196,18 +200,23 @@ names no host; `grep -rn '^# network:' tests/` lists them. The named hosts must 
 before the test starts: a name that does not fails that test, with the name in its
 output, and the test does not run.
 
-The test keeps the proxy fence, with its named hosts added to NO_PROXY, exactly by name
-(node matches exact hosts only). Clients that honour the proxy variables reach those
-hosts directly and no others: every other host still goes to the dead proxy. The test
-reads its named hosts from `CEL_SUITE_OPTIN_HOSTS`. A client that ignores the variables
-is unfenced for an opted-in test that keeps the box's network. A named host's address can change
-between the resolve and the connect, which is a limit of a name, not of the fence.
+A test that names a host beyond loopback is fenced in a namespace of its own. The runner starts a proxy for that one test,
+outside every namespace (`tests/lib/fence-proxy.py egress`), on a socket in its run directory; the fence bridges the test's
+loopback to that socket (`_FENCE_CMD_WRAP`), and the proxy variables point at the bridge. The proxy serves CONNECT to the
+named hosts and nothing else: it resolves a named host itself and refuses one that resolves beyond the global internet
+(loopback, the tailnet, private addresses) with 403, refuses every other name with 403 and a request that is not a CONNECT
+with 405. So a test reaches its named hosts through the proxy and nothing else: a raw socket is refused by the kernel, to
+the named host's address too, and a client that ignores the proxy variables is refused. A named host that does not answer
+from outside the namespace fails the test ("unreachable outside too"); a name that does not resolve fails it before it
+starts. The test reads its named hosts from `CEL_SUITE_OPTIN_HOSTS` and the proxy's decisions from `CEL_SUITE_PROXY_LOG`. A
+named host's address can change between the proxy's connect and the test's, which is a limit of a name, not of the fence.
 
-One test opts in: vendored-skills.test.sh's
-test_modern_web_guidance_answers_from_the_installed_cli, which names registry.npmjs.org,
-the only host `tools/skills/vendor.py fetch` downloads from (npm tarballs).
-tests/suite-isolation.test.sh proves the opt-in (test_g): the named host is reached
-directly, and an unnamed one goes to the proxy and is not reached.
+One test opts in: vendored-skills.test.sh's test_modern_web_guidance_answers_from_the_installed_cli, which names
+registry.npmjs.org, the only host `tools/skills/vendor.py fetch` downloads from (npm tarballs).
+tests/suite-kernel-fence.test.sh's test_a2e names the same host and proves the fence around it: the named host is reached
+through the proxy, and the box's loopback services, a raw socket to the named host and another host through the proxy are
+refused. tests/suite-isolation.test.sh proves the loopback opt-in (test_g): the named host is reached directly, and an
+unnamed one goes to the proxy and is not reached.
 
 ## Changes
 

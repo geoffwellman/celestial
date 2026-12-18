@@ -179,11 +179,18 @@ jobs:
           git config --global user.name 'Example Test Author'
           git config --global user.email 'tests@example.invalid'
           git config --global init.defaultBranch main
+      # THE SHARD RUNS FROM A LINKED WORKTREE OF ITS CHECKOUT, as the box's runs do: the checkout's git folder is then the real
+      # repo's (refs, objects, config, records), read only inside a test, so the fence tests check that layout live here.
+      # A plain clone is its own record, and its tests say so. Every step after this one runs from the worktree, so what
+      # it prebuilds under the checkout (the gc parity base's runtime, under rust/target) is where the tests look for it.
+      - name: Lay the shard's checkout out as a linked worktree
+        run: git worktree add --detach "$RUNNER_TEMP/celestial-layout" HEAD
       # tests/qa-record.test.sh drives a headless Chrome and needs ffmpeg and ffprobe; under CI a missing one fails that
       # test rather than skipping it. Only the shard that holds the file installs them: ffmpeg from apt, Chrome at the
       # pinned build from @puppeteer/browsers (the build the box's own browser tests use), handed to the tests as
       # CEL_TEST_CHROME (tools/qa-record/chrome.mjs findChrome).
       - name: Install the QA recorder's tools (when this shard runs qa-record.test.sh)
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: |
           if ! bash tests/run.sh --shard "$PART" --list | grep -qx 'qa-record.test.sh'; then
             echo "no qa-record test in shard $PART"
@@ -197,6 +204,7 @@ jobs:
           ffprobe -version | head -1
           "$chrome" --version
       - name: Install the pinned Rust toolchain (rust/rust-toolchain.toml)
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: |
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
@@ -205,6 +213,7 @@ jobs:
       # runtime, below, and any test that builds): fetched here, outside the
       # 120 s test limit, as the unsharded suite's cargo test used to leave them.
       - name: Fetch the crates
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: cargo fetch --locked --manifest-path rust/Cargo.toml
       - name: Fetch the runtime built for this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -215,6 +224,7 @@ jobs:
       # when `current` names this very commit, as `cel update` leaves it - and
       # still checks that the binary says it is this commit.
       - name: Install it as this commit's runtime
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: |
           bin="${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin"
           head="$(git rev-parse HEAD)"
@@ -227,6 +237,7 @@ jobs:
       # a shard holding one builds it - one that uses that file directly or
       # through any helper under tests/ that does (tests/run.sh --using).
       - name: Prebuild the sandbox image (when this shard uses it)
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: |
           users="$(bash tests/run.sh --shard "$PART" --list --using tests/lib/sandbox-image.sh)"
           if [ -n "$users" ]; then
@@ -240,6 +251,7 @@ jobs:
       # the shard that holds a test using it (tests/lib/gc-parity-base.sh;
       # the tests reuse it, and still build it themselves when it is absent).
       - name: Prebuild the gc parity base's runtime (when this shard uses it)
+        working-directory: ${{ runner.temp }}/celestial-layout
         run: |
           users="$(bash tests/run.sh --shard "$PART" --list --using tests/lib/gc-parity-base.sh)"
           if [ -n "$users" ]; then
@@ -258,6 +270,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Run regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
+        working-directory: ${{ runner.temp }}/celestial-layout
         env:
           CEL_TEST_TIMES: ${{ runner.temp }}/test-times
         run: bash tests/run.sh --shard "$PART"

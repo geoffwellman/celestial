@@ -1,15 +1,17 @@
-# shellcheck shell=bash
-# THE KERNEL FENCE AND THE SUITE'S TOKEN (b106), READ BACK FROM INSIDE A TEST.
+# THE KERNEL FENCE AND THE SUITE'S TOKEN, READ BACK FROM INSIDE A TEST.
 #
 # a1  A suite proves it runs under tests/run.sh by a token the runner hands it
 #     (CEL_SUITE_GRANT), not by who its ancestors are.
-# a2  The box's own loopback services cannot be reached from a test; a server the
-#     test starts for itself on loopback can. The runner starts a listener on the
-#     box's loopback before any test (CEL_SUITE_CANARY_PORT) to stand in for the
-#     real gateway and dashboard.
-# a2b A connection to an address outside loopback is refused by the kernel, for a
-#     raw socket and for a client that ignores the proxy variables.
+# a2  The box's own loopback services cannot be reached from a test: the runner's canary, and each real port that
+#     answers on this machine (CEL_SUITE_BOX_LIVE: the gateway, the dashboard, the pages, a2a). A server the test
+#     starts for itself on loopback can be reached.
+# a2b A connection to an address outside loopback is refused by the kernel, for a raw socket and for a client that
+#     ignores the proxy variables. The address (1.1.1.1:443) must answer from outside the fence first.
+# a2e A test that names a host beyond loopback reaches that host through the runner's proxy and nothing else: the box's
+#     loopback services, a raw socket to the named host, and another host through the proxy are all refused.
+# a2g The proxy serves only the names it was given, and refuses a name that resolves beyond the global internet.
 # a3  The owner's real home and its login folders cannot be read by any path.
+# a16 The real repo's git folder is read-only inside a test, except this checkout's own record.
 #
 # Nothing here reads the contents of any credential file.
 
@@ -91,9 +93,16 @@ except OSError as e:
 test_a2_the_box_loopback_services_are_out_of_reach_and_the_tests_own_server_is_not() {
   _kf_on || return 1
   [ -n "${CEL_SUITE_CANARY_PORT:-}" ] || { echo "the runner started no listener on the box's loopback"; return 1; }
-  local own
+  local own p live=0
   # the box's loopback listener, started by the runner outside every test's namespace
   case "$(_kf_try 127.0.0.1 "$CEL_SUITE_CANARY_PORT")" in refused:*) ;; *) echo "the box's loopback listener answered a test"; return 1 ;; esac
+  # the box's own services that answer on this machine (named by the runner: none on a machine that has none)
+  for p in ${CEL_SUITE_BOX_LIVE:-}; do
+    live=$((live + 1))
+    case "$(_kf_try 127.0.0.1 "$p")" in refused:*) ;; *) echo "the box's port $p answered a test"; return 1 ;; esac
+  done
+  if [ "$live" -gt 0 ]; then echo "note: refused inside the fence: the canary and the box's ports $CEL_SUITE_BOX_LIVE"
+  else echo "note: refused inside the fence: the canary (no box port answers on this machine, so none to refuse)"; fi
   # a server this test starts for itself
   own="$(python3 -c "
 import socket, threading
@@ -108,25 +117,28 @@ except OSError as e:
   assert_eq "$own" reached
 }
 
-# (a2b) A raw socket, and a client that ignores the proxy variables, are refused by the
-# kernel: there is no route, so it is immediate, not a timeout.
+# (a2b) A raw socket, and a client that ignores the proxy variables, are refused by the kernel: there is no route, so it is
+# immediate, not a timeout. The address answers from outside the fence first: the runner probes 1.1.1.1:443 before any test
+# (CEL_SUITE_PUBLIC_LIVE). An address that does not answer outside fails the test, saying so, rather than passing.
 test_a2b_a_connection_outside_loopback_is_refused_by_the_kernel() {
   _kf_on || return 1
-  local out
-  local t0 t1
+  [ "${CEL_SUITE_PUBLIC_LIVE+set}" = set ] || { echo "the runner did not probe 1.1.1.1:443 from outside the fence (CEL_SUITE_PUBLIC_LIVE is unset)"; return 1; }
+  [ -n "$CEL_SUITE_PUBLIC_LIVE" ] || { echo "1.1.1.1:443 is unreachable outside the fence too (the runner's probe): nothing shows it refused"; return 1; }
+  local out t0 t1
   t0="$(date +%s%N)"
-  out="$(_kf_try 93.184.216.34 80)" || true
+  out="$(_kf_try 1.1.1.1 443)" || true
   t1="$(date +%s%N)"
   # the kernel refuses at once; which errno depends on the tool that made the namespace
-  case "$out" in refused:101|refused:113|refused:111) ;; *) echo "a raw socket to a public address: $out (wanted an immediate refusal)"; return 1 ;; esac
+  case "$out" in refused:101|refused:113|refused:111) ;; *) echo "a raw socket to 1.1.1.1:443: $out (wanted an immediate refusal)"; return 1 ;; esac
   [ $(( (t1 - t0) / 1000000 )) -lt 1500 ] || { echo "the refusal took $(( (t1 - t0) / 1000000 )) ms: a timeout, not the kernel"; return 1; }
   t0="$(date +%s%N)"
   if out="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NODE_USE_ENV_PROXY NO_PROXY='*' \
-    curl -sS --noproxy '*' --max-time 5 -o /dev/null http://93.184.216.34/ 2>&1)"; then
-    echo "a client that ignores the proxy variables reached a public address"; return 1
+    curl -sS --noproxy '*' --max-time 5 -o /dev/null https://1.1.1.1/ 2>&1)"; then
+    echo "a client that ignores the proxy variables reached 1.1.1.1"; return 1
   fi
   t1="$(date +%s%N)"
   [ $(( (t1 - t0) / 1000000 )) -lt 1500 ] || { echo "curl failed after $(( (t1 - t0) / 1000000 )) ms (a timeout, not the kernel): $out"; return 1; }
+  echo "note: 1.1.1.1:443 answers from outside the fence (the runner's probe) and is refused inside: a raw socket and a client that ignores the proxy"
 }
 
 # (a3) The real home and its login folders hold nothing a test can read.
@@ -207,9 +219,9 @@ test_a5_bubblewrap_is_asked_for_the_network_and_the_home_covers() {
   assert_contains "$out" "--tmpfs $T/home" && assert_contains "$out" "--bind $T/home/ws/repo $T/home/ws/repo" \
     || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
   case "$out" in *"--tmpfs $T/home/.ssh"*|*"--ro-bind /dev/null $T/home"*) echo "the home was covered entry by entry: $out"; rm -rf "$T"; return 1 ;; esac
-  # keepnet leaves the network alone
+  # keepnet has a namespace of its own too: its way out is the runner's proxy (_FENCE_CMD_WRAP), never the box's network
   PATH="$T/bin:$PATH" _CEL_FENCE_TOOL=bwrap /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns keepnet "" "" -- /bin/true
-  case "$(cat "$T/args")" in *--unshare-net*) echo "keepnet unshared the network"; rm -rf "$T"; return 1 ;; esac
+  assert_contains "$(cat "$T/args")" "--unshare-net" || { echo "keepnet shares the box's network: $(cat "$T/args")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -537,11 +549,10 @@ test_a13_a_kept_tool_install_is_bound_read_only_in_the_plan() {
     || { echo "the tool install is not bound read-only alone:"; printf '%s\n' "$out"; return 1; }
 }
 
-# THE REPO'S RECORDS ARE READ-ONLY INSIDE A TEST: the plan binds the checkout's common dir's worktrees/ read-only, and the
-# checkout's own record writable again (cover_records in tests/run.sh). Asked of a scratch repo with a linked worktree, as
-# the checkout under test, so it holds on any checkout (CI's is a plain clone, which has no records to keep); and a plain
-# clone's plan, which has none, binds nothing for them. Read from the plan's own arguments: nothing is changed.
-test_a14_the_repos_records_are_bound_read_only_and_this_checkouts_own_writable() {
+# (a14) THE REPO'S GIT FOLDER IS PLANNED READ-ONLY, AND THIS CHECKOUT'S OWN RECORD WRITABLE (cover_records in tests/run.sh).
+# Asked of a scratch repo with a linked worktree as the checkout under test, so it holds on any machine, CI's included
+# (a plain clone has no other record, and its plan binds none). Read from the plan's own arguments: nothing is changed.
+test_a14_the_repos_git_folder_is_bound_read_only_and_this_checkouts_own_record_writable() {
   local T common own out
   T="$(mktemp -d)" || return 1
   T="$(realpath -- "$T")"
@@ -551,27 +562,31 @@ test_a14_the_repos_records_are_bound_read_only_and_this_checkouts_own_writable()
   common="$T/repo/.git" own="$T/repo/.git/worktrees/wt"
   [ -d "$own" ] || { echo "no record made for the scratch worktree"; rm -rf "$T"; return 1; }
   out="$(CEL_ROOT="$T/wt" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
-  awk -v w="$common/worktrees" 'p2 == "--ro-bind" && p1 == w && $0 == w { ro = 1 } { p2 = p1; p1 = $0 } END { exit !ro }' <<<"$out" \
-    || { echo "the records directory is not bound read-only:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
+  awk -v c="$common" 'p2 == "--ro-bind" && p1 == c && $0 == c { ro = 1 } { p2 = p1; p1 = $0 } END { exit !ro }' <<<"$out" \
+    || { echo "the git folder is not bound read-only:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
   awk -v o="$own" 'p2 == "--bind" && p1 == o && $0 == o { rw = 1 } { p2 = p1; p1 = $0 } END { exit !rw }' <<<"$out" \
     || { echo "the checkout's own record is not bound writable:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
-  # a repo with no linked worktree (a plain clone) has no records: its plan binds none, and the plan is still made
+  awk -v c="$common" 'p2 == "--bind" && p1 == c && $0 == c { rw = 1 } { p2 = p1; p1 = $0 } END { exit !rw }' <<<"$out" \
+    && { echo "the git folder is bound writable too:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
+  echo "note: planned for a scratch linked checkout of $common: the git folder read only, its own record $own writable"
+  # a plain clone: its git folder is its own record, and its plan names no record of another checkout
   git init -q -b main "$T/plain" || { rm -rf "$T"; return 1; }
   out="$(CEL_ROOT="$T/plain" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
-  case "$out" in *"$T/plain/.git/worktrees"*) echo "a plain clone's plan names records it does not have:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1 ;; esac
+  case "$out" in *"$T/plain/.git"*) echo "a plain clone's plan names its git folder:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1 ;; esac
   assert_contains "$out" "--tmpfs" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# THE REAL REPO'S RECORDS CANNOT BE CHANGED FROM INSIDE A TEST. Under the fence every other checkout's folder is hidden, so a
-# `git worktree prune` here would deregister them all if the records directory were writable. This never runs a prune
-# against the real repo (on a box whose protection broke, that would destroy the live records it means to keep): it shows
-# that the directory and another checkout's record refuse a write, which is what makes such a prune harmless.
+# (a15) THE REAL REPO'S WORKTREE RECORDS REFUSE A WRITE INSIDE A TEST, AND THIS CHECKOUT'S OWN RECORD DOES NOT. Under the
+# fence every other checkout's folder is hidden, so a `git worktree prune` here would deregister them all if the records directory
+# were writable. This never runs a prune (on a box whose protection broke, that would destroy the live records): it shows that the
+# directory and another checkout's record refuse a write. It runs on a linked checkout (the box's, and CI's, since ci.yml runs the
+# shards from one); a plain clone has no records to probe, and says so.
 test_a15_the_real_repos_worktree_records_refuse_a_write_inside_a_test() {
   local common own d
   common="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir)")" || return 1
   own="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir)")" || return 1
-  [ -d "$common/worktrees" ] || return 0
+  [ -d "$common/worktrees" ] || { echo "note: plain clone: no worktree records to probe here (CI runs the shards from a linked checkout)"; return 0; }
   if touch "$common/worktrees/fence-probe" 2>/dev/null; then
     rm -f "$common/worktrees/fence-probe"; echo "the real repo's records directory is writable inside a test"; return 1
   fi
@@ -586,4 +601,139 @@ test_a15_the_real_repos_worktree_records_refuse_a_write_inside_a_test() {
   case "$own" in "$common/worktrees"/*)
     touch "$own/fence-probe" && rm -f "$own/fence-probe" || { echo "this checkout's own record is not writable"; return 1; } ;;
   esac
+  echo "note: layout checked: linked checkout $CEL_ROOT of the real repo $common (records read only, own record $own writable)"
+}
+
+# (a16) THE REAL REPO'S GIT FOLDER CANNOT BE CHANGED FROM INSIDE A TEST. A branch delete (a write in refs/heads), an object write
+# (objects/), a hook write and a config write against the real repo are refused, and this checkout's own record stays writable.
+# The probes write nothing git reads (a dot-named file, or an append of nothing to config), and remove what they made, so a run
+# whose protection broke changes the repo by nothing. Red on a runner that binds only the records directory read only (main).
+# On a plain clone the git folder is the checkout's own record, so there is nothing of the real repo to probe there: test_a14
+# checks the layout on any machine, and CI runs the shards from a linked checkout (ci.yml), where this test checks the real one.
+test_a16_the_real_repos_git_folder_refuses_a_branch_delete_an_object_write_and_a_config_write() {
+  _kf_on || return 1
+  local common own d
+  common="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir)")" || return 1
+  own="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir)")" || return 1
+  if [ "$own" = "$common" ]; then
+    echo "note: plain clone: its git folder is its own record, so nothing of another checkout to probe here (CI runs the shards from a linked checkout)"
+    return 0
+  fi
+  for d in "$common" "$common/refs/heads" "$common/objects" "$common/hooks"; do
+    [ -d "$d" ] || { echo "$d is missing: nothing to probe there"; return 1; }
+    if ( : > "$d/.fence-probe" ) 2>/dev/null; then
+      rm -f -- "$d/.fence-probe"; echo "the real repo accepted a write in $d inside a test"; return 1
+    fi
+  done
+  [ -f "$common/config" ] || { echo "the real repo has no config to probe"; return 1; }
+  if ( : >> "$common/config" ) 2>/dev/null; then echo "the real repo's config accepted a write inside a test"; return 1; fi
+  ( : > "$own/.fence-probe" && rm -f -- "$own/.fence-probe" ) 2>/dev/null || { echo "this checkout's own record is not writable"; return 1; }
+  echo "note: layout checked: linked checkout $CEL_ROOT of the real repo's git folder $common (read only, except its own record $own)"
+}
+
+# (a2e) AN OPTED-IN TEST REACHES ITS NAMED HOST AND NOTHING ELSE. Its named host is registry.npmjs.org, the host
+# tools/skills/vendor.py fetches from. Through the runner's proxy the host answers (a TLS handshake completes), and
+# the proxy's log names the address it reached outside this namespace. From here a raw socket to that address, to
+# another public address, to the box's loopback services and to the runner's canary is refused by the kernel; a client
+# that ignores the proxy variables is refused; and another host, or a loopback name, through the proxy is refused (403).
+# Red on a runner that gives an opted-in test the box's own network (main).
+_kf_via_proxy() { # <host> <port> -> "tls ok <version>" when the proxy tunnels to the host and TLS completes; else "tunnel refused: ..."
+  python3 -c '
+import http.client, os, ssl, sys
+px = os.environ["HTTPS_PROXY"].split("//", 1)[1]
+phost, pport = px.rsplit(":", 1)
+c = http.client.HTTPConnection(phost, int(pport), timeout=20)
+c.set_tunnel(sys.argv[1], int(sys.argv[2]))
+try:
+    c.connect()
+except OSError as e:
+    print("tunnel refused: %s" % e); sys.exit(0)
+s = ssl.create_default_context().wrap_socket(c.sock, server_hostname=sys.argv[1])
+print("tls ok %s" % s.version()); s.close()
+' "$1" "$2"
+}
+# network: test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else registry.npmjs.org the named host, reached through the proxy only
+test_a2e_an_opted_in_test_reaches_its_named_host_and_nothing_else() {
+  _kf_on || return 1
+  local out ip p
+  [ -n "${HTTPS_PROXY:-}" ] && [ -n "${CEL_SUITE_PROXY_LOG:-}" ] || { echo "the runner gave this test no proxy (HTTPS_PROXY, CEL_SUITE_PROXY_LOG)"; return 1; }
+  # 1. the named host answers through the proxy: the tunnel is made and a TLS handshake with the host completes
+  out="$(_kf_via_proxy registry.npmjs.org 443 2>&1)"
+  case "$out" in "tls ok"*) ;; *) echo "registry.npmjs.org is unreachable outside the fence too (the proxy could not connect): $out"; return 1 ;; esac
+  # 2. the proxy's log names the address it reached, from outside this namespace
+  ip="$(awk '$1 == "ok" && $2 == "registry.npmjs.org:443" { print $3; exit }' "$CEL_SUITE_PROXY_LOG" 2>/dev/null)"
+  [ -n "$ip" ] || { echo "the proxy's log names no address for registry.npmjs.org:"; cat "$CEL_SUITE_PROXY_LOG" 2>/dev/null; return 1; }
+  # 3. raw sockets are refused: to that address, to another public address, and to the box's loopback services
+  case "$(_kf_try "$ip" 443)" in refused:*) ;; *) echo "a raw socket to the named host's address $ip was not refused"; return 1 ;; esac
+  case "$(_kf_try 1.1.1.1 443)" in refused:*) ;; *) echo "a raw socket to 1.1.1.1 was not refused"; return 1 ;; esac
+  case "$(_kf_try 127.0.0.1 "$CEL_SUITE_CANARY_PORT")" in refused:*) ;; *) echo "the box's loopback listener answered an opted-in test"; return 1 ;; esac
+  for p in ${CEL_SUITE_BOX_LIVE:-}; do
+    case "$(_kf_try 127.0.0.1 "$p")" in refused:*) ;; *) echo "the box's port $p answered an opted-in test"; return 1 ;; esac
+  done
+  # 4. a client that ignores the proxy variables, asked for the named host at its own address, is refused
+  if curl -sS --noproxy '*' --max-time 5 --resolve "registry.npmjs.org:443:$ip" -o /dev/null https://registry.npmjs.org/ 2>/dev/null; then
+    echo "a client that ignores the proxy variables reached the named host directly"; return 1
+  fi
+  # 5. another host through the proxy is refused, and so is a loopback name
+  out="$(_kf_via_proxy example.org 443)"
+  case "$out" in *"tunnel refused"*403*) ;; *) echo "the proxy did not refuse example.org: $out"; return 1 ;; esac
+  out="$(_kf_via_proxy 127.0.0.1 "$CEL_SUITE_CANARY_PORT")"
+  case "$out" in *"tunnel refused"*403*) ;; *) echo "the proxy did not refuse the loopback listener: $out"; return 1 ;; esac
+  if [ -n "${CEL_SUITE_BOX_LIVE:-}" ]; then echo "note: named host reached through the proxy at $ip; refused inside: the canary and the box's ports $CEL_SUITE_BOX_LIVE, 1.1.1.1, the named host's address"
+  else echo "note: named host reached through the proxy at $ip; refused inside: the canary, 1.1.1.1 and the named host's address (no box port answers on this machine)"; fi
+}
+
+# (a2g) THE PROXY SERVES ONLY THE NAMES IT WAS GIVEN. Run here (as the runner runs it, outside any test's namespace), it refuses a
+# CONNECT to a name it was not given (403), to a name it was given that resolves to loopback (403), refuses a request that is not a
+# CONNECT (405), and answers a name it was given that does not resolve (502). Every refusal is decided before a connection is made.
+_kf_px_ask() { # <socket> <request line> -> the status line the proxy answers
+  python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(20); s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\r\n\r\n").encode())
+print(s.recv(200).decode("latin-1").split("\r\n", 1)[0])
+' "$1" "$2"
+}
+test_a2g_the_egress_proxy_serves_only_the_names_it_was_given() {
+  _kf_on || return 1
+  local T s pid out
+  T="$(mktemp -d "$TMPDIR/kf-px.XXXXXX")" || return 1
+  s="$T/px.sock"
+  python3 "$CEL_ROOT/tests/lib/fence-proxy.py" egress "$s" "localhost,nothing.invalid" > "$T/err" 2>&1 & pid=$!
+  for _ in $(seq 1 100); do [ -S "$s" ] && break; sleep 0.05; done
+  [ -S "$s" ] || { echo "the proxy did not start: $(cat "$T/err")"; kill "$pid" 2>/dev/null; rm -rf "$T"; return 1; }
+  out="$(_kf_px_ask "$s" "CONNECT example.org:443 HTTP/1.1")"
+  [ "$out" = "HTTP/1.1 403 Forbidden" ] || { echo "a name it was not given: $out"; kill "$pid"; rm -rf "$T"; return 1; }
+  out="$(_kf_px_ask "$s" "CONNECT localhost:9 HTTP/1.1")"
+  [ "$out" = "HTTP/1.1 403 Forbidden" ] || { echo "a named name that resolves to loopback: $out"; kill "$pid"; rm -rf "$T"; return 1; }
+  out="$(_kf_px_ask "$s" "CONNECT nothing.invalid:443 HTTP/1.1")"
+  [ "$out" = "HTTP/1.1 502 Bad Gateway" ] || { echo "a named name that does not resolve: $out"; kill "$pid"; rm -rf "$T"; return 1; }
+  out="$(_kf_px_ask "$s" "GET http://localhost:9/ HTTP/1.1")"
+  [ "$out" = "HTTP/1.1 405 Method Not Allowed" ] || { echo "a request that is not a CONNECT: $out"; kill "$pid"; rm -rf "$T"; return 1; }
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  rm -rf "$T"
+}
+
+# A RUN FROM A MAIN CHECKOUT IS NEVER SILENT ABOUT ITS GIT FOLDER. A main checkout's git folder is its own record, so the
+# fence cannot keep it read only; when the repo has linked worktrees the runner says so in one line. From a linked worktree,
+# or from a repo with none, it says nothing. Asked of scratch repos holding this runner: nothing of the real repo is touched.
+test_a17_a_run_from_a_main_checkout_with_worktrees_says_its_git_folder_is_not_protected() {
+  local T r out
+  T="$(mktemp -d)" || return 1
+  for r in plain main; do
+    mkdir -p "$T/$r/tests" && cp -r "$CEL_ROOT/tests/run.sh" "$CEL_ROOT/tests/lib" "$T/$r/tests/" \
+      && printf 'test_nothing() { :; }\n' > "$T/$r/tests/a.test.sh" \
+      && git -C "$T/$r" init -q -b main && git -C "$T/$r" add -A \
+      && git -C "$T/$r" -c user.email=t@t -c user.name=t commit -q -m x || { rm -rf "$T"; return 1; }
+  done
+  git -C "$T/main" worktree add -q "$T/wt" -b wt || { rm -rf "$T"; return 1; }
+  for r in main wt plain; do
+    out="$(/bin/bash "$T/$r/tests/run.sh" --no-lock a.test.sh 2>&1 | head -n 5)"
+    case "$r:$out" in
+      main:*"this checkout's git folder is not protected; run from a worktree"*) ;;
+      main:*) echo "a run from a main checkout with worktrees said nothing: $out"; rm -rf "$T"; return 1 ;;
+      *:*"git folder is not protected"*) echo "a run from $r named a git folder it has not: $out"; rm -rf "$T"; return 1 ;;
+    esac
+  done
+  rm -rf "$T"
 }
