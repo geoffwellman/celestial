@@ -390,3 +390,19 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + '/rex/server.sock')" "$T
   rm -rf "$T"
   assert_contains "$out" "--tmpfs" || { printf '%s\n' "$out"; return 1; }
 }
+
+# A path on the allowed list more than once (a tool linked from several PATH folders
+# names its install once per link) is ONE path and is covered once. An unshare fence stashed each
+# kept path and moved it back, and a second copy of a file truncated the owner's file through the
+# first copy's mount. The plan is where the covers are decided, for both tools.
+test_a11_a_path_allowed_more_than_once_is_covered_once() {
+  _kf_on || return 1
+  local T out f
+  T="$(mktemp -d "$TMPDIR/kf-twice.XXXXXX")"
+  mkdir -p "$T/home/.local/share/tool/versions"
+  f="$T/home/.local/share/tool/versions/1.0"
+  printf 'owner-bytes\n' > "$f"; chmod +x "$f"
+  out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "$f:$f:$f" "$T/home" -- 2>&1)" || true
+  rm -rf "$T"
+  assert_eq "$(grep -c -- '^--bind$' <<<"$out")" 1 || { printf '%s\n' "$out"; return 1; }
+}

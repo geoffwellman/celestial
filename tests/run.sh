@@ -144,7 +144,8 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     for a in "${keep[@]}"; do
       i=$((i + 1))
       mkdir -p "$(dirname "$a")"
-      if [ -d "$stash/$i" ]; then mkdir "$a"; else : > "$a"; fi
+      # never over a path that exists: `: >` on a file a first copy already mounts truncates the owner's file
+      if [ -d "$stash/$i" ]; then mkdir -p "$a"; else [ -e "$a" ] || : > "$a"; fi
       mount -n --move "$stash/$i" "$a" 2>/dev/null || fail "cannot keep $a"
       rmdir "$stash/$i" 2>/dev/null || rm -f "$stash/$i"
     done
@@ -163,6 +164,13 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
       r="$(realpath -m -- "$p")"
       [ "$r" = "${p%/}" ] || allowed+=("$r")
     done
+    # a path named twice (a tool linked from several PATH folders is named once per link) is one
+    # path, kept once: two mounts on one file is how the unshare cover emptied the owner's file
+    local -A kept=()
+    local -a once=()
+    local q
+    for q in "${allowed[@]}"; do [ -n "${kept[$q]:-}" ] || { kept[$q]=1; once+=("$q"); }; done
+    allowed=("${once[@]}")
     IFS=: read -r -a _s <<< "$sweep"
     for d in "${_s[@]}"; do
       [ -n "$d" ] && [[ "$d" == /* ]] && [ -d "$d" ] || continue
