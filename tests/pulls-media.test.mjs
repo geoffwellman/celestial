@@ -216,7 +216,10 @@ test('a shots folder that is linked is neither listed on a card nor served; a li
   const s = await serve(m.media); t.after(s.close);
   const feed = await m.feed([f.workspace]);
   const linked = feed.prs.find((p) => p.title === 'Linked');
-  assert.deepEqual(linked.visuals.map((v) => v.name), ['qa.png'], 'the linked folder lists nothing; only the PR\'s own QA shot lists');
+  const linkedNames = linked.visuals.map((v) => v.name);
+  assert.ok(linkedNames.includes('qa.png'), 'the PR\'s own QA shot lists');
+  assert.ok(!linkedNames.includes('secret.png') && !linkedNames.includes('link.png'), 'the linked folder lists nothing');
+  assert.ok(linkedNames.includes('shot.png'), 'the picture its diffmedia record names at the head lists, with no call at that head');
   const real = feed.prs.find((p) => p.title === 'Real');
   assert.equal(real.visuals.some((v) => v.name === 'link.png'), false, 'a linked file in a real folder is not listed');
   assert.ok(real.visuals.some((v) => v.name === 'before.png'));
