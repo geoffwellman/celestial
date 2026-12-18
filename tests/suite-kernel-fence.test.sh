@@ -537,22 +537,30 @@ test_a13_a_kept_tool_install_is_bound_read_only_in_the_plan() {
     || { echo "the tool install is not bound read-only alone:"; printf '%s\n' "$out"; return 1; }
 }
 
-# THE REAL REPO'S RECORDS ARE READ-ONLY INSIDE A TEST: the plan binds the common dir's worktrees/ read-only, and this checkout's
-# own record writable again (cover_records in tests/run.sh). Read from the plan's own arguments, nothing is changed.
-test_a14_the_real_repos_records_are_bound_read_only_and_this_checkouts_own_writable() {
+# THE REPO'S RECORDS ARE READ-ONLY INSIDE A TEST: the plan binds the checkout's common dir's worktrees/ read-only, and the
+# checkout's own record writable again (cover_records in tests/run.sh). Asked of a scratch repo with a linked worktree, as
+# the checkout under test, so it holds on any checkout (CI's is a plain clone, which has no records to keep); and a plain
+# clone's plan, which has none, binds nothing for them. Read from the plan's own arguments: nothing is changed.
+test_a14_the_repos_records_are_bound_read_only_and_this_checkouts_own_writable() {
   local T common own out
   T="$(mktemp -d)" || return 1
-  common="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir)")" || { rm -rf "$T"; return 1; }
-  own="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir)")" || { rm -rf "$T"; return 1; }
+  T="$(realpath -- "$T")"
   mkdir -p "$T/home"
-  out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
-  rm -rf "$T"
+  git init -q -b main "$T/repo" && git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m x \
+    && git -C "$T/repo" worktree add -q "$T/wt" -b wt || { rm -rf "$T"; return 1; }
+  common="$T/repo/.git" own="$T/repo/.git/worktrees/wt"
+  [ -d "$own" ] || { echo "no record made for the scratch worktree"; rm -rf "$T"; return 1; }
+  out="$(CEL_ROOT="$T/wt" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
   awk -v w="$common/worktrees" 'p2 == "--ro-bind" && p1 == w && $0 == w { ro = 1 } { p2 = p1; p1 = $0 } END { exit !ro }' <<<"$out" \
-    || { echo "the records directory is not bound read-only:"; printf '%s\n' "$out" | head -n 20; return 1; }
-  case "$own" in "$common/worktrees"/*)
-    awk -v o="$own" 'p2 == "--bind" && p1 == o && $0 == o { rw = 1 } { p2 = p1; p1 = $0 } END { exit !rw }' <<<"$out" \
-      || { echo "this checkout's own record is not bound writable"; return 1; } ;;
-  esac
+    || { echo "the records directory is not bound read-only:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
+  awk -v o="$own" 'p2 == "--bind" && p1 == o && $0 == o { rw = 1 } { p2 = p1; p1 = $0 } END { exit !rw }' <<<"$out" \
+    || { echo "the checkout's own record is not bound writable:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1; }
+  # a repo with no linked worktree (a plain clone) has no records: its plan binds none, and the plan is still made
+  git init -q -b main "$T/plain" || { rm -rf "$T"; return 1; }
+  out="$(CEL_ROOT="$T/plain" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
+  case "$out" in *"$T/plain/.git/worktrees"*) echo "a plain clone's plan names records it does not have:"; printf '%s\n' "$out" | head -n 20; rm -rf "$T"; return 1 ;; esac
+  assert_contains "$out" "--tmpfs" || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # THE REAL REPO'S RECORDS CANNOT BE CHANGED FROM INSIDE A TEST. Under the fence every other checkout's folder is hidden, so a

@@ -190,6 +190,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   cover_records() {
     local common own
     common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+    # a plain clone has no records to keep (CI's checkout): a test that made the first one could also prune it, which is harmless
     [ -d "$common/worktrees" ] || return 0
     common="$(realpath -- "$common")"
     own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && own="$(realpath -- "$own")" || own=""
