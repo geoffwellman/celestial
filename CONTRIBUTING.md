@@ -129,7 +129,9 @@ which the runner calls; the command inside runs as your own user, not as root):
   checkout's own record stays writable (the folder git keeps its index and HEAD in, under the common folder's `worktrees/`).
   A test cannot delete a branch, write a config or add an object to the real repo, nor run `git worktree prune` against it.
   Tests make their own fixture repos, which nothing covers. A main checkout (a plain clone) is its own record, so nothing is
-  covered there. CI runs its shards from a linked worktree, as the box does, so the fence tests check that layout live there.
+  covered there: run from a main checkout whose repo has linked worktrees, the runner says so in one line ("this checkout's
+  git folder is not protected; run from a worktree"). cel runs the suite from linked worktrees only - CI's shards, reviewer,
+  lane and builder checkouts - so the fence tests check that layout live there.
 - Processes. A new pid namespace with its own `/proc`, so `/proc/<pid>/root` of a
   process outside, which still sees the real home, is not there. A process a test
   leaves running ends with the test.

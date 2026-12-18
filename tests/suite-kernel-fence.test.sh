@@ -713,3 +713,27 @@ test_a2g_the_egress_proxy_serves_only_the_names_it_was_given() {
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
   rm -rf "$T"
 }
+
+# A RUN FROM A MAIN CHECKOUT IS NEVER SILENT ABOUT ITS GIT FOLDER. A main checkout's git folder is its own record, so the
+# fence cannot keep it read only; when the repo has linked worktrees the runner says so in one line. From a linked worktree,
+# or from a repo with none, it says nothing. Asked of scratch repos holding this runner: nothing of the real repo is touched.
+test_a17_a_run_from_a_main_checkout_with_worktrees_says_its_git_folder_is_not_protected() {
+  local T r out
+  T="$(mktemp -d)" || return 1
+  for r in plain main; do
+    mkdir -p "$T/$r/tests" && cp -r "$CEL_ROOT/tests/run.sh" "$CEL_ROOT/tests/lib" "$T/$r/tests/" \
+      && printf 'test_nothing() { :; }\n' > "$T/$r/tests/a.test.sh" \
+      && git -C "$T/$r" init -q -b main && git -C "$T/$r" add -A \
+      && git -C "$T/$r" -c user.email=t@t -c user.name=t commit -q -m x || { rm -rf "$T"; return 1; }
+  done
+  git -C "$T/main" worktree add -q "$T/wt" -b wt || { rm -rf "$T"; return 1; }
+  for r in main wt plain; do
+    out="$(/bin/bash "$T/$r/tests/run.sh" --no-lock a.test.sh 2>&1 | head -n 5)"
+    case "$r:$out" in
+      main:*"this checkout's git folder is not protected; run from a worktree"*) ;;
+      main:*) echo "a run from a main checkout with worktrees said nothing: $out"; rm -rf "$T"; return 1 ;;
+      *:*"git folder is not protected"*) echo "a run from $r named a git folder it has not: $out"; rm -rf "$T"; return 1 ;;
+    esac
+  done
+  rm -rf "$T"
+}

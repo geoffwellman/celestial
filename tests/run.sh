@@ -946,6 +946,18 @@ _suite_check_markers() { # -> 0 when every marker under tests/ names its hosts; 
 }
 _suite_check_markers || exit 2
 
+# A MAIN CHECKOUT'S GIT FOLDER IS ITS OWN RECORD, so the fence cannot keep it read only (cover_records): a test run from here
+# could change the repo every linked worktree of it works from. Never silently: one line, when the repo has linked worktrees.
+_suite_main_checkout_note() {
+  local g c
+  g="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+  c="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [ "$(realpath -- "$g")" = "$(realpath -- "$c")" ] || return 0
+  [ -n "$(ls -A "$c/worktrees" 2>/dev/null)" ] || return 0
+  printf "tests/run.sh: this checkout's git folder is not protected; run from a worktree (%s is the main checkout of a repo with linked worktrees)\n" "$CEL_ROOT" >&2
+}
+[ "$LIST_ONLY" = 1 ] || _suite_main_checkout_note
+
 _suite_lock_take
 
 # Put every fixture under one per-run directory and remove it on exit or
