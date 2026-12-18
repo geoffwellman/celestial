@@ -274,7 +274,7 @@ mod tests {
         // the runner's lock held for the child's whole life, as a live run holds it
         let mut under = Command::new("flock");
         under
-            .arg("-s")
+            .arg("-x")
             .arg(fence.join(".token"))
             .arg(&exe)
             .args(child);

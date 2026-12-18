@@ -467,6 +467,9 @@ _suite_clear_provider_env() {
   for v in $(compgen -e); do _suite_provider_name "$v" && unset "$v"; done
 }
 _suite_clear_provider_env
+# The fence's per-file docker opt-in is set below, per test, from the file's own `# docker:` line; one
+# inherited from the caller would uncover the socket for the whole run.
+unset _CEL_FENCE_DOCKER
 FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0 CHECK_N=0 USING=""
 _suite_shard_spec() { # <i/n>
   case "$1" in
