@@ -131,18 +131,22 @@ A test that opts in to a host that resolves beyond loopback (below) keeps the bo
 network for that one test; its mount and pid namespaces still apply. Every other test,
 including one that opts in to a loopback address, has no route out.
 
+What is not fenced: `cargo test --locked` and the dependency fence (the Rust half of the gate) are not test files. An
+unsharded run starts them as its own child in the box's build slot, with the real home, network and suite grant. A
+shard leaves them to the `Rust (plain cargo)` job. Only the test files, and every process they start, are fenced.
+
 The namespaces are made by bubblewrap (`bwrap`) where it is installed and works, which a
 box whose AppArmor restricts unprivileged user namespaces usually still allows, and by
 `unshare -Urmpf` otherwise. The runner picks the first that works before any test and
 stops, saying so, when neither does (on Ubuntu 24.04: `apt-get install bubblewrap`, or
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; CI installs bubblewrap
-and tries the sysctl). It never runs a suite unfenced. A runner a test starts (a suite in a suite) stands in the
+and tries the sysctl). It never runs a test file unfenced (the Rust half of the gate is not a test file, see above). A runner a test starts (a suite in a suite) stands in the
 fence of that test and reuses it, saying so: where AppArmor lets only bubblewrap itself make
 a user namespace, nothing inside a fence can make another. It does so only when the marker
 the fence puts on its processes (`_CEL_IN_FENCE`) is the suite grant the process holds and
-that grant is the outer run's own, a runner holds the lock on its file now, and the loopback
-listener the outer runner started refuses it (it really is in a network namespace of its
-own); anything else fences afresh. `tests/run.sh --fence-ns
+that grant is the outer run's own, a runner holds the lock on its file now, the loopback
+listener the outer runner started refuses it, and its network namespace is loopback alone
+(`/proc/self/net/dev` lists no other interface, as a fence's does); anything else fences afresh. `tests/run.sh --fence-ns
 plan <allowed> <swept> --` prints the covers a fence would make, for tests that check them.
 
 "Under the suite" is proved by a token, not by ancestry. The runner makes a secret for

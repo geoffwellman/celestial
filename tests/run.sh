@@ -76,11 +76,13 @@ set -uo pipefail
 #     box's network for that one test; the proxy variables still apply.
 #   - a new mount namespace in which the swept folders (the owner's real
 #     home and the real XDG folders) is hidden - a directory is covered by an empty tmpfs,
-#     a file by /dev/null - except the allowed paths (the checkout, the run's directory,
+#     the Docker daemon's socket by /dev/null - except the allowed paths (the checkout, the run's directory,
 #     the toolchains, the tools on PATH) and the folders that lead to them. A test that
 #     reads the real home by absolute path reads nothing.
 #   - a new pid namespace with its own /proc, so /proc/<pid>/root of a process outside
 #     (which still sees the real home) is not there to read.
+# NOT FENCED: the Rust half of the gate (`cargo test --locked` and the dependency fence, `_suite_cargo`) is not a test
+# file's process. It runs as the runner's own child in the box's build slot, with the real home, network and suite grant.
 # The command then runs as the caller's own user (a nested user namespace maps the same
 # uid back), not as the root a bare `unshare -r` makes: cel refuses to run as root.
 # Fails closed: a step of the fence that does not work stops with status 98 and the command is not run.
@@ -1236,7 +1238,7 @@ _suite_ns_preflight() { # the first tool that makes both fences works and is use
   printf 'tests/run.sh: the kernel fence cannot be made on this machine, so no test ran:\n%sIt needs bubblewrap (bwrap) or unprivileged user, network, mount and pid namespaces (unshare -Urmpf). On Ubuntu 24.04 install bubblewrap (apt-get install bubblewrap), or: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n' "$errs" >&2
   exit 2
 }
-printf 'test fence: KERNEL + PROXY. Each test runs in its own user, network, mount and pid namespaces: the box loopback services, every non-loopback address and the real home are out of reach (a loopback server the test starts works). The proxy variables go to a dead port; a test that names hosts reaches those hosts directly. Provider keys removed; provider seams on loopback; a scratch HOME per test\n' >&2
+printf 'test fence: KERNEL + PROXY. Each test runs in its own user, network, mount and pid namespaces: the box loopback services, every non-loopback address and the real home are out of reach (a loopback server the test starts works). The proxy variables go to a dead port; a test that names hosts reaches those hosts directly. Provider keys removed; provider seams on loopback; a scratch HOME per test. The Rust tests (cargo test) are not fenced: they run as the runner'"'"'s own child, with the real home, network and suite grant\n' >&2
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks
 # test servers that keep the descriptors they inherited (a delegation ledger
 # lock, for one) and block the fleet. So each test runs in its own process group
