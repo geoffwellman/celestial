@@ -1728,3 +1728,69 @@ YAML
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
   _ps_down
 }
+
+# A WORKTREE WHOSE FOLDER IS ALREADY GONE IS DROPPED WITHOUT PRUNING ANOTHER CHECKOUT: the drop finds nothing to remove for
+# that record, and it deregisters no other worktree of the repo, not even one that is out of view while it runs.
+test_pipeline_steps_dropping_a_missing_worktree_keeps_another_checkouts_entry() {
+  local T repo lane other
+  T="$(mktemp -d)" || return 1
+  repo="$T/repo" lane="$T/lane-a1b2-build-r1"
+  git init -q "$repo" && printf 'one\n' >"$repo/f" && git -C "$repo" add f \
+    && git -C "$repo" -c user.name=t -c user.email=t@example.com commit -qm one || { rm -rf "$T"; return 1; }
+  mkdir -p "$lane/gone" "$T/reviews"
+  git -C "$repo" worktree add -q --detach "$lane/gone/wt" && rm -rf "$lane/gone/wt" || { rm -rf "$T"; return 1; }
+  other="$T/reviews/widget-pr-9"
+  git -C "$repo" worktree add -q --detach "$other" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  (. "$CEL_ROOT/lib/pipeline.sh" && _pipeline_drop_worktree "$repo" "$lane/gone/wt" widget-a1b2-build-r1 "$lane") >/dev/null 2>&1 \
+    || { echo "the missing worktree was kept"; mv "$other.out-of-view" "$other"; rm -rf "$T"; return 1; }
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "dropping a missing worktree pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LANE'S END DROPS ITS OWN CHECKOUT AND PRUNES NO ONE ELSE: another checkout of the same repo, out of view while the end
+# runs, keeps its entry. The sandbox lister is a stub under a fixture CEL_ROOT; nothing here reaches the box.
+test_pipeline_steps_a_lane_end_keeps_another_checkouts_entry_while_its_folder_is_out_of_view() {
+  local T repo ws lane=a1b2-build-r1 other
+  T="$(mktemp -d)" || return 1
+  ws="$T/ws"; repo="$ws/repos/widget"
+  mkdir -p "$repo" "$ws/.cel/solo/widget/lane-$lane" "$T/rex" "$T/root/bin" "$T/reviews" || { rm -rf "$T"; return 1; }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$ws/workspace.yaml"
+  printf '#!/bin/bash\necho "[]"\n' > "$T/root/bin/cel" && chmod +x "$T/root/bin/cel" || { rm -rf "$T"; return 1; }
+  git init -q "$repo" && git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m base \
+    || { rm -rf "$T"; return 1; }
+  git -C "$repo" worktree add -q --detach "$ws/.cel/solo/widget/lane-$lane/wt" || { rm -rf "$T"; return 1; }
+  other="$T/reviews/widget-pr-9"
+  git -C "$repo" worktree add -q --detach "$other" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  ( . "$CEL_ROOT/lib/pipeline.sh" && CEL_ROOT="$T/root" CEL_REX_STATE="$T/rex" CEL_REX_BIN=/bin/false \
+      pipeline_end_agent "$ws" widget "$lane" ) >/dev/null 2>&1
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "a lane's end pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A SHARED JOB'S END DROPS ITS OWN CHECKOUTS AND PRUNES NO ONE ELSE: the job's checkout goes, and another checkout of the same
+# repo, out of view while the end runs, keeps its entry.
+test_pipeline_steps_a_shared_jobs_end_keeps_another_checkouts_entry_while_its_folder_is_out_of_view() {
+  local T ws repo job other
+  T="$(mktemp -d)" || return 1
+  ws="$T/ws"; repo="$ws/repos/widget"; job="$ws/.cel/shared/job-reviewer/widget/3"
+  mkdir -p "$repo" "$job" "$T/rex" "$T/reviews" || { rm -rf "$T"; return 1; }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$ws/workspace.yaml"
+  git init -q "$repo" && git -C "$repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m base \
+    || { rm -rf "$T"; return 1; }
+  git -C "$repo" worktree add -q --detach "$job/wt" || { rm -rf "$T"; return 1; }
+  other="$T/reviews/widget-pr-9"
+  git -C "$repo" worktree add -q --detach "$other" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  CEL_REX_STATE="$T/rex" CEL_REX_BIN=/bin/false /bin/bash -c '. "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_job "$@"' \
+    cel-end "$ws" widget job-reviewer 3 >/dev/null 2>&1
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "a shared job's end pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

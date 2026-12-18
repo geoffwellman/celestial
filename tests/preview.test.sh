@@ -340,3 +340,20 @@ test_preview_sweep_never_stops_a_permanent_server() {
   ! grep -q 'stop' "$T/systemctl-calls" 2>/dev/null || { echo "the preview sweep stopped a permanent server"; _pv_down; return 1; }
   _pv_down
 }
+
+# A PREVIEW'S TEARDOWN PRUNES NO ONE ELSE: stopping one preview removes its own checkout and record and leaves every
+# other worktree's entry in the same repo, even a checkout that is out of view while the teardown runs.
+test_preview_stop_keeps_another_checkouts_entry_while_its_folder_is_out_of_view() {
+  _pv_setup
+  (cd "$T/ws" && cmd_preview widget#7 --no-wait >/dev/null 2>&1)
+  local other="$T/ws/reviews/widget-pr-9"
+  mkdir -p "$T/ws/reviews"
+  git -C "$T/ws/repos/widget" worktree add -q --detach "$other" HEAD
+  mv "$other" "$other.out-of-view"
+  cmd_preview widget#7 --stop >/dev/null 2>&1
+  mv "$other.out-of-view" "$other"
+  [ ! -d "$(_pv_wt)" ] || { echo "the preview's checkout was kept"; _pv_down; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "stopping a preview pruned another checkout's entry"; _pv_down; return 1; }
+  _pv_down
+}

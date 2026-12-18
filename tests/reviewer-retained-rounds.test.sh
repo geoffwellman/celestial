@@ -80,3 +80,21 @@ test_reviewer_malformed_round_inventory_cannot_authorize_checkout_creation() {
   [ ! -e "$(reviewer_checkout_path widget 71)" ] || { _rrp_down; return 1; }
   _rrp_down
 }
+
+# A RUN'S REVIEW-FOLDER REPLACEMENT PRUNES NO ONE ELSE: the last review's checkout is removed and cut again, and another
+# open PR's checkout keeps its entry while that checkout is out of view.
+test_reviewer_review_folder_replacement_keeps_another_checkouts_entry_while_its_folder_is_out_of_view() {
+  _rrp_setup
+  local old other
+  old="$(reviewer_checkout_path widget 71)"
+  other="$(reviewer_checkout_path widget 72)"
+  git -C "$RRP_REPO" worktree add -q --detach "$old" "$RRP_HEAD"
+  git -C "$RRP_REPO" worktree add -q --detach "$other" "$RRP_HEAD"
+  mv "$other" "$other.out-of-view"
+  _run_repo_review_folder "$RRP_REPO" "$old" 71 "$RRP_HEAD" >/dev/null 2>&1 \
+    || { echo "the review folder was not cut again"; mv "$other.out-of-view" "$other"; _rrp_down; return 1; }
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "replacing a review folder pruned another checkout's entry"; _rrp_down; return 1; }
+  _rrp_down
+}

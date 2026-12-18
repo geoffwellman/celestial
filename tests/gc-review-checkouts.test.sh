@@ -608,3 +608,21 @@ test_rc_a_checkout_it_cannot_name_is_kept() {
   assert_eq "$(_rc_asked)" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A REVIEWER'S DROP PRUNES NO ONE ELSE. `git worktree prune` deregisters a linked worktree whose folder the
+# pruning process cannot see, and the test fence hides every other checkout's folder. Retiring one reviewer's
+# checkout must leave every other checkout's entry, including one that is out of view for the drop.
+test_rc_retiring_one_checkout_keeps_another_checkouts_entry_while_its_folder_is_out_of_view() {
+  _rc_fixture
+  local co other
+  co="$(_rc_checkout widget-pr-71)"
+  other="$(_rc_checkout widget-pr-72)"
+  source "$CEL_ROOT/lib/reviewer-retirement.sh"
+  mv "$other" "$other.out-of-view"
+  _reviewer_worktree_drop "$T/ws/repos/widget" "$co" >/dev/null 2>&1 \
+    || { echo "the drop kept its own checkout"; mv "$other.out-of-view" "$other"; rm -rf "$T"; return 1; }
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "retiring one checkout pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
