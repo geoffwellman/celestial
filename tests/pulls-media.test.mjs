@@ -61,7 +61,7 @@ const fixture = async () => {
 // the pulls module as the dashboard builds it, with its feed reads answered by nothing: media needs only the workspaces
 const pulls = (workspace, extra = {}) => createPulls({
   workspaces: async () => [workspace],
-  homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, ...extra,
+  homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false, ...extra,
 });
 
 // the route as v2.mjs runs it, on a real server

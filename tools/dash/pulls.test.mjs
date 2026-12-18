@@ -113,7 +113,7 @@ test('a merged PR in the window is a merged card with the visuals it had while o
   utimesSync(join(ws.path, '.cel', 'solo', 'widget', 'CEL-x.shots', 'after.png'), kept, kept);
   const list = [listedPr({ headRefOid: head, mergedAt: ago(3), closedAt: ago(3) }), listedPr({ number: 11, headRefOid: head, mergedAt: ago(60), closedAt: ago(60) })];
   const calls = [];
-  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
     listedOf: async (kind, wss, days) => { calls.push([kind, wss.map((w) => w.name), days]); return { list, access: [], unavailable: [], reading: [] }; } });
   const feed = await pulls.feed([ws], { state: 'merged', days: 30 });
   assert.deepEqual(calls, [['merged', ['alpha'], 30]]);
@@ -133,7 +133,7 @@ test('a closed PR (closed without merging) is a closed card, and a merged PR is 
   const { ws, head } = fixture();
   const closed = [listedPr({ number: 13, headRefOid: head, closedAt: ago(2) })];
   const merged = [listedPr({ mergedAt: ago(1), closedAt: ago(1) })];
-  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
     listedOf: async (kind) => ({ list: kind === 'closed' ? closed : merged, access: [], unavailable: [], reading: [] }) });
   const feed = await pulls.feed([ws], { state: 'closed', days: 30 });
   assert.deepEqual(feed.prs.map((p) => [p.number, p.state, p.merged_at, p.closed_at]), [[13, 'closed', null, closed[0].closedAt]]);
@@ -141,7 +141,7 @@ test('a closed PR (closed without merging) is a closed card, and a merged PR is 
 
 test('a PR that ended outside the window is left out, and the window asked for decides it', async () => {
   const { ws, head } = fixture();
-  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => home, checkpointOf: async () => null, backlogOf: async () => null,
     listedOf: async () => ({ list: [listedPr({ headRefOid: head, closedAt: ago(45) }), listedPr({ number: 14, headRefOid: head, closedAt: ago(200) })], access: [], unavailable: [], reading: [] }) });
   const thirty = await pulls.feed([ws], { state: 'closed', days: 30 });
   assert.deepEqual(thirty.prs, []);
@@ -151,7 +151,7 @@ test('a PR that ended outside the window is left out, and the window asked for d
 
 test('a repo that cannot be read says why, is named unavailable, and a repo still being read is loading', async () => {
   const { ws } = fixture();
-  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => home, checkpointOf: async () => ({ calls: [] }), backlogOf: async () => ({ items: [] }),
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => home, checkpointOf: async () => ({ calls: [] }), backlogOf: async () => ({ items: [] }),
     listedOf: async () => ({ list: [], access: [{ repo: 'gizmo', why: "no account with access: gh account 'bot' cannot read it" }], unavailable: ['flange'], reading: ['lever'] }) });
   const feed = await pulls.feed([ws], { state: 'merged', days: 30 });
   assert.deepEqual(feed.unavailable.sort(), ['prs:flange', 'prs:gizmo']);
@@ -163,7 +163,7 @@ test("the open state reads home's open PRs and never asks the dated lists", asyn
   const { ws } = fixture();
   let asked = 0;
   const openRow = { ws: 'alpha', repo: 'widget', number: 12, title: 'Open', url: 'u', branch: 'CEL-x', head: null, review: 'REVIEW_REQUIRED', mergeable: 'MERGEABLE', draft: false, checks: 'pending', waiting: [], product: 'widget', summary: null };
-  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => ({ ...home, prs: [openRow] }), checkpointOf: async () => null, backlogOf: async () => null,
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: [openRow] }), checkpointOf: async () => null, backlogOf: async () => null,
     listedOf: async () => { asked += 1; return noneListed; } });
   const feed = await pulls.feed([ws], { state: 'open' });
   assert.equal(asked, 0);
