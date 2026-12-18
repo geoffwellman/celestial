@@ -204,7 +204,7 @@ test_a5_bubblewrap_is_asked_for_the_network_and_the_home_covers() {
   # the whole home is covered once and the allowed path is bound back: not one argument per entry
   assert_contains "$out" "--tmpfs $T/home" && assert_contains "$out" "--bind $T/home/ws/repo $T/home/ws/repo" \
     || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
-  case "$out" in *"--tmpfs $T/home/.ssh"*|*"--ro-bind /dev/null"*) echo "the home was covered entry by entry: $out"; rm -rf "$T"; return 1 ;; esac
+  case "$out" in *"--tmpfs $T/home/.ssh"*|*"--ro-bind /dev/null $T/home"*) echo "the home was covered entry by entry: $out"; rm -rf "$T"; return 1 ;; esac
   # keepnet leaves the network alone
   PATH="$T/bin:$PATH" _CEL_FENCE_TOOL=bwrap /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns keepnet "" "" -- /bin/true
   case "$(cat "$T/args")" in *--unshare-net*) echo "keepnet unshared the network"; rm -rf "$T"; return 1 ;; esac
@@ -426,4 +426,41 @@ test_a1f_concurrent_checks_of_an_unheld_fence_are_not_under_the_suite() {
   done
   rm -rf "$T"
   assert_eq "$held" 0
+}
+
+# (a2c) THE DOCKER DAEMON IS OUT OF REACH OF A TEST. Its socket is root's door on this box (the docker
+# group is root): a connection to it runs containers with the real home and network. The fence covers
+# the socket with /dev/null, so a connect from inside is refused - unless the file opts in with a
+# `# docker:` line (the Docker engine's own tests do, since they need the daemon).
+test_a2c_the_docker_socket_is_out_of_reach_of_a_test() {
+  _kf_on || return 1
+  local s out found=0
+  for s in /var/run/docker.sock /run/docker.sock; do
+    [ -e "$s" ] || continue
+    found=1
+    out="$(python3 -c "
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1]); print('reached')
+except OSError as e:
+    print('refused:%s' % e.errno)
+" "$s")"
+    assert_contains "$out" refused || { echo "$s: $out"; return 1; }
+  done
+  [ "$found" = 1 ] || echo "no docker socket on this machine: nothing to refuse"
+}
+
+# (a2d) The same as the fence's plan: the socket the box has is covered by an empty file (one
+# --ro-bind of /dev/null onto it), and a file that opts in is planned without that cover.
+test_a2d_the_fence_plans_to_cover_the_docker_socket() {
+  _kf_on || return 1
+  local s="" c out
+  for c in /var/run/docker.sock /run/docker.sock; do [ -S "$c" ] && { s="$(realpath -- "$c")"; break; }; done
+  [ -n "$s" ] || { echo "no docker socket on this machine: nothing to plan"; return 0; }
+  out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "" -- 2>&1)" || true
+  awk -v s="$s" 'p2 == "--ro-bind" && p1 == "/dev/null" && $0 == s { ok = 1 } { p2 = p1; p1 = $0 } END { exit !ok }' <<<"$out" \
+    || { echo "the plan does not cover $s with /dev/null:"; printf '%s\n' "$out"; return 1; }
+  out="$(_CEL_FENCE_DOCKER=1 /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "" -- 2>&1)" || true
+  case "$out" in *"$s"*) echo "a file that opts in is still planned without the socket: $out"; return 1 ;; esac
 }

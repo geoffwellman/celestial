@@ -113,6 +113,11 @@ which the runner calls; the command inside runs as your own user, not as root):
   suite needs and the folders that lead to it: the checkout (and its git folder), this
   run's directory, the Rust toolchain's homes, mise's, the Chrome lookup and the
   folders on `PATH`. A test that reads the real home by absolute path reads nothing.
+  The Docker daemon's socket (`/var/run/docker.sock`, `/run/docker.sock`) is covered by an empty file, so a
+  test cannot reach the daemon, whose group is root on this box. A file that tests the Docker engine itself
+  says so in a `# docker: <reason>` line and keeps the socket for its own tests (`tests/sandbox-docker.test.sh`
+  and `tests/sandbox-image.test.sh`). Their image builds pull base images, which the fence's proxy refuses, so
+  CI builds the image in a step before the suite (`tests/lib/sandbox-image.sh`).
 - Processes. A new pid namespace with its own `/proc`, so `/proc/<pid>/root` of a
   process outside, which still sees the real home, is not there. A process a test
   leaves running ends with the test.

@@ -110,6 +110,10 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     if [ "$tool" = bwrap ]; then bargs+=(--perms 0555 --tmpfs "$1")
     else mount -n -t tmpfs -o mode=0555,size=4k tmpfs "$1" 2>/dev/null || fail "cannot hide $1"; fi
   }
+  cover_file() { # <file>: an empty file over it, which nothing can connect to (the docker socket)
+    if [ "$tool" = bwrap ]; then bargs+=(--ro-bind /dev/null "$1")
+    else mount -n --bind /dev/null "$1" 2>/dev/null || fail "cannot hide $1"; fi
+  }
   keeps_under() { # <root> -> the allowed paths inside it that exist and sit inside no other kept one
     local a b skip
     for a in "${allowed[@]}"; do
@@ -214,6 +218,20 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
       printf 'cel test fence: %s links in the swept folders lead to folders of their own; %s of them stay uncovered\n' "${#links[@]}" "$(( ${#links[@]} - 500 ))" >&2
       links=("${links[@]:0:500}")
     fi
+    # THE DOCKER DAEMON'S SOCKET IS COVERED: a connection to it runs containers as root (the docker group is
+    # root on this box), so a test that reached it would reach the network and the real home. The cover is an
+    # empty file, which a connect is refused by. A file that opts in with a `# docker:` line keeps the socket:
+    # the runner says so with _CEL_FENCE_DOCKER=1, for its own tests of the Docker engine.
+    local s rs
+    local -a docks=()
+    if [ "${_CEL_FENCE_DOCKER:-}" != 1 ]; then
+      for s in /var/run/docker.sock /run/docker.sock; do
+        [ -S "$s" ] || continue
+        rs="$(realpath -- "$s")"
+        [[ " ${docks[*]} " == *" $rs "* ]] || docks+=("$rs")
+      done
+    fi
+    for s in "${docks[@]}"; do cover_file "$s"; done
     for d in "${roots[@]}"; do cover_root "$d"; done
     for t in "${links[@]}"; do cover_dir "$t"; done
   }
@@ -239,6 +257,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     # bwrap's own init is pid 1; the command is not its direct child (a test's $PPID is a real
     # process above 1, as under the runner's `timeout`: tests build proc fixtures around it).
     # The uid stays the caller's; --unshare-net brings the namespace's own loopback up.
+    unset _CEL_FENCE_DOCKER
     exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
       --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
       -- /bin/bash -c '"$@"; exit $?' _ "$@"
@@ -266,6 +285,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
     fi
   fi
   plan_covers
+  unset _CEL_FENCE_DOCKER
 
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
   # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
@@ -817,6 +837,12 @@ _suite_optin() { # <file> <test> -> prints the hosts the file names for the test
   line="${line#"# network: $2 "}"
   printf '%s\n' "${line%%[[:space:]]*}"
 }
+# A FILE THAT TESTS THE DOCKER ENGINE says so in a `# docker: <reason>` line: its tests keep the
+# daemon's socket, which the fence covers for every other test (the daemon's group is root). Its
+# tests run no less fenced otherwise; the reason is what a reader needs to judge the opt-in.
+_suite_docker_ok() { # <file> -> 0 when the file opts in to the Docker daemon
+  grep -qE '^# docker: [^[:space:]]' "$1" 2>/dev/null
+}
 _suite_check_markers() { # -> 0 when every marker under tests/ names its hosts; else says which, and returns 1
   local f hit ln text test rest host bad=0
   for f in "$CEL_ROOT"/tests/*.sh; do
@@ -1249,7 +1275,8 @@ RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 # $RESULTS/<n>.out and its counts to <n>.count. The report is printed by the
 # main shell, in file order, so a parallel run reads exactly like a serial one.
 _run_file() { # <n> <file>
-  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0 optin=0 hosts=""
+  local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0 optin=0 hosts="" dock=0
+  _suite_docker_ok "$f" && dock=1
   local rep="$RESULTS/$n.out" src="$RESULTS/$n.src"
   base="$(basename "$f")"
   CURRENT_GROUP=""
@@ -1306,6 +1333,7 @@ _run_file() { # <n> <file>
       # test here, with its name in the output, and the test does not run.
       if [ "$optin" = 1 ]; then _suite_resolve_hosts "$t" "$hosts" || exit 1; fi
       _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
+      [ "$dock" = 1 ] && export _CEL_FENCE_DOCKER=1
       if [ "$optin" = 1 ] && _suite_hosts_need_net "$hosts"; then _suite_ns keepnet; else _suite_ns net; fi
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
