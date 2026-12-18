@@ -183,6 +183,21 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     chmod 0555 "$root" 2>/dev/null
     return 0
   }
+  # THE SHARED RECORDS ARE READ-ONLY. `git worktree prune` deregisters a linked worktree whose folder it cannot see, and the
+  # fence hides every other checkout's folder while the real common dir stays writable, so a prune run inside a test would
+  # deregister them all. Under bwrap the common dir's worktrees/ is bound read-only and only this checkout's own record is
+  # bound writable again: no test can remove or add a record of the real repo, and this checkout still writes its own.
+  cover_records() {
+    local common own
+    [ "$tool" = bwrap ] || return 0
+    common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+    [ -d "$common/worktrees" ] || return 0
+    common="$(realpath -- "$common")"
+    bargs+=(--ro-bind "$common/worktrees" "$common/worktrees")
+    own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+    own="$(realpath -- "$own")"
+    case "$own" in "$common/worktrees"/*) bargs+=(--bind "$own" "$own") ;; esac
+  }
   plan_covers() {
     local p d r a e t skip
     local -a cand=()
@@ -274,6 +289,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     # `plan`: what the covers would be, as bubblewrap's arguments, one per line. Nothing is
     # made or run: it is how a fence is checked from inside another (none can be nested).
     plan_covers
+    cover_records
     [ "${#bargs[@]}" -eq 0 ] || printf '%s\n' "${bargs[@]}"
     exit 0
   fi
@@ -283,6 +299,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   export _CEL_IN_FENCE="${CEL_SUITE_GRANT:-}"
   if [ "$tool" = bwrap ]; then
     plan_covers
+    cover_records
     local -a net=()
     [ "$mode" = net ] && net=(--unshare-net)
     # the preflight asks for the whole argument list to be kept, to say what a refusal was about

@@ -171,7 +171,8 @@ test_a3b_the_fence_plans_to_hide_a_planted_home_except_what_is_allowed() {
   assert_contains "$out" "$T/home" || { printf '%s\n' "$out"; rm -rf "$T" "$T.keep"; return 1; }
   # the home is covered whole, then the two allowed paths come back
   [ "$(grep -c -- '^--tmpfs$' "$T.keep/plan")" = 1 ] || { echo "more than the one cover:"; cat "$T.keep/plan"; rm -rf "$T" "$T.keep"; return 1; }
-  [ "$(grep -c -- '^--bind$' "$T.keep/plan")" = 2 ] || { echo "not two binds:"; cat "$T.keep/plan"; rm -rf "$T" "$T.keep"; return 1; }
+  # (binds under this test's home only: in a checkout that is a worktree, the plan also binds its own git record back, a14)
+  [ "$(awk -v t="$T/" 'p == "--bind" && index($0, t) == 1 { n++ } { p = $0 } END { print n + 0 }' "$T.keep/plan")" = 2 ] || { echo "not two binds:"; cat "$T.keep/plan"; rm -rf "$T" "$T.keep"; return 1; }
   grep -qx "$T/home/.cargo" "$T.keep/plan" && grep -qx "$T/home/ws/repo" "$T.keep/plan" || { echo "an allowed path is not kept:"; cat "$T.keep/plan"; rm -rf "$T" "$T.keep"; return 1; }
   # no secret is named: nothing a later edit could forget to hide
   ! grep -q "\.ssh\|\.gitconfig\|claude" "$T.keep/plan" || { echo "the plan names a secret:"; cat "$T.keep/plan"; rm -rf "$T" "$T.keep"; return 1; }
@@ -432,7 +433,7 @@ test_a11_a_path_allowed_more_than_once_is_covered_once() {
   printf 'owner-bytes\n' > "$f"; chmod +x "$f"
   out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "$f:$f:$f" "$T/home" -- 2>&1)" || true
   rm -rf "$T"
-  assert_eq "$(grep -c -- '^--bind$' <<<"$out")" 1 || { printf '%s\n' "$out"; return 1; }
+  assert_eq "$(awk -v t="$T/" 'p == "--bind" && index($0, t) == 1 { n++ } { p = $0 } END { print n + 0 }' <<<"$out")" 1 || { printf '%s\n' "$out"; return 1; }
 }
 
 # (a1) CONCURRENT CHECKS OF AN UNHELD FENCE ARE NOT UNDER THE SUITE. A check of a fence's lock is a
@@ -534,4 +535,47 @@ test_a13_a_kept_tool_install_is_bound_read_only_in_the_plan() {
   rm -rf "$T"
   awk -v t="$tool" 'p2 == "--ro-bind" && p1 == t && $0 == t { ro = 1 } p2 == "--bind" && p1 == t && $0 == t { rw = 1 } { p2 = p1; p1 = $0 } END { exit !(ro && !rw) }' <<<"$out" \
     || { echo "the tool install is not bound read-only alone:"; printf '%s\n' "$out"; return 1; }
+}
+
+# THE REAL REPO'S RECORDS ARE READ-ONLY INSIDE A TEST: the plan binds the common dir's worktrees/ read-only, and this checkout's
+# own record writable again (cover_records in tests/run.sh). Read from the plan's own arguments, nothing is changed.
+test_a14_the_real_repos_records_are_bound_read_only_and_this_checkouts_own_writable() {
+  local T common own out
+  T="$(mktemp -d)" || return 1
+  common="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir)")" || { rm -rf "$T"; return 1; }
+  own="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir)")" || { rm -rf "$T"; return 1; }
+  mkdir -p "$T/home"
+  out="$(/bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns plan "" "$T/home" -- 2>&1)" || true
+  rm -rf "$T"
+  awk -v w="$common/worktrees" 'p2 == "--ro-bind" && p1 == w && $0 == w { ro = 1 } { p2 = p1; p1 = $0 } END { exit !ro }' <<<"$out" \
+    || { echo "the records directory is not bound read-only:"; printf '%s\n' "$out" | head -n 20; return 1; }
+  case "$own" in "$common/worktrees"/*)
+    awk -v o="$own" 'p2 == "--bind" && p1 == o && $0 == o { rw = 1 } { p2 = p1; p1 = $0 } END { exit !rw }' <<<"$out" \
+      || { echo "this checkout's own record is not bound writable"; return 1; } ;;
+  esac
+}
+
+# THE REAL REPO'S RECORDS CANNOT BE CHANGED FROM INSIDE A TEST. Under the fence every other checkout's folder is hidden, so a
+# `git worktree prune` here would deregister them all if the records directory were writable. This never runs a prune
+# against the real repo (on a box whose protection broke, that would destroy the live records it means to keep): it shows
+# that the directory and another checkout's record refuse a write, which is what makes such a prune harmless.
+test_a15_the_real_repos_worktree_records_refuse_a_write_inside_a_test() {
+  local common own d
+  common="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir)")" || return 1
+  own="$(realpath -- "$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir)")" || return 1
+  [ -d "$common/worktrees" ] || return 0
+  if touch "$common/worktrees/fence-probe" 2>/dev/null; then
+    rm -f "$common/worktrees/fence-probe"; echo "the real repo's records directory is writable inside a test"; return 1
+  fi
+  for d in "$common/worktrees"/*/; do
+    d="${d%/}"; [ "$d" = "$own" ] && continue
+    if touch "$d/fence-probe" 2>/dev/null; then
+      rm -f "$d/fence-probe"; echo "another checkout's record ($d) is writable inside a test"; return 1
+    fi
+    break
+  done
+  # this checkout's own record stays writable: git writes its index and HEAD there
+  case "$own" in "$common/worktrees"/*)
+    touch "$own/fence-probe" && rm -f "$own/fence-probe" || { echo "this checkout's own record is not writable"; return 1; } ;;
+  esac
 }
