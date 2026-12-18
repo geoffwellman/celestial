@@ -364,6 +364,7 @@ _suite_lock_held() { # <file>: 0 when some process holds a lock on it
   [ "$rc" -eq 200 ]
 }
 _suite_already_fenced=0
+_suite_reused_fence=""
 if [ -n "${_CEL_IN_FENCE:-}" ] && [ "${_CEL_IN_FENCE}" = "${CEL_SUITE_GRANT:-}" ] && [ "${#_CEL_IN_FENCE}" -ge 32 ] \
    && [[ "${CEL_SUITE_FENCE:-}" == /* ]] && [ -f "$CEL_SUITE_FENCE/.token" ] && [ ! -L "$CEL_SUITE_FENCE/.token" ] && [ -O "$CEL_SUITE_FENCE/.token" ] \
    && [ "$(cat "$CEL_SUITE_FENCE/.token" 2>/dev/null)" = "$_CEL_IN_FENCE" ] \
@@ -374,6 +375,7 @@ if [ -n "${_CEL_IN_FENCE:-}" ] && [ "${_CEL_IN_FENCE}" = "${CEL_SUITE_GRANT:-}" 
    && _sf_host="$(cat "$CEL_SUITE_FENCE/.netns" 2>/dev/null)" && _sf_me="$(readlink /proc/self/ns/net 2>/dev/null)" \
    && [ -n "$_sf_host" ] && [ -n "$_sf_me" ] && [ "$_sf_me" != "$_sf_host" ]; then
   _suite_already_fenced=1
+  _suite_reused_fence="$CEL_SUITE_FENCE"
 fi
 _suite_clear_caller_env
 # THE PROVIDER KEYS AND FORGE LOGINS NEVER REACH A TEST. Every credential a
@@ -891,8 +893,17 @@ unset DBUS_SESSION_BUS_ADDRESS
 # holds, for this checkout's own tests/run.sh. A process that merely descends from a runner,
 # or is made to look as if it does, has no token; one a test starts outside the suite
 # (tests/lib/outside-suite.sh) leaves it out.
-CEL_SUITE_GRANT="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-[ "${#CEL_SUITE_GRANT}" -eq 48 ] || { echo "tests/run.sh: cannot make a suite token" >&2; exit 2; }
+# A RUN THAT REUSES A FENCE CARRIES THE FENCE'S RECORDS FORWARD: the grant, listener and netns the runner
+# that made the fence wrote. It writes none of its own. A run nested inside it reads the records it finds,
+# and a grant, listener or netns recorded here would be a fence that is not the true one: the nested run
+# would refuse to reuse it and try to make namespaces of its own (refused inside a fence). Anything under
+# CEL_* is cleared from the environment above, so the reused grant comes from _CEL_IN_FENCE.
+if [ "$_suite_already_fenced" = 1 ]; then
+  CEL_SUITE_GRANT="$_CEL_IN_FENCE"
+else
+  CEL_SUITE_GRANT="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#CEL_SUITE_GRANT}" -eq 48 ] || { echo "tests/run.sh: cannot make a suite token" >&2; exit 2; }
+fi
 ( umask 077; printf '%s\n' "$CEL_SUITE_GRANT" > "$CEL_SUITE_FENCE/.token"; printf '%s\n' "$CEL_ROOT/tests/run.sh" > "$CEL_SUITE_FENCE/.runner" )
 export CEL_SUITE_GRANT
 # what this run's own children carry when this run stands inside a fence already
@@ -902,9 +913,19 @@ export CEL_SUITE_GRANT
 # for the box's real gateway and dashboard: tests/suite-kernel-fence.test.sh connects to
 # CEL_SUITE_CANARY_PORT from inside a test and must be refused.
 _SUITE_CANARY_PID=""
-if command -v python3 >/dev/null 2>&1; then
-  python3 - "$CEL_SUITE_FENCE/.canary-port" <<'PY' &
-import socket, sys, os
+if [ "$_suite_already_fenced" = 1 ]; then
+  # the reused fence's listener and netns records (see the grant above): this run starts no listener of its own
+  cp "$_suite_reused_fence/.canary-port" "$_suite_reused_fence/.netns" "$CEL_SUITE_FENCE/" \
+    && export CEL_SUITE_CANARY_PORT="$(cat "$CEL_SUITE_FENCE/.canary-port")" \
+    || { echo "tests/run.sh: cannot carry the fence's records forward" >&2; exit 2; }
+elif command -v python3 >/dev/null 2>&1; then
+  # THE LISTENER HOLDS NO LOCK. It starts without the suite lock's descriptor, in one fork (so its parent
+  # is this runner), and it ends with this runner however this runner ends (PR_SET_PDEATHSIG): a runner
+  # killed before its traps are set would otherwise leave it running, and the suite lock held, behind it.
+  ( [ -n "$SUITE_LOCK_FD" ] && exec {SUITE_LOCK_FD}>&-; exec python3 - "$CEL_SUITE_FENCE/.canary-port" "$$" ) <<'PY' &
+import ctypes, os, signal, socket, sys
+ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+if os.getppid() != int(sys.argv[2]): sys.exit(0)
 s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
 tmp = sys.argv[1] + ".tmp"
 open(tmp, "w").write(str(s.getsockname()[1]))
@@ -1053,6 +1074,31 @@ _suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a mess
 # Fails closed: a box that cannot make the namespaces (a CI image that restricts unprivileged
 # user namespaces: kernel.apparmor_restrict_unprivileged_userns=0, or a container whose
 # seccomp profile forbids unshare) stops the run before any test, saying so.
+# THE TOOLS ON PATH ARE ALLOWED WHERE THEY ARE INSTALLED. A link on PATH into a folder the fence
+# sweeps (a pipx venv's bin/yq under ~/.local/share, say) would dangle inside the fence, and its
+# tool would be missing from every test. What such a link points into is allowed too: the target,
+# the bin/ it sits in, and - for a Python venv (its pyvenv.cfg) - the venv, where its lib/ is.
+# Never a folder that is, or holds, a swept one: the home itself is not a tool's install.
+_suite_tool_installs() { # <PATH folders...> -> NUL-separated paths the fence keeps
+  local p e t d x
+  local -a roots=("$_suite_real_home" "$_suite_real_config" "$_suite_real_data" "$_suite_real_cache" \
+    "${XDG_STATE_HOME:-$_suite_real_home/.local/state}" "$_suite_real_runtime") want=()
+  _suite_under_root() { for x in "${roots[@]}"; do [ -n "$x" ] && case "$1" in "$x"/*) return 0 ;; esac; done; return 1; }
+  _suite_holds_root() { for x in "${roots[@]}"; do [ -n "$x" ] && case "$x" in "$1"|"$1"/*) return 0 ;; esac; done; return 1; }
+  for p in "$@"; do
+    [ -d "$p" ] || continue
+    while IFS= read -r -d '' e; do
+      t="$(realpath -- "$e" 2>/dev/null)" && [ -e "$t" ] || continue
+      _suite_under_root "$t" || continue
+      want+=("$t")
+      d="${t%/*}"
+      [ "${d##*/}" = bin ] || continue
+      want+=("$d")
+      [ -f "${d%/*}/pyvenv.cfg" ] && want+=("${d%/*}")
+    done < <(find "$p" -maxdepth 1 -type l -print0 2>/dev/null)
+  done
+  for t in "${want[@]}"; do _suite_holds_root "$t" || printf '%s\0' "$t"; done
+}
 _suite_allow_list() {
   local d v out=""
   local -a dirs=()
@@ -1063,6 +1109,9 @@ _suite_allow_list() {
   v="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && dirs+=("$v")
   IFS=: read -r -a _paths <<< "$_suite_caller_path"
   dirs+=("${_paths[@]}")
+  local -a installs=()
+  mapfile -d '' -t installs < <(_suite_tool_installs "${_paths[@]}")
+  dirs+=("${installs[@]}")
   for d in "${dirs[@]}"; do [ -n "$d" ] && out="$out:$d"; done
   printf '%s' "${out#:}"
 }
