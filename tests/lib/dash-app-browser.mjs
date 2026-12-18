@@ -241,7 +241,7 @@ const main = async () => {
     pr.cards = await ev(`[...document.querySelectorAll('.pr-card h3 a')].map((a) => a.textContent)`);
     pr.videoBadges = await ev(`document.querySelectorAll('.pr-card .pr-play').length`);
     pr.pictures = await ev(`[...document.querySelectorAll('.pr-card .pr-thumb img, .pr-card .pr-thumb video')].length`);
-    pr.noShots = await ev(`[...document.querySelectorAll('.pr-card .pr-none')].map((n) => n.textContent)`);
+    pr.noShots = await ev(`[...document.querySelectorAll('.pr-card .pr-reason')].map((n) => n.textContent)`);
     pr.actions = await ev(`[...document.querySelectorAll('.pr-card .actions > *')].map((b) => b.textContent)`);
     await schemes('pulls');
     await ev(`[...document.querySelectorAll('.pr-card h3 a')].find((a) => a.textContent === 'widget#7').focus()`);

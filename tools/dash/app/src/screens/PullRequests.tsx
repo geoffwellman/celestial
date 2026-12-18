@@ -251,9 +251,11 @@ function Group({ group, members, reading, failed, view, ...handlers }: { group: 
 function Members({ members, view, ...handlers }: { members: PullCard[]; view: View } & Handlers) {
   if (members.length === 0) return <p className="meta">None.</p>
   if (view === "cards") {
+    // a card with a picture comes first, so the compact cards follow them in their own rows (the sort keeps each order)
+    const ordered = [...members].sort((a, b) => Number(b.visuals.length > 0) - Number(a.visuals.length > 0))
     return (
       <ul className="pr-grid">
-        {members.map((card) => (
+        {ordered.map((card) => (
           <Card key={prKey(card)} card={card} {...handlers} />
         ))}
       </ul>
@@ -323,7 +325,7 @@ function StateTags({ card }: { card: PullCard }) {
   )
 }
 
-function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
+function Card({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Handlers) {
   const fits = card.visuals.filter((v) => !v.too_large)
   const large = card.visuals.find((v) => v.too_large)
   const cover = coverOf(fits)
@@ -333,12 +335,11 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
-        {(!bare || card.ui === true) && (
+        {card.visuals.length > 0 && (
           <div className="pr-thumb">
             {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
             {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
             {!cover && large && <div className="pr-none">{tooLargeNote(large)}</div>}
-            {!cover && !large && <div className="pr-none">{noVisuals(card)}</div>}
             {card.visualsKind && <span className="pr-badge">{card.visualsKind}</span>}
             {hasVideo && <span className="pr-play">▶ video</span>}
           </div>
@@ -350,6 +351,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             </Link>{" "}
             <span>{card.title}</span>
           </h3>
+          {card.visuals.length === 0 && <p className="pr-reason">{noVisuals(card)}</p>}
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
             <StateTags card={card} />
