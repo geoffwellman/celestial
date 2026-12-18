@@ -4,32 +4,55 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, GROUPS, REVIEW, coverOf, groupOf, landHeld, orchestratorOf, prKey, sendToOrchestrator, tooLargeNote, usePulls, type Group, type PullCard } from "../prs"
+import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, type Group, type PullCard, type PullState } from "../prs"
 import { Link, PR_PATH, hrefFor, navigate, useLocation } from "../router"
 
-// THE PULL REQUESTS SCREEN: every open PR across the products the filters show, grouped by what each one needs next, with
-// the count inline in each group's heading. In View: cards every PR is a card (its picture or a note on why it has none);
-// in View: rows every PR is a compact row. Filters are chips above the groups: the product, PRs with visuals only, and the
-// view. Land goes through the owner-only Land all path; Ask to rebase asks the product's orchestrator.
+// THE PULL REQUESTS SCREEN. Open (the default): every open PR across the products the filters show, grouped by what each one
+// needs next, with the count inline in each group's heading. Merged and Closed: the PRs that ended within the period chosen,
+// newest first, one list. Filters are chips above the lists: the state, the period (merged and closed), the product, and PRs
+// with visuals only; every choice is in the address, so a view opens the same again. In View: cards every PR is a card (its
+// picture, or a note on why it has none); in View: rows every PR is a compact row. Land goes through the owner-only Land all
+// path; Ask to rebase asks the product's orchestrator.
 type View = "cards" | "rows"
+type Filters = { state: PullState; days: number; product: string; visuals: boolean }
+
+// this screen's address with its filters; a default is left out of it
+const filtersHref = (ws: string, f: Filters) =>
+  hrefFor("/pulls", ws, {
+    ...(f.state === "open" ? {} : { state: f.state }),
+    ...(f.state !== "open" && f.days !== DEFAULT_DAYS ? { days: String(f.days) } : {}),
+    ...(f.product === "all" ? {} : { product: f.product }),
+    ...(f.visuals ? { visuals: "1" } : {}),
+  })
+
+// a PR's page, opened from the list it is in: a merged or closed PR keeps its state and period, so the page finds it
+const prHref = (card: PullCard, ws: string, days: number) =>
+  hrefFor(PR_PATH, ws, { pr: prKey(card), ...(card.state === "open" ? {} : { state: card.state, days: String(days) }) })
 
 export function PullRequests({ ws }: { ws: string }) {
   const { query } = useLocation()
-  const feed = usePulls(ws)
+  const state = pullState(query.get("state"))
+  const days = pullDays(query.get("days"))
+  const feed = usePulls(ws, state, days)
   const [landing, setLanding] = useState<PullCard | null>(null)
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
-  const [withVisuals, setWithVisuals] = useState(false)
   const [view, setView] = useState<View>("cards")
   const prs = feed.data?.prs ?? []
   const products = [...new Set(prs.map((p) => p.product).filter((p): p is string => !!p))].sort()
   const chosen = query.get("product") ?? "all"
   const product = chosen === "all" || products.includes(chosen) ? chosen : "all"
-  const shown = prs.filter((p) => (product === "all" || p.product === product) && (!withVisuals || p.visuals.length > 0))
+  const withVisuals = query.get("visuals") === "1"
+  const filters: Filters = { state, days, product, visuals: withVisuals }
+  const inView = prs.filter((p) => product === "all" || p.product === product)
+  const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
+  // no PR in the view has a picture: one line says why, and the cards draw no empty boxes in its place
+  const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0)
   const items = [{ value: "all", label: "any" }, ...products.map((p) => ({ value: p, label: p }))]
+  const handlers: Handlers = { ws, days, asking, bare, onLand: setLanding, onAsk: askRebase }
 
   // Ask to rebase: the owning product's orchestrator is asked, through the dashboard's one message route
-  const askRebase = async (card: PullCard) => {
+  async function askRebase(card: PullCard) {
     const to = orchestratorOf(card.product)
     if (!to || !card.product) {
       setNote({ text: `${card.repo}#${card.number} names no product, so there is no orchestrator to ask.`, ok: false })
@@ -52,23 +75,52 @@ export function PullRequests({ ws }: { ws: string }) {
   const unreadAllNoLogin = [...unreadByReason.keys()].every((reason) => reason.startsWith("no account with access"))
   const unreadSummary = `${unreadCount} ${unreadCount === 1 ? "repo" : "repos"} not read: ${unreadAllNoLogin ? `no GitHub login for ${unreadCount === 1 ? "it" : "them"}` : "some reads failed"}`
   const unreadLines = [...unreadByReason].map(([reason, repos]) => `${repos.join(", ")} - ${reason}`)
+  const stateName = PULL_STATES.find((s) => s.value === state)?.label.toLowerCase() ?? "open"
+  const periodName = PULL_DAYS.find((d) => d.value === days)?.label ?? ""
 
   return (
     <section className="screen pulls">
       <header className="screen-head">
         <div className="muted">Workspace {ws === "all" ? "all" : ws}</div>
         <h1 tabIndex={-1}>Pull requests</h1>
-        <p>What each PR changed, shown before you approve it. Grouped by what it needs.</p>
+        <p>What each PR changed, shown before you approve it. {state === "open" ? "Grouped by what it needs." : `The ${stateName} ones, newest first.`}</p>
       </header>
       <div className="pulls-chips" role="toolbar" aria-label="Filters">
-        <span className="chip" aria-disabled="true">
-          State: open
-        </span>
+        <SegmentedControl
+          aria-label="State"
+          value={state}
+          onValueChange={(value) => {
+            navigate(filtersHref(ws, { ...filters, state: pullState(value) }))
+          }}
+        >
+          <SegmentedControlIndicator />
+          {PULL_STATES.map((s) => (
+            <SegmentedControlItem key={s.value} value={s.value}>
+              {s.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+        {state !== "open" && (
+          <SegmentedControl
+            aria-label="Period"
+            value={String(days)}
+            onValueChange={(value) => {
+              navigate(filtersHref(ws, { ...filters, days: pullDays(value) }))
+            }}
+          >
+            <SegmentedControlIndicator />
+            {PULL_DAYS.map((d) => (
+              <SegmentedControlItem key={d.value} value={String(d.value)}>
+                {d.label}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        )}
         <Select
           items={items}
           value={product}
           onValueChange={(value) => {
-            if (value) navigate(hrefFor("/pulls", ws, value === "all" ? {} : { product: value }))
+            if (value) navigate(filtersHref(ws, { ...filters, product: value }))
           }}
         >
           <SelectLabel className="vh">Product</SelectLabel>
@@ -84,7 +136,7 @@ export function PullRequests({ ws }: { ws: string }) {
             ))}
           </SelectContent>
         </Select>
-        <Button className="chip" aria-pressed={withVisuals} onClick={() => setWithVisuals(!withVisuals)}>
+        <Button className="chip" aria-pressed={withVisuals} onClick={() => navigate(filtersHref(ws, { ...filters, visuals: !withVisuals }))}>
           Has visuals
         </Button>
         <span className="chip-label">View:</span>
@@ -113,7 +165,7 @@ export function PullRequests({ ws }: { ws: string }) {
       )}
       {feed.data && feed.data.loading.length > 0 && (
         <p role="status" className="meta">
-          Reading the open PRs.
+          Reading the {state === "open" ? "open PRs" : `${stateName} PRs`}.
         </p>
       )}
       {unreadCount > 0 && (
@@ -135,9 +187,22 @@ export function PullRequests({ ws }: { ws: string }) {
           The risk calls could not be read, so the cards show none yet.
         </p>
       )}
-      {GROUPS.map((g) => (
-        <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} failed={!!feed.error && !feed.data} view={view} ws={ws} asking={asking} onLand={setLanding} onAsk={askRebase} />
-      ))}
+      {bare && <p className="meta pulls-none">{noPicturesLine(inView)}</p>}
+      {state === "open" &&
+        GROUPS.map((g) => (
+          <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} failed={!!feed.error && !feed.data} view={view} {...handlers} />
+        ))}
+      {state !== "open" && feed.data && (
+        <section aria-labelledby="pulls-ended-h" className="pulls-group">
+          <h2 id="pulls-ended-h">
+            {state === "merged" ? "Merged" : "Closed"} <span className="count">{shown.length}</span>
+          </h2>
+          <p className="meta">
+            {state === "merged" ? "Merged" : "Closed without merging"} in the last {periodName}.
+          </p>
+          <Members members={shown} view={view} {...handlers} />
+        </section>
+      )}
       <LandAll
         open={landing !== null}
         onOpenChange={(open) => {
@@ -150,7 +215,7 @@ export function PullRequests({ ws }: { ws: string }) {
   )
 }
 
-type Handlers = { ws: string; asking: string | null; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
+type Handlers = { ws: string; days: number; asking: string | null; bare: boolean; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
 function Group({ group, members, reading, failed, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; failed: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
@@ -177,22 +242,29 @@ function Group({ group, members, reading, failed, view, ...handlers }: { group: 
       <h2 id={id}>
         {group} <span className="count">{members.length}</span>
       </h2>
-      {members.length > 0 && view === "cards" && (
-        <ul className="pr-grid">
-          {members.map((card) => (
-            <Card key={prKey(card)} card={card} {...handlers} />
-          ))}
-        </ul>
-      )}
-      {members.length > 0 && view === "rows" && (
-        <ul className="pr-rows">
-          {members.map((card) => (
-            <Row key={prKey(card)} card={card} {...handlers} />
-          ))}
-        </ul>
-      )}
-      {members.length === 0 && <p className="meta">None.</p>}
+      <Members members={members} view={view} {...handlers} />
     </section>
+  )
+}
+
+// the PRs of one list in the view asked for: cards or compact rows, or "None." when there are none
+function Members({ members, view, ...handlers }: { members: PullCard[]; view: View } & Handlers) {
+  if (members.length === 0) return <p className="meta">None.</p>
+  if (view === "cards") {
+    return (
+      <ul className="pr-grid">
+        {members.map((card) => (
+          <Card key={prKey(card)} card={card} {...handlers} />
+        ))}
+      </ul>
+    )
+  }
+  return (
+    <ul className="pr-rows">
+      {members.map((card) => (
+        <Row key={prKey(card)} card={card} {...handlers} />
+      ))}
+    </ul>
   )
 }
 
@@ -203,9 +275,22 @@ function noVisuals(card: PullCard) {
   return "No visuals yet"
 }
 
-// the actions a PR's card or row offers: Land is always there, and when nothing lets it land its reason is on it
-function Actions({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers) {
-  const href = hrefFor(PR_PATH, ws, { pr: prKey(card) })
+// the line a view with no picture in it says: none of its PRs changes a screen, or the UI PRs that have no recording, by name
+function noPicturesLine(prs: PullCard[]) {
+  if (prs.every((p) => p.ui === false)) return "None of these PRs has visuals: none of them changes a screen."
+  const missing = prs.filter((p) => p.ui === true).map((p) => `${p.repo}#${p.number}`)
+  if (missing.length === 0) return "None of these PRs has visuals, and none is known to change a screen."
+  const one = missing.length === 1
+  return `None of these PRs has visuals. ${missing.join(", ")} ${one ? "changes a screen but has" : "change a screen but have"} no recording.`
+}
+
+// the actions a PR's card or row offers: an open PR can land or be asked to rebase, and every PR opens its page. A merged or
+// closed PR has nothing to land, so it only opens.
+function Actions({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Omit<Handlers, "bare">) {
+  const href = prHref(card, ws, days)
+  if (card.state !== "open") {
+    return <Button render={<Link href={href} />}>Open</Button>
+  }
   const held = landHeld(card)
   return (
     <>
@@ -223,24 +308,41 @@ function Actions({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handl
   )
 }
 
-function Card({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers) {
+// the review and CI tags of an open PR, or when a merged or closed PR ended
+function StateTags({ card }: { card: PullCard }) {
+  if (card.state !== "open") return <li className="pr-tag" data-tone="info">{endedLabel(card)}</li>
+  return (
+    <>
+      <li className="pr-tag" data-tone={card.review === "APPROVED" ? "ok" : card.review === "CHANGES_REQUESTED" ? "bad" : undefined}>
+        {REVIEW[card.review] ?? "review pending"}
+      </li>
+      <li className="pr-tag" data-tone={card.checks === "green" ? "ok" : card.checks === "failing" ? "bad" : undefined}>
+        {CI[card.checks]}
+      </li>
+    </>
+  )
+}
+
+function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
   const fits = card.visuals.filter((v) => !v.too_large)
   const large = card.visuals.find((v) => v.too_large)
   const cover = coverOf(fits)
-  const href = hrefFor(PR_PATH, ws, { pr: prKey(card) })
+  const href = prHref(card, ws, days)
   const id = `pr-${prKey(card).replace(/[^A-Za-z0-9_-]/g, "-")}`
   const hasVideo = fits.some((v) => v.kind === "video")
   return (
-    <li className="pr-card" data-group={groupOf(card)}>
+    <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
-        <div className="pr-thumb">
-          {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
-          {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
-          {!cover && large && <div className="pr-none">{tooLargeNote(large)}</div>}
-          {!cover && !large && <div className="pr-none">{noVisuals(card)}</div>}
-          {card.visualsKind && <span className="pr-badge">{card.visualsKind}</span>}
-          {hasVideo && <span className="pr-play">▶ video</span>}
-        </div>
+        {(!bare || card.ui === true) && (
+          <div className="pr-thumb">
+            {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
+            {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
+            {!cover && large && <div className="pr-none">{tooLargeNote(large)}</div>}
+            {!cover && !large && <div className="pr-none">{noVisuals(card)}</div>}
+            {card.visualsKind && <span className="pr-badge">{card.visualsKind}</span>}
+            {hasVideo && <span className="pr-play">▶ video</span>}
+          </div>
+        )}
         <div className="pr-body">
           <h3 id={`${id}-title`}>
             <Link href={href}>
@@ -250,12 +352,7 @@ function Card({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers
           </h3>
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
-            <li className="pr-tag" data-tone={card.review === "APPROVED" ? "ok" : card.review === "CHANGES_REQUESTED" ? "bad" : undefined}>
-              {REVIEW[card.review] ?? "review pending"}
-            </li>
-            <li className="pr-tag" data-tone={card.checks === "green" ? "ok" : card.checks === "failing" ? "bad" : undefined}>
-              {CI[card.checks]}
-            </li>
+            <StateTags card={card} />
             <li>
               {card.risk ? (
                 <span className="ck-tag" data-call={card.risk.call}>
@@ -272,7 +369,7 @@ function Card({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers
             )}
           </ul>
           <div className="actions">
-            <Actions card={card} ws={ws} asking={asking} onLand={onLand} onAsk={onAsk} />
+            <Actions card={card} ws={ws} days={days} asking={asking} onLand={onLand} onAsk={onAsk} />
           </div>
         </div>
       </article>
@@ -280,23 +377,21 @@ function Card({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers
   )
 }
 
-// a PR as a compact row: its title, review and CI, what it says about visuals, and the group's action
-function Row({ card, ws, asking, onLand, onAsk }: { card: PullCard } & Handlers) {
-  const href = hrefFor(PR_PATH, ws, { pr: prKey(card) })
+// a PR as a compact row: its title, its state, what it says about visuals, and the actions it offers
+function Row({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
+  const href = prHref(card, ws, days)
   return (
-    <li className="pr-row" data-group={groupOf(card)}>
+    <li className="pr-row" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <span className="pr-row-title">
         <Link href={href}>
           {card.repo}#{card.number}
         </Link>{" "}
         {card.title}
       </span>
-      <span className="meta">
-        {REVIEW[card.review] ?? "review pending"} · {CI[card.checks]}
-      </span>
-      {card.visuals.length === 0 && <span className="meta">{noVisuals(card)}</span>}
+      <span className="meta">{card.state === "open" ? `${REVIEW[card.review] ?? "review pending"} · ${CI[card.checks]}` : endedLabel(card)}</span>
+      {card.visuals.length === 0 && (!bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
       <span className="actions">
-        <Actions card={card} ws={ws} asking={asking} onLand={onLand} onAsk={onAsk} />
+        <Actions card={card} ws={ws} days={days} asking={asking} onLand={onLand} onAsk={onAsk} />
       </span>
     </li>
   )

@@ -85,7 +85,7 @@ export const createForge = ({ CEL_ROOT, cel }) => {
   const MERGEABLE = { conflicting: 'CONFLICTING', clean: 'MERGEABLE', behind: 'MERGEABLE' };
   const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '', headRefOid: p.head_sha || null, body: typeof p.body === 'string' ? p.body : '',
     mergeable: MERGEABLE[p.mergeable] || 'UNKNOWN', reviewDecision: '', updatedAt: p.updated_at || null,
-    createdAt: p.created_at || null, mergedAt: p.merged_at || null, isDraft: !!p.draft, author: { login: p.author || '' } });
+    createdAt: p.created_at || null, mergedAt: p.merged_at || null, closedAt: p.closed_at || null, isDraft: !!p.draft, author: { login: p.author || '' } });
   const celList = async (ws, repo, state, limit, since) => {
     const r = await exec(cel(), ['pr', 'list', repo, state, '--workspace', ws.name, '--json', '--limit', String(limit),
       ...(since ? ['--since', since] : [])], 60000);
@@ -134,31 +134,36 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     return rows ? { rows } : null;
   };
 
-  // Merged PRs are fetched BY DATE, not by count, so a busy repo's oldest
-  // days never quietly empty. GitHub's search answers at most 1000 per query:
-  // a full page is followed by another ending at the oldest day seen, and PRs
-  // are de-duplicated by number. Forgejo has no date search: `cel pr list
-  // --since` stops paging once a page is older than the window.
+  // Merged and closed PRs are fetched BY DATE, not by count, so a busy repo's oldest days never quietly empty. GitHub's
+  // search answers at most 1000 per query: a full page is followed by another ending at the oldest day seen, and PRs are
+  // de-duplicated by number. Forgejo has no date search: `cel pr list --since` stops paging once a page is older than the
+  // window. A closed PR is one closed WITHOUT merging: GitHub's and Forgejo's `closed` lists include the merged ones too.
   const MERGE_PAGE = 1000;
+  const DATED_FIELDS = 'number,title,url,headRefName,headRefOid,body,createdAt,mergedAt,closedAt';
   const ymdUtc = (t) => new Date(t).toISOString().slice(0, 10);
-  const mergedPrs = async (ws, r, how, since) => {
+  const datedPrs = async (ws, r, how, since, kind) => {
     const provider = how && how.forge;
-    if (provider === 'forgejo') return celList(ws, r.name, 'merged', MERGE_PAGE, ymdUtc(since));
-    if (provider !== 'github' || !r.slug) return null;
     const start = ymdUtc(since);
+    if (provider === 'forgejo') {
+      const got = await celList(ws, r.name, kind, MERGE_PAGE, start);
+      if (!got || !got.rows) return got;
+      return { rows: got.rows.filter((p) => (kind === 'merged' ? !!p.mergedAt : !p.mergedAt && (p.closedAt || '') >= start)) };
+    }
+    if (provider !== 'github' || !r.slug) return null;
+    const dateOf = (p) => (kind === 'merged' ? p.mergedAt : p.closedAt);
     const seen = new Map();
     let end = null;
     for (let page = 0; page < 50; page++) {
-      const q = end ? `merged:${start}..${end}` : `merged:>=${start}`;
-      const g = await wsGh(ws, ['pr', 'list', '--repo', r.slug, '--state', 'merged', '--search', q,
-        '--json', 'number,title,url,headRefName,createdAt,mergedAt', '--limit', String(MERGE_PAGE)], 60000);
+      const range = end ? `${start}..${end}` : `>=${start}`;
+      const q = kind === 'merged' ? `merged:${range}` : `is:unmerged closed:${range}`;
+      const g = await wsGh(ws, ['pr', 'list', '--repo', r.slug, '--state', kind, '--search', q, '--json', DATED_FIELDS, '--limit', String(MERGE_PAGE)], 60000);
       if (!g.ok) { const why = ghDenied(how.user, g.err); return why ? { denied: why } : null; }
       const rows = parseList(g.out);
       if (!rows) return null;
       const before = seen.size;
       for (const p of rows) seen.set(p.number, p);
       if (rows.length < MERGE_PAGE || seen.size === before) break;
-      const oldest = rows.reduce((m, p) => (p.mergedAt && p.mergedAt < m ? p.mergedAt : m), rows[0].mergedAt || '');
+      const oldest = rows.map(dateOf).filter(Boolean).sort()[0];
       if (!oldest) break;
       end = ymdUtc(oldest);
     }
@@ -170,6 +175,8 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     }
     return { rows: [...seen.values()] };
   };
+  const mergedPrs = (ws, r, how, since) => datedPrs(ws, r, how, since, 'merged');
+  const closedPrs = (ws, r, how, since) => datedPrs(ws, r, how, since, 'closed');
 
   // A Forgejo PR's checks at its head, as the rollup checksOf reads: one entry per check, { conclusion } or { state }
   // while it runs, [] for none, and null when cel could not answer for that head. Forgejo's list carries no checks, so
@@ -192,5 +199,5 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     if (checkMemo.size > 500) checkMemo.delete(checkMemo.keys().next().value);
     return rollup;
   };
-  return { access, prWebUrl, openPrs, mergedPrs, prChecks };
+  return { access, prWebUrl, openPrs, mergedPrs, closedPrs, prChecks };
 };

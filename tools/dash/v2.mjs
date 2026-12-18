@@ -351,29 +351,36 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return { ...got, rows };
   };
-  // Merged PRs are fetched BY DATE, not by count (forge.mjs). Every card the
-  // page shows asks 90 days or less, so they share ONE 90-day fetch per repo;
-  // a longer ask (heat?days=365) fetches its own window on demand and never
-  // widens the shared one.
+  // Merged and closed PRs are fetched BY DATE, not by count (forge.mjs). Every card the page shows asks 90 days or less, so
+  // they share ONE 90-day fetch per repo; a longer ask (the Pull requests screen's year, heat?days=365) fetches its own
+  // window on demand and never widens the shared one.
   const SHARED_WINDOW = 90;
-  const mergedKey = (days) => (ws, r) => `prs:merged:${ws.name}/${r.name}:${days}`;
-  const mergedRead = (days) => async (ws, r) => forge.mergedPrs(ws, r, await accessOf(ws, r), Date.now() - days * DAY);
-  // per repo: merges, "no access" (no account the workspace declares can read
-  // it), "unavailable" (the read failed and there is no earlier answer to
-  // stand on) or "reading" (past the budget, still being read)
-  const mergedInfo = async (wss, days = 0) => {
+  const listedKey = (kind, days) => (ws, r) => `prs:${kind}:${ws.name}/${r.name}:${days}`;
+  // A listed PR keeps its summary, not its body: the one 90-day list per repo is cached, and a body is most of its bytes.
+  const listedRead = (kind, days) => async (ws, r) => {
+    const got = await (kind === 'merged' ? forge.mergedPrs : forge.closedPrs)(ws, r, await accessOf(ws, r), Date.now() - days * DAY);
+    if (!got || !got.rows) return got;
+    return { ...got, rows: got.rows.map(({ body, ...p }) => ({ ...p, summary: summaryOf(body) })) };
+  };
+  // per repo: the PRs listed, the repos "no access" (no account the workspace declares can read it, with why), "unavailable"
+  // (the read failed and there is no earlier answer to stand on) or "reading" (past the budget, still being read)
+  const listedInfo = async (kind, wss, days = 0) => {
     const window = days > SHARED_WINDOW ? Math.min(365, days) : SHARED_WINDOW;
-    const list = []; const noAccess = []; const unavailable = []; const pendingRepos = [];
+    const list = []; const access = []; const unavailable = []; const reading = [];
     const ps = pairs(wss);
-    const got = await readRepos('merged', ps, mergedKey(window), mergedRead(window));
+    const got = await readRepos(kind, ps, listedKey(kind, window), listedRead(kind, window));
     ps.forEach(([ws, r], i) => {
       const v = got[i];
       if (!v) unavailable.push(r.name);
-      else if (v.pending) pendingRepos.push(r.name);
-      else if (v.denied) noAccess.push(r.name);
-      else for (const p of v.rows) if (p.mergedAt) list.push({ ...p, ws: ws.name, repo: r.name });
+      else if (v.pending) reading.push(r.name);
+      else if (v.denied) access.push({ repo: r.name, why: v.denied });
+      else for (const p of v.rows) list.push({ ...p, ws: ws.name, repo: r.name });
     });
-    return { list, noAccess, unavailable, reading: pendingRepos };
+    return { list, access, unavailable, reading };
+  };
+  const mergedInfo = async (wss, days = 0) => {
+    const { list, access, unavailable, reading } = await listedInfo('merged', wss, days);
+    return { list: list.filter((p) => p.mergedAt), noAccess: access.map((a) => a.repo), unavailable, reading };
   };
   const merged = async (wss, days) => (await mergedInfo(wss, days)).list;
   // One repo's failure never fails the list: its PRs are absent, and
@@ -2368,6 +2375,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
     checkpointOf: (wss) => checkpointFeed(wss),
     backlogOf: (wss) => backlogFeed(wss),
+    listedOf: (kind, wss, days) => listedInfo(kind, wss, days),
     // a legacy call's PR branch: `cel pr view`'s head ref (pulls.mjs keeps it in the dashboard's state, looked up once)
     branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => { const b = JSON.parse(out || '{}').head_ref || ''; return /^refs\//.test(b) ? '' : b; }),
     stateFile: join(STATE_DIR, 'dash-pr-branches.json'),
@@ -2395,6 +2403,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (name === 'cycle') q.set('days', n('days', 30, 1, 365));
     if (name === 'heat') q.set('days', n('days', 28, 1, 365));
     if (name === 'home' && filterOf(url) === 'all') q.set('all', '1');
+    if (name === 'pulls') {
+      const st = url.searchParams.get('state');
+      q.set('state', st === 'merged' || st === 'closed' ? st : 'open');
+      if (q.get('state') !== 'open') q.set('days', String(n('days', 30, 1, 365)));
+    }
     const key = `${name}:${wsKey(wss)}?${q}`;
     const raw = url;
     url = new URL(`http://localhost/?${q}`);
@@ -2437,7 +2450,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         return { v: { ...h.v, box, loading: [] }, at: h.at };
       }
       // the open PRs as cards (pulls.mjs): each head's review, checks and merge state, its risk call, explanation and visuals, and its backlog item
-      case 'pulls': return feed(key, () => pullCards.feed(wss), peek);
+      case 'pulls': return feed(key, () => pullCards.feed(wss, { state: q.get('state'), days: Number(q.get('days')) || 30 }), peek);
       // each workspace's `cel pipeline` reads, kept RUNS_TTL
       case 'runs': return { v: await sharedOf('runs', wss, 10000, runEventFiles, () => runsFeed(wss), { env: 'CEL_DASH_RUNS_TTL_MS', fresh: runsFresh }), at: Date.now() };
       // each workspace's pipeline files as `cel pipeline validate` judges them, kept RUNS_TTL
