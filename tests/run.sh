@@ -72,8 +72,9 @@ set -uo pipefail
 #   - a new network namespace, `net` mode: its only interface is its own loopback, brought
 #     up here. Nothing of the box answers on 127.0.0.1 (the model gateway, the dashboard),
 #     no address outside loopback is routable, and a server a test starts for itself on
-#     loopback works. `keepnet` (a test that named a real host with `# network:`) keeps the
-#     box's network for that one test; the proxy variables still apply.
+#     loopback works. `keepnet` (a test that named a host beyond loopback with `# network:`)
+#     is a namespace of its own too, whose only way out is the runner's proxy: the fence
+#     bridges the namespace's loopback to the proxy's socket (_CEL_FENCE_PROXY, _FENCE_CMD_WRAP).
 #   - a new mount namespace in which the swept folders (the owner's real
 #     home and the real XDG folders) is hidden - a directory is covered by an empty tmpfs,
 #     the Docker daemon's socket by /dev/null - except the allowed paths (the checkout, the run's directory,
@@ -88,6 +89,25 @@ set -uo pipefail
 # Fails closed: a step of the fence that does not work stops with status 98 and the command is not run.
 # A command that does run exits with its own status; when bubblewrap itself cannot make the namespaces,
 # bubblewrap's status (1) is the one the command exits with.
+# THE COMMAND'S WRAPPER, RUN INSIDE THE NAMESPACES by both tools. A keepnet fence hands its command the
+# runner's proxy: a bridge (tests/lib/fence-proxy.py) to the proxy's socket (_CEL_FENCE_PROXY) listens on this
+# namespace's own loopback, the proxy variables point at it, and the bridge ends with the command. A fence with
+# no _CEL_FENCE_PROXY runs the command as it is.
+_FENCE_CMD_WRAP='
+if [ -n "${_CEL_FENCE_PROXY:-}" ]; then
+  _fb_port="$_CEL_FENCE_PROXY.port"; rm -f -- "$_fb_port"
+  python3 "$_CEL_FENCE_BRIDGE" bridge "$_CEL_FENCE_PROXY" "$_fb_port" & _fb_pid=$!
+  for _fb_i in $(seq 1 200); do [ -s "$_fb_port" ] && break; sleep 0.05; done
+  [ -s "$_fb_port" ] || { echo "cel test fence: the proxy bridge did not start - the command was not run" >&2; kill "$_fb_pid" 2>/dev/null; exit 98; }
+  _fb_url="http://127.0.0.1:$(cat "$_fb_port")"
+  _fb_np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
+  export http_proxy="$_fb_url" HTTP_PROXY="$_fb_url" https_proxy="$_fb_url" HTTPS_PROXY="$_fb_url" \
+    all_proxy="$_fb_url" ALL_PROXY="$_fb_url" no_proxy="$_fb_np" NO_PROXY="$_fb_np" NODE_USE_ENV_PROXY=1
+  export CEL_SUITE_PROXY_LOG="$_CEL_FENCE_PROXY.log"
+  unset _CEL_FENCE_PROXY _CEL_FENCE_BRIDGE
+  "$@"; _fb_rc=$?; kill "$_fb_pid" 2>/dev/null; exit "$_fb_rc"
+fi
+"$@"; exit $?'
 _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swept> -- <cmd...>
   stash_dir=""
   _stash_drop() { # <stash dir>: unmount what the unshare cover moved in there, then remove it. A placeholder
@@ -183,29 +203,28 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     chmod 0555 "$root" 2>/dev/null
     return 0
   }
-  # THE SHARED RECORDS ARE READ-ONLY. `git worktree prune` deregisters a linked worktree whose folder it cannot see, and the
-  # fence hides every other checkout's folder while the real common dir stays writable, so a prune run inside a test would
-  # deregister them all. Under bwrap the common dir's worktrees/ is bound read-only and only this checkout's own record is
-  # bound writable again: no test can remove or add a record of the real repo, and this checkout still writes its own.
+  # THE REPO'S GIT FOLDER IS READ-ONLY, EXCEPT THIS CHECKOUT'S OWN RECORD. A linked checkout's git folder (the common dir:
+  # refs, objects, config, hooks, packed-refs, worktrees) is the repo every other checkout works from: a test that deleted
+  # a branch, wrote a config or added an object there would change it, and `git worktree prune` would deregister the
+  # records of the checkouts the fence hides. So the common dir is bound READ ONLY, and this checkout's own record (its
+  # --git-dir, where git keeps its index and HEAD) is bound writable again: under bubblewrap and under unshare alike.
+  # A main checkout's git folder IS its own record (no other checkout keeps records in it), so nothing is covered there.
   cover_records() {
     local common own
     common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
-    # a plain clone has no records to keep (CI's checkout): a test that made the first one could also prune it, which is harmless
-    [ -d "$common/worktrees" ] || return 0
     common="$(realpath -- "$common")"
     own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && own="$(realpath -- "$own")" || own=""
-    case "$own" in "$common/worktrees"/*) ;; *) own="" ;; esac
+    [ -n "$own" ] && [ "$own" != "$common" ] || return 0
     if [ "$tool" = bwrap ]; then
-      bargs+=(--ro-bind "$common/worktrees" "$common/worktrees")
-      [ -z "$own" ] || bargs+=(--bind "$own" "$own")
+      bargs+=(--ro-bind "$common" "$common" --bind "$own" "$own")
       return 0
     fi
-    # unshare: the same, made here. A bind of the checkout's own record inside the read-only one inherits read-only, so it is
-    # made writable again on its own.
-    mount -n --bind "$common/worktrees" "$common/worktrees" 2>/dev/null && mount -n -o remount,bind,ro "$common/worktrees" 2>/dev/null \
-      || fail "cannot keep the repo's worktree records read only"
-    [ -z "$own" ] || { mount -n --bind "$own" "$own" 2>/dev/null && mount -n -o remount,bind,rw "$own" 2>/dev/null; } \
-      || fail "cannot keep this checkout's own worktree record writable"
+    # unshare: the same, made here. The own record sits inside the read-only mount, so it is bound again and made
+    # writable on its own.
+    mount -n --bind "$common" "$common" 2>/dev/null && mount -n -o remount,bind,ro "$common" 2>/dev/null \
+      || fail "cannot keep the repo's git folder read only"
+    mount -n --bind "$own" "$own" 2>/dev/null && mount -n -o remount,bind,rw "$own" 2>/dev/null \
+      || fail "cannot keep this checkout's own record writable"
   }
   plan_covers() {
     local p d r a e t skip
@@ -310,7 +329,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     plan_covers
     cover_records
     local -a net=()
-    [ "$mode" = net ] && net=(--unshare-net)
+    net=(--unshare-net)
     # the preflight asks for the whole argument list to be kept, to say what a refusal was about
     [ -z "${_CEL_FENCE_ARGS_FILE:-}" ] || printf '%s\n' "${bargs[@]}" > "$_CEL_FENCE_ARGS_FILE" 2>/dev/null
     [ "${#bargs[@]}" -le 4000 ] || fail "the covers need ${#bargs[@]} bubblewrap arguments (at most 4000)"
@@ -320,13 +339,13 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     unset _CEL_FENCE_DOCKER _CEL_FENCE_RO
     exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
       --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
-      -- /bin/bash -c '"$@"; exit $?' _ "$@"
+      -- /bin/bash -c "$_FENCE_CMD_WRAP" _ "$@"
   fi
 
   if [ -z "${_CEL_FENCE_INNER:-}" ]; then
     uid="$(id -u)" gid="$(id -g)"
     flags=(-Urmpf --mount-proc --kill-child)
-    [ "$mode" = net ] && flags+=(-n)
+    flags+=(-n)
     exec unshare "${flags[@]}" /usr/bin/env _CEL_FENCE_INNER=1 _CEL_FENCE_UID="$uid" _CEL_FENCE_GID="$gid" \
       /bin/bash "${BASH_SOURCE[0]}" --fence-ns "$mode" "$allow" "$sweep" -- "$@"
   fi
@@ -334,7 +353,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   uid="$_CEL_FENCE_UID" gid="$_CEL_FENCE_GID"
   unset _CEL_FENCE_INNER _CEL_FENCE_UID _CEL_FENCE_GID
 
-  if [ "$mode" = net ]; then
+  if [ "$mode" = net ] || [ "$mode" = keepnet ]; then
     if command -v ip >/dev/null 2>&1; then
       ip link set lo up 2>/dev/null || fail "cannot bring the namespace's loopback up"
     else
@@ -351,7 +370,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
   # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
   # the runner's `timeout`, because tests build proc fixtures around it.
-  ( unshare -U "--map-user=$uid" "--map-group=$gid" -- "$@"; exit $? ) &
+  ( unshare -U "--map-user=$uid" "--map-group=$gid" -- /bin/bash -c "$_FENCE_CMD_WRAP" _ "$@"; exit $? ) &
   wait "$!"
   exit $?
 }
@@ -1044,6 +1063,24 @@ PY
   readlink /proc/self/ns/net > "$CEL_SUITE_FENCE/.netns" 2>/dev/null || true
   unset _i
 fi
+# THE BOX'S OWN LOOPBACK SERVICES, PROBED HERE, OUTSIDE EVERY FENCE. The model gateway's relay (8318), the dashboard (the
+# box config's `dash: port:`, else 7770), the pages (7780 on the tailnet, 7781 public) and a2a (7790): each that answers now
+# is named in CEL_SUITE_BOX_LIVE, and a test checks each is refused inside a fence. The public address the fence tests
+# refuse from inside, 1.1.1.1:443, is probed the same way (CEL_SUITE_PUBLIC_LIVE): a test that refuses it must find it
+# answering from outside first, or it says so and fails.
+_suite_dash="$(bash -c 'source "$1/lib/dash.sh" && dash_port' _ "$CEL_ROOT" 2>/dev/null)" || _suite_dash=""
+_SUITE_BOX_LIVE=""; _SUITE_PUBLIC_LIVE=""
+if command -v python3 >/dev/null 2>&1; then
+  for _p in 8318 "${_suite_dash:-7770}" 7780 7781 7790; do
+    python3 -c 'import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$_p" 2>/dev/null \
+      && _SUITE_BOX_LIVE="$_SUITE_BOX_LIVE $_p"
+  done
+  python3 -c 'import socket
+socket.create_connection(("1.1.1.1", 443), timeout=5).close()' 2>/dev/null && _SUITE_PUBLIC_LIVE="1.1.1.1:443"
+fi
+export CEL_SUITE_BOX_LIVE="${_SUITE_BOX_LIVE# }" CEL_SUITE_PUBLIC_LIVE="$_SUITE_PUBLIC_LIVE"
+unset _p _suite_dash _SUITE_BOX_LIVE _SUITE_PUBLIC_LIVE
 # The run HOLDS AN EXCLUSIVE LOCK on its token file for as long as it lives: that is what makes the file
 # more than something a process wrote. cel_under_suite probes it with a SHARED lock, which never collides.
 # Opened after the listener above is started, so that no child but this shell's own keeps it,
@@ -1134,11 +1171,11 @@ _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of t
 # The proxy is the first layer; the kernel fence below it (_suite_ns) is the one that holds for a
 # client that ignores the variables.
 #
-# A TEST THAT REALLY NEEDS THE NETWORK opts in by name and names its hosts: one line of its
-# own file, `# network: <test> <host>[,<host>...] <reason>`, read at run start (above). Its
-# named hosts go into NO_PROXY, exactly by name, so those clients reach them directly and no
-# other host; it keeps the dead proxy for everything else. Its named hosts must resolve, or
-# the test fails and does not run.
+# A TEST THAT REALLY NEEDS THE NETWORK opts in by name and names its hosts: one line of its own file,
+# `# network: <test> <host>[,<host>...] <reason>`, read at run start (above). A host that resolves to loopback
+# only goes into NO_PROXY, exactly by name, so those clients reach it directly and no other host (the proxy stays
+# dead for everything else). A host beyond loopback is reached through the runner's own proxy, from a namespace
+# of its own (_suite_proxy_start, below). Its named hosts must resolve, or the test fails and does not run.
 _suite_proxy_env() { # <named hosts, comma-separated; empty for a test that did not opt in>
   local v np="localhost,127.0.0.1,127.0.0.2,127.0.0.3,0.0.0.0,::1,127.0.0.0/8"
   for v in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY NODE_USE_ENV_PROXY; do unset "$v"; done
@@ -1171,8 +1208,9 @@ _suite_resolve_hosts() { # <test> <named hosts, comma-separated> -> 1 and a mess
 # ignores the proxy variables is refused by the kernel), a server the test starts for itself
 # on loopback works, and the owner's real home and the real XDG folders are hidden except what
 # the suite needs (the checkout, this run's directory, the toolchains, the tools on PATH).
-# A test that opted in to named hosts (`# network:`) whose names do not all resolve to
-# loopback keeps the box's network for that one test (mount and pid namespaces still apply).
+# A test that opted in to named hosts (`# network:`) beyond loopback gets a namespace of its own, with the runner's proxy
+# as its only way out (_suite_proxy_start, tests/lib/fence-proxy.py). One whose names all resolve to loopback is in a
+# namespace with no route out, as any other test (mount and pid namespaces still apply to every test).
 # Fails closed: a box that cannot make the namespaces (a CI image that restricts unprivileged
 # user namespaces: kernel.apparmor_restrict_unprivileged_userns=0, or a container whose
 # seccomp profile forbids unshare) stops the run before any test, saying so.
@@ -1238,9 +1276,9 @@ _suite_hosts_need_net() { # <named hosts, comma-separated> -> 0 when any resolve
   done
   return 1
 }
-_suite_ns() { # <net|keepnet> -> NSCMD, the words that run a command inside the fence
+_suite_ns() { # <net|keepnet> [<proxy socket>] -> NSCMD, the words that run a command inside the fence
   if [ "$_suite_already_fenced" = 1 ]; then NSCMD=(); return 0; fi
-  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
+  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" _CEL_FENCE_BRIDGE="$CEL_ROOT/tests/lib/fence-proxy.py" ${2:+_CEL_FENCE_PROXY="$2"} /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$_SUITE_NS_ALLOW" "$_SUITE_NS_SWEEP" --)
 }
 _suite_ns_preflight() { # the first tool that makes both fences works and is used for the whole run
   local m t out="" errs=""
@@ -1268,7 +1306,7 @@ _suite_ns_preflight() { # the first tool that makes both fences works and is use
   printf 'tests/run.sh: the kernel fence cannot be made on this machine, so no test ran:\n%sIt needs bubblewrap (bwrap) or unprivileged user, network, mount and pid namespaces (unshare -Urmpf). On Ubuntu 24.04 install bubblewrap (apt-get install bubblewrap), or: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n' "$errs" >&2
   exit 2
 }
-printf 'test fence: KERNEL + PROXY. Each test runs in its own user, network, mount and pid namespaces: the box loopback services, every non-loopback address and the real home are out of reach (a loopback server the test starts works). The proxy variables go to a dead port; a test that names hosts reaches those hosts directly. Provider keys removed; provider seams on loopback; a scratch HOME per test. The Rust tests (cargo test) are not fenced: they run as the runner'"'"'s own child, with the real home, network and suite grant\n' >&2
+printf 'test fence: KERNEL + PROXY. Each test runs in its own user, network, mount and pid namespaces: the box loopback services, every non-loopback address and the real home are out of reach (a loopback server the test starts works). The proxy variables go to a dead port; a test that names a host beyond loopback reaches it through the runner'"'"'s proxy, from a namespace of its own. Provider keys removed; provider seams on loopback; a scratch HOME per test. The Rust tests (cargo test) are not fenced: they run as the runner'"'"'s own child, with the real home, network and suite grant\n' >&2
 # AND EVERY PROCESS A TEST STARTED GOES WITH IT. A killed suite otherwise leaks
 # test servers that keep the descriptors they inherited (a delegation ledger
 # lock, for one) and block the fleet. So each test runs in its own process group
@@ -1345,6 +1383,17 @@ SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
 
 RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 
+# A KEEPNET TEST'S WAY OUT. The proxy for its named hosts (tests/lib/fence-proxy.py, egress) runs OUTSIDE every namespace,
+# for this one test, on a socket in this run's directory, and serves those names and nothing else (see the proxy). It is
+# a member of the test's own process group, so the test's end ends it, and PR_SET_PDEATHSIG ends it if the runner dies.
+_suite_proxy_start() { # <named hosts, comma-separated> <socket> -> 0 once the socket listens; else 1 and a message
+  local sock="$2" i
+  rm -f -- "$sock" "$sock.tmp" "$sock.log"
+  python3 "$CEL_ROOT/tests/lib/fence-proxy.py" egress "$sock" "$1" > "$sock.err" 2>&1 &
+  for i in $(seq 1 100); do [ -S "$sock" ] && return 0; sleep 0.05; done
+  printf 'the proxy for the named hosts did not start (%s; see %s)\n' "$1" "$sock.err" >&2
+  return 1
+}
 # One file, its tests one after another, its report written to
 # $RESULTS/<n>.out and its counts to <n>.count. The report is printed by the
 # main shell, in file order, so a parallel run reads exactly like a serial one.
@@ -1408,7 +1457,10 @@ _run_file() { # <n> <file>
       if [ "$optin" = 1 ]; then _suite_resolve_hosts "$t" "$hosts" || exit 1; fi
       _suite_child_env "$TMPDIR/home/$n.$k" "$hosts"
       [ "$dock" = 1 ] && export _CEL_FENCE_DOCKER=1
-      if [ "$optin" = 1 ] && _suite_hosts_need_net "$hosts"; then _suite_ns keepnet; else _suite_ns net; fi
+      if [ "$optin" = 1 ] && _suite_hosts_need_net "$hosts"; then
+        _suite_proxy_start "$hosts" "$CEL_SUITE_FENCE/.px-$n.$k.sock" || exit 1
+        _suite_ns keepnet "$CEL_SUITE_FENCE/.px-$n.$k.sock"
+      else _suite_ns net; fi
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       # the times are this run's: a miniature suite a test starts would
       # append its fixture files to them, and to tests/shard-times.txt after
@@ -1437,6 +1489,8 @@ _run_file() { # <n> <file>
         "$t" "$TEST_TIMEOUT" "$(printf '%s' "$out" | sed 's/^/       /')" >> "$rep"
     elif [ "$rc" -eq 0 ]; then
       p=$((p+1)); printf '  \033[32mok\033[0m   %s\n' "$t" >> "$rep"
+      # what a passing test says it checked: its `note: ` lines, shown under its name (CONTRIBUTING.md, "Tests")
+      printf '%s\n' "$out" | sed -n 's/^note: /       note: /p' >> "$rep"
     else
       fl=$((fl+1))
       printf '  \033[31mFAIL\033[0m %s\n%s\n' "$t" "$(printf '%s' "$out" | sed 's/^/       /')" >> "$rep"
