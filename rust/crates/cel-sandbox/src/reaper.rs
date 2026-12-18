@@ -85,6 +85,10 @@ pub struct Report {
     pub kept: Vec<String>,
     /// Agent sandboxes in use whose life was extended.
     pub extended: Vec<String>,
+    /// Agent sandboxes whose end of life or destroy THIS pass put off: a save of
+    /// it was running (neither kept nor destroyed; asked again on the next pass).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub later: Vec<String>,
     /// Recorded stopped: their provider had stopped them on its own.
     pub provider_stopped: Vec<String>,
     /// Started at their provider by the owner at its dashboard: resumed.
@@ -400,8 +404,19 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
                 return Ok(());
             }
             // a save of it is running: neither kept nor destroyed this pass
-            Go::Later => return Ok(()),
-            Go::Destroy => {}
+            Go::Later => {
+                rep.later.push(r.id.clone());
+                return Ok(());
+            }
+            // its save is complete: a put-off of an earlier pass is over
+            Go::Destroy => {
+                if r.life.busy_since != 0 {
+                    receipt::update(&r.id, |x| {
+                        x.life.busy_since = 0;
+                        Ok(())
+                    })?;
+                }
+            }
         }
         if let Some(i) = found.filter(|i| i.state != DESTROYING) {
             // What it cost up to now is booked before it goes.
