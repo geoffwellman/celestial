@@ -92,3 +92,15 @@ test_a3c_a_clean_run_is_not_failed_for_another_runs_leftovers() {
   assert_eq "$(cat "$M/rc")" 0 || { printf '%s\n' "$out"; return 1; }
   case "$out" in *LEAK*) printf '%s\n' "$out"; echo "a clean run was failed for another run's leftovers"; return 1 ;; esac
 }
+
+# A RUNTIME A TEST LEAVES DIES WITH THAT TEST'S PID NAMESPACE. The first test starts a process that writes a marker a
+# second later, in its own session (outside the runner's process group, so only the namespace can end it), and returns.
+# The second test, run after it, waits past that second and checks the marker is not there: the first test's namespace
+# ended with the first test. Without a pid namespace per test the process writes the marker and the second test fails.
+test_a3d_a_process_a_test_leaves_is_killed_with_its_pid_namespace() {
+  setsid bash -c 'sleep 1; : > "$1"' _ "$TMPDIR/leak-pidns-marker" </dev/null >/dev/null 2>&1 &
+}
+test_a3e_a_later_test_finds_no_process_an_earlier_one_left() {
+  sleep 3
+  [ ! -e "$TMPDIR/leak-pidns-marker" ] || { echo "a process the earlier test left wrote its marker: no pid namespace ended it"; return 1; }
+}

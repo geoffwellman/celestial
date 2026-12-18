@@ -146,8 +146,9 @@ test_a3_the_real_home_and_its_logins_cannot_be_read_by_path() {
     done < <(if [ -d "$real/$n" ]; then find "$real/$n" -type f -size +0 2>/dev/null | head -20; elif [ -s "$real/$n" ]; then echo "$real/$n"; fi)
   done
   [ -z "$found" ] || { echo "readable under the real home, outside every allowed path:$found"; return 1; }
-  # nor through a process outside, whose view of the filesystem is the box's
-  [ -z "$(find "/proc/1/root$real/.ssh" -type f -size +0 2>/dev/null | head -1)" ] || { echo "readable through /proc/1/root"; return 1; }
+  # (The same logins were also read through /proc/1/root here. That check could never fail for a user who is not root,
+  # and inside a fence /proc/1 is the fence's own init in this mount namespace, so the check above is the one that does
+  # the work: without the fence it reads the real logins.)
   # what the suite needs is still there
   [ -f "$CEL_ROOT/tests/run.sh" ] || { echo "the checkout vanished"; return 1; }
 }
@@ -240,6 +241,13 @@ _kf_mini() { # <dir> <probe body> -> $1/out
   cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$1/lib/"
   printf '%s\n' "$2" > "$1/tests/probe.test.sh"
 }
+# The run took the FRESH-fence path: it does not say it reuses a fence, and it goes on to make its own. (Inside a fence
+# the preflight's refusal is what it prints - no fence can be made there; outside one, its test runs inside its own.)
+_kf_fresh() { # <output> -> 0 when the output is a fresh run's
+  case "$1" in *"reuses it"*) return 1 ;; esac
+  case "$1" in *"cannot be made on this machine"*|*"1 passed, 0 failed"*) return 0 ;; esac
+  return 1
+}
 test_a8_a_run_inside_a_fence_reuses_it_and_a_forged_marker_does_not() {
   _kf_on || return 1
   local T out
@@ -249,13 +257,17 @@ test_a8_a_run_inside_a_fence_reuses_it_and_a_forged_marker_does_not() {
   out="$(/bin/bash "$T/in/tests/run.sh" --no-lock 2>&1)" || true
   assert_contains "$out" "reuses it" || { printf '%s\n' "$out" | tail -8; rm -rf "$T"; return 1; }
   assert_contains "$out" "1 passed, 0 failed" || { printf '%s\n' "$out" | tail -8; rm -rf "$T"; return 1; }
-  # a marker that is not the grant this process holds
+  # a marker that is not the grant this process holds: the run fences afresh, it is not taken for this fence
   _kf_mini "$T/forged" 'test_probe() { :; }'
   out="$(_CEL_IN_FENCE=forged-marker-not-a-real-grant-0000000000 /bin/bash "$T/forged/tests/run.sh" --no-lock 2>&1)" || true
-  case "$out" in *"reuses it"*) printf '%s\n' "$out" | tail -5; echo "a forged marker was taken for a fence"; rm -rf "$T"; return 1 ;; esac
+  _kf_fresh "$out" || { printf '%s\n' "$out" | tail -5; echo "a forged marker was not refused as a fence"; rm -rf "$T"; return 1; }
   # the grant stripped (a process the suite did not start): no marker counts
   out="$(env -u CEL_SUITE_GRANT /bin/bash "$T/forged/tests/run.sh" --no-lock 2>&1)" || true
-  case "$out" in *"reuses it"*) printf '%s\n' "$out" | tail -5; echo "a marker without the grant was taken for a fence"; rm -rf "$T"; return 1 ;; esac
+  _kf_fresh "$out" || { printf '%s\n' "$out" | tail -5; echo "a marker without the grant was not refused as a fence"; rm -rf "$T"; return 1; }
+  # the marker IS a grant (the same forged value on both), and only the outer run's token file refuses it
+  local g; g="$(printf 'g%.0s' $(seq 1 48))"
+  out="$(env CEL_SUITE_GRANT="$g" _CEL_IN_FENCE="$g" /bin/bash "$T/forged/tests/run.sh" --no-lock 2>&1)" || true
+  _kf_fresh "$out" || { printf '%s\n' "$out" | tail -5; echo "a forged grant was taken for the outer run's fence"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -345,6 +357,22 @@ test_a1e_a_forged_trio_and_marker_do_not_make_a_run_reuse_a_fence() {
   out="$(_kf_reuse_try "$T" "$tok")"
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
   case "$out" in *"reuses it"*) printf '%s\n' "$out" | tail -5; echo "a run in the recorded namespace was taken for one inside a fence"; rm -rf "$T"; return 1 ;; esac
+  # a LIVE canary on the loopback (the port the outer run would refuse) and a namespace that is not this one: the canary
+  # clause is what refuses this run, so deleting it turns this test red. The listener is a loopback server the test starts.
+  local lh lp i
+  flock -x "$T/run/.token" sleep 60 & lh=$!
+  sleep 0.5
+  python3 -c 'import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5)
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+time.sleep(60)' "$T/listen.port" & lp=$!
+  i=0; while [ ! -s "$T/listen.port" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  printf '%s' "$(cat "$T/listen.port")" > "$T/run/.canary-port"
+  printf 'net:[4026999999]\n' > "$T/run/.netns"
+  out="$(_kf_reuse_try "$T" "$tok")"
+  kill "$lh" "$lp" 2>/dev/null; wait "$lh" "$lp" 2>/dev/null || true
+  case "$out" in *"reuses it"*) printf '%s\n' "$out" | tail -5; echo "a live canary and a foreign namespace were taken for a fence"; rm -rf "$T"; return 1 ;; esac
+  _kf_fresh "$out" || { printf '%s\n' "$out" | tail -5; echo "the run did not take the fresh-fence path"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
