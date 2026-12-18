@@ -353,7 +353,7 @@ _da_lock() { # <agent>: a real process holds the real fixture lock; the fixture 
   mkdir -p "$X/proc"
   btime="$(( $(date +%s) - 864000 ))"
   printf 'cpu  1 2 3 4\nbtime %s\n' "$btime" > "$X/proc/stat"
-  ( flock 9; exec sleep 30 ) 9>>"$CEL_SUITE_LOCK" &
+  flock -o "$CEL_SUITE_LOCK" sleep 30 &
   holder=$!
   local i=0
   while flock -n "$CEL_SUITE_LOCK" -c true >/dev/null 2>&1; do sleep 0.1; i=$((i+1)); [ "$i" -lt 50 ] || break; done
