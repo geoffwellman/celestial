@@ -46,7 +46,7 @@ export function PullRequests({ ws }: { ws: string }) {
   const filters: Filters = { state, days, product, visuals: withVisuals }
   const inView = prs.filter((p) => product === "all" || p.product === product)
   const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
-  // no PR in the view has a picture: one line says why, and the cards draw no empty boxes in its place
+  // no PR in the view has a picture: one line says why, and only a UI PR's card or row keeps its own note
   const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0)
   const items = [{ value: "all", label: "any" }, ...products.map((p) => ({ value: p, label: p }))]
   const handlers: Handlers = { ws, days, asking, bare, onLand: setLanding, onAsk: askRebase }
@@ -251,14 +251,27 @@ function Group({ group, members, reading, failed, view, ...handlers }: { group: 
 function Members({ members, view, ...handlers }: { members: PullCard[]; view: View } & Handlers) {
   if (members.length === 0) return <p className="meta">None.</p>
   if (view === "cards") {
-    // a card with a picture comes first, so the compact cards follow them in their own rows (the sort keeps each order)
-    const ordered = [...members].sort((a, b) => Number(b.visuals.length > 0) - Number(a.visuals.length > 0))
+    // the cards with a picture in one grid, the compact cards in a second below it: in one grid a row holding both
+    // would stretch each compact card to the picture cards' height
+    const pictured = members.filter((c) => c.visuals.length > 0)
+    const compact = members.filter((c) => c.visuals.length === 0)
     return (
-      <ul className="pr-grid">
-        {ordered.map((card) => (
-          <Card key={prKey(card)} card={card} {...handlers} />
-        ))}
-      </ul>
+      <>
+        {pictured.length > 0 && (
+          <ul className="pr-grid">
+            {pictured.map((card) => (
+              <Card key={prKey(card)} card={card} {...handlers} />
+            ))}
+          </ul>
+        )}
+        {compact.length > 0 && (
+          <ul className="pr-grid pr-grid-compact">
+            {compact.map((card) => (
+              <Card key={prKey(card)} card={card} {...handlers} />
+            ))}
+          </ul>
+        )}
+      </>
     )
   }
   return (
@@ -325,7 +338,7 @@ function StateTags({ card }: { card: PullCard }) {
   )
 }
 
-function Card({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Handlers) {
+function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
   const fits = card.visuals.filter((v) => !v.too_large)
   const large = card.visuals.find((v) => v.too_large)
   const cover = coverOf(fits)
@@ -351,7 +364,7 @@ function Card({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Ha
             </Link>{" "}
             <span>{card.title}</span>
           </h3>
-          {card.visuals.length === 0 && <p className="pr-reason">{noVisuals(card)}</p>}
+          {card.visuals.length === 0 && (!bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
             <StateTags card={card} />

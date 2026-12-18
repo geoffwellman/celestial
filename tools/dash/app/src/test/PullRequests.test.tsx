@@ -89,7 +89,8 @@ test("when no PR in the view has visuals, one line names the UI PR with no recor
   const { container } = render(<PullRequests ws="all" />)
   expect(await screen.findByText("None of these PRs has visuals. celestial#583 changes a screen but has no recording.")).toBeInTheDocument()
   expect(within(await cardOf("celestial#583")).getByText("No screenshots attached · UI PRs must add them")).toBeInTheDocument()
-  expect(within(await cardOf("celestial#584")).getByText("No visuals: this PR does not change what users see")).toBeInTheDocument()
+  // the one line already says it for the rest: the card of a PR that changes no screen does not repeat it
+  expect(within(await cardOf("celestial#584")).queryByText(/No visuals/)).toBeNull()
   expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
 })
 
@@ -111,14 +112,21 @@ test("a card with no pictures draws no picture box and says its reason just unde
   expect(within(picture).queryByText(/No screenshots|No visuals/)).toBeNull()
 })
 
-test("in the cards view the cards with pictures come first, so the compact cards follow them in their own rows", async () => {
+test("in the cards view the cards with pictures form one grid and the compact cards a second below it, so no row mixes them", async () => {
   feed = pulls([
     card({ repo: "celestial", number: 584, ui: false, visuals: [] }),
     card({ repo: "celestial", number: 586, ui: true, visuals: [{ name: "after.png", kind: "image", role: "after", src: PICTURE.after }] }),
+    card({ repo: "celestial", number: 587, ui: true, visuals: [{ name: "after.png", kind: "image", role: "after", src: PICTURE.after }] }),
+    card({ repo: "celestial", number: 588, ui: false, visuals: [] }),
   ])
   const { container } = render(<PullRequests ws="all" />)
   await cardOf("celestial#584")
-  expect([...container.querySelectorAll(".pr-card h3 a")].map((a) => a.textContent)).toEqual(["celestial#586", "celestial#584"])
+  const grids = [...container.querySelectorAll("ul.pr-grid")]
+  expect(grids).toHaveLength(2)
+  const numbers = (ul: Element) => [...ul.querySelectorAll(".pr-card h3 a")].map((a) => a.textContent)
+  expect(numbers(grids[0])).toEqual(["celestial#586", "celestial#587"])
+  expect(numbers(grids[1])).toEqual(["celestial#584", "celestial#588"])
+  expect(grids[1].querySelector(".pr-thumb")).toBeNull()
 })
 
 test("when several UI PRs have no recording, the one line names them all", async () => {
