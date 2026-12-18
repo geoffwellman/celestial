@@ -779,7 +779,7 @@ SH
   # THE BASE'S OWN SUITE TEST IS ITS ANCESTRY WALK, which no fenced test can satisfy (the runner is outside
   # the fence's namespaces), so the base's bash helpers would take the system gh and report every PR UNKNOWN.
   # Its tree gets this checkout's live cel_under_suite, appended after its own (the later definition runs).
-  sed -n '/^cel_under_suite() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$T/old/lib/common.sh"
+  sed -n '/^cel_under_suite() {/,/^}/p; /^suite_token_locked() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$T/old/lib/common.sh"
   GPE_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
   [ "$GPE_NEW_RT" != "$GC_EVIDENCE_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
   mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE" \

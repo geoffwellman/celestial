@@ -40,7 +40,7 @@ _conf_old_lib() { # -> CONF_OLD
   # it: the later definition is the one that runs.
   { git -C "$CEL_ROOT" archive "$INBOX_BASH_BASE" lib | tar -x -C "$tmp"; } \
     && mkdir -p "$tmp/tests" && ln -s "$CEL_ROOT/tests/run.sh" "$tmp/tests/run.sh" \
-    && sed -n '/^cel_under_suite() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$tmp/lib/common.sh" \
+    && sed -n '/^cel_under_suite() {/,/^}/p; /^suite_token_locked() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$tmp/lib/common.sh" \
     || { rm -rf "$tmp"; return 1; }
   mv -T "$tmp" "$CONF_OLD" 2>/dev/null || rm -rf "$tmp"   # unpacked meanwhile by another test
   [ -f "$CONF_OLD/lib/inbox.sh" ]
