@@ -724,8 +724,13 @@ orchestrators, root, core and solo agents alike; no role may read, copy
 or write `~/.config/cel/forge` (by
 shell, or by the native read and edit tools where the guard hook runs); no
 role may source `lib/forge.sh` or call its `_forge_*`/`forge_*` functions
-(also in `bash -c`, `$(...)`, `eval`, or through a variable holding the
-name), which carry the token without `cel pr`'s checks; and no role may
+(also in `bash -c`, `$(...)`, `eval`, a `for` loop, or through a variable
+holding the name), which carry the token without `cel pr`'s checks; no role
+may source `lib/qa-record.sh` or call its `_qa_*`/`qa_record_*` functions
+either (they write the QA recording's status), nor write that status folder
+(`~/.local/state/cel/qa-record/`) by naming it or through a variable the line
+sets; a line that only names one of those functions (a grep pattern, an echo,
+a message) is read, not run; and no role may
 run any `cel` command on a line that sets a `CEL_*` or `HERDR_*` variable,
 even to empty (`VAR=`, `env VAR=`, `export`, `declare`), or any variable
 whose name the guard cannot read - an expansion (`export $X=1`, `eval
@@ -864,9 +869,12 @@ subscript) is read the cautious way, every newline a separator. The
 orchestrator-class roles (orchestrator, root, core) are judged one command
 at a time and the line takes the strictest verdict, so a sanctioned command
 (`cel ...`, `gh pr comment|review ...`) allows itself and never what is
-chained or written after it. The name tripwires (the forge token,
-lib/forge.sh, a `CEL_*` variable, the suite's environment, a team launch
-token) still read every character, heredoc bodies included. A classifier
+chained or written after it. The name tripwires (the forge token, a `CEL_*`
+variable, the suite's environment, a team launch token) still read every
+character, heredoc bodies included; the lib-file rules (`lib/forge.sh`,
+`lib/qa-record.sh`) read the commands a line runs, quotes respected, so text
+that only names one of their functions is data (`source <(...)` is the one
+spelling still read as text). A classifier
 that does not finish in time (`CEL_GUARD_TIMEOUT`, 10 s for the claude and
 omp/pi adapters; OpenCode's 15 s) refuses the call in every adapter.
 

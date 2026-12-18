@@ -509,8 +509,9 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
 # or uses alias, hash or enable, or names PATH at all. (A shell an earlier
 # call changed is the tripwire's known limit: a cel function or PATH set
 # there already runs whatever it likes, with or without a message.) The name
-# tripwires (forge token, lib/forge.sh, launch and sandbox paths, the
-# suite's environment) still read every character of the line as written.
+# tripwires (forge token, launch and sandbox paths, the suite's environment)
+# still read every character of the line as written; the lib-file rules
+# (lib/forge.sh, lib/qa-record.sh) read the commands it runs (_guard_lib_call).
 read -r -d '' _GUARD_DATA_AWK <<'AWK' || :
 function endword(e) {
   if (!inw) return
@@ -1009,57 +1010,72 @@ _guard_cmd_names_hermes_token() { # <command> -> 0 when a word of it points at a
 _GUARD_HERMES_TOKEN_DENY='deny the Hermes A2A peer token (~/.config/<alias>/hermes-a2a.token) is read by `cel hermes` alone - no agent reads, copies or writes it; cel hermes send|get|list speak to Hermes for you'
 _GUARD_HERMES_HOME_DENY='deny ~/.hermes is the owner'"'"'s Hermes state, host-only - no agent reads, lists or copies it; cel hermes send|get|list speak to Hermes for you'
 
+# THE CALL PATTERNS OF A LIBRARY'S OWN CODE, judged on the commands a line runs, not on its text. _guard_segments cuts a
+# line at | ; ( & even inside quotes, so `grep -n 'x\|_fn' f` or `echo "(_fn at line 9)"` read as a call at a command
+# position. _guard_pieces reads each command the line runs with _guard_lines (quotes respected: a quoted string is data,
+# unless a shell's -c or eval's string, which is code), then drops the quotes, `$'` and `$"` included, and the backslashes
+# bash drops (`\_fn` and `$'_fn'` are _fn), and collapses the spaces. Text that only names a function is one piece that starts with its verb, and is read.
+_guard_pieces() { # <command> -> one command per line, quotes and backslashes dropped
+  _guard_lines "$1" | tr '\t\r' '  ' | sed -E 's/\$["'"'"']//g; s/["'"'"'\\]//g; s/ +/ /g; s/^ //; s/ $//'
+}
+# The spellings of a call to one lib file's own code, on those pieces: sourcing the file (`.` or `source`, maybe after
+# `builtin`), an assignment whose value is one of its functions (a command's own leading assignment, or after export,
+# declare, typeset, local or readonly) and a `for` loop over one, an eval that names one of its functions or the file,
+# and a command whose start is one of its functions (or coproc's), also a -c string of a shell, flock, su or script.
+# `source <(...)` names the file as text, so it is read as written. FILE is an ERE for the file's name, FN an ERE for its functions.
+_guard_lib_call() { # <command> <file ERE> <function ERE> -> 0 when the line does one of them
+  local cmd="$1" file="$2" fn="$3" pcs norm seg name='[A-Za-z_][A-Za-z0-9_]*'
+  local lt="(^|[^A-Za-z0-9_./-])(\\.|source)[[:space:]]+<\\(.*${file}"
+  local asg="^((${name}=[^ ]*|export|declare|typeset|local|readonly)( -[A-Za-z]+)* +)*${name}=[\"']?${fn}([^A-Za-z0-9_]|\$)"
+  local loop="^for +${name} +in +[\"']?${fn}([^A-Za-z0-9_]|\$)"
+  local src="^(builtin[[:space:]]+)?(\\.|source)[[:space:]]+[^[:space:];&|]*${file}([^A-Za-z0-9_.-]|\$)"
+  local ev="^(builtin[[:space:]]+)?eval[[:space:]].*(${fn}([^A-Za-z0-9_]|\$)|${file})"
+  local call="^(coproc[[:space:]]+)?${fn}([[:space:]]|\$)"
+  local shc="^([^ ]*/)?([a-z]*sh|flock|su|script)( [^ ]+)* -[A-Za-z]*c ${fn}([[:space:]]|\$)"
+  [[ "$cmd" =~ $lt ]] && return 0
+  pcs="$(_guard_pieces "$cmd")"
+  # the assignments are read before _guard_normalise takes a leading NAME=value off its piece
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $asg || "$seg" =~ $loop ]] && return 0
+  done <<< "$pcs"
+  norm="$(printf '%s\n' "$pcs" | _guard_normalise)"
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $src || "$seg" =~ $ev || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
+  done <<< "$norm"
+  return 1
+}
 # NOR DOES IT CALL THE CODE BEHIND `cel pr`, `cel ci`. lib/forge.sh's functions
 # (_forge_fj, _forge_fj_get, forge_pr_*, ...) carry the token to the forge
 # themselves, so an agent that sources the file and calls them reaches the
 # forge with every guard and authorship check of `cel pr`, `cel ci` skipped - a
 # close or a PATCH included. Refused: sourcing it (`. .../forge.sh`,
-# `source .../forge.sh`, `source <(...forge.sh...)`) anywhere in the line; a
-# piece that calls one of its functions, also as a `bash -c` string; an
-# `eval` that names one; and a variable assigned one's name (`x=_forge_fj;
-# $x ...`). Reading the file is not this. THE LIMIT: these are the spellings
-# an agent plausibly writes, matched as text - a script file that sources the
-# library, a name built from pieces or decoded at run time still runs. It
-# is a tripwire, as the rest of this guard is, not a sandbox.
+# `source .../forge.sh`, the path quoted or not; `source <(...forge.sh...)`)
+# anywhere in the line; a command that calls one of its functions, also as a
+# `bash -c` string or a `$(...)`; an `eval` that names one; a variable assigned
+# one's name (`x=_forge_fj; $x ...`), or a `for` loop over one. These are read
+# on the commands the line runs (_guard_lib_call), so text that only names one -
+# a grep pattern, an echo, a cel message - is read, not run. Reading the file is
+# not this. THE LIMIT: a tripwire, as the rest of this guard is, not a sandbox -
+# a name built from pieces or decoded at run time, or a script file that sources
+# the library, still runs.
 _guard_forge_lib() { # <command> -> 0 when it sources lib/forge.sh or calls its functions
-  local seg re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+[^[:space:];&|]*forge\.sh([^A-Za-z0-9_.-]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+<\(.*forge\.sh'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=["'"'"']?_?forge_[A-Za-z0-9_]+'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])eval[[:space:]].*(_?forge_[A-Za-z0-9_]+|forge\.sh)'
-  [[ "$1" =~ $re ]] && return 0
-  while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ ^(.*[[:space:]]-c[[:space:]]+)?_?forge_[A-Za-z0-9_]+([[:space:]]|$) ]] && return 0
-  done < <(_guard_segments "$1")
-  return 1
+  _guard_lib_call "$1" 'forge\.sh' '_?forge_[A-Za-z0-9_]+'
 }
 _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|runners|rerun)'
 
 # NOR DOES IT CALL THE QA RECORDING'S WRITERS. lib/qa-record.sh keeps, in host state, the status the risk
 # checkpoint reads to lift its ui-no-qa floor (lib/checkpoint.sh _ck_qa_recording): an agent that sources the file
 # and calls _qa_write_record or _qa_fail writes that status for its own head without naming the folder it lives in.
-# Refused to every role the way lib/forge.sh's is (_guard_forge_lib), with the same spellings: sourcing it (`.`,
-# `source`, `source <(...)`), a piece that calls one of its functions (`_qa_*`, `qa_record_pr`, `qa_record_tick`,
-# `qa_wait_for_recording`), also as a `bash -c` string, an `eval` that names one, and a variable assigned one's name.
+# Refused to every role the way lib/forge.sh's is (_guard_lib_call), with the same spellings: sourcing it (`.`,
+# `source`, `source <(...)`), a command that calls one of its functions (`_qa_*`, `qa_record_pr`, `qa_record_tick`,
+# `qa_wait_for_recording`), also as a `bash -c` string or a `$(...)`, an `eval` that names one, a variable assigned one's
+# name, and a `for` loop over one. Text that only names one - a grep pattern, a message - is read, not run.
 # `cel qa record|...` (the recorder, and the steward's own runs of it) is cel's own process and is not a line an agent
-# types: it stays open. Reading the file is not this. THE LIMIT is the forge rule's: a tripwire matched as text.
+# types: it stays open. Reading the file is not this. THE LIMIT is the forge rule's: a tripwire - a name built from
+# pieces or decoded at run time still runs.
 _QA_LIB_FN='(_qa_[A-Za-z0-9_]+|qa_record_pr|qa_record_tick|qa_wait_for_recording)'
 _guard_qa_record_lib() { # <command> -> 0 when it sources lib/qa-record.sh or calls its functions
-  local seg re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+[^[:space:];&|]*qa-record\.sh([^A-Za-z0-9_.-]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+<\(.*qa-record\.sh'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=["'"'"']?'"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])eval[[:space:]].*('"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)|qa-record\.sh)'
-  [[ "$1" =~ $re ]] && return 0
-  re='^(.*[[:space:]]-c[[:space:]]+)?["'"'"']?'"$_QA_LIB_FN"'([[:space:]"'"'"';]|$)'
-  while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ $re ]] && return 0
-  done < <(_guard_segments "$1")
-  return 1
+  _guard_lib_call "$1" 'qa-record\.sh' "$_QA_LIB_FN"
 }
 _GUARD_QA_RECORD_LIB_DENY='deny lib/qa-record.sh is cel'"'"'s own code - an agent does not source it or call its _qa_*/qa_record_* functions (they write the QA status the risk checkpoint trusts); run cel qa record instead'
 
@@ -1930,17 +1946,26 @@ _guard_checkpoint_write() { # <command> -> 0 when a piece writes to the record f
 # THE QA RECORDING'S STATUS IS HOST STATE (lib/checkpoint.sh _qa_status_file): ${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/
 # holds one status per PR head, which the risk checkpoint reads as the ui-no-qa answer. Only the recorder writes it: an
 # agent that could write it could lift that floor on its own UI PR. A shell command naming the folder is refused whole, as
-# the sandbox's is, and an edit tool may not write under it. The visuals stay in the PR's shots folder.
+# the sandbox's is - by its literal name, by a word that resolves into it, or through a variable the line sets (the line is
+# read again with its values spelt out, _guard_cmd_reaches_qa_state) - and an edit tool may not write under it. The visuals
+# stay in the PR's shots folder.
 _guard_qa_state_dir() { printf ${1:+-v "$1"} '%s/cel/qa-record' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 _guard_names_qa_state() { [[ "$1" =~ (^|/)cel/qa-record([^A-Za-z0-9_.-]|$) ]]; }
 _guard_qa_state_path() { # <absolute path> -> 0 when it is the QA status folder or in it
   local d; _guard_qa_state_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
-_guard_cmd_reaches_qa_state() { # <command> -> 0 when it does
+# A folder named by parts: the command's words as written, then with each value the line sets spelt out (_guard_spell,
+# as the decide bridge's rule reads its own folder), so `d=...; "$d/qa-record/x"` resolves to the folder too.
+_guard_cmd_reaches_qa_state() { # <command> [its commands, _guard_lines] -> 0 when it does
   _guard_names_qa_state "$1" && return 0
   _guard_cmd_reaches _guard_qa_state_path "$1" && return 0
-  _guard_glob_reaches "$(_guard_qa_state_dir)" "$1"
+  _guard_glob_reaches "$(_guard_qa_state_dir)" "$1" && return 0
+  _guard_spell "${2-$1}"
+  [ "$_GSP" != "$1" ] || return 1
+  _guard_names_qa_state "$_GSP" && return 0
+  _guard_cmd_reaches _guard_qa_state_path "$_GSP" && return 0
+  _guard_glob_reaches "$(_guard_qa_state_dir)" "$_GSP"
 }
 _GUARD_QA_STATE_DENY='deny the QA recording'"'"'s status (~/.local/state/cel/qa-record/) is written by the recorder alone - it answers the risk checkpoint'"'"'s ui-no-qa floor; read the outcome with cel checkpoint show, and record a head with cel qa record <repo>#<n>'
 
@@ -3950,9 +3975,10 @@ guard_classify() { # <role> <command>
   # The commands the line runs, one per line, as bash reads it (_guard_lines),
   # with each cel message or note argument blanked (_guard_data_blank): every
   # rule that looks for a COMMAND, or for a CEL_* assignment, reads this. The
-  # tripwires that look for a NAME anywhere in the text - the forge token,
-  # lib/forge.sh, the suite's environment, a team launch token, the sandbox
-  # state - read every character of it as written, heredoc bodies included.
+  # tripwires that look for a NAME anywhere in the text - the forge token, the
+  # suite's environment, a team launch token, the sandbox state - read every
+  # character of it as written, heredoc bodies included. The lib-file rules
+  # (lib/forge.sh, lib/qa-record.sh) read the commands a line runs (_guard_lib_call).
   _GUARD_GM=()   # what a glob matches is read afresh for each line
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"
@@ -3987,7 +4013,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
-  if _guard_cmd_reaches_qa_state "$raw"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
+  if _guard_cmd_reaches_qa_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
   if _guard_cmd_reaches_bridge "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
   if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
