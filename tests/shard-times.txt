@@ -200,3 +200,5 @@
 49	ws-local.test.sh
 17	ws.test.sh
 49	wslife.test.sh
+76	read-only-repos.test.sh
+15	dash-read-only.test.sh
