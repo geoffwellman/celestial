@@ -54,7 +54,7 @@ _dash_ws_config() { # <wsdir> -> one workspace's JSON
     name: .name,
     wsdir: $wsdir,
     # slug: git@host:owner/name.git or https://host/owner/name -> owner/name
-    repos: [(.repos // [])[] | select((.read_only // false) == false) | {name: .name,
+    repos: [(.repos // [])[] | select((has("read_only") and .read_only != false) | not) | {name: .name,
       slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\.git$"; ""))}],
     services: (.services // []),
     linearTeams: ([(.repos // [])[].linear_team // empty] | unique),

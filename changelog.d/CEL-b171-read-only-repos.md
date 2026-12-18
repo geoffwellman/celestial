@@ -1,0 +1,2 @@
+### Added
+- A repo a workspace only reads: `repos[].read_only: true` in its workspace.yaml (b171). Cel still clones, fetches and reads it, so scouts and reviewers can read it. No agent writes to it: `cel pr open`, `ready`, `close` and `land` refuse it by name, and the guard refuses the `git push`, `gh` and `curl` writes it can see. The dashboard lists none of its PRs, calls, risk cards, backlog links or counts, and Land all refuses one. Anything other than `true` or `false` counts as read-only, and `cel doctor` names the value.

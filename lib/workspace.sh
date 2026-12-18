@@ -160,20 +160,24 @@ ws_repo_get() {
 }
 
 # A READ-ONLY REPO (repos[].read_only: true, committed workspace.yaml): a client repo the workspace only reads. cel
-# still clones, fetches and reads it (ws sync, scouts); it never writes to it - no push, PR open, comment, close,
-# ready, review or land - and the dashboard lists none of its PRs. The value is a boolean. Anything else that is not
-# false (a string, a number, a list) FAILS CLOSED: the repo is treated as read-only and cel doctor says the value is wrong,
-# because a typo must never open a client repo to writes.
+# still clones, fetches and reads it (ws sync, scouts); no agent writes to it - no push, PR open, comment, close, ready,
+# land - and the dashboard lists none of its PRs. The value is a boolean. Anything else that is not false (a string, a
+# number, a list) FAILS CLOSED: the repo is read-only, and cel doctor says the value is wrong, because a typo must never
+# open a client repo to writes. So does a workspace.yaml that cannot be read.
 ws_repo_read_only() { # <wsdir> <repo> -> 0 when read-only
   local v
-  v="$(_yqr -r --arg n "$2" '.repos // [] | map(select(.name == $n))[0] | if has("read_only") then (.read_only | if . == false or . == null then "off" else "on" end) else "off" end' \
-    "$1/workspace.yaml" 2>/dev/null)" || v=off
+  v="$(_yqr -r --arg n "$2" '.repos // [] | map(select(.name == $n)) | if length == 0 then "off"
+    elif (.[0] | has("read_only")) then (.[0].read_only | if . == false then "off" else "on" end) else "off" end' \
+    "$1/workspace.yaml" 2>/dev/null)" || v=on
   [ "$v" = on ]
 }
-# The refusal every writer of a repo gives, naming the setting.
-ws_repo_read_only_refuse() { # <verb words> <wsdir> <repo> -> 1 and a line on stderr when read-only
+# The refusal a write to a read-only repo gives an agent, naming the setting. A process with no agent mark (a person at
+# their own shell) is not refused here: the other checks of each command still apply to it.
+ws_repo_read_only_refuse() { # <verb words> <wsdir> <repo> -> 1 and a line on stderr when an agent asks to write it
   ws_repo_read_only "$2" "$3" || return 0
-  printf 'cel %s: %s is read_only in workspace.yaml - this workspace only reads it; nothing was written\n' "$1" "$3" >&2
+  declare -F cel_agent_marked >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/identity.sh"
+  cel_agent_marked >/dev/null 2>&1 || return 0
+  printf 'cel %s: %s is read_only in workspace.yaml - this workspace only reads it, and an agent writes nothing to it; nothing was written\n' "$1" "$3" >&2
   return 1
 }
 

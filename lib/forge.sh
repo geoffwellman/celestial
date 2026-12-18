@@ -248,9 +248,10 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
   [ $# -ge 3 ] || { printf 'forge %s: usage: forge_%s <wsdir> <repo> ...\n' "$op" "$op" >&2; return 1; }
   local wsdir="$2" repo="$3" desc provider
   shift 3
-  # a read-only repo is never written: no PR opened, merged, closed, marked ready or commented on
-  case "$op" in pr_create|pr_merge|pr_close|pr_comment|pr_ready)
-    ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
+  # a read-only repo is written by no agent (repos[].read_only): no PR opened, merged, closed, marked ready or commented on
+  case "$op" in
+    pr_create) ws_repo_read_only_refuse "pr open" "$wsdir" "$repo" || return 1 ;;
+    pr_merge|pr_close|pr_comment|pr_ready) ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
   esac
   desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
   provider="$(printf '%s' "$desc" | jq -r .provider)"
@@ -1541,10 +1542,12 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
     "pr close")
       [ -z "$commentf" ] || { [ -f "$commentf" ] && [ -r "$commentf" ]; } \
         || die "cel pr close: --comment-file '$commentf' is not a readable file - nothing closed"
+      ws_repo_read_only_refuse "pr close" "$wsdir" "$repo" || exit 1
       _forge_cli_authorise "$wsdir" "$repo" "pr close" "$num"
       out="$(forge_pr_close "$wsdir" "$repo" "$num" ${commentf:+"$commentf"})" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)  \(.url // "")"'; fi ;;
     "pr ready")
+      ws_repo_read_only_refuse "pr ready" "$wsdir" "$repo" || exit 1
       _forge_cli_authorise "$wsdir" "$repo" "pr ready" "$num"
       out="$(forge_pr_ready "$wsdir" "$repo" "$num")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)\(if .draft then " (draft)" else ", ready for review" end)  \(.url // "")"'; fi ;;

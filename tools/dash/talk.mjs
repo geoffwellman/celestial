@@ -544,7 +544,7 @@ const toolsOf = (s) => (s.startRun === true ? [...RECIPIENTS[toOf(s)].tools, STA
 const offered = (s, name) => RECIPIENTS[toOf(s)].names.has(name) || (s.startRun === true && name === START_RUN.name);
 const named = (v) => v !== undefined && v !== null && v !== '';
 
-export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, agents, pipelines, providers, configFile, now = () => Date.now() }) => {
+export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, visibleCards, withheldPr, agents, pipelines, providers, configFile, now = () => Date.now() }) => {
   const DIR = join(STATE_DIR, 'talk');
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
@@ -777,7 +777,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const list = String(out).split('\n').filter(Boolean).flatMap((l) => {
       try { const d = JSON.parse(l); return d && typeof d === 'object' && !Array.isArray(d) && DECISION.test(String(d.id)) ? [d] : []; } catch { return []; }
     });
-    return { list, ps };
+    return { list: await visibleCards(list), ps };
   };
   const decisionProduct = (d, ps) => {
     if (d.route && typeof d.route.product === 'string' && d.route.product) return d.route.product;
@@ -791,6 +791,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return ps.length === 1 ? ps[0].name : null;
   };
   const routedAway = (d) => d.answerable === false || ((d.route && Array.isArray(d.route.people) ? d.route.people : []).length > 0 && !d.me);
+  // a backlog item's PRs as the dashboard may show them: none of a repo its workspace only reads (repos[].read_only)
+  const shownPrs = async (ws, prs) => {
+    const out = [];
+    for (const pr of Array.isArray(prs) ? prs : []) {
+      if (pr && typeof pr.repo === 'string' && await withheldPr(ws, pr.repo)) continue;
+      out.push(pr);
+    }
+    return out;
+  };
   const cardsOf = async (s) => {
     const got = await decisionsIn(s);
     return got && got.list.filter((d) => d.routine !== true && !routedAway(d) && decisionProduct(d, got.ps) === s.product);
@@ -1091,7 +1100,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         if (!ITEM.test(String(a.id || ''))) return { error: 'An item id looks like b12.' };
         const i = await backlog(s, ['show', String(a.id)]);
         if (!i || typeof i !== 'object') return { error: `${s.product} has no item ${a.id}.` };
-        return { product: s.product, id: i.id, title: i.title, why: i.why, acceptance: i.acceptance, status: i.status, rank: i.rank ?? null, prs: i.prs || [] };
+        return { product: s.product, id: i.id, title: i.title, why: i.why, acceptance: i.acceptance, status: i.status, rank: i.rank ?? null, prs: await shownPrs(s.ws, i.prs) };
       }
       case 'list_pages': {
         const pages = await pagesOf(wsOf(s.ws), s.product);
@@ -1237,10 +1246,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           const state = r ? (r.isDraft ? 'open, a draft' : 'open') : rows ? 'not open (merged or closed)' : 'unknown: the forge did not answer';
           return { pr: ref, title: r ? r.title : null, state, review, ci: r ? checksOf(r.statusCheckRollup) : 'unknown' };
         };
-        const list = items.map((i) => ({
+        const list = [];
+        for (const i of items) list.push({
           id: i.id, title: i.title, status: i.status, builder: i.builder || null,
-          prs: (Array.isArray(i.prs) ? i.prs : []).filter((pr) => pr && typeof pr.repo === 'string' && Number.isInteger(pr.number)).map(prOf),
-        }));
+          prs: (await shownPrs(s.ws, i.prs)).filter((pr) => pr && typeof pr.repo === 'string' && Number.isInteger(pr.number)).map(prOf),
+        });
         const cards = await cardsOf(s);
         const waits = cards && cards.map((d) => ({ id: String(d.id), title: d.title, kind: d.todo === true ? 'to-do' : 'question', urgent: d.urgent === true }));
         const says = list.map((i) => `${i.id} "${clause(i.title)}" is ${i.status}${i.builder ? ` (builder ${i.builder})` : ''}: ${i.prs.length

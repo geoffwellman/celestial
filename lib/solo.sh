@@ -360,8 +360,6 @@ _solo_resolve() { # <ref> <workspace-or-empty>
   [ "$(ws_build_mode "$SOLO_WSDIR" "$SOLO_PRODUCT")" = solo ] \
     || die "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
   SOLO_REPO="$repo"; SOLO_PR="$pr"
-  # a read-only repo's PRs are not this workspace's to review or land
-  [ "${SOLO_READ_ONLY_OK:-0}" = 1 ] || ws_repo_read_only_refuse "pr" "$SOLO_WSDIR" "$repo" || exit 1
 }
 
 # Forge calls go through gh as GH when a caller (a test) set it,
@@ -707,6 +705,8 @@ cmd_solo_land() { # <ref> [--workspace W]
     esac
   done
   _solo_resolve "$ref" "$workspace"
+  # a read-only repo is landed by no agent (repos[].read_only); a person's own land is not refused here
+  ws_repo_read_only_refuse "pr land" "$SOLO_WSDIR" "$SOLO_REPO" || exit 1
   local wsdir="$SOLO_WSDIR" num="$SOLO_PR" desc provider forge slug
   desc="$(forge_repo "$wsdir" "$SOLO_REPO" "$wsdir/repos/$SOLO_REPO")" || die "cel pr land: cannot resolve the forge for '$SOLO_REPO'"
   provider="$(printf '%s' "$desc" | jq -r .provider)"

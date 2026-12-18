@@ -742,7 +742,7 @@ const logReq = (req, code) => {
 const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle });
-const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name) });
+const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name), withheldPr: (ws, repo) => v2.withheldPr(ws, repo) });
 
 // Talk (talk.mjs): a voice talk with a product's lead, or with core. The
 // provider key stays in this process's environment; the browser only ever
@@ -752,6 +752,8 @@ const talk = createTalk({
   CEL: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'),
   workspaces: () => WORKSPACES,
   openPrs: async (name) => { const got = await v2.openFor(name); return got ? got.rows : null; },
+  visibleCards: (list) => v2.visibleCards(list),
+  withheldPr: (ws, repo) => v2.withheldPr(ws, repo),
   agents,
   // a run of a product's pipeline from the owner's ask, through the
   // Pipelines screen's own door (v2.mjs, `cel pipeline run start`)

@@ -130,7 +130,7 @@ export const sendMedia = (req, res, got) => {
   body(0, size - 1);
 };
 
-export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, listedOf = null, branchOf = null, stateFile = null }) => {
+export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withheldPr, listedOf = null, branchOf = null, stateFile = null }) => {
   // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
   // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
   // only after BRANCH_RETRY_MS; at most LOOKUPS_PER_REFRESH start per visuals read, in the background, so a poll never waits.
@@ -273,7 +273,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
     for (const s of shotsOf(ws, pr.product, pr.branch, pr.number)) {
       if (cut !== null && s.mtimeMs > cut) continue;
       out.push({ name: s.name, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
-        src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, product: pr.product, branch: pr.branch, number: pr.number })) });
+        src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number })) });
     }
     return out.slice(0, MAX_VISUALS);
   };
@@ -393,6 +393,10 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
     if (!o || typeof o.ws !== 'string') return no(400, 'not a visual of a pull request');
     const ws = (await workspaces()).find((w) => w.name === o.ws);
     if (!ws) return no(404, 'no such workspace');
+    // a PR of a repo the workspace only reads has no visual here, whatever token names it (repos[].read_only). A file token
+    // minted before it named its repo cannot be checked, so it is refused: the feed mints it again
+    if (o.k === 'file' && typeof o.repo !== 'string') return no(404, 'no such visual');
+    if (typeof o.repo === 'string' && await withheldPr(o.ws, o.repo)) return no(404, 'no such visual');
     if (o.k === 'file') {
       if (typeof o.rel !== 'string' || !SHOTS_REL.test(o.rel)) return no(404, 'no such visual');
       if (!Number.isInteger(o.number)) return no(400, 'not a visual of a pull request');

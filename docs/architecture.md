@@ -1108,6 +1108,31 @@ and `doctor_repo_pr_authors_lines` fails it. Its callers:
 land` would count for any PR it is given, so a listed author's PR reads the
 same as the account's own.
 
+### Read-only repos (`repos[].read_only`)
+
+A repo the workspace only reads is declared with `read_only: true` on its
+`repos[]` entry (`ws_repo_read_only`, `lib/workspace.sh`). `ws sync` clones it
+and the commands that read a repo's PRs still read it, so scouts and reviewers
+see it as they see any repo. What it refuses is writing:
+
+- `cel pr open`, `ready`, `close` and `land` refuse it by name, and nothing
+  reaches the forge. A process with no agent mark (a person at their own shell)
+  is not refused by the commands on this account; every other check the command
+  makes still applies to it.
+- The guard refuses, for every agent role, a `git push` from its checkout (or a
+  worktree of it, or after a `cd` into it) or naming its remote, and the `gh`,
+  `tea` and `curl` forge writes that name it (`_guard_read_only_write`). Reads
+  stay open: `gh pr view`, `git fetch`, `tea pr list`.
+- The dashboard lists none of its PRs, risk calls, cards, backlog links or
+  counts, and Land all refuses one (`lib/dash.sh`, `tools/dash/v2.mjs`). A card
+  is withheld when its structured PR refs name such a repo; its free text is not
+  read. The Risk checkpoint page's counts leave its records out
+  (`gate.py page --exclude-repo`).
+
+A value that is not `true` or `false` is read-only too (fail closed), and
+`cel doctor` names it. A workspace.yaml that cannot be read is read-only as
+well. Both are the same rule in every reader.
+
 ## Credentials
 
 Workspace `env:` and gitignored `env.local` layer over the caller's environment.
