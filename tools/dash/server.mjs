@@ -142,7 +142,7 @@ const agentRow = (a) => {
     error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
   };
 };
-const agents = () => cached('agents', 8000, async () => {
+const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || 15000, async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
@@ -493,12 +493,23 @@ const readDecisions = async () => {
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-const decisions = () => cached('decisions', liveTtl(REFRESH_MS), readDecisions, []);
+// `cel decide list` reads each workspace's inbox file (lib/decide.sh) and nothing else, and writes nothing: those
+// files' stamp (path, mtime, size) says when the answer may have changed, so it is read again then, and otherwise
+// every five minutes (a net for a change no file shows), not every REFRESH_MS. While a talk is live it is read
+// within seconds, as every feed is.
+const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
+const inboxFilesNow = () => { try { return readdirSync(INBOX_DIR).filter((n) => n.endsWith('.jsonl')).sort().map((n) => join(INBOX_DIR, n)); } catch { return []; } };
+const inboxStamp = () => inboxFilesNow().map((f) => { try { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; } catch { return `${f}:-`; } }).join('|');
+const decisions = () => cached('decisions', liveTtl(inboxFilesNow().length ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxStamp);
+// The decisions answer is current for the inbox files when its last good read began at their stamp now: a failed read
+// never moves that stamp, so a failed read of files that have moved is not current. v2's sharedOf keeps a composed
+// answer only while this holds (one source of truth for the stamp: inboxStamp).
+const decisionsFresh = () => { const e = cache.decisions; return !!e && e.v !== undefined && e.probe === inboxStamp(); };
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {
   const e = cache.decisions;
-  if (e && Array.isArray(e.v)) e.v = e.v.filter((x) => String(x.id) !== key);
+  if (e && Array.isArray(e.v)) { e.v = e.v.filter((x) => String(x.id) !== key); e.t = 0; }
   deferredServed = deferredServed.filter((x) => String(x.id) !== key);
 };
 // cel's refusal as the dashboard says it: cel's last words on stderr, its verb's
@@ -609,6 +620,7 @@ const decideOne = async ({ id, action, value, option, label, outcome, ifRecommen
   }
   decisionAt.delete(key);
   dropServed(key);
+  v2.dropFeeds();
   return { code: 200 };
 };
 
@@ -727,7 +739,7 @@ const logReq = (req, code) => {
 };
 
 // the v2 page's feeds and its one named-action door
-const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions, deferredDecisions: () => deferredServed });
+const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle });
 const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name) });

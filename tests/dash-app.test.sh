@@ -587,7 +587,7 @@ print("%.3f" % best)' python3 "$CEL_ROOT/tools/checkpoint/gate.py" page "$f")" |
 # review; a refresh that fails after a good read keeps the items, stale with
 # the time of that read, until the stale limit makes it unavailable.
 test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
-  export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=3000
+  export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=3000 CEL_DASH_REREAD_FLOOR_MS=1  # a change is read again at once (the floor only spaces re-reads of a busy source)
   _da_boot
   local out good i
   printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
@@ -762,6 +762,7 @@ test_dash_app_shell_feed_under_all_counts_every_workspace() {
 # terminal is its agent's in THE RUN'S workspace: Herdr (a stub here) holds a
 # widget-orch standing in another workspace, listed first, and the run's own.
 test_dash_app_runs_feed_reads_real_runs_through_cel() {
+  export CEL_DASH_AGENTS_TTL_MS=300  # the test swaps the roster stub; presence is read on this short pace
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
   rt_fixture_install || return 1

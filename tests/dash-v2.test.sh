@@ -49,6 +49,7 @@ if [ "\$1" = fleet ]; then printf '%s' '{"workspaces":[{"name":"alpha","units":[
 if [ "\$1 \$2" = "pr approvals" ] && [ -x "$T/approvals" ]; then "$T/approvals" "\$@"; exit \$?; fi
 if [ "\$1 \$2" = "gateway pools" ] && [ -x "$T/pools" ]; then "$T/pools" "\$@"; exit \$?; fi
 if [ "\$1" = backlog ] && [ -x "$T/backlog" ]; then "$T/backlog" "\$@"; exit \$?; fi
+if [ "\$1 \$2 \$3" = "pipeline run list" ] && [ -x "$T/runlist" ]; then "$T/runlist" "\$@"; exit \$?; fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
@@ -1598,6 +1599,7 @@ _v2_backlog_has_b1() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '[.items[
 _v2_backlog_saved() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '([.items[].id] | index("b1") != null) and ([.products[] | select(.ws == "alpha") | .state] | index("stale") != null)' >/dev/null; }
 _v2_backlog_searches() { local n; n="$(grep -c search "$T/backlog.log" 2>/dev/null)"; echo "${n:-0}"; }
 test_v2_backlog_saved_list_survives_a_restart_and_a_search_is_kept_per_query() {
+  export CEL_DASH_BACKLOG_TTL_MS=2000  # these watch a refresh after a failure with no file moved: the net TTL, short
   _v2_boot; _v2_backlog_fixture
   _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
   _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
@@ -1702,6 +1704,7 @@ test_v2_a_saved_backlog_past_the_stale_cap_is_loading_while_its_live_read_runs()
 # A copy saved just before a restart (the usual case: cel update restarts the dashboard) is shown as read while its
 # refresh runs - never "Couldn't refresh" before a refresh has failed; once one fails it is stale, as of its time.
 test_v2_a_young_saved_backlog_is_read_while_its_refresh_runs_and_stale_once_it_fails() {
+  export CEL_DASH_BACKLOG_TTL_MS=2000  # these watch a refresh after a failure with no file moved: the net TTL, short
   _v2_boot; _v2_backlog_slow_fixture
   local d="$T/state/dash-saved" at; at="$(_v2_ago 30)"
   mkdir -p "$d"
@@ -1796,5 +1799,337 @@ test_v2_an_archive_that_cannot_be_read_keeps_the_last_one_and_is_named() {
   _v2_archive_kept || { echo "the last archive was dropped by the failed read"; _v2_down; return 1; }
   rm -f "$T/archive-down"
   _v2_wait_for 40 _v2_archive_unnamed || { echo "the archive stayed named after it read again"; _v2_down; return 1; }
+  _v2_down
+}
+
+# THE SPAWN BUDGET (b167). The dashboard server used to run cel, yq or bash on every read of every
+# feed, which cost most of a core with one page open and a good part of one with none. The server's
+# children are counted (tests/lib/spawn-count.mjs) over a fixed 60 s window on fixture data: one page
+# polling as the Home screen does may start at most 20 a minute, and no page at most 5. A cold start
+# is not counted: the page is opened first and given 20 s to fill each feed's cache. The hourly skills
+# audit (`cel skills audit --tick`, first run 60 s after start, then a re-read of the feeds) is not a
+# per-minute cost, and it runs only for a server with no agent mark: in CI it fell inside the window
+# (9 children), on an agent's box it never ran. So its first run is put past the window here.
+_v2_fail() { printf '%s\n' "$1" >&2; _v2_down; exit 1; }
+SPAWN_PAGE_MAX=${SPAWN_PAGE_MAX:-20}
+SPAWN_IDLE_MAX=${SPAWN_IDLE_MAX:-5}
+_v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the server started in a 60 s window
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_SKILLS_AUDIT_FIRST_MS=3600000
+  _v2_boot || return 1
+  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null; fi
+  sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
+  local before; before="$(wc -l < "$CEL_SPAWN_LOG")"
+  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 >"$T/page.out"; else sleep 60; fi
+  SPAWN_TOTAL=$(( $(wc -l < "$CEL_SPAWN_LOG") - before ))
+  echo "spawns in 60 s: $SPAWN_TOTAL (page=$1)" >&2
+  SPAWN_LOG_COPY="$(tail -n "$SPAWN_TOTAL" "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -12)"
+  [ "$1" != 1 ] || assert_eq "$(awk '{print $2}' "$T/page.out")" "0"
+  rm -f "$CEL_SPAWN_LOG"
+}
+test_v2_one_open_page_starts_at_most_20_children_a_minute() {
+  _v2_spawns_in_window 1
+  [ "$SPAWN_TOTAL" -le "$SPAWN_PAGE_MAX" ] || _v2_fail "one page started $SPAWN_TOTAL children in 60 s (limit $SPAWN_PAGE_MAX):
+$SPAWN_LOG_COPY"
+  _v2_down
+}
+test_v2_no_open_page_starts_at_most_5_children_a_minute() {
+  _v2_spawns_in_window 0
+  [ "$SPAWN_TOTAL" -le "$SPAWN_IDLE_MAX" ] || _v2_fail "with no page the server started $SPAWN_TOTAL children in 60 s (limit $SPAWN_IDLE_MAX):
+$SPAWN_LOG_COPY"
+  _v2_down
+}
+
+# EACH FEED READS ITS SOURCE ONCE PER CHANGE (b167). A feed asked again with nothing changed starts no
+# child; the change of a file it reads is picked up by the next ask. The children are counted from the
+# server's own spawn log (tests/lib/spawn-count.mjs).
+_v2_spawned() { local n; n="$(grep -c -- "$1" "$CEL_SPAWN_LOG" 2>/dev/null)"; echo "${n:-0}"; }
+_v2_total_spawned() { wc -l < "$CEL_SPAWN_LOG"; }
+test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked_up() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$T/alpha/.cel/products/widget" "$T/alpha/.cel/pipelines" "$T/alpha/.cel/checkpoint" "$run"
+  : > "$T/alpha/.cel/products/widget/backlog.yaml"; : > "$T/alpha/.cel/pipelines/widget.yaml"; : > "$run/events.jsonl"
+  local feeds="decisions?ws=alpha backlog?ws=alpha runs?ws=alpha pipelines?ws=alpha checkpoint?ws=alpha shell?ws=alpha news?ws=alpha home?ws=alpha usage fleet services hosts"
+  local f i
+  # warm: every feed asked until none is still reading
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  local before; before="$(_v2_total_spawned)"
+  for i in 1 2 3; do for f in $feeds; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 1; done
+  [ "$(_v2_total_spawned)" = "$before" ] || _v2_fail "feeds asked again with nothing changed started $(( $(_v2_total_spawned) - before )) children: $(tail -n +$((before + 1)) "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -8)"
+
+  # a decision arrives in the inbox file: the next ask lists it, and cel decide list ran again
+  local d0; d0="$(_v2_spawned 'decide list')"
+  printf '{"id":"1000000000000000019","ts":"%s","kind":"decision","to":"owner","asker":"widget-orch","title":"Pick a colour","options":[{"label":"red","tradeoff":"loud"},{"label":"blue","tradeoff":"calm"}],"context":"The launch page needs a colour before the beta goes out and the beta waits on it."}\n' "$(_v2_ago 5)" >> "$T/inbox/alpha.jsonl"
+  assert_eq "$(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq '[.items[].id] | index("1000000000000000019") != null')" "true"
+  [ "$(_v2_spawned 'decide list')" -gt "$d0" ] || _v2_fail "a new decision did not make decide list run again"
+  # a backlog file moves: the list is read again and the new title shows
+  sleep 0.3
+  sed -i 's/first item/second item/' "$T/backlog"; touch "$T/alpha/.cel/products/widget/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  # a pipeline file and a run's record move: validate and the run list are read again
+  local v0 r0; v0="$(_v2_spawned 'pipeline validate')"; r0="$(_v2_spawned 'pipeline run')"
+  sleep 0.3; touch "$T/alpha/.cel/pipelines/widget.yaml" "$run/events.jsonl"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null; _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
+  [ "$(_v2_spawned 'pipeline validate')" -gt "$v0" ] || _v2_fail "a moved pipeline file did not make validate run again"
+  [ "$(_v2_spawned 'pipeline run')" -gt "$r0" ] || _v2_fail "a moved run record did not make the run list run again"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# THE PROBE MUST NOT BE MOVED BY THE READ IT GUARDS (b167 review). `cel backlog list` writes its cache by
+# mktemp and mv into the product's folder, which moves that folder's mtime: a probe on the folder made every
+# read look like a change, so the backlog was read again after each re-read floor, for ever.
+test_v2_a_backlog_read_that_writes_its_cache_does_not_make_the_next_ask_read_again() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; : > "$d/backlog.yaml"
+  cat >"$T/backlog" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/backlog.log"
+tmp="\$(mktemp "$d/backlog.cache.json.tmp.XXXXXX")"; printf '{}' > "\$tmp"; mv -f "\$tmp" "$d/backlog.cache.json"
+case "\$*" in
+  *--done*|*--archived*) printf '[]' ;;
+  *) printf '[{"id":"b1","product":"widget","title":"first item","status":"ready","rank":1}]' ;;
+esac
+EOS
+  chmod +x "$T/backlog"
+  local i; for i in 1 2 3; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  local before; before="$(_v2_spawned 'backlog list')"
+  [ "$before" -gt 0 ] || _v2_fail "no backlog read was made at all"
+  for i in 1 2 3 4 5 6; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  [ "$(_v2_spawned 'backlog list')" = "$before" ] || _v2_fail "the backlog was read again $(( $(_v2_spawned 'backlog list') - before )) times with no file edited: its own cache write moved the probe"
+  # and a real edit of the working file is still picked up
+  sleep 0.3; sed -i 's/first item/second item/' "$T/backlog"; printf 'x\n' >> "$d/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# Nothing a read of cel's own writes may be under a path the dashboard probes: run the real reads in a workspace
+# that has a pipeline file, a run and a backlog, and see which paths moved.
+test_v2_the_reads_the_probes_guard_write_nowhere_a_probe_looks() {
+  _v2_boot || return 1
+  local w="$T/alpha" run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$w/.cel/pipelines" "$w/.cel/products/widget" "$run"
+  printf 'pipeline: widget\nversion: 1\nsteps: []\n' > "$w/.cel/pipelines/widget.yaml"
+  : > "$run/events.jsonl"
+  printf 'items: []\n' > "$w/.cel/products/widget/backlog.yaml"
+  local snap="find $w/.cel $T/inbox -printf '%p %T@ %s\n'" before after
+  before="$(eval "$snap" | sort)"
+  sleep 0.1
+  ( cd "$w" && "$CEL_ROOT/bin/cel" pipeline validate --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" pipeline run list --latest 20 --json >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --json --workspace alpha >/dev/null 2>&1; "$CEL_ROOT/bin/cel" backlog list --all --done --json --workspace alpha >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --archived --json --workspace alpha >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" decide list --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" decide list --json --deferred >/dev/null 2>&1 ) || true
+  after="$(eval "$snap" | sort)"
+  # what moved: paths whose line changed or that appeared; each must be the product folder's own cache (never probed)
+  local moved; moved="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed -n 's/^[<>] \([^ ]*\) .*/\1/p' | sort -u)"
+  local p; while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      "$w/.cel/products/widget"|"$w/.cel/products/widget/backlog.cache.json"*) ;;  # the product folder and its cache: never probed
+      *) _v2_fail "a read of cel's wrote to $p, which a dashboard probe looks at" ;;
+    esac
+  done <<<"$moved"
+  # and in a workspace with none of those folders yet, the one a probe watches in their place is left alone
+  local b="$T/bundle"; mkdir -p "$b/.cel"
+  local one two; one="$(stat -c '%Y.%y' "$b/.cel")"; sleep 0.1
+  ( cd "$b" && "$CEL_ROOT/bin/cel" pipeline validate --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" pipeline run list --latest 20 --json >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --json --workspace bundle >/dev/null 2>&1 ) || true
+  two="$(stat -c '%Y.%y' "$b/.cel")"
+  [ "$one" = "$two" ] || _v2_fail "a read in a workspace with no products, runs or pipelines yet wrote into its .cel folder"
+  _v2_down
+}
+
+# A CHANGE IS NEVER MISSED (b167 review): a file replaced by an mv keeps its older mtime, and a write just after a
+# read began can have an mtime no later than the clock the read began at. Both are a different file, and the next ask
+# reads it.
+test_v2_a_file_replaced_with_an_older_mtime_is_still_a_change() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  local i; for i in 1 2 3; do _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null || true; sleep 1; done
+  sed -i 's/first item/second item/' "$T/backlog"
+  printf 'a longer file, from an older day\n' > "$T/older.yaml"; touch -d '2020-01-01' "$T/older.yaml"
+  sleep 0.3; mv "$T/older.yaml" "$d/backlog.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# THE CACHE'S PROBE IS A STAMP (b167 review): a read is made again whenever the stamp taken before the last read
+# differs, whichever way the files moved; and a read that fails is not started again on every ask.
+test_v2_cached_reads_again_on_a_different_stamp_and_holds_off_a_failed_read() {
+  local out
+  out="$(CEL_DASH_REREAD_FLOOR_MS=20 node --input-type=module -e "
+import { createCached } from '$CEL_ROOT/tools/dash/cached.mjs';
+const { cached } = createCached();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let stamp = 'a', calls = 0, fail = false;
+const fn = async () => { calls++; return fail ? undefined : 'v' + calls; };
+const ask = () => cached('k', 300000, fn, [], () => stamp);
+const out = {};
+out.first = await ask(); out.calls1 = calls;
+await ask(); out.calls_unchanged = calls;
+stamp = 'b'; await sleep(40);               // a different stamp, say an older file moved in: not an mtime past a clock
+out.second = await ask(); out.calls2 = calls;
+fail = true; stamp = 'c'; await sleep(40);
+for (let i = 0; i < 8; i++) { await ask(); await sleep(30); }
+out.calls_failing = calls - out.calls2;
+console.log(JSON.stringify(out));
+")"
+  assert_eq "$(jq -c '[.first, .calls1, .calls_unchanged, .second, .calls2]' <<<"$out")" '["v1",1,1,"v2",2]'
+  [ "$(jq -r .calls_failing <<<"$out")" -le 2 ] || { echo "a failing read was started $(jq -r .calls_failing <<<"$out") times in 8 asks"; return 1; }
+}
+
+# A CHANGE MADE INSIDE AN INNER READ'S FLOOR SHOWS ONCE THAT FLOOR HAS PASSED. The backlog feed is composed from
+# backlogRead, a read with its own floor. The Activity feed (news) reads the same backlog again after a change, and that
+# read's floor starts then; a second change, asked while that floor has not passed, must not be kept under the files' new
+# stamp for the feed's five minutes: the ask once the floor has passed shows it.
+_v2_titles() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")'; }
+test_v2_a_backlog_change_inside_an_inner_read_floor_shows_once_the_floor_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=2500
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null   # the list is read
+  _v2_get "$(_v2_url 'backlog?ws=alpha')" >/dev/null   # its read is current for the files: the answer is kept
+  assert_eq "$(_v2_titles)" "first item"
+  sleep 2.6   # the feed's floor and the read's floor have both passed
+  # a change, then the backlog is read again through news (the Activity feed composes the same backlog read): that
+  # read's floor starts at that read
+  printf 'two\n' >> "$d/backlog.yaml"; sed -i 's/first item/second item/' "$T/backlog"
+  _v2_get "$(_v2_url 'news?ws=alpha')" >/dev/null || { echo "news failed"; _v2_down; return 1; }
+  # a second change, asked inside that read's floor: the feed's floor has passed, the read's has not
+  printf 'three\n' >> "$d/backlog.yaml"; sed -i 's/second item/third item/' "$T/backlog"
+  _v2_titles >/dev/null
+  sleep 2.6   # the read's floor has passed: this ask reads the list again
+  assert_eq "$(_v2_titles)" "third item"
+  _v2_down
+}
+
+# THE SAME FOR THE PIPELINE FILES: the pipelines feed and the runs feed compose from the one pipeline read of each workspace
+# (pfiles), which has its own floor. A file added after another path (runs) read it is shown by the next pipelines ask once
+# that floor has passed, not kept for five minutes under the new stamp.
+_v2_pipelines_has() { _v2_get "$(_v2_url 'pipelines?ws=alpha')" | jq -e --arg n "$1" '[.products[] | select(.ws == "alpha" and .name == $n and (.pipeline == "valid" or .pipeline == "invalid"))] | length == 1' >/dev/null; }
+_v2_runs_settled() { local i; for i in $(seq 1 40); do _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -e '.loading == []' >/dev/null && return 0; sleep 0.25; done; return 1; }
+test_v2_a_pipeline_change_inside_an_inner_read_floor_shows_once_the_floor_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=2500
+  _v2_boot || return 1
+  local p="$T/alpha/.cel/pipelines"
+  mkdir -p "$p"; printf 'pipeline: widget\nversion: 1\nsteps: []\n' > "$p/widget.yaml"
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null   # the files are read
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null   # and the read is current for them: the answer is kept
+  _v2_pipelines_has widget || { echo "widget's pipeline was not read"; _v2_down; return 1; }
+  sleep 2.6   # the feed's floor and the read's floor have both passed
+  # a file added, then the runs are read: the workspace's one pipeline read is read again, and its floor starts then
+  printf 'pipeline: gadget\nversion: 1\nsteps: []\n' > "$p/gadget.yaml"
+  _v2_runs_settled || { echo "runs did not settle"; _v2_down; return 1; }
+  # a second file, asked inside that read's floor
+  printf 'pipeline: plain\nversion: 1\nsteps: []\n' > "$p/plain.yaml"
+  _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
+  sleep 2.6   # the read's floor has passed
+  _v2_pipelines_has plain || { echo "plain's pipeline, added inside the read's floor, is not shown"; _v2_down; return 1; }
+  _v2_down
+}
+
+# ---- keyed feeds: every change reaches the feed, a net catches what no file shows ----
+# A HALT IS A CHANGE WITH NO EVENT: the engine writes or removes a run's halt.json without appending an event, so a run going
+# halted, or running again, showed on the runs feed only once its record or the runs folder moved, up to five minutes later.
+_v2_runs_fake() { # `cel pipeline run list`: a run whose halt.json is there is halted (run.rs status), else running
+  cat >"$T/runlist" <<EOF
+#!/usr/bin/env bash
+for r in "$T"/alpha/.cel/runs/*/*/; do
+  [ -d "\$r" ] || continue
+  s=running; [ -f "\$r/halt.json" ] && s=halted
+  printf '{"product":"%s","id":"%s","status":"%s","at":null,"cost_usd":0,"created_at":null,"updated_at":null,"input":{},"said":"","card":null}\n' "\$(basename "\$(dirname "\$r")")" "\$(basename "\$r")" "\$s"
+done | jq -sc '.'
+EOF
+  chmod +x "$T/runlist"
+}
+_v2_run_status() { _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
+test_v2_a_run_halted_with_no_event_shows_on_the_next_ask_past_the_floor() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  local run="$T/alpha/.cel/runs/widget/261208-090000-a1b2"
+  mkdir -p "$run"; : > "$run/events.jsonl"
+  _v2_runs_fake
+  _v2_runs_settled || { echo "runs did not settle"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null   # kept: no file of the run has moved
+  assert_eq "$(_v2_run_status)" "running"
+  printf '{"at":"2026-12-08T09:00:00Z","ended":false}\n' > "$run/halt.json"   # the engine's halt: no event
+  sleep 0.3
+  assert_eq "$(_v2_run_status)" "halted"
+  rm -f "$run/halt.json"; sleep 0.3   # resumed: the marker's removal is a change too
+  assert_eq "$(_v2_run_status)" "running"
+  _v2_down
+}
+
+# A RISK CARD'S UI LINE IS READ FROM THE CHECKPOINT RECORDS: the decisions feed composes each risk card's PR from
+# the workspace's checkpoint records, so a record that adds the call's UI evidence shows on the next ask past the floor, with no
+# inbox change.
+_v2_call_ui() { # <pr> <ui files>: a checkpoint call on widget's PR, with that many UI files in it
+  printf '{"kind":"call","id":"widget#%s@%s","at":"2026-12-08T09:00:00Z","repo":"widget","pr":%s,"head":"%s","base":"main","call":"block","title":"Settings page","summary":"","score":65,"floors":[],"points":[],"process":[],"signals":{"files":2,"changed_lines":40,"code_files":1,"ui_files":%s,"t2_cases":[],"case_evidence":{}},"mode":"record","rules":"r5","overlay":true}\n' \
+    "$1" "$(printf '%040x' "$1")" "$1" "$(printf '%040x' "$1")" "$2"
+}
+_v2_risk_ui() { _v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -c '[.items[] | select(.group_key == "checkpoint-labels:widget") | .prs[] | .ui]'; }
+_v2_risk_ready() { _v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -e '.loading == [] and ([.items[] | select(.group_key == "checkpoint-labels:widget")] | length) == 1' >/dev/null; }
+test_v2_a_checkpoint_record_adding_a_risk_cards_ui_evidence_shows_on_the_next_ask_past_the_floor() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/checkpoint"
+  _v2_call_ui 8 0 > "$T/alpha/.cel/checkpoint/widget.jsonl"   # another PR's call: widget#9 has none yet
+  printf '{"id":"1000000000000000031","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The check let widget#9 through."}\n' "$(_v2_ago 600)" >> "$T/inbox/alpha.jsonl"
+  _v2_wait_for 20 _v2_risk_ready || { echo "the risk card was not read"; _v2_down; return 1; }
+  _v2_get "$(_v2_url 'decisions?ws=alpha')" >/dev/null   # kept: nothing has moved
+  assert_eq "$(_v2_risk_ui)" "[null]"
+  _v2_call_ui 9 2 >> "$T/alpha/.cel/checkpoint/widget.jsonl"; sleep 0.3
+  assert_eq "$(_v2_risk_ui)" "[true]"
+  _v2_down
+}
+
+# THE BACKLOG'S TITLES, WITHIN <asks> HALF-SECOND ASKS
+_v2_titles_become() {
+  local i; for i in $(seq 1 $(( $2 * 2 ))); do [ "$(_v2_titles)" = "$1" ] && return 0; sleep 0.5; done; return 1
+}
+# A BACKLOG WHOSE BACKEND IS NOT THE FILE ONE CHANGES NOTHING ON DISK: a tracker keeps its items elsewhere, so its
+# workspace's files never move, and a keyed five-minute answer would show its change five minutes late. Such a backlog is read
+# every backlog TTL (15 s, the default).
+test_v2_a_backlog_on_a_tracker_is_read_every_backlog_ttl_not_keyed() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\nproducts:\n  - name: widget\n    repos: [widget]\n    backlog: {backend: tracker}\n' > "$T/alpha/workspace.yaml"
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  sleep 0.5
+  _v2_titles_become "first item" 20 || { echo "the tracker's backlog was not read"; _v2_down; return 1; }
+  sed -i 's/first item/second item/' "$T/backlog"   # the tracker's item changes; no file of the workspace does
+  sleep 16
+  _v2_titles_become "second item" 10 || { echo "a tracker's change showed on no ask past the backlog TTL"; _v2_down; return 1; }
+  _v2_down
+}
+
+# A FAILED BACKLOG READ IS HELD OFF, THEN READ AGAIN: a read that fails after the files changed is not made again
+# for min(ttl, 60 s), as slow() holds a failed read off; once that hold has passed, the next ask reads again and the change shows.
+test_v2_a_failed_backlog_read_after_a_change_is_read_again_once_its_hold_passes() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot || return 1
+  _v2_backlog_fixture
+  local d="$T/alpha/.cel/products/widget"
+  mkdir -p "$d"; printf 'one\n' > "$d/backlog.yaml"
+  _v2_titles_become "first item" 20 || { echo "the backlog was not read"; _v2_down; return 1; }
+  printf 'two\n' >> "$d/backlog.yaml"; sed -i 's/first item/second item/' "$T/backlog"; : > "$T/backlog-down"
+  sleep 0.3
+  assert_eq "$(_v2_titles)" "first item"   # this read fails: the last good list stands
+  rm -f "$T/backlog-down"
+  sleep 62   # past the hold: min(ttl, 60 s) of the 300 s file-keyed read
+  _v2_titles_become "second item" 10 || { echo "a failed backlog read was not read again once its hold passed"; _v2_down; return 1; }
   _v2_down
 }
