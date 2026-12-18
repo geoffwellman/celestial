@@ -1955,17 +1955,12 @@ _guard_qa_state_path() { # <absolute path> -> 0 when it is the QA status folder 
   local d; _guard_qa_state_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
-# A folder named by parts: the command's words as written, then with each value the line sets spelt out (_guard_spell,
-# as the decide bridge's rule reads its own folder), so `d=...; "$d/qa-record/x"` resolves to the folder too.
-_guard_cmd_reaches_qa_state() { # <command> [its commands, _guard_lines] -> 0 when it does
+# The QA status folder, as the line's commands read it: its name, its words resolved against the directory the line runs in,
+# and its glob. _guard_folder judges the line as written, then spelt out, then with each substitution's path.
+_guard_cmd_reaches_qa_state() { # <command> -> 0 when it does
   _guard_names_qa_state "$1" && return 0
   _guard_cmd_reaches _guard_qa_state_path "$1" && return 0
-  _guard_glob_reaches "$(_guard_qa_state_dir)" "$1" && return 0
-  _guard_spell "${2-$1}"
-  [ "$_GSP" != "$1" ] || return 1
-  _guard_names_qa_state "$_GSP" && return 0
-  _guard_cmd_reaches _guard_qa_state_path "$_GSP" && return 0
-  _guard_glob_reaches "$(_guard_qa_state_dir)" "$_GSP"
+  _guard_glob_reaches "$(_guard_qa_state_dir)" "$1"
 }
 _GUARD_QA_STATE_DENY='deny the QA recording'"'"'s status (~/.local/state/cel/qa-record/) is written by the recorder alone - it answers the risk checkpoint'"'"'s ui-no-qa floor; read the outcome with cel checkpoint show, and record a head with cel qa record <repo>#<n>'
 
@@ -2282,15 +2277,15 @@ _guard_shared_job_path() { # <absolute path> -> 0 when the job may not reach it
   case "$1/" in */.cel/shared/*) ;; *) return 1 ;; esac
   ! _guard_shared_job_mine "$1"
 }
-_guard_shared_job_reaches() { # <command> <the commands it runs> -> 0 when it reaches a path the job may not
-  _guard_shared_job_own || return 1
+_guard_shared_job_test() { # <command> -> 0 when it reaches a path the job may not, read as written
   [[ "$1" =~ $_GUARD_DATA_HOME_RE && "$1" =~ (^|[^A-Za-z0-9_.-])cel/shared([^A-Za-z0-9_.-]|$) ]] && return 0
   _guard_cmd_reaches _guard_shared_job_path "$1" && return 0
   _guard_shared_job_words "$1" && return 0
-  _guard_shared_job_trees "$1" && return 0
-  _guard_spell "$2"
-  [ "$_GSP" != "$2" ] || return 1
-  _guard_cmd_reaches _guard_shared_job_path "$_GSP" || _guard_shared_job_words "$_GSP" || _guard_shared_job_trees "$_GSP"
+  _guard_shared_job_trees "$1"
+}
+_guard_shared_job_reaches() { # <command> <the commands it runs> -> 0 when it reaches a path the job may not
+  _guard_shared_job_own || return 1
+  _guard_folder _guard_shared_job_test _guard_none "$1" "$2"
 }
 # A command that reads, searches, copies or packs a whole tree
 # (_guard_tree_kind) given a folder above a .cel/shared/ folder - its own
@@ -2497,23 +2492,26 @@ _guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
   _guard_cmd_reaches _guard_sandbox_path "$1" && return 0
   _guard_glob_reaches "$(_guard_sandbox_dir)" "$1"
 }
-# ... or the decide bridge's folder?
-# Its folder is judged twice: the line as written (a name, a word, a glob),
-# then the commands it runs with their words spelt out (_guard_spell), where
-# a name joined from pieces is whole again and _guard_store_reached reads
-# where each word points. _GSR_WHY says which refusal fits.
+# ... or the decide bridge's folder? The line's name, its words and its glob, then where each word points (_guard_store_reached),
+# read from the commands it runs (the second argument). _guard_folder judges the line spelt out, and with each substitution's path.
+# _GSR_WHY says which refusal fits.
 _guard_cmd_reaches_bridge() { # <command> [the commands it runs: _guard_lines] -> 0 when it does
   local d; d="$(_guard_bridge_dir)"
   _GSR_WHY=in
   _guard_names_bridge_state "$1" && return 0
   _guard_cmd_reaches _guard_bridge_path "$1" && return 0
   _guard_glob_reaches "$d" "$1" && return 0
+  # a glob under the store reached through $HOME is seen only once the line is spelt (the shared retry does not try globs)
   _guard_spell "${2-$1}"
-  if [ "$_GSP" != "${2-$1}" ]; then
-    _guard_names_bridge_state "$_GSP" && return 0
-    _guard_cmd_reaches _guard_bridge_path "$_GSP" && return 0
-  fi
   _guard_store_reached "$d" "$1" "$_GSP"
+}
+# A glob that reaches the bridge's folder, as written or spelt out (_GSR_WHY=glob).
+_guard_bridge_glob() { # <the line as written> <its commands> -> 0 when one does
+  local d; d="$(_guard_bridge_dir)"
+  _GSR_WHY=glob
+  _guard_glob_reaches "$d" "$1" && return 0
+  _guard_spell "$2"
+  [ "$_GSP" != "$2" ] && _guard_glob_reaches "$d" "$_GSP"
 }
 # A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
 # ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
@@ -2875,6 +2873,94 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
   fi
   _GSP="$s"
 }
+# THE PROTECTED FOLDERS' ONE CHECK. Every rule that keeps an agent out of a protected folder - the launch tokens, the
+# sandbox, the QA status, the decide bridge, the A2A and step-key folders, a shared agent's job, the box's shared agents, a
+# workspace's checkpoint, pipelines, runs and products, workspace.local.yaml, ~/.hermes and the two token files - is judged by
+# _guard_folder in the same way: the rule as written; then the rule again on the line with its variables and home spelt out
+# (_guard_spell), so a write or read through a variable the line sets is the folder's; then, where the line has a command
+# substitution (`$(...)`, backquotes), the rule again with each substitution replaced by the absolute path its own text names
+# (_guard_subst_candidates). So `d=$(printf %s ~/x); ... "$d/y"` is judged as `~/x/y`, and a substitution that names no absolute
+# path (`$(date +%s)`) is not refused for its value; a substitution whose text names the folder by its name is refused outright.
+# THE LIMITS: a value a substitution builds from pieces, or names only by a relative path, and a name built from pieces, remain
+# tripwires, as the rest of this guard is.
+# The text of each $(...) and backquoted substitution in a command, one per line (_GSB): the outer ones, nested text kept.
+_guard_subst_bodies() { # <command> -> _GSB
+  local s="$1" b c d
+  _GSB=()
+  while [[ "$s" == *'$('* ]]; do
+    s="${s#*'$('}"; b=""; d=1
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+      b+="$c"
+    done
+    _GSB+=("$b")
+  done
+  s="$1"
+  while [[ "$s" == *'`'*'`'* ]]; do
+    s="${s#*'`'}"; _GSB+=("${s%%'`'*}"); s="${s#*'`'}"
+  done
+}
+# The absolute paths a line's substitutions name (_GSC): each substitution's words, spelt out, that are absolute or start with ~.
+_guard_subst_candidates() { # <commands> -> _GSC
+  local b w
+  local -; set -f
+  _GSC=()
+  _guard_subst_bodies "$1"
+  for b in "${_GSB[@]}"; do
+    _guard_spell "$b"
+    for w in $_GSP; do
+      case "$w" in /*|'~'|'~/'*) ;; *) continue ;; esac
+      _guard_norm "${_GUARD_CWD:-$PWD}" "$w" || continue
+      case " ${_GSC[*]} " in *" $_GN "*) ;; *) _GSC+=("$_GN") ;; esac
+    done
+  done
+}
+# The commands with each substitution replaced by a path (_GSR): the $(...)s first, then the backquoted ones.
+_guard_subst_replace() { # <commands> <path> -> _GSR
+  local s="$1" p="$2" out="" c d
+  while [[ "$s" == *'$('* ]]; do
+    out+="${s%%'$('*}"; s="${s#*'$('}"; d=1
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+    done
+    out+="$p"
+  done
+  out+="$s"; s="$out"; out=""
+  while [[ "$s" == *'`'*'`'* ]]; do
+    out+="${s%%'`'*}"; s="${s#*'`'}"; s="${s#*'`'}"; out+="$p"
+  done
+  _GSR="$out$s"
+}
+# THE FOLDER CHECK: <test> judges a command text as the folder's rule reads it, called as <test> <the line as written> <the
+# commands it runs> (a write rule reads its targets from the second; a name rule its names from the first). <names> is the
+# folder's name as text: a substitution whose text names it refuses the line.
+_guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 when the line reaches the folder
+  local test="$1" names="$2" raw="$3" cmds="$4" sp b c
+  "$test" "$raw" "$cmds" && return 0
+  _guard_spell "$cmds"; sp="$_GSP"
+  if [ "$sp" != "$cmds" ]; then "$test" "$sp" "$sp" && return 0; fi
+  [[ "$cmds" == *'$('* || "$cmds" == *'`'* ]] || return 1
+  _guard_subst_bodies "$cmds"
+  for b in "${_GSB[@]}"; do
+    _guard_spell "$b"; "$names" "$_GSP" && return 0
+  done
+  _guard_subst_candidates "$cmds"
+  for c in "${_GSC[@]}"; do
+    _guard_subst_replace "$cmds" "$c"; _guard_spell "$_GSR"; sp="$_GSP"
+    "$test" "$sp" "$sp" && return 0
+  done
+  return 1
+}
+# The Hermes peer token rule as one test: a name in the line as written, or a word of its commands that points at a token.
+_guard_hermes_token_reach() { _guard_names_hermes_token "$1" || _guard_cmd_names_hermes_token "$2"; }
 # A COMMAND THAT READS, COPIES OR PACKS A WHOLE TREE, by its verb (one
 # normalised command: _guard_segments has taken sudo, env, xargs, bash -c
 # and the like off its front).
@@ -3987,10 +4073,9 @@ guard_classify() { # <role> <command>
   pcmd="$cmd"
   if [[ "$code" =~ [@?*+!]\( ]]; then _guard_extglob_protect "$code"; xg="$_GXP"; pcmd="$(_guard_lines "$xg")"; fi
   # Every role, `other` included (a reviewer stands outside any workspace).
-  if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
-  if _guard_names_hermes_token "$raw"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
-  if _guard_cmd_names_hermes_token "$pcmd"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
-  if _guard_names_hermes_home "$raw"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
+  if _guard_folder _guard_names_forge_token _guard_names_forge_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
+  if _guard_folder _guard_hermes_token_reach _guard_names_hermes_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_folder _guard_names_hermes_home _guard_names_hermes_home "$raw" "$pcmd"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
@@ -4011,24 +4096,26 @@ guard_classify() { # <role> <command>
       printf '%s' "$_GUARD_GLOB_BOUND_DENY"; return 0
     fi
   fi
-  if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
-  if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
-  if _guard_cmd_reaches_qa_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
-  if _guard_cmd_reaches_bridge "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
-  if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
-  if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_launch _guard_names_launch_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
+  # a glob that reaches the bridge is the bridge's, though spelt out it could reach the sandbox too (cel/*/token names a token)
+  if _guard_bridge_glob "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
+  if _guard_folder _guard_cmd_reaches_sandbox _guard_names_sandbox_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_qa_state _guard_names_qa_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_bridge _guard_names_bridge_state "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
+  if _guard_folder _guard_cmd_reaches_a2a _guard_names_a2a_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_step_keys _guard_names_step_keys "$raw" "$pcmd"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
   if _guard_shared_job_reaches "$code" "$pcmd"; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
   if _guard_a2a_verb "$cmd"; then printf '%s' "$_GUARD_A2A_VERB_DENY"; return 0; fi
-  if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
-  if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
-  if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
-  if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
-  if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_folder _guard_backlog_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
+  if _guard_folder _guard_ws_local_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
+  if _guard_folder _guard_checkpoint_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
+  if _guard_folder _guard_pipelines_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_folder _guard_runs_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   if _guard_read_only_write "$cmd"; then
     if [ "$_GUARD_RO_REPO" = '?' ]; then printf 'deny the guard cannot tell which repo this command writes to, and this workspace has a repo it only reads - nothing ran'; else printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO"; fi
     return 0
   fi
-  if _guard_shared_write "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
+  if _guard_folder _guard_shared_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi

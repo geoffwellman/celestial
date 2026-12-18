@@ -329,6 +329,12 @@ refuses:
   a checkout, where such a link could be among its matches (narrow it);
 * a path under the cel data folder with a part the line gives no value for
   (`.../cel/$x/token`, a `$(...)`, xargs' `{}`): that fails closed;
+* a protected folder (the QA status, the sandbox keys, the decide bridge, the A2A and step-key folders, a shared
+  agent's job, the box's shared agents, a workspace's checkpoint, pipelines, runs and products, `workspace.local.yaml`,
+  `~/.hermes`, the forge token) reached through a variable the line sets, `~` or `$HOME`, or a `$(...)` or backquoted
+  value. One check (`_guard_folder` in `lib/guard.sh`) judges the line as written, then with its variables spelt out,
+  then with each substitution replaced by the absolute path its text names. A substitution whose text names a folder
+  by its name is refused; one that names no protected path is not refused for its value.
 * a command that reads, copies or packs a whole tree, given the bridge's
   folder or any folder above it - the cel data folder, `~/.local/share`,
   `~`, `/` - or run in one and given no folder of its own: `grep -r` (and

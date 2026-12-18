@@ -727,10 +727,14 @@ role may source `lib/forge.sh` or call its `_forge_*`/`forge_*` functions
 (also in `bash -c`, `$(...)`, `eval`, a `for` loop, or through a variable
 holding the name), which carry the token without `cel pr`'s checks; no role
 may source `lib/qa-record.sh` or call its `_qa_*`/`qa_record_*` functions
-either (they write the QA recording's status), nor write that status folder
-(`~/.local/state/cel/qa-record/`) by naming it or through a variable the line
-sets; a line that only names one of those functions (a grep pattern, an echo,
-a message) is read, not run; and no role may
+either (they write the QA recording's status). No role may write or read a protected folder by naming it: its path in
+the line, a variable the line sets, `~` or `$HOME`, or a `$(...)` or backquoted value. The protected folders are the QA
+status (`~/.local/state/cel/qa-record/`), the sandbox keys, the decide bridge's, the A2A and step-key folders, the box's
+shared agents and a shared agent's job, a workspace's checkpoint, pipelines, runs and products, `workspace.local.yaml`,
+`~/.hermes` and the forge token. One check, `_guard_folder` in `lib/guard.sh`, judges every such rule: the line as
+written, then with its variables spelt out, then with each substitution's absolute path. A substitution whose text
+names a folder refuses the line; a read a folder's rule allows stays allowed. A line that only names one of those
+functions (a grep pattern, an echo, a message) is read, not run; and no role may
 run any `cel` command on a line that sets a `CEL_*` or `HERDR_*` variable,
 even to empty (`VAR=`, `env VAR=`, `export`, `declare`), or any variable
 whose name the guard cannot read - an expansion (`export $X=1`, `eval
