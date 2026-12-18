@@ -34,8 +34,13 @@ _conf_old_lib() { # -> CONF_OLD
   git -C "$CEL_ROOT" cat-file -e "$INBOX_BASH_BASE^{commit}" 2>/dev/null \
     || git -C "$CEL_ROOT" fetch -q origin "$INBOX_BASH_BASE" 2>/dev/null || true
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/inbox-bash.XXXXXX")"
+  # THE OLD TREE JUDGES THE SUITE AS THIS CHECKOUT DOES. The base's own cel_under_suite proves the suite by
+  # ancestry, which no fenced test satisfies (its runner is outside the namespace), so its helpers would refuse
+  # this run's CEL_INBOX_DIR as a leftover. This checkout's cel_under_suite (the token proof) is appended after
+  # it: the later definition is the one that runs.
   { git -C "$CEL_ROOT" archive "$INBOX_BASH_BASE" lib | tar -x -C "$tmp"; } \
     && mkdir -p "$tmp/tests" && ln -s "$CEL_ROOT/tests/run.sh" "$tmp/tests/run.sh" \
+    && sed -n '/^cel_under_suite() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$tmp/lib/common.sh" \
     || { rm -rf "$tmp"; return 1; }
   mv -T "$tmp" "$CONF_OLD" 2>/dev/null || rm -rf "$tmp"   # unpacked meanwhile by another test
   [ -f "$CONF_OLD/lib/inbox.sh" ]
