@@ -387,13 +387,16 @@ _gpp_fixture() {
   git -C "$clone" worktree add -q -b idle-dirty "$wt/idle/dirty"
   printf 'x\n' > "$wt/idle/dirty/wip.txt"
   git -C "$gclone" worktree add -q -b merged-g "$wt/gadget/merged-g"
-  # a clone whose only remote is on a host gh does not know (a Forgejo one):
-  # gh refuses it, so its PR is UNKNOWN - and the Rust side knows without asking
+  # a clone whose only remote is on a host gh does not know (a Forgejo one): gh refuses it, so its PR
+  # is UNKNOWN - and the Rust side knows without asking. The remote is https, whose host is read from
+  # the url. An scp-style remote's host comes from `ssh -G`, and under the fence that refuses the box's
+  # systemd ssh drop-in (root-owned, read as nobody's inside the user namespace: "Bad owner"), so the host
+  # was unknown there and the clone was asked for after all.
   mkdir -p "$fx/code/tool" "$wt/tool"
   git -C "$fx/code/tool" init -q -b main
   git -C "$fx/code/tool" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$fx/code/tool" update-ref refs/remotes/origin/main HEAD
-  git -C "$fx/code/tool" remote add origin git@forgejo.example:geoff/tool.git
+  git -C "$fx/code/tool" remote add origin https://forgejo.example/geoff/tool.git
   git -C "$fx/code/tool" worktree add -q -b merged-t "$wt/tool/merged-t"
   # reviewers: recorded rows (85's pane w5:p9 is gone from the roster)
   reviewers_record "$ws" widget 81 w5:p1 widget-pr-81-review "$rv/widget-pr-81" "$ws/repos/widget"
