@@ -257,10 +257,15 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # THE SHARD RUNS FROM A LINKED WORKTREE OF ITS CHECKOUT, as the box's runs do: the checkout's git folder is then the real
+      # repo's (refs, objects, config, records), read only inside a test, so the fence tests check that layout live here.
+      # A plain clone is its own record, and its tests say so.
+      - name: Lay the shard's checkout out as a linked worktree
+        run: git worktree add --detach "$RUNNER_TEMP/celestial-layout" HEAD
       - name: Run regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
         env:
           CEL_TEST_TIMES: ${{ runner.temp }}/test-times
-        run: bash tests/run.sh --shard "$PART"
+        run: bash "$RUNNER_TEMP/celestial-layout/tests/run.sh" --shard "$PART"
       # Seconds per file, in tests/shard-times.txt's own format: every shard's
       # lines together are that file refreshed.
       - name: Seconds per file (for tests/shard-times.txt)
