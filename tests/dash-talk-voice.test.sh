@@ -90,7 +90,7 @@ const fake = {
 };
 const starts = [];
 let startAnswer = null;
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }, { name: 'beta', wsdir: '$T/beta' }], openPrs: async () => (fx.prs === null ? null : fx.prs || []),
   agents: async () => (fx.agents === null ? undefined : (fx.agents || []).map((a) => ({ ...a, workspace: a.ws === 'alpha' ? '$T/ws' : a.ws === 'beta' ? '$T/beta' : null }))),
   pipelines: {

@@ -1314,6 +1314,19 @@
    "hand": "workspace.yaml"
   },
   {
+   "k": "repos[].read_only",
+   "scope": "repo",
+   "page": "Repos",
+   "label": "Read only",
+   "help": "The workspace only reads this repo: cel clones and reads it, no agent writes to it, and the dashboard lists none of its PRs. A boolean.",
+   "type": "bool",
+   "def": false,
+   "by": "ws_repo_read_only (lib/workspace.sh)",
+   "eff": "per call",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
    "k": "repos[].seed",
    "scope": "repo",
    "page": "Repos",

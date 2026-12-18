@@ -397,14 +397,14 @@ def _rules_from(path):
 
 
 def main(argv):
-    usage = ("usage: gate.py gate|page [--now ISO] <record.jsonl>... | "
+    usage = ("usage: gate.py gate|page [--now ISO] [--exclude-repo REPO]... <record.jsonl>... | "
              "gate.py replay [--now ISO] [--rules FILE] <record.jsonl>\n")
     args = argv[1:]
     if not args or args[0] not in ("gate", "page", "replay"):
         sys.stderr.write(usage)
         return 2
     op, args = args[0], args[1:]
-    now, rules, files = None, None, []
+    now, rules, files, excluded = None, None, [], set()
     while args:
         a = args.pop(0)
         if a == "--now" and args:
@@ -414,6 +414,8 @@ def main(argv):
                 return 2
         elif a == "--rules" and args and op == "replay":
             rules = _rules_from(args.pop(0))
+        elif a == "--exclude-repo" and args and op in ("gate", "page"):
+            excluded.add(args.pop(0))
         else:
             files.append(a)
     now = now or datetime.now(timezone.utc)
@@ -424,6 +426,9 @@ def main(argv):
             product = os.path.basename(f)[: -len(".jsonl")] if f.endswith(".jsonl") else os.path.basename(f)
             try:
                 records = read(f)
+                # a repo the workspace only reads (repos[].read_only) is left out before anything is counted
+                if excluded:
+                    records = [r for r in records if r.get("repo") not in excluded]
             except OSError:
                 out.append({"product": product, "file": f, "unreadable": True})
                 continue

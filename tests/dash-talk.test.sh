@@ -311,7 +311,7 @@ const fake = {
     return { connect: { url: 'fake://voice', token: 'r' + resumed.length } };
   },
 };
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let text = '';
@@ -630,7 +630,7 @@ const fake = {
   grant: async (cfg, minutes) => ({ connect: { url: 'fake://voice', token: 't' }, expiresAt: new Date(t + minutes * 60000).toISOString() }),
   check: async () => ({ ok: true }),
 };
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let out = '';
@@ -726,7 +726,7 @@ const fake = {
   grant: async (cfg, minutes) => { granted.push({ cfg, minutes }); return { connect: { url: 'fake://voice', token: 't' }, expiresAt: new Date(Date.now() + minutes * 60000).toISOString() }; },
   check: async () => ({ ok: true }),
 };
-const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let out = '';

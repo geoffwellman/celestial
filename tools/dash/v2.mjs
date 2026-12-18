@@ -47,17 +47,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
 
   // ---- where to look ------------------------------------------------------
   const BOOT = new Date().toISOString();
-  const slugExpr = '[(.repos // [])[] | {name: .name, slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\\\.git$"; ""))}]';
+  const slugExpr = '[(.repos // [])[] | select((has("read_only") and .read_only != false) | not) | {name: .name, slug: ((.url // "") | sub("^git@[^:]+:"; "") | sub("^https?://[^/]+/"; "") | sub("\\\\.git$"; ""))}]';
   // every product the workspace builds (lib/workspace.sh ws_product_names):
   // the declared ones in file order, then each repo no product claims - each
   // with its build mode (ws_build_mode: absent is solo) and its backlog backend
   // (lib/backlog.sh backlog_backend: the product's `backlog.backend`, else the
-  // workspace's, else file; a value that cannot be read is `unreadable`, never file)
+  // workspace's, else file; a value that cannot be read is `unreadable`, never file).
+  // A repo a workspace only reads (repos[].read_only) is no product's agent, so it is left out.
   const productExpr = '(.backlog // null) as $wbl | (.products // []) as $ps | ([$ps[].repos // []] | flatten) as $used'
     + ' | [($ps[] | {name: .name, mode: (.mode // "solo"),'
     + ' backend: (if .backlog != null then (try (.backlog.backend // "file") catch "unreadable") elif $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)}),'
-    + ' ((.repos // [])[] | select(.name as $n | $used | any(. == $n) | not)'
+    + ' ((.repos // [])[] | select((has("read_only") and .read_only != false) | not) | select(.name as $n | $used | any(. == $n) | not)'
     + ' | {name: .name, mode: (.mode // "solo"), backend: (if $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)})]';
+  // the repos a workspace only reads (repos[].read_only; anything but false counts, a typo fails closed): none of their PRs or calls is shown
+  const readOnlyExpr = '[(.repos // [])[] | select(has("read_only") and .read_only != false) | .name]';
   // Agent and mailbox names are lib/common.sh's cel_alias_norm, asked of that
   // one rule and never re-derived here: raw name -> canonical alias, and no
   // entry when the shell cannot answer, so nothing is matched or mailed by
@@ -74,6 +77,26 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // served through `slow`, so once warm a request never waits on the yq
   // spawns behind it
   const wsFiles = () => [REGISTRY(), ...((flights.v2ws && flights.v2ws.v) || []).map((w) => join(w.path, 'workspace.yaml'))];
+  // the repos a workspace only reads (repos[].read_only, read by readOnlyExpr): their names, or null when its file cannot be read.
+  // Null is unknown, never none: every read that depends on that workspace's repos is then withheld (withheld below)
+  const readOnlyIn = async (dir) => {
+    const raw = await run('yq', ['-c', readOnlyExpr, join(dir, 'workspace.yaml')], 8000);
+    if (raw === null || raw === undefined) return null;
+    try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v.filter((n) => typeof n === 'string') : null; } catch { return null; }
+  };
+  // a repo the dashboard withholds from a workspace: one it only reads, or any repo of a workspace whose read-only list is unknown
+  const withheld = (ws, repo) => !Array.isArray(ws.readOnly) || ws.readOnly.includes(repo);
+  // whether a line of text names a PR of a repo its workspace only reads, spelt repo#n as the messages and card titles spell it.
+  // Only that spelling is matched; the patterns are compiled once per workspace, not once per line of text
+  const namesRe = new WeakMap();
+  const namesWithheld = (text, ws) => {
+    if (typeof text !== 'string' || !Array.isArray(ws.readOnly)) return false;
+    if (!namesRe.has(ws)) namesRe.set(ws, ws.readOnly.map((r) => new RegExp(`(^|[^A-Za-z0-9_.-])${r.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}#[0-9]+`)));
+    return namesRe.get(ws).some((re) => re.test(text));
+  };
+  // a verdict's heads are keyed "<repo>#<n>", and its evidence names a repo by a folder of its path: both go with a withheld repo
+  const verdictHeads = (heads, ws) => Object.fromEntries(Object.entries(heads).filter(([k]) => !withheld(ws, String(k).split('#')[0])));
+  const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     let list = [];
     try {
@@ -93,10 +116,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // one that builds and ships, and its lanes are further solo agents
       let products = [];
       try { products = JSON.parse(await run('yq', ['-c', productExpr, join(w.name === cfg.name ? cfg.wsdir : path, 'workspace.yaml')], 8000) || '[]'); } catch { products = []; }
-      out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [],
+      const readOnly = await readOnlyIn(w.name === cfg.name ? cfg.wsdir : path);
+      out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [], readOnly,
         products: Array.isArray(products) ? products.filter((p) => p && p.name) : [] });
     }
-    if (cfg.wsdir && !out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], products: [] });
+    if (cfg.wsdir && !out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: [] });
     // each workspace's main agents by the names their panes and mailboxes
     // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the
@@ -418,8 +442,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     for (const ws of wss) items.push(...wsActivity(ws));
     for (const a of readJsonl(ACTIVITY())) if (names.has(a.ws) && iso(a.ts)) items.push({ ...a, ts: iso(a.ts) });
-    items.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
-    return items;
+    // a line that names a PR of a repo withheld from its workspace is not shown: an inbox message or card title names it as text
+    const shown = items.filter((i) => { const ws = wss.find((w) => w.name === i.ws); return !ws || !namesWithheld(i.text, ws); });
+    shown.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
+    return shown;
   };
   // one workspace's inbox items, rebuilt only when the store hands back a new
   // parse (a grown inbox) rather than re-dated on every request. The items
@@ -843,7 +869,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const prsP = slow(`home:open:${k}`, 60000, () => open(wss));
     const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
     const [id, doc, needs, pulls, use, appr] = await Promise.all([
-      read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', decisions()),
+      read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
       read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
     ]);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
@@ -963,16 +989,29 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const decisionsFeed = async (wss, all) => {
     const r = await within(decisions(), FAST_WAIT());
     const read = !!cache && !!cache.decisions && cache.decisions.v !== undefined;
-    const list = r && read && Array.isArray(r.v) ? r.v : null;
+    const list = r && read && Array.isArray(r.v) ? await visibleCards(r.v) : null;
     return {
       at: new Date().toISOString(),
       items: list && (await withRiskVisuals(list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))))),
       // the cards put off (cel decide defer), each with when it returns; read with the list
-      deferred: list ? deferredDecisions().filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))) : [],
+      deferred: list ? (await visibleCards(deferredDecisions())).filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))) : [],
       loading: r ? [] : ['decisions'],
       unavailable: r && !list ? ['decisions'] : [],
     };
   };
+  // A card naming a PR of a repo withheld from its workspace is no card here: not on the Decisions screen, in Home's count,
+  // the rail's risk count or the Risk checkpoint. Its structured PR refs are what is read; its words are not.
+  const withheldCard = (d, all) => {
+    const ws = all.find((w) => w.name === d.workspace);
+    return (Array.isArray(d.prs) ? d.prs : []).some((p) => { const m = /^(.+)#[0-9]+$/.exec(p?.ref || ''); return !!m && (!ws || withheld(ws, m[1])); });
+  };
+  const visibleCards = async (list) => {
+    if (!Array.isArray(list)) return list;
+    const all = await workspaces();
+    return list.filter((d) => d && !withheldCard(d, all));
+  };
+  // one PR of a workspace, for the talk and Land all: withheld when it is a repo the workspace only reads, or the workspace is unknown
+  const withheldPr = async (name, repo) => { const ws = (await workspaces()).find((w) => w.name === name); return !ws || withheld(ws, repo); };
 
   // ---- the risk checkpoint (tools/dash/app's Risk checkpoint screen) --------
   // THE RECORD PAGE, its shape docs/checkpoint-feed.schema.json: each
@@ -990,14 +1029,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const ckRun = (args) => new Promise((resolve) => {
     execFile('python3', args, { timeout: 15000, maxBuffer: 256 * 1024 * 1024 }, (err, out) => resolve(err ? null : out));
   });
-  // a page memo's key: the path, mtime and size of each file ('-' for one not there), the stamp its pages are judged by
-  const ckKeyOf = (files) => JSON.stringify(files.map((f) => { try { const s = statSync(f); return [f, s.mtimeMs, s.size]; } catch { return [f, null]; } }));
-  // file -> its page, or null when gate.py could not answer
-  const ckPages = async (files, now) => {
-    const key = ckKeyOf(files);
+  // a page memo's key: the path, mtime and size of each file ('-' for one not there), the repos left out of the counts, and the stamp its pages are judged by
+  const ckKeyOf = (files, hidden = []) => JSON.stringify([hidden, files.map((f) => { try { const s = statSync(f); return [f, s.mtimeMs, s.size]; } catch { return [f, null]; } })]);
+  // file -> its page, or null when gate.py could not answer. `hidden`: the repos its workspace only reads, which gate.py leaves
+  // out before it counts (--exclude-repo), so a withheld repo's calls are in no number of the page
+  const ckPages = async (files, now, hidden = []) => {
+    const key = ckKeyOf(files, hidden);
     for (const [k, m] of pageMemo) if (now - m.at >= 60e3) pageMemo.delete(k);
     if (pageMemo.has(key)) return pageMemo.get(key).out;
-    const raw = await ckRun([GATE_PY, 'page', '--now', new Date(now).toISOString(), ...files]);
+    const raw = await ckRun([GATE_PY, 'page', '--now', new Date(now).toISOString(), ...hidden.flatMap((r) => ['--exclude-repo', r]), ...files]);
     let list = null;
     try { list = raw === null ? null : JSON.parse(raw); } catch { list = null; }
     if (!Array.isArray(list)) return null;
@@ -1016,13 +1056,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const names = [...new Set([...ws.products.map((p) => p.name), ...files.map((f) => f.slice(0, -'.jsonl'.length))])];
     return names.map((name) => ({ ws, name, path: join(dir, `${name}.jsonl`) }));
   };
-  // The pages are current when the page memo holds them under these files' stamp as it is now (ckPages stores each under
-  // the stamp it began at). A folder that cannot be read is not current.
-  const checkpointFresh = (wss) => {
-    const files = [];
-    for (const ws of wss) { const found = ckFoundOf(ws); if (!found) return false; for (const f of found) files.push(f.path); }
-    return !files.length || pageMemo.has(ckKeyOf(files));
-  };
+  // The pages are current when the page memo holds them under these files' stamp and the workspace's withheld repos as they are
+  // now (ckPages stores each under the stamp it began at). A folder that cannot be read, or an unknown read-only list, is not current.
+  const checkpointFresh = (wss) => wss.every((ws) => {
+    const found = ckFoundOf(ws);
+    if (!found || !Array.isArray(ws.readOnly)) return false;
+    const files = found.map((f) => f.path);
+    return !files.length || pageMemo.has(ckKeyOf(files, ws.readOnly));
+  });
   // A record that cannot be read keeps its product in the list, marked
   // unavailable, so the screen can say which product it couldn't read - and
   // so does one gate.py could not count. Never drawn as no calls.
@@ -1035,16 +1076,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     };
     for (const ws of wss) {
       const mine = ckFoundOf(ws);
-      if (!mine) {
+      if (!mine || !Array.isArray(ws.readOnly)) {
         for (const p of ws.products) unreadable(ws, p.name, `checkpoint:${ws.name}`);
         if (!ws.products.length) unavailable.push(`checkpoint:${ws.name}`);
         continue;
       }
       found.push(...mine);
     }
-    const pages = found.length ? await ckPages(found.map((f) => f.path), now) : new Map();
+    // one gate run per workspace, so each one's withheld repos are left out of its own counts
+    const pages = new Map();
+    for (const ws of wss) {
+      const mine = found.filter((f) => f.ws === ws);
+      const got = mine.length ? await ckPages(mine.map((f) => f.path), now, ws.readOnly) : null;
+      if (got) for (const [file, p] of got) pages.set(file, p);
+    }
     for (const f of found) {
-      const p = pages ? pages.get(f.path) : null;
+      const p = pages.get(f.path);
       if (!isObj(p) || p.unreadable) { unreadable(f.ws, f.name, `checkpoint:${f.ws.name}/${f.name}`); continue; }
       const { file: _file, rows, ...page } = p;
       products.push({ ws: f.ws.name, ...page, product: f.name });
@@ -1171,10 +1218,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     rank: Number.isFinite(it.rank) ? it.rank : null, status: isStr(it.status) ? it.status : 'proposed',
     ready: isObj(it.ready) ? { by: it.ready.by || null, at: iso(it.ready.at) } : null,
     assignee: isStr(it.assignee) ? it.assignee : null, builder: isStr(it.builder) ? it.builder : null,
-    prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number)).map((p) => blPr(p, reviews, links)),
+    prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number) && !withheld(ws, p.repo)).map((p) => blPr(p, reviews, links)),
     verdict: isObj(it.verdict) ? { result: it.verdict.result, by: it.verdict.by || null, at: iso(it.verdict.at),
-      heads: isObj(it.verdict.heads) ? it.verdict.heads : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
-      evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
+      heads: isObj(it.verdict.heads) ? verdictHeads(it.verdict.heads, ws) : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
+      evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path) && !evidenceWithheld(e.path, ws)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
     created_at: iso(it.created_at), updated_at: iso(it.updated_at), url: isStr(it.url) ? it.url : null,
   });
   // the unfinished items of one read, each once: the working list and its archive as the Backlog lists them (the rail's count)
@@ -2376,6 +2423,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     checkpointOf: (wss) => checkpointFeed(wss),
     backlogOf: (wss) => backlogFeed(wss),
     listedOf: (kind, wss, days) => listedInfo(kind, wss, days),
+    withheldPr,
     // a legacy call's PR branch: `cel pr view`'s head ref (pulls.mjs keeps it in the dashboard's state, looked up once)
     branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => { const b = JSON.parse(out || '{}').head_ref || ''; return /^refs\//.test(b) ? '' : b; }),
     stateFile: join(STATE_DIR, 'dash-pr-branches.json'),
@@ -3267,5 +3315,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop };
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr };
 };

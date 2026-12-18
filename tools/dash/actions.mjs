@@ -93,7 +93,7 @@ export const agentMarkOf = (env) => {
   return null;
 };
 
-export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
+export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
   // THE ONE LANDING: the Land all running now, or the last one done, since this dashboard started -
   // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused, said }] }. The POST
   // that starts it answers at once; the page reads it with a GET while it runs and when reopened. A second
@@ -131,6 +131,10 @@ export function createActions({ bin, workspaces, runCelFn = runCel, landMs = LAN
     try { body = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return true; }
     const prs = parsePrs(body, workspaces());
     if (typeof prs === 'string') { res.writeHead(400, { 'content-type': 'text/plain' }).end(prs); return true; }
+    // a PR of a repo its workspace only reads is never landed from here (repos[].read_only), nor is one the dashboard withholds
+    const held = await Promise.all(prs.map((pr) => withheldPr(pr.ws, pr.repo)));
+    const i = held.indexOf(true);
+    if (i !== -1) { res.writeHead(400, { 'content-type': 'text/plain' }).end(`${prs[i].repo} is read_only in workspace.yaml (or its workspace cannot be read) - nothing landed`); return true; }
     // checked and claimed with no wait between, so two requests at once never both start one
     if (run && !run.done) {
       const settled = run.prs.filter((p) => p.state === 'landed' || p.state === 'refused').length;

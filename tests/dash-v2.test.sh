@@ -565,7 +565,7 @@ test_v2_a_land_all_whose_land_throws_ends_and_lets_the_next_one_start() {
   local got
   got="$(node --input-type=module -e "
     import { createActions } from '$CEL_ROOT/tools/dash/actions.mjs';
-    const a = createActions({ bin: 'cel', workspaces: () => ['alpha'], env: {}, runCelFn: async () => { throw new Error('spawn cel ENOENT'); } });
+    const a = createActions({ bin: 'cel', workspaces: () => ['alpha'], withheldPr: async () => false, env: {}, runCelFn: async () => { throw new Error('spawn cel ENOENT'); } });
     const call = async (method) => { let code, body; const res = { writeHead(c) { code = c; return this; }, end(b) { body = b; } };
       await a.handle({ url: '/api/actions/land-all', method }, res, async () => ({ prs: [{ ws: 'alpha', repo: 'widget', number: 7 }] })); return [code, body]; };
     const first = await call('POST'); await new Promise((r) => setTimeout(r, 50));

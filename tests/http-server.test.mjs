@@ -28,6 +28,7 @@ case "$1 $2" in
   'workspace list') printf '{"result":{"workspaces":[]}}';;
   'pane list') printf '{"result":{"panes":[]}}';;
   'agent prompt'|'pane focus') printf '%s %s\\n' "$1" "$2" >> "$CALLS"; printf ok;;
+  *read_only*) printf '[]';;
   *) printf '{}';;
 esac
 `, { mode: 0o700 });

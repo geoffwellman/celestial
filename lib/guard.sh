@@ -633,7 +633,9 @@ _guard_segments() { # <command> -> one normalised command per line
 }
 # The normalising half, line for line: one command in, its verb out.
 _guard_normalise() { # stdin: one command per line -> each normalised, on its line
-  tr '\t\r' '  ' | sed -E 's/["'"'"']//g; s/ +/ /g; s/^ //; s/ $//
+  tr '\t\r' '  ' | sed -E 's/ +/ /g; s/^ //; s/ $//
+    s/^([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^ ]*) )+//
+    s/["'"'"']//g; s/ +/ /g; s/^ //; s/ $//
     :a
     s#^[A-Za-z_][A-Za-z0-9_]*=[^ ]* ##; ta
     s#^(if|then|else|elif|do|while|until|!|\{|\})( |$)##; ta
@@ -687,7 +689,7 @@ _guard_forge_raw_write() { # <command> -> 0 when a piece writes to a forge by ha
 # a file (-K/--config), which could carry either. Short options are walked
 # letter by letter: one that takes a value ends its group (`-oFILE`).
 _guard_curl_writes() { # <segment>
-  local seg="$1" w c i j n method="" write=0
+  local seg="$1" w c i j n method="" body=0 data=0 get=0
   [[ "$seg" == */api/v1/* || "$seg" == *api.github.com* ]] || return 1
   local -a t; read -r -a t <<<"$seg"; n=${#t[@]}
   for ((i = 1; i < n; i++)); do
@@ -695,20 +697,26 @@ _guard_curl_writes() { # <segment>
     case "$w" in
       --request=*) method="${w#--request=}" ;;
       --request) method="${t[i+1]:-}" ;;
-      --data|--data[=-]*|--json|--json=*|--form|--form[=-]*|--upload-file|--upload-file=*|--config|--config=*) write=1 ;;
+      --data|--data[=-]*) data=1 ;;
+      --get) get=1 ;;
+      --json|--json=*|--form|--form[=-]*|--upload-file|--upload-file=*|--config|--config=*) body=1 ;;
       --*) ;;
       -?*)
         for ((j = 1; j < ${#w}; j++)); do
           c="${w:j:1}"
           case "$c" in
-            d|F|T|K) write=1; break ;;
+            d) data=1; break ;;
+            F|T|K) body=1; break ;;
+            G) get=1 ;;
             X) method="${w:j+1}"; [ -n "$method" ] || method="${t[i+1]:-}"; break ;;
             [HouAebcxwrmEyYzCDPQtU]) break ;;
           esac
         done ;;
     esac
   done
-  [ "$write" = 0 ] || return 0
+  [ "$body" = 0 ] || return 0
+  # -d sends its data as a body, unless -G (--get) puts the data in the query of a GET
+  [ "$data" = 0 ] || [ "$get" = 1 ] || return 0
   case "${method^^}" in ""|GET|HEAD) return 1 ;; esac
   return 0
 }
@@ -736,6 +744,10 @@ _guard_tea_writes() { # <segment>
       return 0 ;;
     pr|pulls|pull)
       case "${words[1]:-}" in merge|m|close|create|c|reopen|open|edit|e|approve|lgtm|a|reject|review) return 0 ;; esac ;;
+    issues|issue|i)
+      case "${words[1]:-}" in create|c|edit|e|close|reopen|comment) return 0 ;; esac ;;
+    labels|label)
+      case "${words[1]:-}" in create|c|edit|e|delete|rm) return 0 ;; esac ;;
     release|releases|r)
       case "${words[1]:-}" in create|c|delete|rm|edit|e) return 0 ;; esac ;;
     repo|repos)
@@ -1957,6 +1969,184 @@ _guard_pipelines_write() { # <command> -> 0 when a piece writes to the pipelines
 # record; reading stays open to everyone (cel pipeline run show|list is the
 # way). Only the WORKSPACE's folder.
 _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
+# A READ-ONLY REPO IS WRITTEN BY NO AGENT (workspace.yaml repos[].read_only, lib/workspace.sh): a client repo the workspace
+# only reads. A write reaches one by its checkout - the directory it runs in, its own or a worktree's, or one a cd before it
+# named, git -C / --git-dir / --work-tree moving it - or by a word naming the repo: its owner/name in a URL or remote, gh's
+# --repo or -R, or a repos/owner/name API path. The repos are those of the agent's own workspace (CEL_WORKSPACE) and of the
+# workspace that holds the checkout. The writes read are git push, gh's write verbs and gh api writes, tea's writes and curl's
+# forge writes; reads (gh pr view, git fetch, tea pr list) stay open. While a workspace has such a repo, a write from a
+# directory that cannot be told is refused too: the guard cannot rule it out. Every agent role is refused.
+_GUARD_READ_ONLY_DENY='deny %s is read_only in workspace.yaml - this workspace only reads it, so no agent writes to it (no push, PR, comment, review, merge, close, release or forge API write)'
+# gh's read verbs. A gh write is judged by its verb, not by a list of write verbs: a verb that is not a read is a write, so a verb
+# nobody listed is refused too (fail closed). gh's global flags (-R, --repo, --hostname) may come before the noun
+_GUARD_GH_READ_VERBS=' view list status diff checks search clone checkout download watch logs log browse ls show get '
+_guard_ro_gh_write() { # <command> -> 0 when the noun and verb of a gh command (its flags skipped) are a write
+  local -a t
+  local i w noun="" verb="" skip=0
+  read -r -a t <<< "$1"
+  for ((i = 1; i < ${#t[@]}; i++)); do
+    w="${t[i]}"
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      -R|--repo|--hostname) skip=1 ;;
+      -*) ;;
+      *) if [ -z "$noun" ]; then noun="$w"; else verb="$w"; break; fi ;;
+    esac
+  done
+  [ -n "$noun" ] && [ -n "$verb" ] || return 1
+  case "$_GUARD_GH_READ_VERBS" in *" $verb "*) return 1 ;; esac
+  return 0
+}
+# owner/name of a remote URL, in any spelling: git@host:o/n.git, https://host/o/n, ssh://git@host:22/o/n
+_guard_ro_slug() { # <url> -> owner/name
+  local u="${1%.git}"
+  case "$u" in *://*) u="${u#*://}"; u="${u#*/}" ;; *@*:*) u="${u#*:}" ;; esac
+  printf '%s' "${u%/}"
+}
+# Does a word of the piece name owner/name: as itself, in a URL or an API path (.../owner/name/...), or as the value of --repo,
+# -R, -r or GH_REPO. Case does not matter (GitHub's owner and name are not case-sensitive), so both sides are lowercased
+_guard_ro_names() { # <owner/name> <segment> -> 0 when a word names it
+  local s="${1,,}" t
+  local -a w
+  [ -n "$s" ] || return 1
+  read -r -a w <<< "${2,,}"
+  for t in "${w[@]}"; do
+    t="${t#--repo=}"; t="${t#-r=}"; t="${t#gh_repo=}"; t="${t%.git}"
+    case "$t" in "$s"|"$s"/*|*/"$s"|*/"$s"/*|*:"$s"|*:"$s"/*) return 0 ;; esac
+  done
+  return 1
+}
+# A piece of a command without its leading VAR=value words (GIT_DIR=x git push is a push); a quoted value may hold spaces
+_guard_ro_strip() { # <segment> -> the command
+  local seg="$1" re="^[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]+(.*)$"
+  while [[ "$seg" =~ $re ]]; do seg="${BASH_REMATCH[2]}"; done
+  printf '%s' "$seg"
+}
+# Is a command piece a gh, tea or curl write to a forge?
+_guard_ro_is_write() { # <command> -> 0 when it writes
+  case "$1" in
+    gh\ api|gh\ api\ *) _guard_gh_api_writes "$1" ;;
+    gh\ *) _guard_ro_gh_write "$1" ;;
+    tea\ *) _guard_tea_writes "$1" ;;
+    curl|curl\ *) _guard_curl_writes "$1" ;;
+    *) return 1 ;;
+  esac
+}
+# git push's directory: the one it runs in, with git -C, --git-dir and --work-tree moving it from <base>. 0 and the
+# directory on stdout when the piece is a git push; 1 when it is not
+_guard_git_push_dir() { # <command> <base> -> 0 and the directory
+  local -a t
+  local i w dir="$2" verb="" skip=0
+  read -r -a t <<< "$1"
+  for ((i = 1; i < ${#t[@]}; i++)); do
+    w="${t[i]}"
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      -C|--git-dir|--work-tree) if _guard_norm "$dir" "${t[i+1]:-}"; then dir="$_GN"; else dir='?'; fi; skip=1 ;;
+      --git-dir=*|--work-tree=*) if _guard_norm "$dir" "${w#*=}"; then dir="$_GN"; else dir='?'; fi ;;
+      -c|--namespace) skip=1 ;;
+      -*) ;;
+      *) verb="$w"; break ;;
+    esac
+  done
+  [ "$verb" = push ] || return 1
+  printf '%s' "$dir"
+}
+# The urls a git push reaches by the remote it names (origin when it names none), read from the push's own checkout or clone: a
+# push by a remote's name goes to the url that remote has there, whatever the name says. A remote named by a variable is '?'.
+# A push that names a url, and a piece that is not a push, give nothing here: naming covers the url.
+_guard_push_remote_urls() { # <dir> <command> -> the urls, one a line, or '?'
+  local dir="$1" w rname="" past=0 i
+  local -a t
+  read -r -a t <<< "$2"
+  for ((i = 1; i < ${#t[@]}; i++)); do
+    w="${t[i]}"
+    if [ "$past" = 0 ]; then [ "$w" = push ] && past=1; continue; fi
+    case "$w" in -*) continue ;; esac
+    rname="$w"; break
+  done
+  [ "$past" = 1 ] || return 0
+  [ -n "$rname" ] || rname=origin
+  case "$rname" in *'$'*) printf '?\n'; return 0 ;; */*|*:*) return 0 ;; esac
+  git -C "$dir" config --get-all "remote.$rname.url" 2>/dev/null
+  git -C "$dir" config --get-all "remote.$rname.pushurl" 2>/dev/null
+  return 0
+}
+# The read-only repo a directory and a command piece reach (above): its name and 0. A directory that cannot be told, in a
+# workspace with such a repo, is '?' and 0. Otherwise 1. <segment>, when given, is the piece with its leading assignments
+# (GH_REPO=x gh ...), which name a repo too. A push also reaches the repos whose urls its remote has in that directory.
+_guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
+  local dir="$1" seg="$2" named="${3:-$2}" lib="${BASH_SOURCE[0]%/*}" out rurls="" unk=0
+  if [[ "$seg" == git\ * ]]; then
+    rurls="$(_guard_push_remote_urls "$dir" "$seg")"
+    if [ "$rurls" = '?' ]; then unk=1; rurls=""; fi
+    rurls="${rurls//$'\n'/ }"
+  fi
+  # a graphql mutation names its target by node id, which no read of the command maps to a repo: judged from an unknown place
+  if [[ "${seg,,}" == "gh api "* && "${seg,,}" == *graphql* && "${seg,,}" == *mutation* ]]; then unk=1; fi
+  out="$( exec 2>/dev/null
+    . "$lib/workspace.sh" || exit 1
+    wsds=()
+    [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
+    here="$(ws_of_checkout "$dir" 2>/dev/null)" && [ -n "$here" ] && wsds+=("$here")
+    [ "${#wsds[@]}" -gt 0 ] || exit 1
+    here_repo=""
+    common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && here_repo="$(basename "$(dirname "$common")")"
+    any=0
+    for wsd in "${wsds[@]}"; do
+      rows="$(_yqr -r '.repos // [] | .[] | select(has("read_only") and .read_only != false) | [.name, (.url // "")] | @tsv' "$wsd/workspace.yaml")" || { printf '?'; exit 0; }
+      [ -n "$rows" ] && any=1
+      while IFS=$'\t' read -r name url; do
+        [ -n "$name" ] || continue
+        if [ "$wsd" = "$here" ] && [ "$name" = "$here_repo" ]; then printf '%s' "$name"; exit 0; fi
+        if _guard_ro_names "$(_guard_ro_slug "$url")" "$named"; then printf '%s' "$name"; exit 0; fi
+        if [ -n "$rurls" ] && _guard_ro_names "$(_guard_ro_slug "$url")" "$rurls"; then printf '%s' "$name"; exit 0; fi
+      done <<< "$rows"
+    done
+    { [ "$dir" = '?' ] || [ "$unk" = 1 ]; } && [ "$any" = 1 ] && { printf '?'; exit 0; }
+    exit 1 )"
+  if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  return 1
+}
+# A write that reaches a read-only repo (above): 0 and _GUARD_RO_REPO set to its name, or to ? when it cannot be told.
+_guard_read_only_write() { # <commands> -> 0 when a write piece reaches one
+  [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]] || return 1
+  local i d seg bare pd hit line_ro="" named
+  local -a ds
+  _guard_walk "$1"
+  # a remote added on this line to a read-only repo (git remote add|set-url): a push on the same line goes to it
+  for i in "${!_GW_SEG[@]}"; do
+    seg="${_GW_SEG[i]}"
+    bare="$(_guard_ro_strip "$seg")"
+    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    for d in "${ds[@]}"; do
+      if hit="$(_guard_read_only_reach "$d" "$bare" "$seg")"; then line_ro="$hit"; break 2; fi
+    done
+  done
+  for i in "${!_GW_SEG[@]}"; do
+    seg="${_GW_SEG[i]}"
+    bare="$(_guard_ro_strip "$seg")"
+    if [[ "$bare" != git\ * ]]; then _guard_ro_is_write "$bare" || continue; fi
+    # a forge write names its repo by any word on the line (gh --repo X pr close, GH_REPO=X gh ...): the normaliser drops those
+    # words from the segment, so the whole line is read; a git push is read by its own segment
+    named="$seg"; [[ "$bare" == git\ * ]] || named="$1"
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    # GIT_DIR and its kin (GIT_DIR=x git push: the segment walk drops the assignment) move git out of the directory it runs
+    # in, so a push the command sets one for is judged from an unknown directory
+    if [[ "$bare" == git\ * ]] && [[ "$1" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then ds=('?'); fi
+    for d in "${ds[@]}"; do
+      if [[ "$bare" == git\ * ]]; then
+        pd="$(_guard_git_push_dir "$bare" "$d")" || continue
+        if [ -n "$line_ro" ]; then _GUARD_RO_REPO="$line_ro"; return 0; fi
+      else
+        pd="$d"
+      fi
+      if hit="$(_guard_read_only_reach "$pd" "$bare" "$named")"; then _GUARD_RO_REPO="$hit"; return 0; fi
+    done
+  done
+  return 1
+}
 _GUARD_RUNS_DENY='deny a run'"'"'s record (<ws>/.cel/runs/) is append-only and written only through cel, never by hand - read it with cel pipeline run show|list'
 _guard_runs_target() { _guard_ws_cel_target runs "$@"; }
 _guard_runs_write() { # <command> -> 0 when a piece writes to the runs folder
@@ -2975,22 +3165,36 @@ _guard_member_scope() { # -> 0 and _GM_* set, or 1
   [ -n "$_GM_TDIR" ] && [ -n "$_GM_WT" ] && [ -n "$_GM_WS" ]
 }
 
-# gh api with a write: a non-GET method or a request body.
+# gh api with a write: a request body (--input), a mutation of a graphql call, or a method other than GET with the fields of a
+# request that has any; an explicit GET sends its fields as the query, so it reads. A graphql call reads unless its query mutates
+# or is read from a file, which the guard cannot see into.
 _guard_gh_api_writes() { # <command>
-  local seg w method="" i n
+  local seg w method="" i n fields=0 input=0
   while IFS= read -r seg || [ -n "$seg" ]; do
     case "$seg" in "gh api"|"gh api "*) ;; *) continue ;; esac
     local -a t; read -r -a t <<< "$seg"; n=${#t[@]}
+    method=""; fields=0; input=0
     for ((i = 2; i < n; i++)); do
       w="${t[i]}"
       case "$w" in
         -X|--method) method="${t[i+1]:-}" ;;
         --method=*) method="${w#--method=}" ;;
         -X?*) method="${w#-X}" ;;
-        -f|-F|--field|--field=*|--raw-field|--raw-field=*|--input|--input=*|-f?*|-F?*) return 0 ;;
+        --input|--input=*) input=1 ;;
+        -f|-F|--field|--field=*|--raw-field|--raw-field=*|-f?*|-F?*) fields=1 ;;
       esac
     done
-    case "${method^^}" in ""|GET) ;; *) return 0 ;; esac
+    [ "$input" = 0 ] || return 0
+    if [ "${t[2]:-}" = graphql ]; then
+      case "${seg,,}" in *mutation*) return 0 ;; esac
+      case "$seg" in *=@*) return 0 ;; esac
+      continue
+    fi
+    case "${method^^}" in
+      "") [ "$fields" = 0 ] || return 0 ;;
+      GET) ;;
+      *) return 0 ;;
+    esac
   done < <(_guard_segments "$1")
   return 1
 }
@@ -3794,6 +3998,10 @@ guard_classify() { # <role> <command>
   if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_read_only_write "$cmd"; then
+    if [ "$_GUARD_RO_REPO" = '?' ]; then printf 'deny the guard cannot tell which repo this command writes to, and this workspace has a repo it only reads - nothing ran'; else printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO"; fi
+    return 0
+  fi
   if _guard_shared_write "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
