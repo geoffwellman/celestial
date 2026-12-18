@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# docker: two tests here run the real Docker engine (docker info gates them), so the fence keeps its socket for this file
 # THE LOCAL-DOCKER IMAGE (lib/install.sh sandbox_image_ensure, docs/sandboxes.md):
 # `cel setup` and `cel update`'s reconcile pass build cel-sandbox-base:local
 # when it is missing or was built from a different Dockerfile, label it with

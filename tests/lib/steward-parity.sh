@@ -119,6 +119,10 @@ SH
   mkdir -p "$T/old"
   git -C "$CEL_ROOT" archive "$SP_BASE" | tar -x -C "$T/old" || return 1
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
+  # THE BASE'S OWN SUITE TEST IS ITS ANCESTRY WALK, which a fenced test cannot satisfy: this checkout's live
+  # cel_under_suite is appended after it (the later definition runs), so the old side's runtime-skew check
+  # sees the suite as this run does. The eval in the old side could not do it: an eval has no source file.
+  sed -n '/^cel_under_suite() {/,/^}/p; /^suite_token_locked() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$T/old/lib/common.sh"
   git -C "$T/old" init -q && git -C "$T/old" add -A \
     && git -C "$T/old" -c user.email=t@t -c user.name=t commit -qm base || return 1
 }

@@ -28,7 +28,7 @@ concurrency:
 # slow suite can no longer get the scans cancelled. None of them runs on the
 # nightly schedule; that is the every-ref job's alone.
 #
-# THE SUITE RUNS AS SIX SHARDS SIDE BY SIDE (tests/run.sh --shard i/6), not
+# THE SUITE RUNS AS EIGHT SHARDS SIDE BY SIDE (tests/run.sh --shard i/8), not
 # as one job: whole, it had grown to 35-40 minutes against a 45-minute limit,
 # and at four shards the slowest took 14-16 minutes. `plan` checks that the
 # parts together are the whole suite, each file once, and that no other
@@ -62,7 +62,7 @@ jobs:
       - name: Every test file in exactly one shard
         id: plan
         env:
-          SHARDS: 6
+          SHARDS: 8
         run: |
           set -euo pipefail
           bash tests/run.sh --check-shards "$SHARDS"
@@ -143,14 +143,14 @@ jobs:
           test -z "$(git status --porcelain -- dist)"
       # The HTTP security regressions (tests/http-server.test.mjs) run in the
       # regression shards as tests/http-server.test.sh: their servers bind
-      # port 0, a seam honoured only under tests/run.sh (tools/under-suite.mjs).
+      # port 0, a seam honoured only under tests/run.sh, by its token (tools/under-suite.mjs).
 
   shard:
     name: Regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # About 12 minutes each (18 Dec 2026, six shards, two files at a time,
+    # About 13 minutes each (18 Dec 2026, eight shards, two files at a time: about 27 minutes of file time each, from fenced CI timings,
     # balanced by tests/shard-times.txt - refresh it when a shard drifts - longest file first; guard's cases
     # are split over tests/guard-*.test.sh so no one file sets the floor).
     # About twice that, so a slow runner passes and a hung one does not sit
@@ -248,6 +248,15 @@ jobs:
           else
             echo "no test in shard $PART uses the gc parity base"
           fi
+      # The runner fences every test in user, network, mount and pid namespaces
+      # (tests/run.sh --fence-ns) and stops, running nothing, where it cannot
+      # make them. Ubuntu 24.04 restricts unprivileged user namespaces by default.
+      # Bubblewrap is what the runner uses first; the sysctl is for the bare
+      # unshare it falls back to, and is allowed to fail.
+      - name: Install bubblewrap and allow user namespaces for the test fence
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Run regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
         env:
           CEL_TEST_TIMES: ${{ runner.temp }}/test-times

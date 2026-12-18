@@ -383,9 +383,11 @@ _sl_box() {
 }
 _sl_down() { _sl_free; sp_teardown; }
 _sl_hold() { # -> sets holder: a live process holding the real fixture lock
-  # `exec` so the holder IS the process killed: a shell that forks a sleep
-  # leaves the sleep holding the inherited descriptor after the shell dies
-  ( flock 9; exec sleep 30 ) 9>>"$CEL_SUITE_LOCK" &
+  # THE HOLDER IS A LIVE FLOCK PROCESS. The kernel lists a lock by its owner, and a fence's pid
+  # namespace does not list one whose owner has exited (an fd-form `flock` takes the lock and ends
+  # at once), so the fixture could not name its key. `flock -o` keeps the descriptor with the flock
+  # process alone, so killing it frees the lock and what the sleep runs holds none of it.
+  flock -o "$CEL_SUITE_LOCK" sleep 30 &
   holder=$!
   local i=0
   while flock -n "$CEL_SUITE_LOCK" -c true >/dev/null 2>&1; do sleep 0.1; i=$((i+1)); [ "$i" -lt 50 ] || break; done

@@ -345,9 +345,12 @@ spelling is the guard's to refuse. `cel pr`'s writes run the same check.
 Nothing in the environment skips or redirects it: its test seam, a fixture
 proc root in `CEL_PROC_DIR` (also read by the Rust inbox and lib/run.sh), is
 honoured only for a process under that checkout's own `tests/run.sh`
-(`cel_under_suite`, lib/common.sh), decided from the process's ancestry in
-`/proc` - an ancestor that is the same bash running that `run.sh` as its
-script - which no exported variable changes. The forge's curl seam
+(`cel_under_suite`, lib/common.sh), decided by a token: the runner makes a
+secret for its run, keeps it in a file in its run directory, and hands it to
+every process it starts (`CEL_SUITE_GRANT`); a process is under the suite only
+when its token is that file's and the run names this checkout's `run.sh`.
+Ancestry proves nothing (each test runs in its own pid namespace), and a
+token nobody was handed cannot be exported into existence. The forge's curl seam
 (`CEL_FORGE_CURL`) is gated the same way. The check reads `/proc` with shell
 builtins only, so a `PATH` with other binaries first cannot feed it a forged
 environ, and it runs in a clean process: before loading anything, `bin/cel`

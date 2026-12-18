@@ -920,19 +920,25 @@ test_resolve_all_counts_a_rolled_up_item_once() {
 # the race the locks prevent is forced every run. Statuses land in
 # race.a/race.b, output in race.{a,b}.out.
 _resolve_race() { # <cel inbox resolve args...>
-  local f="$CEL_INBOX_DIR/demo.jsonl" lk who i
-  exec {lk}>>"$f"
-  flock "$lk"
+  local f="$CEL_INBOX_DIR/demo.jsonl" who i holder
+  local -a pids=()
+  # THE HOLDER IS A LIVE PROCESS. The kernel lists a lock by its owner, and a fence's pid namespace
+  # does not list one whose owner has exited (an fd-form `flock` ends at once), so the waiters
+  # queued behind it would not be counted. `flock -o` keeps the descriptor with the flock process
+  # alone: killing it frees the mailbox.
+  flock -o "$f" sleep 300 & holder=$!
   for who in a b; do
-    ( exec {lk}>&-
-      rc=0; ( _cel_inbox resolve "$@" ) > "$CEL_INBOX_DIR/race.$who.out" 2>&1 || rc=$?
+    ( rc=0; ( _cel_inbox resolve "$@" ) > "$CEL_INBOX_DIR/race.$who.out" 2>&1 || rc=$?
       printf '%s' "$rc" > "$CEL_INBOX_DIR/race.$who" ) &
+    pids+=("$!")
   done
   _waiting() { echo $(( $(_inbox_lock_waiters "$f") + $(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.decide.lock") )); }
   for i in $(seq 300); do [ "$(_waiting)" -ge 2 ] && break; sleep 0.1; done
-  [ "$(_waiting)" -ge 2 ] || { echo "a resolver never reached the locks"; exec {lk}>&-; wait; return 1; }
-  exec {lk}>&-
-  wait
+  if [ "$(_waiting)" -lt 2 ]; then
+    echo "a resolver never reached the locks"; kill "$holder"; wait "$holder" 2>/dev/null || true; wait "${pids[@]}"; return 1
+  fi
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  wait "${pids[@]}"
 }
 test_concurrent_bulk_resolves_close_each_item_exactly_once() {
   _resolve_all_fixture
@@ -1508,7 +1514,7 @@ test_inbox_refuses_a_leftover_inbox_dir_outside_the_suite() {
 # object, no line, or no workspace is refused and nothing is written.
 test_inbox_append_files_records_exactly_as_given_under_the_lock() {
   _inbox_sandbox
-  local f="$CEL_INBOX_DIR/demo.jsonl" q r out rc lk
+  local f="$CEL_INBOX_DIR/demo.jsonl" q r out rc
   _cel_inbox send root "first" --workspace demo >/dev/null 2>&1
   q='{"id":"1999999999000000001","ts":"2026-01-01T00:00:00+00:00","to":"owner","kind":"decision","message":"a \"quoted\" question, caf\u00e9 \u2192 bar"}'
   r='{"ref":"1999999999000000001","id":"1999999999000000002","kind":"resolution","to":"owner","message":"withdrawn"}'
@@ -1525,13 +1531,13 @@ test_inbox_append_files_records_exactly_as_given_under_the_lock() {
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "--workspace is required" || return 1
   cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "a refused append wrote"; return 1; }
-  # it waits for the mailbox lock, and lands once the holder lets go
-  exec {lk}>>"$f"; flock "$lk"
-  ( exec {lk}>&-; printf '%s\n' '{"id":"1999999999000000003","to":"owner","kind":"confirm"}' | _cel_inbox append --workspace demo ) & local w=$!
+  # it waits for the mailbox lock, and lands once the holder lets go: a live holder (as _resolve_race)
+  flock -o "$f" sleep 300 & local h=$!
+  ( printf '%s\n' '{"id":"1999999999000000003","to":"owner","kind":"confirm"}' | _cel_inbox append --workspace demo ) & local w=$!
   local i; for i in $(seq 50); do [ "$(_inbox_lock_waiters "$f")" -ge 1 ] && break; sleep 0.1; done
-  [ "$(_inbox_lock_waiters "$f")" -ge 1 ] || { echo "append did not wait for the lock"; exec {lk}>&-; kill "$w"; return 1; }
-  cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "append wrote past a held lock"; exec {lk}>&-; return 1; }
-  exec {lk}>&-; wait "$w"
+  [ "$(_inbox_lock_waiters "$f")" -ge 1 ] || { echo "append did not wait for the lock"; kill "$h" "$w"; return 1; }
+  cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "append wrote past a held lock"; kill "$h" "$w"; return 1; }
+  kill "$h"; wait "$h" 2>/dev/null || true; wait "$w"
   assert_eq "$(tail -n 1 "$f")" '{"id":"1999999999000000003","to":"owner","kind":"confirm"}'
   rm -rf "$CEL_INBOX_DIR"
 }

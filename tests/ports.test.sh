@@ -33,9 +33,9 @@ _p0_down() {
   done
   rm -rf "$P0"; trap - EXIT
 }
-_p0_orphan() { # <name> <cmd...>: runs with no suite ancestor; waits for it to exit
+_p0_orphan() { # <name> <cmd...>: runs without the suite token; waits for it to exit
   local name="$1"; shift
-  ( "$@" >"$P0/$name.out" 2>&1 & echo $! >"$P0/$name.pid" )
+  ( env -u CEL_SUITE_GRANT "$@" >"$P0/$name.out" 2>&1 & echo $! >"$P0/$name.pid" )
   # no time cap: the suite's per-test timeout bounds it, and the EXIT trap kills it
   while kill -0 "$(cat "$P0/$name.pid")" 2>/dev/null; do sleep 0.1; done
 }

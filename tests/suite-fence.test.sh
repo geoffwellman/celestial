@@ -171,7 +171,7 @@ test_runner_kills_only_its_own_strays_beside_a_concurrent_suite() {
     cp -r "$CEL_ROOT/lib" "$T/$s/lib"
   done
   cat > "$T/a/tests/probe.test.sh" <<'EOF'
-test_a_leaves_one() { ( exec setsid sleep 300 >/dev/null 2>&1 < /dev/null ) & echo $! > "$REAL_T/a.pid"; }
+test_a_leaves_one() { ( exec setsid sleep 29931 >/dev/null 2>&1 < /dev/null ) & echo $! > "$REAL_T/a.pid"; }
 EOF
   cat > "$T/b/tests/probe.test.sh" <<'EOF'
 test_b_keeps_its_own() {
@@ -189,7 +189,8 @@ EOF
   wait "$bpid" || rc=$?
   assert_eq "$rc" 0 || { sed 's/\x1b\[[0-9;]*m//g' "$T/b.out"; rm -rf "$T"; return 1; }
   assert_contains "$(sed 's/\x1b\[[0-9;]*m//g' "$T/b.out")" "1 passed, 0 failed"
-  ! kill -0 "$(cat "$T/a.pid")" 2>/dev/null || { echo "suite a left its own process"; rm -rf "$T"; return 1; }
+  # a's pid is a number in a's own pid namespace: its leftover is found by its odd argument
+  ! pgrep -f "sleep 29931" >/dev/null || { echo "suite a left its own process"; pkill -f "sleep 29931"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

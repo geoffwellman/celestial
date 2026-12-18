@@ -20,7 +20,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RECONNECTING = 'The connection to the voice dropped; reconnecting.';
 
 // Every microphone track and audio context the page opens, kept where the
-// test can read their state after the talk has let them go.
+// test can read their state after the talk has let them go. THE PAGE IS TOLD IT IS ONLINE: the
+// fence's network namespace has no address but loopback, which Chromium reads as offline
+// (navigator.onLine is false, and CDP's offline emulation cannot undo that). A page that reads
+// itself offline does not ask the dashboard for a way back in after a drop (talkSession.tsx,
+// resume), so the talk ends with the drop. Every connection this talk makes is on loopback.
 const WATCH = `(() => {
   const tracks = [], contexts = [];
   const md = navigator.mediaDevices;
@@ -31,6 +35,7 @@ const WATCH = `(() => {
   const Real = window.AudioContext;
   window.AudioContext = class extends Real { constructor(...a) { super(...a); contexts.push(this); } };
   window.__mic = () => ({ tracks: tracks.map((t) => t.readyState), contexts: contexts.map((c) => c.state) });
+  Object.defineProperty(Navigator.prototype, 'onLine', { get() { return true; }, configurable: true });
 })()`;
 
 const main = async () => {

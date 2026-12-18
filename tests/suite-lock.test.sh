@@ -512,7 +512,7 @@ test_a_test_past_its_wall_limit_is_a_timeout_and_its_children_go() {
   _suite_fixture
   rm -f "$T/tests/slow.test.sh"
   cat > "$T/tests/hang.test.sh" <<EOF
-test_a_hangs() { sleep 300 & echo \$! > "$T/child.pid"; sleep 300; }
+test_a_hangs() { sleep 29917 & sleep 300; }
 test_b_runs_after() { :; }
 EOF
   local out rc=0 t0; t0="$(date +%s)"
@@ -523,9 +523,9 @@ EOF
   assert_contains "$out" "timed out after 2s"
   assert_contains "$out" "test_b_runs_after"
   assert_contains "$out" "1 passed, 1 failed"
-  local pid; pid="$(cat "$T/child.pid")"
+  # the child's pid is a number in the test's own pid namespace, so it is found by its odd argument
   sleep 0.5
-  ! kill -0 "$pid" 2>/dev/null || { echo "the hung test's child survived"; kill "$pid"; rm -rf "$T"; return 1; }
+  ! pgrep -f "sleep 29917" >/dev/null || { echo "the hung test's child survived"; pkill -f "sleep 29917"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -630,13 +630,27 @@ test_the_runner_refuses_to_start_under_a_hook() {
 test_a_runner_that_dies_without_a_result_fails_its_file_and_the_run_ends() {
   _suite_fixture
   rm -f "$T/tests/slow.test.sh"
-  # the test's parent is `timeout`; timeout's parent is this file's runner
-  printf 'test_kills_its_runner() { kill -KILL "$(awk '"'"'{print $4}'"'"' "/proc/$PPID/stat")"; sleep 1; }\n' \
-    > "$T/tests/dies.test.sh"
+  # The probe stands in its own pid namespace (tests/run.sh --fence-ns), so it cannot
+  # reach its runner: it says it is ready, and this test, which sees the whole nested
+  # run, kills the runner of that file - the process between the run and the test.
+  printf 'test_kills_its_runner() { : > "%s/ready"; sleep 30; }\n' "$T" > "$T/tests/dies.test.sh"
   printf 'test_other_passes() { :; }\n' > "$T/tests/fine.test.sh"
-  local out rc=0 start elapsed
+  local out rc=0 start elapsed run mini p i=0 q
   start="$(date +%s)"
-  out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" 2>&1)" || rc=$?
+  CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" > "$T/run.out" 2>&1 & run=$!
+  until [ -e "$T/ready" ] || [ "$i" -ge 300 ]; do sleep 0.05; i=$((i + 1)); done
+  [ -e "$T/ready" ] || { echo "the probe never started"; cat "$T/run.out"; kill "$run" 2>/dev/null; rm -rf "$T"; return 1; }
+  mini="$(pgrep -P "$run" | head -1)"
+  p="$(pgrep -f "dies.test.sh" | head -1)"
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    q="$(awk '{print $4}' "/proc/$p/stat")"
+    [ "$q" = "$mini" ] && break
+    p="$q"
+  done
+  [ "$q" = "$mini" ] && [ -n "$mini" ] || { echo "no runner for the probe found (mini $mini)"; kill "$run" 2>/dev/null; rm -rf "$T"; return 1; }
+  kill -KILL "$p"
+  wait "$run" || rc=$?
+  out="$(cat "$T/run.out")"
   elapsed=$(( $(date +%s) - start ))
   [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { printf 'the run hung on a dead runner (%ss):\n%s\n' "$elapsed" "$out"; rm -rf "$T"; return 1; }
   [ "$rc" -eq 1 ] || { printf 'exit %s:\n%s\n' "$rc" "$out"; rm -rf "$T"; return 1; }

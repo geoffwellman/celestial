@@ -67,60 +67,83 @@ pub fn leftover_inbox_dir(sub: &str) -> Option<String> {
     })
 }
 
-/// lib/common.sh `cel_under_suite`, the one test of "under the suite": an
-/// ancestor is bash running this checkout's own tests/run.sh (the checkout
-/// bin/cel names in CEL_ROOT), found in /proc. A variable a script sets
-/// (CEL_SUITE_FENCE) proves nothing.
+/// lib/common.sh `cel_under_suite`, the one test of "under the suite": the
+/// process holds the token tests/run.sh made for its run (CEL_SUITE_GRANT),
+/// which is what the run's own `.token` file (in the folder CEL_SUITE_FENCE
+/// names) holds; that run's `.runner` is this checkout's own tests/run.sh
+/// (the checkout bin/cel names in CEL_ROOT); and a live runner HOLDS AN EXCLUSIVE
+/// LOCK on `.token` now (files someone wrote have no holder). Ancestry proves
+/// nothing. A same-user process that writes the files, holds the lock and
+/// exports the variables is accepted: it gains nothing that user did not
+/// already have.
 pub fn under_suite() -> bool {
-    let Some(root) = env("CEL_ROOT") else {
+    let (Some(token), Some(fence), Some(root)) = (
+        env("CEL_SUITE_GRANT"),
+        env("CEL_SUITE_FENCE"),
+        env("CEL_ROOT"),
+    ) else {
         return false;
     };
-    let Ok(runner) = std::fs::metadata(Path::new(&root).join("tests/run.sh")) else {
-        return false;
-    };
-    let mut pid = std::process::id();
-    for _ in 0..64 {
-        if pid <= 1 {
-            return false;
-        }
-        if runs_script(pid, &runner) {
-            return true;
-        }
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        let Some(ppid) = stat
-            .rfind(')')
-            .and_then(|i| stat[i + 1..].split_whitespace().nth(1))
-            .and_then(|p| p.parse().ok())
-        else {
-            return false;
-        };
-        pid = ppid;
-    }
-    false
+    under_suite_with(&token, Path::new(&fence), Path::new(&root))
 }
 
-/// Is <pid> bash with `runner` as its script (argv[1], read from its cwd)?
-fn runs_script(pid: u32, runner: &std::fs::Metadata) -> bool {
+/// [`under_suite`] for a token, a run folder and a checkout it is given.
+pub fn under_suite_with(token: &str, fence: &Path, root: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
-    if exe.file_name().and_then(|n| n.to_str()) != Some("bash") {
+    if token.len() < 32 || !fence.is_absolute() {
         return false;
     }
-    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+    let Ok(runner) = std::fs::metadata(root.join("tests/run.sh")) else {
         return false;
     };
-    let Some(script) = raw.split(|b| *b == 0).nth(1) else {
+    let Ok(me) = std::fs::metadata("/proc/self").map(|m| m.uid()) else {
         return false;
     };
-    let script = Path::new(std::str::from_utf8(script).unwrap_or(""));
-    let script = if script.is_absolute() {
-        script.to_path_buf()
-    } else {
-        Path::new(&format!("/proc/{pid}/cwd")).join(script)
+    let owned = |p: &Path, dir: bool| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == me && m.is_dir() == dir)
     };
-    std::fs::metadata(script).is_ok_and(|m| m.dev() == runner.dev() && m.ino() == runner.ino())
+    let (token_file, runner_file) = (fence.join(".token"), fence.join(".runner"));
+    if !(owned(fence, true) && owned(&token_file, false) && owned(&runner_file, false)) {
+        return false;
+    }
+    let (Ok(want), Ok(named)) = (
+        std::fs::read_to_string(&token_file),
+        std::fs::read_to_string(&runner_file),
+    ) else {
+        return false;
+    };
+    want.trim_end_matches('\n') == token
+        && std::fs::metadata(named.trim_end_matches('\n'))
+            .is_ok_and(|m| m.dev() == runner.dev() && m.ino() == runner.ino())
+        && lock_held(&token_file)
+}
+
+/// Is an exclusive lock held on `file`? The probe takes a SHARED lock (`flock -s -n -E 200`): concurrent
+/// probes share it and never collide, and it fails with 200 only while the runner's exclusive lock is
+/// there (lib/common.sh `suite_token_locked`).
+fn lock_held(file: &Path) -> bool {
+    lock_held_by(&["/usr/bin/flock", "flock"], file)
+}
+
+/// [`lock_held`] with the flock programs to ask, in order. The first one that can be started answers;
+/// the next is asked only when a program cannot be started (as lib/common.sh and tools/under-suite.mjs do:
+/// a PATH flock never overrules the system's answer).
+fn lock_held_by(flocks: &[&str], file: &Path) -> bool {
+    for bin in flocks {
+        if let Ok(s) = std::process::Command::new(bin)
+            .args(["-s", "-n", "-E", "200"])
+            .arg(file)
+            .arg("/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            return s.code() == Some(200);
+        }
+    }
+    false
 }
 
 /// The shell's `$PWD`: the inherited one when it names this directory,
@@ -776,5 +799,154 @@ mod tests {
         assert_eq!(names(r#"{"result":{}}"#), None);
         assert_eq!(names(r#"{"result":{"agents":["core"]}}"#), None);
         assert_eq!(names("not json"), None);
+    }
+
+    // under_suite_with: a token, a run folder and a checkout, as tests/run.sh leaves them.
+    const TOKEN: &str = "tttttttttttttttttttttttttttttttttttttttttttttttt";
+
+    struct Run {
+        dir: PathBuf,
+        root: PathBuf,
+        fence: PathBuf,
+    }
+
+    fn run(tag: &str) -> Run {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cel-suite-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, fence) = (dir.join("checkout"), dir.join("run"));
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::create_dir_all(&fence).unwrap();
+        std::fs::set_permissions(&fence, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(root.join("tests/run.sh"), "").unwrap();
+        std::fs::write(fence.join(".token"), format!("{TOKEN}\n")).unwrap();
+        std::fs::write(
+            fence.join(".runner"),
+            format!("{}\n", root.join("tests/run.sh").display()),
+        )
+        .unwrap();
+        Run { dir, root, fence }
+    }
+
+    /// A process that holds an exclusive lock on the file, as a live runner does.
+    fn hold(file: &Path) -> std::process::Child {
+        let mut child = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(file)
+            .args(["sleep", "30"])
+            .spawn()
+            .expect("flock is installed");
+        for _ in 0..100 {
+            if lock_held(file) {
+                return child;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the lock was never taken");
+    }
+
+    /// Concurrent readers of a file nobody holds never read it as held: their probes are shared, and
+    /// shared probes never collide with one another (an exclusive probe made two at once read each
+    /// other as held).
+    #[test]
+    fn concurrent_readers_of_an_unheld_file_never_read_it_as_held() {
+        let file = std::env::temp_dir().join(format!("cel-inbox-race-{}", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                let file = file.clone();
+                std::thread::spawn(move || (0..40).filter(|_| lock_held(&file)).count())
+            })
+            .collect();
+        let held: usize = readers.into_iter().map(|r| r.join().unwrap()).sum();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            held, 0,
+            "{held} of 320 concurrent reads read the unheld file as held"
+        );
+    }
+
+    /// A flock on PATH is asked only when the system's cannot be started: a stand-in that answers
+    /// "held" must not overrule the system's "not held".
+    #[test]
+    fn a_path_flock_is_asked_only_when_the_system_one_cannot_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cel-inbox-flock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stand_in = dir.join("flock");
+        std::fs::write(&stand_in, "#!/bin/sh\nexit 200\n").unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("unheld");
+        std::fs::write(&file, b"").unwrap();
+        let stand_in = stand_in.to_str().unwrap();
+        assert!(
+            !lock_held_by(&["/usr/bin/flock", stand_in], &file),
+            "the system's flock said not held, and PATH's was asked anyway"
+        );
+        assert!(
+            lock_held_by(&["/nonexistent/flock", stand_in], &file),
+            "a flock that cannot start was not passed over for the next one"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forged_trio_with_no_holder_is_not_the_suite() {
+        let r = run("forged");
+        // the variables and both files are exactly right, and nobody holds the lock
+        assert!(!under_suite_with(TOKEN, &r.fence, &r.root));
+        std::fs::remove_dir_all(&r.dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_runner_holding_the_lock_is_the_suite() {
+        let r = run("held");
+        let mut holder = hold(&r.fence.join(".token"));
+        assert!(under_suite_with(TOKEN, &r.fence, &r.root));
+        // the accepted limit: whoever holds the lock for those files is taken for the runner
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        std::fs::remove_dir_all(&r.dir).unwrap();
+    }
+
+    #[test]
+    fn each_thing_that_is_not_right_refuses_even_with_the_lock_held() {
+        let r = run("refuse");
+        let mut holder = hold(&r.fence.join(".token"));
+        assert!(under_suite_with(TOKEN, &r.fence, &r.root));
+        // short token, another token, a relative folder
+        assert!(!under_suite_with("short", &r.fence, &r.root));
+        assert!(!under_suite_with(
+            &TOKEN.replace('t', "u"),
+            &r.fence,
+            &r.root
+        ));
+        assert!(!under_suite_with(TOKEN, Path::new("run"), &r.root));
+        // no run folder, no runner file in the checkout
+        assert!(!under_suite_with(TOKEN, &r.dir.join("none"), &r.root));
+        assert!(!under_suite_with(TOKEN, &r.fence, &r.dir.join("none")));
+        // a folder of another owner (root's own) holds no such file
+        assert!(!under_suite_with(TOKEN, Path::new("/"), &r.root));
+        // a runner that is another checkout's tests/run.sh
+        let other = r.dir.join("other");
+        std::fs::create_dir_all(other.join("tests")).unwrap();
+        std::fs::write(other.join("tests/run.sh"), "").unwrap();
+        assert!(!under_suite_with(TOKEN, &r.fence, &other));
+        // a missing .runner, then a symlinked .token
+        let named = std::fs::read(r.fence.join(".runner")).unwrap();
+        std::fs::remove_file(r.fence.join(".runner")).unwrap();
+        assert!(!under_suite_with(TOKEN, &r.fence, &r.root));
+        std::fs::write(r.fence.join(".runner"), named).unwrap();
+        assert!(under_suite_with(TOKEN, &r.fence, &r.root));
+        let real = r.dir.join("real-token");
+        std::fs::write(&real, format!("{TOKEN}\n")).unwrap();
+        std::fs::remove_file(r.fence.join(".token")).unwrap();
+        std::os::unix::fs::symlink(&real, r.fence.join(".token")).unwrap();
+        assert!(!under_suite_with(TOKEN, &r.fence, &r.root));
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        std::fs::remove_dir_all(&r.dir).unwrap();
     }
 }

@@ -387,13 +387,16 @@ _gpp_fixture() {
   git -C "$clone" worktree add -q -b idle-dirty "$wt/idle/dirty"
   printf 'x\n' > "$wt/idle/dirty/wip.txt"
   git -C "$gclone" worktree add -q -b merged-g "$wt/gadget/merged-g"
-  # a clone whose only remote is on a host gh does not know (a Forgejo one):
-  # gh refuses it, so its PR is UNKNOWN - and the Rust side knows without asking
+  # a clone whose only remote is on a host gh does not know (a Forgejo one): gh refuses it, so its PR
+  # is UNKNOWN - and the Rust side knows without asking. The remote is https, whose host is read from
+  # the url. An scp-style remote's host comes from `ssh -G`, and under the fence that refuses the box's
+  # systemd ssh drop-in (root-owned, read as nobody's inside the user namespace: "Bad owner"), so the host
+  # was unknown there and the clone was asked for after all.
   mkdir -p "$fx/code/tool" "$wt/tool"
   git -C "$fx/code/tool" init -q -b main
   git -C "$fx/code/tool" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$fx/code/tool" update-ref refs/remotes/origin/main HEAD
-  git -C "$fx/code/tool" remote add origin git@forgejo.example:geoff/tool.git
+  git -C "$fx/code/tool" remote add origin https://forgejo.example/geoff/tool.git
   git -C "$fx/code/tool" worktree add -q -b merged-t "$wt/tool/merged-t"
   # reviewers: recorded rows (85's pane w5:p9 is gone from the roster)
   reviewers_record "$ws" widget 81 w5:p1 widget-pr-81-review "$rv/widget-pr-81" "$ws/repos/widget"
@@ -773,6 +776,10 @@ SH
   git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
     && git -C "$T/old" checkout -q --detach "$GC_EVIDENCE_PARITY_BASE" || return 1
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
+  # THE BASE'S OWN SUITE TEST IS ITS ANCESTRY WALK, which no fenced test can satisfy (the runner is outside
+  # the fence's namespaces), so the base's bash helpers would take the system gh and report every PR UNKNOWN.
+  # Its tree gets this checkout's live cel_under_suite, appended after its own (the later definition runs).
+  sed -n '/^cel_under_suite() {/,/^}/p; /^suite_token_locked() {/,/^}/p' "$CEL_ROOT/lib/common.sh" >> "$T/old/lib/common.sh"
   GPE_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
   [ "$GPE_NEW_RT" != "$GC_EVIDENCE_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
   mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE" \

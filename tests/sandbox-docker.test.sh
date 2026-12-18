@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# docker: this file is the Docker engine's own end-to-end test, so the fence keeps its socket for this file
 # SANDBOXES ON local-docker, END TO END (docs/sandboxes.md): the core flow of
 # tests/sandbox.test.sh against the real Docker Engine API. Without a usable
 # Docker it says so and passes - CI runs it with Docker.

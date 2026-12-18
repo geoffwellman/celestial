@@ -405,8 +405,10 @@ _wd_fake_root() {
   fi
 }
 _wd_path() { printf '%s%s' "$(_wd_fake_root)" "$1"; }
-# uid:gid of whoever plays root: root itself, or the suite's user.
-_wd_root_ids() { if [ -n "$(_wd_fake_root)" ]; then printf '%s:%s' "$(id -u)" "$(id -g)"; else printf '0:0'; fi; }
+# uid:gid of whoever plays root: root itself, or the suite's user. The fake root may name another gid
+# for its root (CEL_WATCHDOG_FAKE_ROOT_GID, honoured only under the fake root): the fence maps just the
+# suite user's own gid, so a folder of another group is only expressible that way.
+_wd_root_ids() { if [ -n "$(_wd_fake_root)" ]; then printf '%s:%s' "$(id -u)" "${CEL_WATCHDOG_FAKE_ROOT_GID:-$(id -g)}"; else printf '0:0'; fi; }
 # The system directories only (the fake root's first, in the suite).
 _wd_sys_path() { local r; r="$(_wd_fake_root)"; printf '%s/usr/sbin:/usr/bin:/sbin:/bin' "${r:+$r/usr/sbin:$r/usr/bin:}"; }
 _wd_repo_url() {
@@ -738,6 +740,7 @@ _wd_install() { # [<commit> | --from-clone <commit>]
     [ -z "${CEL_WATCHDOG_REPO_URL:-}" ] || keep+=(CEL_WATCHDOG_REPO_URL="$CEL_WATCHDOG_REPO_URL")
   fi
   [ -z "${CEL_SUITE_FENCE:-}" ] || keep+=(CEL_SUITE_FENCE="$CEL_SUITE_FENCE")
+  [ -z "${CEL_SUITE_GRANT:-}" ] || keep+=(CEL_SUITE_GRANT="$CEL_SUITE_GRANT")
   cd / || die "cel steward guard install: cannot cd /"
   exec env -i "${keep[@]}" "$src/bin/cel" $(_wd_root_verb) install --from-clone "$commit"
 }

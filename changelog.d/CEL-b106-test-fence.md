@@ -1,0 +1,3 @@
+### Changed
+- The test suite now proves it runs under `tests/run.sh` by a secret the runner hands its tests (`CEL_SUITE_GRANT`), not by who a process's parents are. A process that only looks like a child of the runner is outside the suite.
+- Every test now runs in its own user, network, mount and pid namespaces, made without privilege (bubblewrap, or unshare where it is absent). The box's real loopback services (the model gateway, the dashboard) and every address outside loopback are out of reach, enforced by the kernel and not only by proxy settings. The owner's real home and login folders cannot be read by any path. A server a test starts for itself on loopback still works. The run stops, and runs nothing, where the namespaces cannot be made; CI allows them first.

@@ -539,15 +539,21 @@ test_watchdog_install_group_writable_folders_above_roots() {
   mkdir -p "$R/usr/local" && chmod 2775 "$R/usr/local"   # group: the suite user's, i.e. root's
   _wd_cmd "$ON_MAIN" install >/dev/null 2>&1 || { echo "refused a /usr/local writable only by root's group"; return 1; }
   rm -rf "$T"
-  local staff g
-  for g in $(id -G); do [ "$g" = "$(id -g)" ] || { staff="$g"; break; }; done
-  if [ -z "$staff" ]; then
-    echo "  skip the other-group case: the suite user is in no group but its own" >&2; return 0
-  fi
   _wd_fake
-  mkdir -p "$R/usr/local" && chgrp "$staff" "$R/usr/local" && chmod 2775 "$R/usr/local"
-  _wd_refused_parent "$R/usr/local is writable by group $(getent group "$staff" | cut -d: -f1)" "a /usr/local its other group can write" || return 1
-  _wd_refused_parent "run \`sudo chmod g-w $R/usr/local\`" "a /usr/local its other group can write" || return 1
+  mkdir -p "$R/usr/local" && chmod 2775 "$R/usr/local"
+  # THE OTHER GROUP IS A PREDICATE. The fence maps only the suite user's own gid, so no folder here can
+  # take a second group, and a fake root that names another gid cannot install: its root-owned folders
+  # are chowned to that gid, which is unmapped (EINVAL), and install creates /var/lib/cel before it looks
+  # at /usr/local. So the rule install applies to every folder above its own (_wd_root_parents_ok) is
+  # asked directly. The fake root names another gid for its root (CEL_WATCHDOG_FAKE_ROOT_GID, honoured
+  # only under the suite), and the folder, still the suite user's own group, is then another group's
+  # to refuse. Nothing is created or chowned here.
+  local out rc=0
+  out="$( ( export CEL_WATCHDOG_FAKE_ROOT="$R" CEL_WATCHDOG_FAKE_ROOT_GID=0
+    _wd_root_parents_ok "$R/usr/local/libexec/cel" ) 2>&1 )" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a /usr/local its other group can write was accepted"; return 1; }
+  assert_contains "$out" "$R/usr/local is writable by group $(id -gn)" || return 1
+  assert_contains "$out" "run \`sudo chmod g-w $R/usr/local\`" || return 1
   rm -rf "$T"
 }
 
