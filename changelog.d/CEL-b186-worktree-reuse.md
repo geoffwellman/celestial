@@ -1,0 +1,4 @@
+### Fixed
+- A stale git worktree record at a cel fixed path no longer blocks the next checkout there (b186). A preview, reviewer checkout, review folder, team builder worktree or lane whose folder was removed behind cel's back left its record, and `git worktree add` then failed with "is a missing but already registered worktree" until the seven-day prune. cel now clears that exact path's record before it adds there, and when a lane's missing worktree is dropped. A record whose folder is still there, or whose parent directory is gone, is kept, and so is every record at another path.
+- The record is found through a symlinked spelling of its path or a relative `gitdir` (`worktree.useRelativePaths`), which the old folder-path comparison missed. git resolves the path itself.
+- `cel review sync` reads a relative git entry against its own checkout, so a healthy checkout is no longer reported as having lost its entry when the sync runs from another directory.

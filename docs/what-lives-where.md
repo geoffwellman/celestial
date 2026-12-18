@@ -129,8 +129,13 @@ all of that clone's stale records (`stale`), as does a record younger than the
 grace. `--dry-run` names what would be pruned. cel itself never runs a plain
 `git worktree prune`: git deregisters any record whose folder the pruning process
 cannot see, even while its files are there. A checkout's record goes only with the
-folder cel removes itself, and a record whose folder is already gone waits for this
-seven-day prune.
+folder cel removes itself. A record whose folder is already gone at a cel fixed path
+(a preview, a reviewer checkout, a review folder, a team builder's worktree, a lane's
+worktree) is cleared by that exact path just before cel adds a worktree there, and
+when a lane's missing worktree is dropped: `git worktree remove --force <path>`, which
+git resolves itself, so a symlinked path or a relative `gitdir` still finds it. A record
+whose parent directory is also gone is kept, and so is every record at another path;
+any other stale record waits for this seven-day prune.
 
 **Reviewer checkouts** under `~/.local/state/cel/reviews` go once all of these
 are facts: the PR is merged or closed - asked of the repo's own forge, the

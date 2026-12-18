@@ -1794,3 +1794,27 @@ test_pipeline_steps_a_shared_jobs_end_keeps_another_checkouts_entry_while_its_fo
     || { echo "a shared job's end pruned another checkout's entry"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A LANE'S MISSING WORKTREE GOES WITH ITS RECORD, SO ITS PATH CAN BE CUT AGAIN: a worktree whose folder was removed behind
+# cel's back is dropped with the record it leaves, and a new worktree is made at that path. Another checkout of the repo, out of
+# view meanwhile, keeps its entry.
+test_pipeline_steps_a_lane_missing_worktree_record_is_cleared_so_its_path_can_be_cut_again() {
+  local T repo lane other
+  T="$(mktemp -d)" || return 1
+  repo="$T/repo" lane="$T/lane-a1b2-build-r1"
+  git init -q "$repo" && printf 'one\n' >"$repo/f" && git -C "$repo" add f \
+    && git -C "$repo" -c user.name=t -c user.email=t@example.com commit -qm one || { rm -rf "$T"; return 1; }
+  mkdir -p "$lane/gone" "$T/reviews"
+  git -C "$repo" worktree add -q --detach "$lane/gone/wt" && rm -rf "$lane/gone/wt" || { rm -rf "$T"; return 1; }
+  other="$T/reviews/widget-pr-9"
+  git -C "$repo" worktree add -q --detach "$other" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  (. "$CEL_ROOT/lib/pipeline.sh" && _pipeline_drop_worktree "$repo" "$lane/gone/wt" widget-a1b2-build-r1 "$lane") >/dev/null 2>&1 \
+    || { echo "the missing worktree was kept"; mv "$other.out-of-view" "$other"; rm -rf "$T"; return 1; }
+  git -C "$repo" worktree add -q --detach "$lane/gone/wt" \
+    || { echo "its path cannot be cut again after the drop"; mv "$other.out-of-view" "$other"; rm -rf "$T"; return 1; }
+  mv "$other.out-of-view" "$other"
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "dropping a missing worktree pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

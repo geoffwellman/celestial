@@ -3755,6 +3755,25 @@ test_run_member_builder_branch_must_be_the_teams() {
   [ ! -e "$TD/wt/$ALIAS" ] || { echo "a worktree was made on a foreign branch"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A BUILDER'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: the stale record at the member's worktree
+# path goes, and the team branch is cut there from the lead's base. Another checkout of the repo, out of view meanwhile, keeps its entry.
+test_run_member_builder_worktree_is_cut_again_after_its_folder_was_removed_and_keeps_another_entry() {
+  _team_fixture builder
+  local repo="$T/repos/widget" wt="$TD/wt/$ALIAS" other="$T/reviews/widget-pr-9" rc=0
+  mkdir -p "$TD/wt" "$T/reviews"
+  git -C "$repo" worktree add -q --detach "$wt" "$BASE_SHA" && rm -rf "$wt" || { rm -rf "$T"; return 1; }
+  git -C "$repo" worktree add -q --detach "$other" "$BASE_SHA" || { rm -rf "$T"; return 1; }
+  mv "$other" "$other.out-of-view"
+  ( _run_member_worktree "$repo" "$wt" team/login/builder "$BASE_SHA" 0 ) >/dev/null 2>&1 || rc=$?
+  mv "$other.out-of-view" "$other"
+  [ "$rc" -eq 0 ] || { echo "the member's worktree was not cut again at $wt"; rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$wt" rev-parse HEAD)" "$BASE_SHA" || { rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$wt" symbolic-ref --short HEAD)" team/login/builder || { rm -rf "$T"; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "the member's fixed path pruned another checkout's entry"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_run_member_unconfirmed_start_is_exit_3() {
   _team_fixture qa
   local out rc=0

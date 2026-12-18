@@ -98,3 +98,43 @@ test_reviewer_review_folder_replacement_keeps_another_checkouts_entry_while_its_
     || { echo "replacing a review folder pruned another checkout's entry"; _rrp_down; return 1; }
   _rrp_down
 }
+
+# A REVIEWER'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: the stale record at that path is the
+# one left, and the checkout is made there at the head. Another PR's checkout, out of view meanwhile, keeps its entry.
+test_reviewer_checkout_is_cut_again_after_its_folder_was_removed_and_keeps_another_entry() {
+  _rrp_setup
+  local base other got rc=0
+  base="$(reviewer_checkout_path widget 71)"; other="$(reviewer_checkout_path widget 72)"
+  git -C "$RRP_REPO" worktree add -q --detach "$base" "$RRP_HEAD"
+  git -C "$RRP_REPO" worktree add -q --detach "$other" "$RRP_HEAD"
+  rm -rf "$base"
+  mv "$other" "$other.out-of-view"
+  got="$(reviewer_checkout_make "$RRP_REPO" widget 71 "$RRP_HEAD")" || rc=$?
+  mv "$other.out-of-view" "$other"
+  [ "$rc" -eq 0 ] || { echo "the checkout was not made again at $base"; _rrp_down; return 1; }
+  assert_eq "$got" "$base" || { _rrp_down; return 1; }
+  assert_eq "$(git -C "$base" rev-parse HEAD)" "$RRP_HEAD" || { _rrp_down; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "the checkout's fixed path pruned another checkout's entry"; _rrp_down; return 1; }
+  _rrp_down
+}
+
+# A RUN'S REVIEW FOLDER IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: the last review's record is the one
+# left at that path, and the new checkout goes there at the head. Another PR's checkout, out of view, keeps its entry.
+test_reviewer_review_folder_is_cut_again_after_its_folder_was_removed_and_keeps_another_entry() {
+  _rrp_setup
+  local old other
+  old="$(reviewer_checkout_path widget 71)"
+  other="$(reviewer_checkout_path widget 72)"
+  git -C "$RRP_REPO" worktree add -q --detach "$old" "$RRP_HEAD"
+  git -C "$RRP_REPO" worktree add -q --detach "$other" "$RRP_HEAD"
+  rm -rf "$old"
+  mv "$other" "$other.out-of-view"
+  _run_repo_review_folder "$RRP_REPO" "$old" 71 "$RRP_HEAD" >/dev/null 2>&1 \
+    || { echo "the review folder was not cut again"; mv "$other.out-of-view" "$other"; _rrp_down; return 1; }
+  mv "$other.out-of-view" "$other"
+  assert_eq "$(git -C "$old" rev-parse HEAD)" "$RRP_HEAD" || { _rrp_down; return 1; }
+  git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
+    || { echo "the review folder's fixed path pruned another checkout's entry"; _rrp_down; return 1; }
+  _rrp_down
+}
