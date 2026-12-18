@@ -80,6 +80,9 @@ test_agent_forge_writes_to_a_read_only_repo_are_refused_by_name() {
   rc=0; out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" pr land client-infra#3 --workspace alpha 2>&1)" || rc=$?
   assert_eq "$rc" "1"
   assert_contains "$out" "client-infra is read_only in workspace.yaml"
+  rc=0; out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" pr close client-infra#3 --workspace alpha 2>&1)" || rc=$?
+  assert_eq "$rc" "1"
+  assert_contains "$out" "client-infra is read_only in workspace.yaml"
   [ ! -e "$T/gh.log" ] || { printf 'a refused write still reached gh: %s\n' "$(cat "$T/gh.log")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -90,6 +93,17 @@ test_person_is_not_refused_by_the_commands_for_read_only() {
   local out
   out="$(env -u CEL_ROLE -u CEL_ROLE_FILE -u CEL_INBOX_ME "$CEL_ROOT/bin/cel" pr ready client-infra#3 --workspace alpha 2>&1)" || true
   case "$out" in *read_only*) printf 'a person was refused for read_only: %s\n' "$out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+# The forge write behind cel's PR verbs refuses a read-only repo before it posts, naming the setting
+test_forge_pr_comment_is_refused_for_a_read_only_repo() {
+  _ro_setup
+  local out rc=0
+  out="$(CEL_ROLE=solo bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/forge.sh"; forge_pr_comment "$1" client-infra 3 "hi"' _ "$T/alpha" 2>&1)" || rc=$?
+  assert_eq "$rc" "1"
+  assert_contains "$out" "client-infra is read_only in workspace.yaml"
+  [ ! -e "$T/gh.log" ] || { printf 'a refused comment still reached gh: %s\n' "$(cat "$T/gh.log")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
