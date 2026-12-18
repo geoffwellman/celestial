@@ -313,6 +313,13 @@ afk_rebase_retry() { # <worktree> [--base <ref>]
   [ -d "$wt" ] || die "cel afk rebase-retry: no worktree at $wt"
   local branch; branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
     || die "cel afk rebase-retry: $wt is not on a branch - there is nothing here to retry"
+  # a worktree of a read-only repo is written by no agent (repos[].read_only): refused by name before the fetch and the push
+  local rwsd rrepo
+  rwsd="$(ws_of_checkout "$wt" 2>/dev/null || true)"
+  if [ -n "$rwsd" ]; then
+    rrepo="$(basename "$(dirname "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)")")"
+    ws_repo_read_only_refuse "afk rebase-retry" "$rwsd" "$rrepo" || exit 1
+  fi
   git -C "$wt" fetch --quiet origin >/dev/null 2>&1 || true
   [ -n "$base" ] || base="$(repo_default_ref "$wt")" \
     || die "cel afk rebase-retry: cannot resolve the remote default of $wt - pass --base"

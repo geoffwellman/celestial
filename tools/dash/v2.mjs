@@ -86,9 +86,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // a repo the dashboard withholds from a workspace: one it only reads, or any repo of a workspace whose read-only list is unknown
   const withheld = (ws, repo) => !Array.isArray(ws.readOnly) || ws.readOnly.includes(repo);
-  // whether a line of text names a PR of a repo its workspace only reads, spelt repo#n as the messages and card titles spell it
-  const namesWithheld = (text, ws) => typeof text === 'string' && Array.isArray(ws.readOnly)
-    && ws.readOnly.some((r) => new RegExp(`(^|[^A-Za-z0-9_.-])${r.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}#[0-9]+`).test(text));
+  // whether a line of text names a PR of a repo its workspace only reads, spelt repo#n as the messages and card titles spell it.
+  // Only that spelling is matched; the patterns are compiled once per workspace, not once per line of text
+  const namesRe = new WeakMap();
+  const namesWithheld = (text, ws) => {
+    if (typeof text !== 'string' || !Array.isArray(ws.readOnly)) return false;
+    if (!namesRe.has(ws)) namesRe.set(ws, ws.readOnly.map((r) => new RegExp(`(^|[^A-Za-z0-9_.-])${r.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}#[0-9]+`)));
+    return namesRe.get(ws).some((re) => re.test(text));
+  };
+  // a verdict's heads are keyed "<repo>#<n>", and its evidence names a repo by a folder of its path: both go with a withheld repo
+  const verdictHeads = (heads, ws) => Object.fromEntries(Object.entries(heads).filter(([k]) => !withheld(ws, String(k).split('#')[0])));
+  const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     let list = [];
     try {
@@ -1212,8 +1220,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     assignee: isStr(it.assignee) ? it.assignee : null, builder: isStr(it.builder) ? it.builder : null,
     prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number) && !withheld(ws, p.repo)).map((p) => blPr(p, reviews, links)),
     verdict: isObj(it.verdict) ? { result: it.verdict.result, by: it.verdict.by || null, at: iso(it.verdict.at),
-      heads: isObj(it.verdict.heads) ? it.verdict.heads : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
-      evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
+      heads: isObj(it.verdict.heads) ? verdictHeads(it.verdict.heads, ws) : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
+      evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path) && !evidenceWithheld(e.path, ws)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
     created_at: iso(it.created_at), updated_at: iso(it.updated_at), url: isStr(it.url) ? it.url : null,
   });
   // the unfinished items of one read, each once: the working list and its archive as the Backlog lists them (the rail's count)

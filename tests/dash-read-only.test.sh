@@ -49,7 +49,7 @@ if [ "\$1" = fleet ]; then printf '%s' '{"workspaces":[{"name":"alpha","units":[
 if [ "\$1 \$2" = "pr approvals" ]; then printf '[]'; exit 0; fi
 if [ "\$1" = quota ]; then printf '%s' '{"subscriptions":[]}'; exit 0; fi
 if [ "\$1" = services ] || [ "\$1" = serve ]; then printf '[]'; exit 0; fi
-if [ "\$1" = backlog ]; then printf '%s' '[{"id":"b1","product":"widget","title":"widget item","status":"building","rank":1,"prs":[{"repo":"client-infra","number":31},{"repo":"widget","number":12}]}]'; exit 0; fi
+if [ "\$1" = backlog ]; then printf '%s' '[{"id":"b1","product":"widget","title":"widget item","status":"building","rank":1,"prs":[{"repo":"client-infra","number":31},{"repo":"widget","number":12}],"verdict":{"result":"approved","by":"reviewer-a","at":"'"$m1"'","heads":{"client-infra#31":"'"$RO_HEAD_CI"'","widget#12":"'"$RO_HEAD_WG"'"},"note":"checked","evidence":[{"path":"repos/client-infra/review.md","sha256":"'"$RO_HEAD_CI"'"},{"path":"notes/widget.md","sha256":"'"$RO_HEAD_WG"'"}]}}]'; exit 0; fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'" > "$T/bin/herdr"
@@ -61,8 +61,8 @@ EOF
   : > "$T/state/samples.jsonl"
   # one call per repo, filed now: the writable repo's and the read-only repo's
   local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  jq -nc --arg at "$now" --arg h "$RO_HEAD_CI" --arg b "$RO_BASE" '{kind: "call", id: "client-infra#31@" + $h, at: $at, repo: "client-infra", pr: 31, head: $h, base: "main", base_sha: $b, call: "ask", score: 30, floors: [], mode: "record", rules: "r5"}' >> "$T/alpha/.cel/checkpoint/widget.jsonl"
-  jq -nc --arg at "$now" --arg h "$RO_HEAD_WG" --arg b "$RO_BASE" '{kind: "call", id: "widget#12@" + $h, at: $at, repo: "widget", pr: 12, head: $h, base: "main", base_sha: $b, call: "ask", score: 30, floors: [], mode: "record", rules: "r5"}' >> "$T/alpha/.cel/checkpoint/widget.jsonl"
+  jq -nc --arg at "$now" --arg h "$RO_HEAD_CI" --arg b "$RO_BASE" '{kind: "call", id: ("client-infra#31@" + $h), at: $at, repo: "client-infra", pr: 31, head: $h, base: "main", base_sha: $b, call: "ask", score: 30, floors: [], mode: "record", rules: "r5"}' >> "$T/alpha/.cel/checkpoint/widget.jsonl"
+  jq -nc --arg at "$now" --arg h "$RO_HEAD_WG" --arg b "$RO_BASE" '{kind: "call", id: ("widget#12@" + $h), at: $at, repo: "widget", pr: 12, head: $h, base: "main", base_sha: $b, call: "ask", score: 30, floors: [], mode: "record", rules: "r5"}' >> "$T/alpha/.cel/checkpoint/widget.jsonl"
   # the risk cards the checkpoint filed: one for each PR, each naming its PR
   CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$RO_CTX" \
     --title "Risk check: client-infra#31 at ${RO_HEAD_CI:0:12}" --option "land::merge it" --option "ask::ask first" --recommend 2 \
@@ -141,6 +141,8 @@ test_read_only_repo_is_in_no_backlog_link() {
   local b
   b="$(_ro_feed 'backlog?ws=alpha')"
   assert_eq "$(printf '%s' "$b" | jq -c '[.items[].prs[].repo] | unique')" '["widget"]' || { _ro_down; return 1; }
+  assert_eq "$(printf '%s' "$b" | jq -c '[.items[].verdict.heads | keys[]]')" '["widget#12"]' || { _ro_down; return 1; }
+  assert_eq "$(printf '%s' "$b" | jq -c '[.items[].verdict.evidence[].path]')" '["notes/widget.md"]' || { _ro_down; return 1; }
   _ro_down
 }
 

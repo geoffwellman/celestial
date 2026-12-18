@@ -248,10 +248,11 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
   [ $# -ge 3 ] || { printf 'forge %s: usage: forge_%s <wsdir> <repo> ...\n' "$op" "$op" >&2; return 1; }
   local wsdir="$2" repo="$3" desc provider
   shift 3
-  # a read-only repo is written by no agent (repos[].read_only): no PR opened, merged, closed, marked ready or commented on
+  # a read-only repo is written by no agent (repos[].read_only): no PR opened, merged, closed, marked ready or commented on, no job rerun
   case "$op" in
     pr_create) ws_repo_read_only_refuse "pr open" "$wsdir" "$repo" || return 1 ;;
     pr_merge|pr_close|pr_comment|pr_ready) ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
+    run_rerun) ws_repo_read_only_refuse "ci rerun" "$wsdir" "$repo" || return 1 ;;
   esac
   desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
   provider="$(printf '%s' "$desc" | jq -r .provider)"
@@ -1586,6 +1587,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
              "(\(if $all.provider == "forgejo" then "Forgejo" else "GitHub" end)'"'"'s API does not say when a runner was last seen; its web UI does)"
            else empty end)'; fi ;;
     "ci rerun")
+      ws_repo_read_only_refuse "ci rerun" "$wsdir" "$repo" || exit 1
       _forge_cli_authorise "$wsdir" "$repo" "ci rerun"
       out="$(forge_run_rerun "$wsdir" "$repo" "$num")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf 'job %s queued again (same head; an approval of it stands)\n' "$num"; fi ;;

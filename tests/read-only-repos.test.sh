@@ -137,3 +137,151 @@ test_guard_refuses_git_and_forge_writes_to_a_read_only_repo_and_allows_reads() {
   case "$out" in deny*) printf 'a comment on the writable repo was refused: %s\n' "$out"; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
 }
+
+# ---- b171 review (#716): the guard's writes and reads, and the commands ----
+# The fixture: alpha with widget (writable, the checkout OK_DIR) and client-infra (read only, the checkout RO_DIR); CEL_WORKSPACE is alpha.
+_ro_guard_fixture() { # [client url] -> RO_DIR, OK_DIR
+  _ro_setup
+  printf 'name: alpha\nrepos:\n  - {name: widget, url: git@github.com:alpha-org/widget.git}\n  - {name: client-infra, url: %s, read_only: true}\n' "${1:-git@github.com:alpha-org/client-infra.git}" > "$T/alpha/workspace.yaml"
+  git init -q "$T/alpha/repos/client-infra"
+  git -C "$T/alpha/repos/widget" remote add origin git@github.com:alpha-org/widget.git
+  export CEL_WORKSPACE="$T/alpha"
+  RO_DIR="$T/alpha/repos/client-infra"; OK_DIR="$T/alpha/repos/widget"
+}
+# <deny|allow> <cwd> <command>: the guard's verdict. A deny must be the read-only rule's (naming the setting)
+_ro_guard_expect() {
+  local out
+  _GUARD_CWD="$2"; out="$(guard_classify solo "$3")"
+  case "$1:$out" in
+    deny:*"is read_only in workspace.yaml"*|deny:*"a repo it only reads"*) return 0 ;;
+    deny:*) printf 'not refused by the read-only rule (%s): %s\n' "$3" "$out"; return 1 ;;
+    allow:deny*) printf 'refused, but it is a read or a writable repo (%s): %s\n' "$3" "$out"; return 1 ;;
+  esac
+  return 0
+}
+# <deny|allow> <cwd> <command>...: every command gets that verdict
+_ro_guard_all() {
+  local want="$1" cwd="$2" c
+  shift 2
+  for c in "$@"; do _ro_guard_expect "$want" "$cwd" "$c" || return 1; done
+}
+# <cwd> <command>: refused by some rule (here the verdict rule, which refuses an unreadable graphql query in every repo)
+_ro_guard_refused() {
+  local out
+  _GUARD_CWD="$1"; out="$(guard_classify solo "$2")"
+  case "$out" in deny*) return 0 ;; esac
+  printf 'not refused (%s): %s\n' "$2" "$out"
+  return 1
+}
+
+# A gh write with a flag before its verb: gh's --repo / -R may come before pr, and the verb is then not second
+test_ro_w_refuses_a_gh_write_with_a_flag_before_the_verb() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'gh pr -R alpha-org/client-infra merge 3' 'gh pr --repo alpha-org/client-infra merge 3' 'gh --repo alpha-org/client-infra pr close 3' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Any gh write verb that names the repo is refused, not only the ones a list named
+test_ro_w_refuses_a_gh_write_verb_the_list_did_not_name() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'gh label create bug -R alpha-org/client-infra' 'gh secret set NAME -R alpha-org/client-infra --body v' 'gh variable set NAME -R alpha-org/client-infra --body v' 'gh pr update-branch 3 -R alpha-org/client-infra' 'gh cache delete 1 -R alpha-org/client-infra' 'gh ruleset create -R alpha-org/client-infra' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The owner/name is compared in any case, on both sides: the workspace's url and the command's words and url
+test_ro_w_matches_the_repo_slug_in_any_case() {
+  _ro_guard_fixture 'git@github.com:Alpha-Org/Client-Infra.git'
+  _ro_guard_all deny "$OK_DIR" 'gh pr comment 3 -R alpha-org/client-infra --body hi' 'git push git@github.com:alpha-org/client-infra.git main' 'gh api -X POST repos/alpha-org/client-infra/issues -f title=x' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'gh pr comment 3 -R Alpha-Org/Client-Infra --body hi' 'git push git@github.com:ALPHA-ORG/Client-Infra.git main' 'gh api -X POST repos/Alpha-Org/client-infra/issues -f title=x' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# tea's issue writes name the repo with -r
+test_ro_w_refuses_tea_issue_writes_to_a_read_only_repo() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'tea issues create -r alpha-org/client-infra --title t' 'tea issues close 3 -r alpha-org/client-infra' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A repo named by an environment assignment on the line (GH_REPO), or a remote added on the same line and pushed to
+test_ro_w_refuses_a_repo_named_by_an_assignment_or_a_remote_added_on_the_line() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'GH_REPO=alpha-org/client-infra gh pr comment 3 --body hi' 'git remote add x git@github.com:alpha-org/client-infra.git && git push x main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push to a remote by its NAME: the name's url in the push's own checkout or clone. A clone outside the workspace counts too
+test_ro_w_refuses_a_push_to_a_remote_whose_url_is_read_only() {
+  _ro_guard_fixture
+  git -C "$OK_DIR" remote add ci git@github.com:alpha-org/client-infra.git
+  _ro_guard_all deny "$OK_DIR" 'git push ci main' || { rm -rf "$T"; return 1; }
+  local out="$T/outside"
+  git init -q "$out"; git -C "$out" remote add origin git@github.com:alpha-org/client-infra.git
+  _ro_guard_all deny "$out" 'git push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'git push origin main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push whose remote is a variable: from a workspace with a read-only repo the guard cannot say which repo it reaches
+test_ro_w_refuses_a_push_whose_remote_is_a_variable() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" 'git push $REMOTE main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A quoted assignment before git push (a value with a space) does not hide the push
+test_ro_w_sees_a_quoted_assignment_before_git_push() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$RO_DIR" 'FOO="a b" git push origin main' 'GIT_SSH_COMMAND="ssh -i k" git push origin main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Reads stay open: an explicit GET sends the fields as the query, and so does curl -G
+test_ro_r_allows_a_gh_api_read_with_an_explicit_get() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" 'gh api -X GET repos/alpha-org/client-infra/issues -f state=open' 'gh api --method GET search/issues -f q=repo:alpha-org/client-infra' 'gh api -X GET repos/alpha-org/client-infra/pulls -F per_page=5' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A graphql call is a read unless its query has a mutation in it; a query read from a file cannot be seen, so it is refused
+test_ro_r_allows_a_graphql_read_and_refuses_a_graphql_mutation() {
+  _ro_guard_fixture
+  local read='gh api graphql -f query={repository(owner:alpha-org,name:client-infra){name}}'
+  local write='gh api graphql -f query=mutation{deleteRepository(input:{repositoryId:1}){clientMutationId}}'
+  _ro_guard_all allow "$OK_DIR" "$read" || { rm -rf "$T"; return 1; }
+  _ro_guard_all deny "$OK_DIR" "$write" || { rm -rf "$T"; return 1; }
+  _ro_guard_refused "$OK_DIR" 'gh api graphql -F query=@client-infra.graphql' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_ro_r_allows_a_curl_get_with_its_data_in_the_query() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" 'curl -G https://api.github.com/repos/alpha-org/client-infra/issues -d state=open' || { rm -rf "$T"; return 1; }
+  _ro_guard_all deny "$OK_DIR" 'curl -X POST https://api.github.com/repos/alpha-org/client-infra/issues -d title=x' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# cel ci rerun of a read-only repo's job is refused by name, before any forge call
+test_ro_c_refuses_cel_ci_rerun_of_a_read_only_repo() {
+  _ro_setup
+  local out rc=0
+  out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" ci rerun client-infra 123 --workspace alpha 2>&1)" || rc=$?
+  assert_eq "$rc" "1" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "client-infra is read_only in workspace.yaml" || { rm -rf "$T"; return 1; }
+  [ ! -e "$T/gh.log" ] || { printf 'a refused rerun still reached gh: %s\n' "$(cat "$T/gh.log")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# cel afk rebase-retry force-pushes; of a worktree of a read-only repo it is refused by name, before the fetch and the push
+test_ro_c_refuses_afk_rebase_retry_of_a_read_only_repos_worktree() {
+  _ro_setup
+  local wt="$T/alpha/repos/client-infra" out rc=0
+  git init -q -b feat "$wt"
+  git -C "$wt" -c user.email=b@example.invalid -c user.name=b commit -q --allow-empty -m one
+  out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" afk rebase-retry "$wt" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "client-infra is read_only in workspace.yaml" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
