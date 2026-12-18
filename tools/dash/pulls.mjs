@@ -20,6 +20,8 @@ import { store } from './store.mjs';
 // the largest visual served; a larger file is not a picture this screen shows
 const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_VISUALS = 24;
+// a shot kept a few minutes after its PR ended is still that PR's (the merge and the last save are not the same second)
+const ENDED_SLACK_MS = 5 * 60e3;
 const RECORDS_TTL = 30000;
 const DAY = 86400e3;
 const SEG = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,120}$/;
@@ -77,8 +79,8 @@ const gitSize = async (dir, spec) => {
   const n = out ? Number(out.toString('utf8').trim()) : NaN;
   return Number.isInteger(n) ? n : null;
 };
-// a file's size in bytes; 0 when it cannot be read (it is then listed, and the server refuses it)
-const sizeOf = (path) => { try { return statSync(path).size; } catch { return 0; } };
+// a file's size and mtime; 0 when it cannot be read (it is then listed, and the server refuses it)
+const statOf = (path) => { try { const s = statSync(path); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return { size: 0, mtimeMs: 0 }; } };
 
 // The first sentence of a PR's body, for a card with no explanation: markdown taken out (a heading goes with its text,
 // a list item keeps its words), the first paragraph that has words, capped at 160 characters.
@@ -241,7 +243,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
     return entries
       .filter((e) => e.isFile() && NAME.test(e.name) && kindOf(e.name))
       .map((e) => e.name).sort()
-      .map((name) => ({ rel: `${dirRel}/${name}`, name, size: sizeOf(join(ws.path, dirRel, name)) }));
+      .map((name) => ({ rel: `${dirRel}/${name}`, name, ...statOf(join(ws.path, dirRel, name)) }));
   };
 
   // a git picture's size at its head, cut once per head and path (bounded): null when git cannot say
@@ -257,7 +259,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
 
   // a PR's visuals in the order a card shows them: the PR's own diff images, then the shots kept beside the work. A
   // visual over MAX_BYTES is listed with its size and too_large, so its card says so instead of drawing a broken player
-  const visualsOf = async (ws, pr, dm) => {
+  const visualsOf = async (ws, pr, dm, endedAt = null) => {
     const out = [];
     for (const m of ckArr(dm?.media)) {
       const at = diffPath(m?.url);
@@ -267,7 +269,9 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
       out.push({ name, kind: kindOf(name), role: roleOf(name), size, too_large: size !== null && size > MAX_BYTES,
         src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
     }
+    const cut = Number.isFinite(endedAt) ? endedAt + ENDED_SLACK_MS : null;
     for (const s of shotsOf(ws, pr.product, pr.branch, pr.number)) {
+      if (cut !== null && s.mtimeMs > cut) continue;
       out.push({ name: s.name, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
         src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, product: pr.product, branch: pr.branch, number: pr.number })) });
     }
@@ -313,7 +317,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
       rows = got.list.filter((p) => Date.parse(state === 'merged' ? p.mergedAt : p.closedAt) >= floor).map((p) => {
         const k = keyOf(p.ws, p.repo, p.number);
         return { ws: p.ws, repo: p.repo, number: p.number, title: p.title || '', url: p.url || '', branch: p.headRefName || '', head: p.headRefOid || null,
-          review: '', mergeable: '', draft: false, checks: 'unknown', waiting: [], summary: summaryOf(p.body), state,
+          review: '', mergeable: '', draft: false, checks: 'unknown', waiting: [], summary: p.summary ?? null, state,
           merged_at: p.mergedAt || null, closed_at: p.closedAt || null,
           product: products.find((x) => x.ws === p.ws && ckArr(x.repos).includes(p.repo))?.name ?? callsOf.get(k)?.[0]?.product ?? items.get(k)?.product ?? null };
       });
@@ -347,7 +351,8 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, liste
       const ui = call0 ? uiOf(ev) : null;
       const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
       const dm = head && rec ? rec.media.get(`${p.repo}#${p.number}@${head}`) || null : null;
-      const visuals = ws ? await visualsOf(ws, pr, dm) : [];
+      const endedAt = listed ? Date.parse(state === 'merged' ? p.merged_at : p.closed_at) : null;
+      const visuals = ws ? await visualsOf(ws, pr, dm, endedAt) : [];
       const it = items.get(k) || null;
       return {
         ws: p.ws, product: pr.product, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: pr.branch,

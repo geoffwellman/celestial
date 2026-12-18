@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { readdirSync, realpathSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'node:http';
@@ -394,4 +394,26 @@ test('a Forgejo closed list drops the merged PRs and those closed before the win
   const merged = await d.forge.mergedPrs(d.ws, { name: 'widget' }, { forge: 'forgejo' }, since);
   assert.deepEqual(merged.rows.map((p) => p.number), [6001]);
   assert.equal(merged.rows[0].mergedAt, prs[1].mergedAt);
+});
+
+test('a merged or closed card lists only the shots kept before its PR ended, and an open card still lists every shot', async (t) => {
+  const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
+  const before = new Date(Date.now() - 3 * DAY_MS);
+  await utimes(join(f.ws, '.cel', 'solo', 'widget', 'feat-x.shots', 'before.png'), before, before);
+  const ended = agoIso(2);
+  const pr = { ws: 'plane', repo: 'widget', number: 7, title: 'Seven', url: 'x', headRefName: 'feat-x', headRefOid: f.head, summary: null, createdAt: agoIso(9), mergedAt: ended, closedAt: ended };
+  const products = [{ ws: 'plane', name: 'widget', repos: ['widget'] }];
+  const merged = await pulls(f.workspace, { homeOf: async () => ({ prs: [], products, unavailable: [], loading: [] }), listedOf: async () => ({ list: [pr], access: [], unavailable: [], reading: [] }) }).feed([f.workspace], { state: 'merged', days: 30 });
+  assert.deepEqual(merged.prs[0].visuals.map((v) => v.name).sort(), ['before.png', 'shot.png'], 'the shot kept before it ended, and the picture its diffmedia record names at its head');
+  const home = { prs: [{ ws: 'plane', repo: 'widget', number: 7, title: 'Seven', url: 'x', branch: 'feat-x', head: f.head, review: 'APPROVED', mergeable: 'MERGEABLE', draft: false, checks: 'green', product: 'widget' }], unavailable: [], loading: [] };
+  const open = await pulls(f.workspace, { homeOf: async () => home }).feed([f.workspace]);
+  assert.ok(open.prs[0].visuals.some((v) => v.name === 'after.png'), 'an open PR still lists every shot in its folder');
+});
+
+test('a merged card takes its summary from the list it is given, which the cached list carries as a summary, not a body', async (t) => {
+  const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
+  const ended = agoIso(2);
+  const pr = { ws: 'plane', repo: 'widget', number: 7, title: 'Seven', url: 'x', headRefName: 'feat-x', headRefOid: f.head, summary: 'Cuts the list cache to summaries.', createdAt: agoIso(9), mergedAt: ended, closedAt: ended };
+  const merged = await pulls(f.workspace, { listedOf: async () => ({ list: [pr], access: [], unavailable: [], reading: [] }) }).feed([f.workspace], { state: 'merged', days: 30 });
+  assert.equal(merged.prs[0].summary, 'Cuts the list cache to summaries.');
 });

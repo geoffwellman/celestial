@@ -356,7 +356,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // window on demand and never widens the shared one.
   const SHARED_WINDOW = 90;
   const listedKey = (kind, days) => (ws, r) => `prs:${kind}:${ws.name}/${r.name}:${days}`;
-  const listedRead = (kind, days) => async (ws, r) => (kind === 'merged' ? forge.mergedPrs : forge.closedPrs)(ws, r, await accessOf(ws, r), Date.now() - days * DAY);
+  // A listed PR keeps its summary, not its body: the one 90-day list per repo is cached, and a body is most of its bytes.
+  const listedRead = (kind, days) => async (ws, r) => {
+    const got = await (kind === 'merged' ? forge.mergedPrs : forge.closedPrs)(ws, r, await accessOf(ws, r), Date.now() - days * DAY);
+    if (!got || !got.rows) return got;
+    return { ...got, rows: got.rows.map(({ body, ...p }) => ({ ...p, summary: summaryOf(body) })) };
+  };
   // per repo: the PRs listed, the repos "no access" (no account the workspace declares can read it, with why), "unavailable"
   // (the read failed and there is no earlier answer to stand on) or "reading" (past the budget, still being read)
   const listedInfo = async (kind, wss, days = 0) => {
