@@ -76,7 +76,7 @@ const serve = async (media) => {
   return { base: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) };
 };
 const get = (base, token, headers = {}) => fetch(`${base}/pr-media?src=${encodeURIComponent(token)}`, { headers });
-const file = (rel, o = {}) => b64({ ws: 'plane', k: 'file', rel, product: 'widget', branch: 'feat-x', number: 7, ...o });
+const file = (rel, o = {}) => b64({ ws: 'plane', k: 'file', rel, repo: 'widget', product: 'widget', branch: 'feat-x', number: 7, ...o });
 const git = (path, head = HEAD) => b64({ ws: 'plane', k: 'git', repo: 'widget', head, path });
 
 test('a shot of the PR is served as its own type, whole and by range', async (t) => {
