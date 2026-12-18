@@ -1806,12 +1806,15 @@ test_v2_an_archive_that_cannot_be_read_keeps_the_last_one_and_is_named() {
 # feed, which cost most of a core with one page open and a good part of one with none. The server's
 # children are counted (tests/lib/spawn-count.mjs) over a fixed 60 s window on fixture data: one page
 # polling as the Home screen does may start at most 20 a minute, and no page at most 5. A cold start
-# is not counted: the page is opened first and given 20 s to fill each feed's cache.
+# is not counted: the page is opened first and given 20 s to fill each feed's cache. The hourly skills
+# audit (`cel skills audit --tick`, first run 60 s after start, then a re-read of the feeds) is not a
+# per-minute cost, and it runs only for a server with no agent mark: in CI it fell inside the window
+# (9 children), on an agent's box it never ran. So its first run is put past the window here.
 _v2_fail() { printf '%s\n' "$1" >&2; _v2_down; exit 1; }
 SPAWN_PAGE_MAX=${SPAWN_PAGE_MAX:-20}
 SPAWN_IDLE_MAX=${SPAWN_IDLE_MAX:-5}
 _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the server started in a 60 s window
-  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_SKILLS_AUDIT_FIRST_MS=3600000
   _v2_boot || return 1
   if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null; fi
   sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
