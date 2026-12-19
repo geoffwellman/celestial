@@ -43,6 +43,16 @@ impl Followed {
     }
 }
 
+/// How the owner's stop of a run is named: on his card, or - a stop from the
+/// dashboard, which names no card - from the dashboard.
+fn stopped_how(card: &str) -> String {
+    if card.is_empty() {
+        "from the dashboard".into()
+    } else {
+        format!("on his decision card {card}")
+    }
+}
+
 /// THE TABLE (docs/a2a.md): a run's state as its task's.
 ///
 /// | run (`cel pipeline run show`) | task |
@@ -74,8 +84,8 @@ pub fn status_of(st: &RunState) -> Followed {
                 Some(s) => Followed::new(
                     store::CANCELED,
                     format!(
-                        "The owner stopped {name} on his decision card {}; its record had problems, and is kept as it was.",
-                        s.card
+                        "The owner stopped {name} {}; its record had problems, and is kept as it was.",
+                        stopped_how(&s.card)
                     ),
                 ),
                 None => Followed::new(store::FAILED, format!("{name} is halted for good: {why}")),
@@ -95,8 +105,8 @@ pub fn status_of(st: &RunState) -> Followed {
         return Followed::new(
             store::WORKING,
             format!(
-                "The owner ended {name} on his decision card {}: {}, the step it is at, is being stopped.",
-                s.card, st.pipeline.steps[i].id
+                "The owner ended {name} {}: {}, the step it is at, is being stopped.",
+                stopped_how(&s.card), st.pipeline.steps[i].id
             ),
         );
     }
@@ -104,7 +114,7 @@ pub fn status_of(st: &RunState) -> Followed {
         Position::Done => match engine::stopped_on(st) {
             Some(card) => Followed::new(
                 store::CANCELED,
-                format!("The owner stopped {name} on his decision card {card}."),
+                format!("The owner stopped {name} {}.", stopped_how(&card)),
             ),
             None => Followed {
                 artifacts: artifacts(st),
