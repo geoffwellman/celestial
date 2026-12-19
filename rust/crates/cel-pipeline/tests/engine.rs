@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{
-    acknowledge, advance, end, owners_acknowledge, owners_stop, pass, stopped_on, tick, Answer, CardAsk, Cards,
+    acknowledge, advance, end, owners_acknowledge, owners_stop, pass, stopped_on, tick, Answer,
+    CardAsk, Cards,
 };
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
@@ -1694,10 +1695,17 @@ fn a_dashboard_stop_at_ask_withdraws_the_card_the_run_waits_on() {
     assert_eq!(run.state().unwrap().card.as_deref(), Some(card.as_str()));
 
     let said = owners_stop(&run, now, None, &mut cards).unwrap();
-    assert!(said.ends_with(&format!("; card {card} is closed")), "{said}");
+    assert!(
+        said.ends_with(&format!("; card {card} is closed")),
+        "{said}"
+    );
     assert_eq!(
         cards.withdrawn,
-        [(card.clone(), "widget-orch".to_string(), "the owner stopped the run from the dashboard".to_string())]
+        [(
+            card.clone(),
+            "widget-orch".to_string(),
+            "the owner stopped the run from the dashboard".to_string()
+        )]
     );
     assert_eq!(run.state().unwrap().status(), "done");
 }

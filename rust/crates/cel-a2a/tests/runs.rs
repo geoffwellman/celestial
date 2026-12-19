@@ -597,7 +597,11 @@ fn a_run_the_owner_stops_from_the_dashboard_names_no_card() {
         (t.state.as_str(), t.status_text.as_str()),
         (
             store::CANCELED,
-            format!("The owner stopped widget run {} from the dashboard.", run.id()).as_str()
+            format!(
+                "The owner stopped widget run {} from the dashboard.",
+                run.id()
+            )
+            .as_str()
         )
     );
 

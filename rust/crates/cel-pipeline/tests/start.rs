@@ -576,7 +576,8 @@ fn an_agent_is_refused_a_stop_and_the_owners_stop_ends_the_run() {
     let before = std::fs::read_to_string(run.events_path()).unwrap();
 
     let mut cards = Decide::default();
-    let why = cel_pipeline::engine::owners_stop(&run, t0(), Some("widget-orch"), &mut cards).unwrap_err();
+    let why =
+        cel_pipeline::engine::owners_stop(&run, t0(), Some("widget-orch"), &mut cards).unwrap_err();
     assert!(
         why.starts_with(&format!(
             "stopping widget run {} is the owner's, and this is an agent (widget-orch)",
@@ -620,8 +621,15 @@ fn an_agent_reads_no_step_output_and_the_owner_reads_its_last_round() {
     let mut doc = pipeline();
     doc["start"] = json!(["owner"]);
     let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
-    run.append_at("steward", t0(), &Event::Started { step: "build".into(), image: None })
-        .unwrap();
+    run.append_at(
+        "steward",
+        t0(),
+        &Event::Started {
+            step: "build".into(),
+            image: None,
+        },
+    )
+    .unwrap();
     // round 0 is an earlier round: its output must not be the one read
     let earlier = cel_pipeline::steps::round_dir(&run, "build", 0);
     std::fs::create_dir_all(&earlier).unwrap();

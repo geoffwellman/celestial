@@ -664,7 +664,11 @@ pub fn owners_stop(
             run.id()
         ));
     }
-    let open = run.state().ok().and_then(|st| waits_on(&st)).map(|(card, _)| card);
+    let open = run
+        .state()
+        .ok()
+        .and_then(|st| waits_on(&st))
+        .map(|(card, _)| card);
     let said = end(
         run,
         now,
@@ -739,7 +743,9 @@ pub fn owners_output(
         .ok_or_else(|| format!("the run has no step {step}"))?;
     let round = st.steps[i].rounds;
     let dir = steps::round_dir(run, step, round);
-    let stream = |f: &str| output_tail(&dir.join(f)).map_or(serde_json::Value::Null, serde_json::Value::from);
+    let stream = |f: &str| {
+        output_tail(&dir.join(f)).map_or(serde_json::Value::Null, serde_json::Value::from)
+    };
     Ok(serde_json::json!({
         "product": run.product(),
         "id": run.id(),

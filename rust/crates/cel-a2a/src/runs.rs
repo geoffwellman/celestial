@@ -106,7 +106,8 @@ pub fn status_of(st: &RunState) -> Followed {
             store::WORKING,
             format!(
                 "The owner ended {name} {}: {}, the step it is at, is being stopped.",
-                stopped_how(&s.card), st.pipeline.steps[i].id
+                stopped_how(&s.card),
+                st.pipeline.steps[i].id
             ),
         );
     }

@@ -1059,7 +1059,10 @@ fn a_stop_with_no_card_is_refused_unless_the_dashboard_made_it() {
         raw(&run, stopped_line(&at, card, via));
         let st = run.state().unwrap();
         assert!(st.problems.is_empty(), "{card:?}: {:?}", st.problems);
-        let s = st.stopped.as_ref().expect("the dashboard's stop was not taken");
+        let s = st
+            .stopped
+            .as_ref()
+            .expect("the dashboard's stop was not taken");
         assert_eq!(
             (s.card.as_str(), s.via.as_deref(), s.by.as_str()),
             ("", Some("dashboard"), "owner")
@@ -1075,12 +1078,22 @@ fn a_refusal_for_an_ended_run_names_the_card_only_when_there_is_one() {
     let run = new_run(&ws.0);
     let at = run.state().unwrap().created_at;
     raw(&run, stopped_line(&at, Some(""), Some("dashboard")));
-    refused_by(&run, "steward", started("intake"), "the owner ended the run: no step starts");
+    refused_by(
+        &run,
+        "steward",
+        started("intake"),
+        "the owner ended the run: no step starts",
+    );
 
     let run = new_run(&ws.0);
     let at = run.state().unwrap().created_at;
     raw(&run, stopped_line(&at, Some("D-1"), Some("shell")));
-    refused_by(&run, "steward", started("intake"), "the owner ended the run on card D-1: no step starts");
+    refused_by(
+        &run,
+        "steward",
+        started("intake"),
+        "the owner ended the run on card D-1: no step starts",
+    );
 }
 
 /// A writer, as its own process: appends `CEL_RUN_TEST_COUNT` costs to the
