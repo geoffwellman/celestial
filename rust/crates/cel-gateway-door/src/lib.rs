@@ -1247,6 +1247,9 @@ mod tests {
     /// the eight bodies are still held.
     const TEST_WRITE_STALL: Duration = Duration::from_secs(6);
     const TEST_SLOT_WAIT: Duration = Duration::from_secs(2);
+    /// A write stall no test here reaches: the dropped-client test checks its slots
+    /// while its seven pinned bodies are held, so none of them may be cut in that time.
+    const LONG_WRITE_STALL: Duration = Duration::from_secs(60);
     /// How long a test client waits for the door before the test fails.
     const CLIENT_PATIENCE: Duration = Duration::from_secs(45);
 
@@ -1306,22 +1309,35 @@ mod tests {
         addr
     }
 
-    /// The door on a fresh port with its write stall and slot wait set.
+    /// The door on a fresh port with its write stall and slot wait set, and the
+    /// semaphore its request-body slots are taken from.
     async fn start_door_timed(
         state: PathBuf,
         gw: std::net::SocketAddr,
         write_stall: Duration,
         slot_wait: Duration,
-    ) -> std::net::SocketAddr {
+    ) -> (std::net::SocketAddr, Arc<Semaphore>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let cfg = Arc::new(Cfg {
+        let cfg = Cfg {
             write_stall,
             slot_wait,
             ..Cfg::new(state, gw.to_string())
-        });
-        tokio::spawn(run(cfg, l));
-        addr
+        };
+        let slots = cfg.buffers.clone();
+        tokio::spawn(run(Arc::new(cfg), l));
+        (addr, slots)
+    }
+
+    /// Waits until the door holds all of its request-body slots, by its own count.
+    async fn until_every_slot_is_held(slots: &Semaphore) {
+        tokio::time::timeout(CLIENT_PATIENCE, async {
+            while slots.available_permits() > 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the door admitted the half-sent client into its slot");
     }
 
     /// One model request of `body` from a pooled caller: its status and text. The
@@ -1364,7 +1380,7 @@ mod tests {
     async fn a_gateway_that_takes_no_body_bytes_is_cut_at_the_write_stall_and_frees_every_slot() {
         let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
         let gw = pinning_gateway(pinned_tx).await;
-        let door = start_door_timed(
+        let (door, _) = start_door_timed(
             state_dir("write-stall"),
             gw,
             TEST_WRITE_STALL,
@@ -1410,7 +1426,8 @@ mod tests {
     async fn a_ninth_large_request_while_eight_are_held_is_answered_busy_after_the_slot_wait() {
         let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
         let gw = pinning_gateway(pinned_tx).await;
-        let door = start_door_timed(state_dir("busy"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
+        let (door, _) =
+            start_door_timed(state_dir("busy"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
         let body = Arc::new(model_request(LARGE_BODY));
         let pinned: Vec<_> = (0..BUFFER_SLOTS)
             .map(|_| tokio::spawn(post_body(door, body.clone())))
@@ -1507,7 +1524,7 @@ mod tests {
     async fn a_body_the_gateway_takes_slowly_but_steadily_is_never_cut() {
         let got = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let gw = trickling_gateway(got.clone()).await;
-        let door = start_door_timed(
+        let (door, _) = start_door_timed(
             state_dir("slow-moving"),
             gw,
             TEST_WRITE_STALL,
@@ -1534,14 +1551,14 @@ mod tests {
     /// slot it held at once. Seven bodies are pinned at the gateway and the eighth
     /// slot is held by a half-sent body (a ninth request proves that: it is refused
     /// busy); once that client drops, the next request is served, while the seven
-    /// are still held, so the slot freed was the dropped client's and not one the
-    /// write stall cut.
+    /// are still held, so the slot freed was the dropped client's. The write stall
+    /// is longer than this test, so it cuts none of the seven.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_client_that_drops_mid_body_frees_its_slot_at_once() {
         let (pinned_tx, mut pinned_rx) = tokio::sync::mpsc::unbounded_channel();
         let gw = pinning_gateway(pinned_tx).await;
-        let door =
-            start_door_timed(state_dir("dropped"), gw, TEST_WRITE_STALL, TEST_SLOT_WAIT).await;
+        let (door, slots) =
+            start_door_timed(state_dir("dropped"), gw, LONG_WRITE_STALL, TEST_SLOT_WAIT).await;
         let body = Arc::new(model_request(LARGE_BODY));
         let pinned: Vec<_> = (0..BUFFER_SLOTS - 1)
             .map(|_| tokio::spawn(post_body(door, body.clone())))
@@ -1557,6 +1574,10 @@ mod tests {
         );
         half.write_all(head.as_bytes()).await.unwrap();
         half.write_all(&body.as_bytes()[..64 << 10]).await.unwrap();
+        // The bytes are only in the kernel's buffers: the door may not yet have accepted
+        // this connection or taken it a slot, and a later connection can take the slot first.
+        // Wait for the door to hold every slot; the seven are known held, so this is the eighth.
+        until_every_slot_is_held(&slots).await;
         // every slot is now held: another request is refused busy
         let (status, text) = post_body(door, body.clone()).await;
         assert_eq!(
