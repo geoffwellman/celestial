@@ -26,6 +26,7 @@ YAML
   printf 'REX_LOCAL_SETTING="local workspace value"\n' > "$RT/ws/env.local"
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
+[ "$1" = --autostart=false ] && shift
 case "$1" in
   new)
     shift

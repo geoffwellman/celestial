@@ -502,6 +502,51 @@ test_steward_names_a_block_in_no_session_once_and_leaves_its_receipt() {
   _rg_down
 }
 
+# THE RECORD PASS GOES ON PAST A STALE RECORD. Two receipts name sessions Rex has
+# closed, their terminals moved into the orchestrator's session; a third names a
+# terminal in no session. Rex lists an empty session (its "windows" left out) ahead
+# of the orchestrator's, and another that closes while the pass reads it. Each stale
+# receipt that can be placed is placed, the one that cannot is named once, and none
+# of them stops the rest.
+test_steward_record_pass_places_stale_records_past_an_empty_and_a_closing_session() {
+  _rg_setup
+  local out E EB V S_O S_7 S_8 S_9 B_7 B_8 B_9 W_7 W_8 W_9
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" --window stray -- sleep 300)" || { _rg_down; return 1; }
+  E="$(jq -r .session_id <<<"$out")"; EB="$(jq -r '.initial_windows[0].block_ids[0]' <<<"$out")"
+  "$CEL_REX_BIN" block close -s "$E" "$EB" >/dev/null || { echo 'fixture: block close failed'; _rg_down; return 1; }
+  out="$("$CEL_REX_BIN" new vanish --cwd "$RT" --window vanish -- sleep 300)" || { _rg_down; return 1; }
+  V="$(jq -r .session_id <<<"$out")"
+  _rg_layout
+  _rg_reviewer widget-pr-9-review 9
+  S_O="$(_rg_field widget-orch .rex_session)"
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  S_8="$(_rg_field widget-pr-8-review .rex_session)"; B_8="$(_rg_field widget-pr-8-review .rex_block)"
+  S_9="$(_rg_field widget-pr-9-review .rex_session)"; B_9="$(_rg_field widget-pr-9-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; W_8="$(_rg_window_of_block "$B_8")"; W_9="$(_rg_window_of_block "$B_9")"
+  # pr-7 and pr-9: their windows move into the orchestrator's session, and their sessions close
+  "$CEL_REX_BIN" window move "$W_7" -s "$S_7" --to "$S_O" >/dev/null && "$CEL_REX_BIN" kill "$S_7" >/dev/null \
+    || { echo 'fixture: moving pr-7 failed'; _rg_down; return 1; }
+  "$CEL_REX_BIN" window move "$W_9" -s "$S_9" --to "$S_O" >/dev/null && "$CEL_REX_BIN" kill "$S_9" >/dev/null \
+    || { echo 'fixture: moving pr-9 failed'; _rg_down; return 1; }
+  # pr-8: its terminal closes, so its block is in no session
+  "$CEL_REX_BIN" block close -s "$S_8" -w "$W_8" "$B_8" >/dev/null || { echo 'fixture: closing pr-8 failed'; _rg_down; return 1; }
+  # Rex lists V ahead of the orchestrator's session, and V closes once the pass reads it
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[[ " \$* " == *" session inspect $V "* ]] && "$CEL_ROOT/tests/lib/fake-rex" kill "$V" >/dev/null 2>&1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  out="$(rex_generation_tick 2>&1)" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_session, .pane_id] | join(" ")')" "$S_O rex/$S_O/$B_7" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-9-review '[.rex_session, .pane_id] | join(" ")')" "$S_O rex/$S_O/$B_9" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-8-review .rex_session)" "$S_8" || { _rg_down; return 1; }
+  assert_eq "$(grep -c 'widget-pr-8-review' <<<"$out")" 1 || { echo "named: $out"; _rg_down; return 1; }
+  _rg_has_session "$V" && { echo 'the closing session was never read by the pass'; _rg_down; return 1; }
+  _rg_down
+}
+
 # A SESSION-SCOPED RECEIPT NAMES NO WINDOW. Its block moved by hand into another
 # session: the receipt follows the session and pane, and gains no window it never
 # had (a window is named only by a window-scoped receipt).

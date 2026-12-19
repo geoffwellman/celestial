@@ -825,8 +825,9 @@ const layerBlocks = layer => {
 };
 
 export function sessionTopology(session) {
-  requireProof(object(session) && typeof session.session_id === 'string' && session.session_id.length > 0 && (session.label === undefined || typeof session.label === 'string') && Array.isArray(session.windows), 'unknown_rex_session_topology');
-  const windows = session.windows.map(window => {
+  requireProof(object(session) && typeof session.session_id === 'string' && session.session_id.length > 0 && (session.label === undefined || typeof session.label === 'string') && (session.windows === undefined || Array.isArray(session.windows)), 'unknown_rex_session_topology');
+  // Rex leaves `windows` out of a session with no window: that is an empty session.
+  const windows = (session.windows ?? []).map(window => {
     requireProof(typeof window.window_id === 'string' && window.window_id.length > 0 && Array.isArray(window.layers), 'unknown_rex_window_topology');
     return { id: window.window_id, layers: window.layers.map(layerBlocks) };
   });

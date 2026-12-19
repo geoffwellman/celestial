@@ -687,6 +687,12 @@ test('Rex UI revisions and clients do not substitute for exact terminal topology
   assert.notDeepEqual(sessionTopology(replacement), sessionTopology(session));
 });
 
+test('a session Rex shows with no windows field is empty, and a windows value that is no list is still no answer', () => {
+  const session = { session_id: 'widget-session', label: 'widget-reviewer', revision: 1, clients: [] };
+  assert.deepEqual(sessionTopology(session), { id: 'widget-session', label: 'widget-reviewer', windows: [] });
+  assert.throws(() => sessionTopology({ ...session, windows: 'none' }), e => e.message === 'unknown_rex_session_topology');
+});
+
 test('durable verdict freshness follows only the exact selected own round', () => {
   const round = { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: at(3), note: 'Saved.' };
   const soloSelector = { kind: 'solo', key: 'widget#7' };

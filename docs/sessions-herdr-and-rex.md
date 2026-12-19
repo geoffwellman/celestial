@@ -23,8 +23,11 @@ or `<workspace>/<product>` when another workspace's product has that name). Its
 orchestrator, lead, lanes, PR reviewers and team members each open as a window
 named for the agent in that session, so a product's whole team is one session
 group. Core, and root, keep a session of their own. Celestial records each
-product session it opens and joins only the one its record names: a session
-with the same name that nothing recorded is never joined. The command prints
+product session it opens and joins the one its record names. With no record, a
+product agent joins its orchestrator's session, the one named `<product>-orch`,
+and opens its window there; that session is recorded when `cel agent regroup`
+adopts it. A same-named session that nothing recorded and that is not the
+orchestrator's is never joined. The command prints
 its session (and window) and terminal IDs. Use `rex ls`, `rex window ls -s
 <session>`, `rex capture -s <session> -b <block>` and Rex's native controls,
 not Herdr commands, for those terminals. Retiring an agent closes only its own
@@ -123,9 +126,11 @@ running, and the command says so. If the new runtime dies right after, only
 its own terminal is closed - never the session or the other windows - and the
 command prints how to bring the agent back. A relaunch whose old terminal is
 gone opens in its product's session: a window in the session its record names,
-or, when that session is gone, a new one (`rex new`), and it says so. Nothing is
-closed by its label, a second product session is never opened while the recorded
-one exists, and when Rex does not answer whether it does, the relaunch refuses.
+or, when no record names a listed one, in the orchestrator's `<product>-orch`
+session (for an orchestrator, the session it had), and otherwise in a new one
+(`rex new`), and it says so. Nothing is closed by its label, a second product
+session is never opened while a session the product can join exists, and when
+Rex does not answer whether one does, the relaunch refuses.
 `--dry-run` prints which of these it would do.
 
 ## Rex server restarts and rex upgrades

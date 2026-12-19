@@ -242,8 +242,10 @@ rex_terminal_pane() { # <REX_SESSION|""> <REX_BLOCK|""> -> pane
 # product, whose windows are its agents. Celestial records each one it creates
 # or adopts in product-sessions/<workspace>__<product>.json - a folder of its
 # own, because rex_agent_list reads every *.json directly under the state dir
-# as a receipt. A record is the only proof that a session is a product's: a
-# session no record names is never joined, adopted or settled.
+# as a receipt. A record is the proof that a session is a product's: a session
+# no record names is never settled. A product agent with no record joins its
+# orchestrator's session, the one named <product>-orch (_rex_product_join); that
+# session is recorded only when cel agent regroup adopts it.
 _rex_product_dir() { printf '%s/product-sessions' "$(_rex_state)"; }
 rex_product_session_write() { # <workspace> <product> <session> <label> <created|adopted>
   local dir f tmp
@@ -290,7 +292,7 @@ _rex_product_record_of() { # <session> -> record path
 _rex_product_settle_locked() { # <record> <session>; the caller holds the record's lock
   local f="$1" s="$2" j
   if j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)"; then
-    jq -e '.windows | type == "array" and length == 0' <<<"$j" >/dev/null 2>&1 || return 0
+    jq -e '(.windows // []) | type == "array" and length == 0' <<<"$j" >/dev/null 2>&1 || return 0
     _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || return 0
     rm -f -- "$f"
     return 0
@@ -311,17 +313,36 @@ _rex_product_label() { # <workspace> <product> -> label
   done
   printf '%s' "$2"
 }
+# THE SESSION A PRODUCT AGENT'S WINDOW JOINS, from one Rex list (<ls json>): the
+# session the product record names while Rex lists it; else the orchestrator's own
+# session, named <product>-orch, which cel made for the orchestrator before product
+# sessions existed and whose windows are the product's agents too. Sets
+# _REX_PJ_SESSION and _REX_PJ_LABEL, empty when neither is listed. Read only.
+_rex_product_join() { # <workspace> <product> <ls json>
+  local rec psess
+  rec="$(_rex_product_dir)/$1__$2.json"
+  psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
+  _REX_PJ_SESSION="" _REX_PJ_LABEL=""
+  if [ -n "$psess" ] && jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$3" >/dev/null 2>&1; then
+    _REX_PJ_SESSION="$psess"
+    _REX_PJ_LABEL="$(jq -r '.label // empty' "$rec" 2>/dev/null || true)"
+  else
+    _REX_PJ_SESSION="$(jq -r --arg o "$2-orch" 'first((.sessions? // .)[]? | select(.label == $o) | .session_id) // empty' <<<"$3")"
+    [ -z "$_REX_PJ_SESSION" ] || _REX_PJ_LABEL="$2-orch"
+  fi
+  return 0
+}
 # A PRODUCT AGENT'S WINDOW OPENS IN ITS PRODUCT'S SESSION. Under the product's
 # record lock (product-sessions/<ws>__<product>.lock: the lock _rex_product_settle
-# takes, so nothing here settles while holding it) the session the record names
-# is joined when Rex still lists it; otherwise a new session, named for the
-# product, is opened and recorded. A session that no record names is never
-# joined. Sets _REX_PO_SESSION, _REX_PO_LABEL, _REX_PO_WINDOW and _REX_PO_BLOCK.
+# takes, so nothing here settles while holding it) the session joined is the one
+# _rex_product_join finds in Rex's list; otherwise a new session, named for the
+# product, is opened and recorded. Sets _REX_PO_SESSION, _REX_PO_LABEL, _REX_PO_WINDOW
+# and _REX_PO_BLOCK.
 # 0 opened; 1 Rex did not acknowledge the open (inspect before a retry); 2 Rex
-# did not answer whether the recorded session is there, so nothing opened; 3 the
+# did not answer whether the product's session is there, so nothing opened; 3 the
 # window opened but its record could not be written.
 _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words...]
-  local ws="$1" product="$2" name="$3" cwd="$4" script="$5" key rec psess j resp lk rc=0 listed=0
+  local ws="$1" product="$2" name="$3" cwd="$4" script="$5" key rec j resp lk rc=0
   shift 5
   _REX_PO_SESSION="" _REX_PO_LABEL="" _REX_PO_WINDOW="" _REX_PO_BLOCK=""
   key="${ws}__${product}"; rec="$(_rex_product_dir)/$key.json"
@@ -329,15 +350,11 @@ _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words
   exec {lk}>"$(_rex_product_dir)/$key.lock" || return 2
   flock -w 60 "$lk" || { exec {lk}>&-; return 2; }
   _REX_PRODUCT_FD="$lk"
-  psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
-  if [ -n "$psess" ]; then
-    if ! j="$(_rex_cli ls --json 2>/dev/null)"; then rc=2
-    elif jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1; then listed=1
-    fi
-  fi
-  if [ "$rc" = 0 ] && [ "$listed" = 1 ]; then
-    _REX_PO_SESSION="$psess"; _REX_PO_LABEL="$(jq -r '.label // empty' "$rec" 2>/dev/null || true)"
-    resp="$(_rex_cli window new -s "$psess" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${@+"$@"} /bin/bash "$script")" \
+  j="$(_rex_cli ls --json 2>/dev/null)" || rc=2
+  if [ "$rc" = 0 ]; then _rex_product_join "$ws" "$product" "$j"; fi
+  if [ "$rc" = 0 ] && [ -n "$_REX_PJ_SESSION" ]; then
+    _REX_PO_SESSION="$_REX_PJ_SESSION"; _REX_PO_LABEL="$_REX_PJ_LABEL"
+    resp="$(_rex_cli window new -s "$_REX_PJ_SESSION" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${@+"$@"} /bin/bash "$script")" \
       && _REX_PO_WINDOW="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" \
       && _REX_PO_BLOCK="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" || rc=1
   elif [ "$rc" = 0 ]; then
@@ -354,19 +371,16 @@ _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words
 # WHAT A PRODUCT AGENT'S WINDOW WOULD DO, for a dry run: the door _rex_product_open
 # takes, read from the record and from Rex without changing either.
 _rex_product_plan() { # <name> <workspace> <product> <cwd> <script-line>
-  local name="$1" ws="$2" product="$3" cwd="$4" what="$5" rec psess j
-  rec="$(_rex_product_dir)/${ws}__${product}.json"
-  psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
-  if [ -n "$psess" ]; then
-    if ! j="$(_rex_cli --autostart=false ls --json 2>/dev/null)"; then
-      printf '(Rex did not answer whether the %s product session %s is there: the launch asks again, and refuses rather than open a second one)\n' "$product" "$psess"
-      return 0
-    fi
-    if jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1; then
-      printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$psess" "$name" "$cwd" "$what"
-      printf '(%s joins the %s product session, which keeps its id and other windows)\n' "$name" "$(jq -r '.label // ""' "$rec")"
-      return 0
-    fi
+  local name="$1" ws="$2" product="$3" cwd="$4" what="$5" j
+  if ! j="$(_rex_cli --autostart=false ls --json 2>/dev/null)"; then
+    printf '(Rex did not answer whether the %s product session is there: the launch asks again, and refuses rather than open a second one)\n' "$product"
+    return 0
+  fi
+  _rex_product_join "$ws" "$product" "$j"
+  if [ -n "$_REX_PJ_SESSION" ]; then
+    printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$_REX_PJ_SESSION" "$name" "$cwd" "$what"
+    printf '(%s joins the %s product session, which keeps its id and other windows)\n' "$name" "$_REX_PJ_LABEL"
+    return 0
   fi
   printf 'rex new %s --window %s --cwd %s --shell=none --keep-open -- <private launch script: %s>\n' \
     "$(_rex_product_label "$ws" "$product")" "$name" "$cwd" "$what"
@@ -738,29 +752,33 @@ _rex_place() { # <session> <old-block> [--autostart=false]
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1 || return 1
   j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
-  jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
-  _REX_PT_W="$(jq -r --arg b "$2" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
+  jq -e '(.windows // []) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  _REX_PT_W="$(jq -r --arg b "$2" 'first((.windows // [])[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
   [ -z "$_REX_PT_W" ] || _REX_PT_B="$2"
 }
 # WHERE A BLOCK IS, by its id, across every session Rex lists. Rex keeps a block's
 # id when its window moves to another session, so a receipt's session can be gone
 # or stale while the block is not. Sets _REX_LOC_S and _REX_LOC_W. 0 found; 1 in no
-# session; 2 Rex did not answer.
+# session; 2 Rex did not answer. A session that closes while the search reads it
+# holds no block the search can find, so the search goes on past it.
 _rex_locate_block() { # <block> [session to ask first]
   local b="$1" hint="${2:-}" j s insp w
   _REX_LOC_S=""; _REX_LOC_W=""
   if [ -n "$hint" ] && insp="$(_rex_cli --autostart=false session inspect "$hint" --json 2>/dev/null)" \
-     && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1; then
-    w="$(jq -r --arg b "$b" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
+     && jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1; then
+    w="$(jq -r --arg b "$b" 'first((.windows // [])[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
     [ -z "$w" ] || { _REX_LOC_S="$hint"; _REX_LOC_W="$w"; return 0; }
   fi
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
-    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || return 2
-    w="$(jq -r --arg b "$b" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
+    if ! insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)"; then
+      _rex_session_unlisted "$s" && continue
+      return 2
+    fi
+    jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 || return 2
+    w="$(jq -r --arg b "$b" 'first((.windows // [])[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // empty' <<<"$insp")"
     [ -z "$w" ] || { _REX_LOC_S="$s"; _REX_LOC_W="$w"; return 0; }
   done <<<"$(jq -r '(.sessions? // .)[]? | .session_id' <<<"$j")"
   return 1
@@ -849,6 +867,12 @@ _rex_listed_sessions() {
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -r '(.sessions? // .)[]? | .session_id' <<<"$j"
 }
+# 0 <session> is not in Rex's list now; anything else: it is listed, or Rex did not answer.
+_rex_session_unlisted() { # <session>
+  local j
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
+  jq -e --arg s "$1" '[(.sessions? // .)[]? | .session_id] | index($s) == null' <<<"$j" >/dev/null 2>&1
+}
 # THE STEWARD CLOSES A PRODUCT'S SESSION NO AGENT IS IN. Only a session a product
 # record names - one Celestial made for a product - is ever closed; every other Rex
 # session is left alone, whatever its windows, since the owner's sessions are not
@@ -875,7 +899,7 @@ _rex_sweep_sessions() {
   rows="$(_rex_receipt_rows)"
   for s in ${mine[@]+"${mine[@]}"}; do
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
-    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
+    jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
     _rex_session_idle "$s" "$insp" "$rows" || continue
     _rex_session_close "$s"
   done
@@ -900,7 +924,7 @@ _rex_receipt_rows() {
 _rex_session_idle() { # <session> <session inspect json> <receipt rows>
   local s="$1" insp="$2" rows="$3" p w b row name pid live rc
   local -a pairs=()
-  mapfile -t pairs < <(jq -r '.windows[] | .window_id as $w | .layers[].blocks[] | [$w, .block_id] | @tsv' <<<"$insp")
+  mapfile -t pairs < <(jq -r '(.windows // [])[] | .window_id as $w | .layers[].blocks[] | [$w, .block_id] | @tsv' <<<"$insp")
   for p in ${pairs[@]+"${pairs[@]}"}; do
     IFS=$'\t' read -r w b <<<"$p"
     row="$(awk -F'\t' -v b="$b" '$2 == b { print; exit }' <<<"$rows")"
@@ -924,7 +948,7 @@ _rex_session_close() { # <session>
   local s="$1" insp rows blocks name blk sess rec
   local -a files=()
   insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 0
-  blocks="$(jq -r '.windows[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
+  blocks="$(jq -r '(.windows // [])[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
   rows="$(_rex_receipt_rows)"
   while IFS=$'\t' read -r name blk sess _; do
     [ -n "$name" ] || continue
@@ -937,7 +961,7 @@ _rex_session_close() { # <session>
     exec {pfd}>"${rec%.json}.lock" && flock -n "$pfd" || exit 1
     [ "$(jq -r '.session_id // empty' "$rec" 2>/dev/null)" = "$s" ] || exit 1
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || exit 1
-    jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 || exit 1
+    jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 || exit 1
     _rex_session_idle "$s" "$insp" "$(_rex_receipt_rows)" || exit 1
     _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || exit 1
     _rex_product_settle_locked "$rec" "$s"
@@ -1003,8 +1027,8 @@ _rex_block_present() { # <session> <block>
     jq -e --arg s "$1" '(.sessions? // .) | type == "array" and ([.[]? | .session_id] | index($s) == null)' <<<"$j" >/dev/null 2>&1 && return 1
     return 2
   fi
-  jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
-  jq -e --arg b "$2" 'any(.windows[].layers[]?.blocks[]?; .block_id == $b)' <<<"$j" >/dev/null 2>&1 && return 0
+  jq -e '(.windows // []) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  jq -e --arg b "$2" 'any((.windows // [])[].layers[]?.blocks[]?; .block_id == $b)' <<<"$j" >/dev/null 2>&1 && return 0
   return 1
 }
 # A DEAD LAUNCH LEFT NOTHING RUNNING - the test a reviewer's reconcile rests
@@ -3296,7 +3320,7 @@ _regroup_plan_group() { # <workspace name> <product>
     rsess="$sess"; insp=""; _RG_W=""
     if _regroup_listed "$sess" "$_RG_LS"; then
       insp="$(_rex_cli --autostart=false session inspect "$sess" --json 2>/dev/null)" \
-        && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 \
+        && jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 \
         || { c_err "cel agent regroup: Rex did not show session $sess of $name - nothing changed"; return 1; }
       _regroup_window "$insp" "$blk"
     fi
@@ -3311,12 +3335,12 @@ _regroup_plan_group() { # <workspace name> <product>
       esac
       sess="$_REX_LOC_S"
       insp="$(_rex_cli --autostart=false session inspect "$sess" --json 2>/dev/null)" \
-        && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1 \
+        && jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 \
         || { c_err "cel agent regroup: Rex did not show session $sess of $name - nothing changed"; return 1; }
       _regroup_window "$insp" "$blk"
       [ -n "$_RG_W" ] || { c_err "cel agent regroup: $name's terminal is not in its session $sess - nothing changed"; return 1; }
     fi
-    nb="$(jq -r --arg w "$_RG_W" '[.windows[] | select(.window_id == $w) | .layers[]?.blocks[]?.block_id] | length' <<<"$insp")"
+    nb="$(jq -r --arg w "$_RG_W" '[(.windows // [])[] | select(.window_id == $w) | .layers[]?.blocks[]?.block_id] | length' <<<"$insp")"
     [ "$nb" = 1 ] || { c_warn "skipped $name: its window holds another block as well (an owner's pane), and a window move would carry it - move $name by hand, then run regroup again"; continue; }
     if [ "$sess" = "$S" ]; then
       # already in the product session: nothing to move, unless its receipt still names a gone session
@@ -3421,13 +3445,13 @@ _regroup_settle() { # <session>
   ls="$(_regroup_ls)" || return 0
   _regroup_listed "$O" "$ls" || return 0
   if insp="$(_rex_cli --autostart=false session inspect "$O" --json 2>/dev/null)" \
-     && jq -e '.windows | type == "array"' <<<"$insp" >/dev/null 2>&1; then
-    if jq -e '.windows | length == 0' <<<"$insp" >/dev/null 2>&1; then
+     && jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1; then
+    if jq -e '(.windows // []) | length == 0' <<<"$insp" >/dev/null 2>&1; then
       _rex_cli --autostart=false kill "$O" >/dev/null 2>&1 || { c_warn "left empty session $O: Rex refused to close it"; return 0; }
       _rex_product_settle "$O"
       c_ok "closed session $O, which no window was left in"
     else
-      c_ok "kept session $O: it still holds $(jq '.windows | length' <<<"$insp") window(s) that are not moved agents' (an owner's, or a finished agent's)"
+      c_ok "kept session $O: it still holds $(jq '(.windows // []) | length' <<<"$insp") window(s) that are not moved agents' (an owner's, or a finished agent's)"
     fi
   else
     c_warn "kept session $O: Rex did not say what it holds"

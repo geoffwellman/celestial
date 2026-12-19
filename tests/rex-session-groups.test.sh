@@ -573,6 +573,68 @@ test_rex_reviewer_joins_the_product_session_with_no_live_orchestrator() {
   _sg_down
 }
 
+# A PRODUCT AGENT JOINS ITS ORCHESTRATOR'S SESSION WHEN NO RECORD NAMES ONE. The
+# orchestrator sits in the session cel made for it before product sessions, named
+# <product>-orch, its window labelled for its pane. A lead or a reviewer for the
+# product, with no product record, opens its window in that session, named for the
+# agent, and opens no session of its own. Another product's <name>-orch session is
+# not joined.
+test_rex_product_agent_joins_the_orchestrators_session_named_for_the_agent() {
+  local who agent S
+  for who in lead reviewer; do
+    _sg_setup
+    ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+      || { echo "$who: fixture: the orchestrator did not start"; _sg_down; return 1; }
+    ( env_role=solo wsdir="$WS" _rex_launch gadget-orch omp "$WS/repos/widget" "gadget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+      || { echo "$who: fixture: another product's orchestrator did not start"; _sg_down; return 1; }
+    S="$(_sg_field widget-orch .rex_session)"
+    if [ "$who" = lead ]; then
+      agent=widget-lead
+      ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) >/dev/null 2>&1 \
+        || { echo 'the lead was refused'; _sg_down; return 1; }
+    else
+      agent=widget-pr-7-review
+      _sg_reviewer >/dev/null || { echo 'the reviewer was refused'; _sg_down; return 1; }
+    fi
+    assert_eq "$(_sg_field "$agent" .rex_session)" "$S" || { echo "$who joined another session"; _sg_down; return 1; }
+    assert_eq "$(_sg_field "$agent" '[.rex_scope, .rex_host, .product] | @tsv')" "$(printf 'window\twidget-orch\twidget')" \
+      || { echo "$who: $(_sg_field "$agent" '[.rex_scope, .rex_host, .product] | @tsv')"; _sg_down; return 1; }
+    assert_eq "$(_sg_windows "$S" | sort)" "$(printf 'widget solo\n%s\n' "$agent" | sort)" \
+      || { echo "$who: windows $(_sg_windows "$S" | tr '\n' ' ')"; _sg_down; return 1; }
+    assert_eq "$(_sg_sessions)" 2 || { echo "$who opened a session of its own"; _sg_down; return 1; }
+    _sg_down
+  done
+}
+
+# WITH NO RECORD, A PRODUCT AGENT IS REFUSED WHILE REX DOES NOT SAY WHETHER ITS
+# ORCHESTRATOR'S SESSION IS THERE: nothing opens, and the retry once Rex answers
+# joins that session.
+test_rex_product_agent_without_a_record_is_refused_while_rex_is_silent() {
+  _sg_setup
+  local S out rc=0
+  ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+    || { _sg_down; return 1; }
+  S="$(_sg_field widget-orch .rex_session)"
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[ -e "$RT/rex-silent" ] && [ "\$1" = ls ] && exit 1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  : > "$RT/rex-silent"
+  out="$( ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) 2>&1 )" && rc=0 || rc=$?
+  [ "$rc" != 0 ] || { echo 'launched while Rex was silent'; _sg_down; return 1; }
+  assert_contains "$out" 'Nothing was opened' || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { echo 'a session was opened while Rex was silent'; _sg_down; return 1; }
+  rm -f "$RT/rex-silent"
+  ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) >/dev/null 2>&1 \
+    || { echo 'the retry once Rex answered was refused'; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-lead .rex_session)" "$S" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  _sg_down
+}
+
 # An agent still in a session of its own (a receipt from before product
 # sessions) keeps it: a restart whose terminal is still there splits beside that
 # terminal in its own session, and no product session is recorded for it.
@@ -595,8 +657,8 @@ test_rex_restart_of_an_agent_still_in_its_own_session_restarts_in_that_session()
   _sg_down
 }
 
-# A relaunch whose previous terminal is gone opens in the product session, not
-# in the session it had.
+# A relaunch whose previous terminal is gone opens in its product's session. For an
+# orchestrator that session is the one it had, named for it, and the relaunch joins it.
 test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
   _sg_setup
   ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
@@ -608,10 +670,10 @@ test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
       _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo") 2>&1 )" \
     || { echo "$out"; _sg_down; return 1; }
   host="$(_sg_field widget-orch .rex_session)"
-  [ "$host" != "$own" ] || { echo 'it went back into the session it had'; _sg_down; return 1; }
+  [ "$host" = "$own" ] || { echo 'it did not join the orchestrator session it had'; _sg_down; return 1; }
   assert_eq "$(_sg_field widget-orch '[.rex_scope, .product] | @tsv')" "$(printf 'window\twidget')" || { _sg_down; return 1; }
   assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
-  assert_eq "$(rex_product_session_ids)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { echo 'a second session was opened'; _sg_down; return 1; }
   _sg_down
 }
 
