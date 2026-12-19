@@ -57,6 +57,19 @@ waited the whole time and did nothing (exit 75: a run by hand held the
 claim) skipped its slot - no failure, and the count stays as it was. `cel
 doctor` fails a gc timer whose last run is three intervals old.
 
+**The risk checkpoint's labels run on a timer of their own** (`cel-steward-labels.timer`,
+installed, upgraded and removed with gc's): `cel steward --step checkpoint_labels --wait`
+every `CEL_STEWARD_CHECKPOINT_LABELS_SECS` (default 3600), two minutes after gc's own timer
+(six minutes after boot). The labelling step reads the forge and can take up to its
+120-second budget; in the tick it held every later step for that long. While that timer is
+active a tick passes the step by (`steward step checkpoint_labels skipped
+(cel-steward-labels.timer runs it)`); without it the tick runs the step itself, as before.
+The two timers' runs and the tick never overlap: they share gc's claim and its waits.
+Three failed labelling runs in a row file one notice to root, on their own count
+(`cel-steward-labels-failed.service`); a run that waited out the claim (exit 75) is no
+failure. The labels' interval is fixed when the timer is installed or upgraded: changing
+`CEL_STEWARD_CHECKPOINT_LABELS_SECS` takes effect after `cel steward --install`.
+
 **Box units run the installed cel.** The steward's, dashboard's, pages',
 decide bridge's and disk timers' user units name a cel by path and outlive
 the checkout that wrote them, so only the installed plane writes them: the

@@ -152,20 +152,21 @@ test_steward_service_counts_failures_and_clears_them_on_success() {
   _st_teardown
 }
 
-# Runs cel-steward-gc.service from its unit text as systemd would, the run
-# ending with <status>: one that is no success (0, or what SuccessExitStatus
-# names) starts its OnFailure unit (`cel steward failed <counter> gc`), and
-# ExecStopPost runs either way, EXIT_STATUS set.
-_st_gc_run() { # <unit text> <exit status>
-  local u="$1" s="$2" post failed
-  failed="$(steward_gc_failed_unit | sed -n "s/.* steward failed \([^']*\)'.*/\1/p")"
-  # shellcheck disable=SC2086 # its counter file and its `gc`
+# Runs a timer's service from its unit text as systemd would, the run ending
+# with <status>: one that is no success (0, or what SuccessExitStatus names)
+# starts its OnFailure unit (the failed unit's `cel steward failed <counter>
+# <name>`), and ExecStopPost runs either way, EXIT_STATUS set.
+_st_timer_run() { # <service unit text> <failed unit text> <exit status>
+  local u="$1" f="$2" s="$3" post failed
+  failed="$(sed -n "s/.* steward failed \([^']*\)'.*/\1/p" <<<"$f")"
+  # shellcheck disable=SC2086 # its counter file and its name
   [[ " 0 $(sed -n 's/^SuccessExitStatus=//p' <<<"$u") " == *" $s "* ]] \
     || cmd_steward_failed ${failed//%S/$T/state}
   post="$(sed -n 's/^ExecStopPost=-//p' <<<"$u")"
   post="${post//%S/$T/state}"; post="${post//\$\$/\$}"
   [ -z "$post" ] || ( export EXIT_STATUS="$s"; eval "$post" )
 }
+_st_gc_run() { _st_timer_run "$1" "$(steward_gc_failed_unit)" "$2"; } # <gc service unit text> <exit status>
 
 # A GC RUN THAT ONLY WAITED OUT THE CLAIM SKIPPED ITS SLOT (exit 75): it files
 # no notice and leaves the count as it was; three real failures in a row
@@ -250,6 +251,9 @@ test_upgrade_writes_gc_units_beside_a_tick_that_has_none() {
   CEL_INSTALLED_ROOT="$T/plane" steward_timer_upgrade >/dev/null || rc=$?
   assert_eq "$rc" 2 || { _st_teardown; return 1; }
   [ ! -e "$d/cel-steward-gc.timer" ] || { echo "a worktree checkout wrote gc's timer"; _st_teardown; return 1; }
+  # the labels' units are current already: this test pins gc's upgrade alone (the labels' own upgrade is its test)
+  steward_labels_service_unit > "$d/cel-steward-labels.service"; steward_labels_failed_unit > "$d/cel-steward-labels-failed.service"
+  steward_labels_timer_unit 3600 > "$d/cel-steward-labels.timer"
   out="$(steward_timer_upgrade)" || { echo "upgrade failed: $out"; _st_teardown; return 1; }
   assert_eq "$out" "wrote $d/cel-steward-gc.service, $d/cel-steward-gc.timer and $d/cel-steward-gc-failed.service so gc runs on its own timer, between ticks" \
     || { _st_teardown; return 1; }
@@ -284,6 +288,78 @@ test_doctor_judges_gc_timer_by_its_last_run() {
   printf 'LastTriggerUSec=Sat 2026-10-03 08:58:00 UTC\nNextElapseUSecMonotonic=1d 2h\n' > "$ST_SHOW"
   assert_eq "$(TZ=UTC steward_timer_health gc)" "steward gc last run 2m ago, timer armed" || { _st_teardown; return 1; }
   assert_contains "$(cat "$ST_LOG")" "--user show cel-steward-gc.timer" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# THE LABELS' OWN TIMER (cel-steward-labels.timer) IS INSTALLED, STARTED AND
+# REMOVED WITH THE TICK'S: it runs the risk checkpoint's labels every
+# CEL_STEWARD_CHECKPOINT_LABELS_SECS (default 3600), between the ticks.
+test_install_writes_labels_timer_units_beside_the_tick_and_remove_takes_them() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" out rc=0 u
+  export XDG_DATA_HOME="$T/data"; rt_fixture_install || { _st_teardown; return 1; }
+  out="$("$CEL_ROOT/bin/cel" steward --install 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  for u in cel-steward-labels.service cel-steward-labels.timer cel-steward-labels-failed.service; do
+    [ -e "$d/$u" ] || { echo "no $u: $out"; _st_teardown; return 1; }
+  done
+  assert_eq "$(cat "$d/cel-steward-labels.timer")" "$(steward_labels_timer_unit 3600)" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward-labels.service")" "$(steward_labels_service_unit)" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$d/cel-steward-labels.service")" "exec \"$CEL_ROOT/bin/cel\" steward --step checkpoint_labels --wait'" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user enable --now cel-steward-labels.timer" || { _st_teardown; return 1; }
+  assert_contains "$out" "labels timer installed - every 3600s, between ticks" || { _st_teardown; return 1; }
+  : > "$ST_LOG"
+  rc=0; out="$("$CEL_ROOT/bin/cel" steward --install --remove 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  assert_eq "$(ls -A "$d")" "" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user disable --now cel-steward-labels.timer" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A TICK'S UNITS AND GC'S, CURRENT, GET THE LABELS' TIMER FROM `cel update`
+# (doctor runs this): written at the labels interval, the manager reloaded,
+# the timer enabled and restarted; run again, nothing is written. A labels
+# timer at another interval is brought back to it.
+test_upgrade_writes_labels_timer_units_beside_a_tick_that_has_none() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" out
+  steward_timer_unit 10 > "$d/cel-steward.timer"
+  steward_service_unit > "$d/cel-steward.service"; steward_failed_unit > "$d/cel-steward-failed.service"
+  steward_gc_timer_unit 10 > "$d/cel-steward-gc.timer"
+  steward_gc_service_unit > "$d/cel-steward-gc.service"; steward_gc_failed_unit > "$d/cel-steward-gc-failed.service"
+  out="$(steward_timer_upgrade)" || { echo "upgrade failed: $out"; _st_teardown; return 1; }
+  assert_eq "$out" "wrote $d/cel-steward-labels.service, $d/cel-steward-labels.timer and $d/cel-steward-labels-failed.service so the risk checkpoint's labels run on their own timer, between ticks" \
+    || { _st_teardown; return 1; }
+  assert_eq "$(steward_labels_timer_secs "$d/cel-steward-labels.timer")" 3600 || { _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG")" "$(printf -- '--user daemon-reload\n--user enable cel-steward-labels.timer\n--user restart cel-steward-labels.timer')" \
+    || { _st_teardown; return 1; }
+  : > "$ST_LOG"
+  assert_eq "$(steward_timer_upgrade)" "" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG")" "" || { _st_teardown; return 1; }
+  steward_labels_timer_unit 900 > "$d/cel-steward-labels.timer"
+  assert_contains "$(steward_timer_upgrade)" "rewrote $d/cel-steward-labels.service" || { _st_teardown; return 1; }
+  assert_eq "$(steward_labels_timer_secs "$d/cel-steward-labels.timer")" 3600 || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A LABELS RUN THAT ONLY WAITED OUT THE CLAIM (exit 75) IS NO FAILURE, as gc's
+# is: three real failures in a row file one notice, and a run that succeeds
+# clears the count. It waits longer than a tick may run, and its wait fits its
+# own timeout.
+test_labels_timer_service_counts_real_failures_not_a_skipped_slot() {
+  _st_setup
+  local u f w; u="$(steward_labels_service_unit)"; f="$(steward_labels_failed_unit)"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  _st_timer_run "$u" "$f" 1; _st_timer_run "$u" "$f" 75; _st_timer_run "$u" "$f" 75; _st_timer_run "$u" "$f" 1
+  [ ! -e "$T/notices" ] || { echo "a skipped slot counted as a failure:"; cat "$T/notices"; _st_teardown; return 1; }
+  _st_timer_run "$u" "$f" 1
+  assert_eq "$(wc -l < "$T/notices" | tr -d ' ')" 1 || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-labels-failing|steward: its last 3 checkpoint labelling runs failed in a row" || { _st_teardown; return 1; }
+  _st_timer_run "$u" "$f" 0
+  [ ! -e "$T/state/cel/steward-labels-failures" ] || { echo "a run that succeeded left the count"; _st_teardown; return 1; }
+  w="$(sed -n 's/^Environment=CEL_STEWARD_CLAIM_WAIT=//p' <<<"$u")"
+  [ "${w:-0}" -gt "$(steward_service_unit | sed -n 's/^TimeoutStartSec=//p')" ] || { echo "labels wait ${w:-300} s, less than a tick may run"; _st_teardown; return 1; }
+  [ "$(sed -n 's/^TimeoutStartSec=//p' <<<"$u")" -gt "$w" ] || { echo "labels' wait does not fit its own timeout"; _st_teardown; return 1; }
   _st_teardown
 }
 

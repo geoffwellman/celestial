@@ -198,18 +198,29 @@ days: matches (from your answers and from outcomes), cautious misses, unsafe
 misses, ask/block mix-ups, risky PRs caught and correct blocks. A call made
 before the last reset is marked so: the gate no longer counts it.
 
-The steward's labelling step runs every hour
-(`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600). It has a time budget for
-all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds). Its
+The steward's labelling step runs every hour (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default
+3600), on its own timer while one is installed (`cel-steward-labels.timer`, see
+[background services](background-services.md)). It has a time budget for
+all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 120 seconds). Its
 phases share that time fairly, each in turn, so one workspace or product cannot take
 another's share:
 
 - **Labelling** reads each workspace's outcomes in turn, each with its share of the
   labelling time (a third of the budget is kept back for the fill-in). A workspace
   whose forge never answers takes only its share, and the next workspace's outcomes
-  are still read in the same run. Each forge read and git call gets no more than the
-  time left; the first one that runs out of time ends that workspace's labelling, and
-  the next run starts with the calls tried longest ago. Within the time left, the
+  are still read in the same run. The calls are read in three groups. First, a call
+  with no outcome yet that was not tried within `CEL_CHECKPOINT_RETRY_SECS` (default
+  2 hours). Then a call with a known outcome that is not final, once its last try is
+  `CEL_CHECKPOINT_RECHECK_SECS` old (default 8 hours), since a revert or hot-fix only
+  needs checking now and then. Last, a call with no outcome that was tried within the
+  retry window. A call whose read keeps timing out is therefore tried again every
+  retry window, and it never holds back a due re-check in two runs in a row. Within
+  each group the least recently tried call goes first.
+  A read is started only with three
+  seconds left, so a try is never spent on a read that is cut off. Each forge read and
+  git call gets no more than the time left; the first one that runs out of time ends
+  that workspace's labelling, and the next run starts where this one stopped. The calls
+  of one PR share its forge and git reads within a run. Within the time left, the
   open questions whose text has moved are worked out again after the outcomes.
 - **Asks** run on the explanation budget. Each workspace gets its share of it, in
   turn, and within a workspace each product gets its fair share of what is left. The

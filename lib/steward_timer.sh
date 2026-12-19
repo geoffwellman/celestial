@@ -14,6 +14,8 @@ STEWARD_TIMER_UNIT="cel-steward"
 STEWARD_FAILED_UNIT="cel-steward-failed"
 STEWARD_GC_UNIT="cel-steward-gc"
 STEWARD_GC_FAILED_UNIT="cel-steward-gc-failed"
+STEWARD_LABELS_UNIT="cel-steward-labels"
+STEWARD_LABELS_FAILED_UNIT="cel-steward-labels-failed"
 
 # The tick's service. Three failed ticks in a row file one notice: each
 # failure starts cel-steward-failed.service (OnFailure), which counts it in
@@ -117,6 +119,71 @@ steward_gc_timer_active() {
   systemctl --user is-active --quiet "$STEWARD_GC_UNIT.timer" >/dev/null 2>&1
 }
 
+# THE RISK CHECKPOINT'S LABELS ON THEIR OWN TIMER, as gc's is: `--step checkpoint_labels --wait` runs under the
+# tick's claim, so no tick runs beside it. Every CEL_STEWARD_CHECKPOINT_LABELS_SECS (default 3600), two minutes after
+# gc's own timer. A tick passes the step by while this timer is active (cel-steward's Step::own_timer). Three failed
+# runs in a row file one notice.
+steward_labels_service_unit() {
+  printf '%s' "[Unit]
+Description=celestial steward - the risk checkpoint's labels, on their own timer, never at the same moment as a tick
+After=default.target
+OnFailure=$STEWARD_LABELS_FAILED_UNIT.service
+
+[Service]
+Type=oneshot
+Environment=CEL_STEWARD_CLAIM_WAIT=660
+ExecStart=/bin/bash -lc 'export PATH=\"\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH\"; exec \"$CEL_ROOT/bin/cel\" steward --step checkpoint_labels --wait'
+SuccessExitStatus=75
+ExecStopPost=-/bin/sh -c 'test \"\$\$EXIT_STATUS\" != 0 || exec rm -f %S/cel/steward-labels-failures'
+TimeoutStartSec=1500
+"
+}
+
+steward_labels_failed_unit() {
+  printf '%s' "[Unit]
+Description=celestial steward - count a failed checkpoint labelling run; three in a row file one notice to root
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -lc 'exec \"$CEL_ROOT/bin/cel\" steward failed %S/cel/steward-labels-failures labels'
+TimeoutStartSec=60
+"
+}
+
+steward_labels_timer_unit() { # <secs>
+  printf '%s' "[Unit]
+Description=run the celestial steward's risk-checkpoint labels every ${1}s, between its ticks
+
+[Timer]
+OnBootSec=6min
+OnActiveSec=5min
+OnUnitActiveSec=${1}s
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+"
+}
+
+# The labels' interval in seconds: CEL_STEWARD_CHECKPOINT_LABELS_SECS, default 3600 (anything but a positive whole number is the default).
+steward_labels_secs() {
+  local s="${CEL_STEWARD_CHECKPOINT_LABELS_SECS:-3600}"
+  case "$s" in ''|*[!0-9]*|0) s=3600 ;; esac
+  printf '%s' "$s"
+}
+
+steward_labels_timer_secs() { # <timer-file> -> seconds (empty when it has none)
+  sed -n 's/^OnUnitActiveSec=\([0-9][0-9]*\)s$/\1/p' "$1" 2>/dev/null | head -1
+}
+
+# Does the labels' timer run here - installed and active? As gc's: then a tick passes the step by.
+steward_labels_timer_active() {
+  local d; d="$(steward_timer_dir)" || return 1
+  [ -e "$d/$STEWARD_LABELS_UNIT.timer" ] && have systemctl || return 1
+  systemctl --user is-active --quiet "$STEWARD_LABELS_UNIT.timer" >/dev/null 2>&1
+}
+
 # The user unit directory. Under the suite only a fixture (CEL_SYSTEMD_DIR):
 # without one this fails, so no test reads or writes the box's own units -
 # a test that ran `env -i ... cel steward guard check` once found the real
@@ -184,12 +251,14 @@ steward_timer_interval() { # <timer-file> -> minutes (default 5)
 # would write would run that checkout. Under the suite only a fixture unit
 # directory is read or written.
 steward_timer_upgrade() {
-  local d f s fs g gs gfs files="" what="" old="" gold rearm=1 notice=1 tick=0 gc=0 gnew=0 mins verb line run
+  local d f s fs g gs gfs l ls lfs files="" what="" old="" gold lold rearm=1 notice=1 tick=0 gc=0 gnew=0 lab=0 lnew=0 fresh=1 mins secs verb line run
   d="$(steward_timer_dir)" || return 0
   f="$d/$STEWARD_TIMER_UNIT.timer"; s="$d/$STEWARD_TIMER_UNIT.service"
   fs="$d/$STEWARD_FAILED_UNIT.service"
   g="$d/$STEWARD_GC_UNIT.timer"; gs="$d/$STEWARD_GC_UNIT.service"
   gfs="$d/$STEWARD_GC_FAILED_UNIT.service"
+  l="$d/$STEWARD_LABELS_UNIT.timer"; ls="$d/$STEWARD_LABELS_UNIT.service"
+  lfs="$d/$STEWARD_LABELS_FAILED_UNIT.service"
   [ -e "$f" ] || return 0
   steward_timer_rearms "$f" || rearm=0
   [ ! -e "$s" ] || grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s" || notice=0
@@ -201,26 +270,41 @@ steward_timer_upgrade() {
   { [ "$gnew" = 0 ] && [ -z "$gold" ] && steward_timer_rearms "$g" \
     && grep -qx 'SuccessExitStatus=75' "$gs" \
     && [ "$(steward_timer_interval "$g")" = "$mins" ]; } || gc=1
-  [ "$tick" = 1 ] || [ "$gc" = 1 ] || return 0
+  secs="$(steward_labels_secs)"
+  [ -e "$l" ] && [ -e "$ls" ] && [ -e "$lfs" ] || lnew=1
+  lold="$(cel_unit_foreign_cels "$ls"; cel_unit_foreign_cels "$lfs")"; lold="${lold%%$'\n'*}"
+  { [ "$lnew" = 0 ] && [ -z "$lold" ] && steward_timer_rearms "$l" \
+    && grep -qx 'SuccessExitStatus=75' "$ls" \
+    && [ "$(steward_labels_timer_secs "$l")" = "$secs" ]; } || lab=1
+  [ "$tick" = 1 ] || [ "$gc" = 1 ] || [ "$lab" = 1 ] || return 0
   if ! cel_box_units_writable; then
     cel_box_units_refusal "the steward unit"
     return 2
   fi
   if [ "$rearm" = 0 ]; then
     steward_timer_unit "$mins" > "$f"
-    files="$f"; what="so it rearms after a manager restart"
+    files="$f"; what="so it rearms after a manager restart"; fresh=0
   fi
   if [ "$notice" = 0 ] || [ -n "$old" ]; then
     if [ -e "$s" ]; then steward_service_unit > "$s"; files="${files:+$files and }$s"
     else files="${files:+$files and }$fs"; fi
     steward_failed_unit > "$fs"
     [ "$notice" = 1 ] || what="${what:+$what, and }so three failed ticks in a row file a notice"
+    fresh=0
   fi
   if [ "$gc" = 1 ]; then
     steward_gc_service_unit > "$gs"; steward_gc_failed_unit > "$gfs"; steward_gc_timer_unit "$mins" > "$g"
     files="${files:+$files and }$gs, $g and $gfs"
     [ "$gnew" = 0 ] || what="${what:+$what, and }so gc runs on its own timer, between ticks"
+    [ "$gnew" = 1 ] || fresh=0
     old="${old:-$gold}"
+  fi
+  if [ "$lab" = 1 ]; then
+    steward_labels_service_unit > "$ls"; steward_labels_failed_unit > "$lfs"; steward_labels_timer_unit "$secs" > "$l"
+    files="${files:+$files and }$ls, $l and $lfs"
+    [ "$lnew" = 0 ] || what="${what:+$what, and }so the risk checkpoint's labels run on their own timer, between ticks"
+    [ "$lnew" = 1 ] || fresh=0
+    old="${old:-$lold}"
   fi
   if have systemctl; then
     # A failed reload leaves the manager on the old unit, and a recent tick
@@ -230,6 +314,7 @@ steward_timer_upgrade() {
     local cmds=(daemon-reload) c
     [ "$tick" = 0 ] || cmds+=("restart $STEWARD_TIMER_UNIT.timer")
     [ "$gc" = 0 ] || cmds+=("enable $STEWARD_GC_UNIT.timer" "restart $STEWARD_GC_UNIT.timer")
+    [ "$lab" = 0 ] || cmds+=("enable $STEWARD_LABELS_UNIT.timer" "restart $STEWARD_LABELS_UNIT.timer")
     for c in "${cmds[@]}"; do
       # shellcheck disable=SC2086 # a verb and its unit
       if ! systemctl --user $c >/dev/null 2>&1; then
@@ -239,7 +324,7 @@ steward_timer_upgrade() {
       fi
     done
   fi
-  verb=rewrote; [ "$tick" = 1 ] || [ "$gnew" = 0 ] || verb=wrote
+  verb=rewrote; [ "$fresh" = 0 ] || verb=wrote
   line="$verb $files${what:+ $what}"
   [ -z "$old" ] || line="$line - the steward ran $old; now the installed cel"
   printf '%s' "$line"
@@ -292,16 +377,16 @@ _steward_timer_resolve() { # <key> <message>
   "$CEL_ROOT/bin/cel" inbox send root "cleared: $2" --from steward --workspace "$ws" --kind status >/dev/null 2>&1 || true
 }
 
-# `cel steward failed <counter-file> [gc]` (internal, cel-steward-failed.service;
-# with gc, cel-steward-gc-failed.service): one more failed tick (or gc run);
-# the third in a row files one notice. The count is cleared by the next one
-# that succeeds (the service's ExecStartPost). Ticks refused because the
-# runtime is not the checkout's are named by the refused ticks themselves,
-# with the reason (lib/rt.sh rt_skew_note): while that skew is recorded, this
+# `cel steward failed <counter-file> [gc|labels]` (internal, cel-steward-failed.service;
+# with gc, cel-steward-gc-failed.service; with labels, cel-steward-labels-failed.service):
+# one more failed tick (or gc or labels run); the third in a row files one notice. The
+# count is cleared by the next one that succeeds (the service's ExecStartPost). Ticks
+# refused because the runtime is not the checkout's are named by the refused ticks
+# themselves, with the reason (lib/rt.sh rt_skew_note): while that skew is recorded, this
 # notice, which could not say why, is not filed.
-cmd_steward_failed() { # <counter-file> [gc]
-  [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = gc ]; }; } \
-    || die "usage: cel steward failed <counter-file> [gc] (internal: $STEWARD_FAILED_UNIT.service, $STEWARD_GC_FAILED_UNIT.service)"
+cmd_steward_failed() { # <counter-file> [gc|labels]
+  [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 2 ] && { [ "$2" = gc ] || [ "$2" = labels ]; }; }; } \
+    || die "usage: cel steward failed <counter-file> [gc|labels] (internal: $STEWARD_FAILED_UNIT.service, $STEWARD_GC_FAILED_UNIT.service, $STEWARD_LABELS_FAILED_UNIT.service)"
   local f="$1" n
   mkdir -p "${f%/*}" || return 1
   n="$(cat "$f" 2>/dev/null || true)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
@@ -314,6 +399,11 @@ cmd_steward_failed() { # <counter-file> [gc]
   if [ "${2:-}" = gc ]; then
     _steward_timer_notice steward-gc-failing \
       "steward: its last 3 gc runs failed in a row - read journalctl --user -u $STEWARD_GC_UNIT. The next gc run that succeeds clears the count."
+    return 0
+  fi
+  if [ "${2:-}" = labels ]; then
+    _steward_timer_notice steward-labels-failing \
+      "steward: its last 3 checkpoint labelling runs failed in a row - read journalctl --user -u $STEWARD_LABELS_UNIT. The next run that succeeds clears the count."
     return 0
   fi
   _steward_timer_notice steward-tick-failing \

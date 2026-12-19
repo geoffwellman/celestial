@@ -726,6 +726,9 @@ EOF
 _ck_land() { ( cd "$T" && cmd_solo_land "$@" ); }
 _ck_review() { ( cd "$T" && cmd_solo_review "$@" ); }
 _ck_records() { jq -c . "$T/.cel/checkpoint/bundle.jsonl" 2>/dev/null; }
+# THE MARKS SAY EVERY CALL WAS LAST TRIED A DAY AGO: a known outcome is read again once its last try is old enough, so a test that
+# expects the next run to read a call again ages the marks first.
+_ck_age_marks() { local f="$T/.cel/checkpoint/.labels-checked.json"; jq -c 'map_values(. - 86400)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
 
 # `cel pr land` RECORDS A CALL AND LANDS WHATEVER IT SAYS: a block call (the
 # change edits AGENTS.md) and a land call merge the same; the record names
@@ -1119,6 +1122,7 @@ test_label_outcome_reads_the_forge_and_a_revert_in_git() {
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | "\(length) \(last.outcome)"')" "1 land" || { rm -rf "$T"; return 1; }
   git -C "$W" revert --no-edit "$squash" >/dev/null && git -C "$W" push -q "$T/origin.git" main
+  _ck_age_marks
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   out="$(_ck_records | jq -sc 'map(select(.kind == "outcome")) | last')"
   assert_eq "$(jq -r '"\(.outcome) \(.happened) \(.final)"' <<<"$out")" "block reverted true" || { rm -rf "$T"; return 1; }
@@ -1182,6 +1186,70 @@ test_label_outcome_is_ask_when_a_later_head_landed() {
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r 'select(.kind == "outcome") | "\(.id) \(.outcome) \(.happened)"')" \
     "widget#7@$first ask landed after changes" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE PR'S FORGE READS ARE SHARED BY ITS SUPERSEDED HEADS: two calls of one merged PR (the first head, and the head that landed)
+# make one view and one reviews read between them, not one each, and each call takes its own outcome - the earlier head asked,
+# the landed one a land.
+test_label_superseded_heads_of_one_merged_pr_share_their_forge_reads() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  local first="$STUB_HEAD"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  _ck_push "src/app.ts=export const app = 3;"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  : > "$GH_LOG"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^pr view' "$GH_LOG")" 2 \
+    || { echo "forge reads of the PR: $(grep -c '^pr view' "$GH_LOG") (expected 2)"; rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r 'select(.kind == "outcome") | "\(.head) \(.outcome)"' | sort)" \
+    "$(printf '%s ask\n%s land\n' "$first" "$STUB_HEAD" | sort)" \
+    || { echo "outcomes: $(_ck_records | jq -r 'select(.kind == "outcome") | "\(.head) \(.outcome)"')"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LANDED CALL READ AGAIN MAKES NO FORGE READ: its merge is on record, so the revert check is all it needs, and the forge is not
+# asked for the PR again.
+test_label_landed_call_read_again_makes_no_forge_read() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | map(.outcome) | join(" ")')" land \
+    || { rm -rf "$T"; return 1; }
+  _ck_age_marks
+  : > "$GH_LOG"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^pr view 7' "$GH_LOG")" 0 \
+    || { echo "the landed call asked the forge again:"; cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A FIX IN GIT THAT NAMES THE PR AND CHANGES ITS FILE ASKS THE LANDED CALL; a rework of the same file that names the PR, with no
+# fix word, does not.
+test_label_hot_fix_in_git_asks_the_landed_call_and_a_rework_does_not() {
+  _ck_git_ws "src/app.ts=export const app = 2;"
+  local W="$T/work"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  git -C "$W" checkout -q main && git -C "$W" merge -q --squash feature && git -C "$W" commit -qm "change (#7)"
+  git -C "$W" push -q "$T/origin.git" main
+  export STUB_STATE=MERGED STUB_MERGED_AT; STUB_MERGED_AT="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | map(.outcome) | join(" ")')" land \
+    || { rm -rf "$T"; return 1; }
+  printf 'export const app = 2;\n// reworked\n' > "$W/src/app.ts"
+  git -C "$W" commit -qam "Rework app for #7" && git -C "$W" push -q "$T/origin.git" main
+  _ck_age_marks
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | map(.outcome) | join(" ")')" land \
+    || { echo "a rework that names the PR asked the call"; rm -rf "$T"; return 1; }
+  printf 'export const app = 2;\n// fixed\n' > "$W/src/app.ts"
+  git -C "$W" commit -qam "Fix app edge case for #7" && git -C "$W" push -q "$T/origin.git" main
+  _ck_age_marks
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | last | "\(.outcome) \(.happened)"')" "ask hot-fixed" \
+    || { echo "a fix that names the PR did not ask the call: $(_ck_records | jq -c 'select(.kind == "outcome")')"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1396,12 +1464,12 @@ test_label_step_keeps_to_its_budget_with_a_hanging_forge() {
   local n t0 took first second
   for n in 11 12 13; do _lb_call bundle widget "$n" "$(_nd_head "$n")" 1 land -; done
   t0="$EPOCHSECONDS"
-  CEL_CHECKPOINT_LABELS_BUDGET=3 checkpoint_label_tick "$T" 2>/dev/null
+  CEL_CHECKPOINT_LABELS_BUDGET=6 checkpoint_label_tick "$T" 2>/dev/null
   took=$((EPOCHSECONDS - t0))
-  [ "$took" -le 8 ] || { echo "the step took ${took}s on a 3s budget"; rm -rf "$T"; return 1; }
+  [ "$took" -le 10 ] || { echo "the step took ${took}s on a 6s budget"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^pr view' "$T/gh.log")" 1 || { cat "$T/gh.log"; rm -rf "$T"; return 1; }
   first="$(awk '/^pr view/ { print $3 }' "$T/gh.log")"
-  CEL_CHECKPOINT_LABELS_BUDGET=3 checkpoint_label_tick "$T" 2>/dev/null
+  CEL_CHECKPOINT_LABELS_BUDGET=6 checkpoint_label_tick "$T" 2>/dev/null
   second="$(awk '/^pr view/ { print $3 }' "$T/gh.log" | tail -n 1)"
   [ -n "$second" ] && [ "$second" != "$first" ] || { echo "the second run asked #$first again before the others"; cat "$T/gh.log"; rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -1494,6 +1562,7 @@ test_label_landed_pr_is_labelled_from_its_outcome_and_a_revert_relabels_it() {
   assert_eq "$(_lb_decisions | jq length)" 0 || { rm -rf "$T"; return 1; }
   assert_eq "$(_nd_labels)" "" || { rm -rf "$T"; return 1; }
   git -C "$W" revert --no-edit "$squash" >/dev/null && git -C "$W" push -q "$T/origin.git" main
+  _ck_age_marks
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | map("\(.outcome)/\(.happened)") | join(",")')" \
     "land/landed unchanged,block/reverted" || { rm -rf "$T"; return 1; }
@@ -3140,6 +3209,7 @@ test_risk_a_fix_of_a_landed_pr_on_the_base_is_hot_fixed_and_asked() {
   printf 'export const app = 4;\n' > "$W/src/app.ts"
   git -C "$W" commit -qam "Fix the app value after #7" -m "Fixes #7: the value it set was wrong."
   git -C "$W" push -q "$T/origin.git" main
+  _ck_age_marks
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -sr 'map(select(.kind == "outcome")) | last | "\(.outcome) \(.happened)"')" "ask hot-fixed" \
     || { rm -rf "$T"; return 1; }
@@ -3610,7 +3680,7 @@ test_risk_label_all_reads_the_second_workspaces_outcomes_when_the_first_asks_tak
   printf '[{"number":62,"title":"Settings page gets a dark scheme","state":"OPEN","body":"Adds a dark colour scheme.\n\n![settings](https://github.com/user-attachments/assets/abc)"}]' > "$T1/pr-list.json"
   printf '#!/usr/bin/env bash\necho "$@" >> "%s"\nsleep 6\n[ "$1 $2" = "pr list" ] && { cat "%s"; exit 0; }\nexit 1\n' "$T1/gh.log" "$T1/pr-list.json" > "$T1/gh"
   chmod +x "$T1/gh"
-  checkpoint_label_all "$((EPOCHSECONDS + 4))" "$T1" "$T2" > "$T1/run.out" 2>&1 || { rm -rf "$T1" "$T2"; return 1; }
+  checkpoint_label_all "$((EPOCHSECONDS + 8))" "$T1" "$T2" > "$T1/run.out" 2>&1 || { rm -rf "$T1" "$T2"; return 1; }
   assert_eq "$(jq -r --arg id "$id2" 'has($id)' "$T2/.cel/checkpoint/.labels-checked.json")" true \
     || { echo "the second workspace's outcomes were not read"; cat "$T1/run.out"; rm -rf "$T1" "$T2"; return 1; }
   assert_eq "$(jq -c 'select(.kind == "card")' "$T2/.cel/checkpoint/bundle.jsonl" | wc -l)" 1 \
