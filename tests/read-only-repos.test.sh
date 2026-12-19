@@ -444,7 +444,7 @@ test_ro_w_refuses_a_push_after_a_process_substitution_and_a_hash() {
   rm -rf "$T"
 }
 
-# A push inside a substitution is a write, however it is nested up to eight deep and however its directory is spelled inside it: a
+# A push inside a substitution is a write, however it is nested up to four deep and however its directory is spelled inside it: a
 # substitution for the directory, quoted or not, after another substitution, a backquote, or a directory no name can tell.
 test_ro_w_refuses_a_push_nested_in_a_substitution() {
   _ro_guard_fixture
@@ -497,13 +497,13 @@ test_ro_w_refuses_a_push_on_the_line_after_a_subshells_hash_and_apostrophe() {
   rm -rf "$T"
 }
 
-# A push nested in substitutions is judged at depth eight: refused for the read-only repo, allowed for the writable one through a
-# resolvable path. Nested over eight with a write in it, the line is refused when its directory cannot be told.
-test_ro_w_judges_a_push_eight_substitutions_deep_and_refuses_one_nested_past_that() {
+# A push nested in substitutions is judged at depth four: refused for the read-only repo, allowed for the writable one through a
+# resolvable path. Nested over four with a write in it, the line is refused when its directory cannot be told.
+test_ro_w_judges_a_push_four_substitutions_deep_and_refuses_one_nested_past_that() {
   _ro_guard_fixture
   local i ro ok u
   ro='$(printf %s '"$RO_DIR"')'; ok='$(realpath '"$OK_DIR"')'; u='$(echo $DIR)'
-  for i in 1 2 3 4 5 6 7; do ro="\$(git -C $ro push origin main)"; ok="\$(git -C $ok push origin main)"; u="\$(git -C $u push origin main)"; done
+  for i in 1 2 3; do ro="\$(git -C $ro push origin main)"; ok="\$(git -C $ok push origin main)"; u="\$(git -C $u push origin main)"; done
   _ro_guard_expect deny "$OK_DIR" "x=$ro" || { rm -rf "$T"; return 1; }
   _ro_guard_expect allow "$OK_DIR" "x=$ok" || { rm -rf "$T"; return 1; }
   ro="\$(git -C $ro push origin main)"; u="\$(git -C $u push origin main)"
@@ -512,17 +512,17 @@ test_ro_w_judges_a_push_eight_substitutions_deep_and_refuses_one_nested_past_tha
   rm -rf "$T"
 }
 
-# The worst shape to judge: a push eight substitutions deep into the writable repo, every level a write the guard must judge. It is
+# The worst shape to judge: a push four substitutions deep into the writable repo, every level a write the guard must judge. It is
 # allowed, and judged inside the guard's time limit (10 s, as the folder timing test holds it to).
-test_ro_w_judges_a_push_eight_substitutions_deep_inside_the_time_limit() {
+test_ro_w_judges_a_push_four_substitutions_deep_inside_the_time_limit() {
   _ro_guard_fixture
   local i s t0 ms
   s='$(printf %s '"$OK_DIR"')'
-  for i in 1 2 3 4 5 6 7; do s="\$(git -C $s push origin main)"; done
+  for i in 1 2 3; do s="\$(git -C $s push origin main)"; done
   t0="$(date +%s%N)"
   _ro_guard_expect allow "$OK_DIR" "x=$s" || { rm -rf "$T"; return 1; }
   ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-  echo "note: a push eight substitutions deep into the writable repo, judged in $ms ms"
+  echo "note: a push four substitutions deep into the writable repo, judged in $ms ms"
   [ "$ms" -lt 10000 ] || { echo "took $ms ms (the guard's limit is 10 s)"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

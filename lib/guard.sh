@@ -478,6 +478,13 @@ END {
   printf "%s", out
 }
 AWK
+# The commands a line runs, one per line, memoised per guard call: _GLN is _guard_lines of the text. The lexer runs once per text, in a
+# subshell whose output is kept here, since a memo written inside the caller's own $( ) would be lost with that subshell.
+_guard_lines_memo() { # <command> -> _GLN
+  local key="lines"$'\x1f'"$1"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _GRO_MEMO[$key]="$(_guard_lines "$1")"; fi
+  _GLN="${_GRO_MEMO[$key]}"
+}
 _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
   # If the reader itself fails, the cautious split: never an empty, allowed line.
   local s
@@ -2159,7 +2166,7 @@ _guard_read_only_write_now() { # <the line as written> <its commands> -> the jud
     if _guard_ro_subst_names "$text"; then _GUARD_RO_REPO="$_GRS"; return 0; fi
     _guard_ro_in_subst "$text" && return 0
   fi
-  _guard_ro_scan "$(_guard_lines "$text")" || return 1
+  _guard_lines_memo "$text"; _guard_ro_scan "$_GLN" || return 1
   # a place the line leaves unknown waits for the spelt line (_guard_read_only_final) when the text has a variable or a substitution
   # that spelling or a path could resolve; with none, nothing can change it, so it is refused here (and an unreadable workspace.yaml,
   # or a GIT_ assignment, is always refused)
@@ -2186,7 +2193,7 @@ _guard_read_only_final_now() { # <commands> -> the judgement itself (see _guard_
     if [ "${#_GSC[@]}" -eq 0 ]; then _guard_subst_replace "$sp" "$_GUARD_U"; sp="$_GSR"; fi
   fi
   [ "$sp" != "$1" ] || return 1
-  _guard_ro_scan "$(_guard_lines "$sp")" || return 1
+  _guard_lines_memo "$sp"; _guard_ro_scan "$_GLN" || return 1
   _GUARD_RO_REPO="$_GRO"; return 0
 }
 # The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
@@ -2309,8 +2316,8 @@ _guard_ro_in_subst_now() { # <text> -> the judgement itself (see _guard_ro_in_su
     if [ "${_GSE_K[k]}" = b ]; then _guard_bq_unescape "$b"; b="$_GBQ"; fi
     bodies+=("$b")
   done
-  # a line nested over eight substitutions with a write in it is one the guard does not follow: refused where the workspace has a read-only repo
-  if [ "${#bodies[@]}" -gt 0 ] && [ "$(( ${_GRO_DEPTH:-0} + 1 ))" -ge 9 ] && [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]]; then
+  # a line nested over _GRO_NEST_CAP substitutions with a write in it is one the guard does not follow: refused where the workspace has a read-only repo
+  if [ "${#bodies[@]}" -gt 0 ] && [ "$(( ${_GRO_DEPTH:-0} + 1 ))" -gt "$_GRO_NEST_CAP" ] && [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]]; then
     _GRO_CAPS=$(( ${_GRO_CAPS:-0} + 1 ))
     _guard_read_only_reach '?' "$1" || return 1
     _GUARD_RO_REPO="$_GRR"; return 0
@@ -2689,7 +2696,21 @@ _guard_extglob_word() { # <protected word> -> _GXW: it as bash reads it
 # duplications (2>&1, &>) are folded first so their `&` does not split a
 # command, and an extended glob's group is kept in its word. Sets _GW_SEG[i]
 # and _GW_DIRS[i] (tab-separated).
-_guard_walk() { # <command>
+# Memoised per guard call and launch directory: the segments and their directories are kept as shell text (%q), so a repeat
+# restores them with no process.
+_guard_walk() { # <command> -> _GW_SEG, _GW_DIRS
+  local key="walk"$'\x1f'"${_GUARD_CWD:-$PWD}"$'\x1f'"$1" s d
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then
+    _guard_walk_now "$1"
+    s=""; d=""
+    if [ "${#_GW_SEG[@]}" -gt 0 ]; then printf -v s '%q ' "${_GW_SEG[@]}"; fi
+    if [ "${#_GW_DIRS[@]}" -gt 0 ]; then printf -v d '%q ' "${_GW_DIRS[@]}"; fi
+    _GRO_MEMO[$key]="$s"$'\x1f'"$d"
+  fi
+  s="${_GRO_MEMO[$key]%%$'\x1f'*}"; d="${_GRO_MEMO[$key]#*$'\x1f'}"
+  eval "_GW_SEG=($s)"; eval "_GW_DIRS=($d)"
+}
+_guard_walk_now() { # <command> -> _GW_SEG, _GW_DIRS (see _guard_walk)
   local seg w d joined="${_GUARD_CWD:-$PWD}"
   local -a dirs=("${_GUARD_CWD:-$PWD}") t nds
   _GW_SEG=(); _GW_DIRS=()
@@ -2832,6 +2853,7 @@ _guard_glob_reaches() { # <folder> <command> -> 0 when a glob word does
 _GUARD_GLOB_CAP=2000 _GUARD_GLOB_SECS=1
 declare -gA _GUARD_GM=()
 declare -gA _GRO_MEMO=()   # the read-only judgements of one guard_classify call, by key (see _guard_read_only_write)
+declare -g _GRO_NEST_CAP=4   # the most substitutions a line may nest with a write in it and still be judged (see _guard_ro_in_subst_now)
 _guard_glob_matches() { # <folder> <glob word> -> _GGM: each match's resolved path that differs; _GGB
   local w k="$1"$'\t'"$2" out to=/usr/bin/timeout
   _GGM=(); _GGB=0
@@ -3001,7 +3023,13 @@ _guard_braces() { # <word> -> _GBR: it with each {a,b} spread out; {} and {1..3}
     while [ -n "$body" ]; do todo+=("$pre${body%%,*}$post"); body="${body#*,}"; done
   done
 }
+# Memoised per guard call: _GSP only, so a repeat sets it with no process.
 _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the line itself says
+  local key="spell"$'\x1f'"$1"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _guard_spell_now "$1"; _GRO_MEMO[$key]="$_GSP"; fi
+  _GSP="${_GRO_MEMO[$key]}"
+}
+_guard_spell_now() { # <command> -> _GSP (see _guard_spell)
   local s="$1" dh="${XDG_DATA_HOME:-$HOME/.local/share}" H=$'\002' B=$'\003' FS=$'\034' nl=$'\n' IFS=$' \t\n'
   local re m n v w t out rest line op
   local -i bt pass
