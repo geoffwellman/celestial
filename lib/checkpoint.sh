@@ -635,6 +635,7 @@ checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds
 _ck_labels() { python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
 _ck_gate() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" "$@"; }
 declare -gA _CK_FETCHED=()
+declare -gA _CK_PR=() _CK_REVIEWS=() _CK_REVERT=() _CK_HOT=()
 
 _checkpoint_all() { # <file> -> every record, any kind, one compact line each; status 1 when the file cannot be read
   [ -f "$1" ] || return 0
@@ -693,29 +694,51 @@ _checkpoint_revert() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
 # WHAT HAPPENED TO ONE CALL'S HEAD (tools/checkpoint/labels.py outcome): the
 # PR's state from the forge, the reviews and the recorded verdict when it
 # merged, and git for a revert. Once a merge is on record only git is asked
-# again (a revert can still come); a fact that cannot be read means no
-# outcome this time (status 1), never a guess; a read that ran out of time
-# is status 2, so the caller stops asking. An open PR's outcome is null.
+# again (a revert can still come), and a hot-fix is read only while the outcome
+# may still be a land. A fact that cannot be read means no outcome this time
+# (status 1), never a guess; a read that ran out of time is status 2, so the
+# caller stops asking. An open PR's outcome is null. The calls of one PR share
+# their reads within a run (_CK_PR and _CK_REVIEWS: the forge's view and reviews;
+# _CK_REVERT and _CK_HOT: the git reads of its landing), so a PR's superseded
+# heads ask once. The outcome goes to stdout, and the caller reads the memos in
+# this shell, so it must not run this in a $( ) subshell.
 checkpoint_outcome() { # <wsdir> <call JSON> [prior outcome JSON] -> outcome JSON
-  local wsdir="$1" call="$2" prior="${3:-}" repo num base pr='{}' reviews=null verdict=null revert=null hot=null mat="" mhead="" rc
+  local wsdir="$1" call="$2" prior="${3:-}" repo num base key rk pr='{}' reviews=null verdict=null revert=null hot=null mat="" mhead="" rc
   repo="$(jq -r .repo <<<"$call")" num="$(jq -r .pr <<<"$call")" base="$(jq -r '.base // ""' <<<"$call")"
+  key="$repo#$num"
   [ -z "$prior" ] || { mat="$(jq -r '.merged_at // ""' <<<"$prior")" mhead="$(jq -r '.merged_head // ""' <<<"$prior")"; }
   if [ -z "$mat" ]; then
     prior=""
-    pr="$(_ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)" || { rc=$?; _ck_late "$rc"; return; }
+    if [ "${_CK_PR[$key]+set}" != set ]; then
+      pr="$(_ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)"; rc=$?
+      _CK_PR[$key]="$pr"
+      [ "$rc" = 0 ] || { _ck_late "$rc"; return; }
+    fi
+    pr="${_CK_PR[$key]}"
     [ -n "$pr" ] || return 1
     if [ "$(jq -r '.state // ""' <<<"$pr")" = merged ]; then
       mat="$(jq -r '.merged_at // ""' <<<"$pr")" mhead="$(jq -r '.head_sha // ""' <<<"$pr")"
       [ -n "$base" ] || base="$(jq -r '.base_ref // ""' <<<"$pr")"
-      reviews="$(_ck_timed _solo_forge forge_pr_reviews "$wsdir" "$repo" "$num" 2>/dev/null)" || { rc=$?; _ck_late "$rc"; return; }
-      reviews="$(jq -ce '.reviews | if type == "array" then . else error("no") end' <<<"$reviews" 2>/dev/null)" || return 1
+      if [ "${_CK_REVIEWS[$key]+set}" != set ]; then
+        _CK_REVIEWS[$key]="$(_ck_timed _solo_forge forge_pr_reviews "$wsdir" "$repo" "$num" 2>/dev/null)"; rc=$?
+        [ "$rc" = 0 ] || { _ck_late "$rc"; return; }
+      fi
+      reviews="$(jq -ce '.reviews | if type == "array" then . else error("no") end' <<<"${_CK_REVIEWS[$key]}" 2>/dev/null)" || return 1
       verdict="$(solo_review_get "$wsdir" "$repo" "$num")"
       [ -n "$verdict" ] || verdict=null
     fi
   fi
   if [ -n "$mat" ]; then
-    revert="$(_checkpoint_revert "$wsdir" "$repo" "$num" "$base" "$mat" "$mhead")" || return
-    hot="$(_checkpoint_hotfix "$wsdir" "$repo" "$num" "$base" "$mat" "$mhead")" || return
+    # The base is fetched here, in this shell, once a run: the git reads below run in subshells, which inherit the mark.
+    [ -n "$base" ] && _ck_fetch_base "$wsdir/repos/$repo" "$base" || return
+    rk="$key $base $mat $mhead"
+    if [ "${_CK_REVERT[$rk]+set}" = set ]; then revert="${_CK_REVERT[$rk]}"
+    else revert="$(_checkpoint_revert "$wsdir" "$repo" "$num" "$base" "$mat" "$mhead")" || return; _CK_REVERT[$rk]="$revert"; fi
+    # labels.py takes a hot-fix only for a landing it calls a land: a call whose outcome is known to be otherwise needs no read.
+    if [ -z "$prior" ] || [ "$(jq -r '.outcome // ""' <<<"$prior")" = land ]; then
+      if [ "${_CK_HOT[$rk]+set}" = set ]; then hot="${_CK_HOT[$rk]}"
+      else hot="$(_checkpoint_hotfix "$wsdir" "$repo" "$num" "$base" "$mat" "$mhead")" || return; _CK_HOT[$rk]="$hot"; fi
+    fi
   fi
   jq -n --argjson call "$call" --argjson prior "${prior:-null}" --argjson pr "$pr" --argjson reviews "$reviews" \
     --argjson verdict "$verdict" --argjson revert "$revert" --argjson hotfix "$hot" --arg now "$(_ck_iso)" \
@@ -729,7 +752,7 @@ checkpoint_outcome() { # <wsdir> <call JSON> [prior outcome JSON] -> outcome JSO
 # as JSON, or null when there is none; status 1 when git cannot say. The landing
 # is the base's own (#n) commit nearest the merge.
 _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
-  local repodir="$1/repos/$2" num="$3" base="$4" e ref land touched rec sha at subject body
+  local repodir="$1/repos/$2" num="$3" base="$4" e ref land touched rec sha at subject
   [ -n "$base" ] && [ -n "$5" ] || return 1
   git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || return 1
   e="$(date -u -d "$5" +%s 2>/dev/null)" || return 1
@@ -739,20 +762,21 @@ _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
     --since="$(_ck_gitdate $((e - 86400)))" --until="$(_ck_gitdate $((e + 86400)))" "$ref" 2>/dev/null | head -n 1)" || return 1
   [ -n "$land" ] || { printf 'null'; return 0; }
   touched="$(_ck_git "$repodir" show --name-only --format= "$land" 2>/dev/null)" || return 1
-  while IFS= read -r -d $'\x1e' rec; do
-    rec="${rec#$'\n'}"
+  # Git matches the fix word and the PR's number over each whole message, so only the commits that match both are read here.
+  while IFS= read -r -d $'\x1e' rec || [ -n "$rec" ]; do
+    rec="${rec#$'\n'}"; rec="${rec%$'\n'}"
     [ -n "$rec" ] || continue
     sha="${rec%%$'\x1f'*}"; rec="${rec#*$'\x1f'}"
     at="${rec%%$'\x1f'*}"; rec="${rec#*$'\x1f'}"
-    subject="${rec%%$'\x1f'*}"; body="${rec#*$'\x1f'}"
+    subject="${rec%%$'\x1f'*}"
     [ "$sha" != "$land" ] || continue
-    printf '%s\n%s\n' "$subject" "$body" | grep -qiE '(^|[^a-z])(fix|fixes|fixed|hotfix|hot-fix|repair|repairs|repaired)([^a-z]|$)' || continue
-    printf '%s\n%s\n' "$subject" "$body" | grep -qE "#$num([^0-9]|$)" || continue
     comm -12 <(sort -u <<<"$touched") <(_ck_git "$repodir" show --name-only --format= "$sha" 2>/dev/null | sort -u) \
       | grep -q . || continue
     jq -nc --arg sha "$sha" --arg at "$at" --arg subject "$subject" '{sha: $sha, at: $at, subject: $subject}'
     return 0
-  done < <(_ck_git "$repodir" log --first-parent --format='%x1e%H%x1f%cI%x1f%s%x1f%b' \
+  done < <(_ck_git "$repodir" log --first-parent --regexp-ignore-case --extended-regexp --all-match \
+    --grep='(^|[^a-z])(fix|fixes|fixed|hotfix|hot-fix|repair|repairs|repaired)([^a-z]|$)' \
+    --grep="#$num([^0-9]|\$)" --format='%x1e%H%x1f%cI%x1f%s' \
     --since="$(_ck_gitdate $((e + 1)))" --until="$(_ck_gitdate $((e + 14 * 86400)))" "$ref" 2>/dev/null)
   printf 'null'
 }
@@ -773,6 +797,11 @@ _ck_fetch_base() { # <repodir> <base>
 # A read's status: 2 when `timeout` ended it (124, or 137 after its KILL), else 1.
 _ck_late() { case "$1" in 124|137) return 2 ;; *) return 1 ;; esac; }
 _ck_min() { if [ "$1" -lt "$2" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+# A read is started only with this many seconds left (the outcome step): a forge read takes about two seconds, so a read
+# started with less is cut off, and its try is spent for nothing.
+_CK_READ_MIN=3
+# How long a call whose outcome is known and not final waits between its reads: CEL_CHECKPOINT_RECHECK_SECS (default 8 hours).
+_ck_recheck() { local r="${CEL_CHECKPOINT_RECHECK_SECS:-28800}"; [[ "$r" =~ ^[0-9]+$ ]] || r=28800; printf '%s' "$r"; }
 
 # The labelling step's clock: now, or CEL_CHECKPOINT_NOW (epoch seconds) only
 # under this checkout's own suite (cel_under_suite - never CEL_TESTING alone,
@@ -787,68 +816,63 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 
 # THE OUTCOMES, UNDER A DEADLINE: every call in the window, of every product
 # given, whose outcome is not yet final gets one derived, and a line when it
-# differs from the last one recorded. The calls are read in turn: a call never
-# tried that has no outcome yet comes first; then every other call, the one
-# tried longest ago first (the folder's .labels-checked.json says when each
-# call was last tried - call id -> epoch - and a call with no mark counts as
-# tried longest ago). So a call whose read fails or runs out of time goes to
-# the back, behind the rest, for the next run. A call's try is on disk before
-# its read starts, and each outcome is kept as it is read, so a run killed
-# during a read keeps the try. The marks are kept only for the calls still open
-# in the window. Each forge read and git call gets no more than the time left;
-# the first that runs out of time ends the loop - a forge that is down is not
-# asked thirty more times.
+# differs from the last one recorded. A call with no outcome yet comes first, on
+# every run; then the calls with a known outcome that is not final, each read
+# again only once its last try is CEL_CHECKPOINT_RECHECK_SECS old or more. Within
+# each group the least recently tried goes first (the folder's .labels-checked.json
+# says when each call was last tried - call id -> epoch - and a call with no mark
+# counts as tried longest ago). A call's try is on disk before its read starts, and
+# each outcome is kept as it is read, so a run killed during a read keeps the try.
+# A read is started only with _CK_READ_MIN seconds left: one started with less is
+# cut off and spends its try for nothing. The marks are kept for every call still
+# open in the window. Each forge read and git call gets no more than the time left;
+# the first that runs out of time ends the loop - a forge that is down is not asked
+# thirty more times.
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
-  local seen item f call prior out at left base rc=0 ok=0 checked='{}' cid ids
+  local seen outf item f call prior out at left now recheck mark rc=0 ok=0 checked='{}' cid ids
   local -a items=()
   _CK_LATE=""
+  _CK_PR=() _CK_REVIEWS=() _CK_REVERT=() _CK_HOT=()
   seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
   if [ -s "$seen" ]; then
     checked="$(jq -c 'if type == "object" then . else {} end' "$seen" 2>/dev/null)" || checked='{}'
   fi
   at="$(_ck_iso)"
+  now="$EPOCHSECONDS"
+  recheck="$(_ck_recheck)"
+  outf="$(mktemp "$seen.out.XXXXXX")" || return 1
   mapfile -t items < <(for f in "$@"; do
       _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
         (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
         | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
         | {file: $f, call: ., prior: $o[.id]}'
     done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") '$ck[0] as $ck
-      | sort_by([(if .prior == null and ($ck[.call.id] == null) then 0 else 1 end), ($ck[.call.id] // 0), .call.at]) | .[]')
+      | sort_by([(if .prior == null then 0 else 1 end), ($ck[.call.id] // 0), .call.at]) | .[]')
   for item in "${items[@]}"; do
+    f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
+    cid="$(jq -r .id <<<"$call")"
+    mark="$(jq -r --arg id "$cid" '.[$id] // empty' <<<"$checked")"
+    if [ -n "$prior" ] && [ -n "$mark" ] && [ $(( now - mark )) -lt "$recheck" ]; then continue; fi
     left=$((deadline - EPOCHSECONDS))
-    if [ "$left" -le 0 ]; then
+    if [ "$left" -lt "$_CK_READ_MIN" ]; then
       c_warn "cel checkpoint: the labelling step's time budget ran out - the remaining outcomes are read next time"
       _CK_LATE=1
       break
     fi
-    f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
-    cid="$(jq -r .id <<<"$call")"
     checked="$(jq -c --arg id "$cid" --argjson t "$EPOCHSECONDS" '.[$id] = $t' <<<"$checked")"
     _ck_keep_seen "$seen" "$checked" || rc=1
     ok=0
-    # The call's base is fetched here, in this shell, so the mark holds for every later call and for the subshells
-    # checkpoint_outcome reads in. A call with no base on record (its PR names it) fetches in checkpoint_outcome.
-    base="$(jq -r '.base // ""' <<<"$call")"
-    if [ -n "$base" ]; then
+    CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
       CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
-        _ck_fetch_base "$wsdir/repos/$(jq -r .repo <<<"$call")" "$base" || ok=$?
-    fi
-    if [ "$ok" = 2 ]; then
-      c_warn "cel checkpoint: a forge or git read ran out of time - no more outcomes this time"
-      _CK_LATE=1
-      break
-    fi
-    ok=0
-    out="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
-      CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
-      checkpoint_outcome "$wsdir" "$call" "$prior")" || ok=$?
+      checkpoint_outcome "$wsdir" "$call" "$prior" > "$outf" || ok=$?
     if [ "$ok" = 2 ]; then
       c_warn "cel checkpoint: a forge or git read ran out of time - no more outcomes this time"
       _CK_LATE=1
       break
     fi
     [ "$ok" = 0 ] || continue
+    out="$(cat "$outf")"
     if [ "$(jq -r '.outcome // ""' <<<"$out")" != "" ] \
        && ! jq -e --argjson p "${prior:-null}" '$p != null and [.outcome, .happened, .final] == [$p.outcome, $p.happened, $p.final]' \
          <<<"$out" >/dev/null; then
@@ -860,6 +884,7 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
         + {outcome, happened, final, evidence, merged_at, merged_head}' <<<"$out")" || rc=1
     fi
   done
+  rm -f -- "$outf"
   # The marks are kept for the calls still open in the window only: a final call's mark is never read again.
   if [ "${#items[@]}" -gt 0 ]; then
     ids="$(printf '%s\n' "${items[@]}" | jq -sc '[.[].call.id]')"
@@ -1707,8 +1732,8 @@ checkpoint_label_tick() { # <wsdir> [deadline epoch]
   checkpoint_label_all "${2:-$(checkpoint_labels_deadline)}" "$1"
 }
 checkpoint_labels_deadline() { # -> the epoch the labelling step stops reading at
-  local b="${CEL_CHECKPOINT_LABELS_BUDGET:-60}"
-  [[ "$b" =~ ^[0-9]+$ ]] || b=60
+  local b="${CEL_CHECKPOINT_LABELS_BUDGET:-120}"
+  [[ "$b" =~ ^[0-9]+$ ]] || b=120
   printf '%s' "$((EPOCHSECONDS + b))"
 }
 

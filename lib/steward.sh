@@ -359,7 +359,7 @@ _steward_install() { # [--interval MIN] [--remove]
 # the rules changed, and once a day per product one card asking him to
 # confirm yesterday's calls (and any reverted since a card). Hourly
 # (CEL_STEWARD_CHECKPOINT_LABELS_SECS), within one time budget for every
-# workspace together (CEL_CHECKPOINT_LABELS_BUDGET, default 60s); best effort
+# workspace together (CEL_CHECKPOINT_LABELS_BUDGET, default 120s); best effort
 # - what it cannot read now it reads next time, so it never ends the tick. It
 # merges, closes and holds nothing.
 _steward_checkpoint_labels() {

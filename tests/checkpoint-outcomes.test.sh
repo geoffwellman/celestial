@@ -38,26 +38,79 @@ test_outcomes_read_a_backlog_larger_than_one_run_oldest_first_never_read_calls_f
   rm -rf "$T"
 }
 
-# A CALL THAT STAYS OPEN IS READ AGAIN WHILE OTHERS FAIL: calls 1-4's reads always fail (a second each), and calls 5-8
-# wait to become final. Over four runs of four seconds, every one of 5-8 is read and becomes final: a call whose read
-# keeps failing does not hold the others at the head of the backlog.
-test_outcomes_calls_waiting_to_become_final_are_read_when_others_always_fail() {
-  _ob_ws
+# Seven calls of widget with an outcome that is not final, tried a day or more ago (PRs 1-7), and PR 8 with no outcome, tried a
+# minute ago. Every read in these tests fails, so the order of the reads is what the run shows.
+_ob_known() {
+  T="$(mktemp -d)"; mkdir -p "$T/.cel/checkpoint"
+  F="$T/.cel/checkpoint/widget.jsonl"
+  local n at marks now
+  now="$EPOCHSECONDS"
+  for n in 1 2 3 4 5 6 7 8; do
+    at="$(date -u -d "@$((now - (10 - n) * 86400))" +%Y-%m-%dT%H:%M:%SZ)"
+    jq -nc --argjson n "$n" --arg at "$at" '{kind: "call", id: "widget#\($n)@h\($n)", at: $at, repo: "widget", pr: $n,
+      head: "h\($n)", base: "main", call: "land"}' >> "$F"
+    [ "$n" -eq 8 ] || jq -nc --argjson n "$n" '{kind: "outcome", id: "widget#\($n)@h\($n)", repo: "widget", pr: $n,
+      head: "h\($n)", at: "2026-01-01T00:00:00Z", outcome: "land", happened: "landed unchanged", final: false,
+      evidence: [], merged_at: "2026-01-01T00:00:00Z", merged_head: "h\($n)"}' >> "$F"
+  done
+  marks='{}'
+  for n in 1 2 3 4 5 6 7; do
+    marks="$(jq -c --arg id "widget#$n@h$n" --argjson t "$((now - 86400 - n))" '. + {($id): $t}' <<<"$marks")"
+  done
+  marks="$(jq -c --argjson t "$((now - 60))" '. + {"widget#8@h8": $t}' <<<"$marks")"
+  printf '%s\n' "$marks" > "$T/.cel/checkpoint/.labels-checked.json"
+  _ck_fetch_base() { return 0; }
+}
+
+# A CALL WITH NO OUTCOME IS READ FIRST, HOWEVER RECENTLY IT WAS TRIED: PR 8's read failed a minute ago, and PRs 1-7 have a known
+# outcome that is due. On the next run PR 8 comes before all of them.
+test_outcomes_a_call_with_no_outcome_is_read_first_however_recently_it_was_tried() {
+  _ob_known
   checkpoint_outcome() {
-    local n; n="$(jq -r .pr <<<"$2")"
-    sleep 1
-    [ "$n" -ge 5 ] || return 1
-    jq -nc '{outcome: "land", happened: "landed unchanged", final: true, evidence: [], merged_at: "2026-01-01T00:00:00Z", merged_head: null}'
+    jq -r .pr <<<"$2" >> "$T/read.log"
+    return 1
   }
-  local r
-  for r in 1 2 3 4; do _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 4))" "$F" >/dev/null 2>&1; done
-  assert_eq "$(jq -c 'select(.kind == "outcome" and .final == true) | .pr' "$F" | sort -n | paste -sd' ')" "5 6 7 8" \
-    || { echo "final outcomes recorded for: $(jq -c 'select(.kind == "outcome" and .final == true) | .pr' "$F" | paste -sd' ')"; rm -rf "$T"; return 1; }
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
+  assert_eq "$(head -n 1 "$T/read.log")" 8 \
+    || { echo "read: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A CALL WITH A KNOWN OUTCOME IS NOT READ AGAIN WITHIN THE RECHECK INTERVAL: PR 3 was tried a minute ago, so the run reads the
+# other seven calls and not PR 3.
+test_outcomes_a_known_outcome_tried_within_the_recheck_interval_is_not_read_again() {
+  _ob_known
+  jq -c --argjson t "$((EPOCHSECONDS - 60))" '. + {"widget#3@h3": $t}' "$T/.cel/checkpoint/.labels-checked.json" \
+    > "$T/marks.json" && mv "$T/marks.json" "$T/.cel/checkpoint/.labels-checked.json"
+  checkpoint_outcome() {
+    jq -r .pr <<<"$2" >> "$T/read.log"
+    return 1
+  }
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
+  assert_eq "$(grep -cx 3 "$T/read.log")" 0 \
+    || { echo "PR 3 was read again: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(wc -l < "$T/read.log")" 7 || { echo "read: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A READ IS NOT STARTED WITH LESS TIME THAN A FORGE READ NEEDS: with two seconds left no read starts, and no call spends its try.
+test_outcomes_a_read_is_not_started_with_less_time_than_it_needs_and_spends_no_try() {
+  _ob_known
+  local before
+  before="$(jq -c . "$T/.cel/checkpoint/.labels-checked.json")"
+  checkpoint_outcome() {
+    jq -r .pr <<<"$2" >> "$T/read.log"
+    return 1
+  }
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 2))" "$F" >/dev/null 2>&1
+  [ ! -e "$T/read.log" ] || { echo "a read started with two seconds left: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c . "$T/.cel/checkpoint/.labels-checked.json")" "$before" \
+    || { echo "a try was spent with no read"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 # A RUN KILLED DURING A READ KEEPS ITS TRY: the call's try is on disk before its read starts, so the next run reads another
-# call first - the killed call goes to the back. (Killing the run is what a step that is stopped, or a box that goes down,
+# call first - the killed call goes to the back of its group. (Killing the run is what a step that is stopped, or a box that goes down,
 # does to a read that hangs.)
 test_outcomes_a_run_killed_during_a_read_keeps_its_try_and_the_next_run_reads_another_first() {
   _ob_ws
