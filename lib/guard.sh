@@ -3076,21 +3076,74 @@ _guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 whe
   return 1
 }
 # What _guard_folder reads off <commands>, kept for the next rule on the same commands: _GFP_SP the line spelt out,
-# _GFP_BODIES each substitution's text spelt out, _GFP_REPL the spelt line with each substitution's path put in - only a
-# path that can lead to a protected place (_guard_subst_place_kept). guard_classify clears it for each line it judges.
+# _GFP_BODIES each substitution's text spelt out, _GFP_REPL the spelt line with the substitutions' paths put in. ONE line
+# has each substitution replaced by its OWN path (the first its text names that can lead to a protected place,
+# _guard_subst_place_kept), a substitution with none kept as written; a substitution that names more such paths adds one
+# line per extra path, that substitution alone changed. So the rules pass over one line, not one per path. guard_classify
+# clears it for each line it judges.
 _guard_folder_prep() { # <commands>
-  local b c
+  local w i j n
+  local -a extra=() own=() all=() words
   [ "${_GFP_SET:-}" = 1 ] && [ "$_GFP_KEY" = "$1" ] && return 0
   _GFP_KEY="$1"; _GFP_SET=1; _GFP_BODIES=(); _GFP_REPL=()
   _guard_spell "$1"; _GFP_SP="$_GSP"
   [[ "$1" == *'$('* || "$1" == *'`'* ]] || return 0
   _guard_subst_bodies "$1"
-  for b in "${_GSB[@]}"; do _guard_spell "$b"; _GFP_BODIES+=("$_GSP"); done
-  _guard_subst_candidates "$1"
-  for c in "${_GSC[@]}"; do
-    _guard_subst_place_kept "$c" || continue
-    _guard_subst_replace "$1" "$c"; _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP")
+  local -a bodies=("${_GSB[@]}")
+  _GSPUT=()
+  for i in "${!bodies[@]}"; do
+    _guard_spell "${bodies[i]}"; _GFP_BODIES+=("$_GSP")
+    n=0
+    read -r -d '' -a words <<< "$_GSP" || true
+    for w in "${words[@]}"; do
+      case "$w" in /*|'~'|'~/'*) ;; *) continue ;; esac
+      _guard_norm "${_GUARD_CWD:-$PWD}" "$w" || continue
+      _guard_subst_place_kept "$_GN" || continue
+      if [ "$n" = 0 ]; then _GSPUT[i]="$_GN"; else extra+=("$i"$'\t'"$_GN"); fi
+      all+=("$_GN")
+      n=$((n + 1))
+    done
   done
+  [ "${#_GSPUT[@]}" -gt 0 ] || return 0
+  if ! _guard_subst_put "$1"; then
+    # a $(...) that holds a backquote: each path put in for every substitution, one line each (the slower way)
+    for w in "${all[@]}"; do _guard_subst_replace "$1" "$w"; _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP"); done
+    return 0
+  fi
+  _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP")
+  for i in "${!_GSPUT[@]}"; do own[i]="${_GSPUT[i]}"; done
+  for w in "${extra[@]}"; do
+    j="${w%%$'\t'*}"
+    _GSPUT=(); for i in "${!own[@]}"; do _GSPUT[i]="${own[i]}"; done
+    _GSPUT[j]="${w#*$'\t'}"
+    _guard_subst_put "$1" && { _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP"); }
+  done
+}
+# The commands with substitution i (in _guard_subst_bodies' order: the $(...)s, then the backquoted ones) replaced by
+# _GSPUT[i], or kept as written where that is empty (_GSR). 1, nothing made, when a $(...) holds a backquote: the two
+# orders could then disagree on which substitution is which.
+_guard_subst_put() { # <commands> -> _GSR
+  local s="$1" out="" c d raw i=0
+  while [[ "$s" == *'$('* ]]; do
+    out+="${s%%'$('*}"; s="${s#*'$('}"; d=1; raw='$('
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"; raw+="$c"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+    done
+    [[ "$raw" != *'`'* ]] || return 1
+    if [ -n "${_GSPUT[i]:-}" ]; then out+="${_GSPUT[i]}"; else out+="$raw"; fi
+    i=$((i + 1))
+  done
+  out+="$s"; s="$out"; out=""
+  while [[ "$s" == *'`'*'`'* ]]; do
+    out+="${s%%'`'*}"; s="${s#*'`'}"; raw='`'"${s%%'`'*}"'`'; s="${s#*'`'}"
+    if [ -n "${_GSPUT[i]:-}" ]; then out+="${_GSPUT[i]}"; else out+="$raw"; fi
+    i=$((i + 1))
+  done
+  _GSR="$out$s"
 }
 # Can a substitution's path lead to a protected place? Every one is under the home folder, an XDG folder, a workspace or a
 # git checkout (a read-only repo's): a path under the first ones, or above one (`$(printf %s /home)/u/...`), or inside a

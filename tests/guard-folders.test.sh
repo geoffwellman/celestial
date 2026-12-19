@@ -163,21 +163,36 @@ test_a_shared_agent_job_reaches_no_other_job_through_a_substitution() {
 }
 
 # A LONG LINE OF SUBSTITUTIONS IS JUDGED IN GOOD TIME. Every folder rule reads the same line, so what the folder check works
-# out from it (the spelt line, each substitution and its path) is worked out once, and a path that leads to no protected place
-# (/tmp) is not followed through every rule. 20 `$(cat /tmp/...)` values, the shape of an agent's script, took past the guard's
-# 10 s limit when each rule worked them out again; one that does name the QA folder among them is still refused.
+# out from it (the spelt line, each substitution and its path) is worked out once, each substitution's own path is put in
+# ONE line (not one line per path with every substitution set to it), and a path that leads to no protected place (/tmp) is
+# not followed. 20 `$(cat ...)` values took past the guard's 10 s limit when each rule worked them out again, and 20 home or
+# workspace paths still did when each made a line of its own; one that does name the QA folder among them is still refused.
 test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() {
-  local h line="" i t0 ms out rc=0
+  local h line i n t0 out rc=0 shape
+  local -A ms=()
   h="$(_gf_home)" || return 1
-  for i in $(seq 1 20); do line+="x$i=\$(cat /tmp/in$i); echo \$x$i > /tmp/f$i; "; done
-  t0="$(date +%s%N)"
-  out="$(_gf_classify "$h" "$line")"
-  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-  [ "$out" = allow ] || { echo "refused: $out"; rc=1; }
-  # a quarter of the guard's limit, for a loaded box
-  [ "$ms" -lt 2500 ] || { echo "took ${ms} ms (the guard's limit is 10 s)"; rc=1; }
-  echo "note: 20 substitutions judged in ${ms} ms"
-  out="$(_gf_classify "$h" "${line}d=\$(printf %s ~/.local/state/cel); echo x > \"\$d/qa-record/w\"")"
-  case "$out" in *"the QA recording"*) ;; *) echo "the QA folder among them was not refused: $out"; rc=1 ;; esac
+  for shape in tmp home ws; do
+    for n in 10 30; do
+      line=""
+      for i in $(seq 1 "$n"); do
+        case "$shape" in
+          tmp) line+="x$i=\$(cat /tmp/in$i); echo \$x$i > /tmp/f$i; " ;;
+          home) line+="x$i=\$(cat ~/in$i); echo \$x$i > /tmp/f$i; " ;;
+          ws) line+="x$i=\$(git -C ~/ws/alpha/repos/c$i rev-parse HEAD); echo \$x$i > /tmp/f$i; " ;;
+        esac
+      done
+      t0="$(date +%s%N)"
+      out="$(_gf_classify "$h" "$line")"
+      ms[$n]=$(( ($(date +%s%N) - t0) / 1000000 ))
+      [ "$out" = allow ] || { echo "$shape x$n: refused: $out"; rc=1; }
+    done
+    echo "note: $shape substitutions: 10 in ${ms[10]} ms, 30 in ${ms[30]} ms"
+    # Linear: three times the substitutions take about three times as long (quadratic was eight or nine times). The ratio
+    # holds on a loaded box, where a fixed time would not; the cap is under the guard's own 10 s limit.
+    [ "${ms[30]}" -lt $(( ms[10] * 9 / 2 )) ] || { echo "$shape: 30 took ${ms[30]} ms, 10 took ${ms[10]} ms - it grows faster than the line"; rc=1; }
+    [ "${ms[30]}" -lt 8000 ] || { echo "$shape: 30 took ${ms[30]} ms (the guard's limit is 10 s)"; rc=1; }
+    out="$(_gf_classify "$h" "${line}d=\$(printf %s ~/.local/state/cel); echo x > \"\$d/qa-record/w\"")"
+    case "$out" in *"the QA recording"*) ;; *) echo "$shape: the QA folder among them was not refused: $out"; rc=1 ;; esac
+  done
   rm -rf "$h"; return "$rc"
 }
