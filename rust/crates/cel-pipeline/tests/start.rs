@@ -620,9 +620,16 @@ fn an_agent_reads_no_step_output_and_the_owner_reads_its_last_round() {
     let mut doc = pipeline();
     doc["start"] = json!(["owner"]);
     let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
-    let dir = cel_pipeline::steps::round_dir(&run, "build", 0);
+    run.append_at("steward", t0(), &Event::Started { step: "build".into(), image: None })
+        .unwrap();
+    // round 0 is an earlier round: its output must not be the one read
+    let earlier = cel_pipeline::steps::round_dir(&run, "build", 0);
+    std::fs::create_dir_all(&earlier).unwrap();
+    std::fs::write(earlier.join("stdout"), "an earlier round\n").unwrap();
+    let dir = cel_pipeline::steps::round_dir(&run, "build", 1);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("stdout"), "a\nb\nc\n").unwrap();
+    // a byte that is not UTF-8 shows as U+FFFD, and the stream is still read
+    std::fs::write(dir.join("stdout"), b"a\nb\n\xff\nc\n").unwrap();
     std::fs::write(dir.join("stderr"), "boom\n").unwrap();
 
     let why = cel_pipeline::engine::owners_output(&run, "build", Some("widget-orch")).unwrap_err();
@@ -633,8 +640,8 @@ fn an_agent_reads_no_step_output_and_the_owner_reads_its_last_round() {
         (&v["step"], &v["round"], &v["stdout"], &v["stderr"]),
         (
             &json!("build"),
-            &json!(0),
-            &json!("a\nb\nc"),
+            &json!(1),
+            &json!("a\nb\n\u{fffd}\nc"),
             &json!("boom")
         )
     );

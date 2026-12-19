@@ -690,6 +690,30 @@ pub fn owners_stop(
 /// stream.
 pub const OUTPUT_LINES: usize = 200;
 
+/// The bytes of a stream `cel pipeline run output` reads, from its end at most.
+const OUTPUT_TAIL_BYTES: u64 = 256 * 1024;
+
+/// The last [`OUTPUT_LINES`] lines of a step's output stream `path` (read from
+/// a bounded tail, never the whole file), None when it cannot be read. Bytes
+/// that are not UTF-8 show as U+FFFD: they never drop the stream.
+fn output_tail(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(OUTPUT_TAIL_BYTES);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(OUTPUT_TAIL_BYTES).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    // a read that began inside a line drops that partial line
+    let body: &str = if from > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let lines: Vec<&str> = body.lines().collect();
+    Some(lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n"))
+}
+
 /// THE OWNER READS A STEP'S OUTPUT (`cel pipeline run output`): the last
 /// lines its last round wrote, on stdout and on stderr, for the dashboard to
 /// show beside a failed step. An agent is refused, as [`owners_stop`] refuses
@@ -715,13 +739,7 @@ pub fn owners_output(
         .ok_or_else(|| format!("the run has no step {step}"))?;
     let round = st.steps[i].rounds;
     let dir = steps::round_dir(run, step, round);
-    let stream = |f: &str| match std::fs::read_to_string(dir.join(f)) {
-        Ok(t) => {
-            let lines: Vec<&str> = t.lines().collect();
-            serde_json::Value::from(lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n"))
-        }
-        Err(_) => serde_json::Value::Null,
-    };
+    let stream = |f: &str| output_tail(&dir.join(f)).map_or(serde_json::Value::Null, serde_json::Value::from);
     Ok(serde_json::json!({
         "product": run.product(),
         "id": run.id(),
