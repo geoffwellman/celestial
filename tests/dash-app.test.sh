@@ -920,6 +920,39 @@ SH
   _da_down
 }
 
+# A FAILED STEP'S OUTPUT IS REDACTED IN THE STEPS PANE: `cel pipeline run output` gives the last lines a failed step's last
+# round wrote, on stdout and on stderr; a secret-looking token in either comes back masked, and the raw token appears nowhere in
+# the pane's answer. The tokens are built here, so no token-shaped literal is in the repo.
+test_dash_app_failed_step_output_is_redacted_in_the_steps_pane() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i out_tok err_tok id=261219-100000-f00d
+  out_tok="sk-$(printf 'o%.0s' {1..24})"
+  err_tok="ghp_$(printf 'e%.0s' {1..36})"
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "build", log: [], steps: [
+    {id: "build", kind: "agent", lifespan: "one-time", owner: "widget-orch", state: "failed", agent: null}]}' > "$d/run.json"
+  jq -n --arg id "$id" --arg o "building widget"$'\n'"sent $out_tok" --arg e "push: auth as $err_tok" \
+    '{product: "widget", id: $id, step: "build", round: 1, stdout: $o, stderr: $e}' > "$d/output.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') cat "$d/output.json" ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=build"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.text // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.step, .round, .text]' <<<"$body")" \
+    '["build",null,"building widget\nsent [redacted]\npush: auth as [redacted]"]' || { _da_down; return 1; }
+  assert_eq "$(grep -cF -e "$out_tok" -e "$err_tok" <<<"$body")" 0 || { _da_down; return 1; }
+  _da_down
+}
+
 # THE PIPELINES SCREEN'S FEEDS AND ITS SAVE, through the real `cel pipeline`
 # and the real server, on the sample workspace (widget has a file, gadget
 # none): the file as cel reads it, a draft's problems in validate's very
