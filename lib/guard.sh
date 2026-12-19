@@ -407,8 +407,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "\047") { push("S", iscode(cur[cl[d]]), "\047"); emit(c); ws = 0; continue }
       if (c == "$" && nx == "\047") { push("Q", iscode(cur[cl[d]]), "\047"); emit("$\047"); ci++; ws = 0; continue }
       if (c == "\"") { push("D", iscode(cur[cl[d]]), "\""); emit(c); ws = 0; continue }
-      # a # starts a comment only at the start of a word, never straight after a ) (bash reads the ) of a process substitution as part of the word)
-      if (c == "#" && ws && pv != ")") break
+      if (c == "#" && ws) break
       if (c == "(" && nx == "(" && ws) { emit("(("); push("A", 0, ")"); ci++; continue }
       if (c == "<" && nx == "<") {
         if (substr(line, ci + 2, 1) == "<") { emit("<<<"); ci += 2; ws = 1; wb = 0; continue }
@@ -427,6 +426,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "&") { if (nx == "&") { brk("o"); ci++ } else brk("&"); continue }
       if (c == ";") { brk(";"); continue }
       if (c == "(" && TOP && pv == "=" && !ws) { emit(c); push("R", 0, ")"); continue }
+      # a ( right after < or > opens a process substitution: a frame the ) of which closes like $(...) does, so a # after it is part of the word
+      if (c == "(" && (pv == "<" || pv == ">")) { push("C", 0, ")"); brk("("); continue }
       if (c == "(") { pc[d]++; brk("("); continue }
       if (c == ")") {
         if (t == "C" && pc[d] == 0) { brk(")"); pop(); emit(c); ws = 0; continue }
@@ -554,7 +555,7 @@ function scan(   i, j, c, nx, pv, ch) {
     if (!inw) {
       if (c == " " || c == "\t") continue
       if (sep) { flush(); continue }
-      if (c == "#" && pv != ")") { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
+      if (c == "#") { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
       inw = 1; wst = i; val = ""
     }
     if (c == " " || c == "\t") { endword(i - 1); continue }
@@ -2101,8 +2102,16 @@ _guard_push_remote_urls() { # <dir> <command> -> the urls, one a line, or '?'
 # The read-only repo a directory and a command piece reach (above): its name and 0. A directory that cannot be told, in a
 # workspace with such a repo, is '?' and 0. Otherwise 1. <segment>, when given, is the piece with its leading assignments
 # (GH_REPO=x gh ...), which name a repo too. A push also reaches the repos whose urls its remote has in that directory.
-_guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
-  local dir="$1" seg="$2" named="${3:-$2}" lib="${BASH_SOURCE[0]%/*}" out rurls="" unk=0
+_guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and _GRR (the name), or 1 with _GRR empty; memoised per guard call
+  local dir="$1" seg="$2" named="${3:-$2}" key
+  key="reach"$'\x1f'"$dir"$'\x1f'"$seg"$'\x1f'"$named"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _guard_read_only_reach_fresh "$dir" "$seg" "$named"; _GRO_MEMO[$key]="$_GRR"; fi
+  _GRR="${_GRO_MEMO[$key]}"
+  [ -n "$_GRR" ]
+}
+_guard_read_only_reach_fresh() { # <dir> <command> <segment> -> _GRR: the name, ? or empty (the reach itself, from the workspaces' rows read once per guard call)
+  local dir="$1" seg="$2" named="$3" rurls="" unk=0 wsd name url rows here any=0
+  local -a wsds=()
   if [[ "$seg" == git\ * ]]; then
     rurls="$(_guard_push_remote_urls "$dir" "$seg")"
     if [ "$rurls" = '?' ]; then unk=1; rurls=""; fi
@@ -2110,39 +2119,44 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
   fi
   # a graphql mutation names its target by node id, which no read of the command maps to a repo: judged from an unknown place
   if [[ "${seg,,}" == "gh api "* && "${seg,,}" == *graphql* && "${seg,,}" == *mutation* ]]; then unk=1; fi
-  out="$( exec 2>/dev/null
-    . "$lib/workspace.sh" || exit 1
-    wsds=()
-    [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
-    here="$(ws_of_checkout "$dir" 2>/dev/null)" && [ -n "$here" ] && wsds+=("$here")
-    [ "${#wsds[@]}" -gt 0 ] || exit 1
-    here_repo=""
-    common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && here_repo="$(basename "$(dirname "$common")")"
-    any=0
-    for wsd in "${wsds[@]}"; do
-      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
-      [ -n "$rows" ] && any=1
-      while IFS=$'\t' read -r name url; do
-        [ -n "$name" ] || continue
-        if [ "$wsd" = "$here" ] && [ "$name" = "$here_repo" ]; then printf '%s' "$name"; exit 0; fi
-        if _guard_ro_names "$(_guard_ro_slug "$url")" "$named"; then printf '%s' "$name"; exit 0; fi
-        if [ -n "$rurls" ] && _guard_ro_names "$(_guard_ro_slug "$url")" "$rurls"; then printf '%s' "$name"; exit 0; fi
-      done <<< "$rows"
-    done
-    { [ "$dir" = '?' ] || [ "$unk" = 1 ]; } && [ "$any" = 1 ] && { printf '?'; exit 0; }
-    exit 1 )"
-  if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  _GRR=""
+  [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
+  _guard_ro_here "$dir"; here="$_GHE"
+  [ -n "$here" ] && wsds+=("$here")
+  [ "${#wsds[@]}" -gt 0 ] || return 1
+  for wsd in "${wsds[@]}"; do
+    _guard_ro_rows_of "$wsd"
+    [[ "$_GRW" == ok* ]] || { _GRR='?'; return 0; }
+    rows="${_GRW#ok$'\x1f'}"
+    [ -n "$rows" ] && any=1
+    while IFS=$'\t' read -r name url; do
+      [ -n "$name" ] || continue
+      if [ "$wsd" = "$here" ] && [ "$name" = "$_GHR" ]; then _GRR="$name"; return 0; fi
+      if _guard_ro_names "$(_guard_ro_slug "$url")" "$named"; then _GRR="$name"; return 0; fi
+      if [ -n "$rurls" ] && _guard_ro_names "$(_guard_ro_slug "$url")" "$rurls"; then _GRR="$name"; return 0; fi
+    done <<< "$rows"
+  done
+  { [ "$dir" = '?' ] || [ "$unk" = 1 ]; } && [ "$any" = 1 ] && { _GRR='?'; return 0; }
   return 1
 }
 # A write reaches a read-only repo BY NAME, for _guard_folder: the line as written (its commands, $2), then spelt out, then with
 # each substitution's absolute path. A substitution whose text names one refuses the line whatever its value. An unknown
 # directory or remote is judged by _guard_read_only_final, so a name that a later step resolves wins - except the one a GIT_
 # assignment makes, which no value changes, and is refused here.
-_guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name
-  local text="${2-$1}" sub
+_guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name, memoised per guard call
+  local text="${2-$1}" key rc caps
   [[ "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
+  key="write"$'\x1f'"${_GRO_DEPTH:-0}"$'\x1f'"$text"
+  if [ -n "${_GRO_MEMO[$key]+x}" ]; then rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GUARD_RO_REPO="${_GRO_MEMO[$key]#*$'\x1f'}"; return "$rc"; fi
+  caps="${_GRO_CAPS:-0}"
+  _guard_read_only_write_now "$1" "$text"; rc=$?
+  [ "${_GRO_CAPS:-0}" = "$caps" ] && _GRO_MEMO[$key]="$rc"$'\x1f'"${_GUARD_RO_REPO:-}"
+  return "$rc"
+}
+_guard_read_only_write_now() { # <the line as written> <its commands> -> the judgement itself (see _guard_read_only_write)
+  local text="$2"
   if [[ "$text" == *'$('* || "$text" == *'`'* ]]; then
-    if sub="$(_guard_ro_subst_names "$text")"; then _GUARD_RO_REPO="$sub"; return 0; fi
+    if _guard_ro_subst_names "$text"; then _GUARD_RO_REPO="$_GRS"; return 0; fi
     _guard_ro_in_subst "$text" && return 0
   fi
   _guard_ro_scan "$(_guard_lines "$text")" || return 1
@@ -2157,7 +2171,14 @@ _guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUAR
 # line with a variable or a substitution gets here: a variable it does not set stays unknown, the mark xargs -I puts on each path
 # stays unknown, and a substitution gives no absolute path to resolve it by (its value is then unknown, as an unset variable's is). A
 # substitution that does give one is judged by that path in _guard_folder, and is not unknown here.
-_guard_read_only_final() { # <commands> -> 0 and _GUARD_RO_REPO when the spelt line has such a write
+_guard_read_only_final() { # <commands> -> 0 and _GUARD_RO_REPO when the spelt line has such a write, memoised per guard call
+  local key="final"$'\x1f'"$1" rc
+  if [ -n "${_GRO_MEMO[$key]+x}" ]; then rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GUARD_RO_REPO="${_GRO_MEMO[$key]#*$'\x1f'}"; return "$rc"; fi
+  _guard_read_only_final_now "$1"; rc=$?
+  _GRO_MEMO[$key]="$rc"$'\x1f'"${_GUARD_RO_REPO:-}"
+  return "$rc"
+}
+_guard_read_only_final_now() { # <commands> -> the judgement itself (see _guard_read_only_final)
   local sp
   _guard_spell "$1"; sp="$_GSP"
   if [[ "$sp" == *'$('* || "$sp" == *'`'* ]]; then
@@ -2214,7 +2235,14 @@ _guard_ro_line_writes() { # <commands> -> 0 when one does
 # The read-only repo a write piece of the commands reaches: _GRO is its name, or ? where a write's directory or remote cannot be
 # told. 0 when either, 1 when none. A git push is judged by its own directory (git -C moves it); a remote the line adds to a
 # read-only repo is that repo. A forge write is judged by the words of the whole line (its repo may be set by GH_REPO).
-_guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or one whose place cannot be told
+_guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or one whose place cannot be told; _GRO and _GRO_STATIC are set; memoised per guard call
+  local key="scan"$'\x1f'"$1" rc rest
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _guard_ro_scan_now "$1"; rc=$?; _GRO_MEMO[$key]="$rc"$'\x1f'"${_GRO:-}"$'\x1f'"${_GRO_STATIC:-0}"; fi
+  rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; rest="${_GRO_MEMO[$key]#*$'\x1f'}"
+  _GRO="${rest%%$'\x1f'*}"; _GRO_STATIC="${rest#*$'\x1f'}"
+  return "$rc"
+}
+_guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   local cmd="$1" i seg bare d pd hit line_ro="" named unk=0 static=0 genv=0 over
   local -a ds
   _GRO=""; _GRO_STATIC=0
@@ -2228,7 +2256,7 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
     case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
     IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
     for d in "${ds[@]}"; do
-      line_ro="$(_guard_read_only_reach "$d" "$bare" "${_GRP_SEG[i]}")"
+      _guard_read_only_reach "$d" "$bare" "${_GRP_SEG[i]}"; line_ro="$_GRR"
       [ -z "$line_ro" ] || break 2
     done
   done
@@ -2242,9 +2270,9 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
     for d in "${ds[@]}"; do
       if [[ "$bare" == git\ * ]]; then
         pd="$(_guard_git_push_dir "$bare" "$d")" || continue
-        hit="${line_ro:-$(_guard_read_only_reach "$pd" "$bare" "$named")}"
+        if [ -n "$line_ro" ]; then hit="$line_ro"; else _guard_read_only_reach "$pd" "$bare" "$named"; hit="$_GRR"; fi
       else
-        hit="$(_guard_read_only_reach "$d" "$bare" "$named")"
+        _guard_read_only_reach "$d" "$bare" "$named"; hit="$_GRR"
       fi
       if [ -n "$hit" ]; then
         [ "$hit" = '?' ] || { _GRO="$hit"; return 0; }
@@ -2256,22 +2284,23 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
   [ "$unk" = 1 ] || return 1
   _GRO='?'; _GRO_STATIC="$static"
 }
-# A substitution whose text names a read-only repo, on a line that writes: that repo's name (its value need not be worked out,
+# A substitution whose text names a read-only repo, on a line that writes: _GRS is that repo's name (its value need not be worked out,
 # so the text alone refuses the line). 1 when no substitution's text names one, or the line does not write.
-_guard_ro_subst_names() { # <the line as written> -> the name, or ? when a workspace.yaml cannot be read
+_guard_ro_subst_names() { # <the line as written> -> _GRS: the name, or ? when a workspace.yaml cannot be read; 1 when none
   _guard_subst_bodies "$1"
   [ "${#_GSB[@]}" -gt 0 ] || return 1
   _guard_subst_replace "$1" x
   _guard_ro_line_writes "$_GSR" || return 1
-  _guard_ro_text_names "${_GSB[*]}"
+  _guard_ro_text_names "${_GSB[*]}" || return 1
+  _GRS="$_GRT"
 }
 # A WRITE INSIDE A SUBSTITUTION IS A COMMAND OF ITS OWN. _guard_lines splits a line at each $( and backquote, so a push inside
 # one loses the directory a nested substitution gives it (`git -C` and `push` read apart), and a write judged with each
 # substitution replaced finds nothing. So each outermost substitution's body is judged as a line of its own, by the same
 # rules and folder check the line itself gets (_guard_read_only_write, _guard_folder, then _guard_read_only_final), and its
 # own substitutions the same way, at any depth. A backquote's body is read with \\ \` and \$ unescaped first, as bash reads it.
-_guard_ro_in_subst() { # <text> -> 0 and _GUARD_RO_REPO when a write in a substitution's body reaches one, or cannot be told
-  local k b
+_guard_ro_in_subst_now() { # <text> -> the judgement itself (see _guard_ro_in_subst)
+  local k b rc=1
   local -a bodies=()
   _guard_subst_scan "$1" 1
   for k in "${!_GSE_K[@]}"; do
@@ -2280,11 +2309,25 @@ _guard_ro_in_subst() { # <text> -> 0 and _GUARD_RO_REPO when a write in a substi
     if [ "${_GSE_K[k]}" = b ]; then _guard_bq_unescape "$b"; b="$_GBQ"; fi
     bodies+=("$b")
   done
+  # a line nested over eight substitutions with a write in it is one the guard does not follow: refused where the workspace has a read-only repo
+  if [ "${#bodies[@]}" -gt 0 ] && [ "$(( ${_GRO_DEPTH:-0} + 1 ))" -ge 9 ] && [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]]; then
+    _GRO_CAPS=$(( ${_GRO_CAPS:-0} + 1 ))
+    _guard_read_only_reach '?' "$1" || return 1
+    _GUARD_RO_REPO="$_GRR"; return 0
+  fi
+  _GRO_DEPTH=$(( ${_GRO_DEPTH:-0} + 1 ))
   for b in "${bodies[@]}"; do
-    _guard_folder _guard_read_only_write _guard_none "$b" "$b" || _guard_read_only_final "$b" || _guard_ro_in_subst "$b" || continue
-    return 0
+    if _guard_folder _guard_read_only_write _guard_none "$b" "$b" || _guard_read_only_final "$b" || _guard_ro_in_subst "$b"; then rc=0; break; fi
   done
-  return 1
+  _GRO_DEPTH=$(( _GRO_DEPTH - 1 ))
+  return "$rc"
+}
+_guard_ro_in_subst() { # <text> -> 0 and _GUARD_RO_REPO when a write in a substitution's body reaches one, or cannot be told; memoised per text and depth
+  local key="subst"$'\x1f'"${_GRO_DEPTH:-0}"$'\x1f'"$1" rc caps="${_GRO_CAPS:-0}"
+  if [ -n "${_GRO_MEMO[$key]+x}" ]; then rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GUARD_RO_REPO="${_GRO_MEMO[$key]#*$'\x1f'}"; return "$rc"; fi
+  _guard_ro_in_subst_now "$1"; rc=$?
+  [ "${_GRO_CAPS:-0}" = "$caps" ] && _GRO_MEMO[$key]="$rc"$'\x1f'"${_GUARD_RO_REPO:-}"
+  return "$rc"
 }
 # A backquote's body as bash reads it: \\, \` and \$ are unescaped, any other backslash is kept (_GBQ).
 _guard_bq_unescape() { # <body> -> _GBQ
@@ -2300,27 +2343,56 @@ _guard_bq_unescape() { # <body> -> _GBQ
   _GBQ="$out"
 }
 # The read-only repo a text names: by its owner and name (in a URL, an API path, --repo, or GH_REPO=), or by its name as a word
-# or a path's last part. The workspaces are CEL_WORKSPACE's and the checkout's own (_GUARD_CWD). Prints the name; ? when a
+# or a path's last part. The workspaces are CEL_WORKSPACE's and the checkout's own (_GUARD_CWD). Prints the name in _GRT; ? when a
 # workspace.yaml cannot be read; 1 when no read-only repo is named.
-_guard_ro_text_names() { # <text> -> the name
-  local text="$1" out lib="${BASH_SOURCE[0]%/*}" punct="()\`\"'&|;<>"
+_guard_ro_text_names() { # <text> -> _GRT, the name; 1 when no read-only repo is named (? when a workspace.yaml cannot be read); memoised per guard call
+  local text="$1" key punct="()\`\"'&|;<>"
   # a name that a shell word carries with its punctuation - a nested $(printf %s <path>) leaves its ) on the path - is still that name
   text="${text//[$punct]/ }"
-  out="$( exec 2>/dev/null
-    . "$lib/workspace.sh" || exit 1
-    wsds=()
-    [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
-    here="$(ws_of_checkout "${_GUARD_CWD:-$PWD}" 2>/dev/null)" && [ -n "$here" ] && wsds+=("$here")
-    for wsd in "${wsds[@]}"; do
-      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
-      while IFS=$'\t' read -r name url; do
-        [ -n "$name" ] || continue
-        if _guard_ro_names "$(_guard_ro_slug "$url")" "$text" || _guard_ro_names "$name" "$text"; then printf '%s' "$name"; exit 0; fi
-      done <<< "$rows"
-    done
-    exit 1 )"
-  [ -n "$out" ] || return 1
-  printf '%s' "$out"
+  key="text"$'\x1f'"$text"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then
+    if _guard_ro_text_names_fresh "$text"; then _GRO_MEMO[$key]="0"$'\x1f'"$_GRT"; else _GRO_MEMO[$key]="1"$'\x1f'; fi
+  fi
+  _GRT="${_GRO_MEMO[$key]#*$'\x1f'}"
+  [ "${_GRO_MEMO[$key]%%$'\x1f'*}" = 0 ]
+}
+_guard_ro_text_names_fresh() { # <text> -> _GRT: the read-only repo a text names, or ? (its workspace.yaml cannot be read); 1 when none
+  local text="$1" wsd name url rows
+  local -a wsds=()
+  [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
+  _guard_ro_here "${_GUARD_CWD:-$PWD}"; [ -n "$_GHE" ] && wsds+=("$_GHE")
+  for wsd in "${wsds[@]}"; do
+    _guard_ro_rows_of "$wsd"
+    [[ "$_GRW" == ok* ]] || { _GRT='?'; return 0; }
+    rows="${_GRW#ok$'\x1f'}"
+    while IFS=$'\t' read -r name url; do
+      [ -n "$name" ] || continue
+      if _guard_ro_names "$(_guard_ro_slug "$url")" "$text" || _guard_ro_names "$name" "$text"; then _GRT="$name"; return 0; fi
+    done <<< "$rows"
+  done
+  return 1
+}
+# The checkout at a directory: _GHE is the workspace folder it belongs to and _GHR its repo's name (both empty when none). Read once
+# per guard call, so no reach repeats the sourcing of workspace.sh or the git lookup.
+_guard_ro_here() { # <dir> -> _GHE, _GHR
+  local key="here"$'\x1f'"$1" lib="${BASH_SOURCE[0]%/*}" v
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then
+    v="$( exec 2>/dev/null
+      . "$lib/workspace.sh" || exit 1
+      h="$(ws_of_checkout "$1" 2>/dev/null)" || h=""
+      common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && r="$(basename "$(dirname "$common")")" || r=""
+      printf '%s\x1f%s' "$h" "$r" )"
+    _GRO_MEMO[$key]="$v"
+  fi
+  _GHE="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GHR="${_GRO_MEMO[$key]#*$'\x1f'}"
+}
+# A workspace's read-only rows (name, tab, url, a line each): _GRW is "ok" and the rows, or "bad" when its workspace.yaml cannot be read.
+_guard_ro_rows_of() { # <workspace folder> -> _GRW
+  local key="rows"$'\x1f'"$1" rows lib="${BASH_SOURCE[0]%/*}"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then
+    if rows="$( exec 2>/dev/null; . "$lib/workspace.sh" || exit 1; _guard_ro_rows "$1" )"; then _GRO_MEMO[$key]="ok"$'\x1f'"$rows"; else _GRO_MEMO[$key]="bad"; fi
+  fi
+  _GRW="${_GRO_MEMO[$key]}"
 }
 # The read-only repos of a workspace folder, one a line: name, tab, url. Fails when its workspace.yaml cannot be read.
 _guard_ro_rows() { # <workspace folder>
@@ -2759,6 +2831,7 @@ _guard_glob_reaches() { # <folder> <command> -> 0 when a glob word does
 # line gives no value for ($, `) or one under ~user is not expanded.
 _GUARD_GLOB_CAP=2000 _GUARD_GLOB_SECS=1
 declare -gA _GUARD_GM=()
+declare -gA _GRO_MEMO=()   # the read-only judgements of one guard_classify call, by key (see _guard_read_only_write)
 _guard_glob_matches() { # <folder> <glob word> -> _GGM: each match's resolved path that differs; _GGB
   local w k="$1"$'\t'"$2" out to=/usr/bin/timeout
   _GGM=(); _GGB=0
@@ -4442,6 +4515,7 @@ guard_classify() { # <role> <command>
   # character of it as written, heredoc bodies included. The lib-file rules
   # (lib/forge.sh, lib/qa-record.sh) read the commands a line runs (_guard_lib_call).
   _GUARD_GM=()   # what a glob matches is read afresh for each line
+  _GRO_MEMO=(); _GRO_DEPTH=0; _GRO_CAPS=0
   _GFP_SET=""    # and so is what the folder check works out (_guard_folder_prep): the home, the directory may have changed
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"

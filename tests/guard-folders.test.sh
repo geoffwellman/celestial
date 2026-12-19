@@ -220,6 +220,17 @@ test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_qa_folder() {
   done
   rm -rf "$h"; return "$rc"
 }
+# A # after a subshell's ) is a comment, as bash reads it: the apostrophe in it opens no quote, so a QA write on the next line, through
+# a substitution, is read and refused.
+test_a_hash_after_a_subshell_does_not_hide_the_qa_write_on_the_next_line() {
+  local h nl c out rc=0
+  h="$(_gf_home)" || return 1
+  nl=$'\n'
+  c="(true)# it's${nl}d=\$(printf %s ~/.local/state/cel); echo x > \"\$d/qa-record/w\""
+  out="$(_gf_classify "$h" "$c")"
+  case "$out" in *"the QA recording"*) ;; *) echo "not refused by the QA rule: $out"; rc=1 ;; esac
+  rm -rf "$h"; return "$rc"
+}
 # The same shapes aimed at the sandbox keys folder: refused by the sandbox rule.
 test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_sandbox_keys() {
   local h c out rc=0
