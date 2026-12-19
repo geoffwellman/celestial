@@ -295,9 +295,9 @@ _steward_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user
 # the steward's whole job is to be running when nobody is watching. A pane
 # loop dies with the herdr session and takes the watcher with it silently.
 # The timer survives logout and reboot, and `journalctl --user -u cel-steward`
-# keeps the history. gc gets a timer of its own beside it, at the same
-# interval (lib/steward_timer.sh): it used to run first in every tick, and
-# every other step waited behind it.
+# keeps the history. gc, and the risk checkpoint's labels, get a timer of their own
+# beside it, at the same interval (the labels' is CEL_STEWARD_CHECKPOINT_LABELS_SECS)
+# (lib/steward_timer.sh): gc used to run first in every tick, and every other step waited behind it.
 _steward_install() { # [--interval MIN] [--remove]
   local mins=5 remove=0
   while [ $# -gt 0 ]; do
@@ -317,10 +317,12 @@ _steward_install() { # [--interval MIN] [--remove]
   if [ "$remove" -eq 1 ]; then
     systemctl --user disable --now "$_STEWARD_UNIT.timer" >/dev/null 2>&1 || true
     systemctl --user disable --now "$STEWARD_GC_UNIT.timer" >/dev/null 2>&1 || true
+    systemctl --user disable --now "$STEWARD_LABELS_UNIT.timer" >/dev/null 2>&1 || true
     rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer" "$d/$STEWARD_FAILED_UNIT.service" \
-      "$d/$STEWARD_GC_UNIT.service" "$d/$STEWARD_GC_UNIT.timer" "$d/$STEWARD_GC_FAILED_UNIT.service"
+      "$d/$STEWARD_GC_UNIT.service" "$d/$STEWARD_GC_UNIT.timer" "$d/$STEWARD_GC_FAILED_UNIT.service" \
+      "$d/$STEWARD_LABELS_UNIT.service" "$d/$STEWARD_LABELS_UNIT.timer" "$d/$STEWARD_LABELS_FAILED_UNIT.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    c_ok "removed the $_STEWARD_UNIT timers (the tick's and gc's)"
+    c_ok "removed the $_STEWARD_UNIT timers (the tick's, gc's and the labels')"
     return 0
   fi
 
@@ -334,6 +336,10 @@ _steward_install() { # [--interval MIN] [--remove]
   steward_gc_service_unit > "$d/$STEWARD_GC_UNIT.service"
   steward_gc_failed_unit > "$d/$STEWARD_GC_FAILED_UNIT.service"
   steward_gc_timer_unit "$mins" > "$d/$STEWARD_GC_UNIT.timer"
+  # the risk checkpoint's labels, on their own timer (lib/steward_timer.sh)
+  steward_labels_service_unit > "$d/$STEWARD_LABELS_UNIT.service"
+  steward_labels_failed_unit > "$d/$STEWARD_LABELS_FAILED_UNIT.service"
+  steward_labels_timer_unit "$(steward_labels_secs)" > "$d/$STEWARD_LABELS_UNIT.timer"
 
   systemctl --user daemon-reload || die "cel steward --install: systemctl daemon-reload failed"
   systemctl --user enable --now "$_STEWARD_UNIT.timer" \
@@ -345,6 +351,11 @@ _steward_install() { # [--interval MIN] [--remove]
     c_ok "gc timer installed - every ${mins}m, between ticks ($STEWARD_GC_UNIT.timer)"
   else
     c_warn "gc's own timer did not start - each tick runs gc until it does (systemctl --user status $STEWARD_GC_UNIT.timer)"
+  fi
+  if systemctl --user enable --now "$STEWARD_LABELS_UNIT.timer"; then
+    c_ok "labels timer installed - every $(steward_labels_secs)s, between ticks ($STEWARD_LABELS_UNIT.timer)"
+  else
+    c_warn "the labels' own timer did not start - each tick runs them until it does (systemctl --user status $STEWARD_LABELS_UNIT.timer)"
   fi
   # Without lingering the timer stops when the last session closes, which
   # would reproduce the pane-loop failure this exists to avoid.
@@ -358,8 +369,9 @@ _steward_install() { # [--interval MIN] [--remove]
 # owner's answers read back as labels, a replay of the labelled calls when
 # the rules changed, and once a day per product one card asking him to
 # confirm yesterday's calls (and any reverted since a card). Hourly
-# (CEL_STEWARD_CHECKPOINT_LABELS_SECS), within one time budget for every
-# workspace together (CEL_CHECKPOINT_LABELS_BUDGET, default 60s); best effort
+# (CEL_STEWARD_CHECKPOINT_LABELS_SECS; its own timer when one is installed,
+# lib/steward_timer.sh), within one time budget for every
+# workspace together (CEL_CHECKPOINT_LABELS_BUDGET, default 120s); best effort
 # - what it cannot read now it reads next time, so it never ends the tick. It
 # merges, closes and holds nothing.
 _steward_checkpoint_labels() {

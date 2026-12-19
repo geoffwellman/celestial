@@ -74,7 +74,7 @@ fn steps_run_in_the_bash_ticks_order() {
         gated,
         [
             ("rex_upgrade", Gate::Due("1800", "rex-upgrade")),
-            ("gc", Gate::GcHere),
+            ("gc", Gate::Gc),
             ("box", Gate::Gc),
             (
                 "checkpoint_labels",
@@ -96,6 +96,23 @@ fn steps_run_in_the_bash_ticks_order() {
             ("stale_orchestrators", Gate::Every(None)),
             ("preview_sweep", Gate::Every(None)),
             ("unledgered_report", Gate::Every(None)),
+        ]
+    );
+}
+
+/// The steps that have a timer of their own, and the unit each one's timer
+/// runs: a tick passes them by while that timer is active (lib/steward_timer.sh).
+#[test]
+fn steps_with_their_own_timer_are_gc_and_the_labels() {
+    let timed: Vec<(&str, &str)> = STEPS
+        .iter()
+        .filter_map(|s| s.own_timer.map(|t| (s.name, t.unit)))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            ("gc", "cel-steward-gc"),
+            ("checkpoint_labels", "cel-steward-labels")
         ]
     );
 }

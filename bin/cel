@@ -633,10 +633,11 @@ cel - the celestial plane
                                 interval, between ticks - without this NOTHING
                                 is proactive; --interval <min> to retune,
                                 --remove to stop both. Three failed ticks (or
-                                gc runs) in a row file one notice to root
-                                (cel-steward-failed.service and
-                                cel-steward-gc-failed.service run the internal
-                                cel steward failed <counter-file> [gc])
+                                gc or labels runs) in a row file one notice to root
+                                (cel-steward-failed.service,
+                                cel-steward-gc-failed.service and
+                                cel-steward-labels-failed.service run the internal
+                                cel steward failed <counter-file> [gc|labels])
   cel steward guard [status|print|install|uninstall]
                                 root's system timer (cel-steward-guard) that
                                 restarts this user's systemd manager (then dash
