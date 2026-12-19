@@ -394,3 +394,14 @@ test_ro_w_refuses_a_push_whose_directory_is_command_output_naming_no_repo() {
   _ro_guard_all allow "$OK_DIR" 'git -C "$(pwd)" fetch origin' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A workspace.yaml that cannot be read is read-only (fail closed, as the rest of this file says): a write from its checkout is refused
+# as one the guard cannot tell, with or without a variable in the line, and a read from the same checkout stays open
+test_ro_w_refuses_a_write_when_the_workspace_file_cannot_be_read() {
+  _ro_guard_fixture
+  printf 'name: alpha\nrepos: [\n' > "$T/alpha/workspace.yaml"
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'git push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'd=$OK_DIR; git -C "$d" push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'git fetch origin' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

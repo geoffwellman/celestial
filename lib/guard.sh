@@ -2142,13 +2142,17 @@ _guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUAR
     _GUARD_RO_REPO="$sub"; return 0
   fi
   _guard_ro_scan "$(_guard_lines "$text")" || return 1
-  { [ "$_GRO" != '?' ] || [ "$_GRO_STATIC" = 1 ]; } || return 1
+  # a place the line leaves unknown waits for the spelt line (_guard_read_only_final) when the text has a variable or a substitution
+  # that spelling or a path could resolve; with none, nothing can change it, so it is refused here (and an unreadable workspace.yaml,
+  # or a GIT_ assignment, is always refused)
+  if [ "$_GRO" = '?' ] && [ "$_GRO_STATIC" != 1 ] && [[ "$text" != *'$'* && "$text" != *'`'* ]]; then _GUARD_RO_REPO='?'; return 0; fi
+  { [ "$_GRO" != '?' ] || [ "$_GRO_STATIC" = 1 ] || [[ "$text" != *'$'* && "$text" != *'`'* ]]; } || return 1
   _GUARD_RO_REPO="$_GRO"; return 0
 }
-# A write whose directory or remote the spelt line leaves unknown: refused, since the guard cannot tell which repo it reaches.
-# A variable the line sets is spelt out first, so what is left unknown is a variable it does not set, the mark xargs -I puts on
-# each path, and a substitution that gives no absolute path to resolve it by (as an unset variable would be unknown). A
-# substitution that does give one is judged by that path in _guard_folder, and then is not unknown here.
+# A write whose directory or remote the spelt line leaves unknown: refused, since the guard cannot tell which repo it reaches. Only a
+# line with a variable or a substitution gets here: a variable it does not set stays unknown, the mark xargs -I puts on each path
+# stays unknown, and a substitution gives no absolute path to resolve it by (its value is then unknown, as an unset variable's is). A
+# substitution that does give one is judged by that path in _guard_folder, and is not unknown here.
 _guard_read_only_final() { # <commands> -> 0 and _GUARD_RO_REPO when the spelt line has such a write
   local sp
   _guard_spell "$1"; sp="$_GSP"
