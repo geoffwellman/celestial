@@ -1166,10 +1166,10 @@ function RunActions({
   }
   return (
     <span className="run-actions" data-compact={compact || undefined}>
-      <Button disabled={!LIVE(status) || busy !== null} aria-label={`Stop run ${r.id}`} onClick={() => act("stop")}>
+      <Button disabled={!LIVE(status) || busy !== null} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
         {busy === "stop" ? "Stopping…" : "Stop"}
       </Button>{" "}
-      <Button disabled={!ask || busy !== null} aria-label={`Start fresh: run ${r.id}'s ask again`} onClick={() => act("fresh")}>
+      <Button disabled={!ask || busy !== null} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
         {busy === "fresh" ? "Starting…" : "Start fresh"}
       </Button>
     </span>

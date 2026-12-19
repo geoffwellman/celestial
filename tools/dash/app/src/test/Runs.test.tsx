@@ -560,6 +560,20 @@ test("the run page offers Stop and Start fresh for the run it shows, and says wh
   expect(posted).toContainEqual({ url: "/api/v2/run/stop", body: { ws: "alpha", product: "widget", id: "261208-090000-a1b2" } })
 })
 
+test("Stop and Start fresh in the row are marked for the agent's confirmation, as the owner's other writes are", async () => {
+  await openList()
+  const stop = screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })
+  const fresh = screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })
+  expect(stop).toHaveAttribute("data-agent-confirm", "Stops run 261208-090000-a1b2: nothing more of it runs, and its open card is closed")
+  expect(fresh).toHaveAttribute("data-agent-confirm", "Starts run 261208-090000-a1b2's ask again as a new run")
+})
+
+test("the run page's Stop and Start fresh are marked for the agent's confirmation too", async () => {
+  await openRun()
+  expect(screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })).toHaveAttribute("data-agent-confirm")
+  expect(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })).toHaveAttribute("data-agent-confirm")
+})
+
 test("a failed step says why it failed, shows the output of its last round, and the run opens on that step", async () => {
   const steps = runSteps().map((s) =>
     s.id === "review" ? { ...s, state: "failed" as const, reason: "its command exited 2: fatal: not a git repository" } : s,
