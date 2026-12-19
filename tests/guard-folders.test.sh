@@ -163,15 +163,15 @@ test_a_shared_agent_job_reaches_no_other_job_through_a_substitution() {
 }
 
 # A LONG LINE OF SUBSTITUTIONS IS JUDGED IN GOOD TIME. Every folder rule reads the same line, so what the folder check works
-# out from it (the spelt line, each substitution and its path) is worked out once, each substitution's own path is put in
-# ONE line (not one line per path with every substitution set to it), and a path that leads to no protected place (/tmp) is
-# not followed. 20 `$(cat ...)` values took past the guard's 10 s limit when each rule worked them out again, and 20 home or
-# workspace paths still did when each made a line of its own; one that does name the QA folder among them is still refused.
+# out from it (the spelt line, each substitution and its path) is worked out once, the substitutions' own paths are put in
+# by position (one line per path index, not one per path), and a path that leads to no protected place (/tmp) is not
+# followed. Each shape: /tmp paths, home paths, workspace git -C values, two home paths in one substitution, and a backquote
+# inside a $(...); each grew faster than the line in an earlier round. One that names the QA folder among them is refused.
 test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() {
   local h line i n t0 out rc=0 shape
   local -A ms=()
   h="$(_gf_home)" || return 1
-  for shape in tmp home ws; do
+  for shape in tmp home ws two bq; do
     for n in 10 30; do
       line=""
       for i in $(seq 1 "$n"); do
@@ -179,6 +179,8 @@ test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() 
           tmp) line+="x$i=\$(cat /tmp/in$i); echo \$x$i > /tmp/f$i; " ;;
           home) line+="x$i=\$(cat ~/in$i); echo \$x$i > /tmp/f$i; " ;;
           ws) line+="x$i=\$(git -C ~/ws/alpha/repos/c$i rev-parse HEAD); echo \$x$i > /tmp/f$i; " ;;
+          two) line+="x$i=\$(cat ~/in$i ~/.cache/o$i); echo \$x$i > /tmp/f$i; " ;;
+          bq) line+="x$i=\$(cat \`echo ~/in$i\`); echo \$x$i > /tmp/f$i; " ;;
         esac
       done
       t0="$(date +%s%N)"
