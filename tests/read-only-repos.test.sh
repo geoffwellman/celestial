@@ -405,3 +405,15 @@ test_ro_w_refuses_a_write_when_the_workspace_file_cannot_be_read() {
   _ro_guard_all allow "$OK_DIR" 'git fetch origin' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A push to the read-only repo whose directory is set by a substitution that follows a paren inside quotes or a backquote is
+# refused by the read-only rule, which names the repo; the same shape aimed at the writable repo stays allowed.
+test_ro_w_refuses_a_push_through_a_paren_inside_quotes_or_a_backquote() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'a=$(echo `echo "("` ~/x); d=$(printf %s '"$RO_DIR"'); git -C "$d" push origin main' \
+    'a=$(echo "(" ~/x); d=`printf %s '"$RO_DIR"'`; git -C "$d" push origin main' \
+    'a=$(echo ")" ~/x); d=$(printf %s '"$RO_DIR"'); git -C "$d" push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'a=$(echo "(" ~/x); git -C "$(realpath '"$OK_DIR"')" push origin main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
