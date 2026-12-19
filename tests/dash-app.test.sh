@@ -930,7 +930,7 @@ test_dash_app_failed_step_output_is_redacted_in_the_steps_pane() {
   out_tok="sk-$(printf 'o%.0s' {1..24})"
   err_tok="ghp_$(printf 'e%.0s' {1..36})"
   jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "build", log: [], steps: [
-    {id: "build", kind: "agent", lifespan: "one-time", owner: "widget-orch", state: "failed", agent: null}]}' > "$d/run.json"
+    {id: "build", kind: "script", run: "make widget", lifespan: "one-time", state: "failed", agent: null}]}' > "$d/run.json"
   jq -n --arg id "$id" --arg o "building widget"$'\n'"sent $out_tok" --arg e "push: auth as $err_tok" \
     '{product: "widget", id: $id, step: "build", round: 1, stdout: $o, stderr: $e}' > "$d/output.json"
   cat > "$d/cel" <<'SH'
@@ -950,6 +950,58 @@ SH
   assert_eq "$(jq -c '[.step, .round, .text]' <<<"$body")" \
     '["build",null,"building widget\nsent [redacted]\npush: auth as [redacted]"]' || { _da_down; return 1; }
   assert_eq "$(grep -cF -e "$out_tok" -e "$err_tok" <<<"$body")" 0 || { _da_down; return 1; }
+  _da_down
+}
+
+# A FAILED AGENT STEP WRITES NO OUTPUT FILE: its pane says so and shows its terminal, if its agent is on the box; the output is read only for a script step
+test_dash_app_a_failed_agent_step_says_it_keeps_no_output_file() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i id=261219-100000-f00d
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "review", log: [], steps: [
+    {id: "review", kind: "agent", lifespan: "long-lived", owner: "widget-orch", state: "failed", agent: "widget-orch"}]}' > "$d/run.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') echo "the output of an agent step must not be read" >&2; exit 1 ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=review"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.note // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.step, .note, (.output_note | startswith("An agent step keeps no output file")), .text]' <<<"$body")" \
+    '["review","widget-orch is not running on this box now.",true,null]' || { _da_down; return 1; }
+  _da_down
+}
+
+# A REFUSED OR FAILED OUTPUT READ SAYS WHY: a script step whose output cel refuses names cel's reason, not "wrote no output"
+test_dash_app_a_refused_output_read_says_why_there_is_no_output() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i id=261219-100000-f00d
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "build", log: [], steps: [
+    {id: "build", kind: "script", run: "make widget", lifespan: "one-time", state: "failed", agent: null}]}' > "$d/run.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') printf '%s\n' '{"product":"widget","id":"261219-100000-f00d","step":"build","refused":"cel pipeline run output: the output of the run is for the owner only, and this is an agent (widget-orch) - nothing read"}'; exit 1 ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=build"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.note // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -r .note <<<"$body")" \
+    "cel pipeline run output: the output of the run is for the owner only, and this is an agent (widget-orch) - nothing read" || { _da_down; return 1; }
   _da_down
 }
 

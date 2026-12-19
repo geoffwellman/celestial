@@ -1548,8 +1548,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!step) return { code: 404, error: 'the run has no such step' };
     const base = { at: new Date().toISOString(), step: step.id, agent: isStr(step.agent) ? step.agent : null,
       live: e.run.status === 'running' && e.run.at === step.id && step.state === 'running' };
-    // a failed step has no terminal left: what its last round wrote, redacted
-    if (step.state === 'failed') return { code: 200, v: { ...base, earlier: 0, ...(await failedOutput(q, step.id)) } };
+    // a failed script step has no terminal: its last round's output file, redacted (lib/pipeline.sh writes it)
+    if (step.state === 'failed' && step.kind === 'script') return { code: 200, v: { ...base, earlier: 0, ...(await failedOutput(q, step.id)) } };
+    // a failed agent step writes no output file: its terminal, if its agent still runs, is all there is
+    if (step.state === 'failed' && step.kind === 'agent') base.output_note = 'An agent step keeps no output file: its terminal below is all there is of what it wrote, and only while its agent is still on the box.';
     if (step.kind !== 'agent') {
       return { code: 200, v: { ...base, note: step.kind === 'script' ? `A command runs this step on the host (${step.run}): it has no agent terminal.`
         : 'A decision runs this step in the steward: it has no agent terminal.' } };
@@ -1709,6 +1711,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const failedOutput = async (q, step) => {
     const v = jsonOf(await celIn(q.ws, ['pipeline', 'run', 'output', q.product, q.id, step, '--json']));
     if (!isObj(v)) return { note: `${step}'s output could not be read just now.` };
+    if (isStr(v.refused) || isStr(v.error)) return { note: isStr(v.refused) ? v.refused : v.error };
     const raw = [v.stdout, v.stderr].filter((x) => isStr(x) && x !== '').join('\n');
     if (!raw) return { note: `${step} wrote no output in its last round.` };
     try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { note: `${step}'s output is not shown: its redaction could not be loaded.` }; }
