@@ -198,3 +198,74 @@ test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() 
   done
   rm -rf "$h"; return "$rc"
 }
+
+# A paren inside quotes, or inside a backquote, is not a paren of the substitution around it. Each line sets the QA status
+# folder's path through a substitution that follows such a paren, so the folder reaches the write through that substitution's
+# value: refused by the QA rule. The first three lines of this list were allowed by a guard that counted every paren. The
+# last three add a \` outside any backquote, a plain backquote character in bash: it must not send the line back to the
+# paren-counting reading.
+test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_qa_folder() {
+  local h c out rc=0
+  h="$(_gf_home)" || return 1
+  for c in \
+    'a=$(echo `echo "("` ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
+    'a=$(echo `echo "("` ~/x); d=`printf %s ~/.local/state/cel`; echo x > "$d/qa-record/w"' \
+    'a=$(echo "(" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
+    'a=$(echo ")" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
+    'a=$(echo "(" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"; echo \`' \
+    'a=$(echo "$(echo "(")" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"; echo \`' \
+    'a="$(echo "(")\`"; d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"'; do
+    out="$(_gf_classify "$h" "$c")"
+    case "$out" in *"the QA recording"*) ;; *) echo "not refused by the QA rule: $c: $out"; rc=1 ;; esac
+  done
+  rm -rf "$h"; return "$rc"
+}
+# The same shapes aimed at the sandbox keys folder: refused by the sandbox rule.
+test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_sandbox_keys() {
+  local h c out rc=0
+  h="$(_gf_home)" || return 1
+  for c in \
+    'a=$(echo `echo "("` ~/x); d=$(printf %s ~/.local/share/cel); echo x > "$d/sandbox/keys/x"' \
+    'a=$(echo "(" ~/x); d=$(printf %s ~/.local/share/cel); echo x > "$d/sandbox/keys/x"' \
+    'a=$(echo ")" ~/x); d=`printf %s ~/.local/share/cel`; echo x > "$d/sandbox/keys/x"'; do
+    out="$(_gf_classify "$h" "$c")"
+    case "$out" in *"sandbox receipts"*) ;; *) echo "not refused by the sandbox rule: $c: $out"; rc=1 ;; esac
+  done
+  rm -rf "$h"; return "$rc"
+}
+# A heredoc body holding a backquote with an escaped backquote inside it (a substitution nested in a substitution, which
+# bash runs in an unquoted heredoc): the QA status folder and the sandbox keys named in the inner one are refused, as the
+# plain scan refused them before the quote-aware scan.
+test_an_escaped_backquote_inside_a_heredoc_backquote_does_not_hide_a_folder() {
+  local h c out rc=0 bq='`' want
+  h="$(_gf_home)" || return 1
+  for c in \
+    "cat > /tmp/n <<E"$'\n'"it is ${bq}d=\\${bq}printf %s ~/.local/state/cel\\${bq}; echo x > \"\$d/qa-record/w\"${bq}"$'\n'"E" \
+    "cat > /tmp/n <<E"$'\n'"it is ${bq}d=\\${bq}printf %s ~/.local/share/cel\\${bq}; echo x > \"\$d/sandbox/keys/x\"${bq}"$'\n'"E"; do
+    out="$(_gf_classify "$h" "$c")"
+    case "$c" in *qa-record*) want="the QA recording" ;; *) want="sandbox receipts" ;; esac
+    case "$out" in *"$want"*) ;; *) echo "not refused ($want): $c: $out"; rc=1 ;; esac
+  done
+  rm -rf "$h"; return "$rc"
+}
+# Ordinary commands with quoted parens stay allowed, and so does a $((...)) line. A $((...)) line that writes the QA folder is
+# still refused by the QA rule, and a single-quoted $(...) is text, not a substitution.
+test_ordinary_commands_with_quoted_parens_and_arithmetic_stay_allowed() {
+  local h c out rc=0
+  h="$(_gf_home)" || return 1
+  while IFS= read -r c; do
+    out="$(_gf_classify "$h" "$c")"
+    [ "$out" = allow ] || { echo "refused: $c: $out"; rc=1; }
+  done <<'LINES'
+echo "(a)"
+grep -E '\(x\)' f
+printf ')'
+x=$(echo "a)b")
+echo $((1+2))
+x=$((1+2)); echo "$x"
+echo '$(printf %s ~/.local/state/cel)' > /tmp/out
+LINES
+  out="$(_gf_classify "$h" 'x=$((1+2)); d=$(printf %s ~/.local/state/cel); echo $x > "$d/qa-record/w"')"
+  case "$out" in *"the QA recording"*) ;; *) echo "arithmetic line not refused by the QA rule: $out"; rc=1 ;; esac
+  rm -rf "$h"; return "$rc"
+}
