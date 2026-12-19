@@ -360,3 +360,34 @@ test_the_guard_refuses_an_agent_the_qa_status_folder_and_nothing_else() {
   out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "cel qa record widget#7")"
   assert_eq "$out" allow || return 1
 }
+
+# A WRITE REACHED THROUGH A VARIABLE: the line gives the folder's parent a name and writes under it with the folder's own
+# name in the text (`d=~/.local/state/cel; echo ... > "$d/qa-record/..."`), or the folder itself is a variable, or a glob
+# names it, or a tee, install, cp or mv writes there. Each is refused as the folder is when a line names it whole
+# (_guard_cmd_reaches_qa_state reads the line with each value it gives spelt out). Reading the parent folder is not this.
+test_the_guard_refuses_a_qa_status_write_reached_through_a_variable_the_line_sets() {
+  local h c out rc=0
+  local -a lines=()
+  h="$(mktemp -d)" || return 1
+  while IFS= read -r c; do lines+=("$c"); done <<'LINES'
+d=~/.local/state/cel; echo '{}' > "$d/qa-record/0123456789abcdef/widget-pr-7.json"
+d=$HOME/.local/state/cel; echo '{}' > "$d/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel; echo '{}' > "${d}/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel/qa-record; echo '{}' > "$d/abc/widget-pr-7.json"
+d=~/.local/state/cel; tee "$d/qa-record/abc/widget-pr-7.json" < /tmp/ok.json
+d=~/.local/state/cel; install -D /tmp/ok.json "$d/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel; cp /tmp/ok.json "$d/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel; mv /tmp/ok.json "$d/qa-rec?rd/abc/widget-pr-7.json"
+d=~/.local/state; echo '{}' > "$d/cel/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel; cat "$d/qa-record/abc/widget-pr-7.json"
+d=~/.local/state/cel/qa-record; ls "$d"
+LINES
+  for c in "${lines[@]}"; do
+    out="$(export HOME="$h"; unset XDG_STATE_HOME; source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "$c")"
+    case "$out" in *"the QA recording's status"*) ;; *) echo "allowed: $c"; rc=1 ;; esac
+  done
+  out="$(export HOME="$h"; unset XDG_STATE_HOME; source "$CEL_ROOT/lib/guard.sh"; guard_classify solo 'd=~/.local/state/cel; ls "$d"')"
+  assert_eq "$out" allow || rc=1
+  rm -rf "$h"
+  return "$rc"
+}

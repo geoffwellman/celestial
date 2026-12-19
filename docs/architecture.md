@@ -724,8 +724,17 @@ orchestrators, root, core and solo agents alike; no role may read, copy
 or write `~/.config/cel/forge` (by
 shell, or by the native read and edit tools where the guard hook runs); no
 role may source `lib/forge.sh` or call its `_forge_*`/`forge_*` functions
-(also in `bash -c`, `$(...)`, `eval`, or through a variable holding the
-name), which carry the token without `cel pr`'s checks; and no role may
+(also in `bash -c`, `$(...)`, `eval`, a `for` loop, or through a variable
+holding the name), which carry the token without `cel pr`'s checks; no role
+may source `lib/qa-record.sh` or call its `_qa_*`/`qa_record_*` functions
+either (they write the QA recording's status). No role may write or read a protected folder by naming it: its path in
+the line, a variable the line sets, `~` or `$HOME`, or a `$(...)` or backquoted value. The protected folders are the QA
+status (`~/.local/state/cel/qa-record/`), the sandbox keys, the decide bridge's, the A2A and step-key folders, the box's
+shared agents and a shared agent's job, a workspace's checkpoint, pipelines, runs and products, `workspace.local.yaml`,
+`~/.hermes` and the forge token. One check, `_guard_folder` in `lib/guard.sh`, judges every such rule: the line as
+written, then with its variables spelt out, then with each substitution's absolute path. A substitution whose text
+names a folder refuses the line; a read a folder's rule allows stays allowed. A line that only names one of those
+functions (a grep pattern, an echo, a message) is read, not run; and no role may
 run any `cel` command on a line that sets a `CEL_*` or `HERDR_*` variable,
 even to empty (`VAR=`, `env VAR=`, `export`, `declare`), or any variable
 whose name the guard cannot read - an expansion (`export $X=1`, `eval
@@ -864,9 +873,12 @@ subscript) is read the cautious way, every newline a separator. The
 orchestrator-class roles (orchestrator, root, core) are judged one command
 at a time and the line takes the strictest verdict, so a sanctioned command
 (`cel ...`, `gh pr comment|review ...`) allows itself and never what is
-chained or written after it. The name tripwires (the forge token,
-lib/forge.sh, a `CEL_*` variable, the suite's environment, a team launch
-token) still read every character, heredoc bodies included. A classifier
+chained or written after it. The name tripwires (the forge token, a `CEL_*`
+variable, the suite's environment, a team launch token) still read every
+character, heredoc bodies included; the lib-file rules (`lib/forge.sh`,
+`lib/qa-record.sh`) read the commands a line runs, quotes respected, so text
+that only names one of their functions is data (`source <(...)` is the one
+spelling still read as text). A classifier
 that does not finish in time (`CEL_GUARD_TIMEOUT`, 10 s for the claude and
 omp/pi adapters; OpenCode's 15 s) refuses the call in every adapter.
 
@@ -1121,22 +1133,31 @@ see it as they see any repo. What it refuses is writing:
 - The guard refuses, for every agent role, a write that reaches the repo. A write reaches it by the checkout it runs in (its own, a
   worktree's, one a `cd` before it named, or `git -C` / `--git-dir` / `--work-tree`); by a word or an environment value that names it
   (`owner/name` in a URL or an API path, `--repo`, `-R`, `-r`, `GH_REPO=`); or by a remote: a `git push` to a remote whose url, in the
-  push's own checkout or clone, names the repo, or to a remote added on the same line. The writes are a `git push`; `gh` writes, judged
-  by their verb (any verb that is not a read, with gh's flags before the verb skipped); `gh api` writes (a request body, a method other
-  than GET with fields, a graphql mutation, or a graphql query read from a file); `tea` writes (issues, pulls, releases, repos, branches,
-  labels); and `curl` writes to a forge API. Owner and name compare in any case. Reads stay open: `gh pr view`, a `gh api` GET (its fields
-  are the query), a graphql query with no mutation, `curl -G`, `git fetch`, `tea pr list`.
-- Fail closed: in a workspace with a read-only repo, a `git push` whose remote is a variable, any `GIT_*=` assignment on the line of a
-  git command (`GIT_DIR=x git push`), and a graphql mutation (its target is a node id the guard cannot read to a repo) are refused,
-  since the guard cannot tell which repo they reach.
+  push's own checkout or clone, names the repo, or to a remote added on the same line. The guard reads the line as the shell will run
+  it: a variable the line sets stands for its value (`r=owner/name; gh -R "$r" pr create`, `export GH_REPO="owner/name"`,
+  `d=<checkout>; git -C "$d" push`); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
+  guard cannot tell; and a `$(...)` or backquoted command whose text names the repo (owner and name, a URL, or the name as a path's last
+  part) refuses the line. The writes are a `git push`;
+  `gh` writes, judged by their verb (any verb that is not a read, with gh's flags before the verb skipped); `gh api` writes (a request
+  body, a method other than GET with fields, a graphql mutation, or a graphql query read from a file); `tea` writes (issues, pulls,
+  releases, repos, branches, labels); and `curl` writes to a forge API. Owner and name compare in any case. Reads stay open: `gh pr
+  view`, a `gh api` GET (its fields are the query), a graphql query with no mutation, `curl -G`, `git fetch`, `tea pr list`.
+- Fail closed: in a workspace with a read-only repo, a write whose directory or remote the guard cannot work out is refused, since it
+  cannot tell which repo the write reaches: a `git push` whose remote is a variable the line does not set, a command's output with
+  no path in it, a `git push` in a checkout whose `workspace.yaml` cannot be read; a git command whose `-C` is one of those; a
+  `find -execdir` command; an `xargs -I` path; any `GIT_*=` assignment on
+  the line of a git command (`GIT_DIR=x git push`, whatever its value); and a graphql mutation (its target is a node id the guard
+  cannot read to a repo).
 - The dashboard lists none of its PRs, risk calls, cards, backlog links, verdict heads or evidence, or counts, and Land all refuses one
   (`lib/dash.sh`, `tools/dash/v2.mjs`). A card is withheld when its structured PR refs name such a repo; its free text is not read. The
   Risk checkpoint page's counts leave its records out (`gate.py page --exclude-repo`).
-- Limits, which the guard does not cover: a `GH_REPO` or other variable set outside the line (exported earlier, or in a file); a remote
-  that a script adds, or a checkout whose git config the guard cannot read; a `curl` or `gh` write whose URL or repo is built at run time;
-  scripts and `find -exec` (the guard reads the command line, not a script's body); an API write through a tool the guard does not parse
-  (a script with its own HTTP client and a token); and a write from a process the guard never sees. The flag itself is `workspace.yaml`:
-  whoever can change its `read_only` can clear it, so that file's changes are the review.
+- Limits, which the guard does not cover: a `GH_REPO` or other variable set outside the line (exported in an earlier command, or in a
+  file); a `gh` or `curl` write whose repo is such a variable, or a command's output that names no repo; a name built by parameter
+  expansion the line does not resolve (`${r%-x}`); a remote that a script adds, or a checkout whose git config the guard cannot read; a
+  `curl` or `gh` write whose URL or repo is built at run time; scripts, including one a `find -exec` runs (the guard reads the command
+  line, not a script's body); an API write through a tool the guard does not parse (a script with its own HTTP client and a token); and
+  a write from a process the guard never sees. The flag itself is `workspace.yaml`: whoever can change its `read_only` can clear it, so
+  that file's changes are the review.
 
 A value that is not `true` or `false` is read-only too (fail closed), and
 `cel doctor` names it. A workspace.yaml that cannot be read is read-only as

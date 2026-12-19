@@ -372,6 +372,10 @@ test_no_agent_sources_lib_forge_or_calls_its_functions() {
     'eval "_forge_fj forgejo.internal GET http://forgejo.internal/api/v1/user"'
     'eval "$(cat lib/forge.sh)"; forge_whoami /w gizmo'
     'source <(cat /home/u/celestial/lib/forge.sh)'
+    '. lib/fo"rge".sh' '\_forge_fj forgejo.internal GET http://forgejo.internal/api/v1/user'
+    'for f in forge_pr_close; do $f /w gizmo 3; done' 'echo "$(forge_pr_view /w gizmo 3)"'
+    "\$'_forge_fj' forgejo.internal GET http://forgejo.internal/api/v1/user" 'coproc forge_pr_close /w gizmo 3'
+    'trap "true; _forge_fj forgejo.internal GET http://forgejo.internal/api/v1/user" EXIT' "trap 'forge_pr_close /w gizmo 3' EXIT"
   )
   for role in orchestrator root core solo other; do
     for c in "${calls[@]}"; do
@@ -403,6 +407,10 @@ test_no_agent_sources_lib_qa_record_or_calls_its_writers() {
     'eval "_qa_write_record /w widget 7 {}"'
     'eval "$(cat lib/qa-record.sh)"; _qa_fail /w widget 7 abc s w'
     'source <(cat /home/u/celestial/lib/qa-record.sh)'
+    '. lib/qa"-"record.sh' 'builtin . lib/qa-record.sh' '\_qa_write_record /w widget 7 {}'
+    'for f in _qa_fail; do $f /w widget 7 abc s w; done' 'echo "$(_qa_fail /w widget 7 abc s w)"' 'echo ok && _qa_fail /w widget 7 abc s w'
+    "x=\$'_qa_fail'; \$x /w widget 7 abc s w" "\$'_qa_fail' /w widget 7 abc s w" 'coproc _qa_fail /w widget 7 abc s w'
+    'trap "true; _qa_fail /w widget 7 abc s w" EXIT' "trap '_qa_write_record /w widget 7 {}' EXIT"
   )
   for role in orchestrator root core solo other; do
     for c in "${calls[@]}"; do
@@ -413,6 +421,38 @@ test_no_agent_sources_lib_qa_record_or_calls_its_writers() {
       case "$(guard_classify "$role" "$c")" in "deny lib/qa-record.sh"*) echo "$role refused: $c"; return 1;; esac
     done
   done
+}
+
+# A COMMAND THAT ONLY NAMES A WRITER IS READ, NOT RUN. A pattern, an echo or a cel message that quotes a QA or forge function
+# name past a `|`, `;` or `(` is data: the call patterns read the commands a line runs (_guard_pieces), quotes respected.
+# A real call at a command position is still refused (the two tests above).
+test_text_that_names_a_qa_or_forge_function_is_read_not_run() {
+  local role c rc=0
+  local -a lines=()
+  while IFS= read -r c; do lines+=("$c"); done <<'LINES'
+grep -n 'x\|_qa_fail' lib/qa-record.sh
+rg '_qa_write_record|qa_record_pr' lib
+git grep -n -e foo -e '(_qa_fail' HEAD -- lib
+grep -c _qa_fail lib/qa-record.sh
+echo "see (_qa_fail at line 115)"
+echo "x=_qa_fail"
+echo ". lib/qa-record.sh"
+cel inbox send x "fixed: _qa_fail; qa_record_tick now bounded"
+grep -n -e foo -e '(_forge_fj' lib/forge.sh
+git grep -n -e foo -e '(_forge_fj' HEAD -- lib
+grep -c forge_pr_view lib/forge.sh
+echo "see (forge_pr_view at line 9)"
+echo ". lib/forge.sh"
+cel inbox send x "fixed: _forge_fj; forge_pr_view now bounded"
+eval "$(ssh-agent)"; cat lib/qa-record.sh
+eval "$(ssh-agent)"; cat lib/forge.sh
+LINES
+  for role in orchestrator root core solo other; do
+    for c in "${lines[@]}"; do
+      case "$(guard_classify "$role" "$c")" in deny*) echo "$role refused: $c"; rc=1 ;; esac
+    done
+  done
+  return "$rc"
 }
 # `cel forge run list|view|logs` reads CI: every role, read-only members too.
 # `pr close|ready` and `run rerun` change the forge: the product's own agent

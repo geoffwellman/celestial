@@ -509,8 +509,9 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
 # or uses alias, hash or enable, or names PATH at all. (A shell an earlier
 # call changed is the tripwire's known limit: a cel function or PATH set
 # there already runs whatever it likes, with or without a message.) The name
-# tripwires (forge token, lib/forge.sh, launch and sandbox paths, the
-# suite's environment) still read every character of the line as written.
+# tripwires (forge token, launch and sandbox paths, the suite's environment)
+# still read every character of the line as written; the lib-file rules
+# (lib/forge.sh, lib/qa-record.sh) read the commands it runs (_guard_lib_call).
 read -r -d '' _GUARD_DATA_AWK <<'AWK' || :
 function endword(e) {
   if (!inw) return
@@ -1009,57 +1010,74 @@ _guard_cmd_names_hermes_token() { # <command> -> 0 when a word of it points at a
 _GUARD_HERMES_TOKEN_DENY='deny the Hermes A2A peer token (~/.config/<alias>/hermes-a2a.token) is read by `cel hermes` alone - no agent reads, copies or writes it; cel hermes send|get|list speak to Hermes for you'
 _GUARD_HERMES_HOME_DENY='deny ~/.hermes is the owner'"'"'s Hermes state, host-only - no agent reads, lists or copies it; cel hermes send|get|list speak to Hermes for you'
 
+# THE CALL PATTERNS OF A LIBRARY'S OWN CODE, judged on the commands a line runs, not on its text. _guard_segments cuts a
+# line at | ; ( & even inside quotes, so `grep -n 'x\|_fn' f` or `echo "(_fn at line 9)"` read as a call at a command
+# position. _guard_pieces reads each command the line runs with _guard_lines (quotes respected: a quoted string is data,
+# unless a shell's -c or eval's string, which is code), then drops the quotes, `$'` and `$"` included, and the backslashes
+# bash drops (`\_fn` and `$'_fn'` are _fn), and collapses the spaces. Text that only names a function is one piece that starts with its verb, and is read.
+_guard_pieces() { # <command> -> one command per line, quotes and backslashes dropped
+  _guard_lines "$1" | tr '\t\r' '  ' | sed -E 's/\$["'"'"']//g; s/["'"'"'\\]//g; s/ +/ /g; s/^ //; s/ $//'
+}
+# The spellings of a call to one lib file's own code, on those pieces: sourcing the file (`.` or `source`, maybe after
+# `builtin`), an assignment whose value is one of its functions (a command's own leading assignment, or after export,
+# declare, typeset, local or readonly) and a `for` loop over one, an eval that names one of its functions or the file,
+# and a command whose start is one of its functions (or coproc's), also a -c string of a shell, flock, su or script.
+# `source <(...)` names the file as text, so it is read as written. FILE is an ERE for the file's name, FN an ERE for its functions.
+_guard_lib_call() { # <command> <file ERE> <function ERE> -> 0 when the line does one of them
+  local cmd="$1" file="$2" fn="$3" pcs norm seg name='[A-Za-z_][A-Za-z0-9_]*'
+  local lt="(^|[^A-Za-z0-9_./-])(\\.|source)[[:space:]]+<\\(.*${file}"
+  local asg="^((${name}=[^ ]*|export|declare|typeset|local|readonly)( -[A-Za-z]+)* +)*${name}=[\"']?${fn}([^A-Za-z0-9_]|\$)"
+  local loop="^for +${name} +in +[\"']?${fn}([^A-Za-z0-9_]|\$)"
+  local src="^(builtin[[:space:]]+)?(\\.|source)[[:space:]]+[^[:space:];&|]*${file}([^A-Za-z0-9_.-]|\$)"
+  local ev="^(builtin[[:space:]]+)?eval[[:space:]].*(${fn}([^A-Za-z0-9_]|\$)|${file})"
+  # trap's action is code too (run at the signal), however it is quoted: `trap "true; _fn x" EXIT`
+  local trp="^(builtin[[:space:]]+)?trap[[:space:]].*(${fn}([^A-Za-z0-9_]|\$)|${file})"
+  local call="^(coproc[[:space:]]+)?${fn}([[:space:]]|\$)"
+  local shc="^([^ ]*/)?([a-z]*sh|flock|su|script)( [^ ]+)* -[A-Za-z]*c ${fn}([[:space:]]|\$)"
+  [[ "$cmd" =~ $lt ]] && return 0
+  pcs="$(_guard_pieces "$cmd")"
+  # the assignments are read before _guard_normalise takes a leading NAME=value off its piece
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $asg || "$seg" =~ $loop ]] && return 0
+  done <<< "$pcs"
+  norm="$(printf '%s\n' "$pcs" | _guard_normalise)"
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $src || "$seg" =~ $ev || "$seg" =~ $trp || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
+  done <<< "$norm"
+  return 1
+}
 # NOR DOES IT CALL THE CODE BEHIND `cel pr`, `cel ci`. lib/forge.sh's functions
 # (_forge_fj, _forge_fj_get, forge_pr_*, ...) carry the token to the forge
 # themselves, so an agent that sources the file and calls them reaches the
 # forge with every guard and authorship check of `cel pr`, `cel ci` skipped - a
 # close or a PATCH included. Refused: sourcing it (`. .../forge.sh`,
-# `source .../forge.sh`, `source <(...forge.sh...)`) anywhere in the line; a
-# piece that calls one of its functions, also as a `bash -c` string; an
-# `eval` that names one; and a variable assigned one's name (`x=_forge_fj;
-# $x ...`). Reading the file is not this. THE LIMIT: these are the spellings
-# an agent plausibly writes, matched as text - a script file that sources the
-# library, a name built from pieces or decoded at run time still runs. It
-# is a tripwire, as the rest of this guard is, not a sandbox.
+# `source .../forge.sh`, the path quoted or not; `source <(...forge.sh...)`)
+# anywhere in the line; a command that calls one of its functions, also as a
+# `bash -c` string or a `$(...)`; an `eval` that names one; a variable assigned
+# one's name (`x=_forge_fj; $x ...`), or a `for` loop over one. These are read
+# on the commands the line runs (_guard_lib_call), so text that only names one -
+# a grep pattern, an echo, a cel message - is read, not run. Reading the file is
+# not this. THE LIMIT: a tripwire, as the rest of this guard is, not a sandbox -
+# a name built from pieces or decoded at run time, or a script file that sources
+# the library, still runs.
 _guard_forge_lib() { # <command> -> 0 when it sources lib/forge.sh or calls its functions
-  local seg re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+[^[:space:];&|]*forge\.sh([^A-Za-z0-9_.-]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+<\(.*forge\.sh'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=["'"'"']?_?forge_[A-Za-z0-9_]+'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])eval[[:space:]].*(_?forge_[A-Za-z0-9_]+|forge\.sh)'
-  [[ "$1" =~ $re ]] && return 0
-  while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ ^(.*[[:space:]]-c[[:space:]]+)?_?forge_[A-Za-z0-9_]+([[:space:]]|$) ]] && return 0
-  done < <(_guard_segments "$1")
-  return 1
+  _guard_lib_call "$1" 'forge\.sh' '_?forge_[A-Za-z0-9_]+'
 }
 _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|runners|rerun)'
 
 # NOR DOES IT CALL THE QA RECORDING'S WRITERS. lib/qa-record.sh keeps, in host state, the status the risk
 # checkpoint reads to lift its ui-no-qa floor (lib/checkpoint.sh _ck_qa_recording): an agent that sources the file
 # and calls _qa_write_record or _qa_fail writes that status for its own head without naming the folder it lives in.
-# Refused to every role the way lib/forge.sh's is (_guard_forge_lib), with the same spellings: sourcing it (`.`,
-# `source`, `source <(...)`), a piece that calls one of its functions (`_qa_*`, `qa_record_pr`, `qa_record_tick`,
-# `qa_wait_for_recording`), also as a `bash -c` string, an `eval` that names one, and a variable assigned one's name.
+# Refused to every role the way lib/forge.sh's is (_guard_lib_call), with the same spellings: sourcing it (`.`,
+# `source`, `source <(...)`), a command that calls one of its functions (`_qa_*`, `qa_record_pr`, `qa_record_tick`,
+# `qa_wait_for_recording`), also as a `bash -c` string or a `$(...)`, an `eval` that names one, a variable assigned one's
+# name, and a `for` loop over one. Text that only names one - a grep pattern, a message - is read, not run.
 # `cel qa record|...` (the recorder, and the steward's own runs of it) is cel's own process and is not a line an agent
-# types: it stays open. Reading the file is not this. THE LIMIT is the forge rule's: a tripwire matched as text.
+# types: it stays open. Reading the file is not this. THE LIMIT is the forge rule's: a tripwire - a name built from
+# pieces or decoded at run time still runs.
 _QA_LIB_FN='(_qa_[A-Za-z0-9_]+|qa_record_pr|qa_record_tick|qa_wait_for_recording)'
 _guard_qa_record_lib() { # <command> -> 0 when it sources lib/qa-record.sh or calls its functions
-  local seg re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+[^[:space:];&|]*qa-record\.sh([^A-Za-z0-9_.-]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])(\.|source)[[:space:]]+<\(.*qa-record\.sh'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=["'"'"']?'"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)'
-  [[ "$1" =~ $re ]] && return 0
-  re='(^|[^A-Za-z0-9_./-])eval[[:space:]].*('"$_QA_LIB_FN"'([^A-Za-z0-9_]|$)|qa-record\.sh)'
-  [[ "$1" =~ $re ]] && return 0
-  re='^(.*[[:space:]]-c[[:space:]]+)?["'"'"']?'"$_QA_LIB_FN"'([[:space:]"'"'"';]|$)'
-  while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ $re ]] && return 0
-  done < <(_guard_segments "$1")
-  return 1
+  _guard_lib_call "$1" 'qa-record\.sh' "$_QA_LIB_FN"
 }
 _GUARD_QA_RECORD_LIB_DENY='deny lib/qa-record.sh is cel'"'"'s own code - an agent does not source it or call its _qa_*/qa_record_* functions (they write the QA status the risk checkpoint trusts); run cel qa record instead'
 
@@ -1930,13 +1948,17 @@ _guard_checkpoint_write() { # <command> -> 0 when a piece writes to the record f
 # THE QA RECORDING'S STATUS IS HOST STATE (lib/checkpoint.sh _qa_status_file): ${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/
 # holds one status per PR head, which the risk checkpoint reads as the ui-no-qa answer. Only the recorder writes it: an
 # agent that could write it could lift that floor on its own UI PR. A shell command naming the folder is refused whole, as
-# the sandbox's is, and an edit tool may not write under it. The visuals stay in the PR's shots folder.
+# the sandbox's is - by its literal name, by a word that resolves into it, or through a variable the line sets (the line is
+# read again with its values spelt out, _guard_cmd_reaches_qa_state) - and an edit tool may not write under it. The visuals
+# stay in the PR's shots folder.
 _guard_qa_state_dir() { printf ${1:+-v "$1"} '%s/cel/qa-record' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 _guard_names_qa_state() { [[ "$1" =~ (^|/)cel/qa-record([^A-Za-z0-9_.-]|$) ]]; }
 _guard_qa_state_path() { # <absolute path> -> 0 when it is the QA status folder or in it
   local d; _guard_qa_state_dir d
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
+# The QA status folder, as the line's commands read it: its name, its words resolved against the directory the line runs in,
+# and its glob. _guard_folder judges the line as written, then spelt out, then with each substitution's path.
 _guard_cmd_reaches_qa_state() { # <command> -> 0 when it does
   _guard_names_qa_state "$1" && return 0
   _guard_cmd_reaches _guard_qa_state_path "$1" && return 0
@@ -1972,7 +1994,10 @@ _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
 # A READ-ONLY REPO IS WRITTEN BY NO AGENT (workspace.yaml repos[].read_only, lib/workspace.sh): a client repo the workspace
 # only reads. A write reaches one by its checkout - the directory it runs in, its own or a worktree's, or one a cd before it
 # named, git -C / --git-dir / --work-tree moving it - or by a word naming the repo: its owner/name in a URL or remote, gh's
-# --repo or -R, or a repos/owner/name API path. The repos are those of the agent's own workspace (CEL_WORKSPACE) and of the
+# --repo or -R, or a repos/owner/name API path. A variable the line sets stands for its value, and GH_REPO, set on the line
+# (quoted or not), names the repo for a gh write. A command's output whose text names the repo (owner/name, a URL, or the
+# name as a path's last part) refuses the line. A find's -exec command is a write in the directories find runs in; -execdir
+# runs it in a directory that cannot be told. The repos are those of the agent's own workspace (CEL_WORKSPACE) and of the
 # workspace that holds the checkout. The writes read are git push, gh's write verbs and gh api writes, tea's writes and curl's
 # forge writes; reads (gh pr view, git fetch, tea pr list) stay open. While a workspace has such a repo, a write from a
 # directory that cannot be told is refused too: the guard cannot rule it out. Every agent role is refused.
@@ -2009,7 +2034,7 @@ _guard_ro_names() { # <owner/name> <segment> -> 0 when a word names it
   local s="${1,,}" t
   local -a w
   [ -n "$s" ] || return 1
-  read -r -a w <<< "${2,,}"
+  read -r -d '' -a w <<< "${2,,}"
   for t in "${w[@]}"; do
     t="${t#--repo=}"; t="${t#-r=}"; t="${t#gh_repo=}"; t="${t%.git}"
     case "$t" in "$s"|"$s"/*|*/"$s"|*/"$s"/*|*:"$s"|*:"$s"/*) return 0 ;; esac
@@ -2094,7 +2119,7 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
     common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && here_repo="$(basename "$(dirname "$common")")"
     any=0
     for wsd in "${wsds[@]}"; do
-      rows="$(_yqr -r '.repos // [] | .[] | select(has("read_only") and .read_only != false) | [.name, (.url // "")] | @tsv' "$wsd/workspace.yaml")" || { printf '?'; exit 0; }
+      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
       [ -n "$rows" ] && any=1
       while IFS=$'\t' read -r name url; do
         [ -n "$name" ] || continue
@@ -2108,44 +2133,160 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
   if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
   return 1
 }
-# A write that reaches a read-only repo (above): 0 and _GUARD_RO_REPO set to its name, or to ? when it cannot be told.
-_guard_read_only_write() { # <commands> -> 0 when a write piece reaches one
-  [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]] || return 1
-  local i d seg bare pd hit line_ro="" named
-  local -a ds
+# A write reaches a read-only repo BY NAME, for _guard_folder: the line as written (its commands, $2), then spelt out, then with
+# each substitution's absolute path. A substitution whose text names one refuses the line whatever its value. An unknown
+# directory or remote is judged by _guard_read_only_final, so a name that a later step resolves wins - except the one a GIT_
+# assignment makes, which no value changes, and is refused here.
+_guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name
+  local text="${2-$1}" sub
+  [[ "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
+  if [[ "$text" == *'$('* || "$text" == *'`'* ]] && sub="$(_guard_ro_subst_names "$text")"; then
+    _GUARD_RO_REPO="$sub"; return 0
+  fi
+  _guard_ro_scan "$(_guard_lines "$text")" || return 1
+  # a place the line leaves unknown waits for the spelt line (_guard_read_only_final) when the text has a variable or a substitution
+  # that spelling or a path could resolve; with none, nothing can change it, so it is refused here (and an unreadable workspace.yaml,
+  # or a GIT_ assignment, is always refused)
+  if [ "$_GRO" = '?' ] && [ "$_GRO_STATIC" != 1 ] && [[ "$text" != *'$'* && "$text" != *'`'* ]]; then _GUARD_RO_REPO='?'; return 0; fi
+  { [ "$_GRO" != '?' ] || [ "$_GRO_STATIC" = 1 ] || [[ "$text" != *'$'* && "$text" != *'`'* ]]; } || return 1
+  _GUARD_RO_REPO="$_GRO"; return 0
+}
+# A write whose directory or remote the spelt line leaves unknown: refused, since the guard cannot tell which repo it reaches. Only a
+# line with a variable or a substitution gets here: a variable it does not set stays unknown, the mark xargs -I puts on each path
+# stays unknown, and a substitution gives no absolute path to resolve it by (its value is then unknown, as an unset variable's is). A
+# substitution that does give one is judged by that path in _guard_folder, and is not unknown here.
+_guard_read_only_final() { # <commands> -> 0 and _GUARD_RO_REPO when the spelt line has such a write
+  local sp
+  _guard_spell "$1"; sp="$_GSP"
+  if [[ "$sp" == *'$('* || "$sp" == *'`'* ]]; then
+    _guard_subst_candidates "$1"
+    if [ "${#_GSC[@]}" -eq 0 ]; then _guard_subst_replace "$sp" "$_GUARD_U"; sp="$_GSR"; fi
+  fi
+  [ "$sp" != "$1" ] || return 1
+  _guard_ro_scan "$(_guard_lines "$sp")" || return 1
+  _GUARD_RO_REPO="$_GRO"; return 0
+}
+# The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
+# walk's pieces, then each command a find runs with -exec or -ok (in the directories the find runs in), and with -execdir or
+# -okdir (in a directory that cannot be told).
+_guard_ro_pieces() { # <commands>
+  local i k p dirs
+  local -a t
   _guard_walk "$1"
-  # a remote added on this line to a read-only repo (git remote add|set-url): a push on the same line goes to it
+  _GRP_SEG=(); _GRP_DIRS=()
   for i in "${!_GW_SEG[@]}"; do
-    seg="${_GW_SEG[i]}"
-    bare="$(_guard_ro_strip "$seg")"
-    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
-    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
-    for d in "${ds[@]}"; do
-      if hit="$(_guard_read_only_reach "$d" "$bare" "$seg")"; then line_ro="$hit"; break 2; fi
+    _GRP_SEG+=("${_GW_SEG[i]}"); _GRP_DIRS+=("${_GW_DIRS[i]}")
+    read -r -a t <<< "${_GW_SEG[i]}"
+    [ "${t[0]-}" = find ] || continue
+    for ((k = 1; k < ${#t[@]}; k++)); do
+      case "${t[k]}" in
+        -exec|-ok) dirs="${_GW_DIRS[i]}" ;;
+        -execdir|-okdir) dirs='?' ;;
+        *) continue ;;
+      esac
+      p=""
+      for ((k++; k < ${#t[@]}; k++)); do
+        case "${t[k]}" in '\'|'\;'|';'|'+') break ;; esac
+        p+="${t[k]} "
+      done
+      p="$(printf '%s\n' "$p" | _guard_normalise)"
+      [ -n "$p" ] || continue
+      _GRP_SEG+=("$p"); _GRP_DIRS+=("$dirs")
     done
   done
-  for i in "${!_GW_SEG[@]}"; do
-    seg="${_GW_SEG[i]}"
-    bare="$(_guard_ro_strip "$seg")"
+}
+# Does a piece of the commands write: a git push, a forge write (gh, tea, curl) or a gh api write?
+_guard_ro_line_writes() { # <commands> -> 0 when one does
+  local i bare
+  _guard_ro_pieces "$1"
+  for i in "${!_GRP_SEG[@]}"; do
+    bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
+    if [[ "$bare" == git\ * ]]; then
+      _guard_git_push_dir "$bare" / >/dev/null && return 0
+    elif _guard_ro_is_write "$bare"; then
+      return 0
+    fi
+  done
+  return 1
+}
+# The read-only repo a write piece of the commands reaches: _GRO is its name, or ? where a write's directory or remote cannot be
+# told. 0 when either, 1 when none. A git push is judged by its own directory (git -C moves it); a remote the line adds to a
+# read-only repo is that repo. A forge write is judged by the words of the whole line (its repo may be set by GH_REPO).
+_guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or one whose place cannot be told
+  local cmd="$1" i seg bare d pd hit line_ro="" named unk=0 static=0 genv=0 over
+  local -a ds
+  _GRO=""; _GRO_STATIC=0
+  [[ "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
+  _guard_ro_pieces "$cmd"
+  # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, whatever their value: a git push on a line
+  # that sets one is judged from a directory that cannot be told, however the line is spelt out
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then genv=1; fi
+  for i in "${!_GRP_SEG[@]}"; do
+    bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
+    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
+    IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
+    for d in "${ds[@]}"; do
+      line_ro="$(_guard_read_only_reach "$d" "$bare" "${_GRP_SEG[i]}")"
+      [ -z "$line_ro" ] || break 2
+    done
+  done
+  for i in "${!_GRP_SEG[@]}"; do
+    seg="${_GRP_SEG[i]}"; bare="$(_guard_ro_strip "$seg")"
     if [[ "$bare" != git\ * ]]; then _guard_ro_is_write "$bare" || continue; fi
-    # a forge write names its repo by any word on the line (gh --repo X pr close, GH_REPO=X gh ...): the normaliser drops those
-    # words from the segment, so the whole line is read; a git push is read by its own segment
-    named="$seg"; [[ "$bare" == git\ * ]] || named="$1"
-    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
-    # GIT_DIR and its kin (GIT_DIR=x git push: the segment walk drops the assignment) move git out of the directory it runs
-    # in, so a push the command sets one for is judged from an unknown directory
-    if [[ "$bare" == git\ * ]] && [[ "$1" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then ds=('?'); fi
+    named="$cmd"; [[ "$bare" == git\ * ]] && named="$seg"
+    IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
+    over=0
+    if [ "$genv" = 1 ] && [[ "$bare" == git\ * ]]; then ds=('?'); over=1; fi
     for d in "${ds[@]}"; do
       if [[ "$bare" == git\ * ]]; then
         pd="$(_guard_git_push_dir "$bare" "$d")" || continue
-        if [ -n "$line_ro" ]; then _GUARD_RO_REPO="$line_ro"; return 0; fi
+        hit="${line_ro:-$(_guard_read_only_reach "$pd" "$bare" "$named")}"
       else
-        pd="$d"
+        hit="$(_guard_read_only_reach "$d" "$bare" "$named")"
       fi
-      if hit="$(_guard_read_only_reach "$pd" "$bare" "$named")"; then _GUARD_RO_REPO="$hit"; return 0; fi
+      if [ -n "$hit" ]; then
+        [ "$hit" = '?' ] || { _GRO="$hit"; return 0; }
+        unk=1
+        if [ "$over" = 1 ]; then static=1; fi
+      fi
     done
   done
-  return 1
+  [ "$unk" = 1 ] || return 1
+  _GRO='?'; _GRO_STATIC="$static"
+}
+# A substitution whose text names a read-only repo, on a line that writes: that repo's name (its value need not be worked out,
+# so the text alone refuses the line). 1 when no substitution's text names one, or the line does not write.
+_guard_ro_subst_names() { # <the line as written> -> the name, or ? when a workspace.yaml cannot be read
+  _guard_subst_bodies "$1"
+  [ "${#_GSB[@]}" -gt 0 ] || return 1
+  _guard_subst_replace "$1" x
+  _guard_ro_line_writes "$_GSR" || return 1
+  _guard_ro_text_names "${_GSB[*]}"
+}
+# The read-only repo a text names: by its owner and name (in a URL, an API path, --repo, or GH_REPO=), or by its name as a word
+# or a path's last part. The workspaces are CEL_WORKSPACE's and the checkout's own (_GUARD_CWD). Prints the name; ? when a
+# workspace.yaml cannot be read; 1 when no read-only repo is named.
+_guard_ro_text_names() { # <text> -> the name
+  local text="$1" out lib="${BASH_SOURCE[0]%/*}"
+  out="$( exec 2>/dev/null
+    . "$lib/workspace.sh" || exit 1
+    wsds=()
+    [[ "${CEL_WORKSPACE:-}" == /* && -f "$CEL_WORKSPACE/workspace.yaml" ]] && wsds+=("$CEL_WORKSPACE")
+    here="$(ws_of_checkout "${_GUARD_CWD:-$PWD}" 2>/dev/null)" && [ -n "$here" ] && wsds+=("$here")
+    for wsd in "${wsds[@]}"; do
+      rows="$(_guard_ro_rows "$wsd")" || { printf '?'; exit 0; }
+      while IFS=$'\t' read -r name url; do
+        [ -n "$name" ] || continue
+        if _guard_ro_names "$(_guard_ro_slug "$url")" "$text" || _guard_ro_names "$name" "$text"; then printf '%s' "$name"; exit 0; fi
+      done <<< "$rows"
+    done
+    exit 1 )"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+# The read-only repos of a workspace folder, one a line: name, tab, url. Fails when its workspace.yaml cannot be read.
+_guard_ro_rows() { # <workspace folder>
+  _yqr -r '.repos // [] | .[] | select(has("read_only") and .read_only != false) | [.name, (.url // "")] | @tsv' "$1/workspace.yaml"
 }
 _GUARD_RUNS_DENY='deny a run'"'"'s record (<ws>/.cel/runs/) is append-only and written only through cel, never by hand - read it with cel pipeline run show|list'
 _guard_runs_target() { _guard_ws_cel_target runs "$@"; }
@@ -2257,15 +2398,15 @@ _guard_shared_job_path() { # <absolute path> -> 0 when the job may not reach it
   case "$1/" in */.cel/shared/*) ;; *) return 1 ;; esac
   ! _guard_shared_job_mine "$1"
 }
-_guard_shared_job_reaches() { # <command> <the commands it runs> -> 0 when it reaches a path the job may not
-  _guard_shared_job_own || return 1
+_guard_shared_job_test() { # <command> -> 0 when it reaches a path the job may not, read as written
   [[ "$1" =~ $_GUARD_DATA_HOME_RE && "$1" =~ (^|[^A-Za-z0-9_.-])cel/shared([^A-Za-z0-9_.-]|$) ]] && return 0
   _guard_cmd_reaches _guard_shared_job_path "$1" && return 0
   _guard_shared_job_words "$1" && return 0
-  _guard_shared_job_trees "$1" && return 0
-  _guard_spell "$2"
-  [ "$_GSP" != "$2" ] || return 1
-  _guard_cmd_reaches _guard_shared_job_path "$_GSP" || _guard_shared_job_words "$_GSP" || _guard_shared_job_trees "$_GSP"
+  _guard_shared_job_trees "$1"
+}
+_guard_shared_job_reaches() { # <command> <the commands it runs> -> 0 when it reaches a path the job may not
+  _guard_shared_job_own || return 1
+  _guard_folder _guard_shared_job_test _guard_none "$1" "$2"
 }
 # A command that reads, searches, copies or packs a whole tree
 # (_guard_tree_kind) given a folder above a .cel/shared/ folder - its own
@@ -2472,23 +2613,26 @@ _guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
   _guard_cmd_reaches _guard_sandbox_path "$1" && return 0
   _guard_glob_reaches "$(_guard_sandbox_dir)" "$1"
 }
-# ... or the decide bridge's folder?
-# Its folder is judged twice: the line as written (a name, a word, a glob),
-# then the commands it runs with their words spelt out (_guard_spell), where
-# a name joined from pieces is whole again and _guard_store_reached reads
-# where each word points. _GSR_WHY says which refusal fits.
+# ... or the decide bridge's folder? The line's name, its words and its glob, then where each word points (_guard_store_reached),
+# read from the commands it runs (the second argument). _guard_folder judges the line spelt out, and with each substitution's path.
+# _GSR_WHY says which refusal fits.
 _guard_cmd_reaches_bridge() { # <command> [the commands it runs: _guard_lines] -> 0 when it does
   local d; d="$(_guard_bridge_dir)"
   _GSR_WHY=in
   _guard_names_bridge_state "$1" && return 0
   _guard_cmd_reaches _guard_bridge_path "$1" && return 0
   _guard_glob_reaches "$d" "$1" && return 0
+  # a glob under the store reached through $HOME is seen only once the line is spelt (the shared retry does not try globs)
   _guard_spell "${2-$1}"
-  if [ "$_GSP" != "${2-$1}" ]; then
-    _guard_names_bridge_state "$_GSP" && return 0
-    _guard_cmd_reaches _guard_bridge_path "$_GSP" && return 0
-  fi
   _guard_store_reached "$d" "$1" "$_GSP"
+}
+# A glob that reaches the bridge's folder, as written or spelt out (_GSR_WHY=glob).
+_guard_bridge_glob() { # <the line as written> <its commands> -> 0 when one does
+  local d; d="$(_guard_bridge_dir)"
+  _GSR_WHY=glob
+  _guard_glob_reaches "$d" "$1" && return 0
+  _guard_spell "$2"
+  [ "$_GSP" != "$2" ] && _guard_glob_reaches "$d" "$_GSP"
 }
 # A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
 # ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
@@ -2850,6 +2994,178 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
   fi
   _GSP="$s"
 }
+# THE PROTECTED FOLDERS' ONE CHECK. Every rule that keeps an agent out of a protected folder - the launch tokens, the
+# sandbox, the QA status, the decide bridge, the A2A and step-key folders, a shared agent's job, the box's shared agents, a
+# workspace's checkpoint, pipelines, runs and products, workspace.local.yaml, ~/.hermes and the two token files - is judged by
+# _guard_folder in the same way: the rule as written; then the rule again on the line with its variables and home spelt out
+# (_guard_spell), so a write or read through a variable the line sets is the folder's; then, where the line has a command
+# substitution (`$(...)`, backquotes), the rule again with each substitution replaced by the absolute path its own text names
+# (_guard_subst_candidates). So `d=$(printf %s ~/x); ... "$d/y"` is judged as `~/x/y`, and a substitution that names no absolute
+# path (`$(date +%s)`) is not refused for its value; a substitution whose text names the folder by its name is refused outright.
+# THE LIMITS: a value a substitution builds from pieces, or names only by a relative path, and a name built from pieces, remain
+# tripwires, as the rest of this guard is.
+# The text of each $(...) and backquoted substitution in a command, one per line (_GSB): the outer ones, nested text kept.
+_guard_subst_bodies() { # <command> -> _GSB
+  local s="$1" b c d
+  _GSB=()
+  while [[ "$s" == *'$('* ]]; do
+    s="${s#*'$('}"; b=""; d=1
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+      b+="$c"
+    done
+    _GSB+=("$b")
+  done
+  _GSB_D="${#_GSB[@]}"   # how many of them are $(...)s: the backquoted ones follow
+  s="$1"
+  while [[ "$s" == *'`'*'`'* ]]; do
+    s="${s#*'`'}"; _GSB+=("${s%%'`'*}"); s="${s#*'`'}"
+  done
+}
+# The absolute paths a line's substitutions name (_GSC): each substitution's words, spelt out, that are absolute or start with ~.
+_guard_subst_candidates() { # <commands> -> _GSC
+  local b w
+  local -; set -f
+  _GSC=()
+  _guard_subst_bodies "$1"
+  for b in "${_GSB[@]}"; do
+    _guard_spell "$b"
+    for w in $_GSP; do
+      case "$w" in /*|'~'|'~/'*) ;; *) continue ;; esac
+      _guard_norm "${_GUARD_CWD:-$PWD}" "$w" || continue
+      case " ${_GSC[*]} " in *" $_GN "*) ;; *) _GSC+=("$_GN") ;; esac
+    done
+  done
+}
+# The commands with each substitution replaced by a path (_GSR): the $(...)s first, then the backquoted ones.
+_guard_subst_replace() { # <commands> <path> -> _GSR
+  local s="$1" p="$2" out="" c d
+  while [[ "$s" == *'$('* ]]; do
+    out+="${s%%'$('*}"; s="${s#*'$('}"; d=1
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+    done
+    out+="$p"
+  done
+  out+="$s"; s="$out"; out=""
+  while [[ "$s" == *'`'*'`'* ]]; do
+    out+="${s%%'`'*}"; s="${s#*'`'}"; s="${s#*'`'}"; out+="$p"
+  done
+  _GSR="$out$s"
+}
+# THE FOLDER CHECK: <test> judges a command text as the folder's rule reads it, called as <test> <the line as written> <the
+# commands it runs> (a write rule reads its targets from the second; a name rule its names from the first). <names> is the
+# folder's name as text: a substitution whose text names it refuses the line.
+# ONE WORKING-OUT PER LINE: some fifteen rules call this on the same commands, so the spelt line, the substitutions' spelt
+# bodies and the lines with each substitution's path put in are worked out once (_guard_folder_prep) and reused; worked out
+# afresh per rule, a line of 20 substitutions took past the guard's time limit.
+_guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 when the line reaches the folder
+  local test="$1" names="$2" raw="$3" cmds="$4" sp b
+  "$test" "$raw" "$cmds" && return 0
+  _guard_folder_prep "$cmds"
+  if [ "$_GFP_SP" != "$cmds" ]; then "$test" "$_GFP_SP" "$_GFP_SP" && return 0; fi
+  for b in "${_GFP_BODIES[@]}"; do "$names" "$b" && return 0; done
+  for sp in "${_GFP_REPL[@]}"; do "$test" "$sp" "$sp" && return 0; done
+  return 1
+}
+# What _guard_folder reads off <commands>, kept for the next rule on the same commands: _GFP_SP the line spelt out,
+# _GFP_BODIES each substitution's text spelt out, _GFP_REPL the spelt line with the substitutions' paths put in. Each
+# substitution's paths that can lead to a protected place (_guard_subst_place_kept) are put in BY POSITION: line k has each
+# substitution replaced by its k-th such path, or its first where it names fewer, and a substitution with none kept as
+# written. So the lines are as many as the most paths one substitution names (one, mostly), not one per path, and every
+# path is judged with every other substitution set to one of its own. THE LIMIT: a backquote holding a $(...) cannot be
+# numbered against _guard_subst_bodies' order, and then every path makes a line of its own (slow, for that rare shape).
+# guard_classify clears it for each line it judges.
+_guard_folder_prep() { # <commands>
+  local w i k n maxk=0 dn
+  local -a kept=() all=() words
+  [ "${_GFP_SET:-}" = 1 ] && [ "$_GFP_KEY" = "$1" ] && return 0
+  _GFP_KEY="$1"; _GFP_SET=1; _GFP_BODIES=(); _GFP_REPL=()
+  _guard_spell "$1"; _GFP_SP="$_GSP"
+  [[ "$1" == *'$('* || "$1" == *'`'* ]] || return 0
+  _guard_subst_bodies "$1"; dn="$_GSB_D"
+  local -a bodies=("${_GSB[@]}")
+  for i in "${!bodies[@]}"; do
+    _guard_spell "${bodies[i]}"; _GFP_BODIES+=("$_GSP")
+    n=0
+    read -r -d '' -a words <<< "$_GSP" || true
+    for w in "${words[@]}"; do
+      case "$w" in /*|'~'|'~/'*) ;; *) continue ;; esac
+      _guard_norm "${_GUARD_CWD:-$PWD}" "$w" || continue
+      _guard_subst_place_kept "$_GN" || continue
+      kept[i]+="$_GN"$'\n'; all+=("$_GN")
+      n=$((n + 1))
+    done
+    [ "$n" -le "$maxk" ] || maxk="$n"
+  done
+  [ "$maxk" -gt 0 ] || return 0
+  for ((k = 1; k <= maxk; k++)); do
+    _GSPUT=()
+    for i in "${!kept[@]}"; do
+      mapfile -t words <<< "${kept[i]%$'\n'}"
+      if [ "$k" -le "${#words[@]}" ]; then _GSPUT[i]="${words[k-1]}"; else _GSPUT[i]="${words[0]}"; fi
+    done
+    if ! _guard_subst_put "$1" "$dn"; then
+      for w in "${all[@]}"; do _guard_subst_replace "$1" "$w"; _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP"); done
+      return 0
+    fi
+    _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP")
+  done
+}
+# The commands with substitution i (in _guard_subst_bodies' order: the $(...)s, then the backquoted ones, those inside a
+# $(...) included) replaced by _GSPUT[i], or kept as written where that is empty (_GSR). The backquotes are put in first, on
+# the line as written, so they are numbered as _guard_subst_bodies numbers them; then the $(...)s. 1, nothing made, when a
+# backquote holds a $(...): _guard_subst_bodies counts that one among the $(...)s.
+_guard_subst_put() { # <commands> <how many $(...) substitutions> -> _GSR
+  local s="$1" out="" c d raw i="$2"
+  while [[ "$s" == *'`'*'`'* ]]; do
+    out+="${s%%'`'*}"; s="${s#*'`'}"; raw="${s%%'`'*}"; s="${s#*'`'}"
+    [[ "$raw" != *'$('* ]] || return 1
+    if [ -n "${_GSPUT[i]:-}" ]; then out+="${_GSPUT[i]}"; else out+='`'"$raw"'`'; fi
+    i=$((i + 1))
+  done
+  s="$out$s"; out=""; i=0
+  while [[ "$s" == *'$('* ]]; do
+    out+="${s%%'$('*}"; s="${s#*'$('}"; d=1; raw='$('
+    while [ -n "$s" ]; do
+      c="${s:0:1}"; s="${s:1}"; raw+="$c"
+      case "$c" in
+        '(') d=$((d + 1)) ;;
+        ')') d=$((d - 1)); [ "$d" -gt 0 ] || break ;;
+      esac
+    done
+    if [ -n "${_GSPUT[i]:-}" ]; then out+="${_GSPUT[i]}"; else out+="$raw"; fi
+    i=$((i + 1))
+  done
+  _GSR="$out$s"
+}
+# Can a substitution's path lead to a protected place? Every one is under the home folder, an XDG folder, a workspace or a
+# git checkout (a read-only repo's): a path under the first ones, or above one (`$(printf %s /home)/u/...`), or inside a
+# folder that holds a workspace.yaml or a .git, is kept; one beside them all (/tmp, /dev, the system's folders) is not worth
+# a pass of every rule. THE LIMIT: a protected place reached through a path none of these leads to is not followed.
+_guard_subst_place_kept() { # <absolute path> -> 0 when it can lead to a protected place
+  local r d="$1"
+  for r in "${HOME:-}" "${XDG_DATA_HOME:-}" "${XDG_STATE_HOME:-}" "${XDG_CONFIG_HOME:-}" "${XDG_RUNTIME_DIR:-}" "${CEL_WORKSPACE:-}"; do
+    [ -n "$r" ] || continue
+    r="${r%/}"
+    [ "$1" = "$r" ] || [[ "$1" == "$r"/* ]] || [[ "$r" == "${1%/}"/* ]] || [ "$1" = / ] && return 0
+  done
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ -e "$d/workspace.yaml" ] || [ -e "$d/.git" ] && return 0
+    d="${d%/*}"
+  done
+  return 1
+}
+# The Hermes peer token rule as one test: a name in the line as written, or a word of its commands that points at a token.
+_guard_hermes_token_reach() { _guard_names_hermes_token "$1" || _guard_cmd_names_hermes_token "$2"; }
 # A COMMAND THAT READS, COPIES OR PACKS A WHOLE TREE, by its verb (one
 # normalised command: _guard_segments has taken sudo, env, xargs, bash -c
 # and the like off its front).
@@ -3950,10 +4266,12 @@ guard_classify() { # <role> <command>
   # The commands the line runs, one per line, as bash reads it (_guard_lines),
   # with each cel message or note argument blanked (_guard_data_blank): every
   # rule that looks for a COMMAND, or for a CEL_* assignment, reads this. The
-  # tripwires that look for a NAME anywhere in the text - the forge token,
-  # lib/forge.sh, the suite's environment, a team launch token, the sandbox
-  # state - read every character of it as written, heredoc bodies included.
+  # tripwires that look for a NAME anywhere in the text - the forge token, the
+  # suite's environment, a team launch token, the sandbox state - read every
+  # character of it as written, heredoc bodies included. The lib-file rules
+  # (lib/forge.sh, lib/qa-record.sh) read the commands a line runs (_guard_lib_call).
   _GUARD_GM=()   # what a glob matches is read afresh for each line
+  _GFP_SET=""    # and so is what the folder check works out (_guard_folder_prep): the home, the directory may have changed
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"
   # the same commands with each extended glob's group kept in its word, for
@@ -3961,10 +4279,9 @@ guard_classify() { # <role> <command>
   pcmd="$cmd"
   if [[ "$code" =~ [@?*+!]\( ]]; then _guard_extglob_protect "$code"; xg="$_GXP"; pcmd="$(_guard_lines "$xg")"; fi
   # Every role, `other` included (a reviewer stands outside any workspace).
-  if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
-  if _guard_names_hermes_token "$raw"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
-  if _guard_cmd_names_hermes_token "$pcmd"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
-  if _guard_names_hermes_home "$raw"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
+  if _guard_folder _guard_names_forge_token _guard_names_forge_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
+  if _guard_folder _guard_hermes_token_reach _guard_names_hermes_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_HERMES_TOKEN_DENY"; return 0; fi
+  if _guard_folder _guard_names_hermes_home _guard_names_hermes_home "$raw" "$pcmd"; then printf '%s' "$_GUARD_HERMES_HOME_DENY"; return 0; fi
   if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
@@ -3985,24 +4302,26 @@ guard_classify() { # <role> <command>
       printf '%s' "$_GUARD_GLOB_BOUND_DENY"; return 0
     fi
   fi
-  if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
-  if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
-  if _guard_cmd_reaches_qa_state "$raw"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
-  if _guard_cmd_reaches_bridge "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
-  if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
-  if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_launch _guard_names_launch_token "$raw" "$pcmd"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
+  # a glob that reaches the bridge is the bridge's, though spelt out it could reach the sandbox too (cel/*/token names a token)
+  if _guard_bridge_glob "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
+  if _guard_folder _guard_cmd_reaches_sandbox _guard_names_sandbox_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_qa_state _guard_names_qa_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_QA_STATE_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_bridge _guard_names_bridge_state "$raw" "$pcmd"; then _guard_bridge_refusal; return 0; fi
+  if _guard_folder _guard_cmd_reaches_a2a _guard_names_a2a_state "$raw" "$pcmd"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
+  if _guard_folder _guard_cmd_reaches_step_keys _guard_names_step_keys "$raw" "$pcmd"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
   if _guard_shared_job_reaches "$code" "$pcmd"; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
   if _guard_a2a_verb "$cmd"; then printf '%s' "$_GUARD_A2A_VERB_DENY"; return 0; fi
-  if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
-  if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
-  if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
-  if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
-  if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
-  if _guard_read_only_write "$cmd"; then
+  if _guard_folder _guard_backlog_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
+  if _guard_folder _guard_ws_local_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
+  if _guard_folder _guard_checkpoint_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
+  if _guard_folder _guard_pipelines_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_folder _guard_runs_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  if _guard_folder _guard_read_only_write _guard_none "$raw" "$code" || _guard_read_only_final "$code"; then
     if [ "$_GUARD_RO_REPO" = '?' ]; then printf 'deny the guard cannot tell which repo this command writes to, and this workspace has a repo it only reads - nothing ran'; else printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO"; fi
     return 0
   fi
-  if _guard_shared_write "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
+  if _guard_folder _guard_shared_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
