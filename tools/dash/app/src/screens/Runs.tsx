@@ -454,7 +454,7 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
           </Popover>
         )}
       </div>
-      {s.state === "failed" && <p className="meta">Its output in its last round: the last lines it wrote, stdout then stderr, redacted.</p>}
+      {s.state === "failed" && (s.kind === "script" ? <p className="meta">Its output in its last round: the last lines it wrote, stdout then stderr, redacted.</p> : <p className="meta">An agent step keeps no output file: its terminal below is all there is of what it wrote.</p>)}
       <div className="term" role="log" aria-label="Agent terminal" aria-live="off" tabIndex={0}>
         {p?.earlier ? <div className="d">{plural(p.earlier, "earlier line")} not shown</div> : null}
         {p?.text != null ? p.text : <div className="d">{p?.note ?? (pane.error ? `The terminal could not be read (${pane.error}).` : "Reading the terminal.")}</div>}

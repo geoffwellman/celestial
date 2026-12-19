@@ -574,7 +574,7 @@ test("the run page's Stop and Start fresh are marked for the agent's confirmatio
   expect(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })).toHaveAttribute("data-agent-confirm")
 })
 
-test("a failed step says why it failed, shows the output of its last round, and the run opens on that step", async () => {
+test("a failed agent step says why it failed, that it keeps no output file, shows its terminal, and the run opens on that step", async () => {
   const steps = runSteps().map((s) =>
     s.id === "review" ? { ...s, state: "failed" as const, reason: "its command exited 2: fatal: not a git repository" } : s,
   )
@@ -586,7 +586,7 @@ test("a failed step says why it failed, shows the output of its last round, and 
   expect(within(panel).getByText("Why it failed")).toBeInTheDocument()
   expect(panel).toHaveTextContent("its command exited 2: fatal: not a git repository")
   await waitFor(() => expect(within(panel).getByRole("log", { name: "Agent terminal" })).toHaveTextContent("fatal: not a git repository"))
-  expect(within(panel).getByText(/Its output in its last round/)).toBeInTheDocument()
+  expect(within(panel).getByText(/An agent step keeps no output file/)).toBeInTheDocument()
   expect(within(panel).queryByRole("button", { name: "Attach" })).toBeNull()
 })
 
