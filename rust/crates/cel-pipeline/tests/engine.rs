@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{
-    acknowledge, advance, end, owners_acknowledge, pass, stopped_on, tick, Answer, CardAsk, Cards,
+    acknowledge, advance, end, owners_acknowledge, owners_stop, pass, stopped_on, tick, Answer, CardAsk, Cards,
 };
 use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
@@ -1678,4 +1678,26 @@ fn the_owners_end_on_a_halted_runs_own_card_is_named_in_its_record() {
     let st = run.state().unwrap();
     assert!(st.stopped.is_none());
     assert!(st.halt.as_ref().is_some_and(|h| !h.ended));
+}
+
+/// The owner stops a run that waits on its card (past its budget, at ask):
+/// the stop closes that card, so an answer on it afterwards is not left to do
+/// nothing, and the card is not left open in his Needs you.
+#[test]
+fn a_dashboard_stop_at_ask_withdraws_the_card_the_run_waits_on() {
+    let ws = Ws::new("stop-ask");
+    let mut cards = Fake::default();
+    let now = t0();
+    let run = spent(&ws.0, &mut cards, now, 6.0);
+    advance(&run, now, &mut cards).unwrap();
+    let card = cards.asked.last().unwrap().0.clone();
+    assert_eq!(run.state().unwrap().card.as_deref(), Some(card.as_str()));
+
+    let said = owners_stop(&run, now, None, &mut cards).unwrap();
+    assert!(said.ends_with(&format!("; card {card} is closed")), "{said}");
+    assert_eq!(
+        cards.withdrawn,
+        [(card.clone(), "widget-orch".to_string(), "the owner stopped the run from the dashboard".to_string())]
+    );
+    assert_eq!(run.state().unwrap().status(), "done");
 }

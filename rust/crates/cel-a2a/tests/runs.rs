@@ -587,10 +587,11 @@ fn a_halted_run_the_owner_ends_on_a_stop_card_is_canceled() {
 #[test]
 fn a_run_the_owner_stops_from_the_dashboard_names_no_card() {
     let now = t0();
+    let mut cards = Decide::default();
 
     let ws = Ws::new("dashboard-stop-done");
     let (mut t, run) = task_and_run(&ws.0);
-    owners_stop(&run, now, None).unwrap();
+    owners_stop(&run, now, None, &mut cards).unwrap();
     runs::observe(&mut t).unwrap();
     assert_eq!(
         (t.state.as_str(), t.status_text.as_str()),
@@ -603,7 +604,7 @@ fn a_run_the_owner_stops_from_the_dashboard_names_no_card() {
     let ws = Ws::new("dashboard-stop-step");
     let (mut t, run) = task_and_run(&ws.0);
     write(&run, now, &[started("build")]);
-    owners_stop(&run, now, None).unwrap();
+    owners_stop(&run, now, None, &mut cards).unwrap();
     runs::observe(&mut t).unwrap();
     assert_eq!(
         (t.state.as_str(), t.status_text.as_str()),
@@ -624,7 +625,7 @@ fn a_run_the_owner_stops_from_the_dashboard_names_no_card() {
         .open(run.events_path())
         .unwrap();
     std::io::Write::write_all(&mut f, b"{\"seq\":99,\"at\":\"2026-12-07T11:21:00+11:00\",\"by\":\"x\",\"event\":\"cost\",\"usd\":1}\n").unwrap();
-    owners_stop(&run, now, None).unwrap();
+    owners_stop(&run, now, None, &mut cards).unwrap();
     runs::observe(&mut t).unwrap();
     assert_eq!(
         (t.state.as_str(), t.status_text.as_str()),

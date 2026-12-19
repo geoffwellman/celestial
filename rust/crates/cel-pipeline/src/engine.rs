@@ -647,8 +647,16 @@ pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<Stri
 /// THE OWNER STOPS A RUN FROM THE DASHBOARD (`cel pipeline run stop`). An
 /// agent is refused, as [`owners_ask`] refuses one, and nothing is written.
 /// Otherwise the run ends as [`end`] ends it, with no card: its record gets
-/// a `stopped` event by the owner, via `dashboard` (a person's way).
-pub fn owners_stop(run: &Run, now: i64, agent: Option<&str>) -> Result<String, String> {
+/// a `stopped` event by the owner, via `dashboard` (a person's way). The card
+/// the run waits on (at ask or park, a halt's, a running owner decision's) is
+/// closed as [`owners_acknowledge`] closes one, so an answer on it afterwards
+/// is not left to do nothing.
+pub fn owners_stop(
+    run: &Run,
+    now: i64,
+    agent: Option<&str>,
+    cards: &mut dyn Cards,
+) -> Result<String, String> {
     if let Some(own) = agent {
         return Err(format!(
             "stopping {} run {} is the owner's, and this is an agent ({own}) - nothing stopped; tell the owner",
@@ -656,14 +664,26 @@ pub fn owners_stop(run: &Run, now: i64, agent: Option<&str>) -> Result<String, S
             run.id()
         ));
     }
-    end(
+    let open = run.state().ok().and_then(|st| waits_on(&st)).map(|(card, _)| card);
+    let said = end(
         run,
         now,
         "",
         "dashboard",
         "the owner stopped it from the dashboard",
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(match open {
+        Some(card) => match cards.withdraw(
+            &card,
+            &format!("{}-orch", run.product()),
+            "the owner stopped the run from the dashboard",
+        ) {
+            Ok(()) => format!("{said}; card {card} is closed"),
+            Err(e) => format!("{said}; could not close card {card}: {e}"),
+        },
+        None => said,
+    })
 }
 
 /// The last lines a step's output keeps (`cel pipeline run output`), of each
@@ -765,7 +785,7 @@ fn engine(ev: Event) -> (String, Event) {
 
 /// " on card <id>" as a run's record and its moves name the card the owner
 /// answered; nothing for a stop the dashboard made with no card.
-fn on_card(card: &str) -> String {
+pub(crate) fn on_card(card: &str) -> String {
     if card.is_empty() {
         String::new()
     } else {
@@ -775,7 +795,7 @@ fn on_card(card: &str) -> String {
 
 /// ", on card <id>" for the words that say a run was ended already; nothing
 /// for a stop made with no card.
-fn card_comma(card: &str) -> String {
+pub(crate) fn card_comma(card: &str) -> String {
     if card.is_empty() {
         String::new()
     } else {

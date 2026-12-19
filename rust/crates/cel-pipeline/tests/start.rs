@@ -575,7 +575,8 @@ fn an_agent_is_refused_a_stop_and_the_owners_stop_ends_the_run() {
     let run = start(&ws.0, &owners(&doc, &products, "Add a widget")).unwrap();
     let before = std::fs::read_to_string(run.events_path()).unwrap();
 
-    let why = cel_pipeline::engine::owners_stop(&run, t0(), Some("widget-orch")).unwrap_err();
+    let mut cards = Decide::default();
+    let why = cel_pipeline::engine::owners_stop(&run, t0(), Some("widget-orch"), &mut cards).unwrap_err();
     assert!(
         why.starts_with(&format!(
             "stopping widget run {} is the owner's, and this is an agent (widget-orch)",
@@ -594,7 +595,7 @@ fn an_agent_is_refused_a_stop_and_the_owners_stop_ends_the_run() {
         "a refused stop ended the run"
     );
 
-    let said = cel_pipeline::engine::owners_stop(&run, t0(), None).unwrap();
+    let said = cel_pipeline::engine::owners_stop(&run, t0(), None, &mut cards).unwrap();
     assert!(said.contains("the owner ended widget run"), "{said}");
     assert_eq!(run.state().unwrap().status(), "done");
     let stopped = std::fs::read_to_string(run.events_path())

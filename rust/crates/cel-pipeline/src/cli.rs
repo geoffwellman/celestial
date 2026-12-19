@@ -761,10 +761,11 @@ fn acknowledge_run(
 fn stop(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
     let agent = cel_inbox::agent_mailbox();
     let now = time::epoch_secs();
+    let mut cards = Decide::new(ws);
     let done = Run::open(ws, product, id)
         .map_err(|e| ("error", format!("cel pipeline run stop: {e}")))
         .and_then(|run| {
-            engine::owners_stop(&run, now, agent.as_deref()).map_err(|e| {
+            engine::owners_stop(&run, now, agent.as_deref(), &mut cards).map_err(|e| {
                 let key = if agent.is_some() { "refused" } else { "error" };
                 (key, format!("cel pipeline run stop: {e}"))
             })
