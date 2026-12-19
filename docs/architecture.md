@@ -1143,8 +1143,9 @@ see it as they see any repo. What it refuses is writing:
   releases, repos, branches, labels); and `curl` writes to a forge API. Owner and name compare in any case. Reads stay open: `gh pr
   view`, a `gh api` GET (its fields are the query), a graphql query with no mutation, `curl -G`, `git fetch`, `tea pr list`.
 - Fail closed: in a workspace with a read-only repo, a write whose directory or remote the guard cannot work out is refused, since it
-  cannot tell which repo the write reaches: a `git push` whose remote is a variable the line does not set, or a command's output with
-  no path in it; a git command whose `-C` is one of those; a `find -execdir` command; an `xargs -I` path; any `GIT_*=` assignment on
+  cannot tell which repo the write reaches: a `git push` whose remote is a variable the line does not set, a command's output with
+  no path in it, a `git push` in a checkout whose `workspace.yaml` cannot be read; a git command whose `-C` is one of those; a
+  `find -execdir` command; an `xargs -I` path; any `GIT_*=` assignment on
   the line of a git command (`GIT_DIR=x git push`, whatever its value); and a graphql mutation (its target is a node id the guard
   cannot read to a repo).
 - The dashboard lists none of its PRs, risk calls, cards, backlog links, verdict heads or evidence, or counts, and Land all refuses one
