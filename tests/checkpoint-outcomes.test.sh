@@ -139,6 +139,10 @@ test_outcomes_a_run_killed_during_a_read_keeps_its_try_and_the_next_run_reads_an
   assert_eq "$(paste -sd' ' "$T/read.log")" "1" || { echo "the killed run read: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r --arg id "widget#1@h1" 'has($id)' "$T/.cel/checkpoint/.labels-checked.json")" true \
     || { echo "the call read when the run was killed has no try on record"; rm -rf "$T"; return 1; }
+  # SIGKILL leaves the run's scratch file; no later run can have a live one that old, so the next run sweeps it
+  assert_eq "$(find "$T/.cel/checkpoint" -name '.labels-checked.json.out.*' | wc -l | tr -d ' ')" 1 \
+    || { echo "a killed run left no scratch file to sweep later"; rm -rf "$T"; return 1; }
+  find "$T/.cel/checkpoint" -name '.labels-checked.json.out.*' -exec touch -d '2 hours ago' {} +
   : > "$T/read.log"
   checkpoint_outcome() {
     jq -r .pr <<<"$2" >> "$T/read.log"
@@ -147,6 +151,8 @@ test_outcomes_a_run_killed_during_a_read_keeps_its_try_and_the_next_run_reads_an
   _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
   assert_eq "$(head -n 1 "$T/read.log")" 2 \
     || { echo "the next run read $(head -n 1 "$T/read.log") first: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  assert_eq "$(find "$T/.cel/checkpoint" -name '.labels-checked.json.out.*' | wc -l | tr -d ' ')" 0 \
+    || { echo "the next run left a killed run's scratch file behind"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -162,5 +168,31 @@ test_outcomes_each_one_is_kept_as_it_is_read() {
   _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
   assert_eq "$(cat "$T/kept-before-second")" 1 \
     || { echo "the first outcome was not kept before the second read"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A KNOWN OUTCOME WHOSE RE-CHECK IS NOT DUE IS PASSED BY IN THE RUN'S SORT, NOT ONE CALL AT A TIME: 320 such calls, each tried a
+# minute ago, take no read and well under two seconds (a run's share is about 20 s, and skipping them one by one took a third of
+# it). Their marks are kept, due or not.
+test_outcomes_a_known_outcome_not_due_for_a_recheck_is_passed_by_without_work() {
+  T="$(mktemp -d)"; mkdir -p "$T/.cel/checkpoint"; F="$T/.cel/checkpoint/widget.jsonl"
+  local now="$EPOCHSECONDS" at t0 ms
+  at="$(date -u -d "@$((now - 259200))" +%Y-%m-%dT%H:%M:%SZ)"
+  jq -nc --arg at "$at" '
+    range(1; 321) as $i
+    | ({kind: "call", id: "widget#\($i)@h\($i)", at: $at, repo: "widget", pr: $i, head: "h\($i)", base: "main", call: "land"},
+       {kind: "outcome", id: "widget#\($i)@h\($i)", repo: "widget", pr: $i, head: "h\($i)", at: "2026-01-01T00:00:00Z",
+        outcome: "land", happened: "landed unchanged", final: false, evidence: [], merged_at: "2026-01-01T00:00:00Z", merged_head: "h\($i)"})' > "$F"
+  jq -nc --argjson now "$now" '[range(1; 321) | {key: "widget#\(.)@h\(.)", value: ($now - 60)}] | from_entries' \
+    > "$T/.cel/checkpoint/.labels-checked.json"
+  _ck_fetch_base() { return 0; }
+  checkpoint_outcome() { echo read >> "$T/read.log"; return 1; }
+  t0="$(date +%s%N)"
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 60))" "$F" >/dev/null 2>&1
+  ms=$(( ( $(date +%s%N) - t0 ) / 1000000 ))
+  [ ! -e "$T/read.log" ] || { echo "a not-due outcome was read"; rm -rf "$T"; return 1; }
+  [ "$ms" -lt 2000 ] || { echo "passing 320 not-due outcomes took ${ms} ms"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq 'length' "$T/.cel/checkpoint/.labels-checked.json")" 320 \
+    || { echo "a not-due mark was pruned"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

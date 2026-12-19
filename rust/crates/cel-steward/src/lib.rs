@@ -47,13 +47,13 @@
 //! time it by hand; with `--wait` it waits for a steward run holding the
 //! claim to finish instead of exiting 75 (see [`claim`]).
 //!
-//! GC RUNS ON ITS OWN TIMER: `cel-steward-gc.timer` runs `--step gc --wait`
-//! at the tick's interval, two minutes out of phase with it, and while that
-//! timer is active the tick passes gc by ([`Gate::GcHere`]). Without it - not
-//! installed yet, stopped, a box with no systemd - the tick runs gc as it
-//! always did. Either way gc runs under the tick's claim: no step of a tick
-//! ever runs at the same moment as gc, and a tick that finds gc running
-//! waits for it.
+//! GC AND THE RISK CHECKPOINT'S LABELS RUN ON THEIR OWN TIMERS: `cel-steward-gc.timer` runs
+//! `--step gc --wait` at the tick's interval, two minutes out of phase with it, and
+//! `cel-steward-labels.timer` runs `--step checkpoint_labels --wait` at
+//! CEL_STEWARD_CHECKPOINT_LABELS_SECS. While a step's timer is active the tick passes that step
+//! by ([`Step::own_timer`]). Without it - not installed yet, stopped, a box with no systemd - the
+//! tick runs the step as it always did. Either way it runs under the tick's claim: no step of a
+//! tick ever runs at the same moment as it, and a tick that finds it running waits for it.
 
 pub mod claim;
 mod forge;
@@ -76,10 +76,6 @@ pub enum Gate {
     Always,
     /// Only without --no-gc.
     Gc,
-    /// Only without --no-gc, and while gc has no timer of its own: with
-    /// cel-steward-gc.timer installed and active (`steward_gc_timer_active`,
-    /// lib/steward_timer.sh), its own run does it.
-    GcHere,
     /// `_STEWARD_WINDOW=<secs> _steward_due <key>` says it is due.
     Due(&'static str, &'static str),
     /// `_steward_every_due` (lib/steward.sh): at most every
@@ -148,6 +144,14 @@ pub enum Native {
     TailnetBinds,
 }
 
+/// A step's own timer (lib/steward_timer.sh): `cond` is the bridge check that it is
+/// installed and active, `unit` the unit's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnTimer {
+    pub cond: &'static str,
+    pub unit: &'static str,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Step {
     pub name: &'static str,
@@ -158,6 +162,9 @@ pub struct Step {
     /// It runs beside the step before it, at the same time, on a thread of
     /// its own (src/uses.rs).
     pub beside: bool,
+    /// It has a timer of its own: while it is installed and active the tick passes the step
+    /// by, and the timer's own run (`--step <name> --wait`) runs it.
+    pub own_timer: Option<OwnTimer>,
 }
 
 impl Step {
@@ -172,6 +179,13 @@ impl Step {
     pub const fn beside(self) -> Step {
         Step {
             beside: true,
+            ..self
+        }
+    }
+    /// It has a timer of its own (see [`Step::own_timer`]).
+    pub const fn own_timer(self, t: OwnTimer) -> Step {
+        Step {
+            own_timer: Some(t),
             ..self
         }
     }
@@ -199,6 +213,7 @@ const fn b(name: &'static str, f: &'static str) -> Step {
         gate: Gate::Always,
         uses: None,
         beside: false,
+        own_timer: None,
     }
 }
 const fn n(name: &'static str, x: Native) -> Step {
@@ -208,6 +223,7 @@ const fn n(name: &'static str, x: Native) -> Step {
         gate: Gate::Always,
         uses: None,
         beside: false,
+        own_timer: None,
     }
 }
 const fn gated(s: Step, gate: Gate) -> Step {
@@ -233,11 +249,17 @@ pub const STEPS: &[Step] = {
         b("lane_duplicates", "_steward_lane_duplicates")
             .uses(&[Config, Rex, Agents, Procs], &[Shell, Mail]),
         n("reap_window", Native::ReapWindow).uses(&[], &[Reap]),
-        // gc asks a bash shell of its own, not the tick's
-        gated(n("gc", Native::Gc), Gate::GcHere).uses(
-            &[Reap, Config, Forge, Procs],
-            &[Worktrees, Agents, Mail, Caches],
-        ),
+        // gc asks a bash shell of its own, not the tick's. On its own timer
+        // (cel-steward-gc.timer) while that is active.
+        gated(n("gc", Native::Gc), Gate::Gc)
+            .own_timer(OwnTimer {
+                cond: "steward_gc_timer_active",
+                unit: "cel-steward-gc",
+            })
+            .uses(
+                &[Reap, Config, Forge, Procs],
+                &[Worktrees, Agents, Mail, Caches],
+            ),
         gated(n("box", Native::Box), Gate::Gc).uses(&[Config], &[Shell, State, Caches]),
         n("agent_list", Native::AgentList).uses(&[Agents], &[Shell, Roster]),
         // Who was on that roster last tick and is not now: a product's agent or
@@ -290,11 +312,16 @@ pub const STEPS: &[Step] = {
         n("page_feedback", Native::PageFeedback).uses(&[Servers], &[Shell]),
         // the risk checkpoint's labels: outcomes, the owner's answers, and once a
         // day per product the labelling card (the card itself is once a day; the
-        // step runs hourly so an answer becomes labels within the hour)
+        // step runs hourly so an answer becomes labels within the hour). On its
+        // own timer (cel-steward-labels.timer) while that is active.
         gated(
             b("checkpoint_labels", "_steward_checkpoint_labels"),
             Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600"))),
         )
+        .own_timer(OwnTimer {
+            cond: "steward_labels_timer_active",
+            unit: "cel-steward-labels",
+        })
         .uses(&[Config, Forge], &[Shell, State, Runs, Mail]),
         // pipeline runs: moved by their rules, parked at their limits, halted
         // when their record has problems - each as one card (cel pipeline tick);
@@ -827,36 +854,36 @@ impl Tick {
         }
     }
 
-    /// Whether the step runs this tick; Err ends the tick.
+    /// Whether the step runs this tick; Err ends the tick. A step with its own timer is
+    /// passed by while that timer is active, and says so.
     fn gate(&mut self, s: &Step) -> Result<bool, i32> {
-        let r = match s.gate {
-            Gate::Always => return Ok(true),
-            Gate::Gc => return Ok(self.gc),
-            Gate::GcHere => {
-                if !self.gc {
-                    return Ok(false);
-                }
-                // said here, on the tick's thread before the step's turn, as
-                // a stamp-gated step's `skipped (runs every Ns)` is
-                return match self.b.cond(&["steward_gc_timer_active"]) {
-                    Ok(0) => {
-                        skip_line(s.name, "cel-steward-gc.timer runs it");
-                        Ok(false)
-                    }
-                    Ok(_) => Ok(true),
-                    Err(e) => Err(died(e)),
-                };
+        let due = match s.gate {
+            Gate::Always => true,
+            Gate::Gc => self.gc,
+            Gate::Due(window, key) => {
+                let r = self
+                    .b
+                    .cond_env(&[("_STEWARD_WINDOW", window)], &["_steward_due", key]);
+                r.map(|c| c == 0).map_err(died)?
             }
-            Gate::Due(window, key) => self
-                .b
-                .cond_env(&[("_STEWARD_WINDOW", window)], &["_steward_due", key]),
             Gate::Every(_) => {
                 let env = every_env(s.gate);
                 let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                self.b.cond_env(&envr, &["_steward_every_due", s.name])
+                let r = self.b.cond_env(&envr, &["_steward_every_due", s.name]);
+                r.map(|c| c == 0).map_err(died)?
             }
         };
-        r.map(|c| c == 0).map_err(died)
+        match s.own_timer {
+            Some(t) if due => match self.b.cond(&[t.cond]) {
+                Ok(0) => {
+                    skip_line(s.name, &format!("{}.timer runs it", t.unit));
+                    Ok(false)
+                }
+                Ok(_) => Ok(true),
+                Err(e) => Err(died(e)),
+            },
+            _ => Ok(due),
+        }
     }
 
     fn step(&mut self, s: &Step) -> End {

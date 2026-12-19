@@ -781,7 +781,7 @@ _checkpoint_hotfix() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
   printf 'null'
 }
 # THE BASE, FETCHED ONCE A RUN: to refs/cel/checkpoint/labels/<base>, unless _CK_FETCHED says this run has it. The revert and
-# hot-fix reads run in subshells, so a mark they set is lost; _checkpoint_outcomes fetches in its own shell first, and its
+# hot-fix reads run in subshells, so a mark they set is lost; checkpoint_outcome fetches the base in the run's own shell first, and its
 # mark is what they inherit. A fetch that fails is marked too, so the run's later reads fail at once (git cannot say)
 # instead of fetching again; one that ran out of time is not (status 2, and the caller stops asking).
 _ck_fetch_base() { # <repodir> <base>
@@ -846,8 +846,11 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   at="$(_ck_iso)"
   now="$EPOCHSECONDS"
   recheck="$(_ck_recheck)" retry="$(_ck_retry)"
+  # A run killed mid-read (SIGKILL cannot be trapped) leaves its scratch file. No live run keeps one for an hour (the step's
+  # budget is minutes), so a later run removes any that old.
+  find "${seen%/*}" -maxdepth 1 -name '.labels-checked.json.out.*' -mmin +60 -delete 2>/dev/null || true
   outf="$(mktemp "$seen.out.XXXXXX")" || return 1
-  mapfile -t items < <(for f in "$@"; do
+  mapfile -t all < <(for f in "$@"; do
       _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
         (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
         | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
@@ -855,11 +858,15 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
     done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") --argjson now "$now" --argjson retry "$retry" '$ck[0] as $ck
       | sort_by([(if .prior != null then 1 elif ($ck[.call.id] == null or $now - $ck[.call.id] >= $retry) then 0 else 2 end),
                  ($ck[.call.id] // 0), .call.at]) | .[]')
+  # A known outcome whose re-check is not due is dropped here, in one pass, not one call at a time in the loop below. Every open
+  # call's mark is kept at the end, due or not.
+  if [ "${#all[@]}" -gt 0 ]; then
+    mapfile -t items < <(printf '%s\n' "${all[@]}" | jq -c --argjson ck "$checked" --argjson now "$now" --argjson recheck "$recheck" '
+      select(.prior == null or $ck[.call.id] == null or ($now - $ck[.call.id] >= $recheck))')
+  fi
   for item in "${items[@]}"; do
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
     cid="$(jq -r .id <<<"$call")"
-    mark="$(jq -r --arg id "$cid" '.[$id] // empty' <<<"$checked")"
-    if [ -n "$prior" ] && [ -n "$mark" ] && [ $(( now - mark )) -lt "$recheck" ]; then continue; fi
     left=$((deadline - EPOCHSECONDS))
     if [ "$left" -lt "$_CK_READ_MIN" ]; then
       c_warn "cel checkpoint: the labelling step's time budget ran out - the remaining outcomes are read next time"
@@ -892,8 +899,8 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   done
   rm -f -- "$outf"
   # The marks are kept for the calls still open in the window only: a final call's mark is never read again.
-  if [ "${#items[@]}" -gt 0 ]; then
-    ids="$(printf '%s\n' "${items[@]}" | jq -sc '[.[].call.id]')"
+  if [ "${#all[@]}" -gt 0 ]; then
+    ids="$(printf '%s\n' "${all[@]}" | jq -sc '[.[].call.id]')"
     checked="$(jq -c --argjson open "$ids" 'with_entries(select(.key as $k | $open | any(. == $k)))' <<<"$checked")"
   fi
   _ck_keep_seen "$seen" "$checked" || rc=1

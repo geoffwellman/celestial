@@ -1149,6 +1149,34 @@ test_steward_tick_leaves_gc_to_its_own_timer_and_runs_it_without_one() {
   rm -rf "$T"
 }
 
+# THE LABELS' OWN TIMER: while cel-steward-labels.timer is installed and active
+# a tick passes the risk checkpoint's labels by, and says so; with none - or one
+# installed but stopped - the tick runs them itself. The timer's own run
+# (`--step checkpoint_labels --wait`) runs them, and is never passed by.
+test_steward_tick_passes_labels_timer_step_by_while_its_timer_runs_it() {
+  local T rc=0; T="$(mktemp -d)"
+  _stk_fixture
+  "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step checkpoint_labels [0-9]+ms$' "$T/err" || { echo "no labels timer, and the tick did not run the labels:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  mkdir -p "$CEL_SYSTEMD_DIR"; printf '[Timer]\nOnActiveSec=5min\n' > "$CEL_SYSTEMD_DIR/cel-steward-labels.timer"
+  printf '#!/usr/bin/env bash\n[ "$*" = "--user is-active --quiet cel-steward-labels.timer" ]\n' > "$T/bin/systemctl"
+  rm -f "$T/state.every"  # due again: the first tick stamped the step
+  rc=0; "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  grep -qx 'steward step checkpoint_labels skipped (cel-steward-labels.timer runs it)' "$T/err" || { echo "no skip line:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  if grep -qE '^steward step checkpoint_labels [0-9]+ms' "$T/err"; then echo "the tick ran the labels beside their own timer"; cat "$T/err"; rm -rf "$T"; return 1; fi
+  rc=0; "$CEL_ROOT/bin/cel" steward --step checkpoint_labels --wait > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step checkpoint_labels [0-9]+ms$' "$T/err" || { echo "the timer's own run did not run the labels:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  printf '#!/usr/bin/env bash\nexit 3\n' > "$T/bin/systemctl"
+  rc=0; "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  grep -qE '^steward step checkpoint_labels [0-9]+ms$' "$T/err" || { echo "a stopped labels timer, and the tick did not run the labels:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # ...AND NEVER AT THE SAME MOMENT AS A TICK: gc's own run holds the tick's
 # claim. A tick that finds it running waits for it, says so once, and then
 # runs every step - it is not skipped. A gc run that outlasts the wait

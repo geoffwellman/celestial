@@ -198,8 +198,9 @@ days: matches (from your answers and from outcomes), cautious misses, unsafe
 misses, ask/block mix-ups, risky PRs caught and correct blocks. A call made
 before the last reset is marked so: the gate no longer counts it.
 
-The steward's labelling step runs every hour
-(`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600). It has a time budget for
+The steward's labelling step runs every hour (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default
+3600), on its own timer while one is installed (`cel-steward-labels.timer`, see
+[background services](background-services.md)). It has a time budget for
 all workspaces together, `CEL_CHECKPOINT_LABELS_BUDGET` (default 120 seconds). Its
 phases share that time fairly, each in turn, so one workspace or product cannot take
 another's share:
