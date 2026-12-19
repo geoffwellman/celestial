@@ -207,11 +207,15 @@ another's share:
 - **Labelling** reads each workspace's outcomes in turn, each with its share of the
   labelling time (a third of the budget is kept back for the fill-in). A workspace
   whose forge never answers takes only its share, and the next workspace's outcomes
-  are still read in the same run. A call with no outcome yet is read on every run,
-  before any call whose outcome is known and not final; a call with a known outcome
-  is read again only once its last try is `CEL_CHECKPOINT_RECHECK_SECS` old (default
-  8 hours), since a revert or hot-fix only needs checking now and then. Within each
-  group the least recently tried call goes first. A read is started only with three
+  are still read in the same run. The calls are read in three groups. First, a call
+  with no outcome yet that was not tried within `CEL_CHECKPOINT_RETRY_SECS` (default
+  2 hours). Then a call with a known outcome that is not final, once its last try is
+  `CEL_CHECKPOINT_RECHECK_SECS` old (default 8 hours), since a revert or hot-fix only
+  needs checking now and then. Last, a call with no outcome that was tried within the
+  retry window. A call whose read keeps timing out is therefore tried again every
+  retry window, and it never holds back a due re-check in two runs in a row. Within
+  each group the least recently tried call goes first.
+  A read is started only with three
   seconds left, so a try is never spent on a read that is cut off. Each forge read and
   git call gets no more than the time left; the first one that runs out of time ends
   that workspace's labelling, and the next run starts where this one stopped. The calls

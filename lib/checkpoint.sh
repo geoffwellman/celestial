@@ -802,6 +802,8 @@ _ck_min() { if [ "$1" -lt "$2" ]; then printf '%s' "$1"; else printf '%s' "$2"; 
 _CK_READ_MIN=3
 # How long a call whose outcome is known and not final waits between its reads: CEL_CHECKPOINT_RECHECK_SECS (default 8 hours).
 _ck_recheck() { local r="${CEL_CHECKPOINT_RECHECK_SECS:-28800}"; [[ "$r" =~ ^[0-9]+$ ]] || r=28800; printf '%s' "$r"; }
+# How long a call with no outcome waits after a try before it is read first again: CEL_CHECKPOINT_RETRY_SECS (default 2 hours).
+_ck_retry() { local r="${CEL_CHECKPOINT_RETRY_SECS:-7200}"; [[ "$r" =~ ^[0-9]+$ ]] || r=7200; printf '%s' "$r"; }
 
 # The labelling step's clock: now, or CEL_CHECKPOINT_NOW (epoch seconds) only
 # under this checkout's own suite (cel_under_suite - never CEL_TESTING alone,
@@ -816,12 +818,15 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 
 # THE OUTCOMES, UNDER A DEADLINE: every call in the window, of every product
 # given, whose outcome is not yet final gets one derived, and a line when it
-# differs from the last one recorded. A call with no outcome yet comes first, on
-# every run; then the calls with a known outcome that is not final, each read
-# again only once its last try is CEL_CHECKPOINT_RECHECK_SECS old or more. Within
-# each group the least recently tried goes first (the folder's .labels-checked.json
-# says when each call was last tried - call id -> epoch - and a call with no mark
-# counts as tried longest ago). A call's try is on disk before its read starts, and
+# differs from the last one recorded. The calls are read in three groups: first a
+# call with no outcome that was not tried within CEL_CHECKPOINT_RETRY_SECS (default
+# 2 hours); then a call with a known outcome whose re-check is due, once its last
+# try is CEL_CHECKPOINT_RECHECK_SECS old (default 8 hours); last a call with no
+# outcome that was tried within the retry window. So a call whose read keeps timing
+# out is tried again once each retry window, and it never holds back a due re-check
+# in two runs in a row. Within each group the least recently tried goes first (the
+# folder's .labels-checked.json says when each call was last tried - call id ->
+# epoch - and a call with no mark counts as tried longest ago). A call's try is on disk before its read starts, and
 # each outcome is kept as it is read, so a run killed during a read keeps the try.
 # A read is started only with _CK_READ_MIN seconds left: one started with less is
 # cut off and spends its try for nothing. The marks are kept for every call still
@@ -830,7 +835,7 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 # thirty more times.
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
-  local seen outf item f call prior out at left now recheck mark rc=0 ok=0 checked='{}' cid ids
+  local seen outf item f call prior out at left now recheck retry mark rc=0 ok=0 checked='{}' cid ids
   local -a items=()
   _CK_LATE=""
   _CK_PR=() _CK_REVIEWS=() _CK_REVERT=() _CK_HOT=()
@@ -840,15 +845,16 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   fi
   at="$(_ck_iso)"
   now="$EPOCHSECONDS"
-  recheck="$(_ck_recheck)"
+  recheck="$(_ck_recheck)" retry="$(_ck_retry)"
   outf="$(mktemp "$seen.out.XXXXXX")" || return 1
   mapfile -t items < <(for f in "$@"; do
       _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
         (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
         | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
         | {file: $f, call: ., prior: $o[.id]}'
-    done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") '$ck[0] as $ck
-      | sort_by([(if .prior == null then 0 else 1 end), ($ck[.call.id] // 0), .call.at]) | .[]')
+    done | jq -sc --slurpfile ck <(printf '%s\n' "$checked") --argjson now "$now" --argjson retry "$retry" '$ck[0] as $ck
+      | sort_by([(if .prior != null then 1 elif ($ck[.call.id] == null or $now - $ck[.call.id] >= $retry) then 0 else 2 end),
+                 ($ck[.call.id] // 0), .call.at]) | .[]')
   for item in "${items[@]}"; do
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
     cid="$(jq -r .id <<<"$call")"

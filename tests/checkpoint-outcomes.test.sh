@@ -62,16 +62,33 @@ _ob_known() {
   _ck_fetch_base() { return 0; }
 }
 
-# A CALL WITH NO OUTCOME IS READ FIRST, HOWEVER RECENTLY IT WAS TRIED: PR 8's read failed a minute ago, and PRs 1-7 have a known
-# outcome that is due. On the next run PR 8 comes before all of them.
-test_outcomes_a_call_with_no_outcome_is_read_first_however_recently_it_was_tried() {
+# A NO-OUTCOME CALL TRIED RECENTLY IS READ AFTER THE KNOWN OUTCOMES THAT ARE DUE: PR 8 has no outcome and its read failed a minute
+# ago, so on the next run it comes after PRs 1-7, whose re-checks are due.
+test_outcomes_a_no_outcome_call_tried_recently_is_read_after_the_known_outcomes_that_are_due() {
   _ob_known
   checkpoint_outcome() {
     jq -r .pr <<<"$2" >> "$T/read.log"
     return 1
   }
   _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
-  assert_eq "$(head -n 1 "$T/read.log")" 8 \
+  assert_eq "$(tail -n 1 "$T/read.log")" 8 \
+    || { echo "read: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A CALL THAT KEEPS TIMING OUT DOES NOT HOLD BACK A DUE RE-CHECK: PR 8 has no outcome and its read hung in the last run (it sleeps past
+# the read's limit, then runs out, as a forge read does). PR 1-7's re-checks are due. On the next run those re-checks are read first,
+# least recently tried first, and PR 8 comes last - the run does not stop at PR 8 before any re-check is read.
+test_outcomes_a_hanging_no_outcome_call_tried_in_the_last_run_does_not_hold_back_a_due_recheck() {
+  _ob_known
+  checkpoint_outcome() {
+    jq -r .pr <<<"$2" >> "$T/read.log"
+    [ "$(jq -r .pr <<<"$2")" = 8 ] || return 1
+    sleep 1
+    return 2
+  }
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 30))" "$F" >/dev/null 2>&1
+  assert_eq "$(paste -sd' ' "$T/read.log")" "7 6 5 4 3 2 1 8" \
     || { echo "read: $(paste -sd' ' "$T/read.log")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
