@@ -201,7 +201,9 @@ test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() 
 
 # A paren inside quotes, or inside a backquote, is not a paren of the substitution around it. Each line sets the QA status
 # folder's path through a substitution that follows such a paren, so the folder reaches the write through that substitution's
-# value: refused by the QA rule. The first three lines of this list were allowed by a guard that counted every paren.
+# value: refused by the QA rule. The first three lines of this list were allowed by a guard that counted every paren. The
+# last three add a \` outside any backquote, a plain backquote character in bash: it must not send the line back to the
+# paren-counting reading.
 test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_qa_folder() {
   local h c out rc=0
   h="$(_gf_home)" || return 1
@@ -209,7 +211,10 @@ test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_qa_folder() {
     'a=$(echo `echo "("` ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
     'a=$(echo `echo "("` ~/x); d=`printf %s ~/.local/state/cel`; echo x > "$d/qa-record/w"' \
     'a=$(echo "(" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
-    'a=$(echo ")" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"'; do
+    'a=$(echo ")" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"' \
+    'a=$(echo "(" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"; echo \`' \
+    'a=$(echo "$(echo "(")" ~/x); d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"; echo \`' \
+    'a="$(echo "(")\`"; d=$(printf %s ~/.local/state/cel); echo x > "$d/qa-record/w"'; do
     out="$(_gf_classify "$h" "$c")"
     case "$out" in *"the QA recording"*) ;; *) echo "not refused by the QA rule: $c: $out"; rc=1 ;; esac
   done

@@ -408,14 +408,16 @@ test_ro_w_refuses_a_write_when_the_workspace_file_cannot_be_read() {
 
 # A push to the read-only repo whose directory is set by a substitution that follows a paren inside quotes or a backquote is
 # refused by the read-only rule, which names the repo; the same shape aimed at the writable repo stays allowed. A # right
-# after a $(...) is part of the word in bash (`echo $(true)#; x` runs x), not a comment, so a substitution after it is read.
+# after a $(...) is part of the word in bash (`echo $(true)#; x` runs x), not a comment, so a substitution after it is read;
+# a # after a subshell's ) is a comment, so an apostrophe in it opens no quote.
 test_ro_w_refuses_a_push_through_a_paren_inside_quotes_or_a_backquote() {
   _ro_guard_fixture
   _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
     'a=$(echo `echo "("` ~/x); d=$(printf %s '"$RO_DIR"'); git -C "$d" push origin main' \
     'a=$(echo "(" ~/x); d=`printf %s '"$RO_DIR"'`; git -C "$d" push origin main' \
     'a=$(echo ")" ~/x); d=$(printf %s '"$RO_DIR"'); git -C "$d" push origin main' \
-    'd=$(true)#$(printf %s '"$RO_DIR"'); git -C "${d:1}" push origin main' || { rm -rf "$T"; return 1; }
+    'd=$(true)#$(printf %s '"$RO_DIR"'); git -C "${d:1}" push origin main' \
+    'a=$(echo "$(echo "(")" ~/x); d=$(printf %s '"$RO_DIR"'); git -C "$d" push origin main; (true)# it'"'"'s' || { rm -rf "$T"; return 1; }
   # the same with nothing after the #: bash still reads it as part of the word, and the push's own substitution is seen
   local l
   for l in \

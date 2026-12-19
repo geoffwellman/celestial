@@ -3014,12 +3014,13 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
 # (_GSE_BODY), the entry it lies in (_GSE_UP, -1 for none) and its number (_GSE_NUM): the $(...)s first, in the line's
 # order, then the backquotes, in theirs. _GSB, _GSPUT and _guard_subst_put index substitutions by that number.
 # _GSE_BQD is 1 when a backquote holds a $(...), which _guard_subst_put does not number (it returns 1 there).
-# A text that leaves a quote, a $(...) or a backquote open has no reading past that point, so it is read by the plain rules
-# instead (_guard_subst_scan_naive): each $(...) by its own parentheses, the backquotes paired in order, nothing else.
+# A text that leaves a quote, a $(...) or a backquote open, or holds a \` inside a backquote (a nested substitution), has no
+# reading here, so it is read by the plain rules instead (_guard_subst_scan_naive): each $(...) by its own parentheses, the
+# backquotes paired in order, nothing else. _GSE_PLAIN=1 asks for the plain reading outright (_guard_folder_prep).
 _guard_subst_scan() { # <text> -> _GSE_*: the text's substitutions; a repeat of the last text is read from that scan
-  [ "${_GSE_SET:-}" = 1 ] && [ "$_GSE_KEY" = "$1" ] && return 0
-  _GSE_KEY="$1"; _GSE_SET=1
-  _guard_subst_scan_quoted "$1" || _guard_subst_scan_naive "$1"
+  [ "${_GSE_SET:-}" = 1 ] && [ "$_GSE_KEY" = "${_GSE_PLAIN:-}|$1" ] && return 0
+  _GSE_KEY="${_GSE_PLAIN:-}|$1"; _GSE_SET=1
+  if [ -n "${_GSE_PLAIN:-}" ]; then _guard_subst_scan_naive "$1"; else _guard_subst_scan_quoted "$1" || _guard_subst_scan_naive "$1"; fi
   local k dn=0 m=0
   _GSE_NUM=()
   for k in "${!_GSE_K[@]}"; do [ "${_GSE_K[k]}" = '$' ] || continue; _GSE_NUM[k]=$dn; dn=$((dn + 1)); done
@@ -3029,15 +3030,14 @@ _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquot
   local i=0 n c top nx j pv
   _GSE_T="$1"; n=${#1}
   _GSE_K=(); _GSE_S=(); _GSE_E=(); _GSE_BODY=(); _GSE_UP=(); _GSE_BQD=0
-  _GSE_FK=(); _GSE_FE=(); _GSE_FD=(); _GSE_FN=0; _GSE_NP=0; _GSE_NB=0
+  _GSE_FK=(); _GSE_FE=(); _GSE_FD=(); _GSE_FN=0; _GSE_NP=0; _GSE_NB=0; _GSE_LASTX=-2
   while [ "$i" -lt "$n" ]; do
     c="${_GSE_T:i:1}"; top=""
     [ "$_GSE_FN" -eq 0 ] || top="${_GSE_FK[_GSE_FN - 1]}"
     if [ "$c" = '\' ]; then
-      # An escaped backquote is read by the plain rules, as before: inside a backquote it is a nested substitution this
-      # scan does not number, and the text of a backquote's body, which the guard also judges on its own (_guard_lines),
-      # keeps its \` unescaped.
-      [ "${_GSE_T:i + 1:1}" != '`' ] || return 1
+      # An escaped backquote inside a backquote is a substitution nested in it, which this scan does not number: the
+      # text is read by the plain rules. Outside one, \` is a plain backquote character, as in bash.
+      [ "$_GSE_NB" -eq 0 ] || [ "${_GSE_T:i + 1:1}" != '`' ] || return 1
       i=$((i + 2)); continue
     fi
     case "$top" in
@@ -3064,18 +3064,22 @@ _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquot
                   done
                   [ "$j" -lt "$n" ] || return 1; i=$j
                 fi ;;
-           '(') if [ "$top" = P ]; then _GSE_FD[_GSE_FN - 1]=$((_GSE_FD[_GSE_FN - 1] + 1)); fi ;;
-           ')') if [ "$top" = P ]; then
+           # a ( right after < or > opens a process substitution (an R frame, not an entry), so its ) can be told apart
+           '(') pv=""; [ "$i" -eq 0 ] || pv="${_GSE_T:i - 1:1}"
+                if [ "$pv" = '<' ] || [ "$pv" = '>' ]; then _guard_subst_push R "$i"
+                elif [ "$top" = P ] || [ "$top" = R ]; then _GSE_FD[_GSE_FN - 1]=$((_GSE_FD[_GSE_FN - 1] + 1)); fi ;;
+           ')') if [ "$top" = P ] || [ "$top" = R ]; then
                   _GSE_FD[_GSE_FN - 1]=$((_GSE_FD[_GSE_FN - 1] - 1))
-                  [ "${_GSE_FD[_GSE_FN - 1]}" -gt 0 ] || _guard_subst_pop "$i"
+                  [ "${_GSE_FD[_GSE_FN - 1]}" -gt 0 ] || { _guard_subst_pop "$i"; _GSE_LASTX=$i; }
                 fi ;;
-           # A # after `)` is not taken as a comment: after a $(...) or <(...) it is part of the word in bash
-           # (`echo $(true)#; x` runs x), and reading a subshell's trailing comment as code only finds more.
+           # A # starts a comment at the start of a word. Right after a ) that closes a $(...), $((...)), <(...) or
+           # >(...) it is part of the word (`echo $(true)#; x` runs x); after a subshell's or a group's ) it starts one.
            '#') pv=""; [ "$i" -eq 0 ] || pv="${_GSE_T:i - 1:1}"
                 case "$pv" in
-                  ''|' '|$'\t'|$'\n'|';'|'&'|'|'|'('|'<'|'>')
-                    j=$i; while [ "$j" -lt "$n" ] && [ "${_GSE_T:j:1}" != $'\n' ]; do j=$((j + 1)); done; i=$j ;;
-                esac ;;
+                  ')') [ "$((i - 1))" -ne "$_GSE_LASTX" ] ;;
+                  ''|' '|$'\t'|$'\n'|';'|'&'|'|'|'('|'<'|'>') true ;;
+                  *) false ;;
+                esac && { j=$i; while [ "$j" -lt "$n" ] && [ "${_GSE_T:j:1}" != $'\n' ]; do j=$((j + 1)); done; i=$j; } ;;
          esac ;;
     esac
     i=$((i + 1))
@@ -3206,14 +3210,24 @@ _guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 whe
 # written. So the lines are as many as the most paths one substitution names (one, mostly), not one per path, and every
 # path is judged with every other substitution set to one of its own. THE LIMIT: a backquote holding a $(...) cannot be
 # numbered against _guard_subst_bodies' order, and then every path makes a line of its own (slow, for that rare shape).
+# TWO READINGS where they can differ: a text holding \` is read by the quote-aware scan and by the plain one, and both
+# readings' bodies and lines are kept, so a rule refuses when either reading reaches its folder. _guard_lines hands on a
+# backquote's body as a command of its own with its \` still escaped: the plain reading still pairs those, as main did,
+# and the quote-aware one still sees past a \` that only stands for a backquote character.
 # guard_classify clears it for each line it judges.
 _guard_folder_prep() { # <commands>
-  local w i k n maxk=0
-  local -a kept=() all=() words
   [ "${_GFP_SET:-}" = 1 ] && [ "$_GFP_KEY" = "$1" ] && return 0
   _GFP_KEY="$1"; _GFP_SET=1; _GFP_BODIES=(); _GFP_REPL=()
   _guard_spell "$1"; _GFP_SP="$_GSP"
   [[ "$1" == *'$('* || "$1" == *'`'* ]] || return 0
+  _guard_folder_prep_pass "$1"
+  [[ "$1" == *'\`'* ]] || return 0
+  _GSE_PLAIN=1 _guard_folder_prep_pass "$1"
+}
+# One reading's share of _guard_folder_prep: its bodies and its lines with paths put in, added to _GFP_BODIES and _GFP_REPL.
+_guard_folder_prep_pass() { # <commands>
+  local w i k n maxk=0
+  local -a kept=() all=() words
   _guard_subst_bodies "$1"
   local -a bodies=("${_GSB[@]}")
   for i in "${!bodies[@]}"; do
