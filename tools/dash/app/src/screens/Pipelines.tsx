@@ -8,6 +8,7 @@ import { useListKeys } from "../listDetail"
 import { clock, plural } from "../format"
 import { hrefFor, navigate, PRODUCT_PATH, useLocation } from "../router"
 import {
+  TRIGGER,
   isFile,
   lineOf,
   parsePipelineKey,
@@ -57,9 +58,6 @@ function Life({ s }: { s: PipelineStep }) {
     </span>
   )
 }
-
-const TRIGGER = (t: string) =>
-  t === "pr_head" ? "each new head of each open PR" : t === "issue_opened" ? "each new issue" : t.startsWith("cron ") ? `on a schedule (${t})` : t
 
 function Fields({ list, label, none }: { list: { name: string; type: string }[]; label: string; none: string }) {
   if (!list.length) return <p className="meta">{none}</p>

@@ -1964,23 +1964,229 @@ td.meta {
   white-space: normal;
 }
 
-.runs .ld {
-  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);
-  gap: 0;
-  margin-top: calc(var(--ui-spacing) * 4);
+/* the runs list: chips and the product menu above one full-width table, then the recurring jobs and the shared agents */
+.runs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
 }
 
-.runs .ld-list {
-  border: 0;
-  border-inline-end: 1px solid var(--ui-border);
+.runs-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 1.5);
 }
 
-.runs .ld-row {
-  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+.runs-chips button,
+.runs .chip-select[data-slot="select-trigger"] {
+  min-height: 0;
+  padding: 2px calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-input);
+  border-radius: 999px;
+  background: none;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
 }
 
-.runs .ld-detail {
-  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5);
+.runs-chips button[data-pressed],
+.runs .chip-select[data-slot="select-trigger"][data-popup-open] {
+  border-color: var(--ui-foreground);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+  font-weight: 700;
+}
+
+.runs-start {
+  margin-inline-start: auto;
+}
+
+.run-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.run-table th,
+.run-table td {
+  padding: calc(var(--ui-spacing) * 1.5);
+  text-align: start;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--ui-border);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.run-table th {
+  font-weight: 600;
+}
+
+.run-table thead th {
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.run-table th:nth-child(1) {
+  width: 8rem;
+}
+
+.run-table th:nth-child(3) {
+  width: 7rem;
+}
+
+.run-table th:nth-child(4) {
+  width: 9rem;
+}
+
+.run-table th:nth-child(5) {
+  width: 5.5rem;
+}
+
+.run-table th:nth-child(6) {
+  width: 7rem;
+}
+
+.run-table th:nth-child(7) {
+  width: 4.5rem;
+}
+
+.run-table th:nth-child(8) {
+  width: 11rem;
+}
+
+.run-table tbody th {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-table .num {
+  text-align: end;
+  white-space: nowrap;
+}
+
+.run-table [data-slot="button"] {
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-table .run-ask [data-slot="button"] {
+  display: block;
+}
+
+.run-table .run-ask .ro {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-table .status {
+  white-space: nowrap;
+}
+
+.run-table .said {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.run-dots {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.run-dots-more {
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+}
+
+.run-dots .dot {
+  width: 16px;
+  height: 6px;
+  margin-top: 0;
+  border-radius: 3px;
+  background: var(--ui-border);
+}
+
+.run-dots .dot[data-state="done"] {
+  background: var(--done);
+}
+
+.run-dots .dot[data-state="running"] {
+  background: var(--working);
+}
+
+.run-dots .dot[data-state="queued"] {
+  background: var(--blocked);
+}
+
+.run-dots .dot[data-state="failed"] {
+  background: var(--down);
+}
+
+.run-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: calc(var(--ui-spacing) * 1);
+}
+
+.recurring {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  justify-items: start;
+  min-width: 0;
+}
+
+.recurring h2 {
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.recurring table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.recurring th,
+.recurring td {
+  padding: 6px 8px;
+  text-align: start;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.shared-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.shared-body {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  justify-items: start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.run-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
+  margin-block: calc(var(--ui-spacing) * 2);
 }
 
 .run-head > div {
@@ -2332,7 +2538,7 @@ td.meta {
 .run-left .fields td.meta {
   width: 1%;
   white-space: nowrap;
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
 }
 
 .run-left .fields td:not(.meta) {

@@ -26,6 +26,10 @@ export type RunsOn = "host" | { sandbox: string; image: string; size: string | n
 
 export const whereOf = (r: RunsOn) => (r === "host" ? "host" : `sandbox · ${r.sandbox} · ${r.image} image${r.size ? ` · ${r.size}` : ""}`)
 
+// A recurring job's trigger in cel's own terms for the screen.
+export const TRIGGER = (t: string) =>
+  t === "pr_head" ? "each new head of each open PR" : t === "issue_opened" ? "each new issue" : t.startsWith("cron ") ? `on a schedule (${t})` : t
+
 // Where it runs: a decision runs in the steward; a long-lived step where its agent lives.
 export const placeOf = (s: Pick<PipelineStep, "kind" | "lifespan" | "runs_on">) =>
   s.kind === "decision" ? "host, in the steward" : s.lifespan === "long-lived" ? "where its agent lives" : whereOf(s.runs_on)

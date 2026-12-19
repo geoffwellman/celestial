@@ -353,13 +353,12 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_contains "$(j -c .pulls.criteria)" "Reopens the last workspace on sign-in"
   assert_contains "$(j .pulls.risk)" "UI paths changed and no QA result"
   assert_eq "$(j .pulls.approve)" "true"
-  # the runs screen at 1280x800: the Shared agents panel above the list, every run's row whole, nothing scrolled
-  # sideways; every handover field clear of the terminal pane
+  # the runs screen at 1280x800: the table fits the width and each row is a line of ask with its id under it; the Shared agents below
+  # every handover field clear of the terminal pane
   assert_eq "$(j .runs.loaded)" "true"
-  assert_eq "$(j .runs.sharedFirst)" "true"
+  assert_eq "$(j .runs.sharedBelow)" "true"
   assert_eq "$(j '.runs.shared[0]')" "shared:reviewer taking jobs"
   assert_contains "$(j '.runs.shared[1]')" 'shared:qa stopped by the owner at '
-  assert_contains "$(j '.runs.shared[1]')" '("box work")'
   assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[true,true,true,true]}'
   assert_eq "$(j .runs.view)" "true"
   assert_eq "$(j -c .runs.fields)" '[]'
@@ -808,6 +807,9 @@ EOF
   assert_eq "$(jq -c '[.products[] | "\(.name):\(.pipeline)"], .unavailable' <<<"$body" | tr -d '\n')" '["widget:valid"][]'
   # the waiting run names the card it waits on, the one `cel pipeline` gives
   assert_eq "$(jq -r ".runs[] | select(.id == \"$SAMPLE_WAITING\") | .card" <<<"$body")" "$(_sample_card "$SAMPLE_WAITING")"
+  # each row carries its steps' states, who started it, its budget and its active time, read from the same `run list`
+  assert_eq "$(jq -c '[.runs[] | ((.steps | length) > 0) and (.start | length > 0) and (.budget_usd != null) and (.active_secs != null)] | unique' <<<"$body")" '[true]'
+  assert_eq "$(jq -c ".runs[] | select(.id == \"$SAMPLE_LIVE\") | .steps" <<<"$body")" '["returned","returned","running","pending","pending","pending"]'
   body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=$SAMPLE_LIVE")"
   assert_eq "$(jq -c '[.status, .at, ([.steps[] | "\(.id):\(.state)"] | join(" "))]' <<<"$body")" \
     '["running","review","intake:returned implement:returned review:running qa:pending checkpoint:pending land:pending"]'
@@ -833,6 +835,38 @@ EOF
   # a run that is not there, and a workspace that is not this box's
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=261208-000000-ffff")" "404"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=nope")" "400"
+  _da_down
+}
+
+# A CEL THAT REFUSES TO READ THE RUNS (its runtime and checkout differ) through the real server: the
+# refusal is named once, in one sentence, when every unavailable workspace was refused for that reason; the
+# dashboard's own workspace, when its config has no name, is named by its folder, never "undefined".
+test_dash_app_runs_feed_names_a_cel_refusal_once_and_never_undefined() {
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  mkdir -p "$T/bin" "$T/alpha" "$T/beta" "$T/own"
+  printf '#!/usr/bin/env bash\necho "mise WARN: something unrelated" >&2\necho "cel: runtime is 1a2b3c4d5e6f, checkout is 9f8e7d6c5b4a - cel update has not finished; retry once it has (cel update)" >&2\nexit 1\n' >"$T/bin/cel"
+  chmod +x "$T/bin/cel"
+  printf 'workspaces:\n  alpha: {path: "%s"}\n  beta: {path: "%s"}\n' "$T/alpha" "$T/beta" >"$T/registry.yaml"
+  printf 'name: alpha\n' >"$T/alpha/workspace.yaml"
+  printf 'name: beta\n' >"$T/beta/workspace.yaml"
+  printf 'name: own\n' >"$T/own/workspace.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  # the config names no workspace: the dashboard's own folder is listed as "own", never as an unnamed entry
+  CEL_DASH_CEL="$T/bin/cel" _dash_launch "$T/dash.log" \
+    "{\"wsdir\":\"$T/own\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" "$T/bin:$PATH" || return 1
+  local i body
+  for i in $(seq 1 30); do
+    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
+  done
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=all")"
+    [ "$(jq '.unavailable | length' <<<"$body")" = 3 ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '.workspaces' <<<"$body")" '["own","alpha","beta"]' || { _da_down; return 1; }
+  assert_eq "$(jq -c '.unavailable' <<<"$body")" '["runs:own","runs:alpha","runs:beta"]' || { _da_down; return 1; }
+  assert_eq "$(jq -r '.refusal' <<<"$body")" "cel needs updating: runtime is 1a2b3c4d5e6f, checkout is 9f8e7d6c5b4a. Run cel update." || { _da_down; return 1; }
   _da_down
 }
 
@@ -883,6 +917,91 @@ SH
     "review is queued for shared:reviewer: its job's session is made when the box's dispatcher launches the job."
   assert_eq "$(curl -sf -m 20 "$pane=qa" | jq -r .note)" \
     "Its owner is the shared agent shared:qa: a session is made for each of its jobs, once the step's job is queued and launched."
+  _da_down
+}
+
+# A FAILED STEP'S OUTPUT IS REDACTED IN THE STEPS PANE: `cel pipeline run output` gives the last lines a failed step's last
+# round wrote, on stdout and on stderr; a secret-looking token in either comes back masked, and the raw token appears nowhere in
+# the pane's answer. The tokens are built here, so no token-shaped literal is in the repo.
+test_dash_app_failed_step_output_is_redacted_in_the_steps_pane() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i out_tok err_tok id=261219-100000-f00d
+  out_tok="sk-$(printf 'o%.0s' {1..24})"
+  err_tok="ghp_$(printf 'e%.0s' {1..36})"
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "build", log: [], steps: [
+    {id: "build", kind: "script", run: "make widget", lifespan: "one-time", state: "failed", agent: null}]}' > "$d/run.json"
+  jq -n --arg id "$id" --arg o "building widget"$'\n'"sent $out_tok" --arg e "push: auth as $err_tok" \
+    '{product: "widget", id: $id, step: "build", round: 1, stdout: $o, stderr: $e}' > "$d/output.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') cat "$d/output.json" ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=build"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.text // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.step, .round, .text]' <<<"$body")" \
+    '["build",null,"building widget\nsent [redacted]\npush: auth as [redacted]"]' || { _da_down; return 1; }
+  assert_eq "$(grep -cF -e "$out_tok" -e "$err_tok" <<<"$body")" 0 || { _da_down; return 1; }
+  _da_down
+}
+
+# A FAILED AGENT STEP WRITES NO OUTPUT FILE: its pane says so and shows its terminal, if its agent is on the box; the output is read only for a script step
+test_dash_app_a_failed_agent_step_says_it_keeps_no_output_file() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i id=261219-100000-f00d
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "review", log: [], steps: [
+    {id: "review", kind: "agent", lifespan: "long-lived", owner: "widget-orch", state: "failed", agent: "widget-orch"}]}' > "$d/run.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') echo "the output of an agent step must not be read" >&2; exit 1 ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=review"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.note // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.step, .note, (.output_note | startswith("An agent step keeps no output file")), .text]' <<<"$body")" \
+    '["review","widget-orch is not running on this box now.",true,null]' || { _da_down; return 1; }
+  _da_down
+}
+
+# A REFUSED OR FAILED OUTPUT READ SAYS WHY: a script step whose output cel refuses names cel's reason, not "wrote no output"
+test_dash_app_a_refused_output_read_says_why_there_is_no_output() {
+  export CEL_DASH_RUNS_TTL_MS=300
+  _da_boot
+  local d="$T/bin" body i id=261219-100000-f00d
+  jq -n --arg id "$id" '{product: "widget", id: $id, status: "halted", at: "build", log: [], steps: [
+    {id: "build", kind: "script", run: "make widget", lifespan: "one-time", state: "failed", agent: null}]}' > "$d/run.json"
+  cat > "$d/cel" <<'SH'
+#!/usr/bin/env bash
+d="${0%/*}"
+case "$1 $2 $3" in
+  'pipeline run show') cat "$d/run.json" ;;
+  'pipeline run output') printf '%s\n' '{"product":"widget","id":"261219-100000-f00d","step":"build","refused":"cel pipeline run output: the output of the run is for the owner only, and this is an agent (widget-orch) - nothing read"}'; exit 1 ;;
+  *) printf '[]' ;;
+esac
+SH
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=alpha&product=widget&id=$id&step=build"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.note // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -r .note <<<"$body")" \
+    "cel pipeline run output: the output of the run is for the owner only, and this is an agent (widget-orch) - nothing read" || { _da_down; return 1; }
   _da_down
 }
 
@@ -1007,6 +1126,50 @@ test_dash_app_pipelines_start_run_through_cel() {
   assert_eq "$(_da_pl_post /api/v2/pipeline/start "$ask" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
   assert_contains "$(cat "$T/body")" "starting a run of widget from an ask is the owner's, and this is an agent (widget-orch) - no run started" || { _da_down; return 1; }
   assert_eq "$(ls "$R")" "$before" || { _da_down; return 1; }
+  _da_down
+}
+
+# STOP RUN, through the real `cel pipeline run stop` and the real server, on the sample workspace: the owner's dashboard
+# ends a run - its record says so (a stopped event by owner, via the dashboard) and the run is done; refused without the
+# page's token, and when the dashboard is an agent's the run goes on, nothing written.
+test_dash_app_run_stop_through_cel() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local id id2 tok i stop
+  id="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run start widget --request 'Export the audit log' --json | jq -r .id)" || { _da_down; return 1; }
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  stop="$(jq -nc --arg id "$id" '{ws: "sample", product: "widget", id: $id}')"
+  # refused without the page's token: the run stays as it was
+  assert_eq "$(_da_pl_post /api/v2/run/stop "$stop")" 403 || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id" --json | jq -r .status)" new || { _da_down; return 1; }
+  # the owner's dashboard ends it: done, its record says so, by owner, via the dashboard, with no card
+  assert_eq "$(_da_pl_post /api/v2/run/stop "$stop" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(jq -r .said "$T/body")" "the owner ended widget run $id" || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id" --json | jq -r '[.status, ([.log[] | select(.event == "stopped") | "\(.by)/\(.via)/\(.card)"] | join(","))] | join(" ")')" \
+    "done owner/dashboard/" || { _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # a dashboard an agent started stops nothing: cel refuses its agent, and the run goes on
+  id2="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run start widget --request 'Add a widget' --json | jq -r .id)" || { _da_down; return 1; }
+  CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_pl_post /api/v2/run/stop "$(jq -nc --arg id2 "$id2" '{ws: "sample", product: "widget", id: $id2}')" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "stopping widget run $id2 is the owner's, and this is an agent (widget-orch) - nothing stopped" || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id2" --json | jq -r .status)" new || { _da_down; return 1; }
   _da_down
 }
 

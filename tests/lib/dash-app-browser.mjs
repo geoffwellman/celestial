@@ -29,7 +29,7 @@ const main = async () => {
     ws.onmessage = async (m) => {
       const d = JSON.parse(m.data);
       if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); return; }
-      if (d.method === 'Runtime.exceptionThrown') out.errors.push(d.params.exceptionDetails.text);
+      if (d.method === 'Runtime.exceptionThrown') out.errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
       if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') out.errors.push(JSON.stringify(d.params.args.map((a) => a.value)).slice(0, 300));
       if (d.method === 'Fetch.requestPaused') {
         const { requestId, request } = d.params;
@@ -286,21 +286,21 @@ const main = async () => {
     // selected step's handover tables end left of the terminal pane at its default size
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: base + '/runs' });
-    const runList = `document.querySelector('[role=listbox][aria-label=Runs]')`;
-    const runRows = `${runList}.querySelectorAll('[role=option]')`;
+    const runList = `document.querySelector('table[aria-label=Runs]')`;
+    const runRows = `${runList}.querySelectorAll('tbody tr')`;
     const runs = { loaded: await until(`${runList} && ${runRows}.length`) };
     await sleep(300);
-    // the Shared agents panel above the list: each agent, and its state
+    // the box's shared agents below the list, each agent one line with its state (its details open on a click)
     await until(`document.querySelector('section[aria-labelledby=shared-h] article')`);
+    // nothing wider than the screen, and every run one line of ask with its id under it: a row no taller than two lines at 1280
     runs.list = await ev(`(() => { const se = document.scrollingElement; const l = ${runList};
-      return { sideways: se.scrollWidth > se.clientWidth || l.scrollWidth > l.clientWidth,
-        rows: [...${runRows}].map((r) => r.scrollWidth <= r.clientWidth) }; })()`);
-    // each agent's name, its status line, and the owner's stop note, which has its own element beside the status so it wraps
-    runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => [a.querySelector('h3').textContent, a.querySelector('.status').textContent, a.querySelector('.stop-note')?.textContent].filter(Boolean).join(' '))`);
-    runs.sharedFirst = await ev(`!!(document.querySelector('section[aria-labelledby=shared-h]').compareDocumentPosition(${runList}) & Node.DOCUMENT_POSITION_FOLLOWING)`);
+      return { sideways: se.scrollWidth > se.clientWidth || l.scrollWidth > l.parentElement.clientWidth,
+        rows: [...${runRows}].map((r) => r.getBoundingClientRect().height <= 72) }; })()`);
+    runs.shared = await ev(`[...document.querySelectorAll('section[aria-labelledby=shared-h] article')].map((a) => [a.querySelector('h3').textContent, a.querySelector('.status').textContent].filter(Boolean).join(' '))`);
+    runs.sharedBelow = await ev(`!!(${runList}.compareDocumentPosition(document.querySelector('section[aria-labelledby=shared-h]')) & Node.DOCUMENT_POSITION_FOLLOWING)`);
     await shot('app-runs-1280.png');
     await shot('app-runs-1280-full.png', true);
-    await ev(`${runRows}[0].click()`);
+    await ev(`document.querySelector('table[aria-label=Runs] tbody .run-ask a').click()`);
     runs.view = await until(`document.querySelector('table[aria-label="review takes"]')`);
     await sleep(300);
     // each handover row ends inside its own panel: left of the terminal beside it, or within the panel above it

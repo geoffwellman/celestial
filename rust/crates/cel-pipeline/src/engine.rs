@@ -587,7 +587,10 @@ pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<Stri
             if !ended {
                 for_good(m)?;
             }
-            return Ok(Some(format!("{name} was ended already, on card {}", s.card)));
+            return Ok(Some(format!(
+                "{name} was ended already{}",
+                card_comma(&s.card)
+            )));
         }
         if ended {
             return Ok(Some(format!("{name} is halted for good already")));
@@ -604,7 +607,8 @@ pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<Stri
         )?;
         for_good(m)?;
         Ok(Some(format!(
-            "the owner ended {name} on card {card}: it was halted over its record, and stays halted for good"
+            "the owner ended {name}{}: it was halted over its record, and stays halted for good",
+            on_card(card)
         )))
     })?;
     if let Some(line) = halted {
@@ -628,22 +632,135 @@ pub fn end(run: &Run, now: i64, card: &str, via: &str, why: &str) -> Result<Stri
     })?;
     Ok(match (st.at, &st.stopped) {
         (Position::Done, Some(s)) if s.card == card => {
-            format!("the owner ended {name} on card {card}: it is done")
+            format!("the owner ended {name}{}: it is done", on_card(card))
         }
         (Position::Step(i), Some(s)) if s.card == card => format!(
-            "the owner ended {name} on card {card}: {} is running, and is stopped on the steward's next pass",
+            "the owner ended {name}{}: {} is running, and is stopped on the steward's next pass",
+            on_card(card),
             st.pipeline.steps[i].id
         ),
-        (_, Some(s)) => format!("{name} was ended already, on card {}", s.card),
+        (_, Some(s)) => format!("{name} was ended already{}", card_comma(&s.card)),
         _ => format!("{name} is done already: nothing to end"),
     })
+}
+
+/// THE OWNER STOPS A RUN FROM THE DASHBOARD (`cel pipeline run stop`). An
+/// agent is refused, as [`owners_ask`] refuses one, and nothing is written.
+/// Otherwise the run ends as [`end`] ends it, with no card: its record gets
+/// a `stopped` event by the owner, via `dashboard` (a person's way). The card
+/// the run waits on (at ask or park, a halt's, a running owner decision's) is
+/// closed as [`owners_acknowledge`] closes one, so an answer on it afterwards
+/// is not left to do nothing.
+pub fn owners_stop(
+    run: &Run,
+    now: i64,
+    agent: Option<&str>,
+    cards: &mut dyn Cards,
+) -> Result<String, String> {
+    if let Some(own) = agent {
+        return Err(format!(
+            "stopping {} run {} is the owner's, and this is an agent ({own}) - nothing stopped; tell the owner",
+            run.product(),
+            run.id()
+        ));
+    }
+    let open = run
+        .state()
+        .ok()
+        .and_then(|st| waits_on(&st))
+        .map(|(card, _)| card);
+    let said = end(
+        run,
+        now,
+        "",
+        "dashboard",
+        "the owner stopped it from the dashboard",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(match open {
+        Some(card) => match cards.withdraw(
+            &card,
+            &format!("{}-orch", run.product()),
+            "the owner stopped the run from the dashboard",
+        ) {
+            Ok(()) => format!("{said}; card {card} is closed"),
+            Err(e) => format!("{said}; could not close card {card}: {e}"),
+        },
+        None => said,
+    })
+}
+
+/// The last lines a step's output keeps (`cel pipeline run output`), of each
+/// stream.
+pub const OUTPUT_LINES: usize = 200;
+
+/// The bytes of a stream `cel pipeline run output` reads, from its end at most.
+const OUTPUT_TAIL_BYTES: u64 = 256 * 1024;
+
+/// The last [`OUTPUT_LINES`] lines of a step's output stream `path` (read from
+/// a bounded tail, never the whole file), None when it cannot be read. Bytes
+/// that are not UTF-8 show as U+FFFD: they never drop the stream.
+fn output_tail(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(OUTPUT_TAIL_BYTES);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(OUTPUT_TAIL_BYTES).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    // a read that began inside a line drops that partial line
+    let body: &str = if from > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let lines: Vec<&str> = body.lines().collect();
+    Some(lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n"))
+}
+
+/// THE OWNER READS A STEP'S OUTPUT (`cel pipeline run output`): the last
+/// lines its last round wrote, on stdout and on stderr, for the dashboard to
+/// show beside a failed step. An agent is refused, as [`owners_stop`] refuses
+/// one, and reads nothing.
+pub fn owners_output(
+    run: &Run,
+    step: &str,
+    agent: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    if let Some(own) = agent {
+        return Err(format!(
+            "reading {} run {}'s output is the owner's, and this is an agent ({own}) - nothing read; tell the owner",
+            run.product(),
+            run.id()
+        ));
+    }
+    let st = run.state().map_err(|e| e.to_string())?;
+    let i = st
+        .pipeline
+        .steps
+        .iter()
+        .position(|p| p.id == step)
+        .ok_or_else(|| format!("the run has no step {step}"))?;
+    let round = st.steps[i].rounds;
+    let dir = steps::round_dir(run, step, round);
+    let stream = |f: &str| {
+        output_tail(&dir.join(f)).map_or(serde_json::Value::Null, serde_json::Value::from)
+    };
+    Ok(serde_json::json!({
+        "product": run.product(),
+        "id": run.id(),
+        "step": step,
+        "round": round,
+        "stdout": stream("stdout"),
+        "stderr": stream("stderr"),
+    }))
 }
 
 /// A run the owner ended ([`end`]): to done once no step of it runs. An
 /// owner decision running is let go; any other running step is stopped by
 /// its kind first ([`steps::work`]), and the run waits for that.
 fn ending(st: &RunState, card: &str, said: &mut Vec<String>) -> Vec<(String, Event)> {
-    let reason = format!("the owner ended it on card {card}");
+    let reason = format!("the owner ended it{}", on_card(card));
     let mut out = Vec::new();
     match st.at {
         Position::Done => return out,
@@ -659,7 +776,8 @@ fn ending(st: &RunState, card: &str, said: &mut Vec<String>) -> Vec<(String, Eve
         _ => {}
     }
     said.push(format!(
-        "the owner ended it on card {card}: moved {} > done",
+        "the owner ended it{}: moved {} > done",
+        on_card(card),
         st.name_of(st.at)
     ));
     out.push(engine(Event::Moved {
@@ -687,6 +805,26 @@ fn decide(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(
 
 fn engine(ev: Event) -> (String, Event) {
     (ENGINE.to_string(), ev)
+}
+
+/// " on card <id>" as a run's record and its moves name the card the owner
+/// answered; nothing for a stop the dashboard made with no card.
+pub(crate) fn on_card(card: &str) -> String {
+    if card.is_empty() {
+        String::new()
+    } else {
+        format!(" on card {card}")
+    }
+}
+
+/// ", on card <id>" for the words that say a run was ended already; nothing
+/// for a stop made with no card.
+pub(crate) fn card_comma(card: &str) -> String {
+    if card.is_empty() {
+        String::new()
+    } else {
+        format!(", on card {card}")
+    }
 }
 
 /// A run at step `i`: moved on when the step has ended, by its rules -

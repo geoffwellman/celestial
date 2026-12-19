@@ -7,29 +7,36 @@ import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigg
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable"
 import { Separator } from "@ui-sdk/react/separator"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
+import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ago, clock, plural } from "../format"
 import { productKey } from "../backlog"
+import { TRIGGER } from "../pipelines"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import {
+  LIVE,
   SHARED,
   askOf,
   mail,
   parseRunKey,
   runKey,
   sharedOwner,
+  startFreshOf,
+  stopRunOf,
   usePane,
   useRun,
   useRuns,
   useShared,
   type LogEvent,
+  type RecurringJob,
   type Run,
   type RunRef,
   type RunRow,
   type SharedAgent,
   type Step,
 } from "../runs"
-import { ListDetail } from "../listDetail"
+import { useListKeys } from "../listDetail"
 import { WIDE, useMedia } from "../media"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -257,7 +264,7 @@ function StepDetails({ s, queued }: { s: Step; queued: string | null }) {
         )}
         {s.reason && (
           <>
-            <dt>{s.state === "skipped" ? "Skipped" : "Why"}</dt>
+            <dt>{s.state === "skipped" ? "Skipped" : s.state === "failed" ? "Why it failed" : "Why"}</dt>
             <dd>{s.reason}</dd>
           </>
         )}
@@ -431,17 +438,23 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
         <span className="spacer" />
         {p?.open && (
           <Popover>
-            <PopoverTrigger>Open in {p.open.app}</PopoverTrigger>
+            <PopoverTrigger>Attach</PopoverTrigger>
             <PopoverContent className="run-open" keepMounted>
-              <PopoverTitle>Open {p.agent} in {p.open.app}</PopoverTitle>
+              <PopoverTitle>Attach to {p.agent}</PopoverTitle>
               <PopoverDescription>
-                Run this where your {p.open.app} client is attached; the dashboard never opens or types into a terminal.
+                Run this where your {p.open.app} client is attached: on your Mac, or over ssh to the box. The dashboard never opens or types into a
+                terminal.
               </PopoverDescription>
+              <p className="meta">
+                {p.agent} is at step {s.id}, in {p.open.app} at {p.open.target ?? "its window"}.
+              </p>
               <code>{p.open.command}</code>
+              <CopyCommand command={p.open.command} />
             </PopoverContent>
           </Popover>
         )}
       </div>
+      {s.state === "failed" && (s.kind === "script" ? <p className="meta">Its output in its last round: the last lines it wrote, stdout then stderr, redacted.</p> : <p className="meta">An agent step keeps no output file: its terminal below is all there is of what it wrote.</p>)}
       <div className="term" role="log" aria-label="Agent terminal" aria-live="off" tabIndex={0}>
         {p?.earlier ? <div className="d">{plural(p.earlier, "earlier line")} not shown</div> : null}
         {p?.text != null ? p.text : <div className="d">{p?.note ?? (pane.error ? `The terminal could not be read (${pane.error}).` : "Reading the terminal.")}</div>}
@@ -455,18 +468,37 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
   )
 }
 
-// "3 min ago", "just now", or "" for a time that cannot be read: how long since a run started or last moved
-const since = (at: string) => {
-  const a = ago(at)
-  return !a || a === "just now" ? a : `${a} ago`
+// The command as it stands, on the clipboard in one click: never retyped.
+function CopyCommand({ command }: { command: string }) {
+  const [said, setSaid] = useState("")
+  return (
+    <p>
+      <Button
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(command)
+            setSaid("Copied.")
+          } catch {
+            setSaid("Could not copy here: select the command and copy it.")
+          }
+        }}
+      >
+        Copy command
+      </Button>{" "}
+      <span role="status" className="meta">
+        {said}
+      </span>
+    </p>
+  )
 }
 
-function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: boolean }) {
+function RunView({ r, ws, product, focusOnLoad }: { r: RunRef; ws: string; product?: string; focusOnLoad: boolean }) {
   const feed = useRun(r)
   const run = feed.data
   const [selected, setSelected] = useState<string | null>(null)
+  const [note, setNote] = useState("")
   const [announce, setAnnounce] = useState("")
-  // beside the list the run has room for its terminal at the side only on a wide screen; below that it sits under the step
+  // the run's terminal sits beside its steps only on a wide screen; below that it sits under the step
   const wide = useMedia(WIDE)
   const seen = useRef<string | null>(null)
   const shared = useShared(!!run?.steps.some((s) => s.owner?.startsWith(SHARED)))
@@ -490,7 +522,7 @@ function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: b
       {run && askOf(run.input) && ` · ${askOf(run.input)}`}
     </h1>
   )
-  const back = <Button render={<Link href={hrefFor("/runs", ws)} />}>All runs</Button>
+  const back = <Button render={<Link href={product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs" }) : hrefFor("/runs", ws)} />}>All runs</Button>
   if (!run) {
     return (
       <div className="screen runs">
@@ -506,7 +538,12 @@ function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: b
       </div>
     )
   }
-  const current = run.steps.find((s) => s.id === selected) ?? run.steps.find((s) => s.id === run.at) ?? run.steps.findLast((s) => s.state !== "pending") ?? run.steps[0]
+  const current =
+    run.steps.find((s) => s.id === selected) ??
+    run.steps.find((s) => s.state === "failed") ??
+    run.steps.find((s) => s.id === run.at) ??
+    run.steps.findLast((s) => s.state !== "pending") ??
+    run.steps[0]
   const round = current && run.at ? (run.steps.find((s) => s.id === run.at)?.rounds ?? 0) : 0
   return (
     <div className="screen runs">
@@ -532,6 +569,12 @@ function RunView({ r, ws, focusOnLoad }: { r: RunRef; ws: string; focusOnLoad: b
       <div role="status" className="notice">
         {feed.error && <p>The dashboard server did not answer ({feed.error}). Showing the run as last read.</p>}
         {announce && <p>{announce}</p>}
+      </div>
+      <div className="run-now">
+        <RunActions r={r} status={run.status} ask={askOf(run.input)} onNote={setNote} />
+        <span role="status" className="meta">
+          {note}
+        </span>
       </div>
       <Banner run={run} ws={ws} />
       <Tabs value={current?.id ?? null} onValueChange={(v) => setSelected(v)}>
@@ -608,6 +651,7 @@ const LATEST = 3
 
 function SharedAgentBox({ a, ws }: { a: SharedAgent; ws: string }) {
   const [all, setAll] = useState(false)
+  const [open, setOpen] = useState(false)
   const id = `shared-${a.name}`
   const runLink = (x: { ws: string; product: string; run: string }) => (
     <Button className="run-link" render={<Link href={hrefFor("/runs", ws, { run: runKey({ ws: x.ws, product: x.product, id: x.run }) })} />}>
@@ -615,149 +659,159 @@ function SharedAgentBox({ a, ws }: { a: SharedAgent; ws: string }) {
     </Button>
   )
   const recent = all ? a.recent : a.recent.slice(0, LATEST)
+  const waiting = a.queue.reduce((n, q) => n + q.waiting, 0)
   return (
     <article className="shared-agent" aria-labelledby={`${id}-h`}>
-      <header>
+      <header className="shared-line">
         <h3 id={`${id}-h`}>
           {SHARED}
           {a.name}
         </h3>
         <span className="meta">
           {a.kind === "qa" ? `QA agent${a.focus ? `, focus ${a.focus}` : ""}` : "reviewer"}, {a.concurrency} at a time
-          {a.about && ` · ${a.about}`}
         </span>
-      </header>
-      {a.stopped ? (
-        <p>
+        {a.stopped ? (
           <span className="status" data-status="waiting">
             stopped by the owner at {clock(a.stopped.at)}
           </span>
-          {a.stopped.note && (
-            <>
-              {" "}
-              <span className="stop-note" style={{ overflowWrap: "anywhere" }}>
-                ("{a.stopped.note}")
-              </span>
-            </>
-          )}
-          <span className="meta">
-            It takes no job from any product until you start it again: <code>cel shared start {a.name}</code>
-          </span>
-        </p>
-      ) : (
-        <p>
+        ) : (
           <span className="status" data-status={a.state === "taking jobs" ? "running" : "halted"}>
             {a.state}
           </span>
-        </p>
-      )}
-      {a.unread.map((u) => (
-        <p key={u} className="shared-unread">
-          Not read: {u}
-        </p>
-      ))}
-      <h4>Working on now</h4>
-      {a.jobs.length ? (
-        <table className="small" aria-label={`${SHARED}${a.name} working on`}>
-          <thead>
-            <tr>
-              <th scope="col">Product</th>
-              <th scope="col">Run</th>
-              <th scope="col">Step</th>
-              <th scope="col">PR</th>
-              <th scope="col">Head</th>
-              <th scope="col">Since</th>
-            </tr>
-          </thead>
-          <tbody>
-            {a.jobs.map((j) => (
-              <tr key={`${j.ws}/${j.product}/${j.run}/${j.step}/${j.round}`}>
-                <th scope="row">{whose(j)}</th>
-                <td>{runLink(j)}</td>
-                <td>
-                  {j.step}, round {j.round}
-                </td>
-                <td>{j.pr}</td>
-                <td>
-                  <code>{j.head.slice(0, 7)}</code>
-                </td>
-                <td className="meta">
-                  {j.state} {clock(j.since)}
-                  {j.job && ` (${j.job})`}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="meta">No job running.</p>
-      )}
-      <h4>Waiting</h4>
-      {a.queue.length ? (
-        <table className="small" aria-label={`${SHARED}${a.name} waiting`}>
-          <thead>
-            <tr>
-              <th scope="col">Product</th>
-              <th scope="col" className="num">
-                Jobs
-              </th>
-              <th scope="col">The oldest since</th>
-            </tr>
-          </thead>
-          <tbody>
-            {a.queue.map((q) => (
-              <tr key={`${q.ws}/${q.product}`}>
-                <th scope="row">{whose(q)}</th>
-                <td className="num">{q.waiting}</td>
-                <td className="meta">{clock(q.oldest)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="meta">No job waiting.</p>
-      )}
-      <h4>Recent jobs</h4>
-      {a.recent.length ? (
-        <>
-          <table className="small" id={`${id}-recent`} aria-label={`${SHARED}${a.name} recent jobs`}>
-            <thead>
-              <tr>
-                <th scope="col">Product</th>
-                <th scope="col">Run</th>
-                <th scope="col">PR</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Ended</th>
-                <th scope="col" className="num">
-                  Took
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {recent.map((e) => (
-                <tr key={`${e.ws}/${e.product}/${e.run}/${e.step}/${e.round}`}>
-                  <th scope="row">{whose(e)}</th>
-                  <td>{runLink(e)}</td>
-                  <td>{e.pr}</td>
-                  <td>
-                    {e.outcome}
-                    {e.verdict && ` · ${e.verdict}`}
-                    {e.why && <span className="meta">{e.why}</span>}
-                  </td>
-                  <td className="meta when">{ago(e.ended)}</td>
-                  <td className="num">{span(e.took_secs)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {a.recent.length > LATEST && (
-            <Button aria-expanded={all} aria-controls={`${id}-recent`} onClick={() => setAll(!all)}>
-              {all ? `Show the latest ${LATEST}` : `Show all ${a.recent.length} ended jobs`}
-            </Button>
+        )}
+        <span className="meta">
+          {a.jobs.length} working, {waiting} waiting
+        </span>
+        <Button aria-expanded={open} aria-controls={`${id}-body`} onClick={() => setOpen(!open)}>
+          {open ? "Hide details" : "Details"}
+        </Button>
+      </header>
+      {open && (
+        <div className="shared-body" id={`${id}-body`}>
+          {a.about && <p className="meta">{a.about}</p>}
+          {a.stopped && (
+            <p>
+              {a.stopped.note && (
+                <>
+                  <span className="stop-note" style={{ overflowWrap: "anywhere" }}>
+                    ("{a.stopped.note}")
+                  </span>{" "}
+                </>
+              )}
+              <span className="meta">
+                It takes no job from any product until you start it again: <code>cel shared start {a.name}</code>
+              </span>
+            </p>
           )}
-        </>
-      ) : (
-        <p className="meta">No job has ended yet.</p>
+          {a.unread.map((u) => (
+            <p key={u} className="shared-unread">
+              Not read: {u}
+            </p>
+          ))}
+          <h4>Working on now</h4>
+          {a.jobs.length ? (
+            <table className="small" aria-label={`${SHARED}${a.name} working on`}>
+              <thead>
+                <tr>
+                  <th scope="col">Product</th>
+                  <th scope="col">Run</th>
+                  <th scope="col">Step</th>
+                  <th scope="col">PR</th>
+                  <th scope="col">Head</th>
+                  <th scope="col">Since</th>
+                </tr>
+              </thead>
+              <tbody>
+                {a.jobs.map((j) => (
+                  <tr key={`${j.ws}/${j.product}/${j.run}/${j.step}/${j.round}`}>
+                    <th scope="row">{whose(j)}</th>
+                    <td>{runLink(j)}</td>
+                    <td>
+                      {j.step}, round {j.round}
+                    </td>
+                    <td>{j.pr}</td>
+                    <td>
+                      <code>{j.head.slice(0, 7)}</code>
+                    </td>
+                    <td className="meta">
+                      {j.state} {clock(j.since)}
+                      {j.job && ` (${j.job})`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="meta">No job running.</p>
+          )}
+          <h4>Waiting</h4>
+          {a.queue.length ? (
+            <table className="small" aria-label={`${SHARED}${a.name} waiting`}>
+              <thead>
+                <tr>
+                  <th scope="col">Product</th>
+                  <th scope="col" className="num">
+                    Jobs
+                  </th>
+                  <th scope="col">The oldest since</th>
+                </tr>
+              </thead>
+              <tbody>
+                {a.queue.map((q) => (
+                  <tr key={`${q.ws}/${q.product}`}>
+                    <th scope="row">{whose(q)}</th>
+                    <td className="num">{q.waiting}</td>
+                    <td className="meta">{clock(q.oldest)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="meta">No job waiting.</p>
+          )}
+          <h4>Recent jobs</h4>
+          {a.recent.length ? (
+            <>
+              <table className="small" id={`${id}-recent`} aria-label={`${SHARED}${a.name} recent jobs`}>
+                <thead>
+                  <tr>
+                    <th scope="col">Product</th>
+                    <th scope="col">Run</th>
+                    <th scope="col">PR</th>
+                    <th scope="col">Outcome</th>
+                    <th scope="col">Ended</th>
+                    <th scope="col" className="num">
+                      Took
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recent.map((e) => (
+                    <tr key={`${e.ws}/${e.product}/${e.run}/${e.step}/${e.round}`}>
+                      <th scope="row">{whose(e)}</th>
+                      <td>{runLink(e)}</td>
+                      <td>{e.pr}</td>
+                      <td>
+                        {e.outcome}
+                        {e.verdict && ` · ${e.verdict}`}
+                        {e.why && <span className="meta">{e.why}</span>}
+                      </td>
+                      <td className="meta when">{ago(e.ended)}</td>
+                      <td className="num">{span(e.took_secs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {a.recent.length > LATEST && (
+                <Button aria-expanded={all} aria-controls={`${id}-recent`} onClick={() => setAll(!all)}>
+                  {all ? `Show the latest ${LATEST}` : `Show all ${a.recent.length} ended jobs`}
+                </Button>
+              )}
+            </>
+          ) : (
+            <p className="meta">No job has ended yet.</p>
+          )}
+        </div>
       )}
     </article>
   )
@@ -789,22 +843,58 @@ function SharedAgents({ ws }: { ws: string }) {
 }
 
 // `ws` is the page's workspace filter, which every link and pick keeps; `reads` the workspace whose runs are read -
-// a product page's own product's, the Runs screen's the filter's.
-function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunRef | null; product?: string }) {
+// a product page's own product's, the Runs screen's the filter's. A run's page takes the list's place.
+function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string; r: RunRef | null; product?: string; onStart?: () => void }) {
   const picked = useRef(false)
   const feed = useRuns(reads)
   const data = feed.data
+  const root = useRef<HTMLDivElement>(null)
+  const [note, setNote] = useState("")
+  const [shows, setShows] = useState<Chip[]>([])
+  const [chosen, setChosen] = useState("any")
+  const scoped = data ? data.runs.filter((run) => !product || productKey(run) === product) : []
+  const productItems = [
+    { value: "any", label: "Product: any" },
+    ...(data?.products ?? [])
+      .filter((p) => p.state === "read" && (!product || productKey(p) === product))
+      .map((p) => ({ value: productKey(p), label: ws === "all" ? `${p.name} (${p.ws})` : p.name })),
+  ]
+  const pick = productItems.some((c) => c.value === chosen) ? chosen : "any"
+  const byProduct = scoped.filter((run) => pick === "any" || productKey(run) === pick)
+  const shown = byProduct.filter((run) => !shows.length || shows.some((c) => CHIP[c].holds(run.status)))
+  const jobs = (data?.recurring ?? []).filter((j) => (!product || productKey(j) === product) && (pick === "any" || productKey(j) === pick))
+  const hrefOf = (key: string) =>
+    product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs", run: key }) : hrefFor("/runs", ws, { run: key })
+  // the J and K keys walk the rows, on the list and on a run's page alike
+  useListKeys({
+    root,
+    values: shown.map(runKey),
+    value: r ? runKey(r) : null,
+    select: (key) => {
+      picked.current = true
+      navigate(hrefOf(key), true)
+    },
+  })
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   if (data?.loading.length) lines.push("Still reading runs.")
-  for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.replace(/^runs:/, "")}'s runs, so they are unknown.`)
+  if (data?.refusal) lines.push(`${data.refusal} The runs are unknown until it is.`)
+  else for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.slice("runs:".length) || "a workspace"}'s runs, so they are unknown.`)
 
+  if (r) {
+    return (
+      <div ref={root}>
+        <RunView key={runKey(r)} r={r} ws={ws} product={product} focusOnLoad={picked.current} />
+      </div>
+    )
+  }
+
+  const count = (c: Chip) => byProduct.filter((run) => CHIP[c].holds(run.status)).length
   const body = () => {
     if (!data) return !feed.error && <p className="empty">Reading runs.</p>
     const read = data.products.filter((p) => p.state === "read" && (!product || productKey(p) === product))
     const none = read.filter((p) => p.pipeline === "none")
-    const runs = data.runs.filter((run) => !product || productKey(run) === product)
-    const empty = !runs.length
+    const empty = !scoped.length
     return (
       <>
         {empty && read.length > 0 && (
@@ -835,42 +925,42 @@ function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunR
               {p.name}'s pipeline file does not validate ({plural(p.problems, "problem")}): <code>cel pipeline validate {p.name}</code>
             </p>
           ))}
-        {!empty && (
-          <ListDetail
-            label="Runs"
-            rows={runs.map((run: RunRow) => ({
-              value: runKey(run),
-              label: run.id,
-              content: (
-                <>
-                  <b>
-                    {run.id}
-                    {askOf(run.input) && ` · ${askOf(run.input)}`}
-                  </b>
-                  <span className="meta">
-                    {ws === "all" ? `${run.product} (${run.ws})` : run.product} · {STATUS_WORD[run.status] ?? run.status} · {usd(run.cost_usd)}
-                  </span>
-                  <span className="meta">
-                    {[run.created_at && since(run.created_at) && `started ${since(run.created_at)}`, run.updated_at && since(run.updated_at) && `updated ${since(run.updated_at)}`].filter(Boolean).join(" · ")}
-                  </span>
-                  <span className="meta">{run.said}</span>
-                </>
-              ),
-            }))}
-            value={r ? runKey(r) : null}
-            onValueChange={(key) => {
-              picked.current = true
-              navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs", run: key }) : hrefFor("/runs", ws, { run: key }), true)
-            }}
-            detailLabel="Selected run"
-            detail={
-              r ? (
-                <RunView key={runKey(r)} r={r} ws={ws} focusOnLoad={picked.current} />
-              ) : (
-                <p className="empty">Pick a run in the list to see its steps, its terminal and what it cost.</p>
-              )
-            }
-          />
+        {!empty && !shown.length && <p className="empty">None of the runs matches these filters.</p>}
+        {shown.length > 0 && (
+          <table className="run-table" aria-label="Runs">
+            <thead>
+              <tr>
+                <th scope="col">Product</th>
+                <th scope="col">Ask</th>
+                <th scope="col">Steps</th>
+                <th scope="col">State</th>
+                <th scope="col">Started by</th>
+                <th scope="col" className="num">
+                  Cost
+                </th>
+                <th scope="col" className="num">
+                  Time
+                </th>
+                <th scope="col">
+                  <span className="vh">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((run) => (
+                <RunTableRow
+                  key={runKey(run)}
+                  ws={ws}
+                  run={run}
+                  href={hrefOf(runKey(run))}
+                  onNote={setNote}
+                  onOpen={() => {
+                    picked.current = true
+                  }}
+                />
+              ))}
+            </tbody>
+          </table>
         )}
         {!empty && <p className="meta">Live runs first, then each product's {data.latest} latest finished ones.</p>}
       </>
@@ -878,7 +968,7 @@ function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunR
   }
 
   return (
-    <div className="screen runs">
+    <div className="screen runs" ref={root}>
       {!product && (
         <header className="screen-head">
           <h1 tabIndex={-1}>Runs</h1>
@@ -889,7 +979,7 @@ function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunR
             </p>
           </PageHelp>
           <p>
-            Every run moving through a product's pipeline.
+            Every pipeline run: where it is, what it cost, and what you can do about it.
             {data && ` Updated ${clock(data.at)}.`}
           </p>
         </header>
@@ -898,19 +988,200 @@ function RunList({ ws, reads, r, product }: { ws: string; reads: string; r: RunR
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
+        {note && <p>{note}</p>}
       </div>
-      {!product && <SharedAgents ws={ws} />}
+      <div className="runs-bar">
+        <ToggleGroup<Chip> aria-label="Show runs" className="runs-chips" multiple value={shows} onValueChange={(v) => setShows(v)}>
+          {CHIPS.map((c) => (
+            <Toggle key={c} value={c}>
+              {CHIP[c].label} {count(c)}
+            </Toggle>
+          ))}
+        </ToggleGroup>
+        {!product && (
+          <Select
+            items={productItems}
+            value={pick}
+            onValueChange={(v) => {
+              if (v) setChosen(String(v))
+            }}
+          >
+            <SelectLabel className="vh">Product</SelectLabel>
+            <SelectTrigger className="chip-select">
+              <SelectValue placeholder="Product: any" />
+            </SelectTrigger>
+            <SelectContent>
+              {productItems.map((c) => (
+                <SelectItem key={c.value} value={c.value}>
+                  {c.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        {onStart && (
+          <Button className="runs-start" onClick={onStart}>
+            Start a run
+          </Button>
+        )}
+      </div>
       {body()}
+      <RecurringJobs jobs={jobs} ws={ws} loading={!data} />
+      {!product && <SharedAgents ws={ws} />}
     </div>
   )
 }
 
-export function Runs({ ws, reads = ws, product }: { ws: string; reads?: string; product?: string }) {
+// Each chip keeps the runs its state holds; pressed together they keep the runs any of them holds.
+type Chip = "active" | "needs" | "landed"
+const CHIPS: Chip[] = ["active", "needs", "landed"]
+const CHIP: Record<Chip, { label: string; holds: (status: string) => boolean }> = {
+  active: { label: "Active", holds: (status) => LIVE(status) },
+  needs: { label: "Needs you", holds: (status) => ["waiting", "parked", "halted"].includes(status) },
+  landed: { label: "Landed", holds: (status) => status === "done" },
+}
+
+const DOT_WORD: Record<string, string> = {
+  pending: "not started",
+  queued: "queued",
+  running: "running",
+  returned: "done",
+  failed: "failed",
+  skipped: "skipped",
+}
+
+// A run's steps as a strip of dots in pipeline order, each in its state's colour, six at most and "+N" for the rest; a
+// screen reader hears every step's words.
+function RunDots({ steps }: { steps: string[] }) {
+  if (!steps.length) return <span className="meta">-</span>
+  const shown = steps.slice(0, 6)
+  return (
+    <span className="run-dots" role="img" aria-label={`Steps: ${steps.map((s) => DOT_WORD[s] ?? s).join(", ")}`}>
+      {shown.map((s, i) => (
+        <span key={i} className="dot" data-state={s === "returned" ? "done" : s} />
+      ))}
+      {steps.length > shown.length && <span className="run-dots-more">+{steps.length - shown.length}</span>}
+    </span>
+  )
+}
+
+// The pipelines' recurring jobs as cel's validate gives them. cel has no verb to switch one on or off, nor one that reads
+// its last job, so the list is read-only and its Last column waits for cel.
+function RecurringJobs({ jobs, ws, loading }: { jobs: RecurringJob[]; ws: string; loading: boolean }) {
+  return (
+    <section className="recurring" aria-labelledby="recurring-h">
+      <h2 id="recurring-h">Recurring jobs</h2>
+      {loading ? (
+        <p className="empty">Reading the recurring jobs.</p>
+      ) : jobs.length ? (
+        <>
+          <table className="small" aria-label="Recurring jobs">
+            <thead>
+              <tr>
+                <th scope="col">Product</th>
+                <th scope="col">Job</th>
+                <th scope="col">Trigger</th>
+                <th scope="col">Last</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.map((j) => (
+                <tr key={`${j.ws}/${j.product}/${j.id}`}>
+                  <th scope="row">{ws === "all" ? `${j.product} (${j.ws})` : j.product}</th>
+                  <td>
+                    {j.id}
+                    {j.about && <div className="meta">{j.about}</div>}
+                  </td>
+                  <td>{TRIGGER(j.trigger)}</td>
+                  <td className="meta">-</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="meta">Read-only: cel has no verb to switch a recurring job on or off, and none that reads its last job.</p>
+        </>
+      ) : (
+        <p className="empty">No recurring jobs: every step's agent is the product agent's or made for the step.</p>
+      )}
+    </section>
+  )
+}
+
+// One run's row: its ask opens its page, and its own Stop and Start fresh sit in the row, so the owner acts on a run
+// without opening it. The state and the said line are cel's words.
+function RunTableRow({ ws, run, href, onNote, onOpen }: { ws: string; run: RunRow; href: string; onNote: (text: string) => void; onOpen: () => void }) {
+  const ask = askOf(run.input)
+  const said = run.said && run.said !== STATUS_WORD[run.status] ? run.said : ""
+  return (
+    <tr data-status={run.status}>
+      <th scope="row">{ws === "all" ? `${run.product} (${run.ws})` : run.product}</th>
+      <td className="run-ask">
+        <Button render={<Link href={href} onClick={onOpen} />}>{ask || run.id}</Button>
+        <div className="ro">{run.id}</div>
+      </td>
+      <td>
+        <RunDots steps={run.steps} />
+      </td>
+      <td className="run-state">
+        <span className="status" data-status={run.status}>
+          {STATUS_WORD[run.status] ?? run.status}
+        </span>
+        {said && (
+          <span className="said" title={said}>
+            {said}
+          </span>
+        )}
+      </td>
+      <td>{run.start === "owner" ? "you" : run.start || "-"}</td>
+      <td className="num">{`${usd(run.cost_usd)} / ${usd(run.budget_usd)}`}</td>
+      <td className="num">{span(run.active_secs)}</td>
+      <td>
+        <RunActions r={{ ws: run.ws, product: run.product, id: run.id }} status={run.status} ask={ask} compact onNote={onNote} />
+      </td>
+    </tr>
+  )
+}
+
+// Stop and Start fresh: the owner's own writes, through cel, which refuses an agent in its own words. Stop is
+// offered for a run not done; Start fresh is the run's ask begun again as a new run, and needs one.
+function RunActions({
+  r,
+  status,
+  ask,
+  compact = false,
+  onNote,
+}: {
+  r: RunRef
+  status: string
+  ask: string
+  compact?: boolean
+  onNote: (text: string) => void
+}) {
+  const [busy, setBusy] = useState<"stop" | "fresh" | null>(null)
+  const act = async (what: "stop" | "fresh") => {
+    setBusy(what)
+    const res = what === "stop" ? await stopRunOf(r) : await startFreshOf(r, ask)
+    setBusy(null)
+    onNote(res.text)
+  }
+  return (
+    <span className="run-actions" data-compact={compact || undefined}>
+      <Button disabled={!LIVE(status) || busy !== null} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
+        {busy === "stop" ? "Stopping…" : "Stop"}
+      </Button>{" "}
+      <Button disabled={!ask || busy !== null} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
+        {busy === "fresh" ? "Starting…" : "Start fresh"}
+      </Button>
+    </span>
+  )
+}
+
+export function Runs({ ws, reads = ws, product, onStart }: { ws: string; reads?: string; product?: string; onStart?: () => void }) {
   const { query } = useLocation()
   const r = parseRunKey(query.get("run"))
   const bad = !!query.get("run") && !r
   useEffect(() => {
     if (bad) navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs" }) : hrefFor("/runs", ws), true)
   }, [bad, ws, product])
-  return <RunList ws={ws} reads={reads} r={r} product={product} />
+  return <RunList ws={ws} reads={reads} r={r} product={product} onStart={onStart} />
 }

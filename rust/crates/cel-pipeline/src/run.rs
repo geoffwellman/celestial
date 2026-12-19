@@ -546,11 +546,20 @@ impl Event {
                 via: opt("via"),
             },
             "card" => Event::Card { card: s("card")? },
-            "stopped" => Event::Stopped {
-                card: s("card")?,
-                via: opt("via"),
-                note: opt("note"),
-            },
+            "stopped" => {
+                // the dashboard's stop answers no card, so its record names none;
+                // a card's answer still names the card it was given on
+                let card = if opt("via").as_deref() == Some("dashboard") {
+                    opt("card").unwrap_or_default()
+                } else {
+                    s("card")?
+                };
+                Event::Stopped {
+                    card,
+                    via: opt("via"),
+                    note: opt("note"),
+                }
+            }
             "acknowledged" => Event::Acknowledged {
                 from: o
                     .get("from")
@@ -1467,8 +1476,8 @@ impl RunState {
                 self.must_be_at(i, "is queued")?;
                 if let Some(s) = &self.stopped {
                     return Err(format!(
-                        "the owner ended the run on card {}: no step is queued",
-                        s.card
+                        "the owner ended the run{}: no step is queued",
+                        crate::engine::on_card(&s.card)
                     ));
                 }
                 let owner = match &self.pipeline.steps[i].kind {
@@ -1525,8 +1534,8 @@ impl RunState {
                 self.must_be_at(i, "starts")?;
                 if let Some(s) = &self.stopped {
                     return Err(format!(
-                        "the owner ended the run on card {}: no step starts",
-                        s.card
+                        "the owner ended the run{}: no step starts",
+                        crate::engine::on_card(&s.card)
                     ));
                 }
                 let s = &mut self.steps[i];
@@ -1687,8 +1696,8 @@ impl RunState {
                 if let Some(s) = &self.stopped {
                     if target != Position::Done {
                         return Err(format!(
-                            "the owner ended the run on card {}: it goes only to done, not {to}",
-                            s.card
+                            "the owner ended the run{}: it goes only to done, not {to}",
+                            crate::engine::on_card(&s.card)
                         ));
                     }
                     if let Position::Step(j) = from {
@@ -1888,8 +1897,8 @@ impl RunState {
                 }
                 if let Some(s) = &self.stopped {
                     return Err(format!(
-                        "the owner ended the run already, on card {}",
-                        s.card
+                        "the owner ended the run already{}",
+                        crate::engine::card_comma(&s.card)
                     ));
                 }
                 self.stopped = Some(Stop {

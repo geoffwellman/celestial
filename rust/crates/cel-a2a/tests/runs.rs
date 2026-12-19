@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use cel_a2a::runs::{self, status_of};
 use cel_a2a::store::{self, Task};
-use cel_pipeline::engine::{advance, Answer, CardAsk, Cards};
+use cel_pipeline::engine::{advance, owners_stop, Answer, CardAsk, Cards};
 use cel_pipeline::shared::Declared;
 use cel_pipeline::start::{start, Ask};
 use cel_pipeline::{A2aTask, Event, Run, A2A};
@@ -574,6 +574,69 @@ fn a_halted_run_the_owner_ends_on_a_stop_card_is_canceled() {
             store::CANCELED,
             format!(
                 "The owner stopped widget run {} on his decision card D-9; its record had problems, and is kept as it was.",
+                run.id()
+            )
+            .as_str()
+        )
+    );
+}
+
+/// The owner stops a run from the dashboard, which names no card: the task
+/// says so in each state the stop can leave the run in - done, a step still
+/// being stopped, and halted over its record - never "on his decision card ".
+#[test]
+fn a_run_the_owner_stops_from_the_dashboard_names_no_card() {
+    let now = t0();
+    let mut cards = Decide::default();
+
+    let ws = Ws::new("dashboard-stop-done");
+    let (mut t, run) = task_and_run(&ws.0);
+    owners_stop(&run, now, None, &mut cards).unwrap();
+    runs::observe(&mut t).unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.status_text.as_str()),
+        (
+            store::CANCELED,
+            format!(
+                "The owner stopped widget run {} from the dashboard.",
+                run.id()
+            )
+            .as_str()
+        )
+    );
+
+    let ws = Ws::new("dashboard-stop-step");
+    let (mut t, run) = task_and_run(&ws.0);
+    write(&run, now, &[started("build")]);
+    owners_stop(&run, now, None, &mut cards).unwrap();
+    runs::observe(&mut t).unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.status_text.as_str()),
+        (
+            store::WORKING,
+            format!(
+                "The owner ended widget run {} from the dashboard: build, the step it is at, is being stopped.",
+                run.id()
+            )
+            .as_str()
+        )
+    );
+
+    let ws = Ws::new("dashboard-stop-halted");
+    let (mut t, run) = task_and_run(&ws.0);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"{\"seq\":99,\"at\":\"2026-12-07T11:21:00+11:00\",\"by\":\"x\",\"event\":\"cost\",\"usd\":1}\n").unwrap();
+    owners_stop(&run, now, None, &mut cards).unwrap();
+    runs::observe(&mut t).unwrap();
+    assert_eq!(
+        (t.state.as_str(), t.status_text.as_str()),
+        (
+            store::CANCELED,
+            format!(
+                "The owner stopped widget run {} from the dashboard; its record had problems, and is kept as it was.",
                 run.id()
             )
             .as_str()

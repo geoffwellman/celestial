@@ -5,7 +5,7 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import { ago, clock } from "../format"
 import type { Pane, Run, RunsFeed, SharedFeed, Step } from "../runs"
-import { decisionsFeed, home, pane, run, runSteps, runsFeed, shellFeed, sharedAgent, sharedFeed } from "./fixture"
+import { decisionsFeed, home, pane, run, runRow, runSteps, runsFeed, shellFeed, sharedAgent, sharedFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -56,7 +56,7 @@ const RUN = "/runs?run=alpha%2Fwidget%2F261208-090000-a1b2"
 const openList = async () => {
   history.replaceState(null, "", "/runs")
   render(<App />)
-  return screen.findByRole("listbox", { name: "Runs" })
+  return screen.findByRole("table", { name: "Runs" })
 }
 const openRun = async (path = RUN) => {
   history.replaceState(null, "", path)
@@ -69,15 +69,18 @@ test("the list shows each product's runs as the feed orders them, live first, an
   const table = await openList()
   expect(asked).toContain("/api/v2/runs?ws=all")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Runs")
-  // each row as drawn: the run and its ask, then product, state and cost, when it started and last moved, then what it is doing
-  const lines = within(table).getAllByRole("option").map((o) => [...o.querySelectorAll("b, .meta")].map((e) => e.textContent))
-  for (const row of lines) expect(row[2]).toMatch(/^started .+ ago · updated (.+ ago|just now)$/)
-  const rows = lines.map((row) => row.filter((_, i) => i !== 2))
-  expect(rows).toEqual([
-    ["261208-090000-a1b2 · Export the report as CSV", "widget (alpha) · running · $1.12", "running, review is running (round 2)"],
-    ["261208-091000-c3d4 · Add a dark mode", "widget (alpha) · waiting on you · $1.12", "waiting on the owner's decision card 1765001"],
-    ["261208-080000-e5f6 · Rename the settings page", "widget (alpha) · done · $1.12", "done"],
-  ])
+  // each row as drawn: the product, the run's ask and id, its steps, its state, who started it, its cost against its budget, its active time
+  const rows = within(table).getAllByRole("row").slice(1)
+  const cells = rows.map((row) => [...row.querySelectorAll("th, td")].map((c) => c.textContent))
+  expect(cells.map((c) => c[0])).toEqual(["widget (alpha)", "widget (alpha)", "widget (alpha)"])
+  expect(rows.map((row) => row.querySelector("a")?.textContent)).toEqual(["Export the report as CSV", "Add a dark mode", "Rename the settings page"])
+  expect(rows.map((row) => row.querySelector(".status")?.textContent)).toEqual(["running", "waiting on you", "done"])
+  expect(rows[0].querySelector(".said")?.textContent).toBe("running, review is running (round 2)")
+  expect(rows[0].querySelector("[role=img]")).toHaveAttribute("aria-label", "Steps: done, done, running, not started, not started, not started")
+  expect(cells[0][1]).toContain("261208-090000-a1b2")
+  expect(cells.map((c) => c[4])).toEqual(["you", "you", "you"])
+  expect(cells.map((c) => c[5])).toEqual(["$1.12 / $6.00", "$1.12 / $6.00", "$1.12 / $6.00"])
+  expect(cells.map((c) => c[6])).toEqual(["53 min", "53 min", "53 min"])
   const none = screen.getByText((_, el) => el?.tagName === "P" && /gadget \(beta\) has no pipeline file/.test(el.textContent ?? ""))
   expect(none).toHaveTextContent("A pipeline is written on its product's Pipeline tab.")
   expect(screen.getByRole("link", { name: "gadget (beta)" })).toHaveAttribute("href", "/product?product=beta%2Fgadget&tab=pipeline")
@@ -89,7 +92,7 @@ test("with no runs it says so and how runs start, never an empty page; reading a
   history.replaceState(null, "", "/runs")
   render(<App />)
   expect(await screen.findByText(/No runs yet\./)).toHaveTextContent("the steward's run engine (cel pipeline tick) moves it")
-  expect(screen.queryByRole("listbox", { name: "Runs" })).toBeNull()
+  expect(screen.queryByRole("table", { name: "Runs" })).toBeNull()
   expect(screen.getByText((_, el) => el?.tagName === "P" && /gadget \(beta\) has no pipeline file/.test(el.textContent ?? ""))).toBeInTheDocument()
 })
 
@@ -113,10 +116,33 @@ test("a workspace with no product reads as such, a feed still reading or failing
   expect(screen.queryByText(/No runs yet/)).toBeNull()
 })
 
+test("cel refusing the runs reads as one line that says cel needs updating, not a line per workspace", async () => {
+  const cel = "cel needs updating: runtime is 1a2b3c4d, checkout is 9f8e7d6c. Run cel update."
+  feed = runsFeed({
+    runs: [],
+    products: [
+      { ws: "alpha", name: "widget", state: "unavailable", pipeline: null, problems: 0 },
+      { ws: "beta", name: "gadget", state: "unavailable", pipeline: null, problems: 0 },
+    ],
+    unavailable: ["runs:alpha", "runs:beta"],
+    refusal: cel,
+  })
+  render(<App />)
+  expect(await screen.findByText(`${cel} The runs are unknown until it is.`)).toBeInTheDocument()
+  expect(screen.queryByText(/Couldn't read/)).toBeNull()
+})
+
+test("a workspace whose runs cannot be read is never named as undefined", async () => {
+  feed = runsFeed({ runs: [], products: [], unavailable: ["runs:"] })
+  render(<App />)
+  expect(await screen.findByText("Couldn't read a workspace's runs, so they are unknown.")).toBeInTheDocument()
+  expect(screen.queryByText(/undefined/)).toBeNull()
+})
+
 test("a run's step strip: each step's state, lifespan, owner, round and cost, in pipeline order, its back-edges marked", async () => {
   const user = userEvent.setup()
   await openList()
-  await user.click(screen.getByRole("option", { name: /261208-090000-a1b2/ }))
+  await user.click(screen.getByRole("link", { name: "Export the report as CSV" }))
   await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
   expect(location.pathname + location.search).toBe(RUN)
   const heading = screen.getByRole("heading", { level: 1, name: /^Run 261208-090000-a1b2/ })
@@ -132,7 +158,7 @@ test("a run's step strip: each step's state, lifespan, owner, round and cost, in
     "nextcommandLandcel pr land {pr}not started",
   ])
   expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Review")
-  expect(within(screen.getByRole("region", { name: "Selected run" })).getByText("running, review is running (round 2)")).toBeInTheDocument()
+  expect(screen.getByText("running, review is running (round 2)")).toBeInTheDocument()
 })
 
 test("the selected step's details: handover in and out as typed fields, verdicts, timing, limits, its rules; the run's timeline names each rule", async () => {
@@ -165,7 +191,7 @@ test("the selected step's details: handover in and out as typed fields, verdicts
   expect(panel).toHaveTextContent("Back-edges with no limit of their own: 0 of 3.")
 })
 
-test("the arrow keys move along the strip, the panel follows, and the open run stays selected in the list", async () => {
+test("the arrow keys move along the strip and the panel follows, on the run's own page", async () => {
   const user = userEvent.setup()
   await openRun()
   screen.getByRole("tab", { selected: true }).focus()
@@ -182,7 +208,7 @@ test("the arrow keys move along the strip, the panel follows, and the open run s
   handle.focus()
   await user.keyboard("{ArrowDown}")
   expect(Number(handle.getAttribute("aria-valuenow"))).toBeGreaterThan(60)
-  expect(within(screen.getByRole("listbox", { name: "Runs" })).getByRole("option", { selected: true })).toHaveTextContent("261208-090000-a1b2")
+  expect(screen.queryByRole("table", { name: "Runs" })).toBeNull()
 })
 
 test("a live step's box mails the step's agent through the run record, never an address; a finished step's agent has no box", async () => {
@@ -192,8 +218,8 @@ test("a live step's box mails the step's agent through the run record, never an 
   const log = within(panel).getByRole("log", { name: "Agent terminal" })
   await waitFor(() => expect(log).toHaveTextContent("<b>not markup</b>"))
   expect(log.querySelector("b")).toBeNull()
-  await user.click(within(panel).getByRole("button", { name: "Open in Rex" }))
-  expect(await screen.findByRole("dialog", { name: "Open widget-orch in Rex" })).toHaveTextContent("rex focus -s session:fake0001 block:fake0003")
+  await user.click(within(panel).getByRole("button", { name: "Attach" }))
+  expect(await screen.findByRole("dialog", { name: "Attach to widget-orch" })).toHaveTextContent("rex focus -s session:fake0001 block:fake0003")
   await user.keyboard("{Escape}")
 
   await user.type(within(panel).getByRole("textbox", { name: "Message to widget-orch" }), "Check the streaming path too")
@@ -215,7 +241,7 @@ test("a live step's box mails the step's agent through the run record, never an 
   term = pane({ live: false, text: undefined, open: null, note: "A command runs this step on the host (cel pr land {pr}): it has no agent terminal." })
   await user.click(screen.getByRole("tab", { name: /Land/ }))
   expect(await within(screen.getByRole("tabpanel")).findByText(/it has no agent terminal/)).toBeInTheDocument()
-  expect(within(screen.getByRole("tabpanel")).queryByRole("button", { name: /Open in/ })).toBeNull()
+  expect(within(screen.getByRole("tabpanel")).queryByRole("button", { name: "Attach" })).toBeNull()
   expect(posted).toHaveLength(1)
 })
 
@@ -289,9 +315,8 @@ test("an agent finds every control by name, opens a run, moves along its strip, 
   await openList()
   let components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
-  const runs = components.find((e) => e.label === "Runs")!
-  const pick = runs.items!.find((i) => i.label.includes("261208-090000-a1b2"))!
-  let result = await agent.act({ steps: [{ ref: "Runs", action: "setValue", args: [pick.value] }] })
+  const link = components.find((e) => (e.label ?? "").includes("Export the report as CSV"))!
+  let result = await agent.act({ steps: [{ ref: link.ref, action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   await screen.findByRole("tablist", { name: "Steps of run 261208-090000-a1b2" })
   components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
@@ -322,14 +347,16 @@ const cells = (table: HTMLElement) =>
     .slice(1)
     .map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent))
 
-test("the Shared agents panel, above the runs list: an agent taking jobs, its job now linked to its run, its queue by product, its latest ended jobs", async () => {
+test("the Shared agents panel, below the runs list: an agent taking jobs, its job now linked to its run, its queue by product, its latest ended jobs", async () => {
   const user = userEvent.setup()
   const runs = await openList()
   const box = await panel()
   expect(asked).toContain("/api/v2/shared")
-  expect(box.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(runs.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   const agentBox = within(box).getByRole("article", { name: "shared:reviewer" })
-  expect(agentBox).toHaveTextContent("reviewer, 1 at a time · Reviews a run's PR at its exact head, for any product.")
+  fireEvent.click(within(agentBox).getByRole("button", { name: "Details" }))
+  expect(agentBox).toHaveTextContent("reviewer, 1 at a time")
+  expect(agentBox).toHaveTextContent("Reviews a run's PR at its exact head, for any product.")
   expect(within(agentBox).getByText("taking jobs")).toBeInTheDocument()
   expect(cells(within(agentBox).getByRole("table", { name: "shared:reviewer working on" }))).toEqual([
     ["widget (alpha)", "261208-094000-b7c8", "review, round 1", "widget#9", "9b7d3e0", `started ${clock("2026-12-08T09:44:00+00:00")} (reviewer-j4)`],
@@ -367,7 +394,9 @@ test("a stopped agent says when the owner stopped it, his note, and that it wait
   })
   await openList()
   const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
-  expect(agentBox).toHaveTextContent(`stopped by the owner at ${clock("2026-12-08T09:45:00+00:00")} ("box work")`)
+  fireEvent.click(within(agentBox).getByRole("button", { name: "Details" }))
+  expect(agentBox).toHaveTextContent(`stopped by the owner at ${clock("2026-12-08T09:45:00+00:00")}`)
+  expect(agentBox).toHaveTextContent('("box work")')
   expect(agentBox).toHaveTextContent("It takes no job from any product until you start it again: cel shared start reviewer")
   expect(agentBox).toHaveTextContent("No job running.")
   expect(cells(within(agentBox).getByRole("table", { name: "shared:reviewer waiting" }))).toHaveLength(2)
@@ -387,6 +416,7 @@ test("a stopped agent's long unbroken note is shown in full in its own element t
   })
   await openList()
   const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
+  fireEvent.click(within(agentBox).getByRole("button", { name: "Details" }))
   const shown = within(agentBox).getByText(`("${note}")`)
   expect(shown.closest(".status")).toBeNull()
   expect(shown).toHaveStyle({ overflowWrap: "anywhere" })
@@ -398,7 +428,7 @@ test("a read that failed is said in cel's words beside the runs; a workspace it 
   history.replaceState(null, "", "/runs")
   const a = render(<App />)
   expect(await within(await panel()).findByText(`Could not read the shared agents: ${bad}`)).toBeInTheDocument()
-  expect(screen.getByRole("listbox", { name: "Runs" })).toBeInTheDocument()
+  expect(screen.getByRole("table", { name: "Runs" })).toBeInTheDocument()
   a.unmount()
   shared = new Error("connection refused")
   const b = render(<App />)
@@ -407,6 +437,7 @@ test("a read that failed is said in cel's words beside the runs; a workspace it 
   shared = sharedFeed({ agents: [sharedAgent({ jobs: [], queue: [], recent: [], unread: ["beta: its records could not be read: permission denied"] })] })
   const c = render(<App />)
   const agentBox = within(await panel()).getByRole("article", { name: "shared:reviewer" })
+  fireEvent.click(within(agentBox).getByRole("button", { name: "Details" }))
   expect(agentBox).toHaveTextContent("Not read: beta: its records could not be read: permission denied")
   expect(agentBox).toHaveTextContent("No job running.")
   expect(agentBox).toHaveTextContent("No job waiting.")
@@ -497,13 +528,126 @@ test("a message the restarted dashboard refuses twice stays in the box, with the
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
 })
 
-test("j, k and the g keys work while a run whose agent has an Open in button is open", async () => {
+test("j, k and the g keys work while a run whose agent has an Attach button is open", async () => {
   await openRun()
-  await screen.findByRole("button", { name: "Open in Rex" })
-  const list = screen.getByRole("listbox", { name: "Runs" })
+  await screen.findByRole("button", { name: "Attach" })
   fireEvent.keyDown(document.body, { key: "j" })
-  await waitFor(() => expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("261208-091000-c3d4"))
+  await waitFor(() => expect(location.search).toContain("261208-091000-c3d4"))
   fireEvent.keyDown(document.body, { key: "g" })
   fireEvent.keyDown(document.body, { key: "b" })
   await waitFor(() => expect(location.pathname).toBe("/backlog"))
+})
+
+test("each run's row carries its own Stop and Start fresh: Stop is off for a done run, and each sends the owner's request through cel", async () => {
+  const user = userEvent.setup()
+  await openList()
+  expect(screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })).toBeEnabled()
+  expect(screen.getByRole("button", { name: "Stop run 261208-080000-e5f6" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "Start fresh: run 261208-080000-e5f6's ask again" })).toBeEnabled()
+  await user.click(screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" }))
+  expect(await screen.findByText("Stopped run 261208-090000-a1b2.")).toBeInTheDocument()
+  expect(posted).toContainEqual({ url: "/api/v2/run/stop", body: { ws: "alpha", product: "widget", id: "261208-090000-a1b2" } })
+  await user.click(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" }))
+  expect(await screen.findByText("Started a fresh run, 1765100, with the same ask.")).toBeInTheDocument()
+  expect(posted).toContainEqual({ url: "/api/v2/pipeline/start", body: { ws: "alpha", product: "widget", request: "Export the report as CSV" } })
+})
+
+test("the run page offers Stop and Start fresh for the run it shows, and says what cel answered", async () => {
+  const user = userEvent.setup()
+  await openRun()
+  await user.click(screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" }))
+  expect(await screen.findByText("Stopped run 261208-090000-a1b2.")).toBeInTheDocument()
+  expect(posted).toContainEqual({ url: "/api/v2/run/stop", body: { ws: "alpha", product: "widget", id: "261208-090000-a1b2" } })
+})
+
+test("Stop and Start fresh in the row are marked for the agent's confirmation, as the owner's other writes are", async () => {
+  await openList()
+  const stop = screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })
+  const fresh = screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })
+  expect(stop).toHaveAttribute("data-agent-confirm", "Stops run 261208-090000-a1b2: nothing more of it runs, and its open card is closed")
+  expect(fresh).toHaveAttribute("data-agent-confirm", "Starts run 261208-090000-a1b2's ask again as a new run")
+})
+
+test("the run page's Stop and Start fresh are marked for the agent's confirmation too", async () => {
+  await openRun()
+  expect(screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })).toHaveAttribute("data-agent-confirm")
+  expect(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })).toHaveAttribute("data-agent-confirm")
+})
+
+test("a failed agent step says why it failed, that it keeps no output file, shows its terminal, and the run opens on that step", async () => {
+  const steps = runSteps().map((s) =>
+    s.id === "review" ? { ...s, state: "failed" as const, reason: "its command exited 2: fatal: not a git repository" } : s,
+  )
+  one = run({ status: "parked", at: null, steps, said: "parked with the product agent" })
+  term = pane({ live: false, open: null, text: "fatal: not a git repository", earlier: 0 })
+  await openRun()
+  expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Review")
+  const panel = screen.getByRole("tabpanel")
+  expect(within(panel).getByText("Why it failed")).toBeInTheDocument()
+  expect(panel).toHaveTextContent("its command exited 2: fatal: not a git repository")
+  await waitFor(() => expect(within(panel).getByRole("log", { name: "Agent terminal" })).toHaveTextContent("fatal: not a git repository"))
+  expect(within(panel).getByText(/An agent step keeps no output file/)).toBeInTheDocument()
+  expect(within(panel).queryByRole("button", { name: "Attach" })).toBeNull()
+})
+
+test("Attach opens the step's window command, names the agent and its window, and copies the exact command", async () => {
+  const user = userEvent.setup()
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+  await openRun()
+  await user.click(await screen.findByRole("button", { name: "Attach" }))
+  const dialog = await screen.findByRole("dialog", { name: "Attach to widget-orch" })
+  expect(dialog).toHaveTextContent("widget-orch is at step review, in Rex at rex/session:fake0001/block:fake0003.")
+  await user.click(within(dialog).getByRole("button", { name: "Copy command" }))
+  expect(writeText).toHaveBeenCalledWith("rex focus -s session:fake0001 block:fake0003")
+  expect(await within(dialog).findByText("Copied.")).toBeInTheDocument()
+})
+
+test("the chips count the runs, and a pressed chip keeps only the runs it holds", async () => {
+  const user = userEvent.setup()
+  await openList()
+  const rowsNamed = () => within(screen.getByRole("table", { name: "Runs" })).getAllByRole("row").slice(1).map((r) => r.querySelector("a")?.textContent)
+  expect(screen.getByRole("button", { name: "Active 2" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Needs you 1" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Landed 1" })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Landed 1" }))
+  expect(screen.getByRole("button", { name: "Landed 1" })).toHaveAttribute("aria-pressed", "true")
+  expect(rowsNamed()).toEqual(["Rename the settings page"])
+  await user.click(screen.getByRole("button", { name: "Needs you 1" }))
+  expect(rowsNamed()).toEqual(["Add a dark mode", "Rename the settings page"])
+  await user.click(screen.getByRole("button", { name: "Landed 1" }))
+  await user.click(screen.getByRole("button", { name: "Needs you 1" }))
+  expect(rowsNamed()).toEqual(["Export the report as CSV", "Add a dark mode", "Rename the settings page"])
+})
+
+test("the pipelines' recurring jobs show read-only, with their trigger in cel's words", async () => {
+  feed = runsFeed({ recurring: [{ ws: "alpha", product: "widget", id: "reviewer", about: "Reviews each PR head", trigger: "pr_head", runs_on: "host", profile: null, budget_usd: null }] })
+  await openList()
+  const jobs = await screen.findByRole("table", { name: "Recurring jobs" })
+  expect(jobs).toHaveTextContent("reviewer")
+  expect(jobs).toHaveTextContent("Reviews each PR head")
+  expect(jobs).toHaveTextContent("each new head of each open PR")
+  expect(screen.getByText(/Read-only: cel has no verb to switch a recurring job on or off/)).toBeInTheDocument()
+  expect(within(jobs).queryByRole("switch")).toBeNull()
+})
+
+test("Start a run takes the owner to the Give work box", async () => {
+  const user = userEvent.setup()
+  await openList()
+  await user.click(screen.getByRole("button", { name: "Start a run" }))
+  expect(screen.getByRole("textbox", { name: "What you want built or fixed" })).toHaveFocus()
+})
+
+test("the Product menu keeps the runs of one product", async () => {
+  const user = userEvent.setup()
+  feed = runsFeed({
+    runs: [
+      runRow(),
+      runRow({ ws: "beta", product: "gadget", id: "261208-100000-aaaa", status: "waiting", at: null, input: { request: "Gadget ask" }, said: "waiting on you" }),
+    ],
+  })
+  const table = await openList()
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
+  expect(within(table).getAllByRole("row").slice(1).map((r) => r.querySelector("a")?.textContent)).toEqual(["Gadget ask"])
 })

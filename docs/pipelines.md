@@ -1063,11 +1063,19 @@ because he chose to end it. A record ended before its end was named in it
 (no `stopped` event) reads as it did: halted for good, its task `FAILED`.
 **Keep it running** changes nothing.
 
+**The dashboard's Stop** (the Runs screen, on a run's row or its page) and
+`cel pipeline run stop <product> <run-id>` are the same owner's end, with no
+card: the log gets a `stopped` event by `owner`, its `card` empty and `via`
+`dashboard`, and the run ends as "end it" does above. Only the owner
+can do it: an agent is refused, and nothing is written.
+
 ### Showing a run
 
 ```
 cel pipeline run list [<product>] [--latest <n>] [--json]   every run in this workspace (of one product), oldest first
 cel pipeline run show <product> <run-id> [--json]           one run
+cel pipeline run stop <product> <run-id>                     the owner ends a run, no card (above)
+cel pipeline run output <product> <run-id> <step>            a step's output in its last round (the owner's alone)
 ```
 
 ```
@@ -1152,7 +1160,7 @@ the value it gets and the step it is `from`, or `input`), `returns`, `next`
 null), `halt_card` (the card a halted run filed), `card` (the card it waits on: at `ask` or `park`, or an owner decision's), `parked_at` (the limit that
 parked it), `grants` (each limit the owner has let it go on past, and
 how often) and `log` (its events as read, newest last). `run list --json` gives each run's `product`, `id`, `status`,
-`at`, `said`, `input`, `card`, `cost_usd`, `created_at` and `updated_at`;
+`at`, `said`, `input`, `card`, `cost_usd`, `created_at` and `updated_at`, and for the dashboard's list `steps` (each step's state, in order), `start` (`owner`, or the agent that started it), `active_secs` and `budget_usd` (the budget it has now, with any the owner has granted);
 with `--latest <n>` it lists every run not yet done and, of each product's
 done runs, only the `n` latest (the older ones are not read). `tick --json` gives, for
 each run, what it did (`did`, one line each) or its `error`.

@@ -185,7 +185,7 @@ function Shell() {
             ) : screen.path === "/risk" ? (
               <Risk ws={ws} inbox={inbox} />
             ) : screen.path === "/runs" ? (
-              <Runs ws={ws} />
+              <Runs ws={ws} onStart={() => give.current?.focus()} />
             ) : screen.path === "/accounts" ? (
               <Accounts usage={feed.data?.usage} />
             ) : screen.path === "/hosts" ? (

@@ -27,7 +27,18 @@
         "request": "Export the report as CSV"
       },
       "said": "running, review is running (round 2)",
-      "card": null
+      "card": null,
+      "steps": [
+        "returned",
+        "returned",
+        "running",
+        "pending",
+        "pending",
+        "pending"
+      ],
+      "start": "owner",
+      "active_secs": 3180,
+      "budget_usd": 6
     },
     {
       "ws": "alpha",
@@ -42,7 +53,18 @@
         "request": "Retire the legacy importer"
       },
       "said": "halted: its record has 1 problem (line 2 (seq 3): its seq should be 2, one more than the event before it): nothing is written to it until the record is repaired and the owner has answered the card about it",
-      "card": null
+      "card": null,
+      "steps": [
+        "returned",
+        "returned",
+        "running",
+        "pending",
+        "pending",
+        "pending"
+      ],
+      "start": "owner",
+      "active_secs": 3180,
+      "budget_usd": 6
     },
     {
       "ws": "alpha",
@@ -57,7 +79,18 @@
         "request": "Add a dark mode to the settings page"
       },
       "said": "waiting on the owner's decision card 1796777010732439195",
-      "card": "1796777010732439195"
+      "card": "1796777010732439195",
+      "steps": [
+        "returned",
+        "returned",
+        "running",
+        "pending",
+        "pending",
+        "pending"
+      ],
+      "start": "owner",
+      "active_secs": 3180,
+      "budget_usd": 6
     },
     {
       "ws": "alpha",
@@ -72,9 +105,32 @@
         "request": "Rename the settings page"
       },
       "said": "done",
-      "card": null
+      "card": null,
+      "steps": [
+        "returned",
+        "returned",
+        "returned",
+        "returned",
+        "returned",
+        "returned"
+      ],
+      "start": "owner",
+      "active_secs": 3180,
+      "budget_usd": 6
     }
   ],
   "loading": [],
-  "unavailable": []
+  "unavailable": [],
+  "recurring": [
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "reviewer",
+      "about": null,
+      "trigger": "pr_head",
+      "runs_on": "host",
+      "profile": null,
+      "budget_usd": null
+    }
+  ]
 }

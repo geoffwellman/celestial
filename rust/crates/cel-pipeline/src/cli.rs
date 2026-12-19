@@ -35,6 +35,8 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline run start <product> --request <text> [--json]
        cel pipeline run acknowledge <product> <run-id> --from <seq> [--note <text>] [--json]
+       cel pipeline run stop <product> <run-id> [--json]
+       cel pipeline run output <product> <run-id> <step> [--json]
        cel pipeline tick [<product>] [--json]
        cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
        cel pipeline key <product> <run-id> <step>
@@ -75,6 +77,14 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   no pipeline file or one that is not valid, the pipeline's input is not
   one text, or its start does not name owner. The owner's alone: an agent
   is refused.
+  run stop ends a run the owner stops from the dashboard, with no card: no
+  step of it starts after that, and a running step is stopped on the
+  steward's next pass, as one past its timeout is. The record says so, by
+  the owner, via the dashboard. The owner's alone: an agent is refused,
+  nothing written.
+  run output shows a step's output in its last round: the last lines it
+  wrote, on stdout and on stderr, as the dashboard shows a failed step's.
+  The owner's alone: an agent is refused, and reads nothing.
   tick is one pass of the run engine over this workspace's runs (of
   <product> only, when named): the step each run is at is started by its
   kind - an agent's (cel agent start, mailed its task), a command's, the
@@ -644,6 +654,10 @@ fn run(args: &[String]) -> i32 {
         ["show", _, _] if latest.is_some() => usage("--latest is for list"),
         ["show", product, id] => show(&ws, product, id, json_out),
         ["show", ..] => usage("show takes a product and a run id"),
+        ["stop", product, id] => stop(&ws, product, id, json_out),
+        ["stop", ..] => usage("stop takes a product and a run id"),
+        ["output", product, id, step] => step_output(&ws, product, id, step, json_out),
+        ["output", ..] => usage("output takes a product, a run id and a step"),
         ["list", ..] => usage("list takes at most a product"),
         [] => usage("say list, show or start"),
         [w, ..] => usage(&format!("unknown verb '{w}'")),
@@ -740,6 +754,87 @@ fn acknowledge_run(
     }
 }
 
+/// `cel pipeline run stop <product> <run-id> [--json]`: the owner stops a run
+/// from the dashboard ([`engine::owners_stop`]). An agent is refused, and
+/// nothing is written. With --json, what stopped it: `refused` (an agent),
+/// else `error`.
+fn stop(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
+    let agent = cel_inbox::agent_mailbox();
+    let now = time::epoch_secs();
+    let mut cards = Decide::new(ws);
+    let done = Run::open(ws, product, id)
+        .map_err(|e| ("error", format!("cel pipeline run stop: {e}")))
+        .and_then(|run| {
+            engine::owners_stop(&run, now, agent.as_deref(), &mut cards).map_err(|e| {
+                let key = if agent.is_some() { "refused" } else { "error" };
+                (key, format!("cel pipeline run stop: {e}"))
+            })
+        });
+    match done {
+        Ok(said) => {
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"product": product, "id": id, "stopped": true, "said": said})
+                );
+            } else {
+                println!("{said}");
+            }
+            0
+        }
+        Err((key, why)) => {
+            if json_out {
+                let mut o = json!({"product": product, "id": id, "stopped": false});
+                o[key] = Value::String(why);
+                println!("{o}");
+            } else {
+                eprintln!("{why}");
+            }
+            1
+        }
+    }
+}
+
+/// `cel pipeline run output <product> <run-id> <step> [--json]`: a step's
+/// output in its last round ([`engine::owners_output`]). The owner's alone:
+/// an agent is refused, and nothing is read. With --json, what stopped it:
+/// `refused` (an agent), else `error`.
+fn step_output(ws: &Path, product: &str, id: &str, step: &str, json_out: bool) -> i32 {
+    let agent = cel_inbox::agent_mailbox();
+    let done = Run::open(ws, product, id)
+        .map_err(|e| ("error", format!("cel pipeline run output: {e}")))
+        .and_then(|run| {
+            engine::owners_output(&run, step, agent.as_deref()).map_err(|e| {
+                let key = if agent.is_some() { "refused" } else { "error" };
+                (key, format!("cel pipeline run output: {e}"))
+            })
+        });
+    match done {
+        Ok(v) => {
+            if json_out {
+                println!("{v}");
+            } else {
+                for f in ["stdout", "stderr"] {
+                    if let Some(t) = v[f].as_str() {
+                        println!("{t}");
+                    }
+                }
+            }
+            0
+        }
+        Err((key, why)) => {
+            if json_out {
+                let mut o = json!({"product": product, "id": id, "step": step});
+                o[key] = Value::String(why);
+                println!("{o}");
+            } else {
+                eprintln!("{why}");
+            }
+            1
+        }
+    }
+}
+
 fn list(ws: &Path, product: Option<&str>, latest: Option<usize>, json_out: bool) -> i32 {
     let mut runs = match Run::all(ws, product) {
         Ok(r) => r,
@@ -773,11 +868,14 @@ fn list(ws: &Path, product: Option<&str>, latest: Option<usize>, json_out: bool)
     for r in &runs {
         match r.state() {
             Ok(s) => {
+                let steps: Vec<&str> = s.steps.iter().map(|x| x.state_word()).collect();
                 report.push(json!({
                     "product": s.product, "id": s.id, "status": s.status(),
                     "at": at_step(&s), "cost_usd": s.cost_usd(),
                     "created_at": s.created_at, "updated_at": s.updated_at,
                     "input": s.input, "said": where_is(&s), "card": s.card,
+                    "start": s.start, "steps": steps, "active_secs": s.active_secs(),
+                    "budget_usd": s.budget_now(),
                 }));
                 rows.push([
                     s.product.clone(),

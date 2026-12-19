@@ -1013,6 +1013,89 @@ fn a_last_line_torn_by_a_crash_is_dropped_and_said_elsewhere_it_halts_the_run() 
     assert_eq!((st.events, st.cost_usd()), (3, 1.0));
 }
 
+/// A `stopped` line by the owner, at `at`, with the card and the way given
+/// (each left out when None).
+fn stopped_line(at: &str, card: Option<&str>, via: Option<&str>) -> Value {
+    let mut line = json!({"seq": 2, "at": at, "by": "owner", "event": "stopped"});
+    if let Some(c) = card {
+        line["card"] = json!(c);
+    }
+    if let Some(v) = via {
+        line["via"] = json!(v);
+    }
+    line
+}
+
+/// A stop names the card the owner answered on, and only the dashboard's
+/// stop has none: a stop with no card is refused unless the dashboard made
+/// it, and the dashboard's is taken with its card empty or left out.
+#[test]
+fn a_stop_with_no_card_is_refused_unless_the_dashboard_made_it() {
+    let ws = Ws::new("stop-card");
+    let refused = [
+        (Some(""), Some("shell")),
+        (None, Some("shell")),
+        (Some(""), None),
+        (None, None),
+        (Some(""), Some("focus_flow")),
+        (None, Some("voice")),
+    ];
+    for (card, via) in refused {
+        let run = new_run(&ws.0);
+        let at = run.state().unwrap().created_at;
+        raw(&run, stopped_line(&at, card, via));
+        let st = run.state().unwrap();
+        assert!(st.stopped.is_none(), "{card:?} {via:?}: {:?}", st.stopped);
+        assert_eq!(st.problems.len(), 1, "{card:?} {via:?}: {:?}", st.problems);
+        assert!(
+            st.problems[0].ends_with("a stopped event has no card"),
+            "{card:?} {via:?}: {:?}",
+            st.problems
+        );
+    }
+    for (card, via) in [(Some(""), Some("dashboard")), (None, Some("dashboard"))] {
+        let run = new_run(&ws.0);
+        let at = run.state().unwrap().created_at;
+        raw(&run, stopped_line(&at, card, via));
+        let st = run.state().unwrap();
+        assert!(st.problems.is_empty(), "{card:?}: {:?}", st.problems);
+        let s = st
+            .stopped
+            .as_ref()
+            .expect("the dashboard's stop was not taken");
+        assert_eq!(
+            (s.card.as_str(), s.via.as_deref(), s.by.as_str()),
+            ("", Some("dashboard"), "owner")
+        );
+    }
+}
+
+/// A run the owner ended says so in each refusal, by its card when it has one:
+/// a stop from the dashboard names none, so its refusals read as no card does.
+#[test]
+fn a_refusal_for_an_ended_run_names_the_card_only_when_there_is_one() {
+    let ws = Ws::new("ended-refusal");
+    let run = new_run(&ws.0);
+    let at = run.state().unwrap().created_at;
+    raw(&run, stopped_line(&at, Some(""), Some("dashboard")));
+    refused_by(
+        &run,
+        "steward",
+        started("intake"),
+        "the owner ended the run: no step starts",
+    );
+
+    let run = new_run(&ws.0);
+    let at = run.state().unwrap().created_at;
+    raw(&run, stopped_line(&at, Some("D-1"), Some("shell")));
+    refused_by(
+        &run,
+        "steward",
+        started("intake"),
+        "the owner ended the run on card D-1: no step starts",
+    );
+}
+
 /// A writer, as its own process: appends `CEL_RUN_TEST_COUNT` costs to the
 /// run named in its environment. Does nothing unless the test below runs it.
 #[test]

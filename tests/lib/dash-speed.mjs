@@ -138,9 +138,9 @@ export const ACTIONS = [
     act: `const el = window.__find('YAML', document.querySelector('#main')); if (!el) return null; const t0 = performance.now(); el.click(); return t0;`,
     done: "window.__find('YAML', document.querySelector('#main'))?.getAttribute('aria-selected') === 'true'" },
   { id: 'runs.open-run', screen: '/runs', kind: 'read', req: { method: 'GET', url: '/api/v2/run?' },
-    act: `const el = document.querySelector('table[aria-label=Runs] tbody th a'); if (!el) return null; const t0 = performance.now(); el.click(); return t0;`,
+    act: `const el = document.querySelector('table[aria-label=Runs] tbody .run-ask a'); if (!el) return null; const t0 = performance.now(); el.click(); return t0;`,
     done: "!!document.querySelector('[aria-label^=\"Steps of run\"]')" },
-  { id: 'runs.step-tab', screen: '/runs', kind: 'client', req: null, pre: `document.querySelector('table[aria-label=Runs] tbody th a')?.click();`,
+  { id: 'runs.step-tab', screen: '/runs', kind: 'client', req: null, pre: `document.querySelector('table[aria-label=Runs] tbody .run-ask a')?.click();`,
     act: `for (let i = 0; i < 60 && !document.querySelector('[aria-label^="Steps of run"] [role=tab]'); i++) await new Promise((r) => setTimeout(r, 100));
       await new Promise((r) => setTimeout(r, 600));
       const tabs = [...document.querySelectorAll('[aria-label^="Steps of run"] [role=tab]')];
