@@ -161,3 +161,23 @@ test_a_shared_agent_job_reaches_no_other_job_through_a_substitution() {
   done
   rm -rf "$h"; return "$rc"
 }
+
+# A LONG LINE OF SUBSTITUTIONS IS JUDGED IN GOOD TIME. Every folder rule reads the same line, so what the folder check works
+# out from it (the spelt line, each substitution and its path) is worked out once, and a path that leads to no protected place
+# (/tmp) is not followed through every rule. 20 `$(cat /tmp/...)` values, the shape of an agent's script, took past the guard's
+# 10 s limit when each rule worked them out again; one that does name the QA folder among them is still refused.
+test_a_line_of_many_substitutions_is_judged_well_inside_the_guards_time_limit() {
+  local h line="" i t0 ms out rc=0
+  h="$(_gf_home)" || return 1
+  for i in $(seq 1 20); do line+="x$i=\$(cat /tmp/in$i); echo \$x$i > /tmp/f$i; "; done
+  t0="$(date +%s%N)"
+  out="$(_gf_classify "$h" "$line")"
+  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [ "$out" = allow ] || { echo "refused: $out"; rc=1; }
+  # a quarter of the guard's limit, for a loaded box
+  [ "$ms" -lt 2500 ] || { echo "took ${ms} ms (the guard's limit is 10 s)"; rc=1; }
+  echo "note: 20 substitutions judged in ${ms} ms"
+  out="$(_gf_classify "$h" "${line}d=\$(printf %s ~/.local/state/cel); echo x > \"\$d/qa-record/w\"")"
+  case "$out" in *"the QA recording"*) ;; *) echo "the QA folder among them was not refused: $out"; rc=1 ;; esac
+  rm -rf "$h"; return "$rc"
+}

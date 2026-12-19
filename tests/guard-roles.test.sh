@@ -375,6 +375,7 @@ test_no_agent_sources_lib_forge_or_calls_its_functions() {
     '. lib/fo"rge".sh' '\_forge_fj forgejo.internal GET http://forgejo.internal/api/v1/user'
     'for f in forge_pr_close; do $f /w gizmo 3; done' 'echo "$(forge_pr_view /w gizmo 3)"'
     "\$'_forge_fj' forgejo.internal GET http://forgejo.internal/api/v1/user" 'coproc forge_pr_close /w gizmo 3'
+    'trap "true; _forge_fj forgejo.internal GET http://forgejo.internal/api/v1/user" EXIT' "trap 'forge_pr_close /w gizmo 3' EXIT"
   )
   for role in orchestrator root core solo other; do
     for c in "${calls[@]}"; do
@@ -409,6 +410,7 @@ test_no_agent_sources_lib_qa_record_or_calls_its_writers() {
     '. lib/qa"-"record.sh' 'builtin . lib/qa-record.sh' '\_qa_write_record /w widget 7 {}'
     'for f in _qa_fail; do $f /w widget 7 abc s w; done' 'echo "$(_qa_fail /w widget 7 abc s w)"' 'echo ok && _qa_fail /w widget 7 abc s w'
     "x=\$'_qa_fail'; \$x /w widget 7 abc s w" "\$'_qa_fail' /w widget 7 abc s w" 'coproc _qa_fail /w widget 7 abc s w'
+    'trap "true; _qa_fail /w widget 7 abc s w" EXIT' "trap '_qa_write_record /w widget 7 {}' EXIT"
   )
   for role in orchestrator root core solo other; do
     for c in "${calls[@]}"; do

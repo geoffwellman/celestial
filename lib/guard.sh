@@ -1030,6 +1030,8 @@ _guard_lib_call() { # <command> <file ERE> <function ERE> -> 0 when the line doe
   local loop="^for +${name} +in +[\"']?${fn}([^A-Za-z0-9_]|\$)"
   local src="^(builtin[[:space:]]+)?(\\.|source)[[:space:]]+[^[:space:];&|]*${file}([^A-Za-z0-9_.-]|\$)"
   local ev="^(builtin[[:space:]]+)?eval[[:space:]].*(${fn}([^A-Za-z0-9_]|\$)|${file})"
+  # trap's action is code too (run at the signal), however it is quoted: `trap "true; _fn x" EXIT`
+  local trp="^(builtin[[:space:]]+)?trap[[:space:]].*(${fn}([^A-Za-z0-9_]|\$)|${file})"
   local call="^(coproc[[:space:]]+)?${fn}([[:space:]]|\$)"
   local shc="^([^ ]*/)?([a-z]*sh|flock|su|script)( [^ ]+)* -[A-Za-z]*c ${fn}([[:space:]]|\$)"
   [[ "$cmd" =~ $lt ]] && return 0
@@ -1040,7 +1042,7 @@ _guard_lib_call() { # <command> <file ERE> <function ERE> -> 0 when the line doe
   done <<< "$pcs"
   norm="$(printf '%s\n' "$pcs" | _guard_normalise)"
   while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ $src || "$seg" =~ $ev || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
+    [[ "$seg" =~ $src || "$seg" =~ $ev || "$seg" =~ $trp || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
   done <<< "$norm"
   return 1
 }
@@ -3061,20 +3063,49 @@ _guard_subst_replace() { # <commands> <path> -> _GSR
 # THE FOLDER CHECK: <test> judges a command text as the folder's rule reads it, called as <test> <the line as written> <the
 # commands it runs> (a write rule reads its targets from the second; a name rule its names from the first). <names> is the
 # folder's name as text: a substitution whose text names it refuses the line.
+# ONE WORKING-OUT PER LINE: some fifteen rules call this on the same commands, so the spelt line, the substitutions' spelt
+# bodies and the lines with each substitution's path put in are worked out once (_guard_folder_prep) and reused; worked out
+# afresh per rule, a line of 20 substitutions took past the guard's time limit.
 _guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 when the line reaches the folder
-  local test="$1" names="$2" raw="$3" cmds="$4" sp b c
+  local test="$1" names="$2" raw="$3" cmds="$4" sp b
   "$test" "$raw" "$cmds" && return 0
-  _guard_spell "$cmds"; sp="$_GSP"
-  if [ "$sp" != "$cmds" ]; then "$test" "$sp" "$sp" && return 0; fi
-  [[ "$cmds" == *'$('* || "$cmds" == *'`'* ]] || return 1
-  _guard_subst_bodies "$cmds"
-  for b in "${_GSB[@]}"; do
-    _guard_spell "$b"; "$names" "$_GSP" && return 0
-  done
-  _guard_subst_candidates "$cmds"
+  _guard_folder_prep "$cmds"
+  if [ "$_GFP_SP" != "$cmds" ]; then "$test" "$_GFP_SP" "$_GFP_SP" && return 0; fi
+  for b in "${_GFP_BODIES[@]}"; do "$names" "$b" && return 0; done
+  for sp in "${_GFP_REPL[@]}"; do "$test" "$sp" "$sp" && return 0; done
+  return 1
+}
+# What _guard_folder reads off <commands>, kept for the next rule on the same commands: _GFP_SP the line spelt out,
+# _GFP_BODIES each substitution's text spelt out, _GFP_REPL the spelt line with each substitution's path put in - only a
+# path that can lead to a protected place (_guard_subst_place_kept). guard_classify clears it for each line it judges.
+_guard_folder_prep() { # <commands>
+  local b c
+  [ "${_GFP_SET:-}" = 1 ] && [ "$_GFP_KEY" = "$1" ] && return 0
+  _GFP_KEY="$1"; _GFP_SET=1; _GFP_BODIES=(); _GFP_REPL=()
+  _guard_spell "$1"; _GFP_SP="$_GSP"
+  [[ "$1" == *'$('* || "$1" == *'`'* ]] || return 0
+  _guard_subst_bodies "$1"
+  for b in "${_GSB[@]}"; do _guard_spell "$b"; _GFP_BODIES+=("$_GSP"); done
+  _guard_subst_candidates "$1"
   for c in "${_GSC[@]}"; do
-    _guard_subst_replace "$cmds" "$c"; _guard_spell "$_GSR"; sp="$_GSP"
-    "$test" "$sp" "$sp" && return 0
+    _guard_subst_place_kept "$c" || continue
+    _guard_subst_replace "$1" "$c"; _guard_spell "$_GSR"; _GFP_REPL+=("$_GSP")
+  done
+}
+# Can a substitution's path lead to a protected place? Every one is under the home folder, an XDG folder, a workspace or a
+# git checkout (a read-only repo's): a path under the first ones, or above one (`$(printf %s /home)/u/...`), or inside a
+# folder that holds a workspace.yaml or a .git, is kept; one beside them all (/tmp, /dev, the system's folders) is not worth
+# a pass of every rule. THE LIMIT: a protected place reached through a path none of these leads to is not followed.
+_guard_subst_place_kept() { # <absolute path> -> 0 when it can lead to a protected place
+  local r d="$1"
+  for r in "${HOME:-}" "${XDG_DATA_HOME:-}" "${XDG_STATE_HOME:-}" "${XDG_CONFIG_HOME:-}" "${XDG_RUNTIME_DIR:-}" "${CEL_WORKSPACE:-}"; do
+    [ -n "$r" ] || continue
+    r="${r%/}"
+    [ "$1" = "$r" ] || [[ "$1" == "$r"/* ]] || [[ "$r" == "${1%/}"/* ]] || [ "$1" = / ] && return 0
+  done
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ -e "$d/workspace.yaml" ] || [ -e "$d/.git" ] && return 0
+    d="${d%/*}"
   done
   return 1
 }
@@ -4185,6 +4216,7 @@ guard_classify() { # <role> <command>
   # character of it as written, heredoc bodies included. The lib-file rules
   # (lib/forge.sh, lib/qa-record.sh) read the commands a line runs (_guard_lib_call).
   _GUARD_GM=()   # what a glob matches is read afresh for each line
+  _GFP_SET=""    # and so is what the folder check works out (_guard_folder_prep): the home, the directory may have changed
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"
   # the same commands with each extended glob's group kept in its word, for
