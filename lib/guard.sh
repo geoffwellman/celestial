@@ -407,7 +407,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "\047") { push("S", iscode(cur[cl[d]]), "\047"); emit(c); ws = 0; continue }
       if (c == "$" && nx == "\047") { push("Q", iscode(cur[cl[d]]), "\047"); emit("$\047"); ci++; ws = 0; continue }
       if (c == "\"") { push("D", iscode(cur[cl[d]]), "\""); emit(c); ws = 0; continue }
-      if (c == "#" && ws) break
+      # a # starts a comment only at the start of a word, never straight after a ) (bash reads the ) of a process substitution as part of the word)
+      if (c == "#" && ws && pv != ")") break
       if (c == "(" && nx == "(" && ws) { emit("(("); push("A", 0, ")"); ci++; continue }
       if (c == "<" && nx == "<") {
         if (substr(line, ci + 2, 1) == "<") { emit("<<<"); ci += 2; ws = 1; wb = 0; continue }
@@ -553,7 +554,7 @@ function scan(   i, j, c, nx, pv, ch) {
     if (!inw) {
       if (c == " " || c == "\t") continue
       if (sep) { flush(); continue }
-      if (c == "#") { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
+      if (c == "#" && pv != ")") { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
       inw = 1; wst = i; val = ""
     }
     if (c == " " || c == "\t") { endword(i - 1); continue }
@@ -2140,8 +2141,9 @@ _guard_read_only_reach() { # <dir> <command> [<segment>] -> 0 and the name
 _guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name
   local text="${2-$1}" sub
   [[ "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
-  if [[ "$text" == *'$('* || "$text" == *'`'* ]] && sub="$(_guard_ro_subst_names "$text")"; then
-    _GUARD_RO_REPO="$sub"; return 0
+  if [[ "$text" == *'$('* || "$text" == *'`'* ]]; then
+    if sub="$(_guard_ro_subst_names "$text")"; then _GUARD_RO_REPO="$sub"; return 0; fi
+    _guard_ro_in_subst "$text" && return 0
   fi
   _guard_ro_scan "$(_guard_lines "$text")" || return 1
   # a place the line leaves unknown waits for the spelt line (_guard_read_only_final) when the text has a variable or a substitution
@@ -2263,11 +2265,47 @@ _guard_ro_subst_names() { # <the line as written> -> the name, or ? when a works
   _guard_ro_line_writes "$_GSR" || return 1
   _guard_ro_text_names "${_GSB[*]}"
 }
+# A WRITE INSIDE A SUBSTITUTION IS A COMMAND OF ITS OWN. _guard_lines splits a line at each $( and backquote, so a push inside
+# one loses the directory a nested substitution gives it (`git -C` and `push` read apart), and a write judged with each
+# substitution replaced finds nothing. So each outermost substitution's body is judged as a line of its own, by the same
+# rules and folder check the line itself gets (_guard_read_only_write, _guard_folder, then _guard_read_only_final), and its
+# own substitutions the same way, at any depth. A backquote's body is read with \\ \` and \$ unescaped first, as bash reads it.
+_guard_ro_in_subst() { # <text> -> 0 and _GUARD_RO_REPO when a write in a substitution's body reaches one, or cannot be told
+  local k b
+  local -a bodies=()
+  _guard_subst_scan "$1" 1
+  for k in "${!_GSE_K[@]}"; do
+    [ "${_GSE_UP[k]}" -lt 0 ] || continue
+    b="${_GSE_BODY[k]}"
+    if [ "${_GSE_K[k]}" = b ]; then _guard_bq_unescape "$b"; b="$_GBQ"; fi
+    bodies+=("$b")
+  done
+  for b in "${bodies[@]}"; do
+    _guard_folder _guard_read_only_write _guard_none "$b" "$b" || _guard_read_only_final "$b" || _guard_ro_in_subst "$b" || continue
+    return 0
+  done
+  return 1
+}
+# A backquote's body as bash reads it: \\, \` and \$ are unescaped, any other backslash is kept (_GBQ).
+_guard_bq_unescape() { # <body> -> _GBQ
+  local s="$1" out="" c
+  if [[ "$s" != *\\* ]]; then _GBQ="$s"; return 0; fi
+  while [ -n "$s" ]; do
+    c="${s:0:1}"; s="${s:1}"
+    if [ "$c" = '\' ] && [ -n "$s" ]; then
+      case "${s:0:1}" in '\'|'`'|'$') c="${s:0:1}"; s="${s:1}" ;; esac
+    fi
+    out+="$c"
+  done
+  _GBQ="$out"
+}
 # The read-only repo a text names: by its owner and name (in a URL, an API path, --repo, or GH_REPO=), or by its name as a word
 # or a path's last part. The workspaces are CEL_WORKSPACE's and the checkout's own (_GUARD_CWD). Prints the name; ? when a
 # workspace.yaml cannot be read; 1 when no read-only repo is named.
 _guard_ro_text_names() { # <text> -> the name
-  local text="$1" out lib="${BASH_SOURCE[0]%/*}"
+  local text="$1" out lib="${BASH_SOURCE[0]%/*}" punct="()\`\"'&|;<>"
+  # a name that a shell word carries with its punctuation - a nested $(printf %s <path>) leaves its ) on the path - is still that name
+  text="${text//[$punct]/ }"
   out="$( exec 2>/dev/null
     . "$lib/workspace.sh" || exit 1
     wsds=()
@@ -3016,18 +3054,20 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
 # _GSE_BQD is 1 when a backquote holds a $(...), which _guard_subst_put does not number (it returns 1 there).
 # A text that leaves a quote, a $(...) or a backquote open, or holds a \` inside a backquote (a nested substitution), has no
 # reading here, so it is read by the plain rules instead (_guard_subst_scan_naive): each $(...) by its own parentheses, the
-# backquotes paired in order, nothing else. _GSE_PLAIN=1 asks for the plain reading outright (_guard_folder_prep).
-_guard_subst_scan() { # <text> -> _GSE_*: the text's substitutions; a repeat of the last text is read from that scan
-  [ "${_GSE_SET:-}" = 1 ] && [ "$_GSE_KEY" = "${_GSE_PLAIN:-}|$1" ] && return 0
-  _GSE_KEY="${_GSE_PLAIN:-}|$1"; _GSE_SET=1
-  if [ -n "${_GSE_PLAIN:-}" ]; then _guard_subst_scan_naive "$1"; else _guard_subst_scan_quoted "$1" || _guard_subst_scan_naive "$1"; fi
+# backquotes paired in order, nothing else. _GSE_PLAIN=1 asks for the plain reading outright (_guard_folder_prep); <esc> 1
+# is the read-only rule's reading of a backquote's body, unescaped (_guard_ro_in_subst).
+_guard_subst_scan() { # <text> [esc] -> _GSE_*: the text's substitutions; a repeat of the last text and mode is read from that scan
+  local esc="${2-}"
+  [ "${_GSE_SET:-}" = 1 ] && [ "$_GSE_KEY" = "${_GSE_PLAIN:-}|$esc|$1" ] && return 0
+  _GSE_KEY="${_GSE_PLAIN:-}|$esc|$1"; _GSE_SET=1
+  if [ -n "${_GSE_PLAIN:-}" ]; then _guard_subst_scan_naive "$1" "$esc"; else _guard_subst_scan_quoted "$1" "$esc" || _guard_subst_scan_naive "$1" "$esc"; fi
   local k dn=0 m=0
   _GSE_NUM=()
   for k in "${!_GSE_K[@]}"; do [ "${_GSE_K[k]}" = '$' ] || continue; _GSE_NUM[k]=$dn; dn=$((dn + 1)); done
   for k in "${!_GSE_K[@]}"; do [ "${_GSE_K[k]}" = b ] || continue; _GSE_NUM[k]=$((dn + m)); m=$((m + 1)); done
 }
 _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquote closes (entries in _GSE_*); 1 at one that does not
-  local i=0 n c top nx j pv
+  local i=0 n c top nx j pv esc="${2-}"
   _GSE_T="$1"; n=${#1}
   _GSE_K=(); _GSE_S=(); _GSE_E=(); _GSE_BODY=(); _GSE_UP=(); _GSE_BQD=0
   _GSE_FK=(); _GSE_FE=(); _GSE_FD=(); _GSE_FN=0; _GSE_NP=0; _GSE_NB=0; _GSE_LASTX=-2
@@ -3036,8 +3076,10 @@ _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquot
     [ "$_GSE_FN" -eq 0 ] || top="${_GSE_FK[_GSE_FN - 1]}"
     if [ "$c" = '\' ]; then
       # An escaped backquote inside a backquote is a substitution nested in it, which this scan does not number: the
-      # text is read by the plain rules. Outside one, \` is a plain backquote character, as in bash.
-      [ "$_GSE_NB" -eq 0 ] || [ "${_GSE_T:i + 1:1}" != '`' ] || return 1
+      # text is read by the plain rules. Outside one, \` is a plain backquote character, as in bash. With esc (the read-only
+      # rule's reading of a backquote's body, _guard_ro_in_subst) it opens and closes nothing here: the body is unescaped and
+      # judged on its own.
+      [ "$esc" = 1 ] || [ "$_GSE_NB" -eq 0 ] || [ "${_GSE_T:i + 1:1}" != '`' ] || return 1
       i=$((i + 2)); continue
     fi
     case "$top" in
@@ -3109,12 +3151,14 @@ _guard_subst_pop() { # <index of the closer>: the top frame ends there; a P or B
   _GSE_FN=$f
 }
 _guard_subst_scan_naive() { # <text> -> _GSE_*, by the plain rules: each $( from its own parentheses (outside another $(...)), the backquotes paired in order
-  local t="$1" n i=0 c open=-1 bopen=-1 bidx=-1 dep=0 k p s
+  local t="$1" n i=0 c open=-1 bopen=-1 bidx=-1 dep=0 k p s esc="${2-}"
   local -a ks=() ss=() es=() bs=()
   _GSE_K=(); _GSE_S=(); _GSE_E=(); _GSE_BODY=(); _GSE_UP=(); _GSE_BQD=0
   n=${#t}
   while [ "$i" -lt "$n" ]; do
     c="${t:i:1}"
+    # with esc, a backslash escapes the backquote or backslash after it, as bash reads a backquote's body: \` opens and closes nothing
+    if [ "$esc" = 1 ] && [ "$c" = '\' ] && { [ "${t:i + 1:1}" = '`' ] || [ "${t:i + 1:1}" = '\' ]; }; then i=$((i + 2)); continue; fi
     if [ "$c" = '`' ]; then
       if [ "$bopen" -lt 0 ]; then
         bidx=${#_GSE_K[@]}; bopen=$i
@@ -3195,12 +3239,15 @@ _guard_subst_replace() { # <commands> <path> -> _GSR
 # bodies and the lines with each substitution's path put in are worked out once (_guard_folder_prep) and reused; worked out
 # afresh per rule, a line of 20 substitutions took past the guard's time limit.
 _guard_folder() { # <test> <names> <the line as written> <its commands> -> 0 when the line reaches the folder
-  local test="$1" names="$2" raw="$3" cmds="$4" sp b
+  local test="$1" names="$2" raw="$3" cmds="$4" sp b spelt
+  local -a bodies repl
   "$test" "$raw" "$cmds" && return 0
   _guard_folder_prep "$cmds"
-  if [ "$_GFP_SP" != "$cmds" ]; then "$test" "$_GFP_SP" "$_GFP_SP" && return 0; fi
-  for b in "${_GFP_BODIES[@]}"; do "$names" "$b" && return 0; done
-  for sp in "${_GFP_REPL[@]}"; do "$test" "$sp" "$sp" && return 0; done
+  # a test may run this same check on a substitution's body (_guard_ro_in_subst), which reworks _GFP_*, so this line's copies are taken first
+  spelt="$_GFP_SP"; bodies=("${_GFP_BODIES[@]}"); repl=("${_GFP_REPL[@]}")
+  if [ "$spelt" != "$cmds" ]; then "$test" "$spelt" "$spelt" && return 0; fi
+  for b in "${bodies[@]}"; do "$names" "$b" && return 0; done
+  for sp in "${repl[@]}"; do "$test" "$sp" "$sp" && return 0; done
   return 1
 }
 # What _guard_folder reads off <commands>, kept for the next rule on the same commands: _GFP_SP the line spelt out,

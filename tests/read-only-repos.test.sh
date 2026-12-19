@@ -431,3 +431,58 @@ test_ro_w_refuses_a_push_through_a_paren_inside_quotes_or_a_backquote() {
   _ro_guard_all allow "$OK_DIR" 'a=$(echo "(" ~/x); git -C "$(realpath '"$OK_DIR"')" push origin main' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A # straight after a process substitution is part of its word, as after $(...): bash prints /dev/fd/63# and runs the
+# push after it, so that push is read and refused. A # after a space is a comment, and a push in one does not run.
+test_ro_w_refuses_a_push_after_a_process_substitution_and_a_hash() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    "echo <(true)#; git -C $RO_DIR push origin main" \
+    "diff <(true) <(true)#; git -C $RO_DIR push origin main" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "echo <(true) # git -C $RO_DIR push origin main" \
+    "echo <(true)#; git -C $RO_DIR fetch origin" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push inside a substitution is a write, however deep it is nested and however its directory is spelled inside it: a
+# substitution for the directory, quoted or not, after another substitution, a backquote, or a directory no name can tell.
+test_ro_w_refuses_a_push_nested_in_a_substitution_at_any_depth() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'x=$(git -C $(printf %s '"$RO_DIR"') push origin main)' \
+    'x=$(git -C "$(printf %s '"$RO_DIR"')" push origin main)' \
+    'x=$(true)$(git -C $(printf %s '"$RO_DIR"') push origin main)' \
+    'x=$(git -C $(printf %s $(printf %s '"$RO_DIR"')) push origin main)' \
+    'x=$(git -C `printf %s '"$RO_DIR"'` push origin main)' || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'x=$(git -C $(echo $DIR) push origin main)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The same nested shapes that read (fetch, log, status) stay open, and a push aimed at the writable repo through a
+# resolvable path stays open at every depth
+test_ro_r_allows_a_nested_read_and_a_nested_write_to_the_writable_repo() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" \
+    'x=$(git -C $(printf %s '"$RO_DIR"') fetch origin)' \
+    'x=$(git -C "$(printf %s '"$RO_DIR"')" log --oneline -3)' \
+    'x=$(true)$(git -C $(printf %s '"$RO_DIR"') status)' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'x=$(git -C $(realpath '"$OK_DIR"') push origin main)' \
+    'x=$(git -C "$(realpath '"$OK_DIR"')" push origin main)' \
+    'x=$(true)$(git -C $(realpath '"$OK_DIR"') push origin main)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push in a backquote whose directory comes from a backquote inside it: \` opens the inner one, since bash reads the
+# outer body with \` and \\ unescaped. The same with a read stays open, and so does the writable repo's.
+test_ro_w_refuses_a_push_in_a_backquote_whose_directory_is_an_escaped_backquote() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'x=`d=\`printf %s '"$RO_DIR"'\`; git -C "$d" push origin main`' \
+    'x=`git -C \`printf %s '"$RO_DIR"'\` push origin main`' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'x=`d=\`printf %s '"$RO_DIR"'\`; git -C "$d" fetch origin`' \
+    'x=`git -C \`printf %s '"$RO_DIR"'\` log -1`' \
+    'x=`git -C \`realpath '"$OK_DIR"'\` push origin main`' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

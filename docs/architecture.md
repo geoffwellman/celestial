@@ -1137,7 +1137,7 @@ see it as they see any repo. What it refuses is writing:
   it: a variable the line sets stands for its value (`r=owner/name; gh -R "$r" pr create`, `export GH_REPO="owner/name"`,
   `d=<checkout>; git -C "$d" push`); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
   guard cannot tell; and a `$(...)` or backquoted command whose text names the repo (owner and name, a URL, or the name as a path's last
-  part) refuses the line. The writes are a `git push`;
+  part) refuses the line, and a write inside a substitution, at any depth, is judged as the write it is, its directory spelt out as a bare command's is. The writes are a `git push`;
   `gh` writes, judged by their verb (any verb that is not a read, with gh's flags before the verb skipped); `gh api` writes (a request
   body, a method other than GET with fields, a graphql mutation, or a graphql query read from a file); `tea` writes (issues, pulls,
   releases, repos, branches, labels); and `curl` writes to a forge API. Owner and name compare in any case. Reads stay open: `gh pr
