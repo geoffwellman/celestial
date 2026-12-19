@@ -228,6 +228,21 @@ test_a_paren_inside_quotes_or_a_backquote_does_not_hide_the_sandbox_keys() {
   done
   rm -rf "$h"; return "$rc"
 }
+# A heredoc body holding a backquote with an escaped backquote inside it (a substitution nested in a substitution, which
+# bash runs in an unquoted heredoc): the QA status folder and the sandbox keys named in the inner one are refused, as the
+# plain scan refused them before the quote-aware scan.
+test_an_escaped_backquote_inside_a_heredoc_backquote_does_not_hide_a_folder() {
+  local h c out rc=0 bq='`' want
+  h="$(_gf_home)" || return 1
+  for c in \
+    "cat > /tmp/n <<E"$'\n'"it is ${bq}d=\\${bq}printf %s ~/.local/state/cel\\${bq}; echo x > \"\$d/qa-record/w\"${bq}"$'\n'"E" \
+    "cat > /tmp/n <<E"$'\n'"it is ${bq}d=\\${bq}printf %s ~/.local/share/cel\\${bq}; echo x > \"\$d/sandbox/keys/x\"${bq}"$'\n'"E"; do
+    out="$(_gf_classify "$h" "$c")"
+    case "$c" in *qa-record*) want="the QA recording" ;; *) want="sandbox receipts" ;; esac
+    case "$out" in *"$want"*) ;; *) echo "not refused ($want): $c: $out"; rc=1 ;; esac
+  done
+  rm -rf "$h"; return "$rc"
+}
 # Ordinary commands with quoted parens stay allowed, and so does a $((...)) line. A $((...)) line that writes the QA folder is
 # still refused by the QA rule, and a single-quoted $(...) is text, not a substitution.
 test_ordinary_commands_with_quoted_parens_and_arithmetic_stay_allowed() {

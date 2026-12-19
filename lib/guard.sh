@@ -3033,7 +3033,13 @@ _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquot
   while [ "$i" -lt "$n" ]; do
     c="${_GSE_T:i:1}"; top=""
     [ "$_GSE_FN" -eq 0 ] || top="${_GSE_FK[_GSE_FN - 1]}"
-    if [ "$c" = '\' ]; then i=$((i + 2)); continue; fi
+    if [ "$c" = '\' ]; then
+      # An escaped backquote is read by the plain rules, as before: inside a backquote it is a nested substitution this
+      # scan does not number, and the text of a backquote's body, which the guard also judges on its own (_guard_lines),
+      # keeps its \` unescaped.
+      [ "${_GSE_T:i + 1:1}" != '`' ] || return 1
+      i=$((i + 2)); continue
+    fi
     case "$top" in
       Q) case "$c" in
            '"') _guard_subst_pop "$i" ;;
@@ -3063,9 +3069,11 @@ _guard_subst_scan_quoted() { # <text> -> 0 when every quote, $(...) and backquot
                   _GSE_FD[_GSE_FN - 1]=$((_GSE_FD[_GSE_FN - 1] - 1))
                   [ "${_GSE_FD[_GSE_FN - 1]}" -gt 0 ] || _guard_subst_pop "$i"
                 fi ;;
+           # A # after `)` is not taken as a comment: after a $(...) or <(...) it is part of the word in bash
+           # (`echo $(true)#; x` runs x), and reading a subshell's trailing comment as code only finds more.
            '#') pv=""; [ "$i" -eq 0 ] || pv="${_GSE_T:i - 1:1}"
                 case "$pv" in
-                  ''|' '|$'\t'|$'\n'|';'|'&'|'|'|'('|')'|'<'|'>')
+                  ''|' '|$'\t'|$'\n'|';'|'&'|'|'|'('|'<'|'>')
                     j=$i; while [ "$j" -lt "$n" ] && [ "${_GSE_T:j:1}" != $'\n' ]; do j=$((j + 1)); done; i=$j ;;
                 esac ;;
          esac ;;
