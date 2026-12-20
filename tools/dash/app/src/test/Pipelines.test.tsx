@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
+import { parseDocument } from "yaml"
 import { App } from "../App"
 import { addRule, addStep, draw, removeStep, setRule, setUnmatched } from "../pipelineDraft"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
@@ -25,6 +26,18 @@ let shared: SharedFeed | Error = sharedFeed()
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
 
+// A checked step's unmatched target takes precedence over the draft on the
+// canvas. Return the submitted targets, not the example's original ones.
+const checkedExample = (text: string) => {
+  const example = examplePipeline()
+  const steps: { id: string; unmatched?: string }[] = parseDocument(text).toJS().steps
+  for (const step of example.steps) {
+    const draft = steps.find((s) => s.id === step.id)
+    if (draft) step.unmatched = draft.unmatched === "ask" ? "ask" : "park"
+  }
+  return example
+}
+
 // cel's word on a draft, as the server would pass it on: an unknown key, YAML
 // that does not read, a rule's condition its step cannot meet (with a missing
 // budget), or valid
@@ -35,7 +48,7 @@ const judge = (text: string): Checked =>
       ? checked({ valid: false, problems: [UNREAD], pipeline: null })
       : text.includes("verdict=maybe")
         ? checked({ valid: false, problems: [MAYBE, BUDGET], pipeline: null })
-        : checked({ pipeline: text.includes("id: qa") ? examplePipeline() : pipeline({ about: "draft" }) })
+        : checked({ pipeline: text.includes("id: qa") ? checkedExample(text) : pipeline({ about: "draft" }) })
 
 beforeEach(() => {
   feed = pipelinesFeed()
@@ -410,7 +423,11 @@ test("add, connect, unmatched and remove from the canvas each change the YAML as
   await user.click(within(screen.getByRole("dialog", { name: "Step Intake" })).getByRole("button", { name: "Close" }))
   want = want.replace("    unmatched: ask\n", "    unmatched: park\n")
   expect(await yamlNow(user)).toBe(want)
-  await waitFor(() => expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument())
+  // Force the check to win the race, as it can on a loaded box. The canvas
+  // must still show park once it uses cel's read instead of the raw YAML.
+  await user.click(screen.getByRole("button", { name: "Validate" }))
+  await screen.findByText(/^Valid: .*the same check save makes\./)
+  expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument()
   // remove a rule, then a step two rules went to
   await user.click(item(/^From Review, if scope_drift/))
   await user.click(within(screen.getByRole("dialog", { name: "A rule of Review, to ask" })).getByRole("button", { name: "Remove this rule" }))
