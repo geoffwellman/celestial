@@ -625,6 +625,7 @@ bots-run.test.mjs      run by bots-run.test.sh
 bots.test.mjs          run by bots.test.sh
 qa-record-loaded.test.mjs  run by qa-record.test.sh (the QA recorder waiting for a loaded dashboard page)
 bots-session.test.mjs  run by bots-session.test.sh
+bots-readers.test.mjs  run by bots-readers.test.sh
 docker-keep.smoke.sh   opt-in, by hand: a real docker daemon (see its header)
 live/                  opt-in, by hand: live providers
 manual/                by hand (docs/sandboxes.md)

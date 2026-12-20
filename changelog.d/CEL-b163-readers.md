@@ -1,0 +1,4 @@
+### Added
+- Bots run on their own: `cel steward --install` (and `cel update`, beside an installed steward) adds `cel-steward-bots.timer`, which runs one pass of the bots (`cel bot tick`) every minute, apart from the steward's tick, so a long round never holds a tick back. Only bots the owner turned on run. Three failed passes in a row file one notice to root.
+- A bot waiting for `pr_opened`, `pr_updated` or `pr_merged` now gets them without a hook: before each pass the box asks the forge which PRs changed in the repos such a bot watches, and notes each transition once (a PR opened or reopened, its head moved, merged). A repo's first look notes nothing, and with no bot waiting the forge is not asked.
+- The housekeeper's check reads the box live: each repo's open PRs and main CI through `cel pr list` and `cel ci list`, its branches from the box's checkout, and the owner's open cards from `cel decide list`, with the bot's own thresholds (`params`).

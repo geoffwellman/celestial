@@ -16,6 +16,8 @@ STEWARD_GC_UNIT="cel-steward-gc"
 STEWARD_GC_FAILED_UNIT="cel-steward-gc-failed"
 STEWARD_LABELS_UNIT="cel-steward-labels"
 STEWARD_LABELS_FAILED_UNIT="cel-steward-labels-failed"
+STEWARD_BOTS_UNIT="cel-steward-bots"
+STEWARD_BOTS_FAILED_UNIT="cel-steward-bots-failed"
 
 # The tick's service. Three failed ticks in a row file one notice: each
 # failure starts cel-steward-failed.service (OnFailure), which counts it in
@@ -182,6 +184,91 @@ steward_labels_timer_active() {
   local d; d="$(steward_timer_dir)" || return 1
   [ -e "$d/$STEWARD_LABELS_UNIT.timer" ] && have systemctl || return 1
   systemctl --user is-active --quiet "$STEWARD_LABELS_UNIT.timer" >/dev/null 2>&1
+}
+
+# THE BOTS ON A TIMER OF THEIR OWN (docs/bots.md, b163): every minute, the PR events looked for
+# (tools/bots/prwatch.mjs - a look that fails does not stop the pass) and then one pass over the bots (`cel bot
+# tick`). Like gc's, it is a timer beside the tick's, written with it - but NOT under the tick's claim and no steward
+# step: a bot's round can take minutes, and the tick must never wait for one. Two passes never overlap: systemd starts
+# no second run of a oneshot while one runs, and `cel bot tick` beside a run by hand exits busy on its own lock. No bot
+# runs unless the owner turned it on. Three failed passes in a row file one notice; a pass that succeeds clears the count.
+steward_bots_service_unit() {
+  printf '%s' "[Unit]
+Description=celestial bots - one pass a minute: PR events noted, then each bot that is due (cel bot tick)
+After=default.target
+OnFailure=$STEWARD_BOTS_FAILED_UNIT.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -lc 'export PATH=\"\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH\"; node \"$CEL_ROOT/tools/bots/prwatch.mjs\" || true; exec \"$CEL_ROOT/bin/cel\" bot tick'
+ExecStopPost=-/bin/sh -c 'test \"\$\$EXIT_STATUS\" != 0 || exec rm -f %S/cel/steward-bots-failures'
+TimeoutStartSec=7200
+"
+}
+
+steward_bots_failed_unit() {
+  printf '%s' "[Unit]
+Description=celestial bots - count a failed pass; three in a row file one notice to root
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -lc 'exec \"$CEL_ROOT/bin/cel\" steward failed %S/cel/steward-bots-failures bots'
+TimeoutStartSec=60
+"
+}
+
+# Every minute, rearming in any manager as the tick's timer does (steward_timer_unit).
+steward_bots_timer_unit() {
+  printf '%s' "[Unit]
+Description=run the celestial bots' pass every minute, apart from the steward's tick
+
+[Timer]
+OnBootSec=2min
+OnActiveSec=1min
+OnUnitActiveSec=1min
+Persistent=true
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+"
+}
+
+# Beside an installed tick, the bots' units are written when any is missing or not as this cel writes them (another
+# checkout's cel, an older text): reloaded, enabled and restarted, and one line says so. Silent when there is no tick
+# (a box without a steward runs no bots either) or all are current. Only the installed plane writes them (2 from any
+# other checkout, writing nothing); under the suite only a fixture unit directory.
+steward_bots_timer_upgrade() {
+  local d b bs bfs old new=0 files line c run
+  d="$(steward_timer_dir)" || return 0
+  [ -e "$d/$STEWARD_TIMER_UNIT.timer" ] || return 0
+  b="$d/$STEWARD_BOTS_UNIT.timer"; bs="$d/$STEWARD_BOTS_UNIT.service"; bfs="$d/$STEWARD_BOTS_FAILED_UNIT.service"
+  [ -e "$b" ] && [ -e "$bs" ] && [ -e "$bfs" ] || new=1
+  if [ "$new" = 0 ] && [ "$(cat "$bs")" = "$(steward_bots_service_unit)" ] \
+    && [ "$(cat "$bfs")" = "$(steward_bots_failed_unit)" ] && [ "$(cat "$b")" = "$(steward_bots_timer_unit)" ]; then
+    return 0
+  fi
+  old=""; [ "$new" = 1 ] || { old="$(cel_unit_foreign_cels "$bs"; cel_unit_foreign_cels "$bfs")"; old="${old%%$'\n'*}"; }
+  if ! cel_box_units_writable; then
+    cel_box_units_refusal "the bots' units"
+    return 2
+  fi
+  steward_bots_service_unit > "$bs"; steward_bots_failed_unit > "$bfs"; steward_bots_timer_unit > "$b"
+  files="$bs, $b and $bfs"
+  if have systemctl; then
+    local cmds=(daemon-reload "enable $STEWARD_BOTS_UNIT.timer" "restart $STEWARD_BOTS_UNIT.timer")
+    for c in "${cmds[@]}"; do
+      # shellcheck disable=SC2086 # a verb and its unit
+      if ! systemctl --user $c >/dev/null 2>&1; then
+        run="$(printf 'systemctl --user %s && ' "${cmds[@]}")"
+        printf 'rewrote %s but systemd did not reload it - run: %s' "$files" "${run% && }"
+        return 1
+      fi
+    done
+  fi
+  if [ "$new" = 1 ]; then line="wrote $files so the bots run on their own timer, every minute"; else line="rewrote $files"; fi
+  [ -z "$old" ] || line="$line - the bots ran $old; now the installed cel"
+  printf '%s' "$line"
 }
 
 # The user unit directory. Under the suite only a fixture (CEL_SYSTEMD_DIR):
@@ -379,16 +466,17 @@ _steward_timer_resolve() { # <key> <message>
   "$CEL_ROOT/bin/cel" inbox send root "cleared: $2" --from steward --workspace "$ws" --kind status >/dev/null 2>&1 || true
 }
 
-# `cel steward failed <counter-file> [gc|labels]` (internal, cel-steward-failed.service;
-# with gc, cel-steward-gc-failed.service; with labels, cel-steward-labels-failed.service):
-# one more failed tick (or gc or labels run); the third in a row files one notice. The
+# `cel steward failed <counter-file> [gc|labels|bots]` (internal, cel-steward-failed.service;
+# with gc, cel-steward-gc-failed.service; with labels, cel-steward-labels-failed.service; with bots,
+# cel-steward-bots-failed.service): one more failed tick (or gc, labels or bots run); the third in a row
+# files one notice. The
 # count is cleared by the next one that succeeds (the service's ExecStartPost). Ticks
 # refused because the runtime is not the checkout's are named by the refused ticks
 # themselves, with the reason (lib/rt.sh rt_skew_note): while that skew is recorded, this
 # notice, which could not say why, is not filed.
-cmd_steward_failed() { # <counter-file> [gc|labels]
-  [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 2 ] && { [ "$2" = gc ] || [ "$2" = labels ]; }; }; } \
-    || die "usage: cel steward failed <counter-file> [gc|labels] (internal: $STEWARD_FAILED_UNIT.service, $STEWARD_GC_FAILED_UNIT.service, $STEWARD_LABELS_FAILED_UNIT.service)"
+cmd_steward_failed() { # <counter-file> [gc|labels|bots]
+  [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 2 ] && { [ "$2" = gc ] || [ "$2" = labels ] || [ "$2" = bots ]; }; }; } \
+    || die "usage: cel steward failed <counter-file> [gc|labels|bots] (internal: $STEWARD_FAILED_UNIT.service, $STEWARD_GC_FAILED_UNIT.service, $STEWARD_LABELS_FAILED_UNIT.service, $STEWARD_BOTS_FAILED_UNIT.service)"
   local f="$1" n
   mkdir -p "${f%/*}" || return 1
   n="$(cat "$f" 2>/dev/null || true)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
@@ -406,6 +494,11 @@ cmd_steward_failed() { # <counter-file> [gc|labels]
   if [ "${2:-}" = labels ]; then
     _steward_timer_notice steward-labels-failing \
       "steward: its last 3 checkpoint labelling runs failed in a row - read journalctl --user -u $STEWARD_LABELS_UNIT. The next run that succeeds clears the count."
+    return 0
+  fi
+  if [ "${2:-}" = bots ]; then
+    _steward_timer_notice steward-bots-failing \
+      "steward: its last 3 bots passes failed in a row - read journalctl --user -u $STEWARD_BOTS_UNIT. The next pass that succeeds clears the count."
     return 0
   fi
   _steward_timer_notice steward-tick-failing \

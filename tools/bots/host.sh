@@ -13,6 +13,10 @@
 #       the registry's checkout and workspace.yaml as cel reads them: read_only (ws_repo_read_only), whether work goes
 #       through a PR (ws_repo_pr), the default branch from the checkout's origin/HEAD, and the product's repos
 #       (ws_product_repos) when a product is named.
+#   host.sh workspaces
+#       [name] - every workspace in the registry (registry_names).
+#   host.sh products <workspace>
+#       {repo: product | null} - the product that owns each repo (ws_product_of_repo, the one rule every caller asks).
 #
 # Prints one JSON object on success. On failure: rc 1, the reason on stderr, nothing on stdout.
 set -euo pipefail
@@ -93,8 +97,29 @@ _host_workspace() { # <workspace> [product]
     '{name: $n, dir: $d, repos: $repos, product_repos: $pr}'
 }
 
+_host_workspaces() {
+  local names
+  _host_run names registry_names
+  printf '%s' "$names" | jq -Rsc 'split("\n") | map(select(length > 0))'
+}
+
+_host_products() { # <workspace>
+  local ws="$1" dir r p rows=""
+  _host_ws_name_ok "$ws"
+  _host_run dir registry_require "$ws"
+  [ -f "$dir/workspace.yaml" ] || _host_fail "workspace '$ws' has no workspace.yaml at $dir"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    _host_run p ws_product_of_repo "$dir" "$r"
+    rows="$rows$(jq -nc --arg r "$r" --arg p "$p" '{key: $r, value: (if $p == "" then null else $p end)}')"$'\n'
+  done < <(ws_repo_names "$dir")
+  printf '%s' "$rows" | jq -sc 'from_entries'
+}
+
 case "${1:-}" in
   pool) [ $# -eq 2 ] || _host_fail "usage: host.sh pool <workspace>"; _host_pool "$2" ;;
   workspace) [ $# -ge 2 ] && [ $# -le 3 ] || _host_fail "usage: host.sh workspace <workspace> [product]"; _host_workspace "$2" "${3:-}" ;;
-  *) _host_fail "usage: host.sh pool <workspace> | workspace <workspace> [product]" ;;
+  workspaces) [ $# -eq 1 ] || _host_fail "usage: host.sh workspaces"; _host_workspaces ;;
+  products) [ $# -eq 2 ] || _host_fail "usage: host.sh products <workspace>"; _host_products "$2" ;;
+  *) _host_fail "usage: host.sh pool <workspace> | workspace <workspace> [product] | workspaces | products <workspace>" ;;
 esac

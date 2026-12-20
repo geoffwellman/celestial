@@ -7,7 +7,8 @@ they are: per product, inside its pipeline file.)
 
 **Status.** All templates ship off. The owner enables individual declarations;
 installation and the steward never enable one. Set `scope.workspace` to the
-actual workspace to bill before enabling a copied template.
+actual workspace to bill before enabling a copied template. A session requires
+gateway pools to be applied on the box.
 
 ## Declaring a bot
 
@@ -73,6 +74,9 @@ commit for more than 14 days, main CI red, and owner cards older than 2 days.
 `cel bot tick` is one pass: for each bot that is on and not stopped, is a round
 due? It runs the ones that are, one at a time, and two passes never overlap.
 Manual runs and the steward share a lock per bot, released even on exit.
+`cel steward --install` (and `cel update`, beside an installed steward) runs it every
+minute on a timer of its own, `cel-steward-bots.timer` - apart from the steward's tick,
+so a long round never holds a tick back. Three failed passes in a row file one notice.
 
 - **Scheduled**: at the minute its cron names, in the box's local time. A minute
   missed while the box was down is run once, up to a day late. A bot just turned on
@@ -82,6 +86,11 @@ Manual runs and the steward share a lock per bot, released even on exit.
   For example, `cel bot event pr_updated --workspace alpha --repo widget --pr 4 --product bundle`.
   PR events require a workspace, repo and number. Product bots match only events
   naming their product. Each bot sees its own batch of matching events.
+  `pr_opened`, `pr_updated` and `pr_merged` are noted by
+  the box itself, before each pass (`tools/bots/prwatch.mjs`): for the repos an enabled bot
+  waiting for them watches, it asks the forge which PRs changed (`cel pr list`) and notes
+  each transition once - a PR opened (or reopened), its head moved, or merged. A repo's
+  first look notes nothing; with no bot waiting, the forge is not asked.
 
 The round reserves the lower of the per-run cap and remaining daily budget
 before starting a fresh session, then accounts for the gateway's measured

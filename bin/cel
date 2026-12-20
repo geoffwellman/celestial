@@ -637,13 +637,16 @@ cel - the celestial plane
   cel steward --install         run it every 5 min via a systemd user timer,
                                 and gc on a timer of its own at the same
                                 interval, between ticks - without this NOTHING
-                                is proactive; --interval <min> to retune,
-                                --remove to stop both. Three failed ticks (or
-                                gc or labels runs) in a row file one notice to root
+                                is proactive; the bots' pass (cel bot tick)
+                                every minute on a timer of its own, apart from
+                                the tick; --interval <min> to retune,
+                                --remove to stop them all. Three failed ticks (or
+                                gc, labels or bots runs) in a row file one notice to root
                                 (cel-steward-failed.service,
-                                cel-steward-gc-failed.service and
-                                cel-steward-labels-failed.service run the internal
-                                cel steward failed <counter-file> [gc|labels])
+                                cel-steward-gc-failed.service,
+                                cel-steward-labels-failed.service and
+                                cel-steward-bots-failed.service run the internal
+                                cel steward failed <counter-file> [gc|labels|bots])
   cel steward guard [status|print|install|uninstall]
                                 root's system timer (cel-steward-guard) that
                                 restarts this user's systemd manager (then dash

@@ -59,3 +59,27 @@ export const openStore = (root, id) => {
     RUNS_KEPT,
   };
 };
+
+// A BOT'S FOLDER, READ ONLY (the dashboard's Bots page): {state, memory, reports: [names, newest first]}, or null for a
+// bot with no folder or a name that is no bot's (a bot id: lower case, letters, digits and dashes). Nothing is made or
+// written - not even reports/, which openStore makes. A fresh folder reads as an empty state, no memory, no reports. A
+// state file that is there but cannot be read throws (code STATE_UNREADABLE), as openStore's does: it is not an empty
+// one, and must not be shown as one.
+export const readStore = (root, id) => {
+  if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(id)) return null;
+  const dir = join(root, id);
+  try { if (!statSync(dir).isDirectory()) return null; } catch { return null; }
+  const file = join(dir, 'state.json');
+  let state = { stopped: false, days: {}, fingerprint: null, runs: [] };
+  if (existsSync(file)) {
+    try { state = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw Object.assign(new Error(`state unreadable (${file}): ${e.message}`), { code: 'STATE_UNREADABLE' }); }
+    if (state === null || typeof state !== 'object' || Array.isArray(state)) throw Object.assign(new Error(`state unreadable (${file}): not a map`), { code: 'STATE_UNREADABLE' });
+  }
+  const mem = join(dir, 'MEMORY.md');
+  const rep = join(dir, 'reports');
+  return {
+    state,
+    memory: existsSync(mem) ? readFileSync(mem, 'utf8') : null,
+    reports: existsSync(rep) ? readdirSync(rep).filter((f) => f.endsWith('.md')).sort().reverse() : [],
+  };
+};
