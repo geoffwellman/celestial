@@ -116,6 +116,10 @@ const VIEWS = [
   { view: 'agents-detail', path: '/agents', ready: `document.querySelector('[role=listbox][aria-label="Agents on this box"] [role=option]')`,
     open: `document.querySelectorAll('[role=listbox][aria-label="Agents on this box"] [role=option]')[3].click()`, opened: `document.querySelector('section[aria-label="widget-pr-8-review, detail"] .ag-actions')` },
   // the product's Agents tab: the same list and detail, for that product's agents
+  { view: 'product-backlog', path: '/product?product=alpha%2Fwidget&tab=backlog', ready: `document.querySelector('[role=listbox][aria-label="Backlog items"] [role=option]')` },
+  { view: 'product-runs', path: '/product?product=alpha%2Fwidget&tab=runs', ready: `document.querySelector('table[aria-label=Runs] tbody .run-ask a')` },
+  { view: 'product-pulls', path: '/product?product=alpha%2Fwidget&tab=pulls', ready: `document.querySelector('.pr-card')` },
+  { view: 'product-settings', path: '/product?product=alpha%2Fwidget&tab=settings', ready: `document.querySelector('.st-field')` },
   { view: 'product-agents', path: '/product?product=alpha%2Fwidget&tab=agents', ready: `document.querySelector('[role=listbox][aria-label="Agents for widget"] [role=option]')` },
   // Give work: the destinations open
   { view: 'give-open', path: '/', ready: `document.querySelector('section[aria-label="Give work"] [role=combobox]')`,

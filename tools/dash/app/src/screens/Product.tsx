@@ -10,6 +10,8 @@ import { Backlog } from "./Backlog"
 import { PipelinePanel } from "./Pipelines"
 import { Runs } from "./Runs"
 import { AgentsPanel } from "./Agents"
+import { PullRequests } from "./PullRequests"
+import { Settings } from "./Settings"
 
 const TABS = [
   { value: "overview", label: "Overview" },
@@ -21,8 +23,6 @@ const TABS = [
   { value: "settings", label: "Settings" },
 ] as const
 type Tab = (typeof TABS)[number]["value"]
-
-const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested" }
 
 // What waits on the owner for this product: its routed cards, and the asks its lead and orchestrator filed.
 function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: DecisionsState }) {
@@ -147,58 +147,6 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   )
 }
 
-function PullRequests({ row, home }: { row: ProductRow; home: Home }) {
-  const { query, ws } = useLocation()
-  const show = query.get("show")
-  const all = home.prs.filter((p) => p.ws === row.ws && p.product === row.name)
-  // `?show=approved` or `?show=stuck`: what a Home card shows, and the way back to every PR
-  const prs = show === "approved" ? all.filter((p) => p.review === "APPROVED" && !p.draft && p.mergeable !== "CONFLICTING") : show === "stuck" ? all.filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED") : all
-  const partial = home.unavailable.some((u) => u === "prs" || u.startsWith("prs:"))
-  const reading = home.loading.some((u) => u === "prs" || u.startsWith("prs:"))
-  return (
-    <>
-      {partial && <p role="status" className="notice">Some PR lists could not be read, so this product's PRs may be incomplete.</p>}
-      {reading && <p role="status" className="meta">Reading the PR lists.</p>}
-      {(show === "approved" || show === "stuck") && (
-        <p className="meta">
-          Showing only the {show === "approved" ? "approved" : "stuck"} PRs. <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(row), tab: "pulls" })}>Show every PR</Link>
-        </p>
-      )}
-      {prs.length ? (
-        <div className="table-scroll">
-        <table aria-label="Pull requests">
-          <thead>
-            <tr>
-              <th scope="col">PR</th>
-              <th scope="col">Title</th>
-              <th scope="col">Review</th>
-              <th scope="col">Merge</th>
-            </tr>
-          </thead>
-          <tbody>
-            {prs.map((p) => (
-              <tr key={p.url}>
-                <th scope="row">
-                  <a href={p.url} target="_blank" rel="noreferrer">
-                    {p.repo}#{p.number}
-                  </a>
-                  {p.draft && <span className="meta"> draft</span>}
-                </th>
-                <td>{p.title}</td>
-                <td>{REVIEW[p.review] ?? "not approved"}</td>
-                <td>{p.mergeable.toLowerCase()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
-      ) : (
-        !partial && !reading && <p className="empty">{all.length ? `None of ${row.name}'s open PRs match.` : `No open PRs for ${row.name}.`}</p>
-      )}
-    </>
-  )
-}
-
 // A roster row's state: its status, or, for a turn that ended on an error, that
 // error and when the turn ended. Never a status that reads as working for it.
 function stateOf(a: { status: string; error?: AgentError | null }) {
@@ -206,30 +154,6 @@ function stateOf(a: { status: string; error?: AgentError | null }) {
   return a.error.since ? `error since ${resetAt(a.error.since)}: ${a.error.message}` : `error: ${a.error.message}`
 }
 
-
-// What the app reads of the product's settings. It cannot change them yet.
-function Settings({ row }: { row: ProductRow }) {
-  return (
-    <>
-      <p className="meta">This product's own settings, as the app reads them from the workspace. It cannot change them yet.</p>
-      <p className="meta">
-        <Link href={hrefFor("/settings", row.ws, { page: `product:${row.ws}/${row.name}` })}>Every setting for {row.name}, and how each is changed</Link>
-      </p>
-      <dl className="kv">
-        <dt>Mode</dt>
-        <dd>{row.mode}</dd>
-        <dt>Workspace</dt>
-        <dd>{row.ws}</dd>
-        <dt>Repos</dt>
-        <dd>{row.repos.length ? row.repos.join(", ") : "none declared"}</dd>
-        <dt>Product agent</dt>
-        <dd>{row.agent ? `${row.agent.name}, ${stateOf(row.agent)}${row.agent.model ? `, ${row.agent.model}` : ""}` : "none running"}</dd>
-        <dt>Lanes</dt>
-        <dd>{row.lanes.length ? row.lanes.map((l) => `${l.name} (${stateOf(l)})`).join(", ") : "none"}</dd>
-      </dl>
-    </>
-  )
-}
 
 // A product's page: its tabs, each showing only that product's data. The tab is in the URL.
 export function Product({ ws, home, inbox }: { ws: string; home: Home | null; inbox: DecisionsState }) {
@@ -257,7 +181,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
             <ul>
               {named.map((p) => (
                 <li key={productKey(p)}>
-                  <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(p) })}>{p.name} ({p.ws})</Link>
+                  <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(p), ...(tabParam ? { tab } : {}) })}>{p.name} ({p.ws})</Link>
                 </li>
               ))}
             </ul>
@@ -265,7 +189,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         ) : (
           ws !== "all" && key && !key.includes("/") ? (
             <p className="empty">
-              No product {key} in {ws}. <Link href={hrefFor(PRODUCT_PATH, "all", { product: key })}>Look in every workspace</Link>
+              No product {key} in {ws}. <Link href={hrefFor(PRODUCT_PATH, "all", { product: key, ...(tabParam ? { tab } : {}) })}>Look in every workspace</Link>
             </p>
           ) : (
             <p className="empty">No product {key || "given"} on this box.</p>
@@ -281,6 +205,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         <h1 tabIndex={-1}>{row.name}</h1>
       </header>
       <Tabs
+        key={key}
         value={tab}
         onValueChange={(next) => {
           if (next) navigate(hrefFor(PRODUCT_PATH, ws, { product: key, tab: next }))
@@ -296,10 +221,15 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} inbox={inbox} />}</TabsPanel>
         <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
-        <TabsPanel value="pulls">{tab === "pulls" && <PullRequests row={row} home={home} />}</TabsPanel>
+        <TabsPanel value="pulls">{tab === "pulls" && <PullRequests ws={ws} scope={row} />}</TabsPanel>
         <TabsPanel value="agents">{tab === "agents" && <AgentsPanel agents={home.agents.filter((a) => a.ws === row.ws && a.product === row.name)} reading={home.loading.includes("agents")} unavailable={home.unavailable.includes("agents")} scope={`for ${row.name}`} />}</TabsPanel>
         <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
-        <TabsPanel value="settings">{tab === "settings" && <Settings row={row} />}</TabsPanel>
+        <TabsPanel value="settings">
+          {tab === "settings" && <>
+            {row.lanes.filter((l) => l.error).map((l) => <p className="notice" key={l.name}>{l.name} ({stateOf(l)})</p>)}
+            <Settings ws={row.ws} product={key} />
+          </>}
+        </TabsPanel>
       </Tabs>
     </div>
   )
