@@ -610,3 +610,74 @@ test_ro_w_refuses_a_write_through_eval_nested_six_deep() {
   _ro_guard_all allow "$OK_DIR" "$(_ro_nest 6 "eval \"git -C $RO_DIR log -1\"" echo)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A PUSH IS JUDGED BY WHERE IT REALLY GOES. A remote the line itself points at the read-only repo, earlier on the same line,
+# wins over the checkout's config: added (git -C <checkout> remote add), re-pointed (set-url, --push too), given a pushurl
+# or an insteadOf by git config, given by the push's own -c option, or made by a clone
+test_ro_w_refuses_a_push_through_a_remote_the_line_points_at_the_read_only_repo() {
+  _ro_guard_fixture
+  local u=git@github.com:alpha-org/client-infra.git w=git@github.com:alpha-org/widget.git
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    "git -C $OK_DIR remote add ro $u && git -C $OK_DIR push ro main" \
+    "git -C $OK_DIR remote set-url origin $u && git -C $OK_DIR push origin main" \
+    "git -C $OK_DIR remote set-url --push origin $u && git -C $OK_DIR push origin main" \
+    "git -C $OK_DIR config remote.origin.pushurl $u && git -C $OK_DIR push origin main" \
+    "git -C $OK_DIR config url.$u.insteadOf $w && git -C $OK_DIR push origin main" \
+    "git -C $OK_DIR -c url.$u.pushInsteadOf=$w push origin main" \
+    "git clone $u $T/c && git -C $T/c push origin main" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A remote already in the checkout's config, as git resolves it there: its url or pushurl, url.<base>.insteadOf and
+# pushInsteadOf (for a url given in a remote's place too), a remote whose name has a slash, a push that names its remote
+# after -o or by --repo, and one that names none (remote.pushDefault)
+test_ro_w_refuses_a_push_through_a_remote_the_checkout_points_at_the_read_only_repo() {
+  _ro_guard_fixture
+  local u=git@github.com:alpha-org/client-infra.git
+  git -C "$OK_DIR" -c user.name=x -c user.email=x@y commit -q --allow-empty -m x
+  git -C "$OK_DIR" remote add ci "$u"
+  git -C "$OK_DIR" remote add up/ro "$u"
+  git -C "$OK_DIR" remote add pu git@github.com:alpha-org/widget.git && git -C "$OK_DIR" config remote.pu.pushurl "$u"
+  git -C "$OK_DIR" remote add io zz:client && git -C "$OK_DIR" config "url.$u.insteadOf" zz:client
+  git -C "$OK_DIR" remote add pio yy:client && git -C "$OK_DIR" config "url.$u.pushInsteadOf" yy:client
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" 'git push ci main' 'git push pu main' \
+    'git push up/ro main' 'git push io main' 'git push pio main' 'git push zz:client main' 'git push -o ci.skip ci main' \
+    'git push --repo=ci' || { rm -rf "$T"; return 1; }
+  git -C "$OK_DIR" config remote.pushDefault ci
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" 'git push' "git -C $OK_DIR push" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A change the guard cannot follow - a remote renamed, a pushurl unset - or a line that moves the config git reads its remotes
+# from (HOME, XDG_CONFIG_HOME, GIT_CONFIG_*, whatever -C says) leaves the push's repo unknown: refused, as any write whose repo
+# the guard cannot tell is in a workspace with a read-only repo
+test_ro_w_refuses_a_push_whose_remote_a_change_on_the_line_hides() {
+  _ro_guard_fixture
+  local u=git@github.com:alpha-org/client-infra.git
+  git -C "$OK_DIR" remote add ci "$u"
+  git -C "$OK_DIR" remote add pw "$u" && git -C "$OK_DIR" config remote.pw.pushurl git@github.com:alpha-org/widget.git
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" \
+    "git -C $OK_DIR remote rename ci x && git -C $OK_DIR push x main" \
+    "git -C $OK_DIR config --unset remote.pw.pushurl && git -C $OK_DIR push pw main" \
+    "HOME=/tmp/elsewhere git -C $OK_DIR push origin main" \
+    "GIT_CONFIG_GLOBAL=/tmp/g git -C $OK_DIR push origin main" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Fetching through a remote that points at the read-only repo stays open, and so does a push whose url is a writable repo's: a
+# remote whose url is the read-only repo's but whose pushurl is writable, a remote added on the line for another repo, a push
+# beside a remote added for the read-only repo, a name no remote has (git fails it), a push naming none, and a clone of the
+# writable repo
+test_ro_r_allows_a_fetch_through_a_read_only_remote_and_a_push_whose_url_is_writable() {
+  _ro_guard_fixture
+  local u=git@github.com:alpha-org/client-infra.git w=git@github.com:alpha-org/widget.git
+  git -C "$OK_DIR" -c user.name=x -c user.email=x@y commit -q --allow-empty -m x
+  git -C "$OK_DIR" remote add ci "$u"
+  git -C "$OK_DIR" remote add io zz:client && git -C "$OK_DIR" config "url.$u.insteadOf" zz:client
+  git -C "$OK_DIR" remote add pw "$u" && git -C "$OK_DIR" config remote.pw.pushurl "$w"
+  _ro_guard_all allow "$OK_DIR" 'git fetch ci' "git -C $OK_DIR fetch io" 'git push origin main' 'git push pw main' \
+    'git push nope main' 'git push' "git -C $OK_DIR remote add up git@github.com:alpha-org/gadget.git && git -C $OK_DIR push up main" \
+    "git -C $OK_DIR remote add ro $u && git -C $OK_DIR push origin main" "git clone $w $T/d && git -C $T/d push origin main" \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

@@ -2075,45 +2075,186 @@ _guard_ro_is_write() { # <command> -> 0 when it writes
     *) return 1 ;;
   esac
 }
-# git push's directory: the one it runs in, with git -C, --git-dir and --work-tree moving it from <base>. 0 and the
-# directory on stdout when the piece is a git push; 1 when it is not
-_guard_git_push_dir() { # <command> <base> -> 0 and the directory
+# A git command's global options, those before its verb: _GGD the directory it runs in (-C, --git-dir and --work-tree move it
+# from <base>; '?' when one cannot be told), _GGC its -c and --config-env options as given, _GGV its verb and _GGA the words
+# after the verb. 1 when it has no verb.
+_guard_git_cmd() { # <command> <base>
   local -a t
-  local i w dir="$2" verb="" skip=0
+  local i w dir="$2"
   read -r -a t <<< "$1"
+  _GGC=(); _GGV=""; _GGA=()
   for ((i = 1; i < ${#t[@]}; i++)); do
     w="${t[i]}"
-    if [ "$skip" = 1 ]; then skip=0; continue; fi
     case "$w" in
-      -C|--git-dir|--work-tree) if _guard_norm "$dir" "${t[i+1]:-}"; then dir="$_GN"; else dir='?'; fi; skip=1 ;;
+      -C|--git-dir|--work-tree) if _guard_norm "$dir" "${t[i+1]:-}"; then dir="$_GN"; else dir='?'; fi; i=$((i + 1)) ;;
       --git-dir=*|--work-tree=*) if _guard_norm "$dir" "${w#*=}"; then dir="$_GN"; else dir='?'; fi ;;
-      -c|--namespace) skip=1 ;;
+      -c|--config-env) _GGC+=("$w" "${t[i+1]:-}"); i=$((i + 1)) ;;
+      --config-env=*) _GGC+=("$w") ;;
+      --namespace) i=$((i + 1)) ;;
       -*) ;;
-      *) verb="$w"; break ;;
+      *) _GGV="$w"; _GGA=("${t[@]:i+1}"); break ;;
     esac
   done
-  [ "$verb" = push ] || return 1
-  printf '%s' "$dir"
+  _GGD="$dir"
+  [ -n "$_GGV" ]
 }
-# The urls a git push reaches by the remote it names (origin when it names none), read from the push's own checkout or clone: a
-# push by a remote's name goes to the url that remote has there, whatever the name says. A remote named by a variable is '?'.
-# A push that names a url, and a piece that is not a push, give nothing here: naming covers the url.
-_guard_push_remote_urls() { # <dir> <command> -> the urls, one a line, or '?'
-  local dir="$1" w rname="" past=0 i
-  local -a t
-  read -r -a t <<< "$2"
-  for ((i = 1; i < ${#t[@]}; i++)); do
-    w="${t[i]}"
-    if [ "$past" = 0 ]; then [ "$w" = push ] && past=1; continue; fi
-    case "$w" in -*) continue ;; esac
-    rname="$w"; break
+# git push's directory (_guard_git_cmd): 0 and the directory on stdout when the piece is a git push; 1 when it is not
+_guard_git_push_dir() { # <command> <base> -> 0 and the directory
+  _guard_git_cmd "$1" "$2" && [ "$_GGV" = push ] || return 1
+  printf '%s' "$_GGD"
+}
+# WHERE A PUSH GOES, as git works it out in the push's own checkout: the remote it names - its first word that is no option
+# (the values of -o, --push-option, --receive-pack and --exec skipped), or --repo's - and when it names none, the remote git
+# pushes to (the branch's pushRemote, remote.pushDefault, the branch's remote, else origin). That remote's pushurls, each with
+# url.<base>.insteadOf applied; with none, its urls rewritten by pushInsteadOf where one applies, else by insteadOf (git's
+# own order, remote.c). A name no remote has stands for a url or a path, rewritten the same way. The config is git's own
+# read of it there - every scope, the push's -c options included, so a remote that only a -c option gives counts (git
+# remote get-url --push would not see one); _guard_ro_scan_now puts in -c options what a write earlier on the line changed.
+# '?' when the remote is a variable, or --config-env takes config from the environment. Where git cannot run - a checkout
+# the line has yet to make - the config is read from no checkout (the user's and the -c options). One git call per remote
+# (two for a push naming none), memoised per guard call.
+_guard_push_remote_urls() { # <dir> <push command> -> _GPU: the urls, one a line, or '?'
+  local dir="$1" r="" repo="" i w key
+  _GPU=""
+  _guard_git_cmd "$2" / && [ "$_GGV" = push ] || return 0
+  for ((i = 0; i < ${#_GGA[@]}; i++)); do
+    w="${_GGA[i]}"
+    case "$w" in
+      --) r="${_GGA[i+1]:-}"; break ;;
+      -o|--push-option|--receive-pack|--exec) i=$((i + 1)) ;;
+      --repo) repo="${_GGA[i+1]:-}"; i=$((i + 1)) ;;
+      --repo=*) repo="${w#--repo=}" ;;
+      -*) ;;
+      *) r="$w"; break ;;
+    esac
   done
-  [ "$past" = 1 ] || return 0
-  [ -n "$rname" ] || rname=origin
-  case "$rname" in *'$'*) printf '?\n'; return 0 ;; */*|*:*) return 0 ;; esac
-  git -C "$dir" config --get-all "remote.$rname.url" 2>/dev/null
-  git -C "$dir" config --get-all "remote.$rname.pushurl" 2>/dev/null
-  return 0
+  [ -n "$r" ] || r="$repo"
+  case "$r ${_GGC[*]}" in *'$'*|*'`'*|*--config-env*) _GPU='?'; return 0 ;; esac
+  key="remote"$'\x1f'"$dir"$'\x1f'"${_GGC[*]}"$'\x1f'"$r"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _GRO_MEMO[$key]="$(_guard_push_urls_now "$dir" "$r" "${_GGC[@]}")"; fi
+  _GPU="${_GRO_MEMO[$key]}"
+}
+_guard_push_urls_now() { # <dir> <remote, url, path or nothing> <git -c options...> -> the urls git pushes to (see _guard_push_remote_urls)
+  local dir="$1" r="$2" cfg line k v
+  local -a urls=() pushurls=() ins=() insb=() pins=() pinsb=() out=()
+  shift 2
+  cfg="$(git -C "$dir" "$@" config --get-regexp '^(remote|url)\.' 2>/dev/null)"
+  [ $? -le 1 ] || cfg="$(git -C / "$@" config --get-regexp '^(remote|url)\.' 2>/dev/null)"
+  if [ -z "$r" ]; then
+    r="$(git -C "$dir" "$@" for-each-ref --format='%(if)%(HEAD)%(then)%(push:remotename)%(end)' refs/heads/ 2>/dev/null)"
+    r="${r//$'\n'/}"
+    if [ -z "$r" ]; then
+      while read -r k v; do [ "$k" != remote.pushdefault ] || r="$v"; done <<< "$cfg"
+    fi
+    [ -n "$r" ] || r=origin
+  fi
+  while IFS= read -r line; do
+    k="${line%% *}"; v="${line#"$k"}"; v="${v# }"
+    case "$k" in
+      "remote.$r.url") urls+=("$v") ;;
+      "remote.$r.pushurl") pushurls+=("$v") ;;
+      url.*.pushinsteadof) pins+=("$v"); k="${k#url.}"; pinsb+=("${k%.pushinsteadof}") ;;
+      url.*.insteadof) ins+=("$v"); k="${k#url.}"; insb+=("${k%.insteadof}") ;;
+    esac
+  done <<< "$cfg"
+  [ "${#urls[@]}" -gt 0 ] || [ "${#pushurls[@]}" -gt 0 ] || urls=("$r")
+  if [ "${#pushurls[@]}" -gt 0 ]; then
+    for v in "${pushurls[@]}"; do _guard_url_alias "$v" ins insb; out+=("$_GUA"); done
+  else
+    for v in "${urls[@]}"; do _guard_url_alias "$v" pins pinsb; [ "$_GUA_HIT" = 0 ] || out+=("$_GUA"); done
+    if [ "${#out[@]}" -eq 0 ]; then
+      for v in "${urls[@]}"; do _guard_url_alias "$v" ins insb; out+=("$_GUA"); done
+    fi
+  fi
+  printf '%s\n' "${out[@]}"
+}
+# A url rewritten by the longest of the values (url.<base>.insteadOf or pushInsteadOf) that starts it, to that value's base:
+# _GUA, and _GUA_HIT 1 when one did (git's alias_url)
+_guard_url_alias() { # <url> <values: an array's name> <their bases: an array's name>
+  local -n _gua_v="$2" _gua_b="$3"
+  local i best=-1 len=-1
+  for i in "${!_gua_v[@]}"; do
+    [[ "$1" == "${_gua_v[i]}"* ]] && [ "${#_gua_v[i]}" -gt "$len" ] && { best="$i"; len="${#_gua_v[i]}"; }
+  done
+  if [ "$best" -ge 0 ]; then _GUA="${_gua_b[best]}${1:len}"; _GUA_HIT=1; else _GUA="$1"; _GUA_HIT=0; fi
+}
+# A GIT COMMAND THAT CHANGES WHERE A LATER PUSH GOES: a remote added or its url set (git remote add|set-url, git config
+# remote.<name>.url|pushurl), remote.pushDefault, a branch's pushRemote or remote, url.<base>.insteadOf|pushInsteadOf, or a
+# clone (its origin's url, and the config it is given). _GGO is that change as git -c options, which a push after it on the
+# line reads first (_guard_push_remote_urls). A value set this way is added to the ones the checkout has, even where git
+# would replace them, so a push is refused when either reaches a read-only repo. 0 when it is such a change; 2 when it is one
+# the guard cannot follow - a remote renamed, a url deleted, a key unset, a section renamed or removed, an include, an edit,
+# a file of its own, a value it cannot read; 1 when it is none.
+_guard_git_route() { # <command>
+  local i w key="" val="" push=0 op=set file=0 origin=origin url=""
+  local -a a n=() cfg=()
+  _GGO=()
+  _guard_git_cmd "$1" / || return 1
+  a=("${_GGA[@]}")
+  case "$_GGV" in
+    remote)
+      case "${a[0]:-}" in
+        add|set-url) ;;
+        rename|mv) return 2 ;;
+        *) return 1 ;;
+      esac
+      for ((i = 1; i < ${#a[@]}; i++)); do
+        case "${a[i]}" in
+          -t|-m) i=$((i + 1)) ;;
+          --push) push=1 ;;
+          --delete) return 2 ;;
+          -*) ;;
+          *) n+=("${a[i]}") ;;
+        esac
+      done
+      [ "${#n[@]}" -ge 2 ] || return 1
+      key="remote.${n[0]}.url"; [ "$push" = 0 ] || key="remote.${n[0]}.pushurl"
+      val="${n[1]}" ;;
+    config)
+      for ((i = 0; i < ${#a[@]}; i++)); do
+        w="${a[i]}"
+        case "$w" in
+          --get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool|-l|--list|get|list) return 1 ;;
+          -e|--edit|edit) return 2 ;;
+          --unset|--unset-all|unset) op=unset ;;
+          --rename-section|--remove-section|rename-section|remove-section) op=section ;;
+          -f|--file|--blob) file=1; i=$((i + 1)) ;;
+          --file=*|--blob=*) file=1 ;;
+          --type|--default|--comment|--value) i=$((i + 1)) ;;
+          -*|set) ;;
+          *) if [ -z "$key" ]; then key="$w"; elif [ -z "$val" ]; then val="$w"; fi ;;
+        esac
+      done
+      if [ "$op" = section ]; then
+        case "${key,,}" in remote|remote.*|url.*|branch.*|include|includeif.*) return 2 ;; esac
+        return 1
+      fi
+      case "${key,,}" in
+        remote.*.url|remote.*.pushurl|remote.pushdefault|branch.*.pushremote|branch.*.remote|url.*.insteadof|url.*.pushinsteadof) ;;
+        include.path|includeif.*.path) [ "$op" = set ] && [ -z "$val" ] && return 1; return 2 ;;
+        *) return 1 ;;
+      esac
+      [ "$op" = set ] && [ "$file" = 0 ] || return 2
+      [ -n "$val" ] || return 1 ;;
+    clone)
+      for ((i = 0; i < ${#a[@]}; i++)); do
+        w="${a[i]}"
+        case "$w" in
+          -o|--origin) origin="${a[i+1]:-}"; i=$((i + 1)) ;;
+          --origin=*) origin="${w#--origin=}" ;;
+          -c|--config) cfg+=(-c "${a[i+1]:-}"); i=$((i + 1)) ;;
+          --config=*) cfg+=(-c "${w#--config=}") ;;
+          -b|--branch|-u|--upload-pack|--reference|--reference-if-able|--separate-git-dir|--depth|--shallow-since|--shallow-exclude|--template|-j|--jobs|--filter|--server-option|--bundle-uri|--ref-format) i=$((i + 1)) ;;
+          -*) ;;
+          *) url="$w"; break ;;
+        esac
+      done
+      [ -n "$url" ] || return 1
+      key="remote.$origin.url"; val="$url" ;;
+    *) return 1 ;;
+  esac
+  case "$key $val ${cfg[*]}" in *'$'*|*'`'*) return 2 ;; esac
+  _GGO=(-c "$key=$val" "${cfg[@]}")
 }
 # The read-only repo a directory and a command piece reach (above): its name and 0. A directory that cannot be told, in a
 # workspace with such a repo, is '?' and 0. Otherwise 1. <segment>, when given, is the piece with its leading assignments
@@ -2129,7 +2270,7 @@ _guard_read_only_reach_fresh() { # <dir> <command> <segment> -> _GRR: the name, 
   local dir="$1" seg="$2" named="$3" rurls="" unk=0 wsd name url rows here any=0
   local -a wsds=()
   if [[ "$seg" == git\ * ]]; then
-    rurls="$(_guard_push_remote_urls "$dir" "$seg")"
+    _guard_push_remote_urls "$dir" "$seg"; rurls="$_GPU"
     if [ "$rurls" = '?' ]; then unk=1; rurls=""; fi
     rurls="${rurls//$'\n'/ }"
   fi
@@ -2249,8 +2390,9 @@ _guard_ro_line_writes() { # <commands> -> 0 when one does
   return 1
 }
 # The read-only repo a write piece of the commands reaches: _GRO is its name, or ? where a write's directory or remote cannot be
-# told. 0 when either, 1 when none. A git push is judged by its own directory (git -C moves it); a remote the line adds to a
-# read-only repo is that repo. A forge write is judged by the words of the whole line (its repo may be set by GH_REPO).
+# told. 0 when either, 1 when none. A git push is judged by its own directory (git -C moves it) and by where git sends it from
+# there, after what the line itself changed of that earlier (_guard_git_route). A forge write is judged by the words of the
+# whole line (its repo may be set by GH_REPO).
 _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or one whose place cannot be told; _GRO and _GRO_STATIC are set; memoised per guard call
   local key="scan"$'\x1f'"$1" rc rest
   if [ -z "${_GRO_MEMO[$key]+x}" ]; then _guard_ro_scan_now "$1"; rc=$?; _GRO_MEMO[$key]="$rc"$'\x1f'"${_GRO:-}"$'\x1f'"${_GRO_STATIC:-0}"; fi
@@ -2259,34 +2401,39 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
   return "$rc"
 }
 _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
-  local cmd="$1" i seg bare d pd hit line_ro="" named unk=0 static=0 genv=0 over
-  local -a ds
+  local cmd="$1" i seg bare d hit named unk=0 static=0 genv=0 over route=0 rc
+  local -a ds ovl=()
   _GRO=""; _GRO_STATIC=0
   [[ "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
   _guard_ro_pieces "$cmd"
-  # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, whatever their value: a git push on a line
-  # that sets one is judged from a directory that cannot be told, however the line is spelt out
-  if [[ "$cmd" =~ (^|[^A-Za-z0-9_])GIT_[A-Za-z0-9_]*= ]]; then genv=1; fi
-  for i in "${!_GRP_SEG[@]}"; do
-    bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
-    case "$bare" in "git remote add "*|"git remote set-url "*) ;; *) continue ;; esac
-    IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
-    for d in "${ds[@]}"; do
-      _guard_read_only_reach "$d" "$bare" "${_GRP_SEG[i]}"; line_ro="$_GRR"
-      [ -z "$line_ro" ] || break 2
-    done
-  done
+  # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, and HOME and XDG_CONFIG_HOME move the
+  # config its remotes are read from, whatever their value: a git push on a line that sets one is judged from a directory that
+  # cannot be told, however the line is spelt out and whatever its -C says
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)= ]]; then genv=1; fi
   for i in "${!_GRP_SEG[@]}"; do
     seg="${_GRP_SEG[i]}"; bare="$(_guard_ro_strip "$seg")"
-    if [[ "$bare" != git\ * ]]; then _guard_ro_is_write "$bare" || continue; fi
-    named="$cmd"; [[ "$bare" == git\ * ]] && named="$seg"
+    if [[ "$bare" == git\ * ]]; then
+      # a change to where a push goes, earlier on the line, wins over the checkout's config: it is the push's own -c option
+      _guard_git_route "$bare"; rc=$?
+      if [ "$rc" = 0 ]; then ovl+=("${_GGO[@]}"); continue; fi
+      if [ "$rc" = 2 ]; then route=1; continue; fi
+      _guard_git_push_dir "$bare" / >/dev/null || continue
+      [ "${#ovl[@]}" -eq 0 ] || bare="git ${ovl[*]} ${bare#git }"
+      named="$seg"
+    else
+      _guard_ro_is_write "$bare" || continue
+      named="$cmd"
+    fi
     IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
     over=0
     if [ "$genv" = 1 ] && [[ "$bare" == git\ * ]]; then ds=('?'); over=1; fi
     for d in "${ds[@]}"; do
       if [[ "$bare" == git\ * ]]; then
-        pd="$(_guard_git_push_dir "$bare" "$d")" || continue
-        if [ -n "$line_ro" ]; then hit="$line_ro"; else _guard_read_only_reach "$pd" "$bare" "$named"; hit="$_GRR"; fi
+        _guard_git_cmd "$bare" "$d"
+        [ "$over" = 0 ] || _GGD='?'
+        _guard_read_only_reach "$_GGD" "$bare" "$named"; hit="$_GRR"
+        # a change earlier on the line that the guard cannot follow may send the push anywhere
+        if [ -z "$hit" ] && [ "$route" = 1 ]; then _guard_read_only_reach '?' "$bare" "$named"; hit="$_GRR"; fi
       else
         _guard_read_only_reach "$d" "$bare" "$named"; hit="$_GRR"
       fi
