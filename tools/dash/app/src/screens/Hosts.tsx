@@ -16,6 +16,7 @@ import {
   type HostRow,
   type HostsFeed,
 } from "../hosts"
+import { Services } from "./Services"
 import { Link, hrefFor } from "../router"
 
 // Hosts & spend: where work runs, how loaded this box is, and what it costs. The three cards hold one line
@@ -46,6 +47,7 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
         <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} />
       </div>
       <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} />
+      <Services />
       <Week feed={feed} reading={reading} />
     </div>
   )

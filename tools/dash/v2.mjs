@@ -2009,25 +2009,43 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const st = String(r.state || '');
       // `box` is what belongs to nobody (`host` for one day, still read)
       rows.push({ name: r.name, ws: r.workspace === 'box' || r.workspace === 'host' ? 'box' : ws.name, port: r.port || null,
-        state: /healthy|up|running/.test(st) ? 'up' : st || 'unknown', url: r.reach || '' });
+        memory_mb: r.rss_mb || null, age_seconds: r.uptime_secs || null,
+        state: /^(healthy|up|running)$/.test(st) ? 'up' : st || 'unknown', url: r.reach || '' });
     }
     return rows;
   });
+  const serveList = async (...args) => {
+    const rows = JSON.parse(await run(CEL(), ['serve', ...args, '--json'], 15000));
+    if (!Array.isArray(rows)) throw new Error('Server list unavailable');
+    return rows;
+  };
   const services = async (wss) => {
     // one dashboard for the box, and it is the server answering this
     // request - up by construction, so it is a row and not a probe
-    const served = await run(CEL(), ['serve', 'list', '--json'], 15000).then((x) => JSON.parse(x || '[]')).catch(() => []);
-    const unknown = await run(CEL(), ['serve', 'adopt', '--json'], 15000).then((x) => JSON.parse(x || '[]')).catch(() => []);
+    const [served, previews, unknown] = await Promise.all([
+      serveList('list'), serveList('preview', '--list'), serveList('adopt'),
+    ].map((read) => read.catch(() => null)));
     const serverItems = [
-      ...served.map((x) => ({ name: x.name, ws: 'box', port: x.port || null, state: 'up', url: '', kind: 'preview', memory_mb: x.memory_mb, age_seconds: x.age_seconds, owner: x.owner,
-        // what a permanent registration shields from every sweep, in view
-        permanent: x.permanent === true, ...(x.permanent === true ? { dir: x.working_directory || x.worktree || '', command: x.command || '' } : {}) })),
-      ...unknown.map((x) => ({ name: x.unit || `pid:${x.pid}`, ws: 'box', port: x.port || null, state: 'unledgered', url: '', kind: 'unledgered', memory_mb: x.memory_mb, age_seconds: x.age_seconds }))
+      ...(served || []).map((x) => {
+        const pr = previews?.find((p) => p.name === x.name);
+        const workspace = wss.find((w) => w.name === x.workspace);
+        const product = x.product || workspace?.products.find((p) => x.owner === `${p.name}-orch` || x.owner === `${p.name}-lead`)?.name || pr?.repo;
+        const branch = x.branch || (x.worktree && branchAt(x.worktree));
+        return { name: x.name, ws: 'box', port: x.port || null, state: 'up', url: pr?.urls?.[0] || x.url || '', kind: 'preview', memory_mb: x.memory_mb, age_seconds: x.age_seconds, owner: x.owner,
+          product, ref: pr ? `${pr.repo}#${pr.pr}` : branch, last_request_at: x.last_request_at, started_at: x.started_at,
+          permanent: x.permanent === true, ...(x.permanent === true ? { dir: x.working_directory || x.worktree || '', command: x.command || '' } : {}) };
+      }),
+      ...(unknown || []).map((x) => ({ name: x.unit || `pid:${x.pid}`, ws: 'box', port: x.port || null, state: 'unledgered', url: '', kind: 'unledgered', memory_mb: x.memory_mb, age_seconds: x.age_seconds }))
     ];
-    const parts = await Promise.all([dash, pagesRow(), serverItems, ...wss.map(wsRows)]);
-    const seen = new Set(); const items = [];
-    for (const it of parts.flat()) { const k = `${it.ws}/${it.name}`; if (!seen.has(k)) { seen.add(k); items.push(it); } }
-    return { items };
+    const parts = await Promise.all([dash.map((d) => ({ ...d, memory_mb: Math.round(process.memoryUsage().rss / 1048576), age_seconds: Math.floor(process.uptime()) })), pagesRow(), serverItems, ...wss.map(wsRows)]);
+    const rows = new Map();
+    for (const it of parts.flat()) {
+      const k = `${it.kind || 'service'}/${it.ws}/${it.name}`;
+      const existing = rows.get(k);
+      if (!existing) rows.set(k, { ...it });
+      else if (it.memory_mb || it.age_seconds) Object.assign(existing, { memory_mb: it.memory_mb, age_seconds: it.age_seconds });
+    }
+    return { items: [...rows.values()], incomplete: !served || !previews || !unknown };
   };
 
 
@@ -2435,6 +2453,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!ok) return [502, 'restart failed'];
       logAct(wsName, `dashboard: restarted ${name}`);
       return [200, 'ok'];
+    }
+    if (action === 'serve.stop') {
+      if (agentMarkOf(process.env)) return [403, 'Only the owner can stop a server.'];
+      if (typeof target !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(target)) return [400, 'Invalid server name.'];
+      const lists = await Promise.all([serveList('list'), serveList('preview', '--list')]).catch(() => null);
+      if (!lists) return [502, 'Could not check the running servers.'];
+      const row = lists[0].find((s) => s.name === target);
+      if (!row || row.started_at !== args.started_at) return [400, 'This server changed. Check the list again.'];
+      const pr = lists[1].find((p) => p.name === target);
+      const argv = pr ? ['serve', 'preview', `${pr.repo}#${pr.pr}`, '--stop', ...(pr.qa ? ['--qa', pr.qa] : [])] : ['serve', 'stop', target];
+      if (await cel(argv) === null) return [502, 'Could not stop this server.'];
+      logAct(wsName, `dashboard: stopped ${target}`);
+      return [200, 'Stopped'];
     }
     if (action === 'afk.on' || action === 'afk.off') {
       if (agentMarkOf(process.env)) return [403, 'Only the owner can change away mode.'];
