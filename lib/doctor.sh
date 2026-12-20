@@ -1560,7 +1560,7 @@ cmd_doctor() {
   esac
   doctor_unit_roots_lines
   # unknown (systemd answered nothing about the timer) is a warning
-  for stwhich in tick gc; do
+  for stwhich in tick gc labels; do
     strc=0; stline="$(steward_timer_health "${stwhich#tick}")" || strc=$?
     case "$strc" in
       0) [ -z "$stline" ] || c_ok "$stline" ;;

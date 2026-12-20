@@ -22,6 +22,7 @@ _gf_classify() { # <home> <command>
 _GF_FOLDERS=(
   "launch|any|ws/alpha/.cel|teams/feat/launch|token|team launch tokens"
   "sandbox|any|.local/share/cel|sandbox|keys/x|sandbox receipts"
+  "retirements|write|.local/state/cel/rex|retirements|.cite-index|retirement evidence"
   "qa|any|.local/state/cel|qa-record|w|the QA recording"
   "bridge|any|.local/share/cel|decide-bridge|token|decide bridge"
   "a2a|any|.local/share/cel|a2a|x|core's A2A state"
@@ -91,6 +92,13 @@ _gf_refuse_folder() { # <folder name>
   done)"
   rm -rf "$h"
   [ -z "$fails" ] || { printf '%s\n' "$fails"; return 1; }
+}
+test_retirement_index_is_refused_through_each_spelling_and_writer() { _gf_refuse_folder retirements; }
+test_retirement_packets_are_also_protected_at_the_configured_root() {
+  local CEL_REX_STATE="$HOME/other-rex"
+  assert_contains "$(guard_classify_path solo "$CEL_REX_STATE/retirements/x.json")" 'retirement evidence' || return 1
+  assert_contains "$(guard_classify solo 'rm "$CEL_REX_STATE/retirements/x.json"')" 'retirement evidence' || return 1
+  assert_contains "$(guard_classify solo "rm $CEL_REX_STATE/retirements/*.json")" 'retirement evidence'
 }
 test_launch_tokens_are_refused_through_each_spelling_and_writer() { _gf_refuse_folder launch; }
 test_sandbox_keys_are_refused_through_each_spelling_and_writer() { _gf_refuse_folder sandbox; }

@@ -1075,6 +1075,7 @@ _skills_py() { SK_HOME="$(_skills_home)" python3 "$CEL_ROOT/tools/skills/reads.p
 # now, as a stamp; CEL_SKILLS_NOW fixes it for the suite's tests (reads.py reads it too)
 _skills_stamp() { if [ -n "${CEL_SKILLS_NOW:-}" ] && cel_under_suite; then date -u -d "@$CEL_SKILLS_NOW" +%Y-%m-%dT%H:%M:%SZ; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
 _skills_days() { printf '%s' "${CEL_SKILLS_UNREAD_DAYS:-60}"; }
+# Both callers (ask and apply) hold the skills write lock from the card read through rename.
 _skills_state_file() { printf '%s/audit-state.json' "$(_skills_home)"; }
 _skills_state() { jq -c 'select(type == "object")' "$(_skills_state_file)" 2>/dev/null | sed -n 1p | grep . || printf '{}'; }
 _skills_state_put() { # <jq filter> [jq args...]: the state, changed, written whole
@@ -1146,7 +1147,7 @@ _skills_review() {
     _skills_reads --scan >/dev/null 2>&1 || notes+=("the session logs could not be scanned")
   fi
   if [ "$tick" = 1 ] || [ "$apply" = 1 ]; then
-    notes+=("$(_skills_review_apply "$days" "$tick")")
+    notes+=("$(_skills_lock _skills_review_apply "$days" "$tick")")
   fi
   rows="$(_skills_catalog list "")" || _skills_die "" "cel skills audit: could not read the skills"
   out="$(printf '%s' "$rows" | _skills_py audit --days "$days")" || _skills_die "" "cel skills audit: could not work it out"
@@ -1155,11 +1156,11 @@ _skills_review() {
     [ "$ask" = 0 ] || due=1
     # a timer files it once a calendar month
     if [ "$tick" = 1 ] && [ "$(jq -r '.card.month // ""' <<< "$(_skills_state)")" != "$(date -u +%Y-%m)" ]; then due=1; fi
-    [ "$due" = 0 ] || notes+=("$(_skills_review_ask "$out" "$ws")")
+    [ "$due" = 0 ] || notes+=("$(_skills_lock _skills_review_ask "$out" "$ws")")
   fi
-  card="$(_skills_card_now)"
+  card="$(_skills_card_now | jq -c 'del(.names, .paths)')"
   out="$(jq -c --argjson c "$card" --argjson notes "$(printf '%s\n' "${notes[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
-    '. + {card: (if $c == {} then null else ($c | del(.names, .paths)) end), notes: $notes}' <<< "$out")"
+    '. + {card: (if $c == {} then null else $c end), notes: $notes}' <<< "$out")"
   if [ "$json" = 1 ]; then printf '%s\n' "$out"; return 0; fi
   jq -r '"\(.count) of \(.learned) learned skills not read in \(.days) days. Learned list: ~\(.cost.agent.now) tokens an agent now, ~\(.cost.agent.after) after a clear-out (\(.cost.per_token_chars) characters a token).",
          (.unread[:10][] | "  \(.name)  \(.scope)  last read \(.last_read // "never seen")"),
@@ -1219,7 +1220,7 @@ _skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is
   names="$(jq -c '.names' <<< "$now")"
   at="$(_skills_stamp)"
   if [ "$answer" = "$_SKILLS_CARD_KEEP" ]; then
-    _skills_state_put '.kept = ((.kept // {}) + ($names | map({(.): $at}) | add // {})) | .card.state = "kept" | .card.done_at = $at | .card.applied = true' --argjson names "$names" --arg at "$at"
+    _skills_state_put 'reduce .card.names[] as $name (. ; .kept[$name] = $at) | .card.state = "kept" | .card.done_at = $at | .card.applied = true' --arg at "$at" || { printf 'could not record the keep answer'; return 1; }
     printf 'kept %s skills; they are not asked about for %s days' "$(jq 'length' <<< "$names")" "$1"
     return 0
   fi
@@ -1241,19 +1242,29 @@ _skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is
     | jq -c -s --arg filed "$(jq -r .filed_at <<< "$now")" '.[0] as $paths | .[1][]
       | select(.path as $p | any($paths[]; . == $p)) | select(.kind == "learned" or .kind == "workspace") | select(.scope != "off")
       | select((.last_read // "") <= $filed)')
+  local total; total="$(jq '.moved // 0' <<< "$now")"
   if [ "${#keep[@]}" -eq 0 ]; then
-    _skills_state_put '.card.state = "moved" | .card.moved = 0 | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg at "$at"
-    printf 'none of the skills on the card was left to move'; return 0
+    _skills_state_put '.card.state = "moved" | .card.moved //= 0 | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg at "$at"
+    printf 'moved %s in all; none of the skills on the card was left to move' "$total"; return 0
   fi
   # the rows ride in a shell variable, never the environment or an argument: a list of 1,600 is past what a process may be handed
-  if moved="$( _SKILLS_MOVE="$(printf '%s\n' "${keep[@]}")"; _SKILLS_JSON=0; _skills_lock _skills_move_locked 2>&1 )"; then
+  # Already under _skills_lock. Count receipts separately from error text.
+  if moved="$(
+    _SKILLS_MOVE="$(printf '%s\n' "${keep[@]}")"
+    _SKILLS_JSON=0
+    _skills_done() { printf 'skill moved\n'; }
+    _skills_move_locked 2>&1
+  )"; then
     _skills_audit "audit-clear" "${#keep[@]} skills" >/dev/null 2>&1 || true
-    _skills_state_put '.card.state = "moved" | .card.moved = ($n | tonumber) | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg n "${#keep[@]}" --arg at "$at"
-    printf 'moved %s skill%s to trash on the owner'"'"'s answer; each is restorable for 30 days' "${#keep[@]}" "$([ "${#keep[@]}" = 1 ] || printf s)"
+    total=$((total + ${#keep[@]}))
+    _skills_state_put '.card.state = "moved" | .card.moved = ($n | tonumber) | .card.done_at = $at | .card.applied = true | del(.card.reason, .card.reason_at)' --arg n "$total" --arg at "$at"
+    printf 'moved %s skill%s to trash on the owner'"'"'s answer; each is restorable for 30 days' "$total" "$([ "$total" = 1 ] || printf s)"
   else
-    why="$(printf '%s' "$moved" | tail -n 1)"
-    _skills_card_waits "$why"
-    printf 'could not move them, nothing was moved: %s' "$why"
+    local done_count
+    done_count="$(grep -cx 'skill moved' <<< "$moved" || :)"
+    why="moved $((total + done_count)) to trash in all; $((${#keep[@]} - done_count)) not moved: $(tail -n 1 <<< "$moved")"
+    _skills_state_put '.card.moved = $total | .card.reason = $r | .card.reason_at = $at' --argjson total "$((total + done_count))" --arg r "$why" --arg at "$at"
+    printf '%s' "$why"
   fi
 }
 

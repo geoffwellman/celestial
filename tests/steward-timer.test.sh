@@ -274,6 +274,20 @@ test_upgrade_writes_gc_units_beside_a_tick_that_has_none() {
 # doctor reads gc's timer as it reads the tick's: a last run three intervals
 # old is a failure carrying the repair; a recent one is fine; none installed
 # says nothing.
+test_doctor_labels_health() {
+  _st_setup
+  local state out rc
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  export CEL_STEWARD_NOW="$(date -ud '2026-10-03 09:00:00' +%s)"
+  for state in missing failed dead waiting; do
+    if [ "$state" != missing ]; then steward_labels_timer_unit 300 > "$CEL_SYSTEMD_DIR/cel-steward-labels.timer"; fi
+    printf 'SubState=%s\nLastTriggerUSec=Sat 2026-10-03 08:%s:00 UTC\nNextElapseUSecMonotonic=1h\n' "$state" "$([ "$state" = waiting ] && echo 40 || echo 59)" > "$ST_SHOW"
+    rc=0; out="$(TZ=UTC steward_timer_health labels)" || rc=$?
+    assert_eq "$rc" 1 && assert_contains "$out" 'restart cel-steward-labels.timer' || { _st_teardown; return 1; }
+  done
+  _st_teardown
+}
+
 test_doctor_judges_gc_timer_by_its_last_run() {
   _st_setup
   local out rc=0
@@ -319,7 +333,7 @@ test_install_writes_labels_timer_units_beside_the_tick_and_remove_takes_them() {
 # A TICK'S UNITS AND GC'S, CURRENT, GET THE LABELS' TIMER FROM `cel update`
 # (doctor runs this): written at the labels interval, the manager reloaded,
 # the timer enabled and restarted; run again, nothing is written. A labels
-# timer at another interval is brought back to it.
+# timer keeps its installed interval.
 test_upgrade_writes_labels_timer_units_beside_a_tick_that_has_none() {
   _st_setup
   local d="$CEL_SYSTEMD_DIR" out
@@ -337,8 +351,9 @@ test_upgrade_writes_labels_timer_units_beside_a_tick_that_has_none() {
   assert_eq "$(steward_timer_upgrade)" "" || { _st_teardown; return 1; }
   assert_eq "$(cat "$ST_LOG")" "" || { _st_teardown; return 1; }
   steward_labels_timer_unit 900 > "$d/cel-steward-labels.timer"
-  assert_contains "$(steward_timer_upgrade)" "rewrote $d/cel-steward-labels.service" || { _st_teardown; return 1; }
-  assert_eq "$(steward_labels_timer_secs "$d/cel-steward-labels.timer")" 3600 || { _st_teardown; return 1; }
+  assert_eq "$(CEL_STEWARD_CHECKPOINT_LABELS_SECS=120 steward_timer_upgrade)" "" || { _st_teardown; return 1; }
+  assert_eq "$(steward_timer_upgrade)" "" || { _st_teardown; return 1; }
+  assert_eq "$(steward_labels_timer_secs "$d/cel-steward-labels.timer")" 900 || { _st_teardown; return 1; }
   _st_teardown
 }
 

@@ -43,8 +43,8 @@ function ownedFile(filename, limit = MAX_NATIVE, privateMode = false) {
     return { bytes, hash: sha(bytes), size: bytes.length, dev: before.dev, ino: before.ino };
   } finally { fs.closeSync(fd); }
 }
-function jsonFile(filename, privateMode = false) {
-  const evidence = ownedFile(filename, MAX_NATIVE, privateMode);
+function jsonFile(filename, privateMode = false, limit = MAX_NATIVE) {
+  const evidence = ownedFile(filename, limit, privateMode);
   return { ...evidence, value: JSON.parse(evidence.bytes.toString('utf8')) };
 }
 function command(bin, args, { json = true, cwd, env } = {}) {
@@ -1353,10 +1353,30 @@ function safeDirectory(state, { maxPackets = MAX_PACKETS } = {}) {
 // was read (a rewrite inside the clock's granularity would leave the stamp alone). Anything
 // else - no entry, another stamp, a young file, an index that is missing, unreadable, from
 // another version or state, or not ours - is read in full, as before. A dry run reads the index
-// and writes nothing. The index is a cache: deleting it costs one full read.
+// and writes nothing. The guard protects the entire retirements folder against agent writes:
+// a stamp detects a changed packet, not someone editing the index itself.
+// The index is a cache: deleting it costs one full read.
 const INDEX_NAME = '.cite-index';
 const INDEX_VERSION = 1;
 const INDEX_LIMIT = 256 * 1024 * 1024;
+const warnedIndexes = new Set();
+function warnOversize(directory) {
+  if (warnedIndexes.has(directory)) return;
+  warnedIndexes.add(directory);
+  console.warn(`${path.join(directory, INDEX_NAME)} exceeds ${INDEX_LIMIT / 1024 / 1024} MiB. Checks may need to read the original packets again.`);
+}
+function cleanIndexTemps(directory) {
+  for (const name of fs.readdirSync(directory)) {
+    const match = /^\.cite-index\.([1-9]\d*)\.tmp$/.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    // Saves are synchronous. Our own name is left over from an earlier process.
+    if (pid !== process.pid) {
+      try { process.kill(pid, 0); continue; } catch (e) { if (e.code !== 'ESRCH') continue; }
+    }
+    try { fs.unlinkSync(path.join(directory, name)); } catch { /* already gone or not ours */ }
+  }
+}
 const racyFromEnv = () => { const v = process.env.CEL_RETIRE_RACY_MS; return v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 2000; };
 const stampOf = st => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.mode}:${st.uid}`;
 // Whether the file is one ownedFile would read at all: a regular file of ours, private, not too big.
@@ -1366,7 +1386,9 @@ class CiteIndex {
     this.directory = directory; this.state = state; this.readOnly = readOnly; this.racyMs = racyMs;
     this.entries = new Map(); this.touched = new Set(); this.dirty = false;
     try {
-      const file = jsonFile(path.join(directory, INDEX_NAME), true);
+      const target = path.join(directory, INDEX_NAME);
+      if (fs.lstatSync(target).size > INDEX_LIMIT) warnOversize(directory);
+      const file = jsonFile(target, true, INDEX_LIMIT);
       const v = file.value;
       if (object(v) && v.version === INDEX_VERSION && v.state === state && object(v.entries)) {
         for (const [k, e] of Object.entries(v.entries)) if (object(e) && typeof e.stamp === 'string' && Number.isFinite(e.seen)) this.entries.set(k, e);
@@ -1391,14 +1413,31 @@ class CiteIndex {
   drop(key) { if (this.entries.delete(key)) this.dirty = true; }
   save({ prune = false } = {}) {
     if (prune) for (const key of [...this.entries.keys()]) if (!this.touched.has(key)) this.drop(key);
-    if (this.readOnly || !this.dirty) return;
+    if (this.readOnly) return;
+    try { cleanIndexTemps(this.directory); } catch { /* best effort */ }
+    if (!this.dirty) return;
     const target = path.join(this.directory, INDEX_NAME), temporary = `${target}.${process.pid}.tmp`;
+    let created = false;
     try {
+      // Never publish a cache too large for the next reader. Missing entries are safe misses.
+      const entries = Object.fromEntries(this.entries);
+      let body = JSON.stringify({ version: INDEX_VERSION, state: this.state, entries });
+      if (Buffer.byteLength(body) > INDEX_LIMIT) {
+        warnOversize(this.directory);
+        let excess = Buffer.byteLength(body) - INDEX_LIMIT;
+        for (const key of Object.keys(entries)) {
+          excess -= Buffer.byteLength(JSON.stringify({ [key]: entries[key] })) - 2;
+          delete entries[key];
+          if (excess <= 0) break;
+        }
+        body = JSON.stringify({ version: INDEX_VERSION, state: this.state, entries });
+      }
       const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-      try { fs.writeFileSync(fd, JSON.stringify({ version: INDEX_VERSION, state: this.state, entries: Object.fromEntries(this.entries) })); } finally { fs.closeSync(fd); }
+      created = true;
+      try { fs.writeFileSync(fd, body); } finally { fs.closeSync(fd); }
       fs.renameSync(temporary, target);
       this.dirty = false;
-    } catch { try { fs.unlinkSync(temporary); } catch { /* nothing was made */ } } // a cache that cannot be written is only slower
+    } catch { if (created) try { fs.unlinkSync(temporary); } catch { /* best effort */ } }
   }
 }
 // What a lookup needs of one packet file, from the index when it can vouch for the file, else

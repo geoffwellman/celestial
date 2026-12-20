@@ -1144,6 +1144,33 @@ function counting(fn) {
   fs.readFileSync = (...args) => { const out = real(...args); seen.files++; seen.bytes += out.length; return out; };
   try { return { result: fn(), ...seen }; } finally { fs.readFileSync = real; }
 }
+test('a save clears abandoned index writes even after pid reuse', () => {
+  const f = bigPacketFolder(2, 1);
+  try {
+    const file = path.join(f.directory, '.cite-index');
+    const stale = [`${file}.${process.pid}.tmp`, `${file}.99999999.tmp`];
+    for (const name of stale) fs.writeFileSync(name, 'unfinished');
+    lookupScan(f.state, false, { racyMs: 0 });
+    assert.ok(Object.keys(JSON.parse(fs.readFileSync(file)).entries).length);
+    for (const name of stale) assert.ok(!fs.existsSync(name));
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('an oversized index warns once and does not hide packet citations', () => {
+  const f = bigPacketFolder(2, 1);
+  const warn = console.warn, messages = [];
+  try {
+    const file = path.join(f.directory, '.cite-index');
+    fs.writeFileSync(file, '', { mode: 0o600 });
+    fs.truncateSync(file, 256 * 1024 * 1024 + 1);
+    console.warn = message => messages.push(message);
+    for (const dry of [true, false]) assert.equal(lookupScan(f.state, dry).cited.size, 2);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /cite-index.*256 MiB/);
+    assert.ok(fs.statSync(file).size < 1024 * 1024);
+  } finally { console.warn = warn; fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
 const folderBytes = directory => fs.readdirSync(directory).filter(n => n.endsWith('.json')).reduce((t, n) => t + fs.statSync(path.join(directory, n)).size, 0);
 
 test('a lookup with nothing changed reads no packet again, however big the packets are', () => {
