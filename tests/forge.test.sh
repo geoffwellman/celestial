@@ -228,6 +228,16 @@ test_forge_pr_view_normalises_recorded_gh_output() {
   rm -rf "$T"
 }
 
+test_github_pr_list_unmerged_searches_by_closure_not_update() {
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  local out
+  jq '.[0:1] | .[0] += {state:"CLOSED", closedAt:"2026-11-02T00:00:00Z", mergedAt:null}' "$FX/pr-list.json" > "$T/pr-list.json"
+  out="$(cd "$T" && FX="$T" cmd_pr list widget unmerged --since 2026-11-01 --limit 1 --json)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" 'pr list --repo acme/widget --state closed --search is:unmerged closed:>=2026-11-01 --limit 1 --json' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'map([.number,.state,.closed_at])' <<<"$out")" '[[12,"closed","2026-11-02T00:00:00Z"]]' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_forge_pr_list_passes_filters_and_normalises_each_pr() {
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
   local out; out="$(forge_pr_list "$T" widget open --author @me --limit 50)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
@@ -616,7 +626,10 @@ test_forgejo_pr_list_reads_every_page_and_filters_like_github() {
   _pl() { forge_pr_list "$T" widget "$@" | jq -r 'map("\(.number):\(.state):\(.mergeable):\(.draft):\(.author)") | join(" ")'; }
   assert_eq "$(_pl open)" "31:open:clean:false:geoff 30:open:unknown:true:geoff 29:open:behind:false:helper-bot" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl merged)" "27:merged:unknown:false:geoff" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_pl unmerged --limit 1)" "26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
+  # The stub serves three per page. Counting all closed PRs would stop before #26 on page two.
+  jq '[.[0] + {number:29}, .[0] + {number:28}, .[0]]' "$FJX/pulls-page2.json" > "$T/pulls-page1.json"
+  jq '.[1:]' "$FJX/pulls-page2.json" > "$T/pulls-page2.json"
+  assert_eq "$(FJX="$T" _pl unmerged --limit 1)" "26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl closed)" "27:merged:unknown:false:geoff 26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
   assert_eq "$(_pl all | wc -w)" 5 || { rm -rf "$T"; return 1; }
