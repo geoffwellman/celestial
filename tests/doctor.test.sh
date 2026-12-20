@@ -28,10 +28,15 @@ test_doctor_compares_runtime_versions_with_the_manifest() {
     printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" 0.0.1)" > "$T/$a"
     chmod +x "$T/$a"
     out="$(doctor_agent_bin_line "$a" 2>&1)"
-    assert_contains "$out" "$a (0.0.1)" && assert_contains "$out" "agents.yaml specifies $pin" && assert_contains "$out" "$fix" || return 1
+    { assert_contains "$out" "$a (0.0.1)" && assert_contains "$out" "older than agents.yaml's $pin" && assert_contains "$out" "$fix"; } \
+      || { _doctor_teardown; return 1; }
     printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" "$pin")" > "$T/$a"
     out="$(doctor_agent_bin_line "$a" 2>&1)"
-    [[ "$out" == *"$pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; return 1; }
+    [[ "$out" == *"$pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; _doctor_teardown; return 1; }
+    # cel update goes past the pin: named, never offered a downgrade
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" 999.0.0)" > "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    [[ "$out" == *"999.0.0"*"newer than agents.yaml's $pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; _doctor_teardown; return 1; }
   done
   _doctor_teardown
 }
