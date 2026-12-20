@@ -2026,7 +2026,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       serveList('list'), serveList('preview', '--list'), serveList('adopt'),
     ].map((read) => read.catch(() => null)));
     const serverItems = [
-      ...(served || []).map((x) => {
+      ...(served || []).filter((x) => typeof x?.name === 'string' && x.name.trim()).map((x) => {
         const pr = previews?.find((p) => p.name === x.name);
         const workspace = wss.find((w) => w.name === x.workspace);
         const product = x.product || workspace?.products.find((p) => x.owner === `${p.name}-orch` || x.owner === `${p.name}-lead`)?.name || pr?.repo;
@@ -2466,7 +2466,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const lists = await Promise.all([serveList('list'), serveList('preview', '--list')]).catch(() => null);
       if (!lists) return [502, 'Could not check the running servers.'];
       const row = lists[0].find((s) => s.name === target);
-      if (!row || row.started_at !== args.started_at) return [400, 'This server changed. Check the list again.'];
+      if (!row) return [400, 'Not a registered server.'];
+      if (row.started_at !== args.started_at || (row.permanent === true && args.permanent !== true)) return [400, 'This server changed. Check the list again.'];
       const pr = lists[1].find((p) => p.name === target);
       const argv = pr ? ['serve', 'preview', `${pr.repo}#${pr.pr}`, '--stop', ...(pr.qa ? ['--qa', pr.qa] : [])] : ['serve', 'stop', target];
       if (await cel(argv) === null) return [502, 'Could not stop this server.'];

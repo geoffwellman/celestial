@@ -25,10 +25,11 @@ function Stop({ server }: { server: Service }) {
   const [state, setState] = useState<"ready" | "stopping" | "stopped">("ready")
   const [error, setError] = useState("")
   async function stop() {
+    if (server.permanent && !window.confirm(`Stop permanent server ${server.name}? It will no longer be available.`)) return
     setState("stopping")
     setError("")
     try {
-      const result = await sendControl("/api/v2/act", JSON.stringify({ action: "serve.stop", target: server.name, args: { started_at: server.started_at } }))
+      const result = await sendControl("/api/v2/act", JSON.stringify({ action: "serve.stop", target: server.name, args: { started_at: server.started_at, permanent: server.permanent } }))
       if (result.ok) return setState("stopped")
       setError(result.text || "Could not stop this server.")
     } catch {
@@ -37,7 +38,7 @@ function Stop({ server }: { server: Service }) {
     setState("ready")
   }
   return <>
-    <Button disabled={state !== "ready"} onClick={stop} aria-label={`Stop ${server.name}`}>
+    <Button data-agent-confirm={`Stops ${server.permanent ? "permanent server" : "server"} ${server.name}`} disabled={state !== "ready"} onClick={stop} aria-label={`Stop ${server.name}`}>
       {state === "ready" ? "Stop" : state === "stopping" ? "Stopping…" : "Stopped"}
     </Button>
     {error && <p role="alert">{error}</p>}
@@ -63,8 +64,8 @@ export function Services() {
           <thead><tr><th>Name</th><th>State</th><th>Running for</th><th>Memory</th></tr></thead>
           <tbody>{services.map((s) => <tr key={`${s.ws}/${s.name}`}>
             <th scope="row">{s.name}{s.ws !== "box" && ` · ${s.ws}`}</th><td>{s.state}</td>
-            <td>{s.age_seconds == null ? "Unknown" : age(s.age_seconds)}</td>
-            <td>{s.memory_mb == null ? "Unknown" : `${s.memory_mb} MB`}</td>
+            <td>{s.age_seconds == null ? <span title="Service did not report uptime">—</span> : age(s.age_seconds)}</td>
+            <td>{s.memory_mb == null ? <span title="Service did not report memory usage">—</span> : `${s.memory_mb} MB`}</td>
           </tr>)}</tbody>
         </table>
       </div>
