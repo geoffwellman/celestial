@@ -289,6 +289,26 @@ _launch_in() { # <id>
   _cel sandbox put "$1" "$T/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null
 }
 
+test_sandbox_life_mail_resumes_a_saved_idle_stop_after_rex_restore_skips_it() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"
+  jq -n --arg id "$id" '{name:"w1",sandbox:$id}' > "$T/rex.json"
+  (
+    source "$CEL_ROOT/lib/run.sh"
+    assert_eq "$(_rex_sandbox_row "$id" | jq -r .idle_stop)" idle &&
+      assert_contains "$(_rex_sandbox_hold "$T/rex.json")" 'is stopped'
+  ) || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake after restore' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' life.resume.by)\" = mail ]" || { _lc_down; return 1; }
+  _lc_down
+}
+
 test_sandbox_life_mail_to_a_stopped_agent_sandbox_resumes_and_relaunches_it_and_times_it() {
   _lc || return 1
   local id

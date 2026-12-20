@@ -160,6 +160,20 @@ _REX_SCOPE_JQ='((.rex_scope // "session") as $s
   | if $s == "window" then (.rex_window | type == "string" and length > 0) and (.rex_host | type == "string" and length > 0)
     else $s == "session" end)'
 
+# A standing Rex window stays live when cel stops an idle lane. Only the
+# lane's own receipt can vouch for that stop and the save that preceded it.
+_rex_sandbox_row() {
+  local sid="$1" dir="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/receipts"
+  [[ "$sid" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  jq -ce --arg id "$sid" 'select(.id == $id and .purpose == "agent")
+    | {id, state, agent, session, idle_stop:
+        (if .state == "stopped" and .life.stopped_by == "host" and ((.note // "") | startswith("stopped while idle")) then
+           if .life.saved.complete == true then "idle"
+           elif .life.saved == null then "stopped without a save"
+           else "stopped with an incomplete save" end
+         else null end)}' "$dir/$sid.json" 2>/dev/null
+}
+
 rex_agent_list() { # same roster shape as Herdr; unknown observation never means idle
   local f rows='[]' row status
   for f in "$(_rex_state)"/*.json; do
@@ -180,21 +194,20 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   # - stopped, no receipt, one that cannot be read - shows as unknown, never as
   # the launch's working. One unreadable receipt never empties the roster.
   if jq -e 'any(.[]; (.sandbox // "") != "")' <<<"$rows" >/dev/null; then
-    local sbdir sboxes='[]' sid one
-    sbdir="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/receipts"
+    local sboxes='[]' sid one
     while IFS= read -r sid; do
-      [[ "$sid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
-      one="$(jq -c 'select(type == "object") | {id, state, purpose, agent, session}' "$sbdir/$sid.json" 2>/dev/null)" || continue
+      one="$(_rex_sandbox_row "$sid")" || continue
       [ -n "$one" ] && sboxes="$(jq -c --argjson o "$one" '. + [$o]' <<<"$sboxes")"
     done < <(jq -r '[.[].sandbox // empty | strings] | unique | .[]' <<<"$rows")
     # Only the agent's own sandbox, alive (running or stopped: the test run.sh's
     # mail-path check makes), speaks for its row; a destroyed one, or another
     # agent's, leaves the row as Rex has it.
     rows="$(jq -c --argjson s "$sboxes" 'map(. as $row
-      | ([$s[] | select(.id == $row.sandbox and .purpose == "agent" and .agent == $row.name
+      | ([$s[] | select(.id == $row.sandbox and .agent == $row.name
           and (.state == "running" or .state == "stopped"))][0]) as $own
       | (if $own.state == "running" then $own.session else null end) as $t
       | if $own == null then $row
+        elif $own.idle_stop == "idle" then $row + {agent_status:"idle"}
         else $row + {agent_status: ($t.agent_status // "unknown")}
           + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.ts // 0)}} else {} end)
         end)' <<<"$rows")" || return 1
@@ -1028,8 +1041,20 @@ _rex_sweep_note() { # <workspace> <product> <session>
   mkdir -p "$(_rex_state)" && printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$(_rex_state)/.sweep-closed"
 }
 rex_sweep_notice_tick() {
-  local f taken
+  local f taken marker stamp name now
   f="$(_rex_state)/.sweep-closed"
+  # Never expire a launch on age alone. Remember the file generation, so a
+  # later failed attempt for the same agent can be reported in its own right.
+  now="$(date +%s)"
+  for marker in "${f%/*}"/*.pending; do
+    [ -f "$marker" ] || continue
+    stamp="$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" || continue
+    (( now - ${stamp%%:*} > 3600 )) || continue
+    [ "$(cat -- "$marker.warned" 2>/dev/null || :)" != "$stamp" ] || continue
+    printf '%s\n' "$stamp" > "$marker.warned" || continue
+    name="${marker##*/}"; name="${name%.json.pending}"
+    printf 'pending\tRex has kept empty sessions for over an hour waiting for %s. Check rex ls. If the launch failed, remove %s and launch %s again.\n' "$name" "$marker" "$name"
+  done
   [ -s "$f" ] || return 0
   taken="$f.taken.$$"
   mv -f -- "$f" "$taken" 2>/dev/null || return 0
@@ -2990,16 +3015,22 @@ rex_upgrade_candidate() {
 # product session: a server stop would end them, and nothing would bring them
 # back). rc 1 when a receipt is unreadable, 2 when the server's session list is.
 _rex_upgrade_plan() {
-  local f name status veto managed='' j
+  local f name status veto managed='' j sid stop
   _REX_PLAN=""; _REX_BUSY=""; _REX_HELD=""; _REX_REVIEWERS=""; _REX_FOREIGN=""
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
     _rex_receipt_valid "$f" || return 1
     _rex_live "$f" || continue
     name="$(basename "$f" .json)"
-    status="$(jq -r '.agent_status // "unknown"' "$f")"
+    sid="$(jq -r '.sandbox // empty' "$f")"; stop=''
+    if [ -n "$sid" ]; then
+      stop="$(_rex_sandbox_row "$sid" | jq -r --arg n "$name" 'select(.agent == $n) | .idle_stop // empty')" || stop=''
+    fi
+    # Keep it in the snapshot for restored-shell cleanup. Restore still checks
+    # the normal veto: only mail or an attach may wake a stopped sandbox.
+    if [ -n "$stop" ]; then status="$stop"; veto=''
+    else status="$(jq -r '.agent_status // "unknown"' "$f")"; veto="$(_rex_resume_veto "$f")"; fi
     [ "$status" = idle ] || _REX_BUSY+="${_REX_BUSY:+, }$name ($status)"
-    veto="$(_rex_resume_veto "$f")"
     if [ -n "$veto" ] && [ "$(jq -r '.role // ""' "$f")" = reviewer ]; then
       _REX_REVIEWERS+="${_REX_REVIEWERS:+, }$name (would be lost; retires when its PR merges)"
     elif [ -n "$veto" ]; then

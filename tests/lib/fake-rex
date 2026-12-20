@@ -123,7 +123,7 @@ case "${1:-} ${2:-}" in
   "window ls")
     s="$(opt -s "$@")"
     have_session "$s" || { echo "Error: session target \"$s\" not found" >&2; exit 3; }
-    jq -c --arg s "$s" '.sessions[] | select(.session_id == $s) | {session_id, label, windows}' "$st" ;;
+    jq -c --arg s "$s" '.sessions[] | select(.session_id == $s) | {session_id, label: .label, windows}' "$st" ;;
   "window close")
     s="$(opt -s "$@")"; w="${*: -1}"
     win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
@@ -157,7 +157,7 @@ case "${1:-} ${2:-}" in
     jq -c --arg s "$3" '.sessions[] | select(.session_id == $s) | . + {revision: 1, clients: []}
       | if (.windows | length) == 0 then del(.windows) else . end' "$st" ;;
   "ls "*|"ls")
-    jq -c '{sessions: [.sessions[] | {session_id, label}]}' "$st" ;;
+    jq -c '{sessions: [.sessions[] | {session_id, label: .label}]}' "$st" ;;
   "kill "*)
     have_session "$2" || { echo "Error: session target \"$2\" not found" >&2; exit 3; }
     [ ! -e "$d/fail.kill" ] || [ "$(jq -r --arg s "$2" '.sessions[] | select(.session_id == $s) | .label' "$st")" != "$(cat "$d/fail.kill")" ] \

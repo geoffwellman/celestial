@@ -442,6 +442,25 @@ test_rex_core_keeps_a_session_of_its_own() {
   _sg_down
 }
 
+# Windows alone cannot tell us whether the restart left a second terminal.
+test_rex_solo_restart_keeps_exactly_the_live_blocks_in_one_product_session() {
+  _sg_setup
+  _sg_host
+  _sg_host widget-rex
+  local host old peer
+  host="$(_sg_field widget-orch .rex_session)"
+  old="$(_sg_field widget-orch .pane_id)"
+  peer="$(_sg_field widget-rex .rex_block)"
+  _REX_REPLACE="$old" _sg_host || { _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" && _rex_live "$CEL_REX_STATE/widget-rex.json" &&
+    jq -e --arg host "$host" --arg old "${old##*/}" --arg peer "$peer" --arg new "$(_sg_field widget-orch .rex_block)" '
+      $new != $old and (.sessions | length == 1) and (.sessions[0] |
+        .session_id == $host and (.windows | length == 2) and
+        ([.windows[].layers[].blocks[].block_id] | sort) == ([$new,$peer] | sort))' \
+      "$FAKE_REX_DIR/state.json" >/dev/null || { jq . "$FAKE_REX_DIR/state.json"; _sg_down; return 1; }
+  _sg_down
+}
+
 # a2: restarting one product agent in place, and retiring another, touch only
 # their own windows: the others keep their processes, their windows and the session.
 test_rex_restart_and_retire_of_one_product_agent_leave_the_others_running() {
@@ -674,6 +693,24 @@ test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
   assert_eq "$(_sg_field widget-orch '[.rex_scope, .product] | @tsv')" "$(printf 'window\twidget')" || { _sg_down; return 1; }
   assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
   assert_eq "$(_sg_sessions)" 1 || { echo 'a second session was opened'; _sg_down; return 1; }
+  _sg_down
+}
+
+test_steward_names_stale_pending_once_and_sweeps_when_cleared() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local marker="$CEL_REX_STATE/widget-lead.json.pending" note
+  "$CEL_REX_BIN" block close -s "$(_sg_field widget-orch .rex_session)" -w "$(_sg_field widget-orch .rex_window)" "$(_sg_field widget-orch .rex_block)" >/dev/null || { _sg_down; return 1; }
+  touch "$marker"
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(rex_sweep_notice_tick)" '' || { _sg_down; return 1; }
+  touch -d '61 minutes ago' "$marker"
+  note="$(rex_sweep_notice_tick)"
+  [[ "$note" == *"remove $marker"*'launch widget-lead again'* ]] || { echo "missing stale launch warning: $note"; _sg_down; return 1; }
+  assert_eq "$(rex_sweep_notice_tick)" '' && assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  rm "$marker"
+  rex_generation_tick >/dev/null 2>&1
+  assert_eq "$(_sg_sessions)" 0 || { _sg_down; return 1; }
   _sg_down
 }
 
