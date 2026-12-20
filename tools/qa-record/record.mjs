@@ -18,6 +18,7 @@
 // process ignores TERM.)
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { findChrome, launchChrome, cdpConnect, sleep } from './chrome.mjs';
 
@@ -57,10 +58,6 @@ const cleanup = () => {
   return stopping;
 };
 
-for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
-  process.on(sig, () => { cleanup().finally(() => process.exit(code)); });
-}
-
 const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
   const child = execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
     if (live.child === child) live.child = null;
@@ -70,9 +67,18 @@ const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
   live.child = child;
 });
 
+// The document can be complete well before React's first feeds. Only apply
+// Celestial's placeholder vocabulary to our dashboard, not other previews.
+// innerText excludes hidden tabs. Never copy page contents into the PR error.
+const dashboardPending = () => {
+  if (!document.querySelector('meta[name="cel-build"]')) return false;
+  const text = document.body?.innerText.trim();
+  return !text || /(?:^|\s)(?:Reading\s|Still reading\s|Away mode:\s*unknown\b|\?(?=\s|$))/.test(text);
+};
+
 // Open a URL and wait for it to finish loading. A document that answered with an error status, or nothing, is the
 // page's failure, not the browser's.
-const open = async (cdp, state, url, name, side) => {
+export const open = async (cdp, state, url, name, side) => {
   state.status = undefined;
   const nav = await cdp.send('Page.navigate', { url });
   if (nav.errorText) throw new Stop('load', `the ${side} page ${name} did not load (${nav.errorText})`);
@@ -87,6 +93,15 @@ const open = async (cdp, state, url, name, side) => {
     throw new Stop('load', `the ${side} page ${name} answered HTTP ${state.status ?? 'with no document'}`);
   }
   await sleep(SETTLE_MS);
+  const expression = `(${dashboardPending.toString()})()`;
+  for (;;) {
+    const probe = await cdp.send('Runtime.evaluate', { expression, returnByValue: true });
+    if (probe.result?.value === false) break;
+    if (Date.now() - t0 >= LOAD_MS) {
+      throw new Stop('load', `the ${side} page ${name} did not finish loading in ${LOAD_MS / 1000} s (dashboard data still pending)`);
+    }
+    await sleep(200);
+  }
   const drawn = await cdp.send('Runtime.evaluate', {
     expression: `(() => { const b = document.body; return !!b && (b.innerText.trim().length > 0 || b.querySelector('canvas,img,svg,video') !== null); })()`,
     returnByValue: true,
@@ -197,7 +212,12 @@ const main = async () => {
   }
 };
 
-main().catch((e) => {
-  console.log(JSON.stringify({ ok: false, stage: e.stage || 'capture', why: String(e.message || e).split('\n')[0] }));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+    process.on(sig, () => { cleanup().finally(() => process.exit(code)); });
+  }
+  main().catch((e) => {
+    console.log(JSON.stringify({ ok: false, stage: e.stage || 'capture', why: String(e.message || e).split('\n')[0] }));
+    process.exitCode = 1;
+  });
+}
