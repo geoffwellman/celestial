@@ -84,7 +84,9 @@ const lost: Why = (e) => `The connection to the voice dropped and could not be r
 
 function createSession(publish: (view: View) => void) {
   let view = IDLE
-  let grant: Grant | null = null
+  // The workspace selector can change mid-talk. Keep the original target
+  // with its grant for every poll, action and page-exit handoff.
+  let grant: (Grant & { ws: string }) | null = null
   let live: LiveSession | null = null
   let mic: Mic | null = null
   let player: Player | null = null
@@ -134,7 +136,7 @@ function createSession(publish: (view: View) => void) {
     if (!g || view.phase === "ending") return
     stop()
     set({ phase: "ending" })
-    const r = await post<Ended>("end", { session: g.session, transcript: view.lines, close })
+    const r = await post<Ended>("end", { ws: g.ws, session: g.session, transcript: view.lines, close })
     // the page left while this was on its way: its own end went with it
     if (grant !== g) return
     grant = null
@@ -162,7 +164,7 @@ function createSession(publish: (view: View) => void) {
     const g = grant
     const all = view.lines
     const transcript = all.slice(-TAIL_LINES).map((l) => ({ who: l.who, text: l.text.slice(-TAIL_CHARS) }))
-    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls, transcript, heard: all.length }) : null
+    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { ws: g.ws, session: g.session, calls, transcript, heard: all.length }) : null
     if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
     set({ drafts: r.value.drafts })
     // THE VOICE SHOWS A SCREEN: show_screen's answer names the screen and the
@@ -188,8 +190,8 @@ function createSession(publish: (view: View) => void) {
   const listen = async () => {
     const g = grant
     // nothing comes back before something was handed off
-    if (!g || !view.talk || !view.drafts.some((d) => d.sent)) return
-    const t = await readTalk(view.talk.ws, g.session)
+    if (!g || !view.drafts.some((d) => d.sent)) return
+    const t = await readTalk(g.ws, g.session)
     if (!t || grant !== g) return
     if (t.news.map((n) => n.key).join() !== view.news.map((n) => n.key).join()) set({ news: t.news })
     if (view.phase !== "live" || !live) return
@@ -211,7 +213,7 @@ function createSession(publish: (view: View) => void) {
       again = setTimeout(() => void resume(), RESUME_RETRY_MS)
       return
     }
-    const r = await post<Resumed>("resume", { session: g.session, handle })
+    const r = await post<Resumed>("resume", { ws: g.ws, session: g.session, handle })
     if (grant !== g || view.phase !== "reconnecting") return
     if (r.ok) open({ ...g, connect: r.value.connect })
     // no answer, or the server could not reach the voice: the network may be on its way back
@@ -312,7 +314,7 @@ function createSession(publish: (view: View) => void) {
     const r = await post<Grant>("grant", { ws: target.ws, product: target.product, to: target.to, ...(target.provider ? { provider: target.provider } : {}), ...hints })
     if (mine !== run) {
       // ended while the server was granting it: that talk is ended there too
-      if (r.ok) void post("end", { session: r.value.session, transcript: [], close: null })
+      if (r.ok) void post("end", { ws: target.ws, session: r.value.session, transcript: [], close: null })
       return
     }
     if (!r.ok) {
@@ -320,7 +322,7 @@ function createSession(publish: (view: View) => void) {
       set({ phase: "idle", said: r.line, unread: true, settled: view.settled + 1 })
       return
     }
-    const g = r.value
+    const g = { ...r.value, ws: target.ws }
     grant = g
     endsAt = Date.now() + g.minutes * 60000
     if (g.test) set({ said: TEST })
@@ -329,7 +331,7 @@ function createSession(publish: (view: View) => void) {
     timer = setTimeout(() => void finish(null, timeUp(g.minutes)), g.minutes * 60000)
     // the page is still here, with what it has heard: a talk whose page dies
     // without a word still reaches the agent it was with (the server's sweep)
-    beat = setInterval(() => void post("alive", { session: g.session, transcript: view.lines }), ALIVE_MS)
+    beat = setInterval(() => void post("alive", { ws: g.ws, session: g.session, transcript: view.lines }), ALIVE_MS)
     watch = setInterval(() => void listen(), NEWS_MS)
   }
 
@@ -353,7 +355,7 @@ function createSession(publish: (view: View) => void) {
     run++
     stop()
     if (g) {
-      const whole = { session: g.session, transcript: view.lines, close: null }
+      const whole = { ws: g.ws, session: g.session, transcript: view.lines, close: null }
       const fits = new TextEncoder().encode(JSON.stringify(whole)).length <= KEEPALIVE_MAX
       void post("end", fits ? whole : { ...whole, transcript: [] }, true)
     }

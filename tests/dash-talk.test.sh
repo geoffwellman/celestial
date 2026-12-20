@@ -32,6 +32,34 @@ test_talk_workspace_scope_session() { _tk_scoped_read '.lines[0].text' 'Export i
 test_talk_workspace_scope_drafts() { _tk_scoped_read '.drafts[0].title' 'Export the list to CSV'; }
 test_talk_workspace_scope_replies() { _tk_scoped_read '.reply.text' 'Added it.'; }
 
+# Both workspaces have widget. Try a valid POST for each action; a wrong
+# workspace must look exactly like a missing id, without even a heartbeat.
+_tk_scoped_action() {
+  TK_TWIN=1 _tk_boot
+  local action="$1" id file payload unknown scope status
+  id="$(_tk_grant)"
+  file="$T/state/talk/sessions/$id.json"
+  jq -e '.ws == "alpha" and .ended == null and .drafts == []' "$file" >/dev/null || return 1
+  cp "$file" "$T/before.json"
+  cp "$T/google.log" "$T/before.log"
+  payload='{"ws":"beta","handle":"handle-one","calls":[{"id":"c1","name":"draft_item","args":{"title":"New draft","why":"Test"}}],"transcript":[{"who":"owner","text":"New line"}]}'
+  unknown="$(_tk_raw_post "$action" "$(jq -c '.session = "00000000"' <<<"$payload")")"
+  assert_eq "$unknown" 404 || return 1
+  cp "$T/out" "$T/unknown"
+  for scope in '"beta"' '"all"' 'null' '["alpha"]'; do
+    status="$(_tk_raw_post "$action" "$(jq -c --arg id "$id" --argjson ws "$scope" '.session = $id | if $ws == null then del(.ws) else .ws = $ws end' <<<"$payload")")"
+    assert_eq "$status" "$unknown" || return 1
+    cmp "$T/unknown" "$T/out" || return 1
+    cmp "$T/before.json" "$file" || return 1
+    cmp "$T/before.log" "$T/google.log" || return 1
+  done
+}
+
+test_talk_workspace_action_resume() { _tk_scoped_action resume; }
+test_talk_workspace_action_tool() { _tk_scoped_action tool; }
+test_talk_workspace_action_alive() { _tk_scoped_action alive; }
+test_talk_workspace_action_end() { _tk_scoped_action end; }
+
 # Only the owner's own browser on the dashboard reaches the lead. A script,
 # curl, a headless or driven browser, a page that was never clicked, a grant
 # missing the page's hints, or a talk asked for as a test is a TEST talk: its
@@ -345,8 +373,8 @@ const call = async (method, url, body) => {
   return { code, body: text ? JSON.parse(text) : null };
 };
 const grant = async () => (await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true })).body;
-const end = (id, lines) => call('POST', '/api/talk/end', { session: id, transcript: lines });
-const beat = (id, lines) => call('POST', '/api/talk/alive', { session: id, transcript: lines });
+const end = (id, lines) => call('POST', '/api/talk/end', { ws: "alpha", session: id, transcript: lines });
+const beat = (id, lines) => call('POST', '/api/talk/alive', { ws: "alpha", session: id, transcript: lines });
 const session = async (id) => (await call('GET', '/api/talk/session?ws=alpha&id=' + id)).body;
 const mailsOf = (id) => mails.filter((m) => m.startsWith('TALK ' + id + ':')).length;
 const used = async () => (await call('GET', '/api/talk/status')).body.budget.used;
@@ -488,7 +516,7 @@ test_talk_resume_never_moves_the_talks_end_and_is_refused_once_its_time_is_up() 
   out="$(_tk_clock '
 const b = (await grant()).session;
 t += 5 * 60000;
-await call("POST", "/api/talk/resume", { session: b, handle: "h0" });
+await call("POST", "/api/talk/resume", { ws: "alpha", session: b, handle: "h0" });
 t += 5000;
 await end(b, []);
 out.window = [await used()];
@@ -500,20 +528,20 @@ const a = g.session;
 out.spent = [await used()];
 config("  session_minutes: 30\n  model: another-model\n  voice: Puck\n");
 t += 5 * 60000;
-const r1 = await call("POST", "/api/talk/resume", { session: a, handle: "h1", to: "core", product: "gadget", minutes: 60 });
+const r1 = await call("POST", "/api/talk/resume", { ws: "alpha", session: a, handle: "h1", to: "core", product: "gadget", minutes: 60 });
 out.r1 = [r1.code, r1.body.session === a, r1.body.connect.token, r1.body.expires_at === g.expires_at];
 out.asked = resumed[1];
 out.sameEnd = resumed[1].expiresAt === g.expires_at;
-out.refused = (await call("POST", "/api/talk/resume", { session: a, handle: "refused" })).code;
+out.refused = (await call("POST", "/api/talk/resume", { ws: "alpha", session: a, handle: "refused" })).code;
 t += 4 * 60000 + 59000;
-out.lastMinute = (await call("POST", "/api/talk/resume", { session: a, handle: "h2" })).code;
+out.lastMinute = (await call("POST", "/api/talk/resume", { ws: "alpha", session: a, handle: "h2" })).code;
 out.spent.push(await used());
 t += 2000;
-const late = await call("POST", "/api/talk/resume", { session: a, handle: "h3" });
+const late = await call("POST", "/api/talk/resume", { ws: "alpha", session: a, handle: "h3" });
 out.timeUp = [late.code, late.body.line, (await session(a)).ended];
 t += 2 * 60000;
 await talk.sweep();
-out.afterSweep = [(await call("POST", "/api/talk/resume", { session: a, handle: "h4" })).code, (await session(a)).unended];
+out.afterSweep = [(await call("POST", "/api/talk/resume", { ws: "alpha", session: a, handle: "h4" })).code, (await session(a)).unended];
 out.asks = resumed.length;
 ')" || return 1
   # ten minutes reserved at 0.01; ended 5 min 5 s in, settled to six minutes
@@ -666,12 +694,12 @@ const call = async (method, url, body) => {
 const owner = { ws: 'alpha', product: 'widget', webdriver: false, activated: true };
 const used = async () => (await call('GET', '/api/talk/status')).body.budget.used;
 const session = async (id) => (await call('GET', '/api/talk/session?ws=alpha&id=' + id)).body;
-const draft = (id, title) => call('POST', '/api/talk/tool', { session: id, calls: [{ id: 'c', name: 'draft_item', args: { title, why: 'w' } }] });
+const draft = (id, title) => call('POST', '/api/talk/tool', { ws: "alpha", session: id, calls: [{ id: 'c', name: 'draft_item', args: { title, why: 'w' } }] });
 const out = {};
 // an End 5 s after the grant: nothing back until the token's start window is past
 const a = (await call('POST', '/api/talk/grant', owner)).body.session;
 t += 5000;
-await call('POST', '/api/talk/end', { session: a, transcript: [] });
+await call('POST', '/api/talk/end', { ws: "alpha", session: a, transcript: [] });
 out.endEarly = await used();
 t += 30000; out.inWindow = await used();
 t += 30000; out.pastWindow = await used();
@@ -680,7 +708,7 @@ const b = (await call('POST', '/api/talk/grant', owner)).body.session;
 await Promise.all([draft(b, 'The first of the two'), draft(b, 'The second of the two')]);
 out.drafts = (await session(b)).drafts.map((d) => d.title).sort();
 t += 120000;
-await call('POST', '/api/talk/alive', { session: b, transcript: [{ who: 'owner', text: 'Export to CSV, please.' }] });
+await call('POST', '/api/talk/alive', { ws: "alpha", session: b, transcript: [{ who: 'owner', text: 'Export to CSV, please.' }] });
 // the tab dies here: no End. Before expiry and its minute of grace, nothing
 t += 8 * 60000;
 out.beforeExpiry = { used: await used(), mails: mails.length };
@@ -760,8 +788,8 @@ const call = async (method, url, body) => {
   return { code, body: out ? JSON.parse(out) : null };
 };
 const g = await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true });
-const t = await call('POST', '/api/talk/tool', { session: g.body.session, calls: [{ id: 'c', name: 'draft_item', args: { title: 'A draft for the fake voice', why: 'B' } }] });
-const e = await call('POST', '/api/talk/end', { session: g.body.session, transcript: [{ who: 'owner', text: 'hi' }], close: { code: 4000 } });
+const t = await call('POST', '/api/talk/tool', { ws: "alpha", session: g.body.session, calls: [{ id: 'c', name: 'draft_item', args: { title: 'A draft for the fake voice', why: 'B' } }] });
+const e = await call('POST', '/api/talk/end', { ws: "alpha", session: g.body.session, transcript: [{ who: 'owner', text: 'hi' }], close: { code: 4000 } });
 console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.body.connect.url, usd: g.body.budget.session_usd, tools: granted[0].cfg.tools.map((x) => x.name).length,
   drafted: t.body.responses[0].response.drafted, end: e.code, line: e.body.line, mailed: ran.filter((r) => r.startsWith('cel inbox')).length }));
 JS
@@ -1636,7 +1664,8 @@ _tk_recap() { _tk_prompt "${1:-}" | jq -Rrs 'rtrimstr("\n") | .[(index("\n\nEARL
 # line and the voice another, and the voice noted one thing with <draft tool>
 # when a title is given. -> its id
 _tk_past() { # <grant-json> <the owner's line> [<draft tool> <title> <why>]
-  local id
+  local id TK_WS
+  TK_WS="$(jq -r .ws <<<"$1")"
   _tk_post grant "$1" >/dev/null
   id="$(jq -r .session "$T/out")"
   [[ "$id" =~ ^[0-9a-f]{8}$ ]] || { _tk_fail "no talk was granted: $(cat "$T/out")"; return 1; }

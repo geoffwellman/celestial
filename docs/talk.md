@@ -357,6 +357,12 @@ and each `cel talk reply <id> --working "<one line>"` adds one line to
 `<date>-<id>.replies.jsonl` beside that file. `--working` is one line of at
 most 300 characters; it is no answer and files no notice.
 
+The dashboard's `resume`, `tool`, `alive` and `end` POSTs send `ws` alongside
+`session` in the JSON body. They use the workspace that granted the talk,
+even after the header switches to another workspace. A missing or different
+workspace or `all` gets the same 404 as an unknown session, without changing
+the talk. The separate Focus Flow routes still use their daemon credential.
+
 `GET /api/talk/session?ws=<workspace>&id=<id>` takes one named workspace,
 even when opening a talk from All workspaces. A different workspace, `all`
 or a missing scope answers like an unknown talk (404). The same check covers

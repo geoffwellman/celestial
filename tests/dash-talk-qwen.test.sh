@@ -175,8 +175,8 @@ test_talk_with_qwen_ends_in_the_same_lead_handoff() {
   out="$(_tq_run '
 const g = await grant({ provider: "qwen" });
 const id = g.body.session;
-const d = await call("POST", "/api/talk/tool", { session: id, calls: [{ id: "c1", name: "draft_item", args: { title: "Export the list to CSV", why: "sharing the list" } }] });
-const e = await call("POST", "/api/talk/end", { session: id, transcript: [{ who: "owner", text: "Please add export to CSV." }] });
+const d = await call("POST", "/api/talk/tool", { ws: "alpha", session: id, calls: [{ id: "c1", name: "draft_item", args: { title: "Export the list to CSV", why: "sharing the list" } }] });
+const e = await call("POST", "/api/talk/end", { ws: "alpha", session: id, transcript: [{ who: "owner", text: "Please add export to CSV." }] });
 out.drafted = d.body.drafts.length;
 out.end = [e.code, e.body.test];
 out.mailed = mails.filter((m) => m.startsWith("TALK " + id + ":")).length;
@@ -214,7 +214,7 @@ const g = await grant({ provider: "qwen" });
 const b = open(g.body.connect.token);
 const [code, reason] = await b.closed;
 out.close = [code, b.opened, reason.startsWith("Alibaba refused")];
-out.line = (await call("POST", "/api/talk/end", { session: g.body.session, transcript: [], close: { code, reason } })).body.line;
+out.line = (await call("POST", "/api/talk/end", { ws: "alpha", session: g.body.session, transcript: [], close: { code, reason } })).body.line;
 out.leaked = (reason + out.line).includes(process.env.TQ_ENV);
 // the connection check opens a real session the same way
 const k = await call("POST", "/api/talk/check", { provider: "qwen" });
