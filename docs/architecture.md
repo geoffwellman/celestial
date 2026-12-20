@@ -1237,8 +1237,8 @@ can read it until expiry/revocation, and revocation cannot retract saved copies.
 registered workspace (`/api/state?ws=<name>` reads one), serves the factory
 app (`tools/dash/app`, built with Vite on UI SDK; the build in `app/dist` is
 committed, so a box serves what it pulled with no npm at install) at `/`
-and each screen's path, keeps the classic page at `/classic` for one
-release, and invokes existing CLIs for
+and each screen's path, redirects `/classic` to `/` with its query,
+and invokes existing CLIs for
 state and control. An absent inbox produces a complete empty state. Fallible
 response construction finishes before headers; late failures are contained
 without trying to send a second status line.

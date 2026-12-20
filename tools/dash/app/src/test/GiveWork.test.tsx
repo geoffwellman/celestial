@@ -47,7 +47,7 @@ test("Give work sits on every screen and its destinations are core and each prod
   expect(options).toEqual(["Core routes it", "widget pipeline"])
 })
 
-test("core routes an ask through the same message the Classic composer sent, and Enter sends it", async () => {
+test("Enter sends an ask to core through a message to root", async () => {
   const user = userEvent.setup()
   render(<App />)
   await user.type(ask(), "add a gadget beta toggle{Enter}")

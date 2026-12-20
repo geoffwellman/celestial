@@ -60,8 +60,6 @@ const secure = (port) => controlSecurity({
 const PORT = listenPort(cfg.port, 7770);
 const ANY_PORT = PORT === 0;
 let security = ANY_PORT ? null : secure(PORT);
-// files the classic page loads by name; anything else under / is not served
-const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.css']);
 // THE APP (tools/dash/app): the factory screens on UI SDK. Vite builds it into
 // app/dist, and the build is committed - a box installs from git and serves
 // the build it pulled, with no npm and no network at install time. Each
@@ -85,7 +83,7 @@ const saved = createSaved(join(STATE_DIR, 'dash-saved'));
 // would never appear at all. It holds either a release version (`0.3.0`) or,
 // on the main channel, a distance and the sha the build came from
 // (`main+7 d43910c`): on main the tag never moves, so a version is not a thing
-// the chip can show. The classic page shows it as a chip, the app as a line.
+// the app can show.
 const updateAvailable = () => {
   try {
     const v = readFileSync(join(UPDATE_DIR, 'available'), 'utf8').trim();
@@ -93,12 +91,6 @@ const updateAvailable = () => {
     if (main) return { main: main[1] };
     return /^[0-9][0-9a-zA-Z.\-]*$/.test(v) ? { version: v } : null;
   } catch { return null; }
-};
-const updateChip = () => {
-  const u = updateAvailable();
-  if (!u) return '';
-  if (u.main) return '<span id="upd" title="the steward saw new commits on main">main +' + u.main + ' \u2192 cel update</span>';
-  return '<span id="upd" title="the steward saw a newer release">update available v' + u.version + ' \u2192 cel update</span>';
 };
 const updateNote = () => {
   const u = updateAvailable();
@@ -159,7 +151,7 @@ const wsLabels = () => cached('wslabels', 30000, async () => {
   return m;
 }, {});
 
-// The classic page's in-flight list: one workspace's open PRs from the v2
+// The state feed's in-flight list: one workspace's open PRs from the v2
 // reads (v2.mjs openFor) - the same per-repo reader and caches as every
 // other card - with the repos it could not list and why.
 const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
@@ -911,13 +903,6 @@ const server = createServer(async (req, res) => {
         .end(JSON.stringify({ build: cfg.build || null, commit: cfg.commit || null }));
       return;
     }
-    if ((req.method === 'GET' || req.method === 'HEAD') && STATIC_FILES.has(req.url)) {
-      const body = readFileSync(new URL('.' + req.url, import.meta.url));
-      const type = req.url.endsWith('.js') ? 'text/javascript' : 'text/css';
-      res.writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' })
-        .end(req.method === 'HEAD' ? undefined : body);
-      return;
-    }
     if ((req.method === 'GET' || req.method === 'HEAD') && APP_ASSET.test(pathOf(req.url))) {
       const f = new URL('.' + pathOf(req.url), APP_DIST);
       if (!existsSync(f)) { res.writeHead(404).end('not found'); return; }
@@ -952,18 +937,14 @@ const server = createServer(async (req, res) => {
     if ((req.method === 'GET' || req.method === 'HEAD') && isAppRoute(pathOf(req.url))) {
       // The app is the front door. Its index is read per request, and
       // no-store, so a deploy shows up on the next reload; it carries the
-      // browser's control token exactly as the classic page does.
+      // browser's control token.
       const body = readFileSync(new URL('./index.html', APP_DIST), 'utf8')
         .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('__CEL_UPDATE__', htmlText(updateNote()));
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
         .end(req.method === 'HEAD' ? undefined : body);
     } else if ((req.method === 'GET' || req.method === 'HEAD') && pathOf(req.url) === '/classic') {
-      // The classic page, kept for one release beside the app: everything
-      // the app does not do yet (answering decisions, rooms, the composer).
-      const body = readFileSync(new URL('./v2.html', import.meta.url), 'utf8')
-        .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('<!--UPDATE-CHIP-->', updateChip());
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
-        .end(req.method === 'HEAD' ? undefined : body);
+      // Preserve the workspace in bookmarks. Never use the request host as the destination.
+      res.writeHead(308, { location: '/' + req.url.slice('/classic'.length), 'cache-control': 'no-store' }).end();
     } else if (req.method === 'GET' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
       const w = wsOf(wsParam(req));
       if (!w) { res.writeHead(404).end('no such workspace'); return; }

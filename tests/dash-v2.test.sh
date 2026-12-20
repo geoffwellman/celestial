@@ -1314,11 +1314,8 @@ test_v2_feed_cache_serves_warm_and_sees_new_mail() {
   _v2_down
 }
 
-# The Needs-you card comes from /api/state, which must be
-# warm like the feeds, and before its first answer the page says loading -
-# never a count of 0 that reads as "nothing needs you". (A cold start's first
-# answer is its own - see test_v2_cold_start_*; warm means every ask after.)
-test_v2_state_is_served_warm_and_needs_you_never_paints_zero_before_data() {
+# A cold start's first answer is its own; warm means every ask after.
+test_v2_state_is_served_warm() {
   _v2_boot
   curl -sf -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state"
   local a b
@@ -1326,8 +1323,6 @@ test_v2_state_is_served_warm_and_needs_you_never_paints_zero_before_data() {
   b="$(curl -sf -m 20 -D - -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" | tr -d '\r' | grep -i '^x-cel-computed-at:' || true)"
   assert_contains "$a" "x-cel-computed-at"
   assert_eq "$b" "$a"
-  local html; html="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/classic")"
-  assert_eq "$(printf '%s' "$html" | grep -c 'id="nyc">0<' || true)" "0"
   _v2_down
 }
 
