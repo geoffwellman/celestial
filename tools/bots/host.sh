@@ -81,8 +81,8 @@ _host_workspace() { # <workspace> [product]
       def="${def#origin/}"
       origin="$(git -C "$rd" remote get-url origin 2>/dev/null)" || origin=""
     fi
-    rows="$rows$(jq -nc --arg n "$r" --arg d "$rd" --argjson ro "$ro" --arg pr "$pr" --arg def "$def" --arg o "$origin" \
-      '{name: $n, dir: $d, read_only: $ro, pr: $pr, default_branch: (if $def == "" then null else $def end), origin: (if $o == "" then null else $o end)}')"$'\n'
+    rows="$rows$(jq -nc --arg n "$r" --arg d "$rd" --argjson ro "$ro" --arg pr "$pr" --arg branch "$def" --arg o "$origin" \
+      '{name: $n, dir: $d, read_only: $ro, pr: $pr, default_branch: (if $branch == "" then null else $branch end), origin: (if $o == "" then null else $o end)}')"$'\n'
   done < <(ws_repo_names "$dir")
   if [ -n "$product" ]; then
     _host_ws_name_ok "$product"
