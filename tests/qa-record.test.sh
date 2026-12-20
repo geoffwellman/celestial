@@ -160,6 +160,10 @@ _qa_video_ok() { # <file> -> 0 when ffprobe reads it as at least a second long
   awk -v d="$d" 'BEGIN { exit !(d + 0 >= 1) }'
 }
 
+test_qa_record_waits_for_dashboard_data_or_reports_timeout() {
+  node --test "$CEL_ROOT/tests/qa-record-loaded.test.mjs"
+}
+
 test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
   _qa_setup

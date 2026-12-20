@@ -18,6 +18,7 @@
 // process ignores TERM.)
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { findChrome, launchChrome, cdpConnect, sleep } from './chrome.mjs';
 
@@ -57,10 +58,6 @@ const cleanup = () => {
   return stopping;
 };
 
-for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
-  process.on(sig, () => { cleanup().finally(() => process.exit(code)); });
-}
-
 const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
   const child = execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
     if (live.child === child) live.child = null;
@@ -70,9 +67,59 @@ const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
   live.child = child;
 });
 
+// The document can be complete well before React's first feeds. Only apply Celestial's placeholder vocabulary to our
+// dashboard, not other previews. Never copy page contents into the PR error.
+//
+// A placeholder is the dashboard's own loading line, never text it shows from people or agents: an ask's body, a PR
+// title or an agent's terminal can start "Reading ..." and be loaded. So a line counts only when the whole text of
+// the element holding it is a loading sentence AND that element is one of the slots the app writes those lines into
+// (tools/dash/app/src):
+//   [role="status"] and its lines         status lines and the notices (Decisions, Home, Activity, Runs, Backlog,
+//                                          Accounts, Skills; PullRequests.tsx:162, Product.tsx:160, Settings.tsx:407)
+//   p.empty                                a screen's empty or loading state (Decisions.tsx:796, Home.tsx:329, ...)
+//   .rail-products > p.meta                rail.tsx:266
+//   .screen.hosts section > p              Hosts.tsx:44, 305, 345, 397 and Services.tsx:60; .hosts-accounts dd :353
+//   .screen.product .card > p.meta         Product.tsx:65, 83, 103
+//   .sk-pane > p.meta                      Skills.tsx:776
+//   .term > .d                             Runs.tsx:460 (the agent's own terminal text is the .term's, never a .d)
+//   a .rail button reading exactly "Away mode: unknown"   rail.tsx:134
+// p.meta elsewhere is no slot: it also holds step and skill descriptions and an ask's recommendation reasons.
+// innerText and checkVisibility leave out hidden tabs.
+const dashboardPending = () => {
+  if (!document.querySelector('meta[name="cel-build"]')) return false;
+  if (!document.body?.innerText.trim()) return true;
+  const slots = '[role="status"], [role="status"] > p, p.empty, .rail-products > p.meta, .screen.hosts section > p, '
+    + '.hosts-accounts dd, .screen.product .card > p.meta, .sk-pane > p.meta, .term > .d';
+  const nodes = document.createTreeWalker(document.body, 4 /* SHOW_TEXT */);
+  for (let node; (node = nodes.nextNode());) {
+    const el = node.parentElement;
+    if (!el) continue;
+    if (/[Rr]eading |Away mode/.test(node.data)) {
+      const line = el.textContent.replace(/\s+/g, ' ').trim();
+      const placeholder = el.matches(slots)
+        ? /^(?:Still reading|Reading) .*[.…]$/.test(line)
+        : line === 'Away mode: unknown' && el.matches('.rail button');
+      if (placeholder && el.checkVisibility({ visibilityProperty: true })) return true;
+    }
+    if (!/(?:^|\s)\?(?=\s|$)/.test(node.data)) continue;
+    // The Inbox's permanent About button is itself a visible '?'. Look at
+    // the owning element rather than treating that affordance as a count.
+    // Don't exempt all buttons: Inbox tabs can carry real pending counts.
+    if (el.closest('button.page-help, button[aria-label^="About "]')) continue;
+    // A final '?' on Hosts is exempt ONLY in the box facts' disk-monitor and Docker-only fields (Hosts.tsx:218, 251):
+    // a missing disk observation is final there, and the before checkout can predate the monitor fixture. Every
+    // other '?' - on Hosts too (memory, swap, the OpenRouter balance, this month's sandbox spend), final or not -
+    // still holds the shot until the deadline, like the separately fetched Agents count.
+    const field = el.closest('.hosts-facts dd');
+    if (field && /disk monitor|Docker only:/.test(field.innerText)) continue;
+    if (el.checkVisibility({ visibilityProperty: true })) return true;
+  }
+  return false;
+};
+
 // Open a URL and wait for it to finish loading. A document that answered with an error status, or nothing, is the
 // page's failure, not the browser's.
-const open = async (cdp, state, url, name, side) => {
+export const open = async (cdp, state, url, name, side) => {
   state.status = undefined;
   const nav = await cdp.send('Page.navigate', { url });
   if (nav.errorText) throw new Stop('load', `the ${side} page ${name} did not load (${nav.errorText})`);
@@ -87,6 +134,15 @@ const open = async (cdp, state, url, name, side) => {
     throw new Stop('load', `the ${side} page ${name} answered HTTP ${state.status ?? 'with no document'}`);
   }
   await sleep(SETTLE_MS);
+  const expression = `(${dashboardPending.toString()})()`;
+  for (;;) {
+    const probe = await cdp.send('Runtime.evaluate', { expression, returnByValue: true });
+    if (probe.result?.value === false) break;
+    if (Date.now() - t0 >= LOAD_MS) {
+      throw new Stop('load', `the ${side} page ${name} did not finish loading in ${LOAD_MS / 1000} s (dashboard data still pending)`);
+    }
+    await sleep(200);
+  }
   const drawn = await cdp.send('Runtime.evaluate', {
     expression: `(() => { const b = document.body; return !!b && (b.innerText.trim().length > 0 || b.querySelector('canvas,img,svg,video') !== null); })()`,
     returnByValue: true,
@@ -197,7 +253,12 @@ const main = async () => {
   }
 };
 
-main().catch((e) => {
-  console.log(JSON.stringify({ ok: false, stage: e.stage || 'capture', why: String(e.message || e).split('\n')[0] }));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+    process.on(sig, () => { cleanup().finally(() => process.exit(code)); });
+  }
+  main().catch((e) => {
+    console.log(JSON.stringify({ ok: false, stage: e.stage || 'capture', why: String(e.message || e).split('\n')[0] }));
+    process.exitCode = 1;
+  });
+}

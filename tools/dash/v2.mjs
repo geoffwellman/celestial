@@ -2610,7 +2610,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         // the last answer at once (a refresh past its TTL starts behind it); the first read is started, not waited for
         const h = await feed('hosts:all', () => hostsOf(), 'now');
         if (!h) feed('hosts:all', () => hostsOf()).catch(() => {});
-        const box = { ...boxFacts(), agents: agentCount() };
+        const box = { ...(cfg.previewBox ?? boxFacts()), agents: agentCount() };
         if (!h || h.v === undefined) return { v: { at: null, box, sandboxes: null, week: null, loading: ['hosts'] }, at: Date.now() };
         return { v: { ...h.v, box, loading: [] }, at: h.at };
       }
