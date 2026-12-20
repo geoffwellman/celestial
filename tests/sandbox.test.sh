@@ -1084,7 +1084,8 @@ test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
   CEL_FAKE_GW_DELAY=2 _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
   port_reserve pport || return 1
-  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+  # Pin each request and its later audit timestamp to the same minute.
+  CEL_SANDBOX_NOW="$(date +%s)" CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 100 --max-tokens 10000000)" || return 1
   tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
@@ -1102,10 +1103,19 @@ test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
   for i in $(seq 1 30); do
     curl -s -o /dev/null -H "Authorization: Bearer $tok" -d '{"model":"nope"}' "http://127.0.0.1:$pport/v1/messages"
   done
-  [ "$(jq -r --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | grep -c '"refused"' || true)" -le 20 ] \
-    && [ "$(jq -c --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | wc -l)" -le 20 ] \
-    || { echo "a sandbox's refusals wrote a row each"; return 1; }
+  # Force a calendar boundary in a replay of this sandbox's valid audit
+  # rows. Forward rows deliberately have no reason.
+  jq -nc --arg id "$id" '{sandbox:$id,decision:"forward",ts:59},
+    (range(30) | {sandbox:$id,decision:"refused",reason:"not allowed",ts:(if . < 15 then 59 else 60 end)})' > "$T/replay"
+  _sandbox_audit_budget "$id" "$T/replay" || { echo 'two legal minutes counted as one'; return 1; }
+  _sandbox_audit_budget "$id" "$SB/audit.jsonl" || return 1
   rm -rf "$T"
+}
+
+_sandbox_audit_budget() {
+  jq -se --arg id "$1" '
+    map(select(.sandbox == $id and .decision == "refused" and ((.reason // "") | test("not allowed"))))
+    | length > 0 and (group_by(.ts / 60 | floor) | all(length <= 20))' "$2" >/dev/null
 }
 
 test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_tools() {
