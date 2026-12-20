@@ -234,6 +234,9 @@ test_talk_ending_mails_the_lead_once_and_keeps_the_transcript() {
   assert_eq "$(_tk_post end "$end")" "200"
   local file; file="$(jq -r .file "$T/out")"
   assert_contains "$file" "$W/.cel/products/widget/lead/talks/"
+  # a past talk opened on the page: its transcript as lines, only when asked for
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id&lines=1" | jq -c '.lines')" '[{"who":"owner","text":"Can we drop passwords?"},{"who":"model","text":"I have drafted a magic link item."}]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -r 'has("lines")')" "false"
   assert_contains "$(cat "$file")" "Owner: Can we drop passwords?"
   assert_contains "$(cat "$file")" "1. Magic link"
   # a second end (a retry, another tab) sends nothing more

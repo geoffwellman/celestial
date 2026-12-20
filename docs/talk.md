@@ -40,9 +40,15 @@ or stop an agent.
    its own after its minutes (10 by default), and when you close the tab or
    leave the dashboard app.
 6. The Talk screen says where the talk went. The answer of the agent you
-   talked to appears under "Talks about <product> and their replies" when it
-   arrives, and you get one routine notice in Decisions (kind `talk`, grouped
-   per product).
+   talked to appears under "Earlier talks" when it arrives, and you get one
+   routine notice in Decisions (kind `talk`, grouped per product).
+
+"Earlier talks" lists each product's latest talks, the product on the screen
+first, newest first: when each began, who it was with, how many drafts it made,
+how long it ran and what came of it. **Open** on a talk shows its transcript
+(read from the file the hand-off kept), each draft with where it went - to the
+agent during the talk, with the rest when the talk ended, or nowhere - and the
+agent's answers.
 
 **Check the connection** opens a short real voice session and waits for a
 reply. This is the only check that proves the key can talk: a model list and

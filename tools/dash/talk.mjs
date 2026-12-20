@@ -1516,6 +1516,26 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return text.slice(text.indexOf('\n## Transcript\n')).split('\n').filter((l) => l.startsWith(his)).map((l) => l.slice(his.length));
     } catch { return []; }
   };
+  // A talk's transcript as lines of who and what, from the file the handoff
+  // kept (a line continues the one before it when it starts with no name);
+  // what the server holds of a talk still open when there is no file yet.
+  const linesOfTalk = (s) => {
+    const names = { [`${say(s, 'owner')}: `]: 'owner', [`${say(s, 'model')}: `]: 'model' };
+    try {
+      const text = readFileSync(s.file, 'utf8');
+      const at = text.indexOf('\n## Transcript\n');
+      if (at < 0) return [];
+      const out = [];
+      for (const l of text.slice(at + 15).replace(/^\n/, '').replace(/\n+$/, '').split('\n')) {
+        const label = Object.keys(names).find((k) => l.startsWith(k));
+        if (label) out.push({ who: names[label], text: l.slice(label.length) });
+        else if (out.length && l !== '(nothing was transcribed)') out[out.length - 1].text += `\n${l}`;
+      }
+      return out;
+    } catch {
+      return (Array.isArray(s.transcript) ? s.transcript : []).map((l) => ({ who: l.who === 'owner' ? 'owner' : 'model', text: String(l.text) }));
+    }
+  };
   // A talk that has ended and been handed over: marked ended, its end-of-talk
   // hand-off not still on its way, and its transcript's file named. The file
   // alone says nothing: a live hand-off writes it while the talk is open.
@@ -1774,7 +1794,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     if (req.method === 'GET' && name === 'session') {
       const s = load(url.searchParams.get('id'));
       if (!s) { refuse(res, 404, 'No such talk.'); return true; }
-      json(res, 200, await view(s));
+      const v = await view(s);
+      // `lines=1`: the transcript too, for a past talk opened on the page
+      json(res, 200, url.searchParams.get('lines') === '1' ? { ...v, lines: linesOfTalk(s) } : v);
       return true;
     }
     if (req.method !== 'POST') { res.writeHead(404).end('not found'); return true; }

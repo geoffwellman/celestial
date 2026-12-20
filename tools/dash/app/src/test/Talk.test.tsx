@@ -209,7 +209,7 @@ test("the screen offers a talk per product with its lead, its orchestrator or co
   expect(budget).toHaveTextContent("at USD 0.023 a minute for its 10 minutes (USD 0.23)")
   expect(budget).toHaveTextContent("Rate: https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)")
   expect(budget).toHaveTextContent(/Resets (1 January|January 1,) 2027/)
-  const talks = within(screen.getByRole("region", { name: "Talks about widget and their replies" })).getAllByRole("listitem")
+  const talks = within(screen.getByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
   expect(talks[0]).toHaveTextContent("talk 0a1b2c3d with widget-lead, 0 drafts")
   expect(talks[0]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
   expect(talks[1]).toHaveTextContent("talk 0c0de0c0 with core, 1 request")
@@ -656,10 +656,46 @@ test("the answers an agent gave into a talk all show beside it, and a talk it ha
     ],
   })
   await open()
-  const shown = within(await screen.findByRole("region", { name: "Talks about widget and their replies" })).getAllByRole("listitem")
+  const shown = within(await screen.findByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
   expect([...shown[0].querySelectorAll("blockquote")].map((b) => b.textContent)).toEqual(["gadget-lead ranked the launch first.", "kiosk-orch is working again."])
   expect(shown[1]).toHaveTextContent("Sent to widget-orch, which has started: Rebasing it now.")
   expect(shown[2]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+})
+
+test("an earlier talk opens by keyboard to its transcript, its drafts with where each went, and the agent's answers", async () => {
+  const user = userEvent.setup()
+  const talks = talkStatus().products[0].talks
+  const gone = { ...talks[1], drafts: [{ title: "Put gadget first", why: "Its launch comes first.", criteria: [], at: "2026-12-05T09:02:00.000Z", sent: "2026-12-05T09:03:00.000Z" }, { title: "Drop the old banner", why: "It is stale.", criteria: [], at: "2026-12-05T09:03:30.000Z" }] }
+  const plainTalk = { ...talks[2], product: "plain", ended: "2026-12-04T09:00:20.000Z", file: "/ws/alpha/.cel/products/plain/orchestrator/talks/2026-12-04-0bc4e570.md" }
+  const [widget, plain] = talkStatus().products
+  status = talkStatus({ products: [{ ...widget, talks: [gone, talks[0]] }, { ...plain, talks: [plainTalk] }, { ...plain, name: "gadget", talks: [] }] })
+  session = { ...gone, lines: [{ who: "owner", text: "Put gadget first." }, { who: "model", text: "I will send that to core." }] } as unknown as TalkRecord
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  // by product, the one on the screen first; a product with no talk has no heading
+  expect(within(region).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["widget", "plain"])
+  expect(within(region).getByRole("button", { name: "Open talk 0bc4e570" })).toBeVisible()
+  // how long each ran, start to end, not the ten minutes it was granted
+  const row = within(region).getAllByRole("listitem")[0]
+  expect(row).toHaveTextContent("talk 0c0de0c0 with core, 2 requests, 4 min")
+  expect(region).toHaveTextContent("talk 0bc4e570 with plain-orch, 1 request, under a minute")
+  expect(within(region).queryByText("Put gadget first.")).toBeNull()
+  const opener = within(region).getByRole("button", { name: "Open talk 0c0de0c0" })
+  opener.focus()
+  await user.keyboard("{Enter}")
+  expect(opener).toHaveAttribute("aria-expanded", "true")
+  const lines = await within(region).findByRole("list", { name: "Transcript of talk 0c0de0c0" })
+  expect(lines).toHaveTextContent("You Put gadget first.")
+  expect(lines).toHaveTextContent("Core's voice I will send that to core.")
+  const drafts = within(region).getByRole("list", { name: "Requests of talk 0c0de0c0" })
+  expect(drafts).toHaveTextContent(/Put gadget first[\s\S]*Sent to core during the talk/)
+  expect(drafts).toHaveTextContent(/Drop the old banner[\s\S]*Sent to core when the talk ended/)
+  expect(within(region).getByRole("heading", { name: "core's answers" })).toBeVisible()
+  expect(region).toHaveTextContent("talk 0c0de0c0: asked gadget-lead to rank the launch first")
+  // and Space folds it again
+  await user.keyboard(" ")
+  expect(opener).toHaveAttribute("aria-expanded", "false")
+  expect(within(region).queryByRole("list", { name: "Transcript of talk 0c0de0c0" })).toBeNull()
 })
 
 // From here on a voice connection opens and then says nothing: it never
@@ -1115,7 +1151,9 @@ test("the connection check opens a real session through the server and reports i
 
 test("an agent can find every Talk control by name and start a talk", async () => {
   await open()
-  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
+  // each earlier talk is a closed section the agent can open by its name
+  expect(agent.snapshot().find((entry) => entry.component === "closed")).toMatchObject({ closed: expect.arrayContaining(["Talk 0a1b2c3d"]) })
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
   for (const label of ["Product", "Talk to", "Start talking", "Check the connection", "Talk"]) expect(labels).toContain(label)

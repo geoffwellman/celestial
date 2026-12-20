@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { PageHelp } from "../pageHelp"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
@@ -6,11 +7,16 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
 import { plural } from "../format"
-import { ORDER, WITH, post, usd, useTalkStatus, type Check, type Draft, type News, type Recipient, type TalkProduct } from "../talk"
+import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
 import { useTalkSession } from "../talkSession"
 
 const keyOf = (ws: string, name: string) => `${ws}/${name}`
 const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+// how long a talk ran, start to end; the minutes it was granted are not that
+const ran = (at: string, ended: string) => {
+  const m = Math.round((Date.parse(ended) - Date.parse(at)) / 60000)
+  return m < 1 ? "under a minute" : `${m} min`
+}
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
@@ -58,40 +64,124 @@ function Said({ news }: { news: News[] }) {
   )
 }
 
+// where a draft went: during the talk when the owner said yes to it, else
+// with the rest when the talk ended, unless nothing was sent at all
+function whereSent(t: TalkRecord, d: Draft, agent: string) {
+  if (t.test) return "Kept here; a test talk is never sent."
+  if (d.sent) return `Sent to ${agent} during the talk, at ${when(d.sent)}.`
+  if (t.sent) return `Sent to ${agent} when the talk ended.`
+  return `Not sent to ${agent}.`
+}
+
+function TalkDetail({ talk, agent, kind }: { talk: TalkRecord; agent: string; kind: (typeof WITH)[Recipient] }) {
+  const [lines, setLines] = useState<Line[] | null | undefined>(undefined)
+  useEffect(() => {
+    let alive = true
+    void readTranscript(talk.id).then((l) => {
+      if (alive) setLines(l)
+    })
+    return () => {
+      alive = false
+    }
+  }, [talk.id])
+  const answers = talk.news.filter((n) => n.kind === "reply")
+  const said = answers.length ? answers.map((n) => n.text) : talk.reply ? [talk.reply.text] : []
+  return (
+    <div className="tk-open">
+      <h4>Transcript</h4>
+      {lines === undefined ? (
+        <p className="meta">Reading the transcript.</p>
+      ) : !lines?.length ? (
+        <p className="meta">{lines === null ? "The transcript could not be read." : "Nothing was said."}</p>
+      ) : (
+        <ol className="tk-lines" aria-label={`Transcript of talk ${talk.id}`}>
+          {lines.map((l, i) => (
+            <li key={`${i}-${l.who}`} data-who={l.who}>
+              <b>{l.who === "owner" ? "You" : kind.voice}</b> {l.text.trim()}
+            </li>
+          ))}
+        </ol>
+      )}
+      <h4>{kind.drafts}</h4>
+      {talk.drafts.length ? (
+        <ol className="tk-drafts" aria-label={`${kind.drafts} of talk ${talk.id}`}>
+          {talk.drafts.map((d) => (
+            <li key={d.at + d.title}>
+              <b>{d.title}</b>
+              <p>{d.why}</p>
+              <p className="meta">{whereSent(talk, d, agent)}</p>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="meta">None.</p>
+      )}
+      <h4>{agent}'s answers</h4>
+      {said.length ? said.map((s, i) => <blockquote key={i}>{s}</blockquote>) : <p className="meta">{talk.test ? "A test talk has no answer." : "No answer yet."}</p>}
+    </div>
+  )
+}
+
 function Talks({ product }: { product: TalkProduct }) {
-  if (!product.talks.length) return <p className="empty">No talks about {product.name} yet.</p>
   return (
     <ol className="tk-talks">
       {product.talks.map((t) => {
         const w = WITH[t.to]
+        const agent = w.name(product.name)
         // its answers that stand, as it gave them into the talk; a talk answered before there were any has the one
         const answers = t.news.filter((n) => n.kind === "reply")
         const begun = t.news.findLast((n) => n.kind === "working")
         return (
           <li key={t.id}>
-            <p>
-              <b>{when(t.at)}</b>{" "}
-              <span className="meta">
-                {t.test ? "test talk" : "talk"} {t.id} with {w.name(product.name)}, {plural(t.drafts.length, w.draft)}
-              </span>
-            </p>
-            {answers.length ? (
-              answers.map((n) => <blockquote key={n.key}>{n.text}</blockquote>)
-            ) : t.reply ? (
-              <blockquote>{t.reply.text}</blockquote>
-            ) : !t.ended ? (
-              <p className="meta">Still open, or the page closed before it ended.{begun ? ` ${begun.by} has started: ${begun.text}` : ""}</p>
-            ) : t.test ? (
-              <p className="meta">A test: kept here, never sent to {w.short}.</p>
-            ) : t.sent ? (
-              <p className="meta">{begun ? `Sent to ${w.name(product.name)}, which has started: ${begun.text}` : `Sent to ${w.name(product.name)}; no reply yet.`}</p>
-            ) : (
-              <p className="meta">Nothing was said, so nothing went to {w.short}.</p>
-            )}
+            <Collapsible aria-label={`Talk ${t.id}`}>
+              <p>
+                <b>{when(t.at)}</b>{" "}
+                <span className="meta">
+                  {t.test ? "test talk" : "talk"} {t.id} with {agent}, {plural(t.drafts.length, w.draft)}
+                  {t.ended ? `, ${ran(t.at, t.ended)}` : ""}
+                </span>{" "}
+                <CollapsibleTrigger className="tk-openbtn" aria-label={`Open talk ${t.id}`}>
+                  Open
+                </CollapsibleTrigger>
+              </p>
+              {answers.length ? (
+                answers.map((n) => <blockquote key={n.key}>{n.text}</blockquote>)
+              ) : t.reply ? (
+                <blockquote>{t.reply.text}</blockquote>
+              ) : !t.ended ? (
+                <p className="meta">Still open, or the page closed before it ended.{begun ? ` ${begun.by} has started: ${begun.text}` : ""}</p>
+              ) : t.test ? (
+                <p className="meta">A test: kept here, never sent to {w.short}.</p>
+              ) : t.sent ? (
+                <p className="meta">{begun ? `Sent to ${agent}, which has started: ${begun.text}` : `Sent to ${agent}; no reply yet.`}</p>
+              ) : (
+                <p className="meta">Nothing was said, so nothing went to {w.short}.</p>
+              )}
+              <CollapsiblePanel>
+                <TalkDetail talk={t} agent={agent} kind={w} />
+              </CollapsiblePanel>
+            </Collapsible>
           </li>
         )
       })}
     </ol>
+  )
+}
+
+// every product's earlier talks, the one on the screen first
+function Earlier({ products, first }: { products: TalkProduct[]; first: TalkProduct | null }) {
+  const withTalks = products.filter((p) => p.talks.length)
+  const ordered = [...withTalks.filter((p) => p === first), ...withTalks.filter((p) => p !== first)]
+  if (!ordered.length) return <p className="empty">No talks yet{first ? ` about ${first.name}` : ""}.</p>
+  return (
+    <>
+      {ordered.map((p) => (
+        <div key={keyOf(p.ws, p.name)} className="tk-prod">
+          <h3>{p.name}</h3>
+          <Talks product={p} />
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -303,14 +393,13 @@ export function Talk({ ws }: { ws: string }) {
               </div>
             </section>
           )}
-          {product && (
-            <section className="panel" aria-labelledby="tk-talks-h">
-              <header>
-                <h2 id="tk-talks-h">Talks about {product.name} and their replies</h2>
-              </header>
-              <Talks product={product} />
-            </section>
-          )}
+          <section className="panel" aria-labelledby="tk-talks-h">
+            <header>
+              <h2 id="tk-talks-h">Earlier talks</h2>
+              <p>By product, newest first. Open one for its transcript, what it drafted and where that went.</p>
+            </header>
+            <Earlier products={products} first={product} />
+          </section>
           {budget && (
             <section className="panel tk-budget" aria-labelledby="tk-budget-h">
               <header>

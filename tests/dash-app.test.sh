@@ -80,7 +80,7 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
 _da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both runs
   local out="$1" a b; shift
   a="home,settings,decisions,decisions-notices,decisions-defer,backlog,pulls,pulls-merged,pr,backlog-detail,risk,risk-detail,runs,run,palette,product,give-open,land-all,pipeline,pipeline-yaml,pipeline-canvas"
-  b="accounts,accounts-apply,hosts,settings-screen,settings-edited,settings-all,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk"
+  b="accounts,accounts-apply,hosts,settings-screen,settings-edited,settings-all,skills,skills-open,skills-open-1365,skills-open-1512,skills-open-1920,skills-add,talk,talk-open"
   env "$@" CONTRAST_ONLY="$a" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.1" || return 1
   env "$@" CONTRAST_ONLY="$b" CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$out.2" || return 1
   jq -s '{views: (map(.views) | add), errors: (map(.errors) | add)}' "$out.1" "$out.2" > "$out"
@@ -94,7 +94,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
   _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
   local v s got
-  for v in home settings decisions decisions-notices decisions-defer backlog pulls pulls-merged backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply hosts settings-screen settings-edited settings-all skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk; do
+  for v in home settings decisions decisions-notices decisions-defer backlog pulls pulls-merged backlog-detail risk risk-detail runs run palette product give-open land-all pipeline pipeline-yaml pipeline-canvas accounts accounts-apply hosts settings-screen settings-edited settings-all skills skills-open skills-open-1365 skills-open-1512 skills-open-1920 skills-add talk talk-open; do
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
