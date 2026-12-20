@@ -5,6 +5,7 @@ import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activi
 import { meta, useHome } from "./api"
 import { Link, PR_PATH, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
+import { LiveDot } from "./liveDot"
 import { useShell } from "./shell"
 import { useGoKeys } from "./shortcuts"
 import { Decisions } from "./screens/Decisions"
@@ -164,6 +165,7 @@ function Shell() {
         <div className="content">
           <header className="top">
             <GiveWork ws={ws} input={give} />
+            <LiveDot />
             {update && <span className="update">{update}</span>}
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />

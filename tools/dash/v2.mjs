@@ -15,7 +15,7 @@ import { connect } from 'node:net';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
-import { checksOf, createForge } from './forge.mjs';
+import { checksOf, createForge, prChangedAt } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
@@ -2570,6 +2570,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       q.set('state', st === 'merged' || st === 'closed' ? st : 'open');
       if (q.get('state') !== 'open') q.set('days', String(n('days', 30, 1, 365)));
     }
+    checkPrs();
     const key = `${name}:${wsKey(wss)}?${q}`;
     const raw = url;
     url = new URL(`http://localhost/?${q}`);
@@ -2963,7 +2964,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const tmp = `${SKILLS_COPY}.${process.pid}.tmp`;
     try {
       mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-      writeFileSync(tmp, JSON.stringify({ cel_version: celVersion(), read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ cel_version: celVersion(), audit_stamp: skillVersion, read_at: at, feed: { ...feed, workspaces: copyPlaces } }), { mode: 0o600 });
       renameSync(tmp, SKILLS_COPY);
     } catch {
       try { rmSync(tmp, { force: true }); } catch { /* nothing to remove */ }
@@ -2973,6 +2974,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const version = celVersion();
     let v;
     try { v = JSON.parse(readFileSync(SKILLS_COPY, 'utf8')); } catch { return null; }
+    if (v?.audit_stamp !== undefined && v.audit_stamp !== skillVersion) return null;
     const feed = isObj(v) ? v.feed : null;
     if (!version || !isObj(v) || v.cel_version !== version || typeof v.read_at !== 'string'
       || !Number.isFinite(Date.parse(v.read_at)) || !isObj(feed) || !Array.isArray(feed.skills) || !Array.isArray(feed.sets)) return null;
@@ -3074,6 +3076,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the runs feed composes its own read (runs:<ws>) and the workspace's one pipeline read (pfiles:<ws>, see runsOf): both are judged
   const runsFresh = (wss) => wss.every((ws) => innerFresh(`runs:${ws.name}`, runEventFiles([ws])) && innerFresh(`pfiles:${ws.name}`, pipelineFilesOf([ws])));
   const pipelinesFresh = (wss) => wss.every((ws) => innerFresh(`pfiles:${ws.name}`, pipelineFilesOf([ws])));
+  // list itself may rebuild index.json. Only the CLI's write audit is a mutation.
+  const skillStamp = () => stampOf([join(homedir(), '.local/share/cel/skills/audit.jsonl')]);
+  let skillVersion = skillStamp();
+  const checkSkills = () => {
+    const next = skillStamp();
+    if (next !== skillVersion) { skillVersion = next; skillsGen++; }
+    return next;
+  };
   const seeded = loadSkillsCopy();
   if (seeded) {
     flights.skills = { v: seeded.feed, t: Date.parse(seeded.at), p: null };
@@ -3096,6 +3106,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // when there is neither.
   const skillsFeed = async () => {
     skillsAskedAt = Date.now();
+    checkSkills();
     const wsCall = workspaces();
     const warmWs = flights.v2ws.v !== undefined;
     const fresh = skillsDone !== skillsGen;
@@ -3441,5 +3452,41 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr };
+  // Drop only the layers that compose PRs, including Classic's per-workspace copy.
+  let prVersion = prChangedAt();
+  function checkPrs() {
+    const next = prChangedAt();
+    if (next !== prVersion) {
+      prVersion = next;
+      for (const k of Object.keys(flights)) if (/^(prs:|home:open:|homefeed:|pulls:home:)/.test(k)) delete flights[k];
+      for (const k of Object.keys(cache)) if (k.startsWith('prs:')) delete cache[k];
+      for (const k of feeds.keys()) if (/^(pulls|merges|cycle|heat):/.test(k)) feeds.delete(k);
+    }
+    return next;
+  }
+  // The roster isn't file backed. Reuse the server's single flight and compare
+  // the completed answer, not the time it was read. No page means no timer.
+  let roster = '';
+  function liveSnapshot() {
+    const wss = flights.v2ws?.v || [];
+    const pr = checkPrs();
+    const inbox = stampOf(decisionFiles(wss));
+    const backlog = stampOf(productBacklogFiles(wss));
+    const pipelines = stampOf(pipelineFilesOf(wss));
+    const runs = stampOf(runEventFiles(wss)) + pipelines;
+    const e = cache.agents;
+    // At most 14 roster reads per minute, leaving six for shared, quota and fleet.
+    if (e && !e.bad) e.hold = Math.min(e.hold, 4300);
+    agentsCold().catch(() => {});
+    const next = JSON.stringify(e?.v || []);
+    if (next !== roster) {
+      roster = next;
+      delete flights.agents;
+      for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
+    }
+    const home = `${pr}|${inbox}|${roster}`;
+    return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
+      runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
+  }
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot };
 };

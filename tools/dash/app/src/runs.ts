@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { sendControl } from "./api"
+import { useLive } from "./live"
 import type { RunsOn } from "./pipelines"
 
 // The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
@@ -250,6 +251,7 @@ export interface Polled<T> {
 // One poll per URL, as the other screens poll; a feed still reading says
 // so in `loading`, and the next ask comes sooner. A URL of null asks nothing.
 export function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
+  const pushed = useLive(url)
   const [state, setState] = useState<Polled<T> & { url: string | null }>({ data: null, error: null, url })
   useEffect(() => {
     if (!url) return
@@ -276,7 +278,7 @@ export function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [url, every])
+  }, [url, every, pushed])
   return state.url === url ? { data: state.data, error: state.error } : { data: null, error: null }
 }
 

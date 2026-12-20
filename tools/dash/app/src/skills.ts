@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl } from "./api"
+import { useLive } from "./live"
 
 // The Skills screen's feeds and changes: GET /api/v2/skills (`cel skills list`
 // and `cel skills sets`, --json, and each workspace with its products from the
@@ -173,6 +174,7 @@ const LOADING_REFRESH_MS = 2000
 export function useSkills() {
   const [state, setState] = useState<{ feed: SkillsFeed | null; error: string | null }>({ feed: null, error: null })
   const [again, setAgain] = useState(0)
+  const pushed = useLive("/api/v2/skills")
   useEffect(() => {
     let alive = true
     let timer: number | undefined
@@ -197,7 +199,7 @@ export function useSkills() {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [again])
+  }, [again, pushed])
   const refresh = useCallback(() => setAgain((n) => n + 1), [])
   return { feed: state.feed, error: state.error, refresh }
 }

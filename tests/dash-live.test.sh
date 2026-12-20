@@ -1,0 +1,74 @@
+# shellcheck shell=bash
+# A real CLI writing in the fixture HOME, and an open page following its SSE invalidations.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
+
+_live_down() {
+  if [ -n "${stream_pid:-}" ]; then kill "$stream_pid" 2>/dev/null || true; fi
+  _dash_stop_group "${DASH_PID:-}"
+  rm -rf -- "$T"
+}
+_live_boot() {
+  T=$(mktemp -d)
+  trap _live_down EXIT
+  mkdir -p "$T"/{bin,alpha,state,home,inbox,xdg/cel}
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" XDG_STATE_HOME="$T/xdg"
+  export CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$CEL_ROOT/bin/cel" PRS_FILE="$T/state/prs.json"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/alpha/workspace.yaml"
+  printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"demo","headRefOid":"abc123","reviewDecision":"","updatedAt":"2026-12-17T00:00:00Z","isDraft":false,"statusCheckRollup":[],"author":{"login":"widget-bot"}}]' > "$PRS_FILE"
+  cat > "$T/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *--state\ open*) cat "$PRS_FILE" ;; *) printf '[]' ;; esac
+STUB
+  printf '#!/bin/sh\necho '\''{"result":{"agents":[],"workspaces":[],"panes":[]}}'\''\n' > "$T/bin/herdr"
+  chmod +x "$T/bin/gh" "$T/bin/herdr"
+  _dash_launch "$T/dash.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"acme/widget\"}],\"services\":[]}" "$T/bin:$PATH"
+  base="http://127.0.0.1:$DASH_PORT/api/v2"
+}
+_live_wait() {
+  local i
+  for i in {1..50}; do grep -Fq "$1" "$T/events" && return 0; sleep 0.1; done
+  printf 'Missing %s in live feed\n' "$1" >&2
+  return 1
+}
+_live_open() {
+  curl -fsSN -m 30 "$base/live?$1" > "$T/events" & stream_pid=$!
+  _live_wait 'event: hello'
+}
+_live_skills() { curl -fsS -m 5 "$base/skills" | jq -er 'select(.loading == []) | [.skills[].name] | join(",")'; }
+_live_add() {
+  printf -- '---\nname: gadget-notes\ndescription: Notes on a gadget.\n---\nfresh body\n' > "$T/fresh.md"
+  CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" skills add --file "$T/fresh.md" --scope box
+}
+
+test_live_command_line_skill_reaches_an_open_page_within_five_seconds() {
+  _live_boot
+  _live_skills >/dev/null
+  _live_open 'w=/api/v2/skills&w=/etc/passwd&w=/api/v2/../x'
+  assert_contains "$(<"$T/events")" '"watching":1'
+  _live_add
+  local start; start=$(date +%s%3N)
+  _live_wait '"url":"/api/v2/skills"'
+  assert_contains "$(_live_skills)" gadget-notes
+  [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+}
+
+test_live_opening_skills_after_cli_write_never_returns_old_list() {
+  _live_boot
+  _live_skills >/dev/null
+  _live_add
+  assert_contains "$(_live_skills)" gadget-notes
+}
+
+test_live_landed_pr_invalidates_home_before_its_ttl() {
+  _live_boot
+  local i
+  for i in {1..25}; do curl -fsS "$base/home?ws=alpha" | jq -e '.prs[0].number == 9' && break; sleep 0.2; done
+  curl -fsS "$base/home?ws=alpha" | jq -e '.prs[0].number == 9'
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  printf '[]' > "$PRS_FILE"
+  touch "$XDG_STATE_HOME/cel/pr-changed"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e '.prs == []'
+}

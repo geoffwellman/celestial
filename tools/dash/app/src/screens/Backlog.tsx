@@ -355,6 +355,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
 
   const body = () => {
     if (!data && !searching) return <p className="empty">{feed.error ? "Couldn't read the backlog, so what's in it is unknown." : "Reading the backlog."}</p>
+    if (!products.length && !searching && data?.loading.length) return <p className="empty">Reading the backlog.</p>
     if (!products.length && !searching) return <p className="empty">No product here has a backlog yet.</p>
     if (searching && !list.length) return <p className="empty">{search.data ? `Nothing in a backlog or its archive matches ${words.trim()}.` : "Searching."}</p>
     // All products: the readable ones with nothing under this status are named in one line after the list, so the first

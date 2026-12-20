@@ -1861,9 +1861,13 @@ _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the serv
   _v2_boot || return 1
   if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null; fi
   sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
-  local before; before="$(wc -l < "$CEL_SPAWN_LOG")"
+  local before cpu ticks; before="$(wc -l < "$CEL_SPAWN_LOG")"
+  ticks=$(getconf CLK_TCK)
+  cpu=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")
   if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 >"$T/page.out"; else sleep 60; fi
   SPAWN_TOTAL=$(( $(wc -l < "$CEL_SPAWN_LOG") - before ))
+  local after; after=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")
+  echo "CPU (server + reaped children): $(awk -v delta="$((after-cpu))" -v ticks="$ticks" 'BEGIN {printf "%.2f",100*delta/(60*ticks)}')%" >&2
   echo "spawns in 60 s: $SPAWN_TOTAL (page=$1)" >&2
   SPAWN_LOG_COPY="$(tail -n "$SPAWN_TOTAL" "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -12)"
   [ "$1" != 1 ] || assert_eq "$(awk '{print $2}' "$T/page.out")" "0"

@@ -75,6 +75,23 @@ test_solo_land_accepts_a_github_approval_too() {
   _land widget#7 >/dev/null && _merged || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# cel pr land tells the dashboard a PR changed: it touches the change marker under the state
+# folder once the merge has gone through, and a land that is refused touches nothing.
+test_solo_land_touches_the_pr_change_marker_once_merged() {
+  _solo_setup
+  export XDG_STATE_HOME="$T/state"
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  _land widget#7 >/dev/null || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr land left no pr-changed marker"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_solo_refused_land_touches_no_pr_change_marker() {
+  _solo_setup
+  export XDG_STATE_HOME="$T/state"
+  _land widget#7 >/dev/null 2>&1 && { echo "merged unreviewed"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/state/cel/pr-changed" ] || { echo "a refused land touched the marker"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_solo_land_refuses_without_approval() {
   _solo_setup
   local out; out="$(_land widget#7 2>&1)" && { echo "merged unreviewed"; rm -rf "$T"; return 1; }

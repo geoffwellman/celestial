@@ -2,6 +2,7 @@ import type { Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl } from "./api"
+import { useLive } from "./live"
 
 export interface DecisionOption {
   label: string
@@ -260,6 +261,7 @@ export interface DecisionsState {
 export function useDecisions(ws: string): DecisionsState {
   const [state, setState] = useState<{ data: DecisionsFeed | null; error: string | null; ws: string }>({ data: null, error: null, ws })
   const [ask, setAsk] = useState(0)
+  const pushed = useLive(`/api/v2/decisions?ws=${encodeURIComponent(ws)}`)
   useEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -298,7 +300,7 @@ export function useDecisions(ws: string): DecisionsState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws, ask])
+  }, [ws, ask, pushed])
   const refresh = useCallback(() => setAsk((n) => n + 1), [])
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }

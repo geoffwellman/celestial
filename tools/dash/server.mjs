@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
+import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
 import { createShell } from './shell.mjs';
 import { createActions } from './actions.mjs';
@@ -840,6 +841,7 @@ setInterval(() => {
   }
 }, STATE_TTL()).unref();
 
+const live = createLive({ snapshot: v2.liveSnapshot });
 const server = createServer(async (req, res) => {
   if (req.method === 'POST') states.clear();
   res.on('finish', () => logReq(req, res.statusCode));
@@ -886,6 +888,10 @@ const server = createServer(async (req, res) => {
         });
       upstream.on('error', () => { if (!res.headersSent) res.writeHead(502).end('service did not answer'); else res.destroy(); });
       req.pipe(upstream);
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/api/v2/live?')) {
+      live.attach(req, res, new URL(req.url, 'http://localhost'));
       return;
     }
     if (await shell.handle(req, res)) return;

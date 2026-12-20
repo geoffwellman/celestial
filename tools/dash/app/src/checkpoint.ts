@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { useLive } from "./live"
 import { onTalkLive, refreshMs } from "./liveTalk"
 
 // The Risk checkpoint record page, GET /api/v2/checkpoint: its shape is
@@ -176,6 +177,7 @@ export interface CheckpointState {
 // One poll per workspace filter, like the decisions feed. The records only
 // grow when a PR is called or labelled, so the page asks at the same pace.
 export function useCheckpoint(ws: string): CheckpointState {
+  const pushed = useLive(`/api/v2/checkpoint?ws=${encodeURIComponent(ws)}`)
   const [state, setState] = useState<CheckpointState & { ws: string }>({ data: null, error: null, ws })
   useEffect(() => {
     let alive = true
@@ -208,7 +210,7 @@ export function useCheckpoint(ws: string): CheckpointState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws])
+  }, [ws, pushed])
   return state.ws === ws ? { data: state.data, error: state.error } : { data: null, error: null }
 }
 

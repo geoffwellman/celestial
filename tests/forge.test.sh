@@ -1003,6 +1003,21 @@ test_github_pr_close_and_ready() {
   assert_contains "$(cat "$GH_LOG")" "pr ready 12 --repo acme/widget" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# cel pr open and cel pr close each touch the change marker the dashboard reads its PR lists by
+# (under the state folder), once the forge has taken the change.
+test_github_pr_open_and_close_touch_the_pr_change_marker() {
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  export XDG_STATE_HOME="$T/state"
+  printf 'Superseded.\n' > "$T/why.md"; printf 'Opened by a test.\n' > "$T/body.md"
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr open widget --head gadget-x --base main --title "Gadget x" --body-file "$T/body.md" ) >/dev/null 2>&1 \
+    || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr open left no pr-changed marker"; rm -rf "$T"; return 1; }
+  rm -f "$T/state/cel/pr-changed"
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#12 --comment-file "$T/why.md" ) >/dev/null 2>&1 \
+    || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr close left no pr-changed marker"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 
 # NO IDENTITY IS NO AUTHORITY. There is no owner path through cel forge: a
 # process that carries no agent role - never launched as one, or an agent
