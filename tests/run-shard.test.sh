@@ -155,6 +155,110 @@ test_a_test_reaching_the_sandbox_image_through_a_lib_file_lands_in_a_shard_that_
   [ "$rc" -eq 1 ] || { echo "a run that used nothing exited $rc, not 1"; return 1; }
 }
 
+# THE RUNNER BUILDS THE SANDBOX IMAGE ITSELF, OUTSIDE THE FENCE, before a run whose files use it (b185): a build
+# from inside a test's network namespace cannot reach the registry. A miniature suite holds the real image helper
+# (copied under its own name, which this file never spells out: a file naming it is taken for a user, and its shard
+# would build the image for nothing), a docker/sandbox-base/ for its tag, uses.test.sh naming the helper and
+# plain.test.sh not. Its docker is a fake on PATH that logs each call - its words, the test it ran in (CEL_SUITE_TEST,
+# which the runner sets for each of its tests), its HOME and its proxy - and each test appends "test" to the same log,
+# so the log is the order. A run inside a test reuses that test's fence, so the network namespace is the same either
+# way; what shows the build is outside the fence is that it is the runner's own child, before any of its tests, with
+# its caller's environment (this test's name and HOME), never one of its own tests'.
+_rs_image_suite() { # <dir> -> the miniature suite, $1/bin/docker and $1/docker.log
+  local T="$1" si=sandbox-image
+  _rs_suite "$T" plain
+  cp "$CEL_ROOT/tests/lib/$si.sh" "$T/tests/lib/$si.sh"
+  mkdir -p "$T/docker/sandbox-base" "$T/bin"
+  printf 'FROM scratch\n' > "$T/docker/sandbox-base/Dockerfile"
+  printf '# the docker tests use tests/lib/%s.sh\ntest_uses_runs() { printf "test\\n" >> "$RS_DOCKER_DIR/docker.log"; }\n' \
+    "$si" > "$T/tests/uses.test.sh"
+  : > "$T/docker.log"
+  cat > "$T/bin/docker" <<'EOS'
+#!/bin/sh
+printf '%s|test=%s|home=%s|proxy=%s%s\n' "$*" "${CEL_SUITE_TEST-}" "$HOME" "${HTTPS_PROXY-}" "${https_proxy-}" >> "$RS_DOCKER_DIR/docker.log"
+case "$1" in
+  info) [ ! -e "$RS_DOCKER_DIR/NODOCKER" ] ;;
+  image) [ -e "$RS_DOCKER_DIR/image" ] ;;
+  build)
+    [ ! -e "$RS_DOCKER_DIR/FAILBUILD" ] || { echo "step 3/9 failed" >&2; exit 1; }
+    [ ! -e "$RS_DOCKER_DIR/SLOWBUILD" ] || sleep 30
+    : > "$RS_DOCKER_DIR/image"; echo sha256:fake ;;
+esac
+EOS
+  chmod +x "$T/bin/docker"
+}
+_rs_image_run() { # <dir> <run.sh args...> -> RS_OUT, RS_RC: the miniature suite's runner, with the fake docker first on PATH
+  local T="$1"; shift
+  RS_RC=0; RS_OUT="$(RS_DOCKER_DIR="$T" PATH="$T/bin:$PATH" bash "$T/tests/run.sh" "$@" 2>&1)" || RS_RC=$?
+}
+
+test_a_run_using_the_sandbox_image_builds_it_once_outside_the_fence_before_its_tests_and_reuses_it_after() {
+  local T build
+  T="$(mktemp -d)"
+  _rs_image_suite "$T"
+  _rs_image_run "$T" --no-lock uses.test.sh
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "sandbox test image: built" || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^build ' "$T/docker.log")" 1 || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  # before the file's test, and in no test of the run: the runner's own child, with its caller's (this test's) test
+  # name and HOME, and without the suite's dead proxy
+  assert_eq "$(grep -nE '^build |^test$' "$T/docker.log" | cut -d: -f2- | cut -c1-5 | paste -sd' ')" "build test" \
+    || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  build="$(grep '^build ' "$T/docker.log")"
+  assert_contains "$build" "|test=${CEL_SUITE_TEST-}|home=$HOME|proxy=" || { rm -rf "$T"; return 1; }
+  case "$build" in *127.0.0.1:9*) echo "the build got the suite's dead proxy: $build"; rm -rf "$T"; return 1 ;; esac
+  # present now: looked up, not built again, and the run says so
+  : > "$T/docker.log"
+  _rs_image_run "$T" --no-lock uses.test.sh
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "sandbox test image: present" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^image inspect ' "$T/docker.log")" 1 || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^build ' "$T/docker.log")" 0 || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_the_sandbox_image_is_not_built_for_a_list_a_shard_check_a_run_that_does_not_use_it_or_without_docker() {
+  local T si=sandbox-image
+  T="$(mktemp -d)"
+  _rs_image_suite "$T"
+  _rs_image_run "$T" --no-lock plain.test.sh
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  _rs_image_run "$T" --list
+  assert_eq "$(printf '%s\n' "$RS_OUT" | LC_ALL=C sort | paste -sd' ')" "plain.test.sh uses.test.sh" || { rm -rf "$T"; return 1; }
+  _rs_image_run "$T" --list --using "tests/lib/$si.sh"
+  assert_eq "$RS_OUT" "uses.test.sh" || { rm -rf "$T"; return 1; }
+  _rs_image_run "$T" --check-shards 1
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/docker.log")" "" || { rm -rf "$T"; return 1; }
+  # a run that uses it where Docker is not usable asks docker info alone, and says so
+  : > "$T/NODOCKER"
+  _rs_image_run "$T" --no-lock uses.test.sh
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "sandbox test image: not built - Docker is not usable here" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -v '^test$' "$T/docker.log" | cut -d'|' -f1)" "info" || { cat "$T/docker.log"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A BUILD THAT FAILS, OR OUTLASTS ITS LIMIT, DOES NOT STOP THE RUN: the run says why in one line and its tests run
+# (the docker tests then fail with their own message).
+test_a_failed_or_overlong_sandbox_image_build_is_reported_and_the_run_goes_on() {
+  local T t0
+  T="$(mktemp -d)"
+  _rs_image_suite "$T"
+  : > "$T/FAILBUILD"
+  _rs_image_run "$T" --no-lock uses.test.sh
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "sandbox test image: could not build - step 3/9 failed" || { rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  rm -f "$T/FAILBUILD"; : > "$T/SLOWBUILD"
+  t0="$(date +%s)"
+  RS_RC=0; RS_OUT="$(CEL_TEST_IMAGE_TIMEOUT=1 RS_DOCKER_DIR="$T" PATH="$T/bin:$PATH" bash "$T/tests/run.sh" --no-lock uses.test.sh 2>&1)" || RS_RC=$?
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  assert_contains "$RS_OUT" "sandbox test image: could not build - timed out after 1s (CEL_TEST_IMAGE_TIMEOUT)" || { rm -rf "$T"; return 1; }
+  [ "$(( $(date +%s) - t0 ))" -lt 20 ] || { echo "the run waited out the build"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # The real suite, split as CI splits it (.github/workflows/ci.yml, plan: the
 # shard count lives there only).
 test_the_suites_ci_shards_pass_the_shard_check() {

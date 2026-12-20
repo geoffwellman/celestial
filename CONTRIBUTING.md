@@ -42,7 +42,8 @@ one file that grows past a few minutes in CI sets the floor for its shard, so
 split it by subject (the guard's cases are `tests/guard-*.test.sh`, sharing
 `tests/lib/guard-fixture.sh`). The sandbox image is built only for a shard
 holding a test that uses `tests/lib/sandbox-image.sh`, directly or through
-another helper (`--list --using tests/lib/sandbox-image.sh`). The Rust runtime
+another helper (`--list --using tests/lib/sandbox-image.sh`), and any run whose
+files use it builds it before its first test (see "What is not fenced"). The Rust runtime
 is built once for all shards, the dashboard build check and HTTP regressions
 run once beside them, and the `Regression suite` check passes only when every
 one of those jobs passed. A shard leaves `cargo test` and the dependency fence
@@ -127,8 +128,9 @@ which the runner calls; the command inside runs as your own user, not as root):
   The Docker daemon's socket (`/var/run/docker.sock`, `/run/docker.sock`) is covered by an empty file, so a
   test cannot reach the daemon, whose group is root on this box. A file that tests the Docker engine itself
   says so in a `# docker: <reason>` line and keeps the socket for its own tests (`tests/sandbox-docker.test.sh`
-  and `tests/sandbox-image.test.sh`). Their image builds pull base images, which the fence's proxy refuses, so
-  CI builds the image in a step before the suite (`tests/lib/sandbox-image.sh`).
+  and `tests/sandbox-image.test.sh`). Their image pulls base images, which nothing inside the fence can reach (the
+  build's client fetches the registry's token itself), so the runner builds it outside the fence before the first
+  test (see "What is not fenced") and the tests only reuse it. No test reaches a registry.
 - The repo's git folder. Every checkout works from the real repo's git folder, which no test may change. So inside a test
   the checkout's whole git common folder (refs, objects, config, hooks, packed-refs, worktrees) is READ ONLY, and only this
   checkout's own record stays writable (the folder git keeps its index and HEAD in, under the common folder's `worktrees/`).
@@ -147,7 +149,14 @@ address, has no route out. A passing test's `note: ` lines are shown under its n
 
 What is not fenced: `cargo test --locked` and the dependency fence (the Rust half of the gate) are not test files. An
 unsharded run starts them as its own child in the box's build slot, with the real home, network and suite grant. A
-shard leaves them to the `Rust (plain cargo)` job. Only the test files, and every process they start, are fenced.
+shard leaves them to the `Rust (plain cargo)` job. Nor is the sandbox test image's build: when a file a run takes uses
+`tests/lib/sandbox-image.sh` (as `--using` chooses) and `docker info` answers, the runner runs that script as a program,
+its own child, with its caller's environment (the real home, network and proxy; no provider key or login), before any
+test, and says what came of it in one line - `sandbox test image: present`, `built`, `not built - Docker is not usable
+here` or `could not build - <its last line>`. The script returns at once when the image exists (CI's prebuild step, an
+earlier run) and leaves the suite's own dead loopback proxy out of the build; it has `CEL_TEST_IMAGE_TIMEOUT` seconds
+(900). A build that fails does not stop the run: the docker tests then fail with their own message. `--list` and
+`--check-shards` build nothing. Only the test files, and every process they start, are fenced.
 
 The namespaces are made by bubblewrap (`bwrap`) where it is installed and works, which a
 box whose AppArmor restricts unprivileged user namespaces usually still allows, and by
