@@ -337,6 +337,13 @@ pub struct Life {
     /// waits for it and joins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resuming: Option<Hold>,
+    /// When a save of this stopped sandbox began its start at the provider
+    /// (agentlife's cli `save`, unix seconds), cleared when that save's own stop
+    /// is recorded. Found set with no save running, the save was cut off after
+    /// starting it: the reaper stops it again as cel's (reaper::provider_start),
+    /// rather than taking the start for someone else's.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub save_start: u64,
     /// The last time the provider stopped it on its own while this receipt
     /// said running (its idle backstop, its dashboard): found by the reaper,
     /// the relay or the model link, or by a stop or resume asked for.

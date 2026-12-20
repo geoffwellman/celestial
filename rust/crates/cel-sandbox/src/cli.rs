@@ -1400,13 +1400,29 @@ async fn save(a: &Args) -> Out {
                 );
             }
             crate::spend::admit(&p, "resume")?;
-            // Claimed as a resume is: the reaper takes this start for ours.
+            // Claimed as a resume is: the reaper takes this start for ours. The
+            // mark says a save started it, so a save cut off before its own stop
+            // leaves it cel's to stop again (reaper::provider_start).
             let _claim = crate::agentlife::claim_start(id, "save").await?;
-            p.resume(&pid).await?;
-            // Started for its save only: no host checkout is inferred.
-            let s = crate::agentlife::save(&p, &r, &pid, false).await;
-            let note = format!("stopped again after its save (by {})", util::caller());
-            crate::reaper::host_stop(&p, &r, &pid, &note, Some(&s)).await?;
+            receipt::update(id, |x| {
+                x.life.save_start = util::now().max(1);
+                Ok(())
+            })?;
+            let done: Result<receipt::Saved> = async {
+                p.resume(&pid).await?;
+                // Started for its save only: no host checkout is inferred.
+                let s = crate::agentlife::save(&p, &r, &pid, false).await;
+                let note = format!("stopped again after its save (by {})", util::caller());
+                crate::reaper::host_stop(&p, &r, &pid, &note, Some(&s)).await?;
+                Ok(s)
+            }
+            .await;
+            let cleared = receipt::update(id, |x| {
+                x.life.save_start = 0;
+                Ok(())
+            });
+            let s = done?;
+            cleared?;
             s
         }
         st => bail!("sandbox {id} is {}", st.as_str()),

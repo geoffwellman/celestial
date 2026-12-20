@@ -1336,3 +1336,53 @@ test_sandbox_life_the_daily_line_lists_unsaved_agent_sandboxes() {
   assert_contains "$line" "cel sandbox set $id --host-repo PATH, then cel sandbox save $id" || { _lc_down; return 1; }
   _lc_down
 }
+
+# A save of an idle-stopped sandbox is cel's stop still, now with the new save,
+# and mail still wakes it. Here the save is cut off after it started the sandbox
+# (its caller killed it mid-save, as a timeout does): the sandbox is left running
+# at the provider with its receipt stopped. The next reaper pass stops it again
+# as cel's; it is never taken for the owner's stop, and mail wakes it.
+test_sandbox_life_a_save_of_an_idle_stop_cut_off_midway_stays_cels_and_mail_wakes_it() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _in "$id" "git init -q work" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  printf 'pkill -KILL -f "sandbox save %s" || true\nsleep 1\n' "$id" >"$T/inject.sh"
+  _cel sandbox save "$id" </dev/null >"$T/save.out" 2>"$T/save.err" || true
+  [ -d "$T/injected" ] || { echo "the save never ran"; _lc_down; return 1; }
+  rm -f "$T/inject.sh"
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" running || { echo "the killed save did not start it"; _lc_down; return 1; }
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { echo "a reaper pass ran a sandbox its save had stopped as running"; cat "$T/reap.err"; _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { echo "cel's stop was recorded as the owner's"; _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" stopped || { _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake after a cut-off save' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _lc_down
+}
+
+# A save of a sandbox the owner stopped keeps it his stop: it is saved and stopped
+# again, and no mail wakes it.
+test_sandbox_life_a_save_of_an_owner_stop_keeps_it_the_owners() {
+  _lc || return 1
+  local id
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _human sandbox stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { _lc_down; return 1; }
+  _human sandbox save "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { echo "a save made the owner's stop cel's"; _cel sandbox status "$id"; _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { echo "mail woke an owner's stop after its save"; _lc_down; return 1; }
+  _lc_down
+}

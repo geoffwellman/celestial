@@ -988,12 +988,25 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
     };
     let mut owner = false;
     let mut fresh = false;
+    let mut cut_off = false;
     let x = receipt::update(&r.id, |x| {
         // A resume of ours under way, or it changed meanwhile.
         if x.life.resuming.as_ref().is_some_and(agentlife::alive) {
             return Ok(());
         }
         if x.state != State::Stopped && x.life.provider_start.is_none() {
+            return Ok(());
+        }
+        // A save of ours that was cut off after it started the sandbox (its mark
+        // still set, no save running): ours to stop again, as cel's stop, unless
+        // the owner's own start shows at the dashboard.
+        if dashboard.is_none()
+            && x.state == State::Stopped
+            && x.life.save_start != 0
+            && !agentlife::owner_stopped(x)
+        {
+            cut_off = true;
+            x.life.save_start = 0;
             return Ok(());
         }
         if let Some(s) = &dashboard {
@@ -1027,6 +1040,17 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
         }
         Ok(())
     })?;
+    if cut_off {
+        let note =
+            "stopped again: the save that started it was cut off before its own stop (by cel)";
+        host_stop(p, &x, pid, note, None).await?;
+        eprintln!(
+            "cel sandbox: {}: a save of it was cut off after starting it: stopped again, by cel",
+            x.id
+        );
+        rep.stopped.push(x.id.clone());
+        return Ok(());
+    }
     if owner {
         eprintln!("cel sandbox: {}: {why}: recorded as his resume", x.id);
         rep.owner_resumed.push(x.id.clone());
