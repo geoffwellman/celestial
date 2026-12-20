@@ -720,6 +720,26 @@ test_ro_w_refuses_a_push_whose_remote_a_change_on_the_line_hides() {
   rm -rf "$T"
 }
 
+test_ro_push_config_spellings_require_a_separate_call_only_for_protected_workspaces() {
+  _ro_guard_fixture
+  local c failed=0
+  local -a changes=( 'for HOME in /tmp; do :; done' 'printf -v HOME /tmp' 'read HOME' 'HOME+=/tmp'
+    'export XDG_CONFIG_HOME' 'declare GIT_CONFIG_GLOBAL' 'GIT_AUTHOR_NAME=x' 'read GIT_DIR'
+    'git config user.name reader' 'git -C . config remote.temp.url git@github.com:alpha-org/widget.git'
+    'sed -i s/a/b/ .git/config' 'printf x >> .git/config' 'cat >> .git/config' 'tee .git/config.worktree'
+    'cp x .git/worktrees/demo/config.worktree' 'cat >> ~/.gitconfig' 'printf x >> ~/.config/git/config' )
+  for c in "${changes[@]}"; do
+    _ro_guard_reason "$OK_DIR" 'push in a call of its own' "$c; git push origin main" || failed=1
+    _ro_guard_expect allow "$OK_DIR" "$c" || failed=1
+  done
+  printf 'name: alpha\nrepos:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  for c in "${changes[@]}"; do
+    _ro_guard_expect allow "$OK_DIR" "$c; git push origin main" || failed=1
+  done
+  rm -rf "$T"
+  return "$failed"
+}
+
 # A push refused because HOME, XDG_CONFIG_HOME or a GIT_* variable that moves the repository or the config is set for it - by
 # its own leading assignments, env's, or a piece of the line that only assigns or exports it - says so: the refusal names the
 # variable, why it hides where the push goes, and what works instead (the push in a call of its own, without it), and names
@@ -742,16 +762,14 @@ test_ro_w_a_push_beside_a_git_or_home_variable_is_refused_naming_it_and_what_wor
   rm -rf "$T"
 }
 
-# The GIT_* variables that only say how git talks or who commits (GIT_SSH_COMMAND, GIT_TERMINAL_PROMPT, GIT_ASKPASS,
-# GIT_AUTHOR_*, GIT_COMMITTER_*) do not move where a push goes, and another command's own HOME= is not the push's: a push to
-# the writable repo beside them stays open
-test_ro_r_allows_a_push_beside_a_variable_that_does_not_move_it() {
+# Every GIT_* assignment counts, even when it normally only affects transport.
+test_ro_push_config_assignments_are_kept_apart_but_echoing_text_is_allowed() {
   _ro_guard_fixture
-  _ro_guard_all allow "$OK_DIR" "GIT_SSH_COMMAND=\"ssh -i k\" git -C $OK_DIR push origin main" \
+  _ro_guard_all deny "$OK_DIR" "GIT_SSH_COMMAND=\"ssh -i k\" git -C $OK_DIR push origin main" \
     "GIT_TERMINAL_PROMPT=0 git -C $OK_DIR push origin main" \
     "GIT_ASKPASS=true GIT_AUTHOR_NAME=x GIT_COMMITTER_EMAIL=y git -C $OK_DIR push origin main" \
-    "HOME=/tmp/x npm test && git -C $OK_DIR push origin main" \
-    "git -C $OK_DIR push origin main && echo \"HOME=x\"" || { rm -rf "$T"; return 1; }
+    "HOME=/tmp/x npm test && git -C $OK_DIR push origin main" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "git -C $OK_DIR push origin main && echo \"HOME=x\"" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

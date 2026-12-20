@@ -2436,18 +2436,19 @@ _guard_git_route() { # <command>
   case "$key $val ${cfg[*]}" in *'$'*|*'`'*) _GGW="sets $key to a value only the shell works out"; return 2 ;; esac
   _GGO=(-c "$key=$val" "${cfg[@]}")
 }
-# THE ENVIRONMENT A PUSH IS JUDGED IN. The first variable a text sets that moves where a git push goes: GIT_DIR and its kin
-# (GIT_WORK_TREE, GIT_CONFIG_*, ...) move the repository or the config, HOME and XDG_CONFIG_HOME the config. The GIT_* that
-# only say how git talks or who commits (GIT_SSH_COMMAND, GIT_SSH, GIT_TERMINAL_PROMPT, GIT_ASKPASS, GIT_AUTHOR_*,
-# GIT_COMMITTER_*) do not.
-_guard_ro_env_var() { # <text> -> 0 and _GEVR, the variable; 1 when it sets none
-  local rest="$1" v re='(^|[^A-Za-z0-9_])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)='
+# A push is judged against the environment and files as they are before
+# the call. A bare variable name can be a shell write target (read, for,
+# printf -v, ...); no list of writers covers every shell or program.
+_guard_ro_env_var() { # <commands> -> _GEVR: possible variable or config change
+  local ln re='(^|[^$A-Za-z0-9_])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([^A-Za-z0-9_]|$)'
+  local file='(^|[^[:alnum:]_])([.]git/(worktrees/[^/[:space:]]+/)?config|config[.]worktree|[.]gitconfig|git/config|/etc/gitconfig)([^[:alnum:]_]|$)'
   _GEVR=""
-  while [[ "$rest" =~ $re ]]; do
-    v="${BASH_REMATCH[2]}"; rest="${rest#*"${BASH_REMATCH[0]}"}"
-    case "$v" in GIT_SSH_COMMAND|GIT_SSH|GIT_TERMINAL_PROMPT|GIT_ASKPASS|GIT_AUTHOR_*|GIT_COMMITTER_*) continue ;; esac
-    _GEVR="$v"; return 0
-  done
+  while IFS= read -r ln; do
+    ln="${ln//\'/}"; ln="${ln//\"/}"
+    if [[ "$ln" =~ $file ]]; then _GEVR=file; return 0; fi
+    [[ "$ln" =~ ^[[:space:]]*echo[[:space:]] ]] && continue
+    if [[ "$ln" =~ $re ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
+  done <<< "$1"
   return 1
 }
 # A CHECKOUT THE LINE MAKES OR MOVES, whose remotes the guard cannot read before it exists: cp's or mv's destination (a
@@ -2703,26 +2704,23 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
 _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   local cmd="$1" i seg bare d hit named unk=0 static=0 lvar="" over route=0 rc gvar="" rwhy="" why="" pdir withov="" fresh t k away
   local -a ds ovl=() tg=() cho=() chd=() same cds o
+  local config_call=0 config_why='this line may change a git config file, so the push could go to a repo it only reads. Run the push in a call of its own'
   _GRO=""; _GRO_STATIC=0
   [[ "$cmd" == *git* || "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
   _guard_ro_pieces "$cmd"
-  # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, and HOME and XDG_CONFIG_HOME move the
-  # config its remotes are read from, whatever their value: a git push that one is set for - by the leading assignments of a
-  # command that pushes (env's too: the pieces have them taken off, so the commands as given are read), or by a piece of the
-  # line that only assigns or exports it - is judged from a directory that cannot be told, however the line is spelt out and
-  # whatever its -C says. Another command's own assignment (HOME=x npm test) does not count.
-  local asg="^([A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)[[:space:]]*)+\$" ln
-  for i in "${!_GRP_SEG[@]}"; do
-    seg="${_GRP_SEG[i]}"
-    [[ "$seg" =~ ^(export|declare|typeset|readonly|local)[[:space:]] || "$seg" =~ $asg ]] || continue
-    _guard_ro_env_var "$seg" && { lvar="$_GEVR"; break; }
+  # Read before the walk strips assignments and wrappers. Only a git push
+  # below uses this flag, and only a workspace with protected repos objects.
+  _guard_ro_env_var "$cmd" && lvar="$_GEVR"
+  # Git can write the file without naming it. Keep the more specific
+  # remote-change refusal below when it already explains the risk.
+  for seg in "${_GRP_SEG[@]}"; do
+    [[ "$seg" == git\ *config* ]] || continue
+    _guard_git_cmd "$seg" / && [ "$_GGV" = config ] || continue
+    case " ${_GGA[*]} " in
+      *' --get'*|*' --list '*|*' -l '*|*' get '*|*' list '*) continue ;;
+    esac
+    config_call=1
   done
-  if [ -z "$lvar" ]; then
-    while IFS= read -r ln; do
-      [[ "$ln" == *"git "* && "$ln" == *push* ]] || continue
-      _guard_ro_env_var "${ln%%git *}" && { lvar="$_GEVR"; break; }
-    done <<< "$cmd"
-  fi
   for i in "${!_GRP_SEG[@]}"; do
     seg="${_GRP_SEG[i]}"; bare="$(_guard_ro_strip "$seg")"
     IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
@@ -2758,11 +2756,18 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
         if [ -n "$withov" ] && { [ -z "$hit" ] || [ "$hit" = '?' ]; } && _guard_read_only_reach "$pdir" "$withov" "$named"; then
           [ -n "$hit" ] && [ "$_GRR" = '?' ] || hit="$_GRR"
         fi
-        if [ "$hit" = '?' ] && [ "$over" = 1 ] && [ -z "$why" ]; then printf -v why "$_GUARD_RO_ENV_WHY" "$gvar" "$gvar"; fi
+        if [ "$hit" = '?' ] && [ "$over" = 1 ] && [ -z "$why" ]; then
+          if [ "$gvar" = file ]; then
+            why="$config_why"
+          else printf -v why "$_GUARD_RO_ENV_WHY" "$gvar" "$gvar"; fi
+        fi
         # a change earlier on the line that the guard cannot follow may send the push anywhere
         if [ -z "$hit" ] && [ "$route" = 1 ]; then
           _guard_read_only_reach '?' "$bare" "$named"; hit="$_GRR"
           if [ "$hit" = '?' ] && [ -z "$why" ]; then printf -v why "$_GUARD_RO_ROUTE_WHY" "$rwhy"; fi
+        fi
+        if [ -z "$hit" ] && [ "$config_call" = 1 ] && _guard_read_only_reach '?' - ''; then
+          hit='?'; static=1; why="$config_why"
         fi
         # a checkout the line makes or moves, or one that does not exist yet, has remotes the guard cannot read (a worktree
         # shares its repository's config, a copy carries it)
