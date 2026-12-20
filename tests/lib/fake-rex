@@ -30,6 +30,11 @@
 # makes that block's restored shell one with a background job (a real child
 # process); a file $FAKE_REX_DIR/busy.<block-id> holding a program's name
 # reports that program in front of its shell (another foreground pid).
+# Failure knobs, each a file holding what it applies to: fail.window-move <window> - Rex
+# refuses to move it; crash.window-move <window> - the process that asked dies there
+# (SIGKILL), as a crash leaves it, and nothing moves; fail.new <label> - a session asked
+# for under that label is opened, then the call fails as a client whose answer was lost
+# does; fail.kill <label> - Rex refuses to close a session under that label.
 set -u
 d="${FAKE_REX_DIR:?FAKE_REX_DIR is required}"; mkdir -p "$d"
 st="$d/state.json"
@@ -87,6 +92,7 @@ case "${1:-} ${2:-}" in
       '.sessions += [{session_id:$s,label:$n,active_window_id:$win.window_id,windows:[$win]}]' "$st" | save
     mapfile -d '' -t cmd < <(after_dashdash "$@")
     spawn "$b" "$cwd" "${cmd[@]}"
+    [ ! -e "$d/fail.new" ] || [ "$(cat "$d/fail.new")" != "$name" ] || { echo 'Error: the connection to the Rex server was lost (test knob)' >&2; exit 1; }
     jq -nc --arg s "$s" --arg w "$w" --arg b "$b" '{session_id:$s,initial_windows:[{window_id:$w,block_ids:[$b],revision:1}]}' ;;
   "window new")
     s="$(opt -s "$@")"; cwd="$(opt --cwd "$@")"
@@ -125,6 +131,8 @@ case "${1:-} ${2:-}" in
     jq --arg s "$s" --arg w "$w" '(.sessions[] | select(.session_id == $s) | .windows) |= map(select(.window_id != $w))' "$st" | save ;;
   "window move")
     s="$(opt -s "$@")"; t="$(opt --to "$@")"; w="$3"
+    [ ! -e "$d/fail.window-move" ] || [ "$(cat "$d/fail.window-move")" != "$w" ] || { echo 'Error: window move refused (test knob)' >&2; exit 1; }
+    [ ! -e "$d/crash.window-move" ] || [ "$(cat "$d/crash.window-move")" != "$w" ] || { kill -KILL "$PPID"; exit 1; }
     have_session "$s" || { echo "Error: session target \"$s\" not found" >&2; exit 3; }
     have_session "$t" || { echo "Error: session target \"$t\" not found" >&2; exit 3; }
     win="$(window_of "$s" "$w")" || { echo "Error: window target \"$w\" not found" >&2; exit 3; }
@@ -152,6 +160,8 @@ case "${1:-} ${2:-}" in
     jq -c '{sessions: [.sessions[] | {session_id, label}]}' "$st" ;;
   "kill "*)
     have_session "$2" || { echo "Error: session target \"$2\" not found" >&2; exit 3; }
+    [ ! -e "$d/fail.kill" ] || [ "$(jq -r --arg s "$2" '.sessions[] | select(.session_id == $s) | .label' "$st")" != "$(cat "$d/fail.kill")" ] \
+      || { echo 'Error: kill refused (test knob)' >&2; exit 1; }
     for b in $(jq -r --arg s "$2" '.sessions[] | select(.session_id == $s) | .windows[].layers[].blocks[].block_id' "$st"); do kill_block "$b"; done
     jq --arg s "$2" '.sessions |= map(select(.session_id != $s))' "$st" | save ;;
   "block call")
