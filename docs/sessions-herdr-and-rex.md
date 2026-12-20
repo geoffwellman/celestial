@@ -117,7 +117,11 @@ run and prints the undo line. `--undo <record>` puts each moved agent's window b
 session it left while Rex still lists it. A session the regroup closed cannot come back
 under its old id, so the undo reopens it once, under its old label, puts every agent that
 left it back there, and says the id is new. Each receipt goes back to the scope and host
-it had. Core and the owner run it; a product agent may only dry-run it.
+it had. An undo that skips an agent (its launch is still running) or stops part-way keeps
+the record open, to be run again: the record names the session each agent was put back
+in, so the rerun puts the rest beside them in that same reopened session while Rex lists
+it, and opens one new one only if that session is gone too. Core and the owner run it; a
+product agent may only dry-run it.
 
 ## Restarting a Rex agent
 

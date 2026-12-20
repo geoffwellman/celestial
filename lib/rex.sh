@@ -992,11 +992,14 @@ _rex_session_idle() { # <session> <session inspect json> <receipt rows>
 # agent's window opens under its record's lock (_rex_product_open); a restart holds
 # its receipt aside instead, which the sweep waits out (_rex_sweep_held). The record
 # is settled under the lock this already holds: _rex_product_settle would block on it.
+# The blocks are read as _rex_session_idle reads them - a window with no layers, or a
+# layer with no blocks, names none - and whole or not at all: a jq error leaves no
+# list, and with no list the session is kept, for a block it missed would go unlocked.
 _rex_session_close() { # <session>
   local s="$1" insp rows blocks name blk sess rec wsp prd
   local -a files=()
   insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 0
-  blocks="$(jq -r '(.windows // [])[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
+  blocks="$(jq -r '(.windows // [])[] | (.layers // [])[] | (.blocks // [])[] | .block_id // empty' <<<"$insp" 2>/dev/null)" || return 0
   rows="$(_rex_receipt_rows)"
   while IFS=$'\t' read -r name blk sess _; do
     [ -n "$name" ] || continue
@@ -3579,11 +3582,12 @@ _regroup_note() { # <index> <key: moved|done|undone>
   cur="$(cat -- "$_RG_RECFILE")" || return 1
   _regroup_save "$_RG_RECFILE" "$(jq -c --argjson i "$1" --arg k "$2" '.moves[$i][$k] = true' <<<"$cur")"
 }
-_regroup_mark() { # <index> <window id|""> <done|undone>
+_regroup_mark() { # <index> <window id|""> <done|undone> [session an undo put it in]
   local key="$3"
   _RG_REC="$(cat -- "$_RG_RECFILE")"
-  _RG_REC="$(jq -c --argjson i "$1" --arg w "$2" --arg k "$key" \
-    '.moves[$i][$k] = true | (if $w != "" then .moves[$i].to.window = $w else . end)' <<<"$_RG_REC")"
+  _RG_REC="$(jq -c --argjson i "$1" --arg w "$2" --arg k "$key" --arg u "${4:-}" \
+    '.moves[$i][$k] = true | (if $w != "" then .moves[$i].to.window = $w else . end)
+     | (if $u != "" then .moves[$i].undo_session = $u else . end)' <<<"$_RG_REC")"
   _regroup_save "$_RG_RECFILE" "$_RG_REC"
 }
 _regroup_stop() { # <why> -> 1, with what is done and the way back
@@ -3703,7 +3707,8 @@ _regroup_run() { # <dry 0|1>
 # left it (a new id: Rex cannot bring an id back, and the undo says so) - each
 # receipt and registry row to where it is now, the product records it made dropped.
 # Prints "<session><0x1f><how>" on fd 3, how: in_place, back, reopened or joined
-# (into <into>, the session reopened for an earlier agent that left the same one).
+# (into <into>, the session reopened for an earlier agent that left the same one,
+# in this run or an earlier run of the same undo).
 _regroup_undo_act() { # <index> [into]; rc 0 done, 2 skipped, 1 stopped
   local i="$1" into="${2:-}" name f pid blk action to_s from_s from_l from_wl from_p from_pane from_sc from_h
   local to_pane cwd resp newS W0="" W NW how rc=0
@@ -3750,8 +3755,13 @@ _regroup_undo_act() { # <index> [into]; rc 0 done, 2 skipped, 1 stopped
   _regroup_registry "$to_pane" "rex/$newS/$blk" || { c_err "cel agent regroup --undo: the reviewer registry could not be updated for $name"; return 1; }
   printf '%s\x1f%s' "$newS" "$how" >&3
 }
+# A RERUN JOINS THE SESSION AN EARLIER RUN REOPENED. An undo that skipped an agent or
+# stopped part-way leaves the record open, and the owner runs it again. Each move put
+# back into a reopened session records that session (.undo_session), so the rerun
+# puts the rest of the agents that left the same closed session beside them, while
+# Rex lists it. When that session is gone too, one new session is opened and recorded.
 _regroup_undo() { # <record>
-  local rec n i rc g S sl wsn prod out skipped=0 name fs fl to how why
+  local rec n i rc g S sl wsn prod out skipped=0 name fs fl to how why us
   local -A reopened=()
   case "$1" in */*) rec="$1" ;; *) rec="$(_regroup_dir)/$1" ;; esac
   rec="$(realpath -m -- "$rec")"
@@ -3761,6 +3771,11 @@ _regroup_undo() { # <record>
   jq -e . >/dev/null 2>&1 <<<"$_RG_REC" || { c_err "cel agent regroup --undo: $rec does not parse - nothing changed"; return 1; }
   jq -e '.undone == null' >/dev/null 2>&1 <<<"$_RG_REC" || { c_err "cel agent regroup --undo: $rec was already undone"; return 1; }
   _RG_LS="$(_regroup_ls)" || { c_err 'cel agent regroup --undo: Rex did not answer (rex ls) - nothing changed'; return 1; }
+  while IFS=$'\x1f' read -r fs us; do
+    [ -n "$fs" ] && [ -n "$us" ] || continue
+    _regroup_listed "$fs" "$_RG_LS" && continue
+    _regroup_listed "$us" "$_RG_LS" && reopened[$fs]="$us"
+  done < <(jq -r '.moves[] | select(.undone == true and (.undo_session // "") != "") | [.from.session, .undo_session] | join("\u001f")' <<<"$_RG_REC")
   while IFS= read -r g; do
     [ -n "$g" ] || continue
     S="$(jq -r .session <<<"$g")"; sl="$(jq -r .session_label_before <<<"$g")"
@@ -3777,8 +3792,9 @@ _regroup_undo() { # <record>
     IFS=$'\x1f' read -r name fs fl < <(jq -r --argjson i "$i" '.moves[$i] | [.name, .from.session, .from.label] | join("\u001f")' <<<"$_RG_REC")
     rc=0; out="$(_regroup_undo_act "$i" "${fs:+${reopened[$fs]:-}}" 3>&1 >&2)" || rc=$?
     case "$rc" in
-      0) _regroup_mark "$i" "" undone
-         IFS=$'\x1f' read -r to how <<<"$out"
+      0) IFS=$'\x1f' read -r to how <<<"$out"
+         us=""; case "$how" in reopened|joined) us="$to" ;; esac
+         _regroup_mark "$i" "" undone "$us"
          case "$how" in
            in_place) c_ok "gave $name its window back as it was, in session $to" ;;
            back) c_ok "moved $name back into its session $to ($fl)" ;;
