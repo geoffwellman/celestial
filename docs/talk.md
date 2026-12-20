@@ -624,7 +624,7 @@ A test talk sends nothing.
 
 ## Who started a talk
 
-A talk the owner starts on the dashboard or through the [Focus Flow daemon](#focus-flow-web-android-and-mac) reaches the lead. The server
+A talk the owner starts on the dashboard or through the Focus Flow daemon (see "Talk from the apps" below) reaches the lead. The server
 decides this once, when it grants the talk, from the grant request itself,
 never from anything the page or the model says later. On the dashboard's
 `/api/talk/grant` route a talk counts as the owner's only when all of these hold:
@@ -661,9 +661,9 @@ the automation flags hidden. The dashboard is a single-user control surface,
 and same-user processes are trusted the same way everywhere else on the box
 (see the control-surface note in [what-lives-where.md](what-lives-where.md)).
 
-## Focus Flow: web, Android and Mac
+## Talk from the apps: web, Android and Mac
 
-**Contract for focus-flow-orch.** The three apps use the same split. The
+**Contract for Focus Flow's orchestrator.** The three apps use the same split. The
 owner presses Start in Focus Flow. Its tunnel daemon authenticates the owner,
 checks that he can use the chosen workspace and product, and makes the HTTP
 calls below. The app itself opens the voice socket. No browser headers, cookies,
@@ -673,9 +673,12 @@ This route is **off by default**. Enabling it trusts the daemon to speak for
 the owner, including sending transcripts and confirmations to the lead's usual
 tools. Only the owner should enable it. Use a dedicated random 32-byte secret
 encoded as 64 lowercase hex characters, not the A2A token or a provider key.
-Keep that string in the daemon's secret store. Set `CEL_TALK_FOCUS_SHA256` in
-the dashboard service to the lowercase SHA-256 hex digest of that **string**
-(no newline) and restart the dashboard. Unset it and restart to revoke access.
+Keep that string in the daemon's secret store. Put `CEL_TALK_FOCUS_SHA256=` with
+the lowercase SHA-256 hex digest of that **string** (no newline) in a
+workspace's `env.local`, as with the Google key, then run `cel dash --restart`.
+The digest is not a secret. The dashboard's unit file is regenerated, so an
+`Environment=` line added there is lost. To revoke access, remove the line and
+run `cel dash --restart` again.
 Use a private encrypted tunnel or HTTPS to the trusted dashboard, never a
 public dashboard. Expose only these actions to the signed-in owner, never a
 proxy to arbitrary dashboard routes. Bind follow-up calls to that owner's

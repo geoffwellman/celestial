@@ -1753,7 +1753,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       }
     }
     // An id alone cannot move a talk between the dashboard and the daemon.
-    const visible = (s) => s && focus === (s.source === 'focus-flow');
+    const visible = (s) => s && focus === (s.source === 'focus_flow');
     const body = async (max) => { try { return (await readBody(req, max)) || {}; } catch { return null; } };
     if (req.method === 'GET' && name === 'status') {
       await sweep();
@@ -1811,7 +1811,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       // start_run is given, for good in this talk, when its agent's talk may
       // have it and the product's saved pipeline is the owner's to start
       const startRun = r.runs && await pipelines.owners(found.w.name, found.p.name);
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b, focus), ...(focus ? { source: 'focus-flow' } : {}), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [], startRun };
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b, focus), ...(focus ? { source: 'focus_flow' } : {}), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [], startRun };
       // the talk is counted BEFORE the provider is asked, under the ledger's
       // lock, and refunded if no session comes of it
       const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: c.minutes });
