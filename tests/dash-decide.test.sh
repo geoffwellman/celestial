@@ -42,6 +42,10 @@ _dd_boot() {
   done
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }
+# the classic page and the decisions panel it loads from /decisions.js
+_dd_page() {
+  curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/classic" && curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/decisions.js"
+}
 _dd_down() {
   # the server runs under its own process group (_dash_launch): stop and join it,
   # CLI children included, BEFORE the fixture is removed
@@ -65,6 +69,10 @@ test_dash_needs_you_lists_and_answers_through_cel_decide() {
   # the dashboard's own call has no terminal and needs none: its record says
   # how the answer was given
   assert_eq "$(jq -r 'select(.kind == "resolution") | [.by, .via] | join(" ")' "$T/inbox/alpha.jsonl")" "dashboard dashboard"
+  # the page carries the panel and its client script parses
+  # the panel's client script parses
+  curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/decisions.js" > "$T/decisions.js"
+  node --check "$T/decisions.js"
   _dd_down
 }
 
@@ -99,6 +107,8 @@ test_dash_option_buttons_answer_by_index() {
   assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"how many?": 2 '
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"value\":\"1\"}" -H "x-cel-csrf: $TOKEN")" "200"
   assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"pick a style": 1 '
+  # the page sends the index, not the label
+  assert_contains "$(_dd_page)" "option:+b.dataset.n"
   _dd_down
 }
 
@@ -217,6 +227,10 @@ test_dash_groups_and_orders_decisions() {
   assert_eq "$(printf '%s' "$st" | jq -r '.needsYouGroups[0].count')" "3"
   assert_eq "$(printf '%s' "$st" | jq -r '.needsYouGroups[0].recommended')" "2"
   assert_eq "$(printf '%s' "$st" | jq -r '.needsYou | length')" "4"
+  # the page lands on needs you, and no browser confirm() remains
+  local page; page="$(_dd_page)"
+  assert_contains "$page" "accept all recommended"
+  if printf '%s' "$page" | grep -q 'confirm('; then echo "page still uses confirm()"; return 1; fi
   _dd_down
 }
 
@@ -292,6 +306,10 @@ test_dash_batch_takes_each_cards_action_and_reports_each() {
 # guarded path a typed drop takes.
 test_dash_one_click_close_sends_the_fixed_reason() {
   _dd_boot
+  local page; page="$(_dd_page)"
+  assert_contains "$page" 'data-why="already done"'
+  assert_contains "$page" 'data-why="no longer needed"'
+  assert_contains "$page" "action:'drop',value:b.dataset.why"
   # the guard still stands in front of it
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"already done\"}")" "403"
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"already done\"}" -H "x-cel-csrf: $TOKEN")" "200"
@@ -299,20 +317,35 @@ test_dash_one_click_close_sends_the_fixed_reason() {
   _dd_down
 }
 
-test_dash_state_keeps_routine_notices_out_of_needs_you() {
+# A ROUTINE NOTICE (cel decide notice) never needs the owner: the classic
+# page leaves it out of needs-you and its counts and keeps it apart as
+# `notices`, its card the two one-click closes and no choice.
+test_dash_classic_keeps_routine_notices_out_of_needs_you() {
   _dd_boot
   local n; n="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide notice landed --workspace alpha --title "PR #7 landed" 2>/dev/null)"
   [ -n "$n" ] || { echo "the notice was not filed"; _dd_down; return 1; }
   local st; st="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state")"
   assert_eq "$(jq -c '[(.needsYou | map(.title)), (.needsYouGroups | map(.count)), (.notices | map(.title))]' <<< "$st")" \
     '[["pick a style"],[1],["PR #7 landed"]]' || { echo "$st" | jq -c '{needsYou, notices}'; _dd_down; return 1; }
+  local card; card="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:{getItem:()=>null,setItem(){}},esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard(JSON.parse(process.argv[2]),false));
+  ' "$CEL_ROOT/tools/dash/decisions.js" "$(jq -c '.notices[0]' <<< "$st")")"
+  assert_contains "$card" 'data-why="already done"' || { _dd_down; return 1; }
+  assert_contains "$card" 'data-why="no longer needed"' || { _dd_down; return 1; }
+  assert_contains "$card" '>landed<' || { echo "$card"; _dd_down; return 1; }
+  case "$card" in *'class="opt'*|*'class="accept'*|*'free-text answer'*) echo "a notice offered a choice: $card"; _dd_down; return 1 ;; esac
   assert_eq "$(_dd_post "{\"id\":\"$n\",\"action\":\"drop\",\"value\":\"already done\"}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
   assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .title)" "pick a style" || { _dd_down; return 1; }
   _dd_down
 }
 
 # AN OWNER TO-DO (cel decide todo) on the dashboard: in needs-you and the app
-# feed as its own kind (todo: true, its action), and each answer - task, not_for_me with a reason,
+# feed as its own kind (todo: true, its action), its classic card the three
+# answers and no choice, and each answer - task, not_for_me with a reason,
 # done - posted as action "todo" and recorded through `cel decide answer`,
 # via the dashboard. A question's answer is refused on a to-do, and a to-do's
 # on a question.
@@ -330,6 +363,19 @@ test_dash_answers_an_owner_todo_task_not_for_me_or_done() {
     '[true,"Finish the three steps in the payment dashboard",[]]' || { _dd_down; return 1; }
   local st; st="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state")"
   assert_eq "$(jq -c '[.needsYou[] | select(.todo) | .title] | sort' <<< "$st")" '["Do the dashboard steps","Sign the hosting terms","Top up the credit"]' || { _dd_down; return 1; }
+  local card; card="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:{getItem:()=>null,setItem(){}},esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard(JSON.parse(process.argv[2]),false));
+  ' "$CEL_ROOT/tools/dash/decisions.js" "$(jq -c --arg t "$t" '.needsYou[] | select(.id == $t)' <<< "$st")")"
+  assert_contains "$card" '>to-do<' || { echo "$card"; _dd_down; return 1; }
+  assert_contains "$card" 'data-outcome="task"' || { _dd_down; return 1; }
+  assert_contains "$card" 'data-outcome="done"' || { _dd_down; return 1; }
+  assert_contains "$card" 'class="nfm"' || { _dd_down; return 1; }
+  assert_contains "$card" 'Finish the three steps in the payment dashboard' || { _dd_down; return 1; }
+  case "$card" in *'class="opt'*|*'class="accept'*|*'free-text answer'*) echo "a to-do offered a choice: $card"; _dd_down; return 1 ;; esac
   # an option or words are no answer to a to-do; a to-do's answer none to a question
   assert_eq "$(_dd_post "{\"id\":\"$t\",\"action\":\"answer\",\"value\":\"yes\"}" -H "x-cel-csrf: $TOKEN")" "409" || { _dd_down; return 1; }
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"todo\",\"outcome\":\"done\"}" -H "x-cel-csrf: $TOKEN")" "409" || { _dd_down; return 1; }
@@ -370,6 +416,40 @@ test_dash_batch_refuses_a_drop_on_an_owner_todo() {
   assert_eq "$(jq -r --arg t "$t" '[.items[] | select(.id == $t)] | length' <<< "$open")" "1" || { _dd_down; return 1; }
   assert_eq "$(jq -r --arg id "$ID" '[.items[] | select(.id == $id)] | length' <<< "$open")" "0" || { _dd_down; return 1; }
   _dd_down
+}
+
+# The card shows the context text itself, links clickable, plus
+# blocks and age - the owner decides from the card, not from a click away.
+test_cel113_card_renders_context_blocks_and_age() {
+  local out; out="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const ls={getItem:()=>null,setItem(){}};
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:ls,esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard({id:"1",title:"pick",asker:"alpha-orch",age_secs:7200,blocks:"the beta release",
+      context:"The widget build broke <b>. See https://example.com/widget/pull/7 for the diff.",options:[{label:"a",tradeoff:"x"}]}));
+  ' "$CEL_ROOT/tools/dash/decisions.js")"
+  assert_contains "$out" "nyctx"
+  assert_contains "$out" "The widget build broke &lt;b&gt;."
+  assert_contains "$out" '<a href="https://example.com/widget/pull/7" target="_blank" rel="noopener">'
+  assert_contains "$out" "blocks: the beta release"
+  assert_contains "$out" "2h"
+}
+
+# A decision's --pr links show on the card, as links when known.
+test_cel115_card_links_the_prs_a_decision_blocks() {
+  local out; out="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const ls={getItem:()=>null,setItem(){}};
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:ls,esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard({id:"1",title:"pick",asker:"alpha-orch",age_secs:60,options:[],
+      prs:[{ref:"widget#7",url:"https://github.com/someone/widget/pull/7"},{ref:"gadget#3"}]}));
+  ' "$CEL_ROOT/tools/dash/decisions.js")"
+  assert_contains "$out" '<a class="pr" href="https://github.com/someone/widget/pull/7" target="_blank" rel="noopener">widget#7</a>'
+  assert_contains "$out" '<span class="pr">gadget#3</span>'
 }
 
 # --- routed questions (spec B.4) ---------------------------------------------
@@ -451,6 +531,38 @@ test_dash_with_no_me_answers_only_unrouted() {
   assert_eq "$(_dd_post "{\"id\":\"$u\",\"action\":\"answer\",\"option\":1}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
   assert_eq "$(_dd_by bundle "$u")" "dashboard" || { _dd_down; return 1; }
   _dd_down
+}
+
+# decisions.js: the Mine chip (on by default when this login is a person),
+# topic grouping, and a card this login may not answer says why and sends
+# nothing.
+_dd_vm() { # <js printing a value> - decisions.js in a bare context
+  node -e '
+    const fs=require("fs"),vm=require("vm");
+    const store={};const ls={getItem:k=>k in store?store[k]:null,setItem(k,v){store[k]=String(v)}};
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:ls,esc,LAST:null};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(vm.runInContext(process.argv[2],ctx));
+  ' "$CEL_ROOT/tools/dash/decisions.js" "$1"
+}
+test_dash_decisions_mine_chip_and_topic_grouping() {
+  local items='[{id:"1",mine:true,topic:"qa"},{id:"2",mine:false,topic:"design"},{id:"3",mine:true}]'
+  # no me: no chip, nothing filtered
+  assert_eq "$(_dd_vm "LAST={me:null};JSON.stringify([nyMineOn(),nyMineItems($items).length])")" '[false,3]' || return 1
+  # me set: on by default, only mine shown; the owner's pick is remembered
+  assert_eq "$(_dd_vm "LAST={me:\"jo\"};JSON.stringify([nyMineOn(),nyMineItems($items).map(d=>d.id)])")" '[true,["1","3"]]' || return 1
+  assert_eq "$(_dd_vm "LAST={me:\"jo\"};localStorage.setItem(\"cel-ny-mine\",\"0\");NYMINE=nyMinePref();JSON.stringify([nyMineOn(),nyMineItems($items).length])")" '[false,3]' || return 1
+  # topic is a grouping beside the others; an unrouted question is topic owner
+  assert_eq "$(_dd_vm "JSON.stringify([NYBYS.topic.label,NYBYS.topic.of({topic:\"qa\"}),NYBYS.topic.of({})])")" '["topic","qa","owner"]' || return 1
+  local card; card="$(_dd_vm 'nyCard({id:"1",title:"t",asker:"atlas-orch",options:[{label:"a",tradeoff:""}],topic:"qa",
+    route:{role:"qa",product:"atlas",people:["jo"]},me:"ann",mine:false,answerable:false},true)')"
+  assert_contains "$card" "routed to qa for atlas (jo)" || return 1
+  assert_contains "$card" "this login (ann) cannot answer it" || return 1
+  assert_contains "$card" 'class="nycard readonly' || return 1
+  card="$(_dd_vm 'nyCard({id:"1",title:"t",asker:"atlas-orch",options:[],topic:"qa",route:{role:"qa",product:"atlas",people:["jo"]},me:"jo",mine:true,answerable:true},true)')"
+  assert_contains "$card" "routed to qa for atlas (jo)" || return 1
+  case "$card" in *readonly*|*"cannot answer"*) echo "an answerable card was read-only"; return 1;; esac
 }
 
 # THE DASHBOARD IS KNOWN BY ITS UNIT, NOT BY THE FILE IT RUNS. cel decide

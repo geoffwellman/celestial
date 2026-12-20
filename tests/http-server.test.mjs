@@ -285,22 +285,12 @@ test('dashboard: failed async state read returns 500 and the next request surviv
   assert.equal((await s.call('/')).status, 200);
 });
 
-test('dashboard: old bookmarks preserve workspace without serving a second page', async (t) => {
-  const s = await boot(t, 'dash');
-  for (const method of ['GET', 'HEAD']) {
-    const old = await s.call('/classic?ws=test', { method });
-    assert.equal(old.status, 308);
-    assert.equal(old.headers.location, '/?ws=test');
-    assert.equal(old.text, '');
-  }
-});
-
 test('dashboard: all control mutations accept the current browser token', { timeout: 20000 }, async (t) => {
   const s = await boot(t, 'dash');
-  // The app's screens carry the same browser token.
+  // the app at / and the classic page at /classic carry the same token
   const tokenOf = async (path) => (await s.call(path)).text.match(/<meta name="cel-csrf-token" content="([^"]+)"/)[1];
   const token = await tokenOf('/');
-  assert.equal(await tokenOf('/inbox'), token);
+  assert.equal(await tokenOf('/classic'), token);
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
   for (const [path, body, status] of [
     ['/api/focus', { pane: 'w1:p1' }, 200],

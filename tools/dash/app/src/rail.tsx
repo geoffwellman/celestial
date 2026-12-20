@@ -29,7 +29,8 @@ interface Page {
   hot?: boolean
 }
 
-// The colour scheme and the build fold under the "This device" line, closed until opened.
+// Skills and Accounts are the Settings group until its own screen exists; they stay in view. The colour scheme,
+// Classic and the build fold under the "This device" line below them, closed until opened. The page called Settings is the link above.
 const SETTINGS = [
   { path: "/settings", label: "Settings" },
   { path: "/skills", label: "Skills" },
@@ -292,6 +293,9 @@ export function Rail({
                 <SegmentedControlItem value="dark">Dark</SegmentedControlItem>
                 <SegmentedControlItem value="light">Light</SegmentedControlItem>
               </SegmentedControl>
+              <Button className="navlink" render={<a href="/classic" />}>
+                Classic dashboard
+              </Button>
               {build && (
                 <p className="build meta" title="The plane build this dashboard runs">
                   {build}

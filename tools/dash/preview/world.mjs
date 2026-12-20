@@ -249,7 +249,7 @@ const tail = raw(join('drive', 'tail.json'));
 const terminal = tail.events.map((e) => (e.kind === 'user' ? `> ${e.text}` : e.kind === 'tool' ? `● ${e.tool.summary}`
   : e.kind === 'assistant' ? e.text : null)).filter(Boolean).join('\n');
 
-// ---- the inbox: a little mail moving --------------------------------------
+// ---- the inbox: a little mail moving, as the classic page shows it ---------
 const mail = (n, ago, to, from, kind, message) => ({ id: String(1800000000000000000n + BigInt(n)), ts: iso(NOW - ago * 1000), to, from, kind, message });
 for (const ws of WORKSPACES) {
   const mine = home.agents.filter((a) => a.ws === ws);

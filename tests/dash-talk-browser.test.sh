@@ -60,7 +60,7 @@ test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_b
   assert_eq "$(j -c '[.screens[4].path, .ended, .focusAfterEnd]')" '["/backlog",true,true]'
   assert_eq "$(j -c .micEnded.tracks)" '["ended"]'
   assert_eq "$(j -c '.micEnded.contexts | [length > 0, unique]')" '[true,["closed"]]'
-  # the second talk's page navigated out of the app: the server has
+  # the second talk's page left by the Classic dashboard link: the server has
   # both talks ended, neither by the sweep, each its own session and transcript
   assert_eq "$(j .left)" "true"
   assert_eq "$(j -c '.talks | map([.ended, .unended, .test]) ')" '[[true,false,true],[true,false,true]]'
