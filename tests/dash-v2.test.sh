@@ -78,6 +78,7 @@ EOF
   export CEL_AFK_STATE="$T/afk"
   export CEL_DASH_ACTIVITY_KEEP=5
   export CEL_SAMPLES_FILE="$T/state/samples.jsonl" CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$T/bin/cel"
+  if [ "${_V2_HOME_WORLD:-}" = 1 ]; then _v2_home_world || return 1; fi
   trap '_v2_down' EXIT
   _dash_launch "$T/dash.log" \
     "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" \
@@ -1933,21 +1934,76 @@ test_v2_an_archive_that_cannot_be_read_keeps_the_last_one_and_is_named() {
 _v2_fail() { printf '%s\n' "$1" >&2; _v2_down; exit 1; }
 SPAWN_PAGE_MAX=${SPAWN_PAGE_MAX:-20}
 SPAWN_IDLE_MAX=${SPAWN_IDLE_MAX:-5}
+# The live box has multiple products, active lanes, reviews, runs, and a
+# workspace with no pipelines or products directory yet. Keep all primary
+# inputs still while unrelated bookkeeping continues in .cel.
+_v2_home_world() {
+  local w p d r working archived
+  mkdir -p "$T/sandbox/.cel"
+  printf '  sandbox: {path: "%s/sandbox"}\n' "$T" >> "$T/registry.yaml"
+  printf 'name: sandbox\nrepos: []\n' > "$T/sandbox/workspace.yaml"
+  for w in alpha bundle; do
+    printf 'products:\n' >> "$T/$w/workspace.yaml"
+    printf 'me: owner\n' > "$T/$w/workspace.local.yaml"
+    for p in "$w-app" "$w-web"; do
+      printf '  - {name: %s, mode: solo, repos: []}\n' "$p" >> "$T/$w/workspace.yaml"
+      d="$T/$w/.cel/products/$p"; r="$T/$w/.cel/runs/$p/261207-100000-a1b2"
+      mkdir -p "$d" "$r" "$T/$w/.cel/pipelines" "$T/$w/.cel/solo/$p/lane-ui"
+      jq -nc --arg p "$p" '
+        def item($n; $status): {id: ("b" + ($n|tostring)), rank:$n, title:$status, status:$status, rev:1,
+          acceptance:[], prs:[], created_at:"2026-12-01T00:00:00Z", updated_at:"2026-12-07T00:00:00Z"};
+        {product:$p, next:4, items:[item(1;"ready"),item(2;"landed")]},
+        {product:$p, next:4, items:[item(3;"accepted")]}' | {
+          IFS= read -r working; printf '%s\n' "$working" > "$d/backlog.yaml"
+          IFS= read -r archived; printf '%s\n' "$archived" > "$d/backlog.archive.yaml"
+        }
+      awk -v p="$p" '/^```yaml$/ && !seen {seen=on=1; next} on && /^```$/ {exit} on {sub(/^pipeline: celestial$/, "pipeline: " p); print}' "$CEL_ROOT/docs/pipelines.md" > "$T/$w/.cel/pipelines/$p.yaml"
+      yq -c '{seq:1,at:"2026-12-07T10:00:00Z",by:"owner",event:"run_created",pipeline:.,start:"owner",input:{}}' "$T/$w/.cel/pipelines/$p.yaml" > "$r/events.jsonl"
+      _v2_rex "$p-ui" pi working "$T/$w/.cel/solo/$p/lane-ui" "$T/$w" solo
+    done
+  done
+}
+_v2_bookkeeping() {
+  local i
+  for i in 1 2 3 4; do
+    sleep 13
+    printf '{}\n' > "$T/alpha/.cel/solo-reviews.json"
+    printf '{}\n' > "$T/sandbox/.cel/heartbeat.tmp"
+    mv "$T/sandbox/.cel/heartbeat.tmp" "$T/sandbox/.cel/heartbeat.json"
+  done
+}
 _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the server started in a 60 s window
   export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_SKILLS_AUDIT_FIRST_MS=3600000
-  _v2_boot || return 1
-  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null; fi
+  _V2_HOME_WORLD=1 _v2_boot || return 1
+  if [ "$1" = 1 ]; then
+    node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null
+    # A fast empty or failed feed must not pass this gate. News has already
+    # populated the backlog cache; inspect it once outside the timed window.
+    _v2_get "$(_v2_url 'backlog?ws=all')" | jq -e '(.items | length) == 12 and ([.products[] | select(.done == 1 and .archived == 1)] | length) == 4' >/dev/null || _v2_fail 'expected open, done and archived items in four products'
+    _v2_get "$(_v2_url 'runs?ws=all')" | jq -e '(.runs | length) == 4 and all(.runs[]; .steps | index("running") == null) and ([.products[] | select(.pipeline == "valid")] | length) == 4' >/dev/null || _v2_fail 'expected four pipelines with runs'
+  fi
   sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
   local before cpu ticks; before="$(wc -l < "$CEL_SPAWN_LOG")"
   ticks=$(getconf CLK_TCK)
   cpu=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")
+  _v2_bookkeeping &
+  local bookkeeping=$!
   if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 >"$T/page.out"; else sleep 60; fi
+  wait "$bookkeeping" || return 1
   SPAWN_TOTAL=$(( $(wc -l < "$CEL_SPAWN_LOG") - before ))
   local after; after=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")
   echo "CPU (server + reaped children): $(awk -v delta="$((after-cpu))" -v ticks="$ticks" 'BEGIN {printf "%.2f",100*delta/(60*ticks)}')%" >&2
   echo "spawns in 60 s: $SPAWN_TOTAL (page=$1)" >&2
   SPAWN_LOG_COPY="$(tail -n "$SPAWN_TOTAL" "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c | sort -rn | head -12)"
   [ "$1" != 1 ] || assert_eq "$(awk '{print $2}' "$T/page.out")" "0"
+  # The steady cost is the occasional fleet/quota/gateway refresh. A
+  # repeated local read is a regression even if it fits under the cap.
+  if [ "$1" = 1 ]; then
+    local repeats
+    repeats="$(tail -n "$SPAWN_TOTAL" "$CEL_SPAWN_LOG" | grep -E 'cel_alias_norm| yq | backlog list | pipeline (validate|run list)' || true)"
+    [ -z "$repeats" ] || _v2_fail "unchanged local inputs re-read ($SPAWN_TOTAL children, limit $SPAWN_PAGE_MAX):
+$SPAWN_LOG_COPY"
+  fi
   rm -f "$CEL_SPAWN_LOG"
 }
 test_v2_one_open_page_starts_at_most_20_children_a_minute() {
@@ -2186,6 +2242,86 @@ EOF
   chmod +x "$T/runlist"
 }
 _v2_run_status() { _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
+# A workspace edit reads exactly that YAML file once, not the registry and
+# every other product. Repeated Home polls share one lane alias conversion.
+test_v2_home_cost_workspace_and_alias_reads_follow_their_own_inputs() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=100
+  _V2_HOME_WORLD=1 _v2_boot || return 1
+  local i y a
+  for i in 1 2 3; do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; sleep 1; done
+  y="$(_v2_spawned ' yq ')"; a="$(_v2_spawned cel_alias_norm)"
+  [ "$a" -gt 0 ] || _v2_fail 'expected actual alias reads'
+  assert_eq "$y" 4  # registry + each workspace once, even on the cold read
+  printf '\n# workspace edit\n' >> "$T/bundle/workspace.yaml"
+  for i in 1 2; do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; sleep 1; done
+  assert_eq "$(_v2_spawned ' yq ')" "$((y + 1))"
+  assert_eq "$(_v2_spawned cel_alias_norm)" "$a"
+  _v2_down
+}
+
+# Run metadata and the list of runs have different sources, even though
+# the same response includes both. Changing either must not re-read both.
+test_v2_home_cost_runs_and_pipeline_metadata_refresh_independently() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=100
+  _v2_boot || return 1
+  _v2_runs_fake
+  local run="$T/alpha/.cel/runs/widget/261208-090000-a1b2" p="$T/alpha/.cel/pipelines" v r
+  mkdir -p "$run" "$p"; : > "$run/events.jsonl"
+  _v2_runs_settled || _v2_fail 'runs did not settle'
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
+  v="$(_v2_spawned 'pipeline validate')"; r="$(_v2_spawned 'pipeline run')"
+  sleep 0.2; printf 'pipeline: widget\n' > "$p/widget.yaml"
+  assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.products[] | select(.name == "widget") | .pipeline')" invalid
+  assert_eq "$(_v2_spawned 'pipeline run')" "$r"
+  assert_eq "$(_v2_spawned 'pipeline validate')" "$((v + 1))"
+  sleep 0.2; : > "$run/halt.json"
+  assert_eq "$(_v2_run_status)" halted
+  assert_eq "$(_v2_spawned 'pipeline run')" "$((r + 1))"
+  assert_eq "$(_v2_spawned 'pipeline validate')" "$((v + 1))"
+  _v2_down
+}
+
+test_v2_home_cost_validate_follows_workspace_and_shared_agents() {
+  export CEL_DASH_REREAD_FLOOR_MS=100
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/pipelines"
+  printf 'pipeline: widget\n' > "$T/alpha/.cel/pipelines/widget.yaml"
+  _v2_runs_settled || _v2_fail 'runs did not settle'
+  assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.products[] | select(.name == "widget") | .pipeline')" invalid
+  local v; v=$(grep -c '^pipeline validate ' "$T/cel.log")
+  sleep 0.2; printf '\nproducts: [{name: added}]\n' >> "$T/alpha/workspace.yaml"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
+  assert_eq "$(grep -c '^pipeline validate ' "$T/cel.log")" "$((v + 1))"
+  sleep 0.2; mkdir -p "$XDG_DATA_HOME/cel/shared"; printf 'agents: []\n' > "$XDG_DATA_HOME/cel/shared/agents.yaml"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
+  assert_eq "$(grep -c '^pipeline validate ' "$T/cel.log")" "$((v + 2))"
+  _v2_down
+}
+
+test_v2_home_cost_running_round_ages_without_events() {
+  local clock i active; clock=$(mktemp -d)
+  # Advance the dashboard and CLI clocks together, leaving all run files alone.
+  printf 'const now = Date.now; Date.now = () => now() + (require("node:fs").existsSync(__dirname + "/later") ? 301000 : 0);\n' > "$clock/clock.cjs"
+  export NODE_OPTIONS="--require=$clock/clock.cjs"
+  _v2_boot || return 1
+  cat > "$T/runlist" <<EOF
+#!/usr/bin/env bash
+secs=1; [ ! -f "$clock/later" ] || secs=302
+printf '[{"product":"widget","id":"261208-090000-a1b2","status":"running","steps":["running"],"active_secs":%s}]\n' "\$secs"
+EOF
+  chmod +x "$T/runlist"
+  _v2_runs_settled || _v2_fail 'runs did not settle'
+  assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[0].active_secs')" 1
+  : > "$clock/later"
+  for i in {1..20}; do
+    active=$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[0].active_secs')
+    [ "$active" != 302 ] || break
+    sleep 0.1
+  done
+  assert_eq "$active" 302
+  _v2_down
+}
+
 test_v2_a_run_halted_with_no_event_shows_on_the_next_ask_past_the_floor() {
   export CEL_DASH_REREAD_FLOOR_MS=200
   _v2_boot || return 1

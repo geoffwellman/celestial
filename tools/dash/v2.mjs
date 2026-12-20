@@ -65,24 +65,57 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one rule and never re-derived here: raw name -> canonical alias, and no
   // entry when the shell cannot answer, so nothing is matched or mailed by
   // a guess.
+  const aliasRule = join(CEL_ROOT, 'lib', 'common.sh');
+  const aliases = new Map();
+  let ruleStamp;
   const canonical = async (names) => {
     const uniq = [...new Set(names)];
     if (!uniq.length) return new Map();
-    const out = await run('bash', ['-c', '. "$0" && for n; do cel_alias_norm "$n"; echo; done',
-      join(CEL_ROOT, 'lib', 'common.sh'), ...uniq], 8000);
-    if (out === null) return new Map();
-    const lines = out.split('\n');
-    return new Map(uniq.map((n, i) => [n, lines[i]]));
+    const stamp = stampOf([aliasRule]);
+    if (stamp !== ruleStamp) { aliases.clear(); ruleStamp = stamp; }
+    // Cache the promise per raw name: overlapping fleet, home and shell
+    // reads can join a batch even when they ask about different subsets.
+    const missing = uniq.filter((n) => !aliases.has(n));
+    if (missing.length) {
+      const batch = run('bash', ['-c', '. "$0" && for n; do cel_alias_norm "$n"; echo; done', aliasRule, ...missing], 8000)
+        .then((out) => out?.split('\n'), () => null);
+      missing.forEach((n, i) => {
+        const one = batch.then((lines) => {
+          if (!lines?.[i] && aliases.get(n) === one) aliases.delete(n);
+          return lines?.[i];
+        });
+        aliases.set(n, one);
+      });
+    }
+    const values = uniq.map((n) => aliases.get(n));
+    while (aliases.size > 4096) aliases.delete(aliases.keys().next().value);
+    return new Map((await Promise.all(values)).map((a, i) => [uniq[i], a]).filter(([, a]) => a));
   };
   // served through `slow`, so once warm a request never waits on the yq
   // spawns behind it
-  const wsFiles = () => [REGISTRY(), ...((flights.v2ws && flights.v2ws.v) || []).map((w) => join(w.path, 'workspace.yaml'))];
-  // the repos a workspace only reads (repos[].read_only, read by readOnlyExpr): their names, or null when its file cannot be read.
-  // Null is unknown, never none: every read that depends on that workspace's repos is then withheld (withheld below)
-  const readOnlyIn = async (dir) => {
-    const raw = await run('yq', ['-c', readOnlyExpr, join(dir, 'workspace.yaml')], 8000);
-    if (raw === null || raw === undefined) return null;
-    try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v.filter((n) => typeof n === 'string') : null; } catch { return null; }
+  const wsFiles = () => [REGISTRY(), aliasRule, ...(flights.v2ws?.v || []).map((w) => join(w.path, 'workspace.yaml'))];
+  // One yq process per changed file, not one per field or workspace in
+  // the registry. A failed parse must withhold repos, not replay old access.
+  const parsedYaml = new Map();
+  const yaml = (file, expr) => {
+    const stamp = stampOf([file]);
+    const hit = parsedYaml.get(file);
+    if (hit?.stamp === stamp) return hit.value;
+    const value = run('yq', ['-c', expr, file], 8000).then((out) => JSON.parse(out || 'null')).catch(() => null);
+    parsedYaml.set(file, { stamp, value });
+    if (parsedYaml.size > 512) parsedYaml.delete(parsedYaml.keys().next().value);
+    value.then((v) => { if (v === null && parsedYaml.get(file)?.value === value) parsedYaml.delete(file); });
+    return value;
+  };
+  const registryRows = async () => {
+    const rows = await yaml(REGISTRY(), '[.workspaces // {} | to_entries[] | {name: .key, path: (.value.path // .value)}]');
+    // A non-list is no registry. Still include the configured workspace.
+    return Array.isArray(rows) ? rows : [];
+  };
+  const workspaceRow = async (name, path) => {
+    const row = await yaml(join(path, 'workspace.yaml'), `{repos: (${slugExpr}), products: (${productExpr}), readOnly: (${readOnlyExpr})}`);
+    return { name, path, repos: name === cfg.name ? cfg.repos || [] : row?.repos || [],
+      products: (row?.products || []).filter((p) => p?.name), readOnly: row?.readOnly?.filter((n) => typeof n === 'string') ?? null };
   };
   // a repo the dashboard withholds from a workspace: one it only reads, or any repo of a workspace whose read-only list is unknown
   const withheld = (ws, repo) => !Array.isArray(ws.readOnly) || ws.readOnly.includes(repo);
@@ -97,37 +130,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a verdict's heads are keyed "<repo>#<n>", and its evidence names a repo by a folder of its path: both go with a withheld repo
   const verdictHeads = (heads, ws) => Object.fromEntries(Object.entries(heads).filter(([k]) => !withheld(ws, String(k).split('#')[0])));
   const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
-  const productsIn = async (path) => {
-    try {
-      const products = JSON.parse(await run('yq', ['-c', productExpr, join(path, 'workspace.yaml')], 8000) || '[]');
-      return Array.isArray(products) ? products.filter(p => p && p.name) : [];
-    } catch { return []; }
-  };
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
-    let list = [];
-    try {
-      list = JSON.parse(await run('yq', ['-c',
-        '[.workspaces // {} | to_entries[] | {name: .key, path: (.value.path // .value)}]', REGISTRY()], 8000) || '[]');
-    } catch { list = []; }
-    if (!Array.isArray(list)) list = [];
+    const list = await registryRows();
     const out = [];
     for (const w of list) {
-      const path = String(w.path || '').replace(/^~(?=\/|$)/, homedir());
-      let repos = [];
-      if (w.name === cfg.name) repos = cfg.repos || [];
-      else {
-        try { repos = JSON.parse(await run('yq', ['-c', slugExpr, join(path, 'workspace.yaml')], 8000) || '[]'); } catch { repos = []; }
-      }
-      // the products it builds and how: a solo product's `-orch` agent is the
-      // one that builds and ships, and its lanes are further solo agents
-      const products = await productsIn(w.name === cfg.name ? cfg.wsdir : path);
-      const readOnly = await readOnlyIn(w.name === cfg.name ? cfg.wsdir : path);
-      out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [], readOnly,
-        products });
+      const path = w.name === cfg.name ? cfg.wsdir : String(w.path || '').replace(/^~(?=\/|$)/, homedir());
+      out.push(await workspaceRow(w.name, path));
     }
     // the dashboard's own workspace, when the registry does not list it; a config with no name is named by its folder, never "undefined"
     const selfName = cfg.name || String(cfg.wsdir || '').split('/').filter(Boolean).pop() || '';
-    if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ name: selfName, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: await productsIn(cfg.wsdir) });
+    if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ ...await workspaceRow(selfName, cfg.wsdir), repos: cfg.repos || [] });
     // each workspace's main agents by the names their panes and mailboxes
     // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the
@@ -145,7 +157,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return out;
   // re-read at once when the registry or a workspace's own file moved (stat only); 30 s otherwise
-  }, () => stampOf(wsFiles()));
+  }, () => stampOf(wsFiles())).then((rows) => rows ?? []); // slow returns null on a failed cold read
   // ?ws=<name>|all; unknown is an error, not an empty card that reads as calm
   const filterOf = (url) => url.searchParams.get('ws') || cfg.name;
   const pick = (all, want) => {
@@ -1184,10 +1196,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // and within it is shown as read; it is `stale` only once the refresh behind it has failed.
   const BL_TTL = () => liveTtl(Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000);
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
-  // A backlog whose items are the file backend's is kept while its files are unchanged (keyedTtl: five minutes, a net for
-  // a change no file shows). One on any other backend changes nothing on disk, so it is read every BL_TTL.
+  // For local files even an empty list has a reliable stamp: the first
+  // file appearing changes it. Trackers still need their periodic read.
+  const fileTtl = (override) => Number(process.env[override]) || Number(process.env.CEL_DASH_KEYED_TTL_MS) || Infinity;
   const fileBacked = (ws) => ws.products.every((p) => p.backend === 'file');
-  const blTtl = (ws, files) => (fileBacked(ws) ? keyedTtl(files, BL_TTL(), 'CEL_DASH_BACKLOG_TTL_MS') : BL_TTL());
+  const blTtl = (ws) => fileBacked(ws) ? fileTtl('CEL_DASH_BACKLOG_TTL_MS') : BL_TTL();
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed, probe: the product files' stamp the last read began at, goodProbe: the same for the last GOOD read (the answer's own stamp) }
   const backlogRead = (ws, changed = false) => {
@@ -1227,7 +1240,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d, archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
         } catch { /* a failed read */ }
         if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.failed = false; c.hold = 0; c.saved = false; saved.write('backlog', ws.name, v, c.good); }
-        else { c.failed = true; c.hold = Date.now() + Math.min(blTtl(ws, productFilesOf(ws)), 60000); }
+        else { c.failed = true; c.hold = Date.now() + Math.min(blTtl(ws), 60000); }
         return c;
       });
     };
@@ -1242,14 +1255,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return track(c.p.then(read, read));
     };
     if (changed) return afterChange();
-    // the product files' mtimes say when the list may have changed (read again then), a minute otherwise; a workspace with none is read on BL_TTL
+    // The stamp covers the inputs of list, not review badges added by backlogFeed.
     const files = productFilesOf(ws);
     const moved = c.tried > 0 && stampOf(files) !== c.probe && (c.p || Date.now() - c.tried >= REREAD_FLOOR());
     if (moved) return afterChange().then(() => c, () => c);
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
-    const due = c.failed || Date.now() - c.tried >= blTtl(ws, files);
+    const retry = c.v?.archiveFailed ? Math.min(blTtl(ws), 60000) : blTtl(ws);
+    const due = !c.tried || c.failed || Date.now() - c.tried >= retry;
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
     if (due) refresh().catch(() => {});
@@ -1472,17 +1486,26 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (skew) return `cel needs updating: runtime is ${skew[1]}, checkout is ${skew[2]}. Run cel update.`;
     return (lines[0] || '').replace(/^cel: /, '').slice(0, 200);
   };
-  // THE ONE PIPELINE READ per workspace: pipelines and runs both take it (one `pipeline validate`), kept 15 s and read again when a pipeline file moved
-  const filesRead = (ws) => slow(`pfiles:${ws.name}`, 15000, () => filesOf(ws), () => stampOf(pipelineFilesOf([ws])));
+  // Each CLI read follows its own files. A run event is not a pipeline
+  // edit, and changing a pipeline must not require another run event.
+  const filesRead = (ws) => slow(`pfiles:${ws.name}`, fileTtl('CEL_DASH_RUNS_TTL_MS'), () => filesOf(ws), () => stampOf(pipelineFilesOf([ws])));
+  const runList = async (ws) => {
+    const list = await celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']);
+    const parsed = jsonOf(list);
+    if (!Array.isArray(parsed)) { runWhy.set(ws.name, refusalOf(list)); return null; }
+    runWhy.delete(ws.name);
+    return parsed.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id));
+  };
+  // settle() counts wall time for running steps even between events. Keep
+  // the five-minute net there, without a second TTL on the composed feed.
+  const runningRound = (ws) => flights[`runs:${ws.name}`]?.v?.some((r) => Array.isArray(r.steps) && r.steps.includes('running'));
   const runsOf = async (ws) => {
-    const [list, files] = await Promise.all([
-      celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']),
+    const ttl = fileTtl('CEL_DASH_RUNS_TTL_MS');
+    const [runs, files] = await Promise.all([
+      slow(`runs:${ws.name}`, runningRound(ws) ? Math.min(ttl, 300000) : ttl, () => runList(ws), () => stampOf(runEventFiles([ws]))),
       filesRead(ws),
     ]);
-    const parsed = jsonOf(list);
-    if (!Array.isArray(parsed) || !files) { runWhy.set(ws.name, refusalOf(list)); return null; }
-    runWhy.delete(ws.name);
-    return { runs: parsed.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)), files };
+    return runs && files ? { runs, files } : null;
   };
   // each product of the workspace (and each with a file or a run), with its
   // pipeline: valid, invalid, none - or null while the files are not read
@@ -1494,8 +1517,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const evs = runEventFiles([ws]);
-      const r = await within(slow(`runs:${ws.name}`, keyedTtl(evs, RUNS_TTL(), 'CEL_DASH_RUNS_TTL_MS'), () => runsOf(ws), () => stampOf(evs)), FAST_WAIT());
+      const r = await within(runsOf(ws), FAST_WAIT());
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
     const products = []; const runs = []; const recurring = [];
@@ -1735,7 +1757,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const out = { ws: q.ws.name, product: q.product, file: String(v.file || ''), valid: v.valid === true, saved: v.saved === true,
       problems: ckArr(v.problems).filter(isObj), pipeline: isObj(v.pipeline) ? v.pipeline : null };
     if (write && out.saved) {
-      delete flights[`pfiles:${q.ws.name}`]; delete flights[`runs:${q.ws.name}`];
+      delete flights[`pfiles:${q.ws.name}`];
       logAct(q.ws.name, `dashboard: saved ${q.product}'s pipeline`);
     }
     return [out.valid ? 200 : 409, JSON.stringify(out)];
@@ -2725,9 +2747,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       // the open PRs as cards (pulls.mjs): each head's review, checks and merge state, its risk call, explanation and visuals, and its backlog item
       case 'pulls': return feed(key, () => pullCards.feed(wss, { state: q.get('state'), days: Number(q.get('days')) || 30 }), peek);
-      // each workspace's `cel pipeline` reads, kept RUNS_TTL
-      case 'runs': return { v: await sharedOf('runs', wss, 10000, runEventFiles, () => runsFeed(wss), { env: 'CEL_DASH_RUNS_TTL_MS', fresh: runsFresh }), at: Date.now() };
-      // each workspace's pipeline files as `cel pipeline validate` judges them, kept RUNS_TTL
+      // Runs include pipeline metadata; each inner read has its own probe.
+      case 'runs': return { v: await sharedOf('runs', wss, 10000, runsFiles, () => runsFeed(wss), { env: 'CEL_DASH_RUNS_TTL_MS', fresh: runsFresh, keyed: (ws) => !ws.some(runningRound) }), at: Date.now() };
+      // The same pipeline validation is shared by both screens.
       case 'pipelines': return { v: await sharedOf('pipelines', wss, 15000, pipelineFilesOf, () => pipelinesFeed(wss), { fresh: pipelinesFresh }), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
@@ -2782,16 +2804,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // filter -> when a page last asked for it: what a warm save rebuilds, while
   // a page is open
   const snapAsk = new Map();
-  // The workspaces the registry names, read once at start: a saved snapshot
-  // is served only for `all` or a workspace still registered, never for one
-  // removed since it was saved. Unreadable: none is served.
-  const registered = run('yq', ['-r', '.workspaces // {} | keys | .[]', REGISTRY()], 8000)
-    .then((out) => (out === null ? null : new Set(out.split('\n').filter(Boolean))), () => null);
-  const stillRegistered = async (filter) => {
-    if (filter === 'all') return true;
-    const names = await registered;
-    return !!names && names.has(filter);
-  };
+  // Check a saved snapshot against the same registry read as workspaces.
+  const stillRegistered = async (filter) => filter === 'all' || !!(await registryRows())?.some((w) => w.name === filter);
   const build = (req, url, filter) => {
     if (builds.has(filter)) return builds.get(filter);
     const p = (async () => {
@@ -3110,36 +3124,42 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A PROBE NEVER LOOKS AT A PLACE THE READ IT GUARDS WRITES. `cel backlog list` writes its cache (mktemp, then mv)
   // into the product's folder, which moves that folder's mtime: so the probe names the product's own files, never
   // the folder. The same holds for every probe below (a test runs the real reads and checks where they write).
-  const listOf = (dir, re) => { try { return readdirSync(dir).filter((n) => re.test(n)).map((n) => join(dir, n)); } catch { return []; } };
+  const listOf = (dir, re) => { try { return readdirSync(dir).filter((n) => re.test(n)).sort().map((n) => join(dir, n)); } catch { return []; } };
   // a feed whose source files exist is kept for KEYED_TTL (five minutes, a net for a change no file shows)
   // and read again the moment a file moves; one with none is kept for its own TTL
   const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
   // (a TTL set by its own variable, as a test does, is kept as set)
-  const keyedTtl = (files, base, env = '', kept = KEYED_TTL()) => (!process.env[env] && newestOf(files) > 0 ? kept : base);
-  const newestOf = (paths) => paths.reduce((m, p) => { try { return Math.max(m, statSync(p).mtimeMs); } catch { return m; } }, 0);
-  // what the files are now: path, mtime and size of each, '-' for one that is not there. A different stamp is a change,
-  // whichever way the mtime moved (an mv keeps an older one) and however coarse the file clock is.
-  const stampOf = (paths) => paths.map((p) => { try { const st = statSync(p); return `${p}:${st.mtimeMs}:${st.size}`; } catch { return `${p}:-`; } }).join('|');
-  // A product's working file, its archive and its log (lib/backlog.sh), the workspace's own file (the backend's
-  // config), and the products folder itself, whose entries are the products: one added or removed is a change.
-  // The folder a probe watches for entries: the one itself, and while it is not there yet the nearest one that is (its
-  // creation moves that one). A read that finds nothing there writes nothing there (a test checks it).
-  const anchorOf = (ws, ...sub) => {
-    const dir = join(ws.path, '.cel', ...sub);
-    return existsSync(dir) ? dir : existsSync(join(ws.path, '.cel')) ? join(ws.path, '.cel') : ws.path;
-  };
-  const productFilesOf = (ws) => (ws.path ? [join(ws.path, 'workspace.yaml'), join(ws.path, '.cel', 'solo-reviews.json'), anchorOf(ws, 'products'),
-    ...listOf(join(ws.path, '.cel', 'products'), /^/).flatMap((d) => ['backlog.yaml', 'backlog.archive.yaml', 'backlog.log.jsonl'].map((n) => join(d, n)))] : []);
+  const keyedTtl = (files, base, env = '', kept = KEYED_TTL()) => (!process.env[env] && files.some(existsSync) ? kept : base);
+  // Include file identity: an atomic replacement can preserve both size
+  // and mtime. Missing halt markers are normal, not exceptional, on every tick.
+  const stampOf = (paths) => paths.map((p) => {
+    try {
+      const st = statSync(p, { throwIfNoEntry: false });
+      if (st) return `${p}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+    } catch { /* unavailable */ }
+    return `${p}:-`;
+  }).join('|');
+  // Enumerate the actual inputs on each probe. Their paths are part of
+  // the stamp, so additions and removals (including the first ever file)
+  // need no parent mtime. A busy .cel directory is NOT a change to every
+  // missing subdirectory in a sparse workspace.
+  const productFilesOf = (ws) => (ws.path ? [join(ws.path, 'workspace.yaml'),
+    ...listOf(join(ws.path, '.cel', 'products'), /^/).flatMap((d) => ['backlog.yaml', 'backlog.archive.yaml'].map((n) => join(d, n)))] : []);
   const inboxFiles = (wss) => wss.map((ws) => join(INBOX_DIR, `${ws.name}.jsonl`));
-  // a workspace's .cel/<sub> folder (an entry added or removed moves it) and the files in it that match
-  const filesUnder = (wss, sub, re) => wss.flatMap((ws) => (ws.path ? [anchorOf(ws, sub), ...listOf(join(ws.path, '.cel', sub), re)] : []));
-  // the decisions feed's key: the inbox, and each workspace's checkpoint records (and their folder), which attachRisk composes
+  const filesUnder = (wss, sub, re) => wss.flatMap((ws) => ws.path ? listOf(join(ws.path, '.cel', sub), re) : []);
+  // the decisions feed's key: the inbox and each workspace's checkpoint records, which attachRisk composes
   // every risk card's PR and call evidence from (a record that adds a call's UI evidence shows on the next ask)
   const decisionFiles = (wss) => [...inboxFiles(wss), ...filesUnder(wss, 'checkpoint', /\.jsonl$/)];
   // the decisions answer's net for what no file shows (a risk card's PR rows and pictures): 30 s, CEL_DASH_DECISIONS_KEPT_MS for tests
   const DECISIONS_KEPT = () => Number(process.env.CEL_DASH_DECISIONS_KEPT_MS) || 30000;
-  // the pipeline files of each workspace: the one pipeline read of a workspace (pfiles) is judged by these
-  const pipelineFilesOf = (wss) => filesUnder(wss, 'pipelines', /\.ya?ml$/);
+  // validate also checks workspace product names and shared::declared(),
+  // which validates the box's agents against the available QA focus packs.
+  const sharedAgents = join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/shared/agents.yaml');
+  const pipelineFilesOf = (wss) => [
+    ...filesUnder(wss, 'pipelines', /\.ya?ml$/),
+    ...wss.filter((ws) => ws.path).map((ws) => join(ws.path, 'workspace.yaml')),
+    sharedAgents, ...listOf(join(CEL_ROOT, 'core/roles/focus/qa'), /\.md$/),
+  ];
   // A feed still reading, or with a source it could not read, is served but not kept: the next ask reads again.
   // A composed answer is also kept only while every inner read it composes from is current for its files (`fresh`, asked
   // before the compose and after it). It is kept under the files' stamp taken before the compose, so an inner read that is
@@ -3170,13 +3190,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return v;
     });
   };
-  // a product's files, the key of the backlog feed
-  const productBacklogFiles = (wss) => wss.flatMap(productFilesOf);
-  // every run's record (<ws>/.cel/runs/<product>/<id>/events.jsonl) and its halt marker (halt.json: the engine writes or removes it
-  // with no event): the runs folder, each product's folder in it (a run added or removed moves it), and each run's two files, a
-  // file that is not there being '-' (so its appearance and its removal both count). Nothing in it is written by a read of the list.
-  const runEventFiles = (wss) => wss.flatMap((ws) => (ws.path ? [anchorOf(ws, 'runs'), ...listOf(join(ws.path, '.cel', 'runs'), /^/)
-    .flatMap((p) => [p, ...listOf(p, /^/).flatMap((r) => [join(r, 'events.jsonl'), join(r, 'halt.json')])])] : []));
+  // Recompose the review badges on a review write without starting three
+  // backlog list processes. News and the live stream use the same sources.
+  const productBacklogFiles = (wss) => wss.flatMap((ws) => ws.path ? [...productFilesOf(ws), join(ws.path, '.cel', 'solo-reviews.json')] : []);
+  const runEventFiles = (wss) => wss.flatMap((ws) => ws.path ? listOf(join(ws.path, '.cel', 'runs'), /^/)
+    .flatMap((p) => listOf(p, /^/).flatMap((r) => [join(r, 'events.jsonl'), join(r, 'halt.json')])) : []);
+  const runsFiles = (wss) => [...runEventFiles(wss), ...pipelineFilesOf(wss)];
   // An inner slow read (runs:<ws>, pfiles:<ws>) is current for its files when it has a value and its last good read began at
   // their stamp now. `probe` is set by a good read alone, before that read starts, so a failed refresh never moves it.
   const innerFresh = (key, paths) => { const f = flights[key]; return !!f && f.v !== undefined && f.probe === stampOf(paths); };
