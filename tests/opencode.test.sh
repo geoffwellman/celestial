@@ -72,6 +72,10 @@ YAML
 case "$1" in ready) exit 0;; models) printf '%s' '{"data":[{"id":"gpt-6.1-sol"}]}';; esac
 SH
   chmod +x "$T/gwstub"
+  # a product's launch, its dry run too, asks Rex where its window goes: a Rex with no session
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 1 ;; esac\n' "'{\"sessions\":[]}'" > "$T/bin/rex"
+  chmod +x "$T/bin/rex"; export CEL_REX_BIN="$T/bin/rex"
   herdr() { [ "$1 $2" = 'agent list' ] && printf '{"result":{"agents":[]}}'; }
   printf 'Do not resume the old OMP file.\n' > "$T/handoff.md"
   printf 'other product role\n' > "$T/.cel/role-orchestrator.md"

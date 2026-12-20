@@ -216,15 +216,19 @@ test_regroup_and_undo_through_cel_move_the_reviewer_registry_with_the_window() {
   _rg_down
 }
 
-test_regroup_undo_gives_each_moved_agent_a_session_of_its_own_again() {
+# The undo puts each moved window back where it came from: pr-8's session, which the
+# owner's window kept, is still there and takes it back; pr-7's, which the regroup
+# closed, cannot come back under its id, so a session is reopened under its label.
+test_regroup_undo_puts_each_moved_agent_back_in_its_session_or_a_reopened_one() {
   _rg_setup
   _rg_layout
-  local S_O S_8 P_7 P_8 P_O rec out rc=0 s7 newS p7 p8
-  S_O="$(_rg_field widget-orch .rex_session)"; S_8="$(_rg_field widget-pr-8-review .rex_session)"
+  local S_O S_7 S_8 P_7 P_8 P_O rec out rc=0 s7
+  S_O="$(_rg_field widget-orch .rex_session)"; S_7="$(_rg_field widget-pr-7-review .rex_session)"; S_8="$(_rg_field widget-pr-8-review .rex_session)"
   P_O="$(_rg_field widget-orch .pid)"; P_7="$(_rg_field widget-pr-7-review .pid)"; P_8="$(_rg_field widget-pr-8-review .pid)"
   ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
   rec="$(ls "$CEL_REX_STATE"/regroup/*.json 2>/dev/null | head -1)"
   [ -n "$rec" ] || { echo 'no record of the regroup'; _rg_down; return 1; }
+  assert_eq "$(jq -c '[.closed[].session]' "$rec")" "[\"$S_7\"]" || { echo 'the record does not name the session the regroup closed'; _rg_down; return 1; }
   out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
   [ "$rc" = 0 ] || { echo "undo failed: $out"; _rg_down; return 1; }
 
@@ -235,21 +239,26 @@ test_regroup_undo_gives_each_moved_agent_a_session_of_its_own_again() {
     "session - - $S_O" || { _rg_down; return 1; }
   [ ! -e "$CEL_REX_STATE/product-sessions/alpha__widget.json" ] || { echo 'the product record was kept'; _rg_down; return 1; }
 
-  # each moved agent is in a session of its own again, labelled as before, with its window label back
-  for pair in "widget-pr-7-review|widget PR 7" "widget-pr-8-review|widget PR 8"; do
-    local agent="${pair%%|*}" wl="${pair#*|}" blk sess
-    blk="$(_rg_field "$agent" .rex_block)"; sess="$(_rg_session_of_block "$blk")"
-    [ -n "$sess" ] && [ "$sess" != "$S_O" ] || { echo "$agent is not in a session of its own"; _rg_down; return 1; }
-    assert_eq "$(_rg_session_label "$sess")" "$agent" || { _rg_down; return 1; }
-    assert_eq "$(_rg_field "$agent" '[.rex_scope, (.rex_host // "-"), .rex_session, .pane_id] | join(" ")')" \
-      "session - $sess rex/$sess/$blk" || { echo "$agent receipt"; _rg_down; return 1; }
-    assert_eq "$(_rg_labels "$sess")" "$wl" || { echo "$agent window label"; _rg_down; return 1; }
-    assert_eq "$(jq -r --arg b "$blk" '[.sessions[] | select(.session_id == "'"$sess"'") | .windows[].layers[].blocks[].block_id] | index($b) != null' "$FAKE_REX_DIR/state.json")" true || { _rg_down; return 1; }
-  done
-  # the registry follows the moved reviewers back to their own panes
-  assert_eq "$(jq -r '.[] | select(.pr == 7) | .pane' "$CEL_REVIEWERS_STATE")" "rex/$(_rg_field widget-pr-7-review .rex_session)/$(_rg_field widget-pr-7-review .rex_block)" || { _rg_down; return 1; }
-  # the owner's session still holds the owner's window, and processes are unchanged
-  assert_eq "$(_rg_labels "$S_8")" owner || { _rg_down; return 1; }
+  # pr-8 is back in the very session it left, beside the owner's window
+  local blk8; blk8="$(_rg_field widget-pr-8-review .rex_block)"
+  assert_eq "$(_rg_session_of_block "$blk8")" "$S_8" || { echo 'pr-8 is not back in its own session'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-8-review '[.rex_scope, (.rex_host // "-"), .rex_session, .pane_id] | join(" ")')" \
+    "session - $S_8 rex/$S_8/$blk8" || { echo 'pr-8 receipt'; _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$S_8" | sort | tr '\n' '|')" "owner|widget PR 8|" || { echo "pr-8's session: $(_rg_labels "$S_8" | tr '\n' '|')"; _rg_down; return 1; }
+  assert_contains "$out" "moved widget-pr-8-review back into its session $S_8" || { _rg_down; return 1; }
+
+  # pr-7's closed session is reopened under its label, with a new id, and the undo says so
+  local blk7; blk7="$(_rg_field widget-pr-7-review .rex_block)"; s7="$(_rg_session_of_block "$blk7")"
+  [ -n "$s7" ] && [ "$s7" != "$S_O" ] && [ "$s7" != "$S_7" ] || { echo 'pr-7 is not in a reopened session'; _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$s7")" widget-pr-7-review || { _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$s7")" "widget PR 7" || { echo 'pr-7 window label'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_scope, (.rex_host // "-"), .rex_session, .pane_id] | join(" ")')" \
+    "session - $s7 rex/$s7/$blk7" || { echo 'pr-7 receipt'; _rg_down; return 1; }
+  assert_contains "$out" "reopened as widget-pr-7-review: this regroup closed its session $S_7" || { _rg_down; return 1; }
+  # the registry follows the moved reviewers back to their panes
+  assert_eq "$(jq -r '.[] | select(.pr == 7) | .pane' "$CEL_REVIEWERS_STATE")" "rex/$s7/$blk7" || { _rg_down; return 1; }
+  assert_eq "$(jq -r '.[] | select(.pr == 8) | .pane' "$CEL_REVIEWERS_STATE")" "rex/$S_8/$blk8" || { _rg_down; return 1; }
+  # processes are unchanged
   assert_eq "$(_rg_field widget-orch .pid)" "$P_O" || { _rg_down; return 1; }
   assert_eq "$(_rg_field widget-pr-7-review .pid)" "$P_7" || { _rg_down; return 1; }
   assert_eq "$(_rg_field widget-pr-8-review .pid)" "$P_8" || { _rg_down; return 1; }
@@ -302,6 +311,100 @@ test_regroup_moves_the_orchestrator_into_an_existing_product_session() {
   assert_eq "$(_rg_field widget-orch .pid)" "$P_O" || { _rg_down; return 1; }
   assert_eq "$(cat "$CEL_REX_STATE/product-sessions/alpha__widget.json")" "$rec_before" || { echo 'the product record changed'; _rg_down; return 1; }
   ! grep -q '^session rename' <<<"$(_rg_calls_from "$n")" || { echo 'the recorded session was renamed'; _rg_down; return 1; }
+  _rg_down
+}
+
+# BOTH SESSIONS THERE, as on a box whose agents started before product sessions: the
+# product's recorded session `widget`, holding a reviewer, and the orchestrator's own
+# `widget-orch`, holding the orchestrator and, joined into it before any record, the lead
+# and a lane - their windows under the old labels. Sets S_P and S_O.
+_rg_both() {
+  mkdir -p "$WS/.cel/solo/widget/docs"
+  _rg_orch widget-orch
+  S_O="$(_rg_field widget-orch .rex_session)"
+  ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" "widget lead" "env CEL_ROLE=lead" ) >/dev/null 2>&1 || return 1
+  ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-docs omp "$WS/.cel/solo/widget/docs" "widget/docs solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 || return 1
+  [ "$(_rg_field widget-lead .rex_session)" = "$S_O" ] && [ "$(_rg_field widget-docs .rex_session)" = "$S_O" ] || return 1
+  "$CEL_REX_BIN" window rename "$(_rg_field widget-lead .rex_window)" "widget lead" -s "$S_O" >/dev/null || return 1
+  "$CEL_REX_BIN" window rename "$(_rg_field widget-docs .rex_window)" "widget/docs solo" -s "$S_O" >/dev/null || return 1
+  S_P="$("$CEL_REX_BIN" new widget --cwd "$RT" --window placeholder -- sleep 300 | jq -r .session_id)" || return 1
+  rex_product_session_write alpha widget "$S_P" widget created || return 1
+  _rg_product_reviewer widget-pr-7-review 7
+  [ "$(_rg_field widget-pr-7-review .rex_session)" = "$S_P" ] || return 1
+  "$CEL_REX_BIN" window close -s "$S_P" "$(jq -r --arg s "$S_P" '.sessions[] | select(.session_id == $s) | .windows[] | select(.label == "placeholder") | .window_id' "$FAKE_REX_DIR/state.json")" >/dev/null
+}
+
+# The live box's shape: after the regroup the product has ONE session, the recorded one,
+# named for it, every agent window in it named for its agent, and the emptied widget-orch
+# closed. The dry run says all of it first. The undo reopens widget-orch once, under its
+# label, puts the three back in it with their window labels and receipts as they were, and
+# says the session id is new.
+test_regroup_with_both_product_sessions_leaves_one_named_for_the_product() {
+  _rg_setup
+  local S_P S_O out rc=0 n a rec S_N p_o p_l p_d
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  p_o="$(_rg_field widget-orch .pid)"; p_l="$(_rg_field widget-lead .pid)"; p_d="$(_rg_field widget-docs .pid)"
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup --dry-run) 2>&1 )" || { echo "dry run failed: $out"; _rg_down; return 1; }
+  for a in widget-orch widget-lead widget-docs; do
+    assert_contains "$out" "would move $a from session $S_O into widget" || { _rg_down; return 1; }
+  done
+  assert_contains "$out" "would close session $S_O (widget-orch): each of its 3 window(s) moves" || { echo "$out"; _rg_down; return 1; }
+  [ -z "$(_rg_calls_from "$n" | _rg_mutations)" ] || { echo 'the dry run changed Rex'; _rg_down; return 1; }
+
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup failed: $out"; _rg_down; return 1; }
+  assert_eq "$(jq -r '[.sessions[] | .label] | join(" ")' "$FAKE_REX_DIR/state.json")" widget || { echo "sessions: $(jq -c '[.sessions[] | .label]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+  _rg_has_session "$S_O" && { echo 'widget-orch is still there'; _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$S_P" | sort | tr '\n' ' ')" "widget-docs widget-lead widget-orch widget-pr-7-review " || { _rg_down; return 1; }
+  for a in widget-orch widget-lead widget-docs; do
+    assert_eq "$(_rg_field "$a" '[.rex_session, .rex_scope, .rex_host, .product] | join(" ")')" "$S_P window widget widget" || { echo "$a receipt"; _rg_down; return 1; }
+  done
+  assert_eq "$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)" "$p_o $p_l $p_d" || { _rg_down; return 1; }
+  assert_contains "$out" "closed session $S_O (widget-orch)" || { _rg_down; return 1; }
+  ! grep -q '^session rename' <<<"$(_rg_calls_from "$n")" || { echo 'the recorded session was renamed'; _rg_down; return 1; }
+
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json 2>/dev/null | head -1)"
+  rc=0; out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed: $out"; _rg_down; return 1; }
+  S_N="$(_rg_field widget-orch .rex_session)"
+  [ "$S_N" != "$S_O" ] && [ "$S_N" != "$S_P" ] || { echo 'the orchestrator is not in a reopened session'; _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$S_N")" widget-orch || { _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$S_N" | sort | tr '\n' '|')" "widget lead|widget solo|widget/docs solo|" || { echo "reopened: $(_rg_labels "$S_N" | tr '\n' '|')"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch '[.rex_session, .rex_scope, (.rex_host // "-"), (.product // "-")] | join(" ")')" "$S_N session - -" || { _rg_down; return 1; }
+  for a in widget-lead widget-docs; do
+    assert_eq "$(_rg_field "$a" '[.rex_session, .rex_scope, .rex_host, .product, .rex_window] | join(" ")')" \
+      "$S_N window widget-orch widget $(_rg_window_of_block "$(_rg_field "$a" .rex_block)")" || { echo "$a receipt after undo"; _rg_down; return 1; }
+  done
+  assert_eq "$(_rg_labels "$S_P")" widget-pr-7-review || { _rg_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 2 || { _rg_down; return 1; }
+  assert_contains "$out" "reopened as widget-orch: this regroup closed its session $S_O, and Rex cannot bring a session id back" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)" "$p_o $p_l $p_d" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# AN AGENT WHOSE WINDOW ALSO HOLDS AN OWNER'S PANE STAYS, AND SO DOES ITS SESSION. The
+# owner split a pane into the lead's window in widget-orch: a window move would carry it,
+# so the lead is skipped with a warning that names widget-orch as staying, and the dry run
+# says widget-orch would be kept. The orchestrator and the lane still move.
+test_regroup_keeps_the_orch_session_whose_agent_window_holds_an_owners_pane() {
+  _rg_setup
+  local S_P S_O out rc=0 W_L
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  W_L="$(_rg_field widget-lead .rex_window)"
+  jq --arg w "$W_L" '(.sessions[].windows[] | select(.window_id == $w) | .layers[0].blocks) += [{block_id:"blk:owner-pane",label:"shell"}]' \
+    "$FAKE_REX_DIR/state.json" > "$FAKE_REX_DIR/s.tmp" && mv "$FAKE_REX_DIR/s.tmp" "$FAKE_REX_DIR/state.json"
+  out="$( (cmd_regroup --dry-run) 2>&1 )" || { echo "dry run failed: $out"; _rg_down; return 1; }
+  assert_contains "$out" "skipped widget-lead: its window holds another block as well (an owner's pane), and a window move would carry it, so session $S_O (widget-orch) stays" \
+    || { echo "$out"; _rg_down; return 1; }
+  assert_contains "$out" "would keep session $S_O (widget-orch): 1 window(s) in it do not move" || { echo "$out"; _rg_down; return 1; }
+  out="$( (cmd_regroup) 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "regroup failed: $out"; _rg_down; return 1; }
+  _rg_has_session "$S_O" || { echo 'widget-orch was closed with the owner pane in it'; _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$S_O")" "widget lead" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-lead .rex_session)" "$S_O" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch .rex_session) $(_rg_field widget-docs .rex_session)" "$S_P $S_P" || { _rg_down; return 1; }
+  assert_contains "$out" "kept session $S_O (widget-orch): it still holds 1 window(s) no move took" || { echo "$out"; _rg_down; return 1; }
   _rg_down
 }
 
@@ -403,6 +506,26 @@ test_regroup_skips_an_agent_whose_window_holds_another_block_and_names_it() {
   _rg_down
 }
 
+# AN ADOPTED SESSION GETS ITS OWN LABEL BACK, also when its adopter was skipped: the
+# orchestrator's window holds an owner's pane, so it stays put, yet its session is still
+# adopted and renamed for the product as the reviewers move in. The undo names it
+# widget-orch again - the label Rex had for it - not an empty one.
+test_regroup_undo_relabels_an_adopted_session_whose_adopter_was_skipped() {
+  _rg_setup
+  _rg_layout
+  local S_O W_O rec out
+  S_O="$(_rg_field widget-orch .rex_session)"; W_O="$(_rg_field widget-orch .rex_window)"
+  jq --arg w "$W_O" '(.sessions[].windows[] | select(.window_id == $w) | .layers[0].blocks) += [{block_id:"blk:owner-pane",label:"shell"}]' \
+    "$FAKE_REX_DIR/state.json" > "$FAKE_REX_DIR/s.tmp" && mv "$FAKE_REX_DIR/s.tmp" "$FAKE_REX_DIR/state.json"
+  out="$( (cmd_regroup) 2>&1 )" || { echo "regroup failed: $out"; _rg_down; return 1; }
+  assert_contains "$out" "skipped widget-orch" || { _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$S_O")" widget || { _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json 2>/dev/null | head -1)"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || { echo "undo failed: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$S_O")" widget-orch || { echo "the adopted session is labelled '$(_rg_session_label "$S_O")'"; _rg_down; return 1; }
+  _rg_down
+}
+
 test_regroup_undo_refuses_a_record_outside_the_regroup_folder() {
   _rg_setup
   _rg_layout
@@ -499,6 +622,51 @@ test_steward_names_a_block_in_no_session_once_and_leaves_its_receipt() {
   log="$( { rex_generation_tick; rex_generation_tick; } 2>&1 )"
   assert_eq "$(grep -c 'widget-pr-7-review' <<<"$log")" 0 || { echo "named again: $log"; _rg_down; return 1; }
   assert_eq "$(cat "$CEL_REX_STATE/widget-pr-7-review.json")" "$before" || { echo 'the receipt changed'; _rg_down; return 1; }
+  _rg_down
+}
+
+# THE RECORD PASS GOES ON PAST A STALE RECORD. Two receipts name sessions Rex has
+# closed, their terminals moved into the orchestrator's session; a third names a
+# terminal in no session. Rex lists an empty session (its "windows" left out) ahead
+# of the orchestrator's, and another that closes while the pass reads it. Each stale
+# receipt that can be placed is placed, the one that cannot is named once, and none
+# of them stops the rest.
+test_steward_record_pass_places_stale_records_past_an_empty_and_a_closing_session() {
+  _rg_setup
+  local out E EB V S_O S_7 S_8 S_9 B_7 B_8 B_9 W_7 W_8 W_9
+  out="$("$CEL_REX_BIN" new stray --cwd "$RT" --window stray -- sleep 300)" || { _rg_down; return 1; }
+  E="$(jq -r .session_id <<<"$out")"; EB="$(jq -r '.initial_windows[0].block_ids[0]' <<<"$out")"
+  "$CEL_REX_BIN" block close -s "$E" "$EB" >/dev/null || { echo 'fixture: block close failed'; _rg_down; return 1; }
+  out="$("$CEL_REX_BIN" new vanish --cwd "$RT" --window vanish -- sleep 300)" || { _rg_down; return 1; }
+  V="$(jq -r .session_id <<<"$out")"
+  _rg_layout
+  _rg_reviewer widget-pr-9-review 9
+  S_O="$(_rg_field widget-orch .rex_session)"
+  S_7="$(_rg_field widget-pr-7-review .rex_session)"; B_7="$(_rg_field widget-pr-7-review .rex_block)"
+  S_8="$(_rg_field widget-pr-8-review .rex_session)"; B_8="$(_rg_field widget-pr-8-review .rex_block)"
+  S_9="$(_rg_field widget-pr-9-review .rex_session)"; B_9="$(_rg_field widget-pr-9-review .rex_block)"
+  W_7="$(_rg_window_of_block "$B_7")"; W_8="$(_rg_window_of_block "$B_8")"; W_9="$(_rg_window_of_block "$B_9")"
+  # pr-7 and pr-9: their windows move into the orchestrator's session, and their sessions close
+  "$CEL_REX_BIN" window move "$W_7" -s "$S_7" --to "$S_O" >/dev/null && "$CEL_REX_BIN" kill "$S_7" >/dev/null \
+    || { echo 'fixture: moving pr-7 failed'; _rg_down; return 1; }
+  "$CEL_REX_BIN" window move "$W_9" -s "$S_9" --to "$S_O" >/dev/null && "$CEL_REX_BIN" kill "$S_9" >/dev/null \
+    || { echo 'fixture: moving pr-9 failed'; _rg_down; return 1; }
+  # pr-8: its terminal closes, so its block is in no session
+  "$CEL_REX_BIN" block close -s "$S_8" -w "$W_8" "$B_8" >/dev/null || { echo 'fixture: closing pr-8 failed'; _rg_down; return 1; }
+  # Rex lists V ahead of the orchestrator's session, and V closes once the pass reads it
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[[ " \$* " == *" session inspect $V "* ]] && "$CEL_ROOT/tests/lib/fake-rex" kill "$V" >/dev/null 2>&1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  out="$(rex_generation_tick 2>&1)" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-7-review '[.rex_session, .pane_id] | join(" ")')" "$S_O rex/$S_O/$B_7" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-9-review '[.rex_session, .pane_id] | join(" ")')" "$S_O rex/$S_O/$B_9" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-pr-8-review .rex_session)" "$S_8" || { _rg_down; return 1; }
+  assert_eq "$(grep -c 'widget-pr-8-review' <<<"$out")" 1 || { echo "named: $out"; _rg_down; return 1; }
+  _rg_has_session "$V" && { echo 'the closing session was never read by the pass'; _rg_down; return 1; }
   _rg_down
 }
 

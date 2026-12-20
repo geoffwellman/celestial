@@ -145,7 +145,9 @@ case "${1:-} ${2:-}" in
     jq -nc --arg s "$3" '{session_id:$s}' ;;
   "session inspect")
     have_session "$3" || { echo "Error: session target \"$3\" not found" >&2; exit 3; }
-    jq -c --arg s "$3" '.sessions[] | select(.session_id == $s) | . + {revision: 1, clients: []}' "$st" ;;
+    # As real Rex does, a session with no window has no "windows" field at all.
+    jq -c --arg s "$3" '.sessions[] | select(.session_id == $s) | . + {revision: 1, clients: []}
+      | if (.windows | length) == 0 then del(.windows) else . end' "$st" ;;
   "ls "*|"ls")
     jq -c '{sessions: [.sessions[] | {session_id, label}]}' "$st" ;;
   "kill "*)

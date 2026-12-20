@@ -573,6 +573,68 @@ test_rex_reviewer_joins_the_product_session_with_no_live_orchestrator() {
   _sg_down
 }
 
+# A PRODUCT AGENT JOINS ITS ORCHESTRATOR'S SESSION WHEN NO RECORD NAMES ONE. The
+# orchestrator sits in the session cel made for it before product sessions, named
+# <product>-orch, its window labelled for its pane. A lead or a reviewer for the
+# product, with no product record, opens its window in that session, named for the
+# agent, and opens no session of its own. Another product's <name>-orch session is
+# not joined.
+test_rex_product_agent_joins_the_orchestrators_session_named_for_the_agent() {
+  local who agent S
+  for who in lead reviewer; do
+    _sg_setup
+    ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+      || { echo "$who: fixture: the orchestrator did not start"; _sg_down; return 1; }
+    ( env_role=solo wsdir="$WS" _rex_launch gadget-orch omp "$WS/repos/widget" "gadget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+      || { echo "$who: fixture: another product's orchestrator did not start"; _sg_down; return 1; }
+    S="$(_sg_field widget-orch .rex_session)"
+    if [ "$who" = lead ]; then
+      agent=widget-lead
+      ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) >/dev/null 2>&1 \
+        || { echo 'the lead was refused'; _sg_down; return 1; }
+    else
+      agent=widget-pr-7-review
+      _sg_reviewer >/dev/null || { echo 'the reviewer was refused'; _sg_down; return 1; }
+    fi
+    assert_eq "$(_sg_field "$agent" .rex_session)" "$S" || { echo "$who joined another session"; _sg_down; return 1; }
+    assert_eq "$(_sg_field "$agent" '[.rex_scope, .rex_host, .product] | @tsv')" "$(printf 'window\twidget-orch\twidget')" \
+      || { echo "$who: $(_sg_field "$agent" '[.rex_scope, .rex_host, .product] | @tsv')"; _sg_down; return 1; }
+    assert_eq "$(_sg_windows "$S" | sort)" "$(printf 'widget solo\n%s\n' "$agent" | sort)" \
+      || { echo "$who: windows $(_sg_windows "$S" | tr '\n' ' ')"; _sg_down; return 1; }
+    assert_eq "$(_sg_sessions)" 2 || { echo "$who opened a session of its own"; _sg_down; return 1; }
+    _sg_down
+  done
+}
+
+# WITH NO RECORD, A PRODUCT AGENT IS REFUSED WHILE REX DOES NOT SAY WHETHER ITS
+# ORCHESTRATOR'S SESSION IS THERE: nothing opens, and the retry once Rex answers
+# joins that session.
+test_rex_product_agent_without_a_record_is_refused_while_rex_is_silent() {
+  _sg_setup
+  local S out rc=0
+  ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+    || { _sg_down; return 1; }
+  S="$(_sg_field widget-orch .rex_session)"
+  rm -f "$RT/bin/rex"
+  cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+[ -e "$RT/rex-silent" ] && [ "\$1" = ls ] && exit 1
+exec "$CEL_ROOT/tests/lib/fake-rex" "\$@"
+SH
+  chmod +x "$RT/bin/rex"
+  : > "$RT/rex-silent"
+  out="$( ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) 2>&1 )" && rc=0 || rc=$?
+  [ "$rc" != 0 ] || { echo 'launched while Rex was silent'; _sg_down; return 1; }
+  assert_contains "$out" 'Nothing was opened' || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { echo 'a session was opened while Rex was silent'; _sg_down; return 1; }
+  rm -f "$RT/rex-silent"
+  ( env_role=lead wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead" ) >/dev/null 2>&1 \
+    || { echo 'the retry once Rex answered was refused'; _sg_down; return 1; }
+  assert_eq "$(_sg_field widget-lead .rex_session)" "$S" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  _sg_down
+}
+
 # An agent still in a session of its own (a receipt from before product
 # sessions) keeps it: a restart whose terminal is still there splits beside that
 # terminal in its own session, and no product session is recorded for it.
@@ -595,8 +657,8 @@ test_rex_restart_of_an_agent_still_in_its_own_session_restarts_in_that_session()
   _sg_down
 }
 
-# A relaunch whose previous terminal is gone opens in the product session, not
-# in the session it had.
+# A relaunch whose previous terminal is gone opens in its product's session. For an
+# orchestrator that session is the one it had, named for it, and the relaunch joins it.
 test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
   _sg_setup
   ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
@@ -608,10 +670,10 @@ test_rex_relaunch_with_no_live_terminal_opens_in_the_product_session() {
       _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo") 2>&1 )" \
     || { echo "$out"; _sg_down; return 1; }
   host="$(_sg_field widget-orch .rex_session)"
-  [ "$host" != "$own" ] || { echo 'it went back into the session it had'; _sg_down; return 1; }
+  [ "$host" = "$own" ] || { echo 'it did not join the orchestrator session it had'; _sg_down; return 1; }
   assert_eq "$(_sg_field widget-orch '[.rex_scope, .product] | @tsv')" "$(printf 'window\twidget')" || { _sg_down; return 1; }
   assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
-  assert_eq "$(rex_product_session_ids)" "$host" || { _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 1 || { echo 'a second session was opened'; _sg_down; return 1; }
   _sg_down
 }
 
@@ -962,5 +1024,204 @@ test_rex_launch_with_no_receipt_or_a_corrupt_one_prints_no_jq_error() {
   out="$( ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget _rex_launch widget-orch omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) 2>&1 )" || true
   grep -q 'jq:' <<<"$out" && { echo "a corrupt receipt printed a jq error: $out"; _sg_down; return 1; }
   grep -q 'unreadable Rex receipt' <<<"$out" || { echo "a corrupt receipt was not refused by name: $out"; _sg_down; return 1; }
+  _sg_down
+}
+
+# THE SWEEP NEVER CLOSES A SESSION IT CANNOT READ. A window with no layers, and a
+# window whose blocks cannot be read (a jq error), are not idle: the pair list came
+# out empty on a jq error, and an empty list counts as idle. An empty product
+# session still closes, so the control shows the sweep works at all.
+test_rex_sweep_keeps_a_product_session_whose_windows_it_cannot_read() {
+  _sg_setup
+  local S1="session:bad-layers" S2="session:bad-blocks" S3="session:empty" kills="$RT/kills"
+  rex_product_session_write alpha widget "$S1" widget created
+  rex_product_session_write alpha gadget "$S2" gadget created
+  rex_product_session_write alpha gizmo "$S3" gizmo created
+  : > "$kills"
+  _rex_cli() {
+    case "$*" in
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"},{"session_id":"%s"},{"session_id":"%s"}]}' "$S1" "$S2" "$S3" ;;
+      *"session inspect $S1 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:1","label":"x"}]}' "$S1" ;;
+      *"session inspect $S2 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:2","label":"y","layers":[{"layer_id":"layer:2","blocks":"broken"}]}]}' "$S2" ;;
+      *"session inspect $S3 --json") printf '{"session_id":"%s"}' "$S3" ;;
+      *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
+      *) return 1 ;;
+    esac
+  }
+  _rex_sweep_sessions >/dev/null 2>&1 || true
+  assert_eq "$(sort -u "$kills")" "--autostart=false kill $S3" \
+    || { echo 'the sweep closed a session it could not read, or kept the empty one'; _sg_down; return 1; }
+  _sg_down
+}
+
+# THE SWEEP CLOSES AN EMPTY SESSION A CLIENT IS ATTACHED TO, AND TELLS THE OWNER ONCE.
+# The owner's Rex app is a client of every session, so a client keeps none. Each
+# session the sweep closes is noted; the steward's next tick takes the notes, and a
+# tick that takes none reports nothing.
+test_rex_sweep_closes_an_attached_empty_session_and_tells_the_owner_once() {
+  _sg_setup
+  local S3="session:attached" S4="session:empty" kills="$RT/kills" told
+  rex_product_session_write alpha gizmo "$S3" gizmo created
+  rex_product_session_write alpha gadget "$S4" gadget created
+  : > "$kills"
+  _rex_cli() {
+    case "$*" in
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"},{"session_id":"%s"}]}' "$S3" "$S4" ;;
+      *"session inspect $S3 --json") printf '{"session_id":"%s","clients":[{"client_id":"c1"}]}' "$S3" ;;
+      *"session inspect $S4 --json") printf '{"session_id":"%s"}' "$S4" ;;
+      *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
+      *) return 1 ;;
+    esac
+  }
+  _rex_sweep_sessions >/dev/null 2>&1 || true
+  assert_eq "$(sort -u "$kills")" "$(printf '%s\n' "--autostart=false kill $S3" "--autostart=false kill $S4" | sort)" \
+    || { echo 'an attached or an empty session was kept'; _sg_down; return 1; }
+  told="$(rex_sweep_notice_tick)"
+  assert_eq "$(grep -c . <<<"$told")" 2 || { echo "the owner was not told each session once: $told"; _sg_down; return 1; }
+  assert_contains "$told" "$S3" || { _sg_down; return 1; }
+  assert_contains "$told" "$S4" || { _sg_down; return 1; }
+  assert_eq "$(rex_sweep_notice_tick)" "" || { echo 'the same closing was told twice'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A SWEEP THAT CLOSES NOTHING TELLS THE OWNER NOTHING: a product session still holding a
+# terminal no receipt explains stays, and its tick reports no closed session.
+test_rex_sweep_that_closes_nothing_tells_the_owner_nothing() {
+  _sg_setup
+  local S5="session:busy" kills="$RT/kills"
+  rex_product_session_write alpha widget "$S5" widget created
+  : > "$kills"
+  _rex_cli() {
+    case "$*" in
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"}]}' "$S5" ;;
+      *"session inspect $S5 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:5","layers":[{"layer_id":"layer:5","blocks":[{"block_id":"block:5"}]}]}]}' "$S5" ;;
+      *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
+      *) return 1 ;;
+    esac
+  }
+  _rex_sweep_sessions >/dev/null 2>&1 || true
+  [ ! -s "$kills" ] || { echo "the sweep closed a session with a terminal in it: $(cat "$kills")"; _sg_down; return 1; }
+  assert_eq "$(rex_sweep_notice_tick)" "" || { echo 'a sweep that closed nothing reported a session'; _sg_down; return 1; }
+  _sg_down
+}
+
+# THE JOIN TAKES THE SESSION THE ORCHESTRATOR'S RECEIPT NAMES. Two sessions carry the
+# label widget-orch (a Rex restart can list one label twice); the receipt names the
+# second, and a product agent joins that one. With no receipt, the label is the proof.
+test_rex_product_agent_joins_the_session_its_orchestrators_receipt_names() {
+  _sg_setup
+  local S1 S2 ls
+  S1="$("$CEL_REX_BIN" new widget-orch --cwd "$RT" -- sleep 300 | jq -r '.session_id')"
+  S2="$("$CEL_REX_BIN" new widget-orch --cwd "$RT" -- sleep 300 | jq -r '.session_id')"
+  ls="$("$CEL_REX_BIN" ls --json)"
+  jq -n --arg s "$S2" --arg ws "$WS" '{name: "widget-orch", workspace: $ws, rex_session: $s, rex_block: "block:x"}' > "$CEL_REX_STATE/widget-orch.json"
+  _rex_product_join alpha widget "$ls"
+  assert_eq "$_REX_PJ_SESSION" "$S2" || { echo "joined $_REX_PJ_SESSION, not the receipt's $S2 (first label match was $S1)"; _sg_down; return 1; }
+  rm -f "$CEL_REX_STATE/widget-orch.json"
+  _rex_product_join alpha widget "$ls"
+  assert_eq "$_REX_PJ_SESSION" "$S1" || { echo "with no receipt joined $_REX_PJ_SESSION, not the first label match $S1"; _sg_down; return 1; }
+  _sg_down
+}
+
+# A DRY RUN OF A PRODUCT AGENT SHOWS ITS LAUNCH LINE WHEN REX IS SILENT: the join cannot
+# be known without Rex, so the line is the new-session one, and the note says why. The
+# dry run used to print the note alone.
+test_rex_product_dry_run_shows_its_launch_line_when_rex_is_silent() {
+  _sg_setup
+  printf '#!/bin/sh\necho "no Rex server answers" >&2\nexit 1\n' > "$RT/bin/silent-rex"
+  chmod +x "$RT/bin/silent-rex"
+  local out
+  out="$(CEL_REX_BIN="$RT/bin/silent-rex" _REX_PRODUCT=widget wsdir="$WS" \
+    rex_launch_plan widget-orch "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" 2>&1)" || true
+  assert_contains "$out" "rex new widget --window widget-orch --cwd $WS/repos/widget" \
+    || { echo "the dry run showed no launch line: $out"; _sg_down; return 1; }
+  assert_contains "$out" "no Rex server answers" || { echo "the note lost Rex's reason: $out"; _sg_down; return 1; }
+  _sg_down
+}
+
+# ANOTHER WORKSPACE'S ORCHESTRATOR IS NEVER JOINED. Receipts are keyed by the agent's name
+# alone, so beta's widget-orch receipt is the only widget-orch receipt on the box, and its
+# session is labelled widget-orch. alpha's reviewer, with no record and no orchestrator of
+# its own, opens alpha's product session: it neither follows beta's receipt nor falls back
+# to the label past it.
+test_rex_product_agent_never_joins_another_workspaces_orchestrator_session() {
+  _sg_setup
+  local B out
+  mkdir -p "$RT/other-ws" && printf 'name: beta\n' > "$RT/other-ws/workspace.yaml"
+  ( env_role=solo wsdir="$RT/other-ws" _rex_launch widget-orch omp "$WS/repos/widget" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+    || { echo "fixture: beta's orchestrator did not start"; _sg_down; return 1; }
+  B="$(_sg_field widget-orch .rex_session)"
+  assert_eq "$(jq -r --arg s "$B" '.sessions[] | select(.session_id == $s) | .label' "$FAKE_REX_DIR/state.json")" widget-orch || { _sg_down; return 1; }
+  out="$(_sg_reviewer)" || { echo "$out"; _sg_down; return 1; }
+  [ "$(_sg_field widget-pr-7-review .rex_session)" != "$B" ] || { echo "alpha's reviewer joined beta's orchestrator session"; _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$B")" "widget solo" || { echo "beta's session gained a window: $(_sg_windows "$B" | tr '\n' ' ')"; _sg_down; return 1; }
+  assert_eq "$(_sg_sessions)" 2 || { _sg_down; return 1; }
+  _sg_down
+}
+
+# EVERY WINDOW A PRODUCT AGENT GETS IS NAMED FOR IT: an orchestrator, a lead and a lane,
+# each on every launch path - its first launch (a new product session), a launch into the
+# recorded product session, a launch into its orchestrator's <product>-orch session, and a
+# relaunch in place of a window opened before windows were named for their agents (its old
+# label, "widget solo"). Regroup's rename: tests/rex-regroup.test.sh.
+test_rex_product_agents_windows_are_named_for_them_on_every_launch_path() {
+  local spec name role old path cwd replace out S W
+  for spec in "widget-orch|solo|widget solo" "widget-lead|lead|widget lead" "widget-docs|solo|widget/docs solo"; do
+    IFS='|' read -r name role old <<<"$spec"
+    for path in new recorded orchestrator in_place; do
+      [ "$path:$name" != orchestrator:widget-orch ] || continue
+      _sg_setup
+      cwd="$WS/repos/widget"; replace=""
+      case "$path" in
+        recorded) _sg_reviewer >/dev/null || { echo "$name/$path: fixture: no product session"; _sg_down; return 1; } ;;
+        orchestrator) ( env_role=solo wsdir="$WS" _rex_launch widget-orch omp "$cwd" "widget solo" "env CEL_ROLE=solo" ) >/dev/null 2>&1 \
+          || { echo "$name/$path: fixture: no orchestrator"; _sg_down; return 1; } ;;
+        in_place)
+          ( env_role="$role" wsdir="$WS" _rex_launch "$name" omp "$cwd" "$old" "env CEL_ROLE=$role" ) >/dev/null 2>&1 \
+            || { echo "$name/$path: fixture: no old window"; _sg_down; return 1; }
+          replace="$(_sg_field "$name" .pane_id)" ;;
+      esac
+      out="$( (env_role="$role" wsdir="$WS" _REX_PRODUCT=widget _REX_REPLACE="$replace" \
+          _rex_launch "$name" omp "$cwd" "$old" "env CEL_ROLE=$role") 2>&1 )" || { echo "$name/$path: $out"; _sg_down; return 1; }
+      S="$(_sg_field "$name" .rex_session)"; W="$(_sg_field "$name" .rex_window)"
+      assert_eq "$(jq -r --arg s "$S" --arg w "$W" '.sessions[] | select(.session_id == $s) | .windows[] | select(.window_id == $w) | .label' "$FAKE_REX_DIR/state.json")" "$name" \
+        || { echo "$name/$path: windows of its session: $(_sg_windows "$S" | tr '\n' '|')"; _sg_down; return 1; }
+      assert_eq "$(_sg_sessions)" 1 || { echo "$name/$path opened a second session"; _sg_down; return 1; }
+      _sg_down
+    done
+  done
+}
+
+# A DRY RUN OF AN IN-PLACE RELAUNCH SAYS THE WINDOW TAKES THE AGENT'S NAME: the rename is
+# in the line it prints, after the split and the close of the old terminal.
+test_rex_product_in_place_dry_run_names_its_window_for_the_agent() {
+  _sg_setup
+  ( env_role=lead wsdir="$WS" _rex_launch widget-lead omp "$WS/repos/widget" "widget lead" "env CEL_ROLE=lead" ) >/dev/null 2>&1 \
+    || { _sg_down; return 1; }
+  local S W out
+  S="$(_sg_field widget-lead .rex_session)"; W="$(_sg_field widget-lead .rex_window)"
+  out="$(_REX_PRODUCT=widget wsdir="$WS" rex_launch_plan widget-lead "$WS/repos/widget" "widget lead" "env CEL_ROLE=lead" "$(_sg_field widget-lead .pane_id)" 2>&1)" \
+    || { echo "$out"; _sg_down; return 1; }
+  assert_contains "$out" "; rex window rename $W widget-lead -s $S" || { echo "$out"; _sg_down; return 1; }
+  assert_eq "$(_sg_windows "$S")" "widget lead" || { echo 'the dry run renamed the window'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A REX THAT CANNOT BE RUN AT ALL IS NAMED AS SUCH. With no rex binary where the launch
+# looks, a product agent's dry run still prints the line it would run, then the reason in
+# the shell's own words - not "Rex did not answer", which reads as a server that was asked
+# and kept silent. The launch itself refuses before anything opens, naming the missing rex.
+test_rex_product_dry_run_and_launch_with_no_rex_binary_say_why() {
+  _sg_setup
+  local out rc=0
+  out="$(CEL_REX_BIN="$RT/bin/no-such-rex" _REX_PRODUCT=widget wsdir="$WS" \
+    rex_launch_plan widget-lead "$WS/repos/widget" widget "env CEL_ROLE=lead" 2>&1)" || true
+  assert_contains "$out" "rex new widget --window widget-lead --cwd $WS/repos/widget" || { echo "$out"; _sg_down; return 1; }
+  assert_contains "$out" "$RT/bin/no-such-rex: No such file or directory" || { echo "$out"; _sg_down; return 1; }
+  out="$( (CEL_REX_BIN="$RT/bin/no-such-rex" env_role=lead wsdir="$WS" _REX_PRODUCT=widget \
+      _rex_launch widget-lead omp "$WS/repos/widget" widget "env CEL_ROLE=lead") 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "launched with no rex: $out"; _sg_down; return 1; }
+  assert_contains "$out" 'rex is not on PATH' || { echo "$out"; _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-lead.json.pending" ] || { echo 'a pending marker was left'; _sg_down; return 1; }
   _sg_down
 }

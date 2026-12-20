@@ -26,6 +26,7 @@ YAML
   printf 'REX_LOCAL_SETTING="local workspace value"\n' > "$RT/ws/env.local"
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
+[ "$1" = --autostart=false ] && shift
 case "$1" in
   new)
     shift
@@ -490,7 +491,12 @@ YAML
 # THE AGENT'S PATH IS THE PLANE'S, whoever launches it. The steward is a
 # systemd user unit: its PATH is a login shell's plus mise and ~/.local/bin,
 # never the owner's rc and its `cel shellenv`, so $CEL_ROOT/bin is not on it.
-_rext_steward_path() { printf '%s' "$RT/bin:$HOME/.local/bin:/usr/bin:/bin"; }
+# ~/.local/bin is where a box keeps yq (cel setup); the suite's HOME is a
+# scratch one, so the yq this run uses stands in there, as the box's does.
+_rext_steward_path() {
+  mkdir -p "$HOME/.local/bin" && { [ -e "$HOME/.local/bin/yq" ] || ln -s "$(command -v yq)" "$HOME/.local/bin/yq"; }
+  printf '%s' "$RT/bin:$HOME/.local/bin:/usr/bin:/bin"
+}
 _rext_path_of_runtime() { # -> the launched runtime's PATH, once it has started
   local i
   for ((i=0;i<50;i++)); do [ -f "$CEL_REX_STATE/path" ] && break; sleep 0.1; done

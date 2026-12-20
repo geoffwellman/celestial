@@ -30,6 +30,11 @@ use cel_format::time::epoch_secs;
 pub(crate) fn generation(t: &mut Tick) -> End {
     end(generation_(t))
 }
+/// The owner is told once of each product session the sweep closed
+/// (lib/rex.sh rex_sweep_notice_tick): a routine `session` notice a workspace.
+pub(crate) fn sweep_notices(t: &mut Tick) -> End {
+    end(sweep_notices_(t))
+}
 pub(crate) fn upgrade(t: &mut Tick) -> End {
     end(upgrade_(t))
 }
@@ -204,6 +209,73 @@ fn notice(t: &Tick, ws: &str, headline: &str, msg: &str) -> bool {
         cwd: &cel_inbox::pwd(),
     };
     cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_ok()
+}
+
+/// A routine `session` notice, filed in-process as the steward. False when it
+/// could not be filed.
+fn sweep_notice(t: &Tick, ws: &str, title: &str, happened: &str) -> bool {
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "session",
+        title,
+        happened,
+        group_key: "rex-sweep",
+        cwd: &cel_inbox::pwd(),
+    };
+    cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_ok()
+}
+
+/// The sessions the sweep closed since the last tick (lib/rex.sh
+/// rex_sweep_notice_tick; one `<workspace> TAB <product> TAB <session>` line
+/// each): one notice per workspace that names every session it closed. A tick
+/// that closed none files nothing.
+fn sweep_notices_(t: &mut Tick) -> Step<()> {
+    let r = t.ask(&["rex_sweep_notice_tick"])?;
+    if r.status != 0 {
+        warn(&format!(
+            "rex_sweep_notice_tick failed (exit {}) - the sessions it closed were not reported",
+            r.status
+        ));
+    }
+    // (workspace, [(product, session)]), in the order the sweep closed them
+    let mut by_ws: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for l in lines(&r.out) {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() != 3 || f[0].is_empty() || f[2].is_empty() {
+            continue;
+        }
+        let closed = (f[1].to_string(), f[2].to_string());
+        match by_ws.iter_mut().find(|(w, _)| w == f[0]) {
+            Some((_, v)) => v.push(closed),
+            None => by_ws.push((f[0].to_string(), vec![closed])),
+        }
+    }
+    for (ws, closed) in by_ws {
+        let products: Vec<&str> = closed.iter().map(|(p, _)| p.as_str()).collect();
+        let title = if closed.len() == 1 {
+            format!("closed the empty Rex session of {}", products[0])
+        } else {
+            format!(
+                "closed {} empty Rex sessions: {}",
+                closed.len(),
+                products.join(", ")
+            )
+        };
+        let named: Vec<String> = closed
+            .iter()
+            .map(|(p, s)| format!("{s} (product {p})"))
+            .collect();
+        let happened = format!(
+            "{}: no live agent and no terminal of yours was in it. The Rex app is connected to every session, so being connected keeps none open. An agent that starts again opens its window in its product's session.",
+            named.join(", ")
+        );
+        if !sweep_notice(t, &ws, &title, &happened) {
+            warn(&format!(
+                "the closed-session notice for {ws} could not be filed"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The safety net: a restart this plane did not drive (rex_generation_tick),

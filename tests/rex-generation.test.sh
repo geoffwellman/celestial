@@ -1146,6 +1146,8 @@ policy: { merge: self, pr: required }
 YAML
   cat > "$T/bin/rex" <<'SH'
 #!/bin/bash
+[ "$1" = --autostart=false ] && shift
+[ "$1" = ls ] && { printf '{"sessions":[]}'; exit 0; }
 [ "$1" = new ] || exit 1
 while [ "$1" != -- ]; do shift; done; shift
 "$@" >/dev/null 2>&1 &

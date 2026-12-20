@@ -1059,7 +1059,7 @@ _stk_fixture() {
 
 # Every step of the tick, in the tick's order (yaml_warm first, the fleet
 # cache warm-up last), less gc and box, which --no-gc skips.
-_STK_STEPS="yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates agent_list dead_agents sample held_prs_load review_sweep solo_sweep team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep decide_return page_feedback checkpoint_labels pipeline_runs images qa_record update_check ready_tickets ci_runners quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers gateway_catalog tailnet_binds orphan_servers orchestrators inbox_hooks sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
+_STK_STEPS="yaml_warm rex_generation rex_sweep_notice rex_upgrade rex_agents_down lane_duplicates agent_list dead_agents sample held_prs_load review_sweep solo_sweep team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep decide_return page_feedback checkpoint_labels pipeline_runs images qa_record update_check ready_tickets ci_runners quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers gateway_catalog tailnet_binds orphan_servers orchestrators inbox_hooks sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
 
 # The names on a tick's `steward step <name> ...` lines, in order, one line.
 _stk_steps() { # <stderr file>
@@ -1260,7 +1260,7 @@ test_steward_tick_ends_at_a_failing_step() {
   [ -n "$n" ] || { echo "no failed gc step line:"; cat "$T/err"; rm -rf "$T"; return 1; }
   assert_eq "$n" "1" || { rm -rf "$T"; return 1; }
   assert_eq "$rc" "$n" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_stk_steps "$T/err")" "yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates gc" \
+  assert_eq "$(_stk_steps "$T/err")" "yaml_warm rex_generation rex_sweep_notice rex_upgrade rex_agents_down lane_duplicates gc" \
     || { cat "$T/err"; rm -rf "$T"; return 1; }
   if grep -q 'tick complete' "$T/out"; then echo "the tick went on past its failing step"; rm -rf "$T"; return 1; fi
   rm -rf "$T"

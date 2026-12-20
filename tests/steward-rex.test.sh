@@ -384,3 +384,41 @@ test_steward_tick_over_one_product_session_raises_no_duplicate_or_dead_alert() {
   for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
   sp_teardown
 }
+
+# THE OWNER IS TOLD ONCE OF EACH EMPTY PRODUCT SESSION A TICK CLOSED, though his Rex app
+# is connected to every session. The sweep closes alpha's empty widget session (a record
+# names it, no window is in it) and keeps gadget's, which holds a terminal no receipt
+# explains; the steward's rex_sweep_notice step then files one routine `session` notice
+# naming widget's session, and its next run files nothing. A sweep that closes nothing
+# leaves the step nothing to say.
+test_steward_tells_the_owner_once_of_each_empty_product_session_the_sweep_closed() {
+  _rx_box || { sp_teardown; return 1; }
+  export CEL_REX_BIN="$CEL_ROOT/tests/lib/fake-rex" FAKE_REX_DIR="$SP_FX/fake-rex"
+  source "$CEL_ROOT/lib/run.sh"
+  local S K W lines note
+  S="$("$CEL_REX_BIN" new widget --cwd "$SP_FX" --window w -- sleep 300 | jq -r .session_id)"
+  W="$(jq -r --arg s "$S" '.sessions[] | select(.session_id == $s) | .windows[0].window_id' "$FAKE_REX_DIR/state.json")"
+  "$CEL_REX_BIN" window close -s "$S" "$W" >/dev/null
+  K="$("$CEL_REX_BIN" new gadget --cwd "$SP_FX" --window term -- sleep 300 | jq -r .session_id)"
+  rex_product_session_write alpha widget "$S" widget created
+  rex_product_session_write alpha gadget "$K" gadget created
+  _rex_sweep_sessions >/dev/null 2>&1
+  jq -e --arg s "$S" 'any(.sessions[]; .session_id == $s)' "$FAKE_REX_DIR/state.json" >/dev/null \
+    && { echo 'fixture: the sweep kept the empty session'; sp_teardown; return 1; }
+  jq -e --arg s "$K" 'any(.sessions[]; .session_id == $s)' "$FAKE_REX_DIR/state.json" >/dev/null \
+    || { echo 'fixture: the sweep closed the session holding a terminal'; sp_teardown; return 1; }
+  _rx rex_sweep_notice >/dev/null 2>&1 || { echo 'the notice step failed'; sp_teardown; return 1; }
+  note="$(jq -sc '[.[] | select(.notice == "session")]' "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null)"
+  assert_eq "$(jq -c '[length, .[0].kind, .[0].routine, .[0].asker, .[0].group_key, (.[0].options | length), .[0].title]' <<<"$note")" \
+    '[1,"decision",true,"steward","rex-sweep",0,"closed the empty Rex session of widget"]' || { echo "$note"; sp_teardown; return 1; }
+  assert_contains "$(jq -r '.[0].happened' <<<"$note")" "$S (product widget)" || { echo "$note"; sp_teardown; return 1; }
+  case "$(jq -r '.[0].happened' <<<"$note")" in *"$K"*) echo "the kept session was named: $note"; sp_teardown; return 1 ;; esac
+  # told once: the next run, and a sweep that closes nothing, file nothing more
+  lines="$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")"
+  _rx rex_sweep_notice >/dev/null 2>&1 || { echo 'the second notice step failed'; sp_teardown; return 1; }
+  _rex_sweep_sessions >/dev/null 2>&1
+  _rx rex_sweep_notice >/dev/null 2>&1 || { echo 'the third notice step failed'; sp_teardown; return 1; }
+  assert_eq "$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")" "$lines" || { echo 'a later tick said more:'; cat "$CEL_INBOX_DIR/alpha.jsonl"; sp_teardown; return 1; }
+  for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  sp_teardown
+}
