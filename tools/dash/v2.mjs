@@ -55,10 +55,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // workspace's, else file; a value that cannot be read is `unreadable`, never file).
   // A repo a workspace only reads (repos[].read_only) is no product's agent, so it is left out.
   const productExpr = '(.backlog // null) as $wbl | (.products // []) as $ps | ([$ps[].repos // []] | flatten) as $used'
-    + ' | [($ps[] | {name: .name, mode: (.mode // "solo"),'
+    + ' | [($ps[] | {name: .name, repos: (.repos // []), mode: (.mode // "solo"),'
     + ' backend: (if .backlog != null then (try (.backlog.backend // "file") catch "unreadable") elif $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)}),'
     + ' ((.repos // [])[] | select((has("read_only") and .read_only != false) | not) | select(.name as $n | $used | any(. == $n) | not)'
-    + ' | {name: .name, mode: (.mode // "solo"), backend: (if $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)})]';
+    + ' | {name: .name, repos: [.name], mode: (.mode // "solo"), backend: (if $wbl != null then (try ($wbl.backend // "file") catch "unreadable") else "file" end)})]';
   // the repos a workspace only reads (repos[].read_only; anything but false counts, a typo fails closed): none of their PRs or calls is shown
   const readOnlyExpr = '[(.repos // [])[] | select(has("read_only") and .read_only != false) | .name]';
   // Agent and mailbox names are lib/common.sh's cel_alias_norm, asked of that
@@ -97,6 +97,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a verdict's heads are keyed "<repo>#<n>", and its evidence names a repo by a folder of its path: both go with a withheld repo
   const verdictHeads = (heads, ws) => Object.fromEntries(Object.entries(heads).filter(([k]) => !withheld(ws, String(k).split('#')[0])));
   const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
+  const productsIn = async (path) => {
+    try {
+      const products = JSON.parse(await run('yq', ['-c', productExpr, join(path, 'workspace.yaml')], 8000) || '[]');
+      return Array.isArray(products) ? products.filter(p => p && p.name) : [];
+    } catch { return []; }
+  };
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     let list = [];
     try {
@@ -114,15 +120,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       // the products it builds and how: a solo product's `-orch` agent is the
       // one that builds and ships, and its lanes are further solo agents
-      let products = [];
-      try { products = JSON.parse(await run('yq', ['-c', productExpr, join(w.name === cfg.name ? cfg.wsdir : path, 'workspace.yaml')], 8000) || '[]'); } catch { products = []; }
+      const products = await productsIn(w.name === cfg.name ? cfg.wsdir : path);
       const readOnly = await readOnlyIn(w.name === cfg.name ? cfg.wsdir : path);
       out.push({ name: w.name, path: w.name === cfg.name ? cfg.wsdir : path, repos: Array.isArray(repos) ? repos : [], readOnly,
-        products: Array.isArray(products) ? products.filter((p) => p && p.name) : [] });
+        products });
     }
     // the dashboard's own workspace, when the registry does not list it; a config with no name is named by its folder, never "undefined"
     const selfName = cfg.name || String(cfg.wsdir || '').split('/').filter(Boolean).pop() || '';
-    if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ name: selfName, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: [] });
+    if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ name: selfName, path: cfg.wsdir, repos: cfg.repos || [], readOnly: await readOnlyIn(cfg.wsdir), products: await productsIn(cfg.wsdir) });
     // each workspace's main agents by the names their panes and mailboxes
     // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the

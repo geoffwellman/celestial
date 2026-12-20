@@ -29,7 +29,7 @@ const fixture = () => {
   const shots = join(root, '.cel', 'solo', 'widget', 'CEL-x.shots');
   mkdirSync(shots, { recursive: true });
   writeFileSync(join(shots, 'after.png'), PNG);
-  return { ws: { name: 'alpha', path: root }, head };
+  return { ws: { name: 'alpha', path: root, products: [{ name: 'widget', repos: ['widget'] }] }, head };
 };
 
 test('a risk call whose PR adds an image gets a token pr-media serves, and an unlisted path is refused', async () => {

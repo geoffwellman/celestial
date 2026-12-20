@@ -57,7 +57,7 @@ const fixture = async () => {
   const record = { kind: 'diffmedia', id: `widget#7@${head}`, repo: 'widget', head,
     media: [{ url: `https://github.com/o/widget/blob/${head}/docs/shot.png` }] };
   await writeFile(join(cel, 'checkpoint', 'widget.jsonl'), `${JSON.stringify(record)}\n`);
-  return { dir, ws, head, workspace: { name: 'plane', path: ws, repos: [], products: [] } };
+  return { dir, ws, head, workspace: { name: 'plane', path: ws, repos: [], products: [{ name: 'widget', repos: ['widget'] }] } };
 };
 
 // the pulls module as the dashboard builds it, with its feed reads answered by nothing: media needs only the workspaces
@@ -80,6 +80,41 @@ const serve = async (media) => {
 const get = (base, token, headers = {}) => fetch(`${base}/pr-media?src=${encodeURIComponent(token)}`, { headers });
 const file = (rel, o = {}) => b64({ ws: 'plane', k: 'file', rel, repo: 'widget', product: 'widget', branch: 'feat-x', number: 7, ...o });
 const git = (path, head = HEAD) => b64({ ws: 'plane', k: 'git', repo: 'widget', head, path });
+
+test('solo pictures belong to one repo even when both repos use the same branch', async (t) => {
+  const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
+  const repos = ['widget', 'other'];
+  f.workspace.products = [{ name: 'widget', repos }];
+  f.workspace.repos = repos.map(name => ({ name }));
+  const prs = repos.map((repo, i) => ({ ws: 'plane', product: 'widget', repo, number: 30 + i, branch: 'feat-x', head: f.head, title: repo, url: 'x' }));
+  for (const repo of repos) {
+    const folder = join(f.ws, '.cel', 'solo', 'widget', 'feat-x.shots', repo);
+    await mkdir(folder);
+    await writeFile(join(folder, 'same.png'), repo);
+  }
+  const p = pulls(f.workspace, { homeOf: async () => ({ prs, unavailable: [], loading: [] }) });
+  const s = await serve(p.media); t.after(s.close);
+  const cards = (await p.feed([f.workspace])).prs;
+  assert.equal(cards.length, 2);
+  const risk = await p.visualsAt(prs);
+  for (const [i, repo] of repos.entries()) {
+    for (const pictures of [cards.find(c => c.repo === repo).visuals, risk[i]]) {
+      assert.deepEqual(pictures.map(v => v.name), ['same.png']);
+      const src = new URL(pictures[0].src, s.base).searchParams.get('src');
+      assert.equal(await (await get(s.base, src)).text(), repo);
+      const forged = { ...JSON.parse(Buffer.from(src, 'base64url')), repo: repos[1 - i] };
+      assert.equal((await get(s.base, b64(forged))).status, 404);
+    }
+  }
+  const legacy = file('.cel/solo/widget/feat-x.shots/before.png');
+  assert.equal((await get(s.base, legacy)).status, 404);
+  f.workspace.products = [];
+  assert.equal((await get(s.base, legacy)).status, 404, 'no guessing when configuration is unavailable');
+  f.workspace.products = [{ name: 'widget', repos: ['widget'] }];
+  assert.equal((await get(s.base, file('.cel/solo/widget/feat-x.shots/before.png', { repo: 'other' }))).status, 404);
+  assert.equal((await get(s.base, legacy)).status, 200);
+  assert.ok((await p.visualsAt([prs[0]]))[0].some(v => v.name === 'before.png'));
+});
 
 test('a shot of the PR is served as its own type, whole and by range', async (t) => {
   const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
