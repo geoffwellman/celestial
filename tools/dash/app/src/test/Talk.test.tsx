@@ -244,6 +244,7 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   expect(posts[1]).toEqual({
     url: "/api/talk/tool",
     body: {
+      ws: "alpha",
       session: "feedbeef",
       calls: [{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }],
       transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }],
@@ -261,7 +262,7 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   expect(ends).toEqual([
     {
       url: "/api/talk/end",
-      body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }] },
+      body: { ws: "alpha", session: "feedbeef", close: null, transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }] },
     },
   ])
   expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to widget-lead with 1 draft")
@@ -364,7 +365,7 @@ test("the session control is on every screen while a talk is open: who it is wit
 
   await user.click(within(bar).getByRole("button", { name: "End talk with widget-lead" }))
   await waitFor(() => expect(screen.queryByRole("region", { name: "Talk session" })).toBeNull())
-  expect(ends()).toEqual([{ url: "/api/talk/end", body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "End it from here." }] } }])
+  expect(ends()).toEqual([{ url: "/api/talk/end", body: { ws: "alpha", session: "feedbeef", close: null, transcript: [{ who: "owner", text: "End it from here." }] } }])
   expect(micStopped).toBe(1)
   expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
 
@@ -392,7 +393,7 @@ test("changing the workspace in the header leaves a live talk as it is, with its
 
   await user.click(screen.getByRole("button", { name: "End talk" }))
   await screen.findByRole("region", { name: "After this talk" })
-  expect(ends().map((p) => p.body.session)).toEqual(["feedbeef"])
+  expect(ends().map((p) => [p.body.ws, p.body.session])).toEqual([["alpha", "feedbeef"]])
 })
 
 test.each([
@@ -421,7 +422,7 @@ test("a dropped connection is picked up in the same talk: one line while it reco
   act(() => first.closed(1006, "", true))
   expect(screen.getByText("The connection to the voice dropped; reconnecting.")).toBeInTheDocument()
   await waitFor(() => expect(opens.length).toBe(2))
-  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([{ url: "/api/talk/resume", body: { session: "feedbeef", handle: "handle-1" } }])
+  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([{ url: "/api/talk/resume", body: { ws: "alpha", session: "feedbeef", handle: "handle-1" } }])
   expect(opens[1].session).toBe("feedbeef")
   expect(opens[1].connect.token).toBe("picked-up")
   act(() => events!.ready())
@@ -804,7 +805,7 @@ test("a pick-up whose connection never becomes ready is closed by the page and t
   await pass(10000)
   expect(await screen.findByText("The connection to the voice dropped and could not be restored, so the talk ended and was sent to widget-lead.")).toBeInTheDocument()
   expect(ends()).toEqual([
-    { url: "/api/talk/end", body: { session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
+    { url: "/api/talk/end", body: { ws: "alpha", session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
   ])
   expect(pickUps()).toBe(3)
   expect(opens.length).toBe(4)
@@ -860,7 +861,7 @@ test("a talk whose voice never answers at the start is ended by the page, with o
   expect(screen.getByText("Connecting to the voice model")).toBeInTheDocument()
   await pass(10000)
   expect(await screen.findByText("The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection.")).toBeInTheDocument()
-  expect(ends()).toEqual([{ url: "/api/talk/end", body: { session: "feedbeef", close: null, transcript: [] } }])
+  expect(ends()).toEqual([{ url: "/api/talk/end", body: { ws: "alpha", session: "feedbeef", close: null, transcript: [] } }])
   expect(closedByPage()).toBe(1)
   expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([])
   expect(micStopped).toBe(1)
@@ -880,7 +881,7 @@ test("a dropped connection that cannot be picked up ends the talk once, with one
   expect(await screen.findByText(line)).toBeInTheDocument()
   expect(posts.filter((p) => p.url === "/api/talk/resume").length).toBe(1)
   expect(ends()).toEqual([
-    { url: "/api/talk/end", body: { session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
+    { url: "/api/talk/end", body: { ws: "alpha", session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
   ])
   expect(opens.length).toBe(1)
   expect(micStopped).toBe(1)
@@ -932,7 +933,7 @@ test("a page that is closed mid-talk sends the end with what it heard, in a requ
     window.dispatchEvent(new Event("pagehide"))
   })
   expect(ends()).toEqual([
-    { url: "/api/talk/end", keepalive: true, body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "The tab closes on this." }] } },
+    { url: "/api/talk/end", keepalive: true, body: { ws: "alpha", session: "feedbeef", close: null, transcript: [{ who: "owner", text: "The tab closes on this." }] } },
   ])
   expect(micStopped).toBe(1)
   // the page has said its last: a second leaving sends nothing more
@@ -949,7 +950,7 @@ test("a transcript too long for a request that outlives the page goes without it
   act(() => {
     window.dispatchEvent(new Event("pagehide"))
   })
-  expect(ends()).toEqual([{ url: "/api/talk/end", keepalive: true, body: { session: "feedbeef", close: null, transcript: [] } }])
+  expect(ends()).toEqual([{ url: "/api/talk/end", keepalive: true, body: { ws: "alpha", session: "feedbeef", close: null, transcript: [] } }])
 })
 
 test("End pressed while the microphone is still opening starts nothing: the microphone is closed and no talk is asked for", async () => {
@@ -1048,7 +1049,7 @@ test("a live talk tells the server every 30 s that the page is there, with what 
   act(() => events!.heard("owner", "Keep this."))
   await act(async () => (every.mock.calls[at][0] as () => void)())
   expect(posts.filter((p) => p.url === "/api/talk/alive")).toEqual([
-    { url: "/api/talk/alive", body: { session: "feedbeef", transcript: [{ who: "owner", text: "Keep this." }] } },
+    { url: "/api/talk/alive", body: { ws: "alpha", session: "feedbeef", transcript: [{ who: "owner", text: "Keep this." }] } },
   ])
   await user.click(screen.getByRole("button", { name: "End talk" }))
   await screen.findByRole("region", { name: "After this talk" })

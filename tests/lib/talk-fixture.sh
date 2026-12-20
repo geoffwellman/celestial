@@ -136,7 +136,15 @@ _tk_down() {
 # POST /api/talk/<name> with the page's control token, as the owner's browser
 # sends it from the dashboard (TK_SCRIPT=1: as a script would, plain curl);
 # the body to $T/out, the status on stdout
-_tk_post() { # <name> <json> [extra curl args...]   (TK_OUT: the body's file instead)
+_tk_post() {
+  local action="$1" payload="$2"; shift 2
+  # The fixture dashboard opens alpha unless a test grants a talk elsewhere.
+  case "$action" in
+    resume|tool|alive|end) payload="$(jq -c --arg ws "${TK_WS:-alpha}" '{ws: $ws} + .' <<<"$payload")" || return 1 ;;
+  esac
+  _tk_raw_post "$action" "$payload" "$@"
+}
+_tk_raw_post() { # <name> <json> [extra curl args...]   (TK_OUT: the body's file instead)
   local n="$1" b="$2"; shift 2
   local browser=(-H 'sec-fetch-site: same-origin' -H 'sec-fetch-mode: cors' -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36')
   [ "${TK_SCRIPT:-0}" = 0 ] || browser=()

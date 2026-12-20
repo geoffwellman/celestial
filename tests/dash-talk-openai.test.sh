@@ -94,8 +94,8 @@ test_talk_with_chatgpt_realtime_ends_in_the_same_lead_handoff() {
   out="$(_to_run '
 const g = await grant({ provider: "openai" });
 const id = g.body.session;
-const d = await call("POST", "/api/talk/tool", { session: id, calls: [{ id: "c1", name: "draft_item", args: { title: "Export the list to CSV", why: "sharing the list" } }] });
-const e = await call("POST", "/api/talk/end", { session: id, transcript: [{ who: "owner", text: "Please add export to CSV." }] });
+const d = await call("POST", "/api/talk/tool", { ws: "alpha", session: id, calls: [{ id: "c1", name: "draft_item", args: { title: "Export the list to CSV", why: "sharing the list" } }] });
+const e = await call("POST", "/api/talk/end", { ws: "alpha", session: id, transcript: [{ who: "owner", text: "Please add export to CSV." }] });
 const s = await call("GET", "/api/talk/session?ws=alpha&id=" + id);
 out.dcode = [d.code, d.text];
 out.drafted = d.body.drafts.length;
@@ -114,9 +114,9 @@ test_talk_the_openai_key_never_reaches_the_browser() {
   out="$(_to_run '
 const g = await grant({ provider: "openai" });
 const id = g.body.session;
-await call("POST", "/api/talk/tool", { session: id, calls: [{ id: "c1", name: "list_backlog", args: {} }] });
+await call("POST", "/api/talk/tool", { ws: "alpha", session: id, calls: [{ id: "c1", name: "list_backlog", args: {} }] });
 const everything = [g.text, (await call("GET", "/api/talk/status")).text, (await call("GET", "/api/talk/session?ws=alpha&id=" + id)).text,
-  (await call("POST", "/api/talk/end", { session: id, transcript: [] })).text];
+  (await call("POST", "/api/talk/end", { ws: "alpha", session: id, transcript: [] })).text];
 out.leaked = everything.some((x) => x.includes(process.env.TO_ENV));
 out.grantKeys = Object.keys(g.body.connect).sort();
 // a refused key is not echoed back either
@@ -217,7 +217,7 @@ test_talk_a_close_is_explained_by_the_voice_the_talk_was_started_with() {
   local out
   out="$(_to_run '
 const g = await grant({ provider: "openai" });
-const e = await call("POST", "/api/talk/end", { session: g.body.session, transcript: [], close: { code: 1008, reason: "bad key" } });
+const e = await call("POST", "/api/talk/end", { ws: "alpha", session: g.body.session, transcript: [], close: { code: 1008, reason: "bad key" } });
 out.line = e.body.line;
 ')"
   assert_contains "$(jq -r .line <<<"$out")" "OpenAI refused the key"
@@ -234,7 +234,7 @@ out.rate = [g.code, g.body.line, await used()];
 mode("quota");
 const q = await grant({ provider: "openai" });
 out.quota = [q.code, q.body.line];
-const e = await call("POST", "/api/talk/end", { session: (await (async () => { mode("ok"); return grant({ provider: "openai" }); })()).body.session, transcript: [], close: { code: 1011, reason: "rate_limit_exceeded" } });
+const e = await call("POST", "/api/talk/end", { ws: "alpha", session: (await (async () => { mode("ok"); return grant({ provider: "openai" }); })()).body.session, transcript: [], close: { code: 1011, reason: "rate_limit_exceeded" } });
 out.close = e.body.line;
 ')"
   assert_contains "$(jq -r '.rate[1]' <<<"$out")" "rate-limiting this key; wait a minute and try again"

@@ -1793,8 +1793,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       }))));
       return true;
     }
-    // An id alone cannot move a talk between the dashboard and the daemon.
-    const visible = (s) => s && focus === (s.source === 'focus_flow');
+    // Daemon actions remain bearer-bound. Dashboard actions must also
+    // name the registered workspace that granted this session, not "all".
+    const visible = (s, ws) => s && focus === (s.source === 'focus_flow') &&
+      (focus || (typeof ws === 'string' && ws !== 'all' && s.ws === ws && !!wsOf(ws)));
     const body = async (max) => { try { return (await readBody(req, max)) || {}; } catch { return null; } };
     if (req.method === 'GET' && name === 'status') {
       await sweep();
@@ -1893,7 +1895,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const handle = typeof b.handle === 'string' ? b.handle : '';
       if (!handle || handle.length > 4096) { refuse(res, 400, 'A talk is picked up with the handle its voice session gave.'); return true; }
       const claim = update(b.session, (x) => {
-        if (!visible(x)) return { code: 404, line: 'No such talk.' };
+        if (!visible(x, b.ws)) return { code: 404, line: 'No such talk.' };
         if (x.ended || now() >= Date.parse(x.expires)) return { code: 410, line: 'This talk has ended.' };
         const sp = providers[x.provider];
         if (!sp.resume) return { code: 409, line: `${sp.label} cannot pick a dropped talk up again.` };
@@ -1927,7 +1929,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const b = await body(32000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const s = load(b.session);
-      if (!visible(s)) { refuse(res, 404, 'No such talk.'); return true; }
+      if (!visible(s, b.ws)) { refuse(res, 404, 'No such talk.'); return true; }
       if (s.ended || expired(s)) { refuse(res, 410, 'This talk has ended.'); return true; }
       const calls = Array.isArray(b.calls) ? b.calls.slice(0, 20) : [];
       const lines = (Array.isArray(b.transcript) ? b.transcript : []).slice(-TAIL_LINES)
@@ -1953,7 +1955,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const lines = linesOf(b.transcript);
       const ok = update(b.session, (x) => {
-        if (!visible(x)) return null;
+        if (!visible(x, b.ws)) return null;
         if (x.ended || expired(x)) return false;
         x.seen = iso(now());
         x.transcript = lines;
@@ -1971,13 +1973,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const close = b.close && typeof b.close === 'object' ? { code: Number(b.close.code) || null, reason: String(b.close.reason || '').slice(0, 300) } : null;
       // said in the words of the voice the talk was granted with, not the box's default
       const was = load(b.session);
-      if (!visible(was)) { refuse(res, 404, 'No such talk.'); return true; }
+      if (!visible(was, b.ws)) { refuse(res, 404, 'No such talk.'); return true; }
       const line = close ? (providers[was.provider] || p).explainClose(close.code, close.reason) : null;
       const sent = linesOf(b.transcript);
       // ended and saved under the talk's lock BEFORE the handoff: a second
       // End finds it ended and hands nothing over
       const first = update(b.session, (x) => {
-        if (!visible(x)) return null;
+        if (!visible(x, b.ws)) return null;
         if (x.ended) return { s: x, again: true };
         const lines = sent.length ? sent : x.transcript || [];
         x.ended = iso(now());
