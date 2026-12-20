@@ -612,7 +612,7 @@ test_cel_sandbox_correct_stop_is_refused_to_every_role_but_core() {
            "bash -c 'cel sandbox correct-stop sbx-1'"; do
     case "$(guard_classify core "$c")" in deny*) echo "core refused: $c"; return 1;; esac
   done
-  for c in "cel inbox send root 'sbx-1 was stopped by the owner; cel sandbox correct-stop sbx-1 puts cel's stop back, from his own terminal'" \
+  for c in "cel inbox send root 'sbx-1 was stopped by the owner; cel sandbox correct-stop sbx-1 puts the cel stop back, from his own terminal'" \
            'cel sandbox status sbx-1 | jq .life' 'cel sandbox resume sbx-1'; do
     case "$(guard_classify solo "$c")" in "deny cel sandbox correct-stop"*) echo "refused: $c"; return 1;; esac
   done
