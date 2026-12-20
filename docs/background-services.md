@@ -920,6 +920,17 @@ head - not silence. An ok recording proves only that each page loaded (a 2xx or 
 judged the pages, and the PR comment says so. A recording that is killed (its timeout, a unit stop) stops its Chrome,
 removes its profile and scratch folders, and leaves the box's recording lock free.
 
+When no preview can run, the owner or a builder of that product (solo, lane or team
+builder) can attach the pictures they took to the open PR. From the workspace, run
+`cel qa shots widget#7 --head "$(git rev-parse HEAD)" home.png settings.jpg`.
+`--head` is optional; supplying it refuses a PR that has moved. Give one to twelve
+PNG, JPEG or WebP screenshots, up to 25 MiB each, using test data, never a private
+session. Each submission replaces that PR's builder set under
+`.cel/reviews/pr-7/qa-builder-widget.shots/`. Nothing is uploaded. Pull requests
+and risk calls label builder screenshots separately and prefer the recording at
+that head. Submit again after pushing a new head. These images do not count as
+a QA pass or a recording for the risk checkpoint.
+
 ```yaml
 preview:
   cmd:   "tools/dash/preview.sh --host {host} --port {port} --data {data}"

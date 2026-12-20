@@ -94,6 +94,14 @@ test("when no PR in the view has visuals, one line names the UI PR with no recor
   expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
 })
 
+test("a builder fallback is identified on the cover, not presented as QA", async () => {
+  feed = pulls([card({ repo: "celestial", number: 586, ui: true, visualsKind: "screenshot", visuals: [
+    { name: "screen.png", kind: "image", role: "shot", source: "builder", src: PICTURE.after },
+  ] })])
+  render(<PullRequests ws="all" />)
+  expect(within(await cardOf("celestial#586")).getByText("Builder screenshot")).toBeVisible()
+})
+
 test("a card with no pictures draws no picture box and says its reason just under its title; a card with a picture keeps its box", async () => {
   feed = pulls([
     card({ repo: "celestial", number: 584, ui: false, visuals: [] }),

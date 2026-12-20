@@ -31,6 +31,7 @@ export const pullDays = (v: string | null | undefined): number => {
 }
 
 export interface Visual {
+  source?: "recording" | "builder"
   name: string
   kind: "image" | "video"
   role: "before" | "after" | "shot"
@@ -154,7 +155,9 @@ export const usePulls = (ws: string, state: PullState = "open", days = DEFAULT_D
 
 // the first picture a card shows: the PR's after screenshot, else its first picture, else its first video
 export function coverOf(visuals: Visual[]): Visual | null {
-  return visuals.find((v) => v.role === "after") ?? visuals.find((v) => v.kind === "image") ?? visuals[0] ?? null
+  const recorded = visuals.filter((v) => v.source === "recording")
+  if (recorded.length) return recorded.find((v) => v.role === "after") ?? recorded[0]
+  return visuals.find((v) => v.source === "builder") ?? visuals.find((v) => v.role === "after") ?? visuals.find((v) => v.kind === "image") ?? visuals[0] ?? null
 }
 
 // what a visual that is over the cap says in its place, with its size

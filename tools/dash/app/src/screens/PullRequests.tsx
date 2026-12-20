@@ -353,7 +353,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
             {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
             {!cover && large && <div className="pr-none">{tooLargeNote(large)}</div>}
-            {card.visualsKind && <span className="pr-badge">{card.visualsKind}</span>}
+            {(cover?.source === "builder" || card.visualsKind) && <span className="pr-badge">{cover?.source === "builder" ? "Builder screenshot" : card.visualsKind}</span>}
             {hasVideo && <span className="pr-play">▶ video</span>}
           </div>
         )}

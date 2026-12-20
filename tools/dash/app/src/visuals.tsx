@@ -49,6 +49,7 @@ export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Vi
                   <img className="visual-tile" src={v.src} alt="" loading="lazy" />
                 </button>
               )}
+              {v.source === "builder" && <span className="meta">Builder screenshot</span>}
             </li>
           ))}
         </ul>
@@ -65,7 +66,7 @@ export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Vi
             <>
               <DialogTitle>{at.name}</DialogTitle>
               <DialogDescription>
-                {label} · {open + 1} of {fits.length}
+                {at.source === "builder" && "Builder screenshot · "}{label} · {open + 1} of {fits.length}
               </DialogDescription>
               {at.kind === "video" ? (
                 <video className="visual-large" src={at.src} controls preload="metadata" aria-label={`Video of ${label}: ${at.name}`} />

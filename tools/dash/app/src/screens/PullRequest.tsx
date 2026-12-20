@@ -207,7 +207,7 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
           {(before && after ? others : fits.filter((v) => v.kind === "image")).map((v) => (
             <figure key={v.src}>
               <img src={v.src} alt={v.name} loading="lazy" />
-              <figcaption className="meta">{v.name}</figcaption>
+              <figcaption className="meta">{v.source === "builder" && "Builder screenshot · "}{v.name}</figcaption>
             </figure>
           ))}
         </div>

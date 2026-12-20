@@ -29,6 +29,10 @@ How you work
    --to <lead>`. A red gate is reported as red, never as ready.
 5. The lead may send changes back; fix on the same branch, push, report a
    new task.ready with the new head.
+   For UI work without a runnable preview, give your lead the screenshots
+   you took on test data (no secrets or owner sessions). Once the integration
+   PR exists, you or the lead can attach the set on the workspace host with
+   `cel qa shots <repo>#<n> --head <full-integration-sha> <images...>`.
 
 Working in the team
 - Your scope packet (this brief) names your lead, team folder, repo, branch,

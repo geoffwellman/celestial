@@ -227,9 +227,10 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     } catch { return false; }
   };
 
-  // the shots a PR's solo lane and its reviewer's QA pass kept, each as { rel, name } under the workspace: only the
-  // folders of that PR, and only through real paths
-  const shotsOf = (ws, product, branch, number, repo) => {
+  // File tokens are not signed. Use the head the dashboard actually listed,
+  // never one supplied by a media URL. A refresh at a new head retires old URLs.
+  const shownHeads = new Map();
+  const shotsOf = (ws, product, branch, number, repo, head) => {
     const out = [];
     if (product && SEG.test(product) && repo && SEG.test(repo) && branch && SEG.test(`${branch}.shots`)) {
       const base = `.cel/solo/${product}/${branch}.shots`;
@@ -248,7 +249,20 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         // Legacy qa-<focus> folders have no repo identity; never guess.
         for (const d of dirs) {
           if (!d.isDirectory() || !/^qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots$/.test(d.name)) continue;
-          if (d.name === `qa-auto-${repo}.shots` || d.name.startsWith(`qa-review-${repo.length}-${repo}-`)) out.push(...filesIn(ws, `${reviews}/${d.name}`));
+          const files = () => filesIn(ws, `${reviews}/${d.name}`);
+          if (d.name.startsWith(`qa-review-${repo.length}-${repo}-`)) out.push(...files());
+          if (!SHA.test(head)) continue;
+          if (d.name === `qa-auto-${repo}.shots`) {
+            const suffix = `-${head.slice(0, 12)}`;
+            for (const shot of files()) if (shot.name.endsWith(`${suffix}.${extOf(shot.name)}`)) out.push({ ...shot, source: 'recording' });
+          }
+          if (d.name === `qa-builder-${repo}.shots`) {
+            for (const shot of files()) {
+              if (/^\d{2}-[0-9a-f]{40}\.(png|jpg|webp)$/.test(shot.name) && shot.name.slice(3, 43) === head) {
+                out.push({ ...shot, source: 'builder', name: shot.name.replace(`-${head}`, '') });
+              }
+            }
+          }
         }
       }
     }
@@ -275,9 +289,15 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     return size;
   };
 
-  // a PR's visuals in the order a card shows them: the PR's own diff images, then the shots kept beside the work. A
-  // visual over MAX_BYTES is listed with its size and too_large, so its card says so instead of drawing a broken player
+  // Lead with this head's recording, then builder shots, then diff and legacy images.
+  // Keep the same order for risk calls and PR cards, before applying the strip limit.
   const visualsOf = async (ws, pr, dm, endedAt = null) => {
+    const key = keyOf(ws.name, pr.repo, pr.number);
+    // A risk question can still refer to a superseded call. Don't revive
+    // those shots, or put pictures of the new head on an older question.
+    const current = pr.currentHead ?? pr.head;
+    shownHeads.set(key, current);
+    if (shownHeads.size > 2000) shownHeads.delete(shownHeads.keys().next().value);
     const out = [];
     for (const m of ckArr(dm?.media)) {
       const at = diffPath(m?.url);
@@ -288,12 +308,14 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
     }
     const cut = Number.isFinite(endedAt) ? endedAt + ENDED_SLACK_MS : null;
-    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo)) {
+    const shotHead = pr.head === current ? current : null;
+    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo, shotHead)) {
       if (cut !== null && s.mtimeMs > cut) continue;
-      out.push({ name: s.name, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
+      out.push({ name: s.name, source: s.source, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
         src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number })) });
     }
-    return out.slice(0, MAX_VISUALS);
+    const rank = (v) => v.source === 'recording' ? 0 : v.source === 'builder' ? 1 : 2;
+    return out.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_VISUALS);
   };
   const visualsKind = (visuals) => {
     if (!visuals.length) return null;
@@ -422,7 +444,8 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       const branch = typeof o.branch === 'string' ? o.branch : '';
       if (product !== null && typeof product !== 'string') return no(400, 'not a visual of a pull request');
       // the file must be one of this PR's shots as they stand now, not any shot in the workspace
-      if (!shotsOf(ws, product, branch, o.number, o.repo).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
+      const head = shownHeads.get(keyOf(o.ws, o.repo, o.number));
+      if (!shotsOf(ws, product, branch, o.number, o.repo, head).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
       const got = openShot(ws, o.rel);
       if (!got) return no(404, 'no such visual');
       return { ok: true, type: got.type, size: got.size, fd: got.fd };
@@ -470,7 +493,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       const ws = byName.get(it.ws);
       if (!ws || !it.head || recordsOf(ws).failed) return null;
       const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
-      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: realBranch(it.branch) || branchOfPr(ws, it.repo, it.number, budget) }, dm);
+      return await visualsOf(ws, { repo: it.repo, number: it.number, head: it.head, currentHead: it.currentHead, product: it.product ?? null, branch: realBranch(it.branch) || branchOfPr(ws, it.repo, it.number, budget) }, dm);
     }));
   };
   return { feed, media, visualsAt, settle };

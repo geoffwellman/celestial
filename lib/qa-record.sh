@@ -115,7 +115,7 @@ _qa_clear_visuals() { # <shots> [keep-head12]
 _qa_fail() { # <wsdir> <repo> <pr> <head> <stage> <why> -> 1
   local wsdir="$1" repo="$2" pr="$3" head="$4" stage="$5" why="$6" commented
   _qa_clear_visuals "$(_qa_shots "$wsdir" "$repo" "$pr")"
-  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at ${head:0:12} failed: $why. No shots or video are kept for this head.")"
+  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at ${head:0:12} failed: $why. No automated shots or video are kept for this head.")"
   _qa_write_record "$wsdir" "$repo" "$pr" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg stage "$stage" \
     --arg why "$why" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
     '{repo: $repo, pr: $pr, head: $head, status: "failed", stage: $stage, why: $why, at: $at, commented: $commented}')" || true
@@ -354,13 +354,49 @@ qa_record_tick() {
   return 0
 }
 
+# Builder photos never set the recorder's status, even when no preview exists.
+# Their folder is per repo and their names include the full head, not a branch.
+_qa_builder_shots() {
+  local target="${1:-}" ws='' want='' repo pr wsdir product view head
+  local -a files=()
+  [[ "$target" =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]{0,120})#([1-9][0-9]{0,8})$ ]] || die 'cel qa shots: expected <repo>#<n> [--head sha] [--workspace W] <images...>'
+  repo="${BASH_REMATCH[1]}"; pr="${BASH_REMATCH[2]}"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --workspace) [ -n "${2:-}" ] || die 'cel qa shots: missing workspace'; ws="$2"; shift 2 ;;
+      --head) [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || die 'cel qa shots: --head needs a full commit SHA'; want="$2"; shift 2 ;;
+      --) shift; files+=("$@"); break ;;
+      -*) die "cel qa shots: unknown option $1" ;;
+      *) files+=("$1"); shift ;;
+    esac
+  done
+  (( ${#files[@]} >= 1 && ${#files[@]} <= 12 )) || die 'cel qa shots: give one to twelve screenshots'
+  wsdir="$(_forge_cli_ws "$ws")" || return 1
+  if cel_agent_marked >/dev/null; then
+    case "${CEL_ROLE:-}:${CEL_TEAM_ROLE:-}" in
+      solo:|orchestrator:|member:builder) ;;
+      *) die 'cel qa shots: only the owner or a builder can submit screenshots' ;;
+    esac
+    cel_launch_identity 'cel qa shots'
+    [ -n "${CEL_INBOX_WS:-}" ] && [ "$wsdir" -ef "$(registry_path "$CEL_INBOX_WS")" ] || die 'cel qa shots: not your workspace'
+    product="$(_forge_cli_agent_product)" && [ -n "$product" ] && [ "$product" = "$(ws_product_of_repo "$wsdir" "$repo")" ] || die 'cel qa shots: not your product'
+  fi
+  ws_repo_names "$wsdir" | grep -Fx -- "$repo" >/dev/null || die "cel qa shots: unknown repo $repo"
+  view="$(forge_pr_view "$wsdir" "$repo" "$pr")" || die "cel qa shots: cannot read $target"
+  head="$(jq -er 'select(.state == "open") | .head_sha' <<<"$view")" && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel qa shots: no open head for $target"
+  [ -z "$want" ] || [ "$head" = "$want" ] || die "cel qa shots: $target has moved to $head"
+  python3 "$CEL_ROOT/tools/qa-record/builder_shots.py" "$wsdir" "$repo" "$pr" "$head" "${files[@]}" || return 1
+  c_ok "cel qa shots: ${#files[@]} builder screenshot(s) for $target at $head"
+}
+
 # `cel qa record <repo>#<n> [--workspace W] [--head <sha>]`: record one PR's head now, in the foreground. 0 recorded or
 # nothing to record, 1 failed (said on the PR), 2 could not run.
 cmd_qa() {
   local verb="${1:-}" target="" ws="" want="" wsdir repo pr
   case "$verb" in
+    shots) shift; _qa_builder_shots "$@"; return ;;
     record) ;;
-    *) die "usage: cel qa record <repo>#<n> [--workspace W] [--head <full-40-char-sha>]" ;;
+    *) die 'usage: cel qa record <repo>#<n> [--workspace W] [--head <full-40-char-sha>] | cel qa shots <repo>#<n> <images...>' ;;
   esac
   shift
   while [ $# -gt 0 ]; do
