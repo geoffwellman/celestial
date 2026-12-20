@@ -238,6 +238,7 @@ fn sweep_notices_(t: &mut Tick) -> Step<()> {
         ));
     }
     // (workspace, [(product, session)]), in the order the sweep closed them
+    let mut sent = Vec::new();
     let mut by_ws: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for l in lines(&r.out) {
         let f: Vec<&str> = l.split('\t').collect();
@@ -245,11 +246,17 @@ fn sweep_notices_(t: &mut Tick) -> Step<()> {
             warn(&format!(
                 "could not resolve workspace for {marker}; keeping Rex notices for the next tick"
             ));
-            return Ok(());
+            continue;
         }
-        if let ["pending", ws, _, message] = f.as_slice() {
+        if let ["pending", ws, marker, stamp, message] = f.as_slice() {
             warn(message);
-            t.inbox.send(ws, "root", "blocked", "", message);
+            if !ws.is_empty() && t.inbox.send(ws, "root", "blocked", "", message) {
+                sent.push((*marker, *stamp));
+            } else {
+                warn(&format!(
+                    "could not queue {marker} for root; retrying next tick"
+                ));
+            }
             continue;
         }
         if f.len() != 3 || f[0].is_empty() || f[2].is_empty() {
@@ -284,6 +291,12 @@ fn sweep_notices_(t: &mut Tick) -> Step<()> {
             warn(&format!(
                 "the closed-session notice for {ws} could not be filed"
             ));
+        }
+    }
+    // File the already-consumed session notices before calling the bridge again.
+    for (marker, stamp) in sent {
+        if !t.ask(&["rex_sweep_notice_sent", marker, stamp])?.ok() {
+            warn(&format!("could not record the warning for {marker}"));
         }
     }
     Ok(())
