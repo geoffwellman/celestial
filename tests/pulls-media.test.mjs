@@ -29,13 +29,15 @@ const fixture = async () => {
   const shots = join(cel, 'solo', 'widget', 'feat-x.shots');
   const outside = join(dir, 'outside');
   await mkdir(shots, { recursive: true });
-  await mkdir(join(cel, 'reviews', 'pr-7', 'qa-focus.shots'), { recursive: true });
+  await mkdir(join(cel, 'reviews', 'pr-7', 'qa-review-6-widget-focus.shots'), { recursive: true });
+  await mkdir(join(cel, 'reviews', 'pr-7', 'qa-auto-other.shots'), { recursive: true });
+  await writeFile(join(cel, 'reviews', 'pr-7', 'qa-auto-other.shots', 'other.png'), 'other');
   await mkdir(outside);
   await writeFile(join(shots, 'before.png'), Buffer.from(Array.from({ length: 100 }, (_, i) => i)));
   await writeFile(join(shots, 'after.png'), 'after');
   await writeFile(join(shots, 'clip.webm'), 'clip');
   await writeFile(join(shots, 'notes.txt'), 'not a picture');
-  await writeFile(join(cel, 'reviews', 'pr-7', 'qa-focus.shots', 'qa.png'), 'qa of seven');
+  await writeFile(join(cel, 'reviews', 'pr-7', 'qa-review-6-widget-focus.shots', 'qa.png'), 'qa of seven');
   await writeFile(join(outside, 'secret.png'), 'outside the workspace');
   await symlink(join(outside, 'secret.png'), join(shots, 'link.png'));
   await symlink(outside, join(cel, 'solo', 'widget', 'evil.shots'));
@@ -127,8 +129,10 @@ test('a token whose PR does not list the file is not served: only the shots that
   const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
   const m = pulls(f.workspace);
   const s = await serve(m.media); t.after(s.close);
-  assert.equal((await get(s.base, file('.cel/reviews/pr-7/qa-focus.shots/qa.png', { number: 7, branch: 'feat-x' }))).status, 200);
-  assert.equal((await get(s.base, file('.cel/reviews/pr-7/qa-focus.shots/qa.png', { number: 8 }))).status, 404);
+  const qa = '.cel/reviews/pr-7/qa-review-6-widget-focus.shots/qa.png';
+  assert.equal((await get(s.base, file(qa))).status, 200);
+  assert.equal((await get(s.base, file(qa, { number: 8 }))).status, 404);
+  assert.equal((await get(s.base, file(qa, { repo: 'other' }))).status, 404);
 });
 
 test('a file over the cap is not served, and a non-picture is not served', async (t) => {
@@ -217,6 +221,7 @@ test('a shots folder that is linked is neither listed on a card nor served; a li
   const feed = await m.feed([f.workspace]);
   const linked = feed.prs.find((p) => p.title === 'Linked');
   const linkedNames = linked.visuals.map((v) => v.name);
+  assert.ok(!linkedNames.includes('other.png'));
   assert.ok(linkedNames.includes('qa.png'), 'the PR\'s own QA shot lists');
   assert.ok(!linkedNames.includes('secret.png') && !linkedNames.includes('link.png'), 'the linked folder lists nothing');
   assert.ok(linkedNames.includes('shot.png'), 'the picture its diffmedia record names at the head lists, with no call at that head');
@@ -330,7 +335,7 @@ const CEL_STUB = [
   "const prs = JSON.parse(fs.readFileSync(process.env.STUB_PRS, 'utf8'));",
   "if (args[0] !== 'pr' || args[1] !== 'list') process.exit(1);",
   "const state = args[3];",
-  "const rows = prs.filter((p) => (state === 'merged' ? !!p.mergedAt : !!p.closedAt)).map((p) => ({ number: p.number, title: 'pr ' + p.number, state: p.mergedAt ? 'merged' : 'closed', url: 'https://forge.example.invalid/o/widget/pulls/' + p.number, head_ref: 'b' + p.number, head_sha: 'e'.repeat(40), body: '', mergeable: 'clean', draft: false, created_at: p.createdAt, updated_at: p.closedAt, merged_at: p.mergedAt, closed_at: p.closedAt }));",
+  "const rows = prs.filter((p) => (state === 'merged' ? !!p.mergedAt : !!p.closedAt && (state !== 'unmerged' || !p.mergedAt))).slice(0, Number(args[args.indexOf('--limit') + 1])).map((p) => ({ number: p.number, title: 'pr ' + p.number, state: p.mergedAt ? 'merged' : 'closed', url: 'https://forge.example.invalid/o/widget/pulls/' + p.number, head_ref: 'b' + p.number, head_sha: 'e'.repeat(40), body: '', mergeable: 'clean', draft: false, created_at: p.createdAt, updated_at: p.closedAt, merged_at: p.mergedAt, closed_at: p.closedAt }));",
   "process.stdout.write(JSON.stringify(rows));",
 ].join('\n') + '\n';
 // a workspace whose PATH carries the stub gh and cel, and the forge built after that PATH is set (it picks up the gh)
@@ -381,6 +386,12 @@ test('a merged list asks GitHub for PRs merged in the window; a PR closed withou
   assert.equal(calls.length, 1);
   assert.equal(calls[0][calls[0].indexOf('--state') + 1], 'merged');
   assert.equal(calls[0][calls[0].indexOf('--search') + 1], `merged:>=${calendarDay(start)}`);
+});
+
+test('Forgejo: 1200 merges do not hide five older closed PRs', async (t) => {
+  const d = await datedForge(t, [...Array.from({ length: 1200 }, (_, i) => mergedPr(i + 6, 1)), ...[1,2,3,4,5].map(n => closedUnmerged(n, 2))]);
+  const got = await d.forge.closedPrs(d.ws, { name: 'widget' }, { forge: 'forgejo' }, Date.parse(agoIso(30)));
+  assert.deepEqual(got.rows.map(p => p.number), [1,2,3,4,5]);
 });
 
 test('a Forgejo closed list drops the merged PRs and those closed before the window, and keeps each closed time; the merged list keeps merged times', async (t) => {

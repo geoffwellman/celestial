@@ -237,7 +237,7 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
     {kind: "call", id: "\($repo)#\($pr)@\($head)", at: $at, workspace: $ws, product: $product,
      repo: $repo, pr: $pr, head: $head, base: $base, base_sha: $base_sha, merge_base: $mb,
      author: ($author | n), title: ($title | n), summary: ($summary | n), mode: "record", via: $via, by: ($by | n),
-     branch: ($branch | n),
+     branch: (if ($branch | startswith("refs/")) then null else ($branch | n) end),
      role: (if $role == "" then "person" else $role end), runs: $runs}
     + .' <<<"$out"
 }

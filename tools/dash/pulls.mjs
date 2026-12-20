@@ -4,7 +4,7 @@
 //   - the explanation cel wrote for the head (an "explanation" line) and the images and video the PR adds at its head
 //     (a "diffmedia" line), both kept in .cel/checkpoint/<product>.jsonl;
 //   - the screenshots and QA video kept beside the work: .cel/solo/<product>/<branch>.shots (a solo lane's) and
-//     .cel/reviews/pr-<n>/qa-<focus>.shots (its reviewer's QA pass);
+//     .cel/reviews/pr-<n>/qa-review-<length>-<repo>-<focus>.shots (its reviewer's QA pass);
 //   - the backlog item that lists the PR, with its acceptance criteria and their evidence;
 //   - the PR's summary: cel's explanation for its head, else the first sentence of its body.
 // Each visual is a token the feed hands out and GET /api/v2/pr-media reads back. The token is NOT signed: it names a
@@ -130,6 +130,9 @@ export const sendMedia = (req, res, got) => {
   body(0, size - 1);
 };
 
+// Forgejo can replace a merged PR's branch with refs/pull/N/head. The label retains its name.
+export const realBranch = (...names) => names.find((s) => typeof s === 'string' && s && !s.startsWith('refs/')) || '';
+
 export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withheldPr, listedOf = null, branchOf = null, stateFile = null }) => {
   // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
   // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
@@ -158,14 +161,17 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
   const branchOfPr = (ws, repo, number, budget) => {
     const k = keyOf(ws.name, repo, number);
     const hit = loadKnown().get(k);
-    if (hit && (hit.branch || Date.now() - hit.at < BRANCH_RETRY_MS)) return hit.branch || '';
+    if (hit && (hit.branch || hit.final || Date.now() - hit.at < BRANCH_RETRY_MS)) return realBranch(hit.branch);
     if (!branchOf || pending.has(k) || budget.left <= 0) return '';
     budget.left -= 1;
     const p = Promise.resolve()
       .then(() => branchOf(ws, repo, number))
       .catch(() => '')
-      .then((branch) => {
-        known.set(k, { branch: typeof branch === 'string' ? branch : '', at: Date.now() });
+      .then((pr) => {
+        const branch = realBranch(pr?.head_ref, pr?.head_label, pr);
+        // A successful merged-PR read with only a synthetic ref is not a transient lookup failure.
+        const final = pr?.state === 'merged' && /^refs\//.test(pr.head_ref);
+        known.set(k, { branch, final, at: Date.now() });
         persistKnown();
       })
       .finally(() => pending.delete(k));
@@ -223,7 +229,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
 
   // the shots a PR's solo lane and its reviewer's QA pass kept, each as { rel, name } under the workspace: only the
   // folders of that PR, and only through real paths
-  const shotsOf = (ws, product, branch, number) => {
+  const shotsOf = (ws, product, branch, number, repo) => {
     const out = [];
     if (product && SEG.test(product) && SEG.test(`${branch}.shots`)) out.push(...filesIn(ws, `.cel/solo/${product}/${branch}.shots`));
     if (Number.isInteger(number)) {
@@ -231,7 +237,12 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       if (plain(ws, reviews)) {
         let dirs = [];
         try { dirs = readdirSync(join(ws.path, reviews), { withFileTypes: true }); } catch { dirs = []; }
-        for (const d of dirs) if (d.isDirectory() && /^qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots$/.test(d.name)) out.push(...filesIn(ws, `${reviews}/${d.name}`));
+        // Length keeps widget and widget-ui distinct even when a focus contains a dash.
+        // Legacy qa-<focus> folders have no repo identity; never guess.
+        for (const d of dirs) {
+          if (!d.isDirectory() || !/^qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots$/.test(d.name)) continue;
+          if (d.name === `qa-auto-${repo}.shots` || d.name.startsWith(`qa-review-${repo.length}-${repo}-`)) out.push(...filesIn(ws, `${reviews}/${d.name}`));
+        }
       }
     }
     return out;
@@ -270,7 +281,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
     }
     const cut = Number.isFinite(endedAt) ? endedAt + ENDED_SLACK_MS : null;
-    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number)) {
+    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo)) {
       if (cut !== null && s.mtimeMs > cut) continue;
       out.push({ name: s.name, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
         src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number })) });
@@ -404,7 +415,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       const branch = typeof o.branch === 'string' ? o.branch : '';
       if (product !== null && typeof product !== 'string') return no(400, 'not a visual of a pull request');
       // the file must be one of this PR's shots as they stand now, not any shot in the workspace
-      if (!shotsOf(ws, product, branch, o.number).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
+      if (!shotsOf(ws, product, branch, o.number, o.repo).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
       const got = openShot(ws, o.rel);
       if (!got) return no(404, 'no such visual');
       return { ok: true, type: got.type, size: got.size, fd: got.fd };
@@ -452,7 +463,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       const ws = byName.get(it.ws);
       if (!ws || !it.head || recordsOf(ws).failed) return null;
       const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
-      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || branchOfPr(ws, it.repo, it.number, budget) }, dm);
+      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: realBranch(it.branch) || branchOfPr(ws, it.repo, it.number, budget) }, dm);
     }));
   };
   return { feed, media, visualsAt, settle };

@@ -616,6 +616,7 @@ test_forgejo_pr_list_reads_every_page_and_filters_like_github() {
   _pl() { forge_pr_list "$T" widget "$@" | jq -r 'map("\(.number):\(.state):\(.mergeable):\(.draft):\(.author)") | join(" ")'; }
   assert_eq "$(_pl open)" "31:open:clean:false:geoff 30:open:unknown:true:geoff 29:open:behind:false:helper-bot" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl merged)" "27:merged:unknown:false:geoff" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_pl unmerged --limit 1)" "26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl closed)" "27:merged:unknown:false:geoff 26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
   assert_eq "$(_pl all | wc -w)" 5 || { rm -rf "$T"; return 1; }
@@ -698,6 +699,7 @@ test_forgejo_recorded_mergeable_false_is_unknown_never_conflicting() {
 test_forgejo_recorded_migrated_pr_and_reviews_normalise() {
   _fj_ws
   local out; out="$(STUB_FJ_PULL=pull-migrated.json STUB_FJ_STATE=merged forge_pr_view "$T" widget 29)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .head_label <<<"$out")" WG-29-imported || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -c '[.author, .state, .mergeable, .head_ref]' <<<"$out")" '["Ghost","merged","unknown","refs/pull/29/head"]' || { rm -rf "$T"; return 1; }
   out="$(jq -c --slurpfile r "$FJX/reviews-migrated.json" -n "$_FORGE_JQ_FJ"' $r[0] | {decision: fj_decision("x"), heads: [.[].commit_id | _s], authors: ([.[].user.login] | unique)}')"
   assert_eq "$out" '{"decision":"none","heads":[null,null,null],"authors":["Ghost"]}' || { rm -rf "$T"; return 1; }

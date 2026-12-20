@@ -83,9 +83,9 @@ test('a checkpoint folder that cannot be read makes every picture unknown, never
 test("a legacy call's branch is looked up once, kept in the state, and its .shots folder listed from then on", async () => {
   const { ws, head } = fixture();
   const state = join(mkdtempSync(join(tmpdir(), 'risk-branches-')), 'dash-pr-branches.json');
-  const item = { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: '', head };
+  const item = { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: 'refs/pull/12/head', head };
   let lookups = 0;
-  const branchOf = async () => { lookups += 1; return 'CEL-x'; };
+  const branchOf = async () => { lookups += 1; return { state: 'merged', head_ref: 'refs/pull/12/head', head_label: 'CEL-x' }; };
   const first = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false, branchOf, stateFile: state });
   await first.visualsAt([item]);
   await first.settle();

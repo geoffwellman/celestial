@@ -145,7 +145,7 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     const provider = how && how.forge;
     const start = ymdUtc(since);
     if (provider === 'forgejo') {
-      const got = await celList(ws, r.name, kind, MERGE_PAGE, start);
+      const got = await celList(ws, r.name, kind === 'closed' ? 'unmerged' : kind, MERGE_PAGE, start);
       if (!got || !got.rows) return got;
       return { rows: got.rows.filter((p) => (kind === 'merged' ? !!p.mergedAt : !p.mergedAt && (p.closedAt || '') >= start)) };
     }
