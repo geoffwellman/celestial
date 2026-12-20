@@ -2575,7 +2575,7 @@ _guard_read_only_reach_fresh() { # <dir> <command> <segment> -> _GRR: the name, 
 # assignment makes, which no value changes, and is refused here.
 _guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name, memoised per guard call
   local text="${2-$1}" key rc caps
-  [[ "$text" == *git* || "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
+  _guard_ro_may_write "$text" || return 1
   key="write"$'\x1f'"${_GRO_DEPTH:-0}"$'\x1f'"$text"
   if [ -n "${_GRO_MEMO[$key]+x}" ]; then rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GUARD_RO_REPO="${_GRO_MEMO[$key]#*$'\x1f'}"; return "$rc"; fi
   caps="${_GRO_CAPS:-0}"
@@ -2678,7 +2678,7 @@ _guard_ro_alias_push() { # <git command> <base directory>
 }
 # Is a git verb one of git's builtins, which no alias can stand for? The common ones without a process; the rest from
 # `git --list-cmds=builtins`, once per guard call (an empty list makes no verb a builtin, so every alias is still read).
-_GUARD_GIT_COMMON=' status log diff show config remote add checkout fetch commit branch rev-parse push '
+_GUARD_GIT_COMMON=' status log diff show config remote add checkout fetch commit branch rev-parse push worktree stash rebase merge tag reset ls-files ls-remote cat-file symbolic-ref for-each-ref describe blame grep clean mv rm restore switch cherry-pick revert init clone notes reflog show-ref rev-list merge-base apply am format-patch shortlog archive gc fsck pull '
 _guard_git_builtin() { # <verb>
   case "$_GUARD_GIT_COMMON" in *" $1 "*) return 0 ;; esac
   [ -n "${_GRO_MEMO[builtins]+x}" ] || _GRO_MEMO[builtins]=" $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') "
@@ -2701,6 +2701,20 @@ _guard_ro_has_any() { # <dir>
   _guard_ro_rows_of "$_GHE"
   [[ "$_GRW" == ok* && -z "${_GRW#ok$'\x1f'}" ]] && return 1
   return 0
+}
+# Can the text write, as the read-only rule reads writes? It names push, gh, tea or curl, or runs a git command whose verb is
+# not one of the builtins known without a process (an alias may stand for a push; git ignores an alias that hides a
+# builtin). A line of reads - `x=$(git -C <checkout> rev-parse HEAD)` thirty times over - is spared the walk.
+_guard_ro_may_write() { # <text>
+  local rest="$1" v
+  local re='(^|[^[:alnum:]_.-])git[[:space:]]+((-C|-c|--git-dir|--work-tree|--namespace|--config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|-[^[:space:]]*[[:space:]]+)*([^-[:space:];&|()<>][^[:space:];&|()<>]*)'
+  [[ "$rest" == *push* || "$rest" == *gh* || "$rest" == *tea* || "$rest" == *curl* ]] && return 0
+  [[ "$rest" == *git* ]] || return 1
+  while [[ "$rest" =~ $re ]]; do
+    v="${BASH_REMATCH[4]}"; rest="${rest#*"${BASH_REMATCH[0]}"}"
+    case "$_GUARD_GIT_COMMON" in *" $v "*) ;; *) return 0 ;; esac
+  done
+  return 1
 }
 
 # The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
@@ -2776,7 +2790,7 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   local -a ds ovl=() tg=() cho=() chd=() same cds o
   local config_call=0 config_why='this line may change a git config file, so the push could go to a repo it only reads. Run the push in a call of its own'
   _GRO=""; _GRO_STATIC=0
-  [[ "$cmd" == *git* || "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
+  _guard_ro_may_write "$cmd" || return 1
   _guard_ro_pieces "$cmd"
   # Read before the walk strips assignments and wrappers. Only a git push
   # below uses this flag, and only a workspace with protected repos objects.
