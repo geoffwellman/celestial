@@ -39,10 +39,12 @@ _live_open() {
 }
 # Wait only for unfinished reads. A fully loaded old answer is a failure
 # immediately, even if a later request would return the new skill.
+# The budget (ms, default 5000) is the a1 speed criterion; a correctness-only
+# check passes a wider one, since a fresh skills read runs cel and is slow on a loaded box.
 _live_skills() {
-  local want="${1:-}" start="${2:-$(date +%s%3N)}" left body
-  while (( (left = 5000 - $(date +%s%3N) + start) > 0 )); do
-    body=$(curl -fsS -m "$(printf '%d.%03d' "$((left/1000))" "$((left%1000))")" "$base/skills") || { echo 'Skills GET failed or exceeded the five-second budget' >&2; return 1; }
+  local want="${1:-}" start="${2:-$(date +%s%3N)}" budget="${3:-5000}" left body
+  while (( (left = budget - $(date +%s%3N) + start) > 0 )); do
+    body=$(curl -fsS -m "$(printf '%d.%03d' "$((left/1000))" "$((left%1000))")" "$base/skills") || { echo "Skills GET failed or exceeded the ${budget} ms budget" >&2; return 1; }
     if jq -e '.loading == []' <<<"$body" >/dev/null; then
       if [ -n "$want" ] && ! jq -e --arg name "$want" 'any(.skills[]; .name == $name)' <<<"$body" >/dev/null; then
         echo "Stale loaded skills: missing $want; got $(jq -c '[.skills[].name]' <<<"$body")" >&2
@@ -52,7 +54,7 @@ _live_skills() {
     fi
     sleep 0.1
   done
-  echo "Skills still loading after five seconds: $(jq -c '.loading' <<<"$body")" >&2
+  echo "Skills still loading after ${budget} ms: $(jq -c '.loading' <<<"$body")" >&2
   return 1
 }
 _live_add() {
@@ -98,11 +100,13 @@ test_live_command_line_skill_reaches_an_open_page_within_five_seconds() {
   _live_skills gadget-notes "$start"
 }
 
+# No speed criterion here (a3 is about never answering with the old list), so
+# the fresh read gets 30 s: on a loaded box a cold skills read alone can take over 5 s.
 test_live_opening_skills_after_cli_write_never_returns_old_list() {
   _live_boot
-  _live_skills >/dev/null
+  _live_skills "" "" 30000 >/dev/null
   _live_add
-  _live_skills gadget-notes
+  _live_skills gadget-notes "" 30000
 }
 
 test_live_pushes_inbox_backlog_and_run_record_changes() {
