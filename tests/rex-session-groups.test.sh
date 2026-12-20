@@ -442,6 +442,25 @@ test_rex_core_keeps_a_session_of_its_own() {
   _sg_down
 }
 
+# Windows alone cannot tell us whether the restart left a second terminal.
+test_rex_solo_restart_keeps_exactly_the_live_blocks_in_one_product_session() {
+  _sg_setup
+  _sg_host
+  _sg_host widget-rex
+  local host old peer
+  host="$(_sg_field widget-orch .rex_session)"
+  old="$(_sg_field widget-orch .pane_id)"
+  peer="$(_sg_field widget-rex .pane_id)"
+  _REX_REPLACE="$old" _sg_host || { _sg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" && _rex_live "$CEL_REX_STATE/widget-rex.json" &&
+    jq -e --arg host "$host" --arg old "$old" --arg peer "$peer" --arg new "$(_sg_field widget-orch .pane_id)" '
+      $new != $old and (.sessions | length == 1) and (.sessions[0] |
+        .session_id == $host and (.windows | length == 2) and
+        ([.windows[].layers[].blocks[].block_id] | sort) == ([$new,$peer] | sort))' \
+      "$FAKE_REX_DIR/state.json" >/dev/null || { jq . "$FAKE_REX_DIR/state.json"; _sg_down; return 1; }
+  _sg_down
+}
+
 # a2: restarting one product agent in place, and retiring another, touch only
 # their own windows: the others keep their processes, their windows and the session.
 test_rex_restart_and_retire_of_one_product_agent_leave_the_others_running() {
