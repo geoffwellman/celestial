@@ -33,7 +33,7 @@ use std::path::Path;
 pub struct Notice<'a> {
     /// Who files it: the record's `asker` and `from`.
     pub asker: &'a str,
-    /// What it is about: `landed`, `rebased`, `restart`, `session`, `spend`, `talk`.
+    /// What it is about: `landed`, `rebased`, `restart`, `session`, `spend`, `talk`, `choice`.
     pub kind: &'a str,
     /// One line.
     pub title: &'a str,
@@ -57,9 +57,12 @@ pub enum Filed {
 /// steward, a product's empty Rex session it closed; `spend` - cel sandbox, at
 /// each USD 50 step) and what agents report (`landed`, `rebased`; `talk` -
 /// `cel talk reply`, a product's lead telling the owner what it made of a voice
-/// talk). Anything else - blocked, down, ceiling, escalation - needs a person
+/// talk; `choice` - a decision made within the agent's existing authority).
+/// Anything else - blocked, down, ceiling, escalation - needs a person
 /// and is a question or root mail, never a notice.
-pub const KINDS: &[&str] = &["landed", "rebased", "restart", "session", "spend", "talk"];
+pub const KINDS: &[&str] = &[
+    "landed", "rebased", "restart", "session", "spend", "talk", "choice",
+];
 
 pub fn kind_ok(k: &str) -> bool {
     KINDS.contains(&k)
@@ -208,7 +211,7 @@ fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<(String, bool)> {
 }
 
 pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
-    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|session|spend|talk> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
+    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
     let Some((kind, rest)) = args.split_first() else {
         return die(USAGE);
     };

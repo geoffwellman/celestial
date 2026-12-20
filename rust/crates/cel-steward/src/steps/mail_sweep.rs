@@ -500,8 +500,17 @@ fn decide_stale_sweep(t: &mut Tick, corrupt: &[String]) -> Step<()> {
     Ok(())
 }
 
+/// An owner deferral pauses the clock. decide_open_json omits deferred cards
+/// and supplies idle_secs from the later of the last re-ask and the return.
+/// A confirmation is not a fresh ask.
+fn needs_reask(d: &Value) -> bool {
+    d.get("idle_secs")
+        .or_else(|| d.get("age_secs"))
+        .is_some_and(|age| number(age) > 14.0 * 86400.0)
+}
+
 /// The open questions idle three days or more, but for one a recent "still
-/// needed" (newer than any change) silences; jq's output up to the first
+/// needed" silences until the fourteen-day limit; jq's output up to the first
 /// line it could not read.
 fn stale(text: &str, cw: &Value) -> Vec<Value> {
     let mut out = Vec::new();
@@ -522,7 +531,7 @@ fn stale(text: &str, cw: &Value) -> Vec<Value> {
             continue;
         }
         if let Some(c) = truthy(conf) {
-            if jq_cmp(c, cw) == Ordering::Less {
+            if jq_cmp(c, cw) == Ordering::Less && !needs_reask(&d) {
                 continue;
             }
         }
@@ -559,13 +568,27 @@ fn stale_nudge_once(t: &mut Tick, ws: &str, asker: &str, open: &[Value]) {
     if last.fract() != 0.0 || epoch_secs() - (last as i64) < 86400 {
         return;
     }
-    let Some(list) = stale_lines(open, asker) else {
+    // One delivery and day key, but never group an overdue member with
+    // a younger sibling for which a confirmation is still enough.
+    let Some(overdue) = stale_lines(open, asker, true) else {
         return;
     };
-    let msg = format!(
-        "steward: your open owner decision(s) in {ws} older than 3 days - if one still needs the owner say so with 'cel decide confirm <id>' (quiet for 7 days unless it changes), or withdraw it with 'cel decide withdraw <id> --why <text>' if it was settled or is moot:\n{}",
-        list.join("\n")
-    );
+    let Some(recent) = stale_lines(open, asker, false) else {
+        return;
+    };
+    let mut msg = format!("steward: your open owner decision(s) in {ws}");
+    if overdue.is_empty() {
+        // Keep the existing reminder for an ordinary three-day sweep.
+        msg.push_str(" older than 3 days - if one still needs the owner say so with 'cel decide confirm <id>' (quiet for 7 days unless it changes), or withdraw it with 'cel decide withdraw <id> --why <text>' if it was settled or is moot:\n");
+        msg.push_str(&recent.join("\n"));
+    } else {
+        msg.push_str("\nOver 14 days since last asked or returned: re-ask with the same title and workspace and current facts, or 'cel decide withdraw <id> --why <text>' if settled or moot. Confirming is not enough:\n");
+        msg.push_str(&overdue.join("\n"));
+    }
+    if !overdue.is_empty() && !recent.is_empty() {
+        msg.push_str("\nIdle at least 3 days: 'cel decide confirm <id>' if still needed (quiet for up to 7 days), or 'cel decide withdraw <id> --why <text>' if settled or moot:\n");
+        msg.push_str(&recent.join("\n"));
+    }
     if !t.inbox.send(ws, asker, "status", "decide-stale", &msg) {
         warn(&format!(
             "{ws}: could not mail {asker} about stale decision(s); will retry next sweep"
@@ -573,8 +596,13 @@ fn stale_nudge_once(t: &mut Tick, ws: &str, asker: &str, open: &[Value]) {
         return;
     }
     t.state.due(&key, 0);
+    let action = if overdue.is_empty() {
+        "confirm or withdraw"
+    } else {
+        "review"
+    };
     warn(&format!(
-        "{ws}: asked {asker} to confirm or withdraw stale decision(s)"
+        "{ws}: asked {asker} to {action} stale decision(s)"
     ));
 }
 
@@ -582,10 +610,10 @@ fn stale_nudge_once(t: &mut Tick, ws: &str, asker: &str, open: &[Value]) {
 /// and asks sharing a group key one line for the group, said at its oldest
 /// (decide_open_json's order): `  [group <key>] <n> asks, oldest <n>d:
 /// <its title> (<ids>)`. None when an age is not a number.
-fn stale_lines(open: &[Value], asker: &str) -> Option<Vec<String>> {
+fn stale_lines(open: &[Value], asker: &str, overdue: bool) -> Option<Vec<String>> {
     let mine: Vec<&Value> = open
         .iter()
-        .filter(|d| d.get("asker") == Some(&Value::str(asker)))
+        .filter(|d| d.get("asker") == Some(&Value::str(asker)) && needs_reask(d) == overdue)
         .collect();
     let field = |d: &Value, k: &str| d.get(k).map_or_else(|| "null".to_string(), Value::interp);
     let group = |d: &Value| {
@@ -778,6 +806,20 @@ mod tests {
     }
 
     #[test]
+    fn stale_after_fourteen_days_requires_a_reask_even_if_confirmed() {
+        let text = [
+            r#"{"id":"due","idle_secs":1209601,"confirmed_secs":1}"#,
+            r#"{"id":"boundary","idle_secs":1209600,"confirmed_secs":1}"#,
+            r#"{"id":"reasked","age_secs":1800000,"idle_secs":10}"#,
+            r#"{"id":"notice","idle_secs":1800000,"routine":true}"#,
+        ]
+        .join("\n");
+        let due = stale(&text, &v("604800"));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].get_str("id"), Some("due"));
+    }
+
+    #[test]
     fn stale_lines_say_a_group_once_with_its_count_and_ids() {
         let open = [
             v(
@@ -795,7 +837,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            stale_lines(&open, "a").unwrap(),
+            stale_lines(&open, "a", false).unwrap(),
             [
                 "  [group node] 2 asks, oldest 3d: PR 1 wants Node 22 (1, 3)",
                 "  [2] lonely (4d)",
@@ -803,10 +845,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            stale_lines(&open, "b").unwrap(),
+            stale_lines(&open, "b", false).unwrap(),
             ["  [5] PR 3 wants Node 22 (3d)"]
         );
-        assert!(stale_lines(&[v(r#"{"id":"x","asker":"a","age_secs":"old"}"#)], "a").is_none());
+        let invalid = v(r#"{"id":"x","asker":"a","age_secs":"old"}"#);
+        assert!(stale_lines(&[invalid], "a", false).is_none());
     }
 
     #[test]

@@ -251,6 +251,14 @@ Questions for the owner
   for your product. Act on `ANSWER to "<title>"`
   mail; withdraw your own questions once they are settled. You never answer
   or drop one yourself: a person does.
+- A choice within your authority is yours. Make it and announce it with
+  `cel decide notice choice --title "<what you chose>" --happened "<why>"`,
+  not a question. This never grants permission to spend, land risky code or
+  change policy. Keep the owner's decisions with the owner.
+- When the steward flags a card you filed as over 14 days old, recheck it.
+  If still needed, re-ask with the same title and workspace, current facts
+  and options (`cel decide todo` for a to-do); otherwise `cel decide withdraw
+  <id> --why "..."`. Confirming is not enough. Never answer for the owner.
 - Do not ask the owner to approve routine actions: local rebuilds and
   restarts, commits, pushes to your own PR branch, and deploys the owner asked
   for. Just do them and say what you did. Ask only for real owner decisions:

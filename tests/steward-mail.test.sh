@@ -296,12 +296,35 @@ test_mail_stale_nudge_counts_from_the_last_reask_and_sends_once_concurrently() {
   sp_teardown
 }
 
-# --- "still needed" is remembered for a week unless it changes --------------
+test_mail_fourteen_days_requires_the_asker_to_reask_or_withdraw_even_if_confirmed() {
+  _mail_box || { sp_teardown; return 1; }
+  local old young msg
+  old="$(_ago $((15 * 86400)))"; young="$(_ago $((10 * 86400)))"
+  {
+    _item 1000000001 "$old" bundle-orch owner decision q '{"title":"recheck scope","asker":"bundle-orch","group_key":"release"}'
+    _item 1000000002 "$young" bundle-orch owner decision q '{"title":"still recent","asker":"bundle-orch","group_key":"release"}'
+    _item 1000000003 "$old" other-lead owner decision q '{"title":"another lead","asker":"other-lead"}'
+  } > "$F"
+  CEL_INBOX_ME=bundle-orch cmd_decide confirm 1000000001 >/dev/null 2>&1 || { sp_teardown; return 1; }
+  _mail >/dev/null 2>&1
+  msg="$(jq -r 'select(.from == "steward" and .to == "bundle-orch" and .fp == "decide-stale") | .message' "$F")"
+  assert_contains "$msg" '14 days' || { sp_teardown; return 1; }
+  assert_contains "$msg" 're-ask' || { sp_teardown; return 1; }
+  assert_contains "$msg" 'cel decide withdraw' || { sp_teardown; return 1; }
+  assert_contains "$msg" '[1000000001] recheck scope' || { sp_teardown; return 1; }
+  assert_contains "$msg" '[1000000002] still recent' || { sp_teardown; return 1; }
+  [[ "$msg" != *'another lead'* ]] || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A confirmation can still silence the three-day nudge below the fourteen-day limit.
 test_mail_confirmed_decision_is_skipped_until_a_week_passes_or_it_changes() {
   _mail_box || { sp_teardown; return 1; }
-  printf '%s\n' \
-    '{"id":"1000000001","ts":"2020-01-01T00:00:00Z","from":"bundle-orch","to":"owner","kind":"decision","title":"confirmed","asker":"bundle-orch","options":[]}' \
-    '{"id":"1000000002","ts":"2020-01-01T00:00:00Z","from":"bundle-orch","to":"owner","kind":"decision","title":"unconfirmed","asker":"bundle-orch","options":[]}' > "$F"
+  local then; then="$(_ago $((5 * 86400)))"
+  {
+    _item 1000000001 "$then" bundle-orch owner decision q '{"title":"confirmed","asker":"bundle-orch","options":[]}'
+    _item 1000000002 "$then" bundle-orch owner decision q '{"title":"unconfirmed","asker":"bundle-orch","options":[]}'
+  } > "$F"
   CEL_INBOX_ME=bundle-orch cmd_decide confirm 1000000001 --why "still blocks the release" >/dev/null 2>&1
   assert_eq "$(jq -c 'select(.kind == "confirm" and .ref == "1000000001")' "$F" | _count)" "1" || { sp_teardown; return 1; }
   # unconfirmed is listed; confirmed is not

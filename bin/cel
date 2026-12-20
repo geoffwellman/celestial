@@ -555,7 +555,7 @@ cel - the celestial plane
                                 JSON, list one condition's open item ids
   cel decide ask|list|answer|drop|withdraw  the owner's one queue of decisions, every workspace
   cel decide notice <kind> --title t  a routine notice (landed, rebased, restart,
-                                spend...): told, never asked or counted as needing him
+                                spend, choice...): told, never asked or counted as needing him
   cel decide todo --title t --happened h  an owner to-do: only he can do it, no choice
                                 in it; answered task, not_for_me or done
   cel decide defer <id>... --until <when>  put a card off: later, tomorrow, next-week,
@@ -564,7 +564,8 @@ cel - the celestial plane
   cel decide return-due [--workspace w]  one steward pass: deferred cards whose
                                 time has come, or whose PR landed or closed, come back
   cel decide confirm <id>... [--why t]  the asker says it still needs the owner:
-                                the stale reminder skips it for 7 days
+                                quiet for up to 7 days; after 14 days since the last
+                                ask or return, re-ask or withdraw instead
   cel decide migrate [--apply]  one-time repair: resolve old steward REMINDER
                                 items (never real decisions); dry run by default
   cel decide bridge tick        one pass of the Focus Flow bridge (its timer runs it; a

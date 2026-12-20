@@ -577,6 +577,10 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const lists = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value].filter(keep), apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
   const all = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value], apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
   const counts = Object.fromEntries(TABS.map((t) => [t.value, all[t.value].length])) as Record<Tab, number>
+  // Match the tab counts before search/age filters. One answer settles a
+  // group, but the member waiting longest need not be the displayed lead.
+  const waiting = counts.asks + counts.todos
+  const oldest = [...sets.asks, ...sets.todos].reduce((max, d) => Math.max(max, d.age_secs ?? NaN), 0)
   const visible = lists[tab]
   if (sort !== "priority") visible.sort((a, b) => ((b.lead.age_secs ?? 0) - (a.lead.age_secs ?? 0)) * (sort === "oldest" ? 1 : -1))
   const every = TABS.flatMap((t) => all[t.value])
@@ -925,6 +929,11 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
             move.
           </p>
         </PageHelp>
+        {items && (
+          <p className="meta">
+            {waiting} waiting on you{waiting > 0 && ` · Oldest: ${age(oldest) || "unknown"}`}
+          </p>
+        )}
         <p>
           One at a time.
           {feed.data && ` Updated ${clock(feed.data.at)}.`}

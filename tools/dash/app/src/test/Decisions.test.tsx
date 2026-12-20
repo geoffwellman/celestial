@@ -96,6 +96,16 @@ test("a card with every new field reads as the mock: what happened, the choice, 
   expect(screen.getByRole("button", { name: "Asks 3" })).toHaveAttribute("aria-pressed", "true")
 })
 
+test("the Inbox total counts a group once plus to-dos, but uses the oldest waiting member, not notices or deferred cards", async () => {
+  const items = decisionList()
+  items[2] = { ...items[2], age_secs: 19 * 86400 }
+  items[4] = { ...items[4], age_secs: 25 * 86400 }
+  feed = decisionsFeed({ items: [...items, { ...items[0], id: "todo", todo: true, age_secs: 200 }],
+    deferred: [{ ...items[0], id: "later", age_secs: 30 * 86400 }] })
+  await open()
+  expect(screen.getByText("4 waiting on you · Oldest: 19 d")).toBeInTheDocument()
+})
+
 test("an older record falls back: context for what happened, the title for the choice, tradeoffs for effects", async () => {
   const user = userEvent.setup()
   const list = await open()
@@ -543,6 +553,21 @@ test("a server that does not answer the post is a failure too", async () => {
   })
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
   expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: connection refused")
+})
+
+test("a delayed refusal restores the question, count and reason after the next card opened", async () => {
+  const user = userEvent.setup()
+  await open()
+  let refuse!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { refuse = resolve })
+  vi.mocked(fetch).mockImplementationOnce(() => pending)
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(card()).not.toHaveTextContent("widget#31: migration renames a column")
+  expect(screen.getByText("2 waiting on you · Oldest: 3 d")).toBeInTheDocument()
+  refuse(new Response("recommendation changed", { status: 409 }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not sent: recommendation changed")
+  expect(card()).toHaveTextContent("widget#31: migration renames a column")
+  expect(screen.getByText("3 waiting on you · Oldest: 3 d")).toBeInTheDocument()
 })
 
 test("answering moves on at once, before the server has answered", async () => {
