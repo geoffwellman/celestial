@@ -292,10 +292,26 @@ test('a2 enabling skips events from the disabled interval and accepts new ones',
   assert.equal(store.state().eventsSeen, 3);
 });
 
-test('a2 cel bot event notes an event, and refuses a name that is not one', () => {
+test('manual and timer passes use the live housekeeper reader before starting a session', () => {
   const w = world();
-  assert.equal(w.cel(['event', 'pr_opened', '--repo', 'widget', '--pr', '3', '--workspace', 'alpha']).status, 0);
-  assert.match(readFileSync(join(w.state, 'events.jsonl'), 'utf8'), /"event":"pr_opened","repo":"widget","pr":"3"/);
+  const registry = join(w.state, 'registry.yaml');
+  // No workspace.yaml: the real reader must fail closed, not call a gateway.
+  writeFileSync(registry, JSON.stringify({ workspaces: { alpha: { path: w.state } } }));
+  for (const [id, args] of [['manual-check', ['run', 'manual-check']], ['timer-check', ['tick']]]) {
+    const bot = { ...base, id, enabled: args[0] === 'tick', scope: { kind: 'workspace', workspace: 'alpha' }, check: 'housekeeper' };
+    writeFileSync(join(w.bots, `${id}.yaml`), JSON.stringify(bot));
+    const result = w.cel(args, { CEL_REGISTRY: registry });
+    assert.match(result.stdout, /the check could not read: .*alpha.*no workspace\.yaml/, result.stdout + result.stderr);
+    const row = openStore(w.state, id).state().runs.at(-1);
+    assert.equal(row.outcome, 'failed'); assert.equal(row.spent, 0);
+  }
+});
+
+test('a2 cel bot event records the workspace and product, and refuses an unknown event', () => {
+  const w = world();
+  assert.equal(w.cel(['event', 'pr_opened', '--repo', 'widget', '--pr', '3', '--workspace', 'alpha', '--product', 'bundle']).status, 0);
+  const { at, ...event } = JSON.parse(readFileSync(join(w.state, 'events.jsonl'), 'utf8'));
+  assert.deepEqual(event, { event: 'pr_opened', repo: 'widget', pr: '3', workspace: 'alpha', product: 'bundle' });
   assert.equal(w.cel(['event', 'lunch']).status, 1);
 });
 
