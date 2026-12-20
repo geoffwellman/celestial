@@ -1028,8 +1028,20 @@ _rex_sweep_note() { # <workspace> <product> <session>
   mkdir -p "$(_rex_state)" && printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$(_rex_state)/.sweep-closed"
 }
 rex_sweep_notice_tick() {
-  local f taken
+  local f taken marker stamp name now
   f="$(_rex_state)/.sweep-closed"
+  # Never expire a launch on age alone. Remember the file generation, so a
+  # later failed attempt for the same agent can be reported in its own right.
+  now="$(date +%s)"
+  for marker in "${f%/*}"/*.pending; do
+    [ -f "$marker" ] || continue
+    stamp="$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" || continue
+    (( now - ${stamp%%:*} > 3600 )) || continue
+    [ "$(cat -- "$marker.warned" 2>/dev/null || :)" != "$stamp" ] || continue
+    printf '%s\n' "$stamp" > "$marker.warned" || continue
+    name="${marker##*/}"; name="${name%.json.pending}"
+    printf 'pending\tRex has kept empty sessions for over an hour waiting for %s. Check rex ls. If the launch failed, remove %s and launch %s again.\n' "$name" "$marker" "$name"
+  done
   [ -s "$f" ] || return 0
   taken="$f.taken.$$"
   mv -f -- "$f" "$taken" 2>/dev/null || return 0
