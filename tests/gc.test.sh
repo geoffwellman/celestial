@@ -193,7 +193,7 @@ test_gc_names_a_worktree_whose_git_entry_is_lost_once_and_removes_nothing() {
   _gc_lose
   out="$(GC_PR=MERGED cmd_gc 2>&1)"
   assert_eq "$(grep -cF "$GC_SOLO lost its git worktree entry" <<<"$out")" 1 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "on its branch feat: git -C $T/repo worktree add --no-checkout $GC_SOLO.reattach feat && " || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "on its branch feat (if feat moved since, its files show as changes against the new tip - check git diff before committing): git -C $T/repo worktree add --no-checkout $GC_SOLO.reattach feat && " || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" ", 1 worktrees whose git entry is lost (cel doctor names them)" || { echo "$out"; rm -rf "$T"; return 1; }
   line="$(grep -F "$GC_SOLO lost its git worktree entry" <<<"$out")"
   out="$(GC_PR=MERGED cmd_gc 2>&1)"
@@ -204,7 +204,7 @@ test_gc_names_a_worktree_whose_git_entry_is_lost_once_and_removes_nothing() {
   assert_eq "$(cat "$GC_SINK")" "" || { rm -rf "$T"; return 1; }
   [ -f "$GC_SOLO/.git" ] && [ "$(cat "$GC_SOLO/unsaved.txt")" = mine ] || { echo "the folder or its files went"; rm -rf "$T"; return 1; }
   # its command puts the entry back: the sweep counts it no more, and a later loss is named again
-  eval "${line##*on its branch feat: }" >/dev/null 2>&1 || { echo "the command failed: ${line##*on its branch feat: }"; rm -rf "$T"; return 1; }
+  eval "${line##*before committing): }" >/dev/null 2>&1 || { echo "the command failed: ${line##*before committing): }"; rm -rf "$T"; return 1; }
   assert_eq "$(git -C "$GC_SOLO" symbolic-ref --short HEAD)" feat || { rm -rf "$T"; return 1; }
   out="$(GC_PR=MERGED cmd_gc 2>&1)"
   case "$out" in *"git entry is lost"*|*"lost its git worktree entry"*) echo "still lost after it was re-attached: $out"; rm -rf "$T"; return 1 ;; esac

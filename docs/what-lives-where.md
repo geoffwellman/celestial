@@ -189,6 +189,11 @@ index, and every file of the folder stays as it is, changed, untracked or ignore
 The branch is the one named like the folder, or the one branch named like it but
 for case (herdr's folders are their branches in lower case); where there is none,
 the commit the lost record held is not known and the command says `<commit>`.
+The files are kept against the branch's tip as it is now: if the branch moved
+after the loss (a reset, a rebase, a later commit made elsewhere), or `<commit>`
+is not the one the files came from, they show as changes against it, and
+committing them would undo the newer commits. The line says so; check
+`git diff` before committing.
 Nothing is moved or removed. `cel doctor` names every one each time it runs; a
 sweep names a folder the first time it finds it, and after that only counts it in
 its summary (`N worktrees whose git entry is lost`), remembering which it has named

@@ -774,18 +774,34 @@ test_doctor_names_each_worktree_whose_git_entry_is_lost_once_with_the_command_th
   for d in "$healthy" "$clone"; do
     case "$out" in *"$d "*) echo "$d is named, but its entry is there:"; echo "$out"; rm -rf "$T"; return 1 ;; esac
   done
-  assert_contains "$out" "on its branch feat: git -C $R worktree add --no-checkout $solo.reattach feat && " || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "on its branch CEL-9-gamma: git -C $R worktree add --no-checkout $herdr.reattach CEL-9-gamma && " || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "no branch is named widget): git -C $R worktree add --no-checkout --detach $lane.reattach <commit> && " || { echo "$out"; rm -rf "$T"; return 1; }
+  local moved="moved since, its files show as changes against the new tip - check git diff before committing)"
+  assert_contains "$out" "on its branch feat (if feat $moved: git -C $R worktree add --no-checkout $solo.reattach feat && " || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "on its branch CEL-9-gamma (if CEL-9-gamma $moved: git -C $R worktree add --no-checkout $herdr.reattach CEL-9-gamma && " || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no branch is named widget; if <commit> is not the one its files came from, they show as changes against it - check git diff before committing): git -C $R worktree add --no-checkout --detach $lane.reattach <commit> && " || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$solo/unsaved.txt")" mine || { rm -rf "$T"; return 1; }
   # The command it names re-attaches the folder in place: on its branch, with its changed and untracked files kept.
   line="$(grep -F "$solo lost its git worktree entry" <<<"$out")"
-  eval "${line##*on its branch feat: }" >/dev/null 2>&1 || { echo "the command failed: ${line##*on its branch feat: }"; rm -rf "$T"; return 1; }
+  eval "${line##*before committing): }" >/dev/null 2>&1 || { echo "the command failed: ${line##*before committing): }"; rm -rf "$T"; return 1; }
   assert_eq "$(git -C "$solo" symbolic-ref --short HEAD)" feat || { rm -rf "$T"; return 1; }
   assert_eq "$(git -C "$solo" status --porcelain | LC_ALL=C sort | tr '\n' ' ')" " M tracked.txt ?? unsaved.txt " || { rm -rf "$T"; return 1; }
   out="$(doctor_lost_entry_lines 2>&1)"
   case "$out" in *"$solo lost"*) echo "named after it was re-attached: $out"; rm -rf "$T"; return 1 ;; esac
   assert_contains "$out" "$herdr lost its git worktree entry" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Each repo's branches are read once, into both the exact and the case-blind index: a lost herdr folder (named in lower
+# case) in the first repo is still matched to its branch after a second repo's branches have been read.
+test_doctor_matches_a_lost_folder_to_its_branch_but_for_case_in_each_of_two_repos() {
+  local R out G a b
+  _doctor_lost_fixture || return 1
+  G="$T/ws/repos/gadget" a="$HOME/.herdr/worktrees/widget/cel-9-gamma" b="$HOME/.herdr/worktrees/gadget/cel-3-beta"
+  git init -q -b main "$G" && git -C "$G" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base \
+    && git -C "$R" worktree add -q -b CEL-9-gamma "$a" && git -C "$G" worktree add -q -b CEL-3-beta "$b" || { rm -rf "$T"; return 1; }
+  _doctor_lose "$a" "$b"
+  out="$(doctor_lost_entry_lines 2>&1)"
+  assert_contains "$out" "on its branch CEL-9-gamma (if CEL-9-gamma moved since" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "on its branch CEL-3-beta (if CEL-3-beta moved since" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'lost its git worktree entry' <<<"$out")" 2 || { echo "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_doctor_says_when_no_worktree_has_lost_its_git_entry() {

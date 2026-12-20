@@ -868,13 +868,15 @@ worktree_entries_lost() { # -> "<folder>\t<line>" per folder whose record is gon
     repo="$common"; [ "${common##*/}" != .git ] || repo="${common%/.git}"
     if [ -z "${read_refs[$common]:-}" ]; then
       read_refs[$common]=1
-      [ ! -f "$common/packed-refs" ] || while read -r _ ref; do
-        case "$ref" in refs/heads/*) branch["$common/${ref#refs/heads/}"]=1 ;; esac
-      done < "$common/packed-refs"
-      for f in "$common"/refs/heads/*; do [ ! -f "$f" ] || branch["$common/${f##*/}"]=1; done
-      for ref in "${!branch[@]}"; do
-        [ "${ref%/*}" != "$common" ] || lower["${ref,,}"]+=" ${ref##*/}"
-      done
+      while read -r ref; do
+        [ -z "${branch[$common/$ref]:-}" ] || continue
+        branch["$common/$ref"]=1; lower["${common,,}/${ref,,}"]+=" $ref"
+      done < <(
+        [ ! -f "$common/packed-refs" ] || while read -r _ ref; do
+          case "$ref" in refs/heads/*) printf '%s\n' "${ref#refs/heads/}" ;; esac
+        done < "$common/packed-refs"
+        for f in "$common"/refs/heads/*; do [ ! -f "$f" ] || printf '%s\n' "${f##*/}"; done
+      )
     fi
     br=""
     if [ -n "${branch[$common/$name]:-}" ] || [ -f "$common/refs/heads/$name" ]; then
@@ -886,10 +888,10 @@ worktree_entries_lost() { # -> "<folder>\t<line>" per folder whose record is gon
     printf -v tmp '%q' "$d.reattach"
     if [ -n "$br" ]; then
       printf -v add '%s %q' "$tmp" "$br"
-      how="re-attach it in place, on its branch $br"
+      how="re-attach it in place, on its branch $br (if $br moved since, its files show as changes against the new tip - check git diff before committing)"
     else
       add="--detach $tmp <commit>"
-      how="re-attach it in place at the commit it was on (the lost entry held that, and no branch is named $name)"
+      how="re-attach it in place at the commit it was on (the lost entry held that, and no branch is named $name; if <commit> is not the one its files came from, they show as changes against it - check git diff before committing)"
     fi
     printf -v cmd 'git -C %q worktree add --no-checkout %s && mv %s/.git %q/.git && rmdir %s && git -C %q worktree repair %q && git -C %q reset -q' \
       "$repo" "$add" "$tmp" "$d" "$tmp" "$repo" "$d" "$d"
