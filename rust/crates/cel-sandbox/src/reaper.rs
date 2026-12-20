@@ -101,6 +101,10 @@ pub struct Report {
     /// audit log tells: recorded running, their agent not started.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_started: Vec<String>,
+    /// Receipts whose stop or resume was recorded after this pass listed their
+    /// provider (`changed_after`): not judged this pass; the next one judges them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listing_stale: Vec<String>,
     /// Workspaces whose daily line went to root this pass (daily.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub daily: Vec<String>,
@@ -178,6 +182,7 @@ pub async fn pass(opts: &Opts) -> Report {
                 continue;
             }
         };
+        let listed_at = agentlife::now_ms();
         let listing: Vec<Info> = match p.list().await {
             Ok(l) => l,
             Err(e) => {
@@ -265,7 +270,7 @@ pub async fn pass(opts: &Opts) -> Report {
         }
 
         for r in receipts.iter().filter(|r| place(r) == at && r.state.live()) {
-            if let Err(e) = judge(&p, r, &listing, now, &mut rep).await {
+            if let Err(e) = judge(&p, r, &listing, listed_at, now, &mut rep).await {
                 rep.errors.push(format!("{}: {e}", r.id));
             }
         }
@@ -278,6 +283,16 @@ pub async fn pass(opts: &Opts) -> Report {
         }
     }
     rep
+}
+
+/// Was receipt `x` changed after a listing of its provider taken at `listed_at`
+/// (epoch milliseconds, read before the listing was asked for)? Its state, a stop
+/// or resume it records, or a save's mark (`life.state_at`) changed after that
+/// listing, which may show the sandbox as it was before the change: no pass acts
+/// on the listing for it, and the next pass judges the receipt on a listing of its
+/// own. A write that changes none of those, a heartbeat or a note, is no change.
+fn changed_after(x: &Receipt, listed_at: u64) -> bool {
+    x.life.state_at > listed_at
 }
 
 /// A sandbox still at the provider after its receipt said it is gone, which
@@ -313,7 +328,20 @@ fn pending(name: &str, r: &Receipt, i: &Info, now: u64, rep: &mut Report) {
     }
 }
 
-async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Report) -> Result<()> {
+async fn judge(
+    p: &Any,
+    r: &Receipt,
+    listing: &[Info],
+    listed_at: u64,
+    now: u64,
+    rep: &mut Report,
+) -> Result<()> {
+    // A change recorded after this pass listed the provider: the listing may show
+    // the sandbox as it was before it, so nothing is judged on that listing here.
+    if changed_after(&receipt::load(&r.id)?, listed_at) {
+        rep.listing_stale.push(r.id.clone());
+        return Ok(());
+    }
     let read;
     let found = match listing.iter().find(|i| {
         r.provider_id.as_deref() == Some(i.provider_id.as_str())
@@ -505,15 +533,15 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     // Running there while the receipt says stopped: started by someone
     // else. Recorded; the rest waits for the next pass.
     if r.state == State::Stopped && i.state == "running" {
-        return provider_start(p, r, &i.provider_id, now, rep).await;
+        return provider_start(p, r, &i.provider_id, now, listed_at, rep).await;
     }
     // One whose start was not put to the owner: its audit log looked at
     // again, in case it now shows his.
     if r.state == State::Running && i.state == "running" && r.life.provider_start.is_some() {
-        provider_start(p, r, &i.provider_id, now, rep).await?;
+        provider_start(p, r, &i.provider_id, now, listed_at, rep).await?;
     }
     if r.state == State::Running && i.state == "stopped" {
-        if record_provider_stop(&r.id, &r.provider, i, now, true)?.is_some() {
+        if record_stop(&r.id, &r.provider, i, now, true, Some(listed_at))?.is_some() {
             rep.provider_stopped.push(r.id.clone());
         }
         return Ok(());
@@ -620,11 +648,28 @@ pub fn record_provider_stop(
     now: u64,
     tell: bool,
 ) -> Result<Option<Receipt>> {
+    record_stop(id, provider, i, now, tell, None)
+}
+
+/// [`record_provider_stop`], judged on the listing of `i` taken at `listed_at`
+/// (epoch milliseconds): a stop or resume recorded since that listing
+/// ([`changed_after`]) is not judged on it, and nothing is recorded.
+fn record_stop(
+    id: &str,
+    provider: &str,
+    i: &Info,
+    now: u64,
+    tell: bool,
+    listed_at: Option<u64>,
+) -> Result<Option<Receipt>> {
     let at = now.max(1);
     let lifetime = i.lifetime_stop;
     let mut found = false;
     let x = receipt::update(id, |x| {
         if x.state != State::Running {
+            return Ok(());
+        }
+        if listed_at.is_some_and(|t| changed_after(x, t)) {
             return Ok(());
         }
         // This host is making this stop now (`life.host_stop`): its own, not the
@@ -1002,7 +1047,14 @@ fn save_cut_off(x: &Receipt, found: &Result<Option<Start>>, now: u64) -> bool {
 ///   its agent NOT started, root told once; later passes look at the log
 ///   again, and a stop clears it. A save's mark left on the receipt says
 ///   nothing of such a start, and goes.
-async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Report) -> Result<()> {
+async fn provider_start(
+    p: &Any,
+    r: &Receipt,
+    pid: &str,
+    now: u64,
+    listed_at: u64,
+    rep: &mut Report,
+) -> Result<()> {
     let since = agentlife::stopped_since(r).saturating_sub(START_SLACK);
     let found = p.last_start(pid, since).await;
     let dashboard = match &found {
@@ -1042,6 +1094,11 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
             return Ok(());
         }
         if x.state != State::Stopped && x.life.provider_start.is_none() {
+            return Ok(());
+        }
+        // A stop or resume recorded after the listing this start was seen in: the
+        // listing may show the sandbox as it was before it (changed_after).
+        if changed_after(x, listed_at) {
             return Ok(());
         }
         // A save of ours that ended after it started the sandbox and before its
@@ -1721,5 +1778,208 @@ pub(crate) mod tests {
         x.life.save_start = now - 120;
         x.life.stopped_by = "owner".into();
         assert!(!save_cut_off(&x, &unknown, now));
+    }
+
+    /// Waits until the clock has passed `t` (epoch milliseconds), so that what is
+    /// written after this returns is after `t`: the ordering is the clock's, not
+    /// a sleep's.
+    fn past(t: u64) {
+        while agentlife::now_ms() <= t {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// The race (a1): a save of an idle-stopped sandbox starts it at its provider;
+    /// a pass lists it running; the save's own stop is recorded; then the pass
+    /// judges the sandbox. The stop is cel's: no provider start, no root
+    /// escalation, and mail may still wake the sandbox.
+    #[test]
+    fn a_save_stop_recorded_after_a_pass_listed_the_sandbox_running_is_not_a_start() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-l1", false);
+            rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped while idle (by cel)",
+                &saved_now(),
+            ))
+            .unwrap();
+            let snapshot = receipt::load(&r.id).unwrap();
+            let claim = rt.block_on(agentlife::claim_start(&r.id, "save")).unwrap();
+            rt.block_on(p.resume(&pid)).unwrap();
+            let listed_at = agentlife::now_ms();
+            let listing = rt.block_on(p.list()).unwrap();
+            assert_eq!(
+                listing
+                    .iter()
+                    .find(|i| i.provider_id == pid)
+                    .map(|i| i.state.as_str()),
+                Some("running")
+            );
+            past(listed_at);
+            rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped again after its save (by cel)",
+                &saved_now(),
+            ))
+            .unwrap();
+            drop(claim);
+            let mut rep = Report::default();
+            rt.block_on(judge(
+                &p,
+                &snapshot,
+                &listing,
+                listed_at,
+                util::now(),
+                &mut rep,
+            ))
+            .unwrap();
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Stopped, "{x:?}");
+            assert_eq!(x.life.stopped_by, HOST_STOP, "{x:?}");
+            assert!(x.life.provider_start.is_none(), "{x:?}");
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+            assert!(rep.provider_started.is_empty(), "{rep:?}");
+            assert_eq!(rep.listing_stale, vec![r.id.clone()], "{rep:?}");
+            assert_eq!(rt.block_on(p.status(&pid)).unwrap().state, "stopped");
+            assert!(
+                agentlife::not_resumable(&x, util::now()).is_none(),
+                "mail may wake it: {x:?}"
+            );
+        });
+    }
+
+    /// The mirror (a1): a pass reads the sandbox running and lists it stopped; a
+    /// resume is recorded after that listing. The resume is no provider stop.
+    #[test]
+    fn a_resume_recorded_after_a_pass_listed_the_sandbox_stopped_is_not_a_provider_stop() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-l2", false);
+            let snapshot = receipt::load(&r.id).unwrap();
+            rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped while idle (by cel)",
+                &saved_now(),
+            ))
+            .unwrap();
+            let listed_at = agentlife::now_ms();
+            let listing = rt.block_on(p.list()).unwrap();
+            past(listed_at);
+            rt.block_on(agentlife::resume(&p, &r, &pid, "mail", false))
+                .unwrap();
+            let mut rep = Report::default();
+            rt.block_on(judge(
+                &p,
+                &snapshot,
+                &listing,
+                listed_at,
+                util::now(),
+                &mut rep,
+            ))
+            .unwrap();
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Running, "{x:?}");
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+            assert!(!agentlife::owner_stopped(&x), "{x:?}");
+            assert!(rep.provider_stopped.is_empty(), "{rep:?}");
+            assert_eq!(rep.listing_stale, vec![r.id.clone()], "{rep:?}");
+        });
+    }
+
+    /// The same race inside the locked write: a provider stop judged on a listing
+    /// older than a resume is not recorded.
+    #[test]
+    fn a_provider_stop_judged_on_a_listing_older_than_a_resume_is_not_recorded() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-l3", false);
+            rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped while idle (by cel)",
+                &saved_now(),
+            ))
+            .unwrap();
+            let listed_at = agentlife::now_ms();
+            let listing = rt.block_on(p.list()).unwrap();
+            past(listed_at);
+            rt.block_on(agentlife::resume(&p, &r, &pid, "mail", false))
+                .unwrap();
+            let stopped = listing.iter().find(|i| i.provider_id == pid).unwrap();
+            let got =
+                record_stop(&r.id, "fake", stopped, util::now(), false, Some(listed_at)).unwrap();
+            assert!(got.is_none(), "{got:?}");
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Running, "{x:?}");
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+        });
+    }
+
+    /// The same race inside the start's locked write: a start judged on a listing
+    /// older than cel's stop of the sandbox is not recorded as anyone's.
+    #[test]
+    fn a_provider_start_judged_on_a_listing_older_than_cels_stop_is_not_recorded() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-l4", false);
+            let snapshot = receipt::load(&r.id).unwrap();
+            let listed_at = agentlife::now_ms();
+            past(listed_at);
+            rt.block_on(agentlife::stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped while idle (by cel)",
+                &saved_now(),
+            ))
+            .unwrap();
+            let mut rep = Report::default();
+            rt.block_on(provider_start(
+                &p,
+                &snapshot,
+                &pid,
+                util::now(),
+                listed_at,
+                &mut rep,
+            ))
+            .unwrap();
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Stopped, "{x:?}");
+            assert!(x.life.provider_start.is_none(), "{x:?}");
+            assert_eq!(x.life.stopped_by, HOST_STOP, "{x:?}");
+            assert!(rep.provider_started.is_empty(), "{rep:?}");
+        });
+    }
+
+    /// The guard is for changes after the listing only: a provider stop listed
+    /// after the receipt's last change is recorded as the owner's, as before.
+    #[test]
+    fn a_provider_stop_listed_after_the_receipts_last_change_is_recorded() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-l5", false);
+            let snapshot = receipt::load(&r.id).unwrap();
+            rt.block_on(p.stop(&pid)).unwrap();
+            let listed_at = agentlife::now_ms();
+            let listing = rt.block_on(p.list()).unwrap();
+            let mut rep = Report::default();
+            rt.block_on(judge(
+                &p,
+                &snapshot,
+                &listing,
+                listed_at,
+                util::now(),
+                &mut rep,
+            ))
+            .unwrap();
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Stopped, "{x:?}");
+            assert!(agentlife::owner_stopped(&x), "{x:?}");
+            assert_eq!(rep.provider_stopped, vec![r.id.clone()], "{rep:?}");
+            assert!(rep.listing_stale.is_empty(), "{rep:?}");
+        });
     }
 }
