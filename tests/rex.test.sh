@@ -91,6 +91,27 @@ test_rex_run_preserves_role_inbox_args_and_working_directory() {
   _rext_down
 }
 
+test_rex_idle_stopped_lane_needs_a_complete_save_for_upgrade() {
+  _rext_setup
+  export XDG_DATA_HOME="$RT/data"
+  local dir="$XDG_DATA_HOME/cel/sandbox/receipts" f="$CEL_REX_STATE/widget-orch.json" saved
+  mkdir -p "$dir"
+  _rex_launch widget-orch omp "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' >/dev/null || { _rext_down; return 1; }
+  jq '.sandbox="lane" | .agent_status="unknown"' "$f" > "$RT/new" && mv "$RT/new" "$f"
+  _rex_server_status() { return 1; }
+  for saved in '{"complete":true}' '{"complete":false}' null; do
+    jq -n --argjson saved "$saved" '{id:"lane",state:"stopped",agent:"widget-orch",purpose:"agent",note:"stopped while idle (by cel)",life:{stopped_by:"host",saved:$saved}}' > "$dir/lane.json"
+    _rex_upgrade_plan || { _rext_down; return 1; }
+    if [[ "$saved" == *true* ]]; then
+      assert_eq "$(rex_agent_list | jq -r '.result.agents[0].agent_status')" idle &&
+        assert_eq "$_REX_BUSY$_REX_HELD" '' || { _rext_down; return 1; }
+    else
+      [[ "$_REX_BUSY" == *widget-orch*save* && -z "$_REX_HELD" ]] || { echo "$_REX_BUSY $_REX_HELD"; _rext_down; return 1; }
+    fi
+  done
+  _rext_down
+}
+
 test_rex_native_state_updates_only_the_same_launched_process() {
   _rext_setup
   _rex_launch widget-orch omp "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' >/dev/null
