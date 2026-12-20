@@ -150,6 +150,7 @@ export interface Usage {
 }
 
 export interface Home {
+  away?: { on: boolean; since: string | null } | null
   at: string
   workspaces: string[]
   registry: string[]

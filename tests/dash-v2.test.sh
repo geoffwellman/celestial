@@ -72,6 +72,7 @@ EOF
   # plus exactly what the test records
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_REVIEW_DIR="$T/reviews" CEL_REX_STATE="$T/rex"
   if [ -n "${_V2_FAIL_GH:-}" ]; then cp "$T/bin/gh" "$T/bin/gh.ok"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"; fi
+  export CEL_AFK_STATE="$T/afk"
   export CEL_DASH_ACTIVITY_KEEP=5
   export CEL_SAMPLES_FILE="$T/state/samples.jsonl" CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$T/bin/cel"
   trap '_v2_down' EXIT
@@ -101,6 +102,22 @@ _v2_act() { # <body> [extra curl args...]
   local b="$1"; shift
   curl -s -m 20 -o "$T/act.out" -w '%{http_code}' -X POST -H 'content-type: application/json' "$@" \
     -d "$b" "$(_v2_url act)"
+}
+
+test_v2_away_owner_and_terminal_change() {
+  _v2_boot
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on and (.away.since != null)')" true
+  "$CEL_ROOT/bin/cel" afk off >/dev/null
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  _v2_down
+}
+
+test_v2_away_refuses_agent_dashboard() {
+  CEL_ROLE=lead _v2_boot
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 403
+  assert_eq "$(_v2_act '{"action":"afk.off"}' -H "x-cel-csrf: $TOKEN")" 403
+  _v2_down
 }
 
 test_v2_services_feed_includes_ledgered_and_unledgered_preview_memory() {

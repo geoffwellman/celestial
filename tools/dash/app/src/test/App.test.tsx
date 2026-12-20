@@ -47,6 +47,15 @@ const ready = async () => {
   render(<App />)
   return screen.findByRole("region", { name: "Needs you" })
 }
+test("the rail shows when away mode started and switches it off", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  expect(screen.getByText(/Since /i, { selector: "time" })).toHaveAttribute("datetime", "2026-12-19T12:00:00Z")
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "afk.off" }) }))
+  expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+})
+
 const card = (name: string) => screen.getByRole("region", { name })
 
 test("home shows only the cards that have something in them, each with its rows", async () => {

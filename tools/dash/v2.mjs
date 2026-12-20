@@ -2338,6 +2338,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // ---- act ----------------------------------------------------------------
   const NAME = /^[A-Za-z0-9._:-]{1,80}$/;
   const REF = /^[A-Za-z0-9._-]{1,80}\/[A-Za-z0-9._\/-]{1,160}$/;
+  const awayStatus = async () => {
+    try {
+      const state = JSON.parse(await run(CEL(), ['afk', 'status', '--json'], 4000));
+      if (typeof state.on === 'boolean') return { on: state.on && !state.expired, since: state.since || null };
+    } catch { /* unavailable, not off */ }
+    return null;
+  };
   const act = async (req, res, body) => {
     const { action, target } = body || {};
     forgetForWrite();
@@ -2430,6 +2437,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return [200, 'ok'];
     }
     if (action === 'afk.on' || action === 'afk.off') {
+      if (agentMarkOf(process.env)) return [403, 'Only the owner can change away mode.'];
       const argv = ['afk', action === 'afk.on' ? 'on' : 'off'];
       if (action === 'afk.on' && args.until) {
         if (!/^[A-Za-z0-9:+.\- TZ]{1,40}$/.test(String(args.until))) return [400, 'bad until'];
@@ -2539,7 +2547,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'fleet': return feed(key, () => fleet(wss), peek);
       // Not a `feed`: home names its own failed and pending reads, so one gh
       // failure elsewhere must not hold its next answer back as degraded.
-      case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
+      case 'home': {
+        const [v, away] = await Promise.all([slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))), awayStatus()]);
+        return v && { v: { ...v, away }, at: Date.parse(v.at) };
+      }
       // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while the inbox and the checkpoint records are
       // unchanged and its read is current for them (decisionsFresh), and 30 seconds otherwise: the net for what no file shows
       case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: decisionsFresh, kept: DECISIONS_KEPT() }), at: Date.now() };
