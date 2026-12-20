@@ -586,6 +586,8 @@ print("%.3f" % best)' python3 "$CEL_ROOT/tools/checkpoint/gate.py" page "$f")" |
 # review; a refresh that fails after a good read keeps the items, stale with
 # the time of that read, until the stale limit makes it unavailable.
 test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
+  # This test checks the completed read, not the fast path's loading state.
+  export CEL_DASH_SNAPSHOT_FAST_MS=20000
   export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=3000 CEL_DASH_REREAD_FLOOR_MS=1  # a change is read again at once (the floor only spaces re-reads of a busy source)
   _da_boot
   local out good i
@@ -624,7 +626,11 @@ SH
   for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.products[0].state')" = unavailable ] && break; done
   assert_eq "$(j -c '[.unavailable, .items, [.products[] | .state]]')" '[["backlog:alpha"],[],["unavailable","unavailable"]]'
   rm "$T/bin/backlog-fails"; sleep 0.4
-  ask; ask
+  # With an expired good result the feed refreshes in the background.
+  # Two quick asks can both see the old failure. Change a watched input so
+  # this request waits for the recovered read, however slow the fake cel is.
+  printf '\n' >> "$T/alpha/workspace.yaml"
+  ask
   assert_eq "$(j -c '[.products[] | .state]')" '["read","read"]'
   printf '{"widget#7":' > "$T/alpha/.cel/solo-reviews.json"
   ask

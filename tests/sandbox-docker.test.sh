@@ -129,6 +129,39 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
   )
 }
 
+_dk_wait_start() { # <pid> <file> <ready pattern>
+  # The suite's per-test timeout bounds a live service that never starts.
+  # An early exit, unlike a slow start, is a failure right here.
+  while kill -0 "$1" 2>/dev/null; do
+    if [ -s "$2" ] && grep -Eq "$3" "$2"; then return 0; fi
+    sleep 0.1
+  done
+  echo "${2##*/}: process exited before it was ready" >&2
+  return 1
+}
+
+# Drive the startup clock without Docker. The old loop fell through after
+# fifty polls, so the next service started before its dependency was ready.
+test_sandbox_docker_waits_for_a_slow_proxy_and_gateway() {
+  local dir polls=0 file ready pattern pid
+  dir="$(mktemp -d)"
+  sleep() {
+    polls=$((polls + 1))
+    if [ "$polls" = 51 ]; then printf '%s\n' "$ready" > "$file"; fi
+  }
+  for ready in 'proxy listening' 4321; do
+    file="$dir/start"; : > "$file"; polls=0
+    if [ "$ready" = 4321 ]; then pattern='^[0-9]+$'; else pattern=listening; fi
+    _dk_wait_start "$BASHPID" "$file" "$pattern" || return 1
+    assert_eq "$(cat "$file")" "$ready" || return 1
+  done
+  # A stale ready line must not let a dead process through.
+  true & pid=$!
+  wait "$pid"
+  if _dk_wait_start "$pid" "$file" "$pattern" 2>/dev/null; then return 1; fi
+  rm -rf "$dir"
+}
+
 test_sandbox_docker_agent_mail_terminal_the_proxy_and_an_open_network() {
   if ! docker info >/dev/null 2>&1; then
     echo "skipped: Docker is not usable here (docker info failed)"
@@ -171,12 +204,12 @@ open(sys.argv[1], "w").write(str(s.server_address[1]))
 s.serve_forever()
 PY
     gw=$!
-    for i in $(seq 1 50); do [ -s "$T/gport" ] && break; sleep 0.1; done
+    _dk_wait_start "$gw" "$T/gport" '^[0-9]+$' || exit 1
     port_reserve pport || exit 1
     CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$(cat "$T/gport")" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
       "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
     proxy=$!
-    for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+    _dk_wait_start "$proxy" "$T/proxy.log" listening || { tail -5 "$T/proxy.log"; exit 1; }
     CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
       "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
     life=$!
