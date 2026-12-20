@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { useLive } from "./live"
+import type { Open } from "./attach"
 
 // What the server spliced into the page: the control token, the build line,
 // the update note. A placeholder left in a dev build reads as nothing.
@@ -63,7 +64,7 @@ export interface Agent {
   name: string
   ws: string
   product: string | null
-  role: "product agent" | "workspace agent" | "lane" | "reviewer" | "QA"
+  role: "product agent" | "workspace agent" | "lane" | "reviewer" | "QA" | "lead" | "core" | "team member"
   lane?: string
   status: string
   runtime: string | null
@@ -77,6 +78,19 @@ export interface Agent {
   focus?: string
   title?: string
   error?: AgentError | null
+  // what cel says the agent is and where it runs: its class, its host (the box or its sandbox), its
+  // Rex window or Herdr pane, its memory, its gateway pool and whether that pool is applied yet
+  class?: string | null
+  host?: "box" | "sandbox"
+  sandbox?: string
+  pane?: string | null
+  rex_window?: string
+  memory_mb?: number | null
+  pool?: string | null
+  pool_applied?: boolean
+  // a Rex agent: its Rex session, and the command the owner runs to open its terminal (the run page's Attach)
+  rex_session?: string
+  open?: Open | null
 }
 
 export interface Product {

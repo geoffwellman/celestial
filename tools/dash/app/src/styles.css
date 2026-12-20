@@ -1264,6 +1264,112 @@ td.meta {
   padding: var(--ui-spacing) calc(var(--ui-spacing) * 5.5);
 }
 
+
+/* THE AGENTS SCREEN: the list and detail as the Backlog's; the product chips above the list; a state tag's colour is its state */
+.agents .ld {
+  grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr);
+  gap: 0;
+}
+
+.agents .ld-list {
+  border: 0;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.agents .ld-row {
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 3.5);
+}
+
+.agents .ld-detail {
+  padding: var(--ui-spacing) calc(var(--ui-spacing) * 5.5);
+}
+
+.ag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+/* a chip is a toggle with its edge at 3:1 against the page; pressed, its fill is the accent with text that reads on it */
+.ag-chips button {
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--ui-muted-foreground);
+  border-radius: 999px;
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.ag-chips button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ui-background);
+}
+
+.ag-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ag-title {
+  font-size: 1.125rem;
+  font-weight: 650;
+  margin: 2px 0 12px;
+}
+
+.ag-facts {
+  margin-bottom: 12px;
+}
+
+.ag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.ag-message {
+  display: grid;
+  gap: 8px;
+  max-width: 40rem;
+  margin-bottom: 8px;
+}
+
+.ag-note:empty {
+  display: none;
+}
+
+.ag-recent-h {
+  font-size: 0.9375rem;
+  margin: 18px 0 6px;
+}
+
+.ag-recent {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 1.1rem;
+  font-size: 0.8125rem;
+}
+
+.agents .tag[data-state="ok"] {
+  color: var(--ok);
+}
+
+.agents .tag[data-state="warn"] {
+  color: var(--warn);
+}
+
+.agents .tag[data-state="bad"] {
+  color: var(--bad);
+}
 .backlog .bl-title-h {
   font-size: 1.125rem;
   font-weight: 650;

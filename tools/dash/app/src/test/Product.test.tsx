@@ -151,9 +151,9 @@ test("the Agents tab lists this product's agents only", async () => {
   const user = userEvent.setup()
   await openProduct("alpha/widget")
   await user.click(screen.getByRole("tab", { name: "Agents" }))
-  const table = await screen.findByRole("table", { name: "Agents" })
-  expect(within(table).getByRole("rowheader", { name: "widget-orch" })).toBeInTheDocument()
-  expect(within(table).queryByRole("rowheader", { name: /gadget/ })).toBeNull()
+  const list = await screen.findByRole("listbox", { name: "Agents for widget" })
+  expect(within(list).getByRole("option", { name: /^widget-orch/ })).toBeInTheDocument()
+  expect(within(list).queryByRole("option", { name: /gadget/ })).toBeNull()
 })
 
 test("an agent roster still reading is never shown as no agents: the tab and the Overview say it is reading", async () => {
@@ -208,11 +208,15 @@ test("a lane whose turn ended on an error shows the error and when, on the Agent
   }
   await openProduct("alpha/widget")
   await user.click(screen.getByRole("tab", { name: "Agents" }))
-  const table = await screen.findByRole("table", { name: "Agents" })
-  const row = within(table).getByRole("rowheader", { name: "widget-docs" }).closest("tr")!
-  expect(row).toHaveTextContent("error since")
-  expect(row).toHaveTextContent("Connection error.")
+  const list = await screen.findByRole("listbox", { name: "Agents for widget" })
+  const row = within(list).getByRole("option", { name: /^widget-docs/ })
+  expect(row).toHaveTextContent("error")
   expect(row).not.toHaveTextContent("working")
+  await user.click(row)
+  const detail = screen.getByRole("region", { name: "widget-docs, detail" })
+  expect(detail).toHaveTextContent("error since")
+  expect(detail).toHaveTextContent("Connection error.")
+  expect(detail).not.toHaveTextContent("working")
   await user.click(screen.getByRole("tab", { name: "Settings" }))
   expect(await screen.findByText(/widget-docs \(error since .*: Connection error\.\)/)).toBeInTheDocument()
 })

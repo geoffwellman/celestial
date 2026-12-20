@@ -237,7 +237,7 @@ stderr (the table is `lib/renames.sh`):
 | `cel inbox send · read · count · watch · wait` | agent messages that never type into a pane; `--all-workspaces` for core |
 | `cel inbox open [--ranked] · resolve · whoami · prune · migrate` | decisions stay open until resolved; reading one does not answer it |
 | `cel decide ask · list · answer · drop · withdraw · confirm` | the owner's one queue of decisions, every workspace; `ask --pr <repo>#<n>` holds that PR's nudges; mirrored into Focus Flow by the [decide bridge](docs/background-services.md#the-decide-bridge) when configured |
-| `cel agent list --orchestrators · tail · send · receipt` | see an orchestrator's conversation (from its session file) and mail it as owner, with a receipt |
+| `cel agent list --orchestrators · --all · tail · send · receipt` | see an agent's conversation (from its session file; `--all` lists every agent that has one) and mail an orchestrator as owner, with a receipt; `cel agent list --json --resources` adds each agent's model, memory, start and gateway pool |
 | `cel afk on · off · status · log · resolve-thread · rebase-retry` | away from keyboard: the factory may land approved, green, gate-verified PRs and rebase ones pushed behind - nothing else |
 | **PRs** | |
 | `cel pr review · land <repo>#<n>` | record a reviewer's verdict bound to the head (`--focus f` for an extra reviewer; `--qa f --evidence file...` for a QA agent, which may also say `blocked`) / merge a PR approved by every required reviewer and QA agent, green |

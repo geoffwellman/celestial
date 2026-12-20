@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { sendControl } from "./api"
 import { useLive } from "./live"
 import type { RunsOn } from "./pipelines"
+import type { Open } from "./attach"
 
 // The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
 // run list --latest --json` and which products have a pipeline file), GET
@@ -178,7 +179,7 @@ export interface Pane {
   text?: string
   earlier?: number
   note?: string
-  open?: { app: string; command: string; target?: string } | null
+  open?: Open | null
 }
 
 export interface SharedJob {

@@ -306,6 +306,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // One cache for all roster consumers. A second stale-while-revalidate layer
   // here could keep the pre-change list after the server's read had finished.
   const agents = () => agentsCold().catch(() => cache.agents?.v || []);
+  // What each agent costs and bills (memory, start, gateway pool): `cel agent list --json --resources`, seconds slower than
+  // the roster, so it is read behind a 30 s cache and the page takes what is warm now, never waiting on it. A read that
+  // failed is not made again until its hold has passed, even before one has answered: every home ask would start one.
+  const resourcesCold = async () => {
+    try { const j = JSON.parse((await run(CEL(), ['agent', 'list', '--json', '--resources'], 30000)) || ''); return Array.isArray(j?.result?.agents) ? j.result.agents : null; } catch { return null; }
+  };
+  const resources = () => {
+    const f = flights['agent:resources'];
+    if (!f || f.v !== undefined || Date.now() >= f.hold) slow('agent:resources', 30000, resourcesCold);
+    return flights['agent:resources']?.v || [];
+  };
   // A write acts on what is true NOW, never on a warm answer: an act forgets
   // the reads it checks against (the roster, the workspaces and the drive list), so they are
   // read fresh; a restart forgets the roster again once it has run.
@@ -614,6 +625,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const laneBase = (w, product) => join(w.path, '.cel', 'solo', product, 'lane-');
   // A turn's error time, as the feed's other times: ISO, from unix seconds.
   const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
+  // The standing agents identity does not place (the Agents screen lists them too): the box's core, each
+  // workspace's lead, and a team member - the three cel names by role or folder (lib/budget.sh's members).
+  const isStanding = (a) => a.role === 'core' || a.role === 'lead' || (a.cwd || '').includes('/.cel/teams/');
+  // A lead's product: its receipt may name none, but cel stands it in <ws>/.cel/products/<product>/lead
+  // (lib/workspace.sh ws_lead_dir), which does. Only a product of the workspace it stands in counts.
+  const leadProductOf = (a, w) => {
+    if (!w || a.role !== 'lead' || !under(a.workspace || a.cwd, w.path)) return null;
+    const m = /\/\.cel\/products\/([^/]+)\/lead\/?$/.exec(a.cwd || '');
+    const p = a.product || (m && m[1]);
+    return p && (w.products || []).some((x) => x.name === p) ? p : null;
+  };
   const soloProducts = (w) => w.products.filter((p) => p.mode === 'solo').map((p) => p.name);
   const identities = async (wss) => {
     const ag = await agents();
@@ -889,6 +911,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const agentsOut = [];
+    // every agent on the box, not only those identity places in a workspace: the core, the leads and team
+    // members as cel names them, each in its workspace (or the box, for core); the box-wide view takes them all
+    const roster = (await agents()) || [];
+    const allWs = await workspaces();
+    const placed = new Set([...f.orchestrators, ...f.reviewers].map((a) => a.name));
+    for (const a of roster) {
+      if (placed.has(a.name) || !isStanding(a)) continue;
+      const w0 = a.role === 'core' ? null : allWs.find((w) => under(a.workspace || a.cwd, w.path)) || null;
+      const home0 = w0 ? w0.name : 'box';
+      if (!(wss.length === allWs.length || wss.some((w) => w.name === home0))) continue;
+      placed.add(a.name);
+      agentsOut.push({ name: a.name, ws: home0, product: leadProductOf(a, w0) || a.product || null,
+        role: a.role === 'core' ? 'core' : a.role === 'lead' ? 'lead' : 'team member',
+        status: a.status || 'unknown', runtime: a.runtime || null, backend: a.backend || null,
+        model: null, since: null, unread: 0, ...(a.error ? { error: { message: a.error.message, since: isoSecs(a.error.since) } } : {}) });
+    }
     const products = [];
     for (const ws of wss) {
       const dw = docWs(ws.name);
@@ -931,6 +969,32 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
             changes: prs.filter((x) => x.review === 'CHANGES_REQUESTED').length, draft: prs.filter((x) => x.draft).length,
             conflicting: prs.filter((x) => x.mergeable === 'CONFLICTING').length } });
       }
+    }
+    // what cel says each agent runs in and bills: its host (its sandbox, or the box), its Rex window, its memory, its
+    // gateway pool, and when its process began (where no earlier read said when it was started). The memory, pool and
+    // start come from the resources read, which is cached: a first answer may not have them yet, and says "not reported"
+    const celOf = new Map(roster.map((a) => [a.name, a]));
+    const res = new Map(resources().map((r) => [r.name, r]));
+    for (const a of agentsOut) {
+      const c = celOf.get(a.name);
+      if (!c) continue;
+      a.class = c.klass;
+      a.host = c.sandbox ? 'sandbox' : 'box';
+      if (c.sandbox) a.sandbox = c.sandbox;
+      if (c.rexWindow) a.rex_window = c.rexWindow;
+      // a Herdr pane is what the page can focus (/api/focus); a Rex agent's terminal is opened by the owner himself,
+      // with the command the run page gives (openOf), in the Rex session its receipt names
+      a.pane = c.backend === 'herdr' ? c.pane : null;
+      if (c.backend === 'rex') {
+        a.open = openOf(c);
+        if (a.open) a.rex_session = REX_PANE.exec(c.pane)[1];
+      }
+      const r = res.get(a.name);
+      a.memory_mb = r && typeof r.memory_mb === 'number' ? r.memory_mb : null;
+      if (!a.model && r && typeof r.model === 'string') a.model = r.model;
+      a.pool = r && typeof r.pool === 'string' ? r.pool : null;
+      a.pool_applied = !!(r && r.pool_applied === true);
+      if (!a.since && r && typeof r.started === 'number') a.since = isoSecs(r.started);
     }
     // a routine notice (P3's noise class, `routine: true`) never counts as needing you
     const open_ = (needs || []).filter((d) => d && !d.routine && (all || wss.some((w) => w.name === d.workspace)));
@@ -1532,17 +1596,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // (tools/drive/transcript.mjs), and sent as text, never markup.
   const PANE_LINES = 200;
   let redactor = null;
+  // How the owner opens an agent's terminal himself, where his client is attached: the command, its app and the
+  // terminal it names (the run page's and the Agents screen's Attach). The dashboard never runs it.
+  const REX_PANE = /^rex\/([^/\s]+)\/([^/\s]+)$/;
+  const openOf = (row) => {
+    const m = REX_PANE.exec(String(row.pane || ''));
+    if (row.backend === 'rex' && m) return { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}`, target: row.pane };
+    if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) return { app: 'Herdr', command: `herdr pane focus ${row.pane}`, target: row.pane };
+    return null;
+  };
   const paneText = async (row) => {
-    const m = /^rex\/([^/\s]+)\/([^/\s]+)$/.exec(String(row.pane || ''));
+    const m = REX_PANE.exec(String(row.pane || ''));
+    const open = openOf(row);
     let out = null;
-    let open = null;
-    if (row.backend === 'rex' && m) {
-      out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
-      open = { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}`, target: row.pane };
-    } else if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) {
-      out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
-      open = { app: 'Herdr', command: `herdr pane focus ${row.pane}`, target: row.pane };
-    } else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
+    if (open && open.app === 'Rex') out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
+    else if (open) out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
+    else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
     if (out === null) return { open, note: `${row.name}'s terminal did not answer just now.` };
     try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { open, note: `${row.name}'s terminal is not shown: its redaction could not be loaded.` }; }
     const lines = out.replace(/\n+$/, '').split('\n');
@@ -2297,6 +2366,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // bytes written since the last one; a large session is never reparsed. A
   // room nobody has looked at for ten minutes is forgotten, so this costs
   // nothing while nobody watches.
+  // every agent with a conversation (lead, lane, core, reviewer): the room reads any of them, not only an orchestrator
+  const driveAgents = () => slow('drive:agents', 4000, async () => {
+    const out = await run(CEL(), ['agent', 'list', '--all', '--json'], 30000);
+    if (out === null) return null;
+    try { const j = JSON.parse(out); return Array.isArray(j) ? j : null; } catch { return null; }
+  });
   const driveList = () => slow('drive:list', 4000, async () => {
     const out = await run(CEL(), ['agent', 'list', '--orchestrators', '--json'], 20000);
     if (out === null) return null;
@@ -2333,12 +2408,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const now = Date.now();
     roomSweep(now);
     if (!sweeping) { sweeping = true; setInterval(() => roomSweep(Date.now()), 60000).unref(); }
-    const o = ((await driveList()) || []).find((x) => x.name === name);
+    const o = ((await driveAgents()) || []).find((x) => x.name === name);
     if (!o) return null;
     if (!core) core = await import('../drive/transcript.mjs');
     let r = rooms.get(name);
     let reset = false;
-    if (!o.session) return { orch: name, status: o.status, runtime: o.runtime, workspace: o.workspace, model: null, events: [], last: null, reset: true };
+    // no session file: an orchestrator keeps the room's reset shape, which the classic page reads its status from; any
+    // other agent has no conversation for cel to read, so it answers no room (the page says so, not that it is quiet)
+    if (!o.session) {
+      const orchs = (await driveList()) || [];
+      if (!orchs.some((x) => x.name === name)) return null;
+      return { orch: name, status: o.status, runtime: o.runtime, workspace: o.workspace, model: null, events: [], last: null, reset: true };
+    }
     if (!r || r.session !== o.session) { r = roomOpen(o); rooms.set(name, r); reset = true; }
     else {
       const lines = r.tailer.poll();
@@ -2382,6 +2463,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   const act = async (req, res, body) => {
     const { action, target } = body || {};
+    // the owner's writes only: a dashboard an agent started refuses every act, as the backlog's and Land all's do
+    const mark = agentMarkOf(process.env);
+    if (mark) return [403, `this dashboard is an agent's (${mark}): its writes are the owner's, nothing changed`];
     forgetForWrite();
     const args = (body && typeof body.args === 'object' && body.args) || {};
     // mail to a live orchestrator through `cel agent send` - kind
@@ -2437,8 +2521,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (action === 'message') {
       const text = String(args.text || '').trim();
       if (!NAME.test(String(target || '')) || !text || text.length > 4000) return [400, 'message needs a target and text'];
-      const known = new Set(['root', ...ws.mains.keys(),
-        ...(await laneDirs(ws)).map((l) => l.name), ...(await identities([ws])).reviewers.map((r) => r.name)]);
+      const known = new Set(['root', ...ws.mains.keys(), ...(await laneDirs(ws)).map((l) => l.name),
+        ...(await identities([ws])).reviewers.map((r) => r.name), ...((await agents()) || []).filter(isStanding).map((a) => a.name)]);
       if (!known.has(String(target))) return [400, 'unknown recipient'];
       // urgent goes as an escalation so it notifies; an ask is labelled so
       // the recipient knows a reply is wanted
@@ -2457,6 +2541,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!NAME.test(name)) return [400, 'restart needs a target'];
       const main = ws.mains.get(name);
       const lane = main ? null : (await laneDirs(ws)).find((l) => l.name === name);
+      const standing = main || lane ? null : ((await agents()) || []).filter(isStanding).find((a) => a.name === name) || null;
       let argv;
       if (main) {
         argv = ['agent', 'start', 'orchestrator', '--workspace', wsName];
@@ -2464,7 +2549,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         else if (main.repo) argv.push('--repo', main.repo);
         argv.push('--restart');
       } else if (lane) argv = ['agent', 'start', 'solo', '--workspace', wsName, '--product', lane.product, '--lane', lane.lane, '--restart'];
-      else return [400, 'not a main agent or solo lane of this workspace'];
+      else if (standing && standing.role === 'core') argv = ['agent', 'restart', 'core'];
+      else if (standing && standing.role === 'lead' && leadProductOf(standing, ws)) argv = ['agent', 'restart', 'lead', '--product', leadProductOf(standing, ws), '--workspace', wsName];
+      else return [400, 'not a main agent, solo lane, lead or core of this workspace'];
       const ok = await run(CEL(), argv, 120000) !== null;
       forgetAgents();
       if (!ok) return [502, 'restart failed'];
@@ -2484,6 +2571,23 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (await cel(argv) === null) return [502, 'Could not stop this server.'];
       logAct(wsName, `dashboard: stopped ${target}`);
       return [200, 'Stopped'];
+    }
+    // a reviewer's stop is cel's own retirement of that PR's reviewer: cel stops no other agent by name
+    // (an orchestrator, lane, lead or core stops with its workspace, cel ws down), so the page offers no Stop for them
+    if (action === 'agent.stop') {
+      const name = String(target || '');
+      if (!NAME.test(name)) return [400, 'stop needs a target'];
+      const r = (await identities([ws])).reviewers.find((x) => x.name === name);
+      if (!r) return [400, 'cel stops only a PR reviewer of this workspace'];
+      const argv = ['agent', 'stop', 'reviewer', `${r.repo}#${r.pr}`];
+      if (r.kind === 'qa') argv.push('--qa', r.focus);
+      else if (r.focus) argv.push('--focus', r.focus);
+      argv.push('--workspace', wsName);
+      const sent = await celIn(ws, argv, 120000);
+      forgetAgents();
+      if (sent.code !== 0) return [502, (sent.err || sent.out).trim() || 'cel did not stop the reviewer'];
+      logAct(wsName, `dashboard: stopped reviewer ${name}`);
+      return [200, sent.out.trim() || 'ok'];
     }
     if (action === 'afk.on' || action === 'afk.off') {
       if (agentMarkOf(process.env)) return [403, 'Only the owner can change away mode.'];

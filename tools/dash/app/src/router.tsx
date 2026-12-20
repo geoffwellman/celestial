@@ -11,6 +11,7 @@ export const SCREENS = [
   { path: "/accounts", label: "Accounts" },
   { path: "/hosts", label: "Hosts & spend" },
   { path: "/skills", label: "Skills" },
+  { path: "/agents", label: "Agents" },
   { path: "/settings", label: "Settings" },
   { path: "/subagents", label: "Subagent models" },
   { path: "/talk", label: "Talk" },

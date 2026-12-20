@@ -32,7 +32,8 @@ cel agent - see and talk to orchestrators without touching their panes
   cel agent list --orchestrators [--json]                 orchestrators, Herdr or Rex: name,
                                           status, runtime, workspace, product,
                                           session file (--json: and backend)
-  cel agent tail <orch> [--json] [--follow] [--since <entry-id>]
+  cel agent list --all [--json]                           every agent with a conversation (lead, lane, core, reviewer)
+  cel agent tail <agent> [--json] [--follow] [--since <entry-id>]
                                           the conversation, normalised and
                                           redacted; --follow survives a restart
   cel agent send <orch> <message> [--workspace w] [--json]

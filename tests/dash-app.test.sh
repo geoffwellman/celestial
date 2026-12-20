@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_and_old_bookmarks_redirect() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /inbox '/inbox?ws=alpha' /decisions '/decisions?ws=alpha' /backlog /pulls '/pulls?ws=alpha' '/pr?pr=alpha%2Fwidget%238' /risk /accounts /skills /settings /talk '/product?product=alpha%2Fwidget' /product/alpha/widget /product/widget; do
+  for p in / '/?ws=alpha' /pipelines /runs /inbox '/inbox?ws=alpha' /decisions '/decisions?ws=alpha' /backlog /pulls '/pulls?ws=alpha' '/pr?pr=alpha%2Fwidget%238' /risk /accounts /skills /settings /agents /talk '/product?product=alpha%2Fwidget' /product/alpha/widget /product/widget; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -98,6 +98,26 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
         | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
       [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
       assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s unseen: $(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s) | .unseen' "$T/c.json")"; _da_down; return 1; }
+      [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
+# The Agents screen and one agent's detail, and the product's Agents tab, in light and dark: the same measure as the
+# full pass, on its own so its views stay inside the suite's wall limit.
+test_dash_app_agents_screens_pass_contrast_in_light_and_dark() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=agents,agents-detail,product-agents CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/g.json"
+  assert_eq "$(jq -c .errors "$T/g.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in agents agents-detail product-agents; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/g.json")"
+      [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
+      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s: $(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s) | .fails' "$T/g.json")"; _da_down; return 1; }
       [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
     done
   done
@@ -251,7 +271,12 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   _da_boot
   local out
   out="$(CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-browser.mjs" \
-    "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" "$T/shots")"
+    "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" "$T/shots")" || true
+  if [ -z "$out" ] || printf '%s' "$out" | jq -e .error >/dev/null 2>&1; then
+    echo "the browser walk did not finish: $(printf '%s' "${out:-no output}" | head -c 800)" >&2
+    _da_down
+    return 1
+  fi
   if printf '%s' "$out" | jq -e .skip >/dev/null 2>&1; then
     echo "SKIP: $(printf '%s' "$out" | jq -r .skip) - set CEL_TEST_CHROME" >&2
     _da_down
@@ -371,6 +396,21 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .pipelines.at)" "/product?product=alpha%2Fwidget&tab=pipeline"
   assert_eq "$(j .pipelines.tab)" "Pipeline"
   assert_eq "$(j .bookmark)" "true"
+  # the Agents screen: every agent on the box is a row (the workspaces' and the box's core), the first one's detail beside it
+  # with its facts, J moves to the next row's detail, a product chip narrows the list, and the rows draw within the
+  # one-second budget of the page's request
+  assert_eq "$(j .agents.loaded)" "true"
+  assert_eq "$(j -c .agents.names)" '["widget-orch","widget-lead","widget-docs","widget-pr-8-review","core"]'
+  assert_eq "$(j .agents.detail)" "widget-orch"
+  assert_eq "$(j -c .agents.facts)" '["State","Doing","Runs on","Bills","Memory","Running","Cost"]'
+  assert_eq "$(j .agents.afterJ)" "widget-lead"
+  # from the keyboard: Enter goes into the detail, Tab reaches Message, Enter opens its box, Escape is back on the row
+  assert_eq "$(j .agents.enterDetail)" "true"
+  assert_eq "$(j -r '.agents.tabs[-1]')" "button Message"
+  assert_eq "$(j .agents.messageBox)" "true"
+  assert_eq "$(j -r .agents.afterEscape)" "option widget-lead true"
+  assert_eq "$(j -c .agents.narrowed)" '["widget-orch","widget-lead","widget-docs","widget-pr-8-review"]'
+  assert_eq "$(j '.agents.opensMs < 1000')" "true"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   _da_down
 }

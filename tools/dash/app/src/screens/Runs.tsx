@@ -3,7 +3,7 @@ import { PageHelp } from "../pageHelp"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
-import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover"
+import { Attach } from "../attach"
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable"
 import { Separator } from "@ui-sdk/react/separator"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
@@ -436,23 +436,7 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
         </b>
         <span className="badge">{s.kind === "decision" ? "steward" : whereOf(s)}</span>
         <span className="spacer" />
-        {p?.open && (
-          <Popover>
-            <PopoverTrigger>Attach</PopoverTrigger>
-            <PopoverContent className="run-open" keepMounted>
-              <PopoverTitle>Attach to {p.agent}</PopoverTitle>
-              <PopoverDescription>
-                Run this where your {p.open.app} client is attached: on your Mac, or over ssh to the box. The dashboard never opens or types into a
-                terminal.
-              </PopoverDescription>
-              <p className="meta">
-                {p.agent} is at step {s.id}, in {p.open.app} at {p.open.target ?? "its window"}.
-              </p>
-              <code>{p.open.command}</code>
-              <CopyCommand command={p.open.command} />
-            </PopoverContent>
-          </Popover>
-        )}
+        {p?.open && <Attach agent={p.agent} open={p.open} where={`${p.agent} is at step ${s.id}, in ${p.open.app} at ${p.open.target ?? "its window"}.`} />}
       </div>
       {s.state === "failed" && (s.kind === "script" ? <p className="meta">Its output in its last round: the last lines it wrote, stdout then stderr, redacted.</p> : <p className="meta">An agent step keeps no output file: its terminal below is all there is of what it wrote.</p>)}
       <div className="term" role="log" aria-label="Agent terminal" aria-live="off" tabIndex={0}>
@@ -465,30 +449,6 @@ function Terminal({ r, run, s }: { r: RunRef; run: Run; s: Step }) {
         <p className="run-nobox meta">{s.kind === "agent" && s.agent ? `${s.agent} has no box: ${s.id} is not running.` : "No agent to write to for this step."}</p>
       )}
     </div>
-  )
-}
-
-// The command as it stands, on the clipboard in one click: never retyped.
-function CopyCommand({ command }: { command: string }) {
-  const [said, setSaid] = useState("")
-  return (
-    <p>
-      <Button
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(command)
-            setSaid("Copied.")
-          } catch {
-            setSaid("Could not copy here: select the command and copy it.")
-          }
-        }}
-      >
-        Copy command
-      </Button>{" "}
-      <span role="status" className="meta">
-        {said}
-      </span>
-    </p>
   )
 }
 

@@ -256,6 +256,16 @@ test_drive_send_refuses_an_unknown_orchestrator() {
   rm -rf "$T"
 }
 
+# A tail of an agent the inventory does not hold says so, and names the command that lists every agent.
+test_drive_tail_names_a_missing_agent_as_cel_agent_list_all() {
+  command -v node >/dev/null || return 0
+  _drive_fixture
+  local out
+  out="$(_cel agent tail nobody-lead 2>&1)" && { echo "tail found a stranger"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no agent named 'nobody-lead' (cel agent list --all)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A Rex orchestrator is a room like a Herdr one: listed from the one inventory
 # (`cel agent list --json`), its conversation read from the session its receipt
 # records, and owner mail to it accepted - never a keystroke into either.
@@ -332,5 +342,37 @@ test_drive_follow_stop_leaves_no_process_of_the_fixture() {
   _drive_follow_stop "$pid"
   local left; left="$(_drive_fixture_procs | tr '\n' ' ')"
   [ -z "$left" ] || { kill -9 $left 2>/dev/null; echo "left running: $left"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# `cel agent tail` reads any agent that has a conversation - a lead, a lane, core or a reviewer - not only an
+# orchestrator. The orchestrator list (`cel agent list --orchestrators`) stays what it was.
+test_drive_tail_reads_a_lane_not_only_an_orchestrator() {
+  command -v node >/dev/null || return 0
+  _drive_fixture
+  cp "$FX/omp.jsonl" "$T/lane.jsonl"
+  jq --arg s "$T/lane.jsonl" '.result.agents += [{"agent":"omp","agent_session":{"kind":"path","value":$s},"agent_status":"working","cwd":"/tmp","name":"widget-lane","pane_id":"w1:p3"}]' \
+    "$T/agents.json" > "$T/agents.new" && mv "$T/agents.new" "$T/agents.json"
+  local out
+  out="$(_cel agent tail widget-lane --json)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -sr 'map(.kind)|join(",")' <<<"$out")" "user,thinking,assistant,tool,compaction,system,assistant" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'length' <<<"$(_cel agent list --orchestrators --json)")" "1" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# `cel agent list --all --json` is every agent with a conversation (what the room reads), not only the orchestrators:
+# a lead, a lane and a reviewer are on it beside the orchestrator.
+test_drive_list_all_includes_a_lead_a_lane_and_a_reviewer() {
+  command -v node >/dev/null || return 0
+  _drive_fixture
+  cp "$FX/omp.jsonl" "$T/lane.jsonl"
+  jq --arg s "$T/lane.jsonl" '.result.agents += [
+      {"agent":"omp","agent_session":{"kind":"path","value":$s},"agent_status":"working","cwd":"/tmp","name":"widget-lane","pane_id":"w1:p3"},
+      {"agent":"omp","agent_session":{"kind":"path","value":$s},"agent_status":"idle","cwd":"/tmp","name":"widget-lead","pane_id":"w1:p4"},
+      {"agent":"pi","agent_session":{"kind":"path","value":$s},"agent_status":"idle","cwd":"/tmp","name":"widget-pr-7-review","pane_id":"w1:p5"}]' \
+    "$T/agents.json" > "$T/agents.new" && mv "$T/agents.new" "$T/agents.json"
+  local out
+  out="$(_cel agent list --all --json)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.[].name] | sort | join(" ")' <<<"$out")" "WG-7-worker widget-lane widget-lead widget-orch widget-pr-7-review" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

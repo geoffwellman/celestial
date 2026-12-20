@@ -30,8 +30,8 @@ EOF
   cat >"$T/bin/cel" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/cel.log"
-# a launch is only recorded, argument by argument: a test never starts a pane
-if [ "\$1 \$2" = "agent start" ]; then printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0; fi
+# a launch, a restart or a stop is only recorded, argument by argument: a test never starts or stops a pane
+case "\$1 \$2" in "agent start"|"agent restart"|"agent stop") printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0;; esac
 if [ "\$1" = serve ]; then
   case "\$2 \$3" in
     "stop shop-server") exit 0;;
@@ -645,6 +645,77 @@ test_v2_home_joins_products_agents_prs_needs_and_usage() {
   assert_eq "$(printf '%s' "$h" | jq -c '[.workspaces, (.products | length), (.prs | length)]')" '[["bundle"],0,0]'
   _v2_down
 }
+# The Agents screen's roster is every agent on the box, not only identity's placed ones: a workspace's lead is placed in
+# its workspace, core is the box's own, and the box-wide view takes them both; a workspace's view takes only its own. Each
+# placed agent says what cel says it runs in and bills (host, memory, pool). A row with no role is still no agent of the box.
+test_v2_home_roster_places_leads_and_core_with_their_host_memory_and_pool() {
+  _v2_boot
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"widget-lead\",\"role\":\"lead\",\"product\":\"widget\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/alpha/.cel/leads/widget\",\"pane_id\":\"w0:p3\"},{\"name\":\"core\",\"role\":\"core\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"$T/core\",\"pane_id\":\"w0:p4\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  local h
+  h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | {name, ws, product, role, host}] | sort_by(.name)')" \
+    '[{"name":"core","ws":"box","product":null,"role":"core","host":"box"},{"name":"widget-lead","ws":"alpha","product":"widget","role":"lead","host":"box"},{"name":"widget-orch","ws":"alpha","product":"widget","role":"product agent","host":"box"}]' || { _v2_down; return 1; }
+  # the test's folders hold no process, so its memory is not reported (null), never zero; the warm resources read
+  # is what the page shows once cel has answered, and no answer reads as not reported
+  assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | select(.name == "widget-lead") | .memory_mb, .pool_applied]')" '[null,false]' || { _v2_down; return 1; }
+  h="$(_v2_home 'ws=alpha')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '[.agents[].name] | sort')" '["widget-lead","widget-orch"]' || { _v2_down; return 1; }
+  _v2_down
+}
+# The leads and core beside the solo fixture's agents: the standing agents the Agents screen restarts by cel's own verbs.
+# A lead's receipt names no product: it stands in <ws>/.cel/products/<product>/lead, which does.
+_v2_standing_fixture() {
+  jq --arg b "$T/bundle" --arg a "$T/alpha" '.result.agents += [
+    {name: "thor-games-lead", role: "lead", agent: "omp", agent_status: "idle", cwd: ($b + "/.cel/products/Thor Games/lead"), pane_id: "w2:p8"},
+    {name: "widget-lead", role: "lead", agent: "omp", agent_status: "idle", cwd: ($a + "/.cel/products/widget/lead"), pane_id: "w2:p10"},
+    {name: "core", role: "core", agent: "pi", agent_status: "idle", cwd: "/core-home", pane_id: "w2:p9"}]' "$T/agents.json" > "$T/agents.json.n" && mv "$T/agents.json.n" "$T/agents.json"
+  # herdr says who it was asked to focus
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\ncat %q\n' "$T/herdr.argv" "$T/agents.json" > "$T/bin/herdr"
+}
+# Each act from the Agents screen is one cel verb: a lead restarts by `cel agent restart lead` for its product, core by
+# `cel agent restart core`, and a PR's reviewer stops by `cel agent stop reviewer`; nothing else stops by name.
+test_v2_agents_restart_and_stop_go_through_cels_own_verbs() {
+  _v2_boot; _v2_solo_fixture; _v2_standing_fixture
+  # the lead is its product's, from its folder
+  assert_eq "$(_v2_home 'ws=bundle' | jq -r '.agents[] | select(.name == "thor-games-lead") | "\(.ws) \(.product) \(.role)"')" "bundle Thor Games lead" || { _v2_down; return 1; }
+  # another workspace's lead is not this workspace's to restart
+  assert_eq "$(_v2_act '{"action":"orch.restart","target":"widget-lead","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "400" || { _v2_down; return 1; }
+  assert_eq "$(_v2_act '{"action":"orch.restart","target":"thor-games-lead","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "200" || { _v2_down; return 1; }
+  assert_eq "$(_v2_act '{"action":"orch.restart","target":"core","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "200" || { _v2_down; return 1; }
+  assert_eq "$(_v2_act '{"action":"agent.stop","target":"gadget-pr-10-review","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "200" || { _v2_down; return 1; }
+  local who
+  for who in thor-games-orch thor-games-api thor-games-lead core intruder; do
+    assert_eq "$(_v2_act "{\"action\":\"agent.stop\",\"target\":\"$who\",\"args\":{\"ws\":\"bundle\"}}" -H "x-cel-csrf: $TOKEN")" "400" || { _v2_down; return 1; }
+  done
+  assert_eq "$(cat "$T/run.log")" "$(printf '%s\n' \
+    'agent restart lead --product Thor\ Games --workspace bundle ' \
+    'agent restart core ' \
+    'agent stop reviewer gadget#10 --workspace bundle ')" || { _v2_down; return 1; }
+  _v2_down
+}
+# An act is the owner's: a dashboard an agent started refuses every one the Agents screen offers - Message, Restart,
+# Stop and Attach - and sends no mail, starts, restarts or stops nothing and focuses no pane.
+test_v2_act_refuses_a_dashboard_an_agent_started() {
+  export CEL_ROLE=widget-orch
+  _v2_boot
+  unset CEL_ROLE
+  _v2_solo_fixture; _v2_standing_fixture
+  local body
+  for body in '{"action":"message","target":"thor-games-orch","args":{"ws":"bundle","text":"hello"}}' \
+    '{"action":"orch.restart","target":"thor-games-orch","args":{"ws":"bundle"}}' \
+    '{"action":"orch.restart","target":"core","args":{"ws":"bundle"}}' \
+    '{"action":"agent.stop","target":"gadget-pr-10-review","args":{"ws":"bundle"}}'; do
+    assert_eq "$(_v2_act "$body" -H "x-cel-csrf: $TOKEN")" "403" || { _v2_down; return 1; }
+    assert_contains "$(cat "$T/act.out")" "this dashboard is an agent's (CEL_ROLE=widget-orch)" || { _v2_down; return 1; }
+  done
+  assert_eq "$(curl -s -m 20 -o "$T/focus.out" -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" \
+    -d '{"pane":"w2:p1"}' "http://127.0.0.1:$DASH_PORT/api/focus")" "403" || { _v2_down; return 1; }
+  assert_contains "$(cat "$T/focus.out")" "nothing focused" || { _v2_down; return 1; }
+  if grep -q 'inbox send' "$T/cel.log" 2>/dev/null; then echo "an agent's dashboard sent mail"; _v2_down; return 1; fi
+  if [ -s "$T/run.log" ]; then echo "an agent's dashboard ran: $(cat "$T/run.log")"; _v2_down; return 1; fi
+  if grep -q 'pane focus' "$T/herdr.argv" 2>/dev/null; then echo "an agent's dashboard focused a pane"; _v2_down; return 1; fi
+  _v2_down
+}
 
 # A repo gh cannot list is named, never drawn as a repo with no PRs.
 test_v2_home_names_a_repo_gh_cannot_list() {
@@ -822,6 +893,12 @@ EOF
   # each keeps its own address: a Herdr pane id, or its Rex block
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[] | select(.name == "alpha-orch" or .name == "bundle-orch") | .pane] | sort | join(" ")')" \
     "rex/session:bundle-orch/block:1 w0:p1"
+  # the Agents screen's Attach: a Rex agent carries the run page's open command for its session and block, and its
+  # session named; a Herdr agent keeps its pane for the dashboard's focus, and no command
+  local h; h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.agents[] | select(.name == "widget-ui") | [.open, .rex_session, .pane]')" \
+    '[{"app":"Rex","command":"rex focus -s session:widget-ui block:1","target":"rex/session:widget-ui/block:1"},"session:widget-ui",null]' || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.agents[] | select(.name == "alpha-orch") | [.open, .pane]')" '[null,"w0:p1"]' || { _v2_down; return 1; }
   # every workspace has its agents; core belongs to none
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[].ws] | unique | join(",")')" "alpha,bundle"
   assert_eq "$(printf '%s' "$f" | jq '[.orchestrators[], .reviewers[] | select(.name == "core")] | length')" "0"
@@ -2186,5 +2263,29 @@ test_v2_a_failed_backlog_read_after_a_change_is_read_again_once_its_hold_passes(
   rm -f "$T/backlog-down"
   sleep 62   # past the hold: min(ttl, 60 s) of the 300 s file-keyed read
   _v2_titles_become "second item" 10 || { echo "a failed backlog read was not read again once its hold passed"; _v2_down; return 1; }
+  _v2_down
+}
+
+# The room reads a lead's and a lane's conversation, not only an orchestrator's: the tail route answers for each (the
+# roster it reads is `cel agent list --all --json`, every agent with a conversation).
+test_v2_drive_tail_answers_for_a_lead_and_a_lane() {
+  _v2_boot; _v2_drive_fixture
+  cp "$SESS" "$T/sess/alpha-lead.jsonl"
+  cp "$SESS" "$T/sess/alpha-lane.jsonl"
+  local lead="$T/sess/alpha-lead.jsonl" lane="$T/sess/alpha-lane.jsonl" n code
+  cat >"$T/bin/herdr" <<EOF4
+#!/usr/bin/env bash
+case "\$*" in
+  "agent list") printf '%s\n' '{"result":{"agents":[{"name":"alpha-orch","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w1:p9","agent_session":{"kind":"path","value":"$SESS"}},{"name":"alpha-lead","agent":"omp","agent_status":"idle","cwd":"$T/alpha","pane_id":"w1:p10","agent_session":{"kind":"path","value":"$lead"}},{"name":"alpha-lane","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w1:p11","agent_session":{"kind":"path","value":"$lane"}}]}}' ;;
+  "pane list") printf '%s\n' '{"result":{"panes":[]}}' ;;
+  *) printf '%s\n' '{"result":{"agents":[],"workspaces":[],"panes":[]}}' ;;
+esac
+EOF4
+  chmod +x "$T/bin/herdr"
+  for n in alpha-lead alpha-lane; do
+    code="$(curl -s -m 30 -o "$T/tail-$n.json" -w '%{http_code}' "$(_v2_url "drive/tail?orch=$n")")"
+    assert_eq "$code" 200 || { _v2_down; return 1; }
+    assert_eq "$(jq -r '.events | length > 0' "$T/tail-$n.json")" true || { _v2_down; return 1; }
+  done
   _v2_down
 }

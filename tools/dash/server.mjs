@@ -24,7 +24,7 @@ import { listenPort } from '../under-suite.mjs';
 import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
 import { createShell } from './shell.mjs';
-import { createActions } from './actions.mjs';
+import { agentMarkOf, createActions } from './actions.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
 import { liveTtl } from './livetalk.mjs';
@@ -67,7 +67,7 @@ let security = ANY_PORT ? null : secure(PORT);
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/inbox', '/decisions', '/activity', '/backlog', '/pulls', '/pr', '/risk', '/accounts', '/hosts', '/skills', '/settings', '/subagents', '/talk', '/product']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/inbox', '/decisions', '/activity', '/backlog', '/pulls', '/pr', '/risk', '/accounts', '/hosts', '/skills', '/settings', '/subagents', '/agents', '/talk', '/product']);
 // a product's page by its path too: /product/<ws>/<name> or /product/<name> (names as workspace.yaml allows them)
 const PRODUCT_PATH_FORM = /^\/product\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?\/?$/;
 const isAppRoute = (path) => APP_ROUTES.has(path) || PRODUCT_PATH_FORM.test(path);
@@ -133,6 +133,16 @@ const agentRow = (a) => {
     workspace: backend === 'rex' && typeof a.workspace === 'string' && a.workspace ? a.workspace : null,
     herdrWs: backend === 'herdr' ? a.workspace_id || null : null,
     error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
+    // what cel says the agent is (its role and class, its product and the PR it reviews) and what it
+    // runs in (a sandbox id, or the box; a Rex window), with its memory, start and gateway pool
+    role: typeof a.role === 'string' && a.role ? a.role : null,
+    klass: typeof a.class === 'string' && a.class ? a.class : null,
+    product: typeof a.product === 'string' && a.product ? a.product : null,
+    repo: typeof a.repo === 'string' && a.repo ? a.repo : null,
+    pr: Number(a.pr) > 0 ? Number(a.pr) : null,
+    sandbox: typeof a.sandbox === 'string' && a.sandbox ? a.sandbox : null,
+    rexWindow: typeof a.rex_window === 'string' && a.rex_window ? a.rex_window : null,
+    // the memory, start and gateway pool are not on the plain roster (--resources reads them): the dashboard reads them there
   };
 };
 const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || KEYED_TTL(), async () => {
@@ -971,6 +981,9 @@ const server = createServer(async (req, res) => {
       // does the looking - for a Herdr pane only. A Rex agent's
       // rex/<session>/<block> is never sent to a Herdr control (lib/rex.sh);
       // the page offers no focus for one, and this says why if asked anyway.
+      // Moving the owner's view is his: a dashboard an agent started focuses nothing.
+      const mark = agentMarkOf(process.env);
+      if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`opening a pane is the owner's, and this dashboard is an agent's (${mark}) - nothing focused`); return; }
       const { pane } = await readBody(req, 500);
       if (String(pane || '').startsWith('rex/')) { res.writeHead(400).end('a Rex session has no Herdr pane to focus - open it from Rex'); return; }
       if (!/^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(pane || ''))) { res.writeHead(400).end('bad pane id'); return; }

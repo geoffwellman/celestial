@@ -82,7 +82,7 @@ _dp_down() { _dp_stop >/dev/null 2>&1 || true; [ -n "${T:-}" ] && rm -rf "$T"; T
 # Every screen and feed of the dashboard, as served, against its fixture.
 _dp_check_feeds() { # <world>
   local w="$1" p out
-  for p in / /runs /pipelines /inbox /decisions /backlog /risk /talk; do
+  for p in / /runs /pipelines /inbox /decisions /backlog /risk /talk /agents; do
     assert_eq "$(_dp_get "$p")" 200 || return 1
     assert_contains "$(cat "$T/body")" 'id="root"' || return 1
   done
@@ -90,8 +90,8 @@ _dp_check_feeds() { # <world>
   assert_eq "$(jq -c '[.agents[].name]' <<<"$out")" "$(jq -c '[.agents[].name]' "$_DP_FX/shared.json")" || return 1
   assert_eq "$(jq -c '[.error, (.file | startswith($w))]' --arg w "$w/" <<<"$out")" '[null,true]' || return 1
   out="$(_dp_feed '/api/v2/home?ws=alpha')"
-  assert_eq "$(jq -c '[.registry, [.agents[].name], [.prs[].number], .unavailable]' <<<"$out")" \
-    "$(jq -c '[.registry, [.agents[] | select(.ws == "alpha") | .name], [.prs[] | select(.ws == "alpha") | .number], []]' "$_DP_FX/home.json")" || return 1
+  assert_eq "$(jq -c '[.registry, ([.agents[].name] | sort), [.prs[].number], .unavailable]' <<<"$out")" \
+    "$(jq -c '[.registry, ([.agents[] | select(.ws == "alpha") | .name] | sort), [.prs[] | select(.ws == "alpha") | .number], []]' "$_DP_FX/home.json")" || return 1
   assert_eq "$(jq -c '.products[] | select(.name == "widget") | [.agent.name, .agent.status, .prs.open, .prs.conflicting]' <<<"$out")" '["widget-orch","working",2,1]' || return 1
   # Inbox and Hosts must finish in the fixture world even on a recorder
   # with no swap, sandbox provider, or disk-monitor receipts of its own.
