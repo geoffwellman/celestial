@@ -238,6 +238,9 @@ jobs:
       # docker/sandbox-base/, labelled cel.test=true, never pushed), so only
       # a shard holding one builds it - one that uses that file directly or
       # through any helper under tests/ that does (tests/run.sh --using).
+      # tests/run.sh builds it the same way before a run's first test, so this
+      # step is kept only to show the build's time and log as a step of its
+      # own; the suite then finds it present.
       - name: Prebuild the sandbox image (when this shard uses it)
         working-directory: ${{ runner.temp }}/celestial-layout
         run: |

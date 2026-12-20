@@ -84,6 +84,8 @@ set -uo pipefail
 #     (which still sees the real home) is not there to read.
 # NOT FENCED: the Rust half of the gate (`cargo test --locked` and the dependency fence, `_suite_cargo`) is not a test
 # file's process. It runs as the runner's own child in the box's build slot, with the real home, network and suite grant.
+# Nor is the sandbox test image's build (_suite_image_prebuild): the runner's own child, before any test, with its
+# caller's environment, so it can pull its base images; the docker tests that use the image only reuse it.
 # The command then runs as the caller's own user (a nested user namespace maps the same
 # uid back), not as the root a bare `unshare -r` makes: cel refuses to run as root.
 # Fails closed: a step of the fence that does not work stops with status 98 and the command is not run.
@@ -525,6 +527,13 @@ _suite_clear_provider_env() {
   for v in $(compgen -e); do _suite_provider_name "$v" && unset "$v"; done
 }
 _suite_clear_provider_env
+# THE CALLER'S OWN ENVIRONMENT, WITHOUT A CREDENTIAL: what the runner's children that are not tests run with (the
+# leak check's reads, the sandbox image build), as NAME=value words in _suite_envw.
+_suite_caller_env_kept() {
+  local kv
+  _suite_envw=()
+  for kv in "${_suite_caller_env[@]}"; do _suite_provider_name "${kv%%=*}" || _suite_envw+=("$kv"); done
+}
 # The fence's per-file docker opt-in is set below, per test, from the file's own `# docker:` line; one
 # inherited from the caller would uncover the socket for the whole run.
 unset _CEL_FENCE_DOCKER
@@ -660,18 +669,20 @@ _suite_check_shards() { # <n> -> 0 when the n parts are the whole suite, each fi
 }
 
 # A TEST CAN NEED SOMETHING BUILT BEFORE IT RUNS: CI builds the sandbox image
-# only in the shard that uses it (.github/workflows/ci.yml). A test reaches
+# only in the shard that uses it (.github/workflows/ci.yml), and a run builds
+# it before its first test when one of its files does (_suite_image_prebuild). A test reaches
 # such a file directly or through a helper that does, at any depth, so
 # `--using <file>` keeps the files that name it, or name any helper under
 # tests/ (a file that is not tests/*.test.sh) that reaches it. By name: a
 # file that merely mentions one is kept too, which costs a build, never a
-# test without what it needs.
+# test without what it needs. The runner is no helper: it names the image
+# helper to build it, and every test names the runner.
 _suite_using() { # <path> - the basenames that reach it: its own, then every helper's that does, one per line
   local target="$1" f grown=1
   local -a helpers=() pats=(-e "${1##*/}")
   local -A held=([$target]=1)
   while IFS= read -r -d '' f; do
-    [[ "$f" == "$CEL_ROOT/tests/"*.test.sh && "${f%/*}" == "$CEL_ROOT/tests" ]] || helpers+=("$f")
+    [[ "$f" == "$CEL_ROOT/tests/"*.test.sh && "${f%/*}" == "$CEL_ROOT/tests" ]] || [ "$f" = "$CEL_ROOT/tests/run.sh" ] || helpers+=("$f")
   done < <(find "$CEL_ROOT/tests" -name __pycache__ -prune -o ! -type d -print0)
   while [ "$grown" -eq 1 ]; do
     grown=0
@@ -681,6 +692,14 @@ _suite_using() { # <path> - the basenames that reach it: its own, then every hel
     done
   done
   printf '%s\n' "${pats[@]}" | grep -vx -- -e
+}
+_suite_users() { # <path> <file>... -> each file that uses <path> (_suite_using), one per line
+  local f
+  local -a pats=()
+  while IFS= read -r f; do pats+=(-e "$f"); done < <(_suite_using "$1")
+  shift
+  for f in "$@"; do grep -qF "${pats[@]}" "$f" && printf '%s\n' "$f"; done
+  return 0
 }
 
 FILES=()
@@ -715,12 +734,7 @@ fi
 if [ -n "$USING" ]; then
   case "$USING" in /*) ;; *) USING="$CEL_ROOT/$USING" ;; esac
   [ -f "$USING" ] || { echo "--using takes a file in this checkout, not '$USING'" >&2; exit 2; }
-  _suite_pats=()
-  while IFS= read -r _suite_n; do _suite_pats+=(-e "$_suite_n"); done < <(_suite_using "$USING")
-  _suite_kept=()
-  for f in "${FILES[@]}"; do grep -qF "${_suite_pats[@]}" "$f" && _suite_kept+=("$f"); done
-  FILES=("${_suite_kept[@]}")
-  unset _suite_pats _suite_n _suite_kept
+  mapfile -t FILES < <(_suite_users "$USING" "${FILES[@]}")
   # a run that runs nothing would pass while testing nothing; a list says so by being empty
   if [ "${#FILES[@]}" -eq 0 ] && [ "$LIST_ONLY" -eq 0 ]; then
     echo "no test file in this run uses ${USING#"$CEL_ROOT/"}" >&2; exit 1
@@ -1578,6 +1592,49 @@ done
 _suite_ns_preflight
 pass=0; fail=0
 
+# THE SANDBOX TEST IMAGE IS BUILT HERE, OUTSIDE THE FENCE, before any test (CONTRIBUTING.md, "Network and home"). The
+# docker tests (`# docker:` files) keep the daemon's socket, but their network namespace has no route out, and the
+# build's client fetches the registry's token itself: a cold build from inside a test cannot pull its base images.
+# So when a file this run takes uses tests/lib/sandbox-image.sh (_suite_users, as --using and CI's prebuild step
+# choose) and Docker answers, the runner runs that script as a program, as its own child, with its caller's own
+# environment (_suite_caller_env_kept: the real home, network and proxy; no credential). The script returns at once
+# when the image is there (CI's prebuild step, an earlier run), and leaves the suite's dead loopback proxy out of the
+# build (a runner inside a test has it from that test). Bounded by CEL_TEST_IMAGE_TIMEOUT seconds (900), in a process
+# group of its own that a killed run takes with it (CURRENT_GROUP). One line says what happened; a build that fails
+# does not stop the run, and the docker tests then fail with their own message.
+_suite_image_prebuild() { # <user file names...>
+  local out="$TMPDIR/.image.out" log="$TMPDIR/.image.log" rc=0 lim="${CEL_TEST_IMAGE_TIMEOUT:-900}" last
+  case "$lim" in ''|*[!0-9]*|0) lim=900 ;; esac
+  _suite_caller_env_kept
+  if ! _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 10 env -i "${_suite_envw[@]}" docker info >/dev/null 2>&1; then
+    printf 'sandbox test image: not built - Docker is not usable here (docker info failed); its tests say so\n' >&2
+    return 0
+  fi
+  ( [ -n "$SUITE_LOCK_FD" ] && exec {SUITE_LOCK_FD}>&-
+    [ -z "${_SUITE_GRANT_FD:-}" ] || exec {_SUITE_GRANT_FD}<&-
+    exec setsid timeout -k 5 "$lim" env -i "${_suite_envw[@]}" bash "$CEL_ROOT/tests/lib/sandbox-image.sh" ) >"$out" 2>"$log" &
+  CURRENT_GROUP=$!
+  wait "$CURRENT_GROUP" || rc=$?
+  _kill_current_group
+  case "$rc" in
+    0) # the script prints the tag; it writes to its log only when it built
+      if [ -s "$log" ]; then
+        printf 'sandbox test image: built (%s), outside the fence, for %s\n' "$(cat "$out")" "$*" >&2
+      else
+        printf 'sandbox test image: present (%s), for %s\n' "$(cat "$out")" "$*" >&2
+      fi ;;
+    124|137) printf 'sandbox test image: could not build - timed out after %ss (CEL_TEST_IMAGE_TIMEOUT)\n' "$lim" >&2 ;;
+    *) last="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
+      printf 'sandbox test image: could not build - %s\n' "${last:-exit $rc}" >&2 ;;
+  esac
+  rm -f -- "$out" "$log"
+}
+if [ -f "$CEL_ROOT/tests/lib/sandbox-image.sh" ]; then
+  mapfile -t _suite_image_users < <(_suite_users "$CEL_ROOT/tests/lib/sandbox-image.sh" "${FILES[@]}")
+  [ "${#_suite_image_users[@]}" -eq 0 ] || _suite_image_prebuild "${_suite_image_users[@]##*/}"
+  unset _suite_image_users
+fi
+
 # THE GATE COVERS RUST (docs/runtime.md). The runtime is built for this
 # checkout through `cel box build-slot` unless the box's `current` already is this
 # commit - into the box's build cache, never into the box's runtime folders:
@@ -1693,23 +1750,19 @@ _suite_leak_program() { # <name> -> the path to read, or nothing
 # LEAK line per leftover, nothing when there is none; the exit trap then sweeps the
 # root's processes.
 _suite_leak_check() {
-  local -a envw=()
-  local kv n rex herdr j name pane cwd p comm argv0 root
+  local rex herdr j name pane cwd p comm argv0 root
   # /proc gives a process's folder resolved, so the root is matched resolved too
   root="$(cd "$TMPDIR" 2>/dev/null && pwd -P)" || root="$TMPDIR"
-  for kv in "${_suite_caller_env[@]}"; do
-    n="${kv%%=*}"
-    _suite_provider_name "$n" || envw+=("$kv")
-  done
+  _suite_caller_env_kept
   rex="$(_suite_leak_program rex)"; herdr="$(_suite_leak_program herdr)"
   if [ -n "$rex" ]; then
-    j="$(env -i "${envw[@]}" timeout -k 1 10 "$rex" --autostart=false ls --json 2>/dev/null)" || j=""
+    j="$(env -i "${_suite_envw[@]}" timeout -k 1 10 "$rex" --autostart=false ls --json 2>/dev/null)" || j=""
     while IFS= read -r name; do
       printf '\033[31mLEAK\033[0m rex session "%s" is registered in the box'\''s Rex, named for this run'\''s folder\n' "$name"
     done < <(jq -r --arg r "$root" '(.sessions? // .)[]? | (.label // "") | select(. == $r or startswith($r + "/"))' <<<"$j" 2>/dev/null)
   fi
   if [ -n "$herdr" ]; then
-    j="$(env -i "${envw[@]}" timeout -k 1 10 "$herdr" agent list 2>/dev/null)" || j=""
+    j="$(env -i "${_suite_envw[@]}" timeout -k 1 10 "$herdr" agent list 2>/dev/null)" || j=""
     while IFS=$'\t' read -r name pane cwd; do
       printf '\033[31mLEAK\033[0m herdr agent "%s" (pane %s) works in this run'\''s folder: %s\n' "$name" "$pane" "$cwd"
     done < <(jq -r --arg r "$root" '.result.agents[]? | select((.cwd // "") as $c | $c == $r or ($c | startswith($r + "/"))) | [(.name // "-"), (.pane_id // "-"), .cwd] | @tsv' <<<"$j" 2>/dev/null)
