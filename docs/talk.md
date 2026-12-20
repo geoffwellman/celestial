@@ -700,6 +700,14 @@ POST JSON to `/api/talk/focus/<action>` with `Content-Type: application/json`,
 Refresh the control token after a dashboard restart. The bearer is required on
 every call. These actions accept only sessions granted through this route.
 
+Before the owner picks a product, POST `{}` to `/api/talk/focus/products`.
+It returns a list like `[{"ws":"alpha","product":"widget","lead":true,"open":false}]`.
+Use `ws` and `product` together. Offer only rows with `lead: true`: a grant
+for a row without a lead returns `409`, and an unknown pair returns `404`.
+`open` is true if a talk is open for that product in that workspace, whether
+started on the dashboard or through the daemon. This read starts no talk,
+reserves no money and returns no session details.
+
 1. **grant** `{"ws":"alpha","product":"widget"}`. Only a lead and Gemini
    Live are supported here. The reply includes `session`, `expires_at`,
    `minutes`, `budget` and `connect: {url, token, model, calls}`. Give the app

@@ -13,6 +13,7 @@ test_focus_talk_is_off_until_configured() {
   _tk_boot
   FF_PEER="$(printf "%064d" 42)"
   assert_eq "$(_ff grant "$TK_OWNER")" 403
+  assert_eq "$(_ff products '{}')" 403
   _tk_down
 }
 
@@ -27,6 +28,51 @@ test_focus_talk_requires_the_peer_and_only_grants_lead_talks() {
   assert_eq "$(_ff grant '{"ws":"alpha","product":"widget","provider":"qwen"}')" 400
   local dash; dash="$(_tk_grant)"
   assert_eq "$(_ff end "{\"session\":\"$dash\"}")" 404
+  _tk_down
+}
+
+test_focus_talk_products_requires_the_peer_and_csrf() {
+  _ff_boot
+  assert_eq "$(TK_SCRIPT=1 _tk_post focus/products '{}')" 403
+  assert_eq "$(FF_PEER="${FF_PEER%?}0" _ff products '{}')" 403
+  assert_eq "$(TOKEN='' _ff products '{}')" 403
+  _tk_down
+}
+
+test_focus_talk_products_matches_grant_and_tracks_open_talks_by_workspace() {
+  TK_TWIN=1 _ff_boot
+  # An explicit product with no repos owns its namesake repo. Grant uses
+  # the first match; the picker must not add a second row without a lead.
+  printf 'name: beta\nproducts: [{name: widget, lead: true}]\nrepos: [{name: widget}]\n' > "$T/beta/workspace.yaml"
+  printf '  - {name: solo}\n' >> "$W/workspace.yaml"
+  assert_eq "$(_ff products '{}')" 200 || return 1
+  jq -e '. == [
+    {ws:"alpha",product:"widget",lead:true,open:false},
+    {ws:"alpha",product:"gadget",lead:true,open:false},
+    {ws:"alpha",product:"plain",lead:false,open:false},
+    {ws:"alpha",product:"solo",lead:false,open:false},
+    {ws:"beta",product:"widget",lead:true,open:false}
+  ]' "$T/out" || return 1
+  [ ! -s "$T/google.log" ] && [ ! -s "$T/state/talk/spend.jsonl" ] || return 1
+  assert_eq "$(_ff grant '{"ws":"alpha","product":"plain"}')" 409
+  assert_eq "$(_ff grant '{"ws":"beta","product":"plain"}')" 404
+  assert_eq "$(_ff grant '{"ws":"alpha","product":"widget"}')" 200
+  local id; id="$(jq -r .session "$T/out")"
+  assert_eq "$(_ff products '{}')" 200
+  jq -e '[.[] | select(.open)] == [{ws:"alpha",product:"widget",lead:true,open:true}]' "$T/out" || return 1
+  assert_eq "$(_ff end "{\"session\":\"$id\"}")" 200
+  assert_eq "$(_ff products '{}')" 200
+  jq -e 'all(.[]; .open == false)' "$T/out" || return 1
+  # A dashboard talk also counts. Reading after expiry must not settle it.
+  id="$(_tk_grant)"
+  assert_eq "$(_ff products '{}')" 200
+  jq -e '[.[] | select(.open)] == [{ws:"alpha",product:"widget",lead:true,open:true}]' "$T/out" || return 1
+  local session="$T/state/talk/sessions/$id.json"
+  jq '.expires = "2000-01-01T00:00:00Z"' "$session" > "$T/expired" || return 1
+  cp "$T/expired" "$session"
+  assert_eq "$(_ff products '{}')" 200
+  jq -e 'all(.[]; .open == false)' "$T/out" || return 1
+  cmp "$T/expired" "$session" || return 1
   _tk_down
 }
 
