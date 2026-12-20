@@ -3,7 +3,7 @@
 //   - the risk call, the floor that set it off and the file it named, from the checkpoint's call records;
 //   - the explanation cel wrote for the head (an "explanation" line) and the images and video the PR adds at its head
 //     (a "diffmedia" line), both kept in .cel/checkpoint/<product>.jsonl;
-//   - the screenshots and QA video kept beside the work: .cel/solo/<product>/<branch>.shots (a solo lane's) and
+//   - the screenshots and QA video kept beside the work: .cel/solo/<product>/<branch>.shots/<repo>/ (a solo lane's) and
 //     .cel/reviews/pr-<n>/qa-review-<length>-<repo>-<focus>.shots (its reviewer's QA pass);
 //   - the backlog item that lists the PR, with its acceptance criteria and their evidence;
 //   - the PR's summary: cel's explanation for its head, else the first sentence of its body.
@@ -29,7 +29,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,200}$/;
 const SAFE_PATH = /^[A-Za-z0-9._/-]{1,400}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // the shots folder a visual may come from, and nothing else under .cel
-const SHOTS_REL = /^\.cel\/(?:solo\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots|reviews\/pr-[0-9]{1,9}\/qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,200})$/;
+const SHOTS_REL = /^\.cel\/(?:solo\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120})?|reviews\/pr-[0-9]{1,9}\/qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,200})$/;
 // a PR's file at its head, as the forge's own page for it names it: GitHub's blob or Forgejo's src at a commit
 const BLOB = /\/(?:blob|src\/commit)\/([0-9a-f]{40})\/(.+)$/;
 const TYPE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', webm: 'video/webm', mp4: 'video/mp4', mov: 'video/quicktime' };
@@ -231,7 +231,14 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
   // folders of that PR, and only through real paths
   const shotsOf = (ws, product, branch, number, repo) => {
     const out = [];
-    if (product && SEG.test(product) && SEG.test(`${branch}.shots`)) out.push(...filesIn(ws, `.cel/solo/${product}/${branch}.shots`));
+    if (product && SEG.test(product) && repo && SEG.test(repo) && branch && SEG.test(`${branch}.shots`)) {
+      const base = `.cel/solo/${product}/${branch}.shots`;
+      out.push(...filesIn(ws, `${base}/${repo}`));
+      // Old files have no repo key. Never infer ownership from a token or the
+      // subset of repos with open PRs: only the workspace's declaration counts.
+      const repos = ckArr(ws.products).find(p => p.name === product)?.repos;
+      if (Array.isArray(repos) && repos.length === 1 && repos[0] === repo) out.push(...filesIn(ws, base));
+    }
     if (Number.isInteger(number)) {
       const reviews = `.cel/reviews/pr-${number}`;
       if (plain(ws, reviews)) {

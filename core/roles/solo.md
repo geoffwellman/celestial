@@ -39,7 +39,11 @@ How work ships
    or release build, or a full test run, through `cel box offload -- <cmd>`,
    which runs it in the repo's sandbox when the box cannot afford it (commit
    first: the sandbox runs the commit).
-3. A change worth a CHANGELOG line goes in `changelog.d/<branch>.md`.
+3. Save solo QA screenshots and recordings under
+   `<workspace>/.cel/solo/<product>/<branch>.shots/<repo>/`. Use the repo's
+   workspace name, even for a one-repo product. Keep files directly in that
+   folder, not under the worktree. The dashboard lists them on the PR.
+   A change worth a CHANGELOG line goes in `changelog.d/<branch>.md`.
 4. Push the branch and open the PR as your policy block says (ready or
    draft) with `cel pr open <repo> --head <branch> --base <base>
    --title "..." --body-file <file>`: it applies the policy and works on
