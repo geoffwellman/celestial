@@ -2,14 +2,26 @@
 //   validate [<file>...] [--templates] [--json]   no file: every bot declared in the bots folder
 //   templates [--json]                            the templates that ship, all disabled
 //   list [--json]                                 the bots declared on this box
-import { readdirSync, existsSync } from 'node:fs';
+//   enable <id> | disable <id> | run <id> | add <template|file> [--id <id>]   the owner's (lib/bot.sh refuses an agent)
+//   tick                                          one pass: run every bot that is due (the steward runs it each minute)
+//   event <name> [--repo r] [--pr n]              a PR opened, updated or merged... a triggered bot may wait for it
+//   guard <id>                                    an action as JSON on stdin: exit 0 allowed, 1 refused, with why
+import { readdirSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateBot, explain } from './config.mjs';
+import { validateBot, explain, EVENTS } from './config.mjs';
+import { authorize } from './guard.mjs';
+import { openStore } from './store.mjs';
+import { runBot } from './run.mjs';
+import { tick } from './tick.mjs';
+import { emit, since } from './events.mjs';
+import { live } from './live.mjs';
+import { declaration, publish } from './declaration.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = join(here, '..', '..', 'templates', 'bots');
+const STATE = process.env.CEL_BOTS_STATE_DIR || join(process.env.XDG_STATE_HOME || join(process.env.HOME || '', '.local/state'), 'cel', 'bots');
 const BOTS = process.env.CEL_BOTS_DIR || join(process.env.XDG_DATA_HOME || join(process.env.HOME || '', '.local/share'), 'cel', 'bots');
 
 const load = (file) => {
@@ -32,6 +44,98 @@ const check = (files) => files.map((file) => {
   return { file, id: got.bot && got.bot.id, bot: got.bot, bad };
 });
 
+const fail = (m) => { process.stderr.write(`cel bot: ${m}\n`); process.exit(1); };
+const file = id => {
+  const yaml = join(BOTS, `${id}.yaml`); const yml = join(BOTS, `${id}.yml`);
+  if (existsSync(yaml) && existsSync(yml)) fail(`duplicate declarations for ${id}`);
+  return existsSync(yml) ? yml : yaml;
+};
+const goodOrFail = (id) => {
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(id || '')) fail(`name a bot: ${id ? `'${id}' is not a bot name` : 'no bot named'}`);
+  if (!existsSync(file(id))) fail(`no bot '${id}' in ${BOTS} (cel bot list; cel bot add <template>)`);
+  const [row] = check([file(id)]);
+  if (row.bad.length) { for (const l of explain(row.bad)) process.stderr.write(`${file(id)}: ${l}\n`); fail(`${id} is not valid, so nothing was changed`); }
+  return row.bot;
+};
+// The JS entry point is executable directly too. Use the same role/ancestry
+// test as bin/cel, before opening any declaration or state.
+function requireOwner() {
+  const identity = join(here, '../../lib/identity.sh');
+  const mark = execFileSync('/bin/bash', ['-c', '. "${1%/*}/common.sh" && . "$1" || exit 2; cel_agent_marked || :', 'bot', identity], { encoding: 'utf8' });
+  if (mark || process.env.CEL_INBOX_ME) fail('only the owner may control bots');
+}
+
+async function owned(v) {
+  if (v !== 'guard') requireOwner();
+  if (['enable', 'disable', 'run', 'guard'].includes(v) && args.length !== 1) fail(`usage: cel bot ${v} <id>`);
+  if (v === 'enable' || v === 'disable') {
+    const id = args[0]; const old = goodOrFail(id);
+    const next = declaration(readFileSync(file(id), 'utf8'), v === 'enable');
+    if (next.bot.id !== id) fail('the declaration changed; retry');
+    const store = openStore(STATE, id);
+    const previous = store.state();
+    const enabling = v === 'enable' && (!old.enabled || previous.stopped);
+    const cursor = enabling && old.run.mode === 'triggered' ? since(STATE, 0).total : null;
+    if (v === 'disable') store.stop(true);
+    publish(file(id), next.text);
+    if (v === 'enable') store.update(s => {
+      s.stopped = false;
+      if (cursor !== null) s.eventsSeen = cursor;
+      if (enabling && old.run.mode === 'scheduled') s.lastScheduled = Math.max(s.lastScheduled || 0, Date.now() - 60000);
+    });
+    say(v === 'enable' ? `${id} is on: it runs by its own schedule, within its caps` : `${id} is off and stopped: nothing of it runs, a round in progress ends`);
+  } else if (v === 'run') {
+    const bot = goodOrFail(rest[0]);
+    const store = openStore(STATE, bot.id);
+    const row = await runBot({ bot, store, ...live(bot, store), trigger: 'manual' });
+    say(`${bot.id}: ${row.outcome}${row.said ? ` - ${row.said}` : ''}${row.spent ? ` (spent $${row.spent.toFixed(4)})` : ''}`);
+    if (!['reported', 'unchanged'].includes(row.outcome)) process.exitCode = 1;
+  } else if (v === 'add') {
+    const from = rest[0]; if (!from) fail('name a template (cel bot templates) or a file');
+    const src = existsSync(from) ? from : join(TEMPLATES, `${from}.yaml`);
+    if (!existsSync(src)) fail(`no template or file '${from}' (cel bot templates)`);
+    if (!(args.length === 1 || (args.length === 3 && args[1] === '--id'))) fail('usage: cel bot add <template|file> [--id <id>]');
+    const { bot, text } = declaration(readFileSync(src, 'utf8'), false, args[2]);
+    const id = bot.id; const dest = file(id);
+    if (existsSync(dest) || existsSync(join(BOTS, `${id}.yml`))) fail(`not added: ${dest} already exists`);
+    publish(dest, text, true);
+    say(`added ${id} (off): ${dest}\nturn it on with: cel bot enable ${id}`);
+  } else if (v === 'tick') {
+    const rows = check(yamls(BOTS));
+    const ids = new Set(); const duplicate = new Set();
+    for (const r of rows) {
+      if (r.bad.length) { process.stderr.write(`${r.file}: ${explain(r.bad).join('; ')}\n`); continue; }
+      if (ids.has(r.id)) duplicate.add(r.id);
+      ids.add(r.id);
+    }
+    for (const id of duplicate) process.stderr.write(`duplicate declarations for ${id}; skipped\n`);
+    const bots = rows.filter(r => !r.bad.length && !duplicate.has(r.id)).map(r => r.bot);
+    if (args.length) fail('usage: cel bot tick');
+    const done = await tick({ bots, root: STATE, services: live });
+    for (const d of done) say(`${d.id || '-'}: ${d.outcome}${d.trigger ? ` (${d.trigger})` : ''}${d.said ? ` - ${d.said}` : ''}`);
+  } else if (v === 'event') {
+    const name = rest[0];
+    if (!EVENTS.includes(name)) fail(`'${name || ''}' is not an event (${EVENTS.join(', ')})`);
+    const event = { event: name };
+    for (let i = 1; i < args.length; i += 2) {
+      const key = args[i].slice(2); const value = args[i + 1];
+      if (!['--repo', '--pr', '--workspace', '--product'].includes(args[i]) || !value || key in event ||
+          !(key === 'pr' ? /^[1-9][0-9]*$/ : /^[A-Za-z0-9][A-Za-z0-9._-]*$/).test(value)) fail(`invalid event field ${args[i]}`);
+      event[key] = value;
+    }
+    if (name.startsWith('pr_') && !(event.repo && event.workspace && event.pr)) fail('a PR event requires --workspace, --repo and --pr');
+    mkdirSync(STATE, { recursive: true });
+    emit(STATE, event);
+    say(`noted: ${name}`);
+  } else if (v === 'guard') {
+    const bot = goodOrFail(rest[0]);
+    let action; try { action = JSON.parse(readFileSync(0, 'utf8')); } catch { fail('the action is JSON on standard input'); }
+    const g = authorize(bot, action);
+    if (!g.allow) { process.stderr.write(`refused: ${g.why}\n`); process.exit(1); }
+    say('allowed');
+  }
+}
+
 if (verb === 'validate') {
   const files = args.includes('--templates') ? yamls(TEMPLATES) : rest.length ? rest : yamls(BOTS);
   const rows = check(files);
@@ -48,9 +152,11 @@ if (verb === 'validate') {
   // every file is a row: one that cannot be read, or has no usable id, shows by file name
   const rows = check(yamls(verb === 'templates' ? TEMPLATES : BOTS));
   const usable = (r) => r.bot && typeof r.bot === 'object' && typeof r.bot.id === 'string';
-  const how = (b) => (b.run ? (b.run.mode === 'scheduled' ? `cron ${b.run.cron}` : b.run.mode === 'heartbeat' ? `every ${b.run.every_minutes} min` : `on ${(b.run.on || []).join(', ')}`) : '?');
+  const how = (b) => (b.run ? (b.run.mode === 'scheduled' ? `cron ${b.run.cron}` : b.run.mode === 'heartbeat' ? `every ${b.run.every_minutes} min` : `on ${Array.isArray(b.run.on) ? b.run.on.join(', ') : '?'}`) : '?');
   if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, cap: r.bot.cap, valid: !r.bad.length }))));
   else for (const r of rows) say(!usable(r) ? `${basename(r.file).padEnd(18)} (invalid: cel bot validate ${r.file})` : `${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}`);
+} else if (['enable', 'disable', 'run', 'add', 'tick', 'event', 'guard'].includes(verb)) {
+  await owned(verb).catch(e => fail(e.message));
 } else {
   process.stderr.write('usage: cel bot validate [<file>...] [--templates] [--json] | cel bot templates | cel bot list   (each [--json])\n');
   process.exit(2);

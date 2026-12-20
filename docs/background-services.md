@@ -70,6 +70,15 @@ Three failed labelling runs in a row file one notice to root, on their own count
 failure. The labels' interval is fixed when the timer is installed or upgraded: changing
 `CEL_STEWARD_CHECKPOINT_LABELS_SECS` takes effect after `cel steward --install`.
 
+**The bots' pass runs on a timer of its own** (`cel-steward-bots.timer`, installed,
+upgraded and removed with the steward's): every minute, PR events noted
+(`tools/bots/prwatch.mjs`), then `cel bot tick` ([bots](bots.md#running)). Unlike gc's
+and the labels', it takes **no** claim of the tick's and is no steward step: a bot's
+round can take minutes, and a tick never waits for one. Two passes never overlap -
+systemd starts no second run while one runs, and `cel bot tick` beside a run by hand
+exits busy. Only bots the owner turned on run. Three failed passes in a row file one
+notice to root (`cel-steward-bots-failed.service`).
+
 **Box units run the installed cel.** The steward's, dashboard's, pages',
 decide bridge's and disk timers' user units name a cel by path and outlive
 the checkout that wrote them, so only the installed plane writes them: the

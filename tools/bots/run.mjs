@@ -15,17 +15,28 @@ import { authorize, grantsOf } from './guard.mjs';
 import { dayOf } from './store.mjs';
 
 const fingerprintOf = (findings) => createHash('sha256').update(findings.map((f) => f.id || f.text).sort().join('\n')).digest('hex');
-const running = new Set();
+import { join } from 'node:path';
+import { tryLock } from './lock.mjs';
 const money = (n) => `$${n.toFixed(2)}`;
 
-export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks = {}, trigger = 'manual', now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 1000 }) => {
+export const runBot = async args => {
+  const release = tryLock(join(args.store.dir, '.round.lock'));
+  if (!release) return { outcome: 'busy', spent: 0, said: 'the last round has not ended' };
+  try { return await round(args); } finally { release(); }
+};
+
+const round = async ({ bot, store, runtime, gateway, sinks = {}, checks = {}, trigger = 'manual', events = [], now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 1000 }) => {
   const at = new Date(now()).toISOString();
   const day = dayOf(now());
+  let reserved = 0;
   const rec = (r) => {
-    const row = { at, trigger, spent: 0, ...r };
+    const row = { at, trigger, spent: 0, ...r, ended: new Date(now()).toISOString() };
     store.update((s) => {
       s.runs.push(row); if (s.runs.length > store.RUNS_KEPT) s.runs.splice(0, s.runs.length - store.RUNS_KEPT);
-      if (row.spent) { const d = s.days[day] || (s.days[day] = { spent: 0 }); d.spent = Math.round((d.spent + row.spent) * 1e6) / 1e6; }
+      if (reserved || row.spent) {
+        const d = s.days[day] || (s.days[day] = { spent: 0 });
+        d.spent = Math.round((d.spent - reserved + row.spent) * 1e6) / 1e6;
+      }
     });
     return row;
   };
@@ -37,7 +48,6 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
   // the owner's stop holds against every way of running, a run by hand included
   if (store.state().stopped) return rec({ outcome: 'stopped', said: 'the owner stopped this bot' });
   if (trigger !== 'manual' && bot.enabled !== true) return rec({ outcome: 'off', said: 'this bot is turned off' });
-  if (running.has(bot.id)) return { at, trigger, outcome: 'busy', spent: 0, said: 'the last round has not ended' };
 
   const spentToday = store.spentOn(day);
   const daily = bot.cap.per_day_usd;
@@ -45,13 +55,13 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
     const first = !((store.state().days[day] || {}).capSaid);
     const said = `reached its daily cap (${money(spentToday)} of ${money(daily)}); it runs no more today`;
     if (first) {
-      store.update((s) => { const d = s.days[day] || (s.days[day] = { spent: 0 }); d.capSaid = true; });
       if (sinks.notice) await sinks.notice(bot, `${bot.id} ${said}.`);
+      store.update((s) => { const d = s.days[day] || (s.days[day] = { spent: 0 }); d.capSaid = true; });
     }
     return rec({ outcome: 'daily-cap', said, ...(first ? { noticed: true } : {}) });
   }
 
-  running.add(bot.id);
+  let spent = 0;
   try {
     // a built-in check reads first: nothing new means no session and no spend
     let facts = null;
@@ -68,26 +78,48 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
     const spec = {
       bot: bot.id, fresh: true, instructions: bot.instructions || '', memoryPath: store.memoryPath, memory: store.memory(),
       pool: bot.scope.workspace, model: bot.model || 'cheapest', maxUsd: runCap,
-      watches: bot.watches, grants: grantsOf(bot), facts,
-      guard: (action) => authorize(bot, action),
+      watches: bot.watches, grants: grantsOf(bot), facts, scope: bot.scope, events,
+      guard: (action, productRepos = bot.product_repos) => authorize({ ...bot, product_repos: productRepos }, action),
     };
+    // Reserve the maximum before the first billable request. A crash cannot
+    // give the next session back money that might already have been spent.
+    const before = store.update(s => {
+      if (s.stopped) return;
+      const d = s.days[day] || (s.days[day] = { spent: 0 });
+      d.spent = Math.round((d.spent + runCap) * 1e6) / 1e6;
+      reserved = runCap;
+    });
+    if (before.stopped) return rec({ outcome: 'stopped', said: 'the owner stopped it' });
     let session;
     try { session = await runtime.start(spec); } catch (e) { return rec({ outcome: 'failed', said: `could not start: ${e.message}` }); }
 
     // watch what it spends and the owner's stop while it works
-    let ended = false; let why = null;
+    let ended = false; let why = null; let meterError;
+    const meter = async () => {
+      const value = await gateway.spent(session.id);
+      if (!Number.isFinite(value) || value < spent) throw new Error('invalid gateway spend');
+      spent = value;
+    };
     const watch = (async () => {
       while (!ended) {
         await sleep(pollMs);
         if (ended) break;
         if (store.state().stopped) { why = 'stopped'; await session.stop('owner'); break; }
-        if ((await gateway.spent(session.id)) >= runCap) { why = 'capped'; await session.stop('cap'); break; }
+        await meter();
+        if (spent >= runCap) { why = 'capped'; await session.stop('cap'); break; }
       }
-    })();
+    })().catch(async e => {
+      meterError = e;
+      await session.stop('error');
+    });
     let out; let err = null;
     try { out = await session.done; } catch (e) { err = e; }
     ended = true; await watch;
-    const spent = await gateway.spent(session.id);
+    try { await meter(); } catch (e) { spent = Math.max(spent, reserved); throw e; }
+    if (meterError) throw meterError;
+    if (store.state().stopped) why = 'stopped';
+    // The broker can refuse the next request before the meter hits the cap.
+    if (!why && (err?.code === 'cap' || spent >= runCap)) why = 'capped';
 
     if (why === 'stopped') return rec({ outcome: 'stopped', spent, said: 'the owner stopped it mid-round' });
     if (why === 'capped') return rec({ outcome: 'capped', spent, said: `stopped at its cap for a round (${money(runCap)})` });
@@ -95,14 +127,14 @@ export const runBot = async ({ bot, store, runtime, gateway, sinks = {}, checks 
 
     // report only what changed since the last round that reported
     const findings = facts || (out && out.findings) || [];
-    const fp = fingerprintOf(findings);
+    const fp = !facts && !findings.length && out?.report ? fingerprintOf([{ text: out.report }]) : fingerprintOf(findings);
     if (fp === store.state().fingerprint) return rec({ outcome: 'unchanged', spent, findings: findings.length });
     const text = (out && out.report) || findings.map((f) => `- ${f.text || f.id}`).join('\n') || 'nothing to report';
     const sent = await deliver({ bot, text, findings, sinks, at });
     if (sent.refused) return rec({ outcome: 'refused', spent, said: sent.refused });
     store.update((s) => { s.fingerprint = fp; });
     return rec({ outcome: 'reported', spent, findings: findings.length, reported: sent.ref });
-  } finally { running.delete(bot.id); }
+  } catch (e) { return rec({ outcome: 'failed', spent, said: e.message }); }
 };
 
 const deliver = async ({ bot, text, findings, sinks, at }) => {

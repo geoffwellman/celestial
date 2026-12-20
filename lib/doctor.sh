@@ -1596,6 +1596,13 @@ cmd_doctor() {
     2) c_warn "$stline" ;;
     *) c_err "$stline"; fail=1 ;;
   esac
+  # the bots' own timer, beside an installed tick (lib/steward_timer.sh): written the same way
+  strc=0; stline="$(steward_bots_timer_upgrade)" || strc=$?
+  case "$strc" in
+    0) [ -z "$stline" ] || c_ok "$stline" ;;
+    2) c_warn "$stline" ;;
+    *) c_err "$stline"; fail=1 ;;
+  esac
   doctor_unit_roots_lines
   # unknown (systemd answered nothing about the timer) is a warning
   for stwhich in tick gc labels; do

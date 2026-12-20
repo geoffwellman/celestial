@@ -318,11 +318,13 @@ _steward_install() { # [--interval MIN] [--remove]
     systemctl --user disable --now "$_STEWARD_UNIT.timer" >/dev/null 2>&1 || true
     systemctl --user disable --now "$STEWARD_GC_UNIT.timer" >/dev/null 2>&1 || true
     systemctl --user disable --now "$STEWARD_LABELS_UNIT.timer" >/dev/null 2>&1 || true
+    systemctl --user disable --now "$STEWARD_BOTS_UNIT.timer" >/dev/null 2>&1 || true
     rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer" "$d/$STEWARD_FAILED_UNIT.service" \
       "$d/$STEWARD_GC_UNIT.service" "$d/$STEWARD_GC_UNIT.timer" "$d/$STEWARD_GC_FAILED_UNIT.service" \
-      "$d/$STEWARD_LABELS_UNIT.service" "$d/$STEWARD_LABELS_UNIT.timer" "$d/$STEWARD_LABELS_FAILED_UNIT.service"
+      "$d/$STEWARD_LABELS_UNIT.service" "$d/$STEWARD_LABELS_UNIT.timer" "$d/$STEWARD_LABELS_FAILED_UNIT.service" \
+      "$d/$STEWARD_BOTS_UNIT.service" "$d/$STEWARD_BOTS_UNIT.timer" "$d/$STEWARD_BOTS_FAILED_UNIT.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    c_ok "removed the $_STEWARD_UNIT timers (the tick's, gc's and the labels')"
+    c_ok "removed the $_STEWARD_UNIT timers (the tick's, gc's, the labels' and the bots')"
     return 0
   fi
 
@@ -340,6 +342,10 @@ _steward_install() { # [--interval MIN] [--remove]
   steward_labels_service_unit > "$d/$STEWARD_LABELS_UNIT.service"
   steward_labels_failed_unit > "$d/$STEWARD_LABELS_FAILED_UNIT.service"
   steward_labels_timer_unit "$(steward_labels_secs)" > "$d/$STEWARD_LABELS_UNIT.timer"
+  # the bots' pass, every minute, on its own timer and never under the tick's claim (lib/steward_timer.sh)
+  steward_bots_service_unit > "$d/$STEWARD_BOTS_UNIT.service"
+  steward_bots_failed_unit > "$d/$STEWARD_BOTS_FAILED_UNIT.service"
+  steward_bots_timer_unit > "$d/$STEWARD_BOTS_UNIT.timer"
 
   systemctl --user daemon-reload || die "cel steward --install: systemctl daemon-reload failed"
   systemctl --user enable --now "$_STEWARD_UNIT.timer" \
@@ -356,6 +362,12 @@ _steward_install() { # [--interval MIN] [--remove]
     c_ok "labels timer installed - every $(steward_labels_secs)s, between ticks ($STEWARD_LABELS_UNIT.timer)"
   else
     c_warn "the labels' own timer did not start - each tick runs them until it does (systemctl --user status $STEWARD_LABELS_UNIT.timer)"
+  fi
+  # Only bots the owner turned on run; with none, a pass reads the bots folder and ends.
+  if systemctl --user enable --now "$STEWARD_BOTS_UNIT.timer"; then
+    c_ok "bots timer installed - every minute, apart from the tick ($STEWARD_BOTS_UNIT.timer)"
+  else
+    c_warn "the bots' timer did not start - no bot runs on its own until it does (systemctl --user status $STEWARD_BOTS_UNIT.timer)"
   fi
   # Without lingering the timer stops when the last session closes, which
   # would reproduce the pane-loop failure this exists to avoid.
