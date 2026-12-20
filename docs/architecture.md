@@ -878,7 +878,10 @@ its arguments spell, as bash runs it: `eval` comes off the front as
 `bash -c` does, its arguments' quotes go, and its string's own `;`, `&`,
 `|`, `(` and `)` end commands, so every rule judges `eval "cd x; git push"`
 as `cd x` and `git push` - quoted or not, at the top level, in a `$(...)`
-or in a `bash -c` string. Arithmetic (`$((..))`, `((..))`,
+or in a `bash -c` string. An eval whose whole argument is a name the line
+sets to a literal (`c="git push ..."; eval "$c"`) is read as that literal;
+a wrapper before eval (`command`, `env`, `sudo`, `FOO=1`) hides it from no
+rule. Arithmetic (`$((..))`, `((..))`,
 `$[..]`, a `[..]` subscript) opens no heredoc. A line it cannot be sure of (an
 open quote or heredoc, a delimiter with `$`, `[` or `]`, a `<<` inside a
 subscript) is read the cautious way, every newline a separator. The
@@ -1148,10 +1151,11 @@ see it as they see any repo. What it refuses is writing:
   names (by a word, after `-o`, or by `--repo`) - or, naming none, the one git pushes to (the branch's pushRemote,
   `remote.pushDefault`, the branch's remote, else origin) - is followed to the url git pushes to in the push's own checkout or
   clone: its pushurl over its url, `url.<base>.insteadOf` and `pushInsteadOf` applied, a url given in a remote's place rewritten the
-  same way. A change to that earlier on the same line wins over the config: a remote added (`git -C <checkout> remote add`),
-  re-pointed (`set-url`), given a url, pushurl, `insteadOf` or `pushDefault` by `git config`, made by a clone, or given by the
-  push's own `-c`; such a url is added to the checkout's, not put in place of it, so a push re-pointed on the line away from
-  a read-only repo is refused too (two calls tell them apart). A name no remote has is not refused: git fails that push itself.
+  same way. A change to that earlier on the same line only adds to where the push goes, since the guard cannot tell which checkout
+  it is to or whether it runs: a remote added (`git -C <checkout> remote add`), re-pointed (`set-url`), given a url, pushurl,
+  `insteadOf` or `pushDefault` by `git config`, or made by a clone is judged as the push's own `-c` as well as the checkout's
+  config as it is, refused if either reaches a read-only repo - so a change pointing a push away from one is refused too, and
+  the refusal says to run the change and the push as two calls. A name no remote has is not refused: git fails that push itself.
   A remote is read with one git call (two for a push naming none), memoised per guard call. The guard reads the line as the shell will run
   it: a variable the line sets stands for its value (`r=owner/name; gh -R "$r" pr create`, `export GH_REPO="owner/name"`,
   `d=<checkout>; git -C "$d" push`); an `eval` is the command its arguments spell (`eval "git -C <checkout> push"`, its directory
@@ -1165,11 +1169,15 @@ see it as they see any repo. What it refuses is writing:
 - Fail closed: in a workspace with a read-only repo, a write whose directory or remote the guard cannot work out is refused, since it
   cannot tell which repo the write reaches: a `git push` whose remote is a variable the line does not set, a command's output with
   no path in it, a `git push` in a checkout whose `workspace.yaml` cannot be read; a git command whose `-C` is one of those; a
-  `find -execdir` command; an `xargs -I` path; any `GIT_*=`, `HOME=` or `XDG_CONFIG_HOME=` assignment on the line of a git command
-  (`GIT_DIR=x git push`, whatever its value or its `-C`: they move the repository or the config its remotes are read from); a change
-  on the line to where a push goes that the guard cannot follow (a remote renamed, a url deleted, a key unset, a section renamed or
-  removed, an include, an edit, a config file of its own); and a graphql mutation (its target is a node id the guard
-  cannot read to a repo).
+  `find -execdir` command; an `xargs -I` path; a `GIT_*=`, `HOME=` or `XDG_CONFIG_HOME=` set for a git push - its own leading
+  assignments, env's, or a piece of the line that only assigns or exports one (`GIT_DIR=x git push`, `HOME=x; git push`, whatever
+  its value or its `-C`: they move the repository or the config its remotes are read from) - except the `GIT_*` that only say how
+  git talks or who commits (`GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_TERMINAL_PROMPT`, `GIT_ASKPASS`, `GIT_AUTHOR_*`,
+  `GIT_COMMITTER_*`); a push from a checkout the line makes or moves (`git worktree add`, `git clone`, `cp`, `mv`) or one that
+  does not exist; a change on the line to where a push goes that the guard cannot follow (a remote renamed, a url deleted, a key
+  unset, a section renamed or removed, an include, an edit, a config file of its own); and a graphql mutation (its target is a
+  node id the guard cannot read to a repo). Each refusal says why, and what works instead: the push in a call of its own, or
+  the change and the push as two calls.
 - The dashboard lists none of its PRs, risk calls, cards, backlog links, verdict heads or evidence, or counts, and Land all refuses one
   (`lib/dash.sh`, `tools/dash/v2.mjs`). A card is withheld when its structured PR refs name such a repo; its free text is not read. The
   Risk checkpoint page's counts leave its records out (`gate.py page --exclude-repo`).
