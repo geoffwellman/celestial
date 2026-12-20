@@ -6,8 +6,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
-import { OMP_MODEL_CACHE_VERSIONS, cacheVersionLabel } from '../omp-model-cache.mjs';
+import { clientEfforts, clientInput, newestCacheRow, readCacheRows } from '../omp-model-cache.mjs';
 
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const families = [
@@ -121,7 +120,8 @@ function nativeCompat(value, api) {
 
 function capabilities(model, api) {
   if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0 || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0 || typeof model.reasoning !== 'boolean') return;
-  if (!Array.isArray(model.input) || !model.input.includes('text') || model.input.some((input) => !['text', 'image'].includes(input)) || new Set(model.input).size !== model.input.length) return;
+  const input = clientInput(model.input);
+  if (!input) return;
   return {
     id: model.id,
     name: typeof model.name === 'string' && model.name ? model.name : model.id,
@@ -129,7 +129,7 @@ function capabilities(model, api) {
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
     reasoning: model.reasoning,
-    input: [...model.input],
+    input,
   };
 }
 
@@ -160,66 +160,11 @@ function nativeModels(dataRoot, family) {
   return result;
 }
 
-// Python is already a gateway dependency. Its URI is properly encoded, mode=ro
-// never creates a DB, and query_only + a transaction retain a consistent WAL
-// snapshot. Only these capability columns leave the subprocess, never auth or
-// provider options contained elsewhere in the cached JSON.
-function cacheRows(database) {
-  const code = `import json, pathlib, sqlite3, sys
-with sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True, timeout=2) as db:
- db.execute('PRAGMA query_only = ON')
- db.execute('BEGIN')
- rows = db.execute("SELECT provider_id, version, updated_at, authoritative, models FROM model_cache WHERE provider_id = 'anthropic' OR provider_id = 'openai-codex' OR provider_id LIKE 'openai-codex:%'").fetchall()
- fields = ('id', 'name', 'provider', 'api', 'type', 'kind', 'reasoning', 'input', 'contextWindow', 'maxTokens', 'thinking')
- output = []
- for provider, version, updated, authoritative, raw in rows:
-  if authoritative != 1:
-   continue
-  models = json.loads(raw)
-  if not isinstance(models, list) or any(not isinstance(model, dict) for model in models):
-   raise ValueError('Invalid authoritative model array')
-  output.append({'provider': provider, 'version': version, 'updated': updated, 'models': [{key: model[key] for key in fields if key in model} for model in models]})
- print(json.dumps(output))
-`;
-  const child = spawnSync('python3', ['-c', code, database], { encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024 });
-  if (child.error || child.status !== 0) throw new Error('Cannot read authoritative OMP model cache read-only');
-  return JSON.parse(child.stdout);
-}
-
-function sourceVersion(provider) {
-  if (provider === 'openai-codex' || provider === 'anthropic') return [0, 0, 0];
-  const match = /^openai-codex:(\d+)\.(\d+)\.(\d+)$/.exec(provider);
-  if (!match) throw new Error('Unsupported authoritative Codex cache source');
-  const version = match.slice(1).map(Number);
-  if (version.some((part) => !Number.isSafeInteger(part))) throw new Error('Invalid authoritative cache source version');
-  return version;
-}
-function selectCache(rows, family) {
-  const candidates = rows.filter((row) => row.provider === family.provider || (family.provider === 'openai-codex' && row.provider.startsWith('openai-codex:')));
-  const compare = (a, b) => {
-    const av = sourceVersion(a.provider), bv = sourceVersion(b.provider);
-    for (let index = 0; index < av.length; index++) if (av[index] !== bv[index]) return bv[index] - av[index];
-    return b.updated - a.updated;
-  };
-  for (const candidate of candidates) {
-    sourceVersion(candidate.provider);
-    if (!Number.isSafeInteger(candidate.updated) || candidate.updated < 0) throw new Error('Invalid authoritative cache timestamp');
-  }
-  candidates.sort(compare);
-  if (!candidates.length) return;
-  const selected = candidates[0];
-  if (!OMP_MODEL_CACHE_VERSIONS.includes(selected.version)) {
-    throw new Error(`Unsupported authoritative OMP cache schema ${cacheVersionLabel(selected.version)} for ${family.provider} (this Celestial reads ${OMP_MODEL_CACHE_VERSIONS.join(', ')})`);
-  }
-  if (candidates[1] && compare(selected, candidates[1]) === 0 && JSON.stringify(selected.models) !== JSON.stringify(candidates[1].models)) throw new Error(`Conflicting authoritative OMP cache sources for ${family.provider}`);
-  return selected;
-}
-
 function effortMap(model, native) {
   const modes = native ? ['effort', 'anthropic-adaptive', 'budget', 'anthropic-budget-effort'] : ['effort', 'anthropic-adaptive'];
-  if (!modes.includes(model.thinking?.mode) || !Array.isArray(model.thinking.efforts) || model.thinking.efforts.length === 0) return;
-  const efforts = model.thinking.efforts;
-  if (efforts.some((effort) => ![...levels.slice(1), 'none'].includes(effort)) || new Set(efforts).size !== efforts.length) return;
+  if (!modes.includes(model.thinking?.mode)) return;
+  const efforts = clientEfforts(model.thinking);
+  if (!efforts) return;
   return Object.fromEntries(levels.map((level) => {
     const mapped = native?.thinkingLevelMap?.[level];
     // Retain exact native aliases only if the authoritative exact-ID effort
@@ -273,8 +218,8 @@ try {
   const root = providerDataRoot(packageRoot(process.argv[2]));
   const database = process.argv[3] ?? path.join(homedir(), '.omp/agent/models.db');
   if (process.argv[3] && !existsSync(database)) throw new Error('The explicit OMP model cache does not exist');
-  const cached = existsSync(database) ? cacheRows(database) : [];
-  const models = families.flatMap((family) => mergeModels(nativeModels(root, family), selectCache(cached, family), family));
+  const cached = existsSync(database) ? readCacheRows(database) : [];
+  const models = families.flatMap((family) => mergeModels(nativeModels(root, family), newestCacheRow(cached, family.provider), family));
   const exact = new Map();
   for (const model of models) addExact(exact, model, 'merged providers');
   if (omitted.length) process.stderr.write(`${JSON.stringify({ omitted })}\n`);

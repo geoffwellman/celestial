@@ -247,6 +247,29 @@ test('source and duplicate exact-ID conflicts refuse output without leaking arbi
   failure(f.run(), /Native model source conflict/);
 });
 
+// The rows OMP 19 writes for Codex: keyed `openai-codex:models-v2:<version>`,
+// newer than the plain-keyed rows beside them, and listing `audio` input and a
+// `persistent` effort (its wire value in an effortMap) that no Pi level uses.
+test('models-v2 Codex rows are read: the newest wins, audio and persistent are dropped, not refused', (t) => {
+  const f = fixture(t);
+  const astra = { ...authoritativeModel('gpt-6.3-astra'), input: ['text', 'image', 'audio'],
+    thinking: { mode: 'effort', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], effortMap: { persistent: 'disabled' }, prefixBinding: true } };
+  f.rows.push({ provider: 'openai-codex:models-v2:0.179.0', version: 15, updated: 300, authoritative: 1,
+    models: [...codexIds.map((id) => authoritativeModel(id)), astra] });
+  f.native['openai-codex']['chat:gpt-6.3-astra'] = nativeModel('gpt-6.3-astra', 'openai-codex');
+  f.saveNative(); f.saveCache();
+  const models = success(f.run());
+  const entry = models.find((model) => model.id === 'gpt-6.3-astra');
+  assert.deepEqual([entry.contextWindow, entry.maxTokens, entry.reasoning, entry.input], [272000, 128000, true, ['text', 'image']]);
+  assert.deepEqual(entry.thinkingLevelMap, { off: null, minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' });
+  // an effortMap that renames an effort a level would send is refused, never guessed
+  f.rows.at(-1).models.at(-1).thinking.effortMap = { high: 'xhigh' };
+  f.saveCache();
+  const refused = f.run();
+  assert.ok(!success(refused).some((model) => model.id === 'gpt-6.3-astra'));
+  assert.ok(omissions(refused).some((entry) => entry.id === 'gpt-6.3-astra' && entry.reason === 'unsupported-exact-thinking-metadata'));
+});
+
 test('unsupported provider cache version and incomplete exact chat capabilities never get family defaults', (t) => {
   const f = fixture(t);
   f.rows[0].models.find((entry) => entry.id === 'gpt-6.1-terra').thinking.efforts = ['made-up'];

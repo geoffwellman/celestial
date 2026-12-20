@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadNativeMetadata, resolveCatalog } from './catalog.mjs';
+import { catalogModels } from './model-contract.mjs';
 
 const gateway = fileURLToPath(new URL('../../lib/gateway.sh', import.meta.url));
 const model = (id = 'exact-chat', overrides = {}) => ({ id, name: 'Exact fixture chat', api: 'openai-codex-responses',
@@ -54,6 +55,23 @@ test('exact authoritative protocol metadata determines capabilities and omission
   assert.equal(result.models[1].providerID, 'ompgw-claude');
   assert.deepEqual(result.models[1].thinking, claude.thinking);
   assert.deepEqual(result.excluded, [{ id: 'omp/exact-chat', reason: 'policy_omp_alias' }, { id: 'unknown', reason: 'metadata_unavailable' }]);
+});
+
+// The rows OMP 19 writes for Codex: keyed `openai-codex:models-v2:<version>`,
+// listing `audio` input and a `persistent` effort no client selects. They are
+// read from the cache, the effort and input a client cannot send are dropped,
+// and the model contract accepts the row's provenance.
+test('models-v2 Codex rows give their exact capabilities, without audio or persistent', async (t) => {
+  const astra = model('gpt-6.3-astra', { name: 'Astra fixture', contextWindow: 272000, input: ['text', 'image', 'audio'],
+    thinking: { mode: 'effort', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], effortMap: { persistent: 'disabled' }, prefixBinding: true } });
+  const { db } = await fixture(t, [source([astra], { providerKey: 'openai-codex:models-v2:0.179.0', schemaVersion: 15 })]);
+  const result = resolveCatalog(['gpt-6.3-astra'], await loadNativeMetadata(db));
+  assert.deepEqual(result.excluded, []);
+  const [entry] = result.models;
+  assert.deepEqual([entry.providerID, entry.contextWindow, entry.maxTokens, entry.input, entry.reasoning, entry.thinking],
+    ['ompgw-codex', 272000, 128000, ['text', 'image'], true, { mode: 'effort', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], prefixBinding: true }]);
+  assert.deepEqual(entry.source, { providerKey: 'openai-codex:models-v2:0.179.0', updatedAt: 100, schemaVersion: 15 });
+  assert.equal(catalogModels(result).get('ompgw-codex/gpt-6.3-astra').contextWindow, 272000);
 });
 
 test('advertised chat access survives missing or unusable capability metadata', () => {

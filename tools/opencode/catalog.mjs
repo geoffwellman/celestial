@@ -1,15 +1,14 @@
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { OMP_MODEL_CACHE_VERSIONS, cacheVersionLabel } from '../omp-model-cache.mjs';
+import { CACHE_SOURCE_KEY, OMP_MODEL_CACHE_VERSIONS, cacheVersionLabel, clientEfforts, clientInput } from '../omp-model-cache.mjs';
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const providerKey = /^(anthropic|openai-codex)(?::[0-9]+(?:\.[0-9]+)*(?:[-+][A-Za-z0-9.-]+)?)?$/;
+const providerKey = CACHE_SOURCE_KEY;
 const safeID = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const thinkingBooleans = new Set(['supportsDisplay', 'prefixBinding']);
 const modes = new Set(['effort', 'budget', 'anthropic-adaptive', 'anthropic-budget-effort']);
-const efforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 // Read the cache as data, never import a provider or its resolved configuration.
 // The native materialization hash algorithm is not established here: no claim
@@ -87,13 +86,15 @@ function validSource(source) {
     && Array.isArray(source.models) && source.models.length <= 4096;
 }
 
+// Codex lists efforts no client selects (`persistent`, named by an effortMap):
+// clientEfforts keeps the ones a client can send, or refuses the whole map.
 function sanitizeThinking(value) {
-  if (!record(value) || !modes.has(value.mode) || !Array.isArray(value.efforts)
-    || !value.efforts.length || value.efforts.length > efforts.size
-    || new Set(value.efforts).size !== value.efforts.length || value.efforts.some(e => !efforts.has(e))) return null;
-  if (Object.keys(value).some(key => !['mode', 'efforts'].includes(key)
+  if (!record(value) || !modes.has(value.mode)) return null;
+  const kept = clientEfforts(value);
+  if (!kept) return null;
+  if (Object.keys(value).some(key => !['mode', 'efforts', 'effortMap'].includes(key)
     && (!thinkingBooleans.has(key) || typeof value[key] !== 'boolean'))) return null;
-  const clean = { mode: value.mode, efforts: [...value.efforts] };
+  const clean = { mode: value.mode, efforts: kept };
   for (const key of thinkingBooleans) if (Object.hasOwn(value, key)) clean[key] = value[key];
   return clean;
 }
@@ -106,8 +107,8 @@ function sanitizeModel(model) {
   }
   for (const key of ['contextWindow', 'maxTokens']) if (model[key] === null || Number.isSafeInteger(model[key])) clean[key] = model[key];
   for (const key of ['reasoning', 'tools']) if (typeof model[key] === 'boolean') clean[key] = model[key];
-  for (const key of ['input', 'output']) if (Array.isArray(model[key]) && model[key].length <= 2
-    && model[key].every(v => ['text', 'image'].includes(v))) clean[key] = [...model[key]];
+  if (Object.hasOwn(model, 'input') && clientInput(model.input)) clean.input = clientInput(model.input);
+  if (Array.isArray(model.output) && model.output.length <= 2 && model.output.every(v => ['text', 'image'].includes(v))) clean.output = [...model.output];
   for (const key of ['type', 'kind', 'tools', 'output']) if (Object.hasOwn(model, key) && !Object.hasOwn(clean, key)) clean[key] = null;
   if (record(model.identity) && model.identity.family === 'gpt-image') clean.identity = { family: 'gpt-image' };
   if (model.thinking !== undefined) clean.thinking = sanitizeThinking(model.thinking);

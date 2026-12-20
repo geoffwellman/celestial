@@ -383,6 +383,19 @@
    "eff": "next plan"
   },
   {
+   "k": "gateway.models_without_capabilities",
+   "scope": "box",
+   "page": "Gateway",
+   "label": "Models left out on purpose",
+   "help": "Published model ids no source on this box describes. They stay out of Pi and omp, and the refresh does not fail for them.",
+   "type": "list",
+   "def": null,
+   "file": "box",
+   "hand": "box config",
+   "by": "gateway_models_without_caps_json (lib/gateway.sh)",
+   "eff": "next refresh"
+  },
+  {
    "k": "gateway.pools",
    "scope": "box",
    "page": "Accounts & pools",

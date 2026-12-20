@@ -1,0 +1,271 @@
+[
+ {
+  "provider": "openai-codex:models-v2:0.179.0",
+  "version": 15,
+  "updated": 1797750381993,
+  "authoritative": 1,
+  "models": [
+   {
+    "id": "gpt-5.6-luna",
+    "name": "gpt-5.6-luna",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 1000000,
+    "maxTokens": 128000,
+    "thinking": {
+     "mode": "effort",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    "identity": {
+     "family": "gpt"
+    },
+    "cost": {
+     "input": 0.2,
+     "output": 1.2,
+     "cacheRead": 0.02,
+     "cacheWrite": 0.25
+    }
+   },
+   {
+    "id": "gpt-6-astra",
+    "name": "gpt-6-astra",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 272000,
+    "maxTokens": 128000,
+    "thinking": {
+     "mode": "effort",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    "identity": {
+     "family": "gpt"
+    },
+    "cost": {
+     "input": 10,
+     "output": 50,
+     "cacheRead": 1,
+     "cacheWrite": 0
+    }
+   },
+   {
+    "id": "gpt-6.1-sol",
+    "name": "gpt-6.1-sol",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 500000,
+    "maxTokens": 128000,
+    "thinking": {
+     "mode": "effort",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    "identity": {
+     "family": "gpt"
+    },
+    "cost": {
+     "input": 2,
+     "output": 10,
+     "cacheRead": 0.1,
+     "cacheWrite": 0
+    }
+   },
+   {
+    "id": "gpt-6.3-astra",
+    "name": "gpt-6.3-astra",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image",
+     "audio"
+    ],
+    "contextWindow": 272000,
+    "maxTokens": 128000,
+    "thinking": {
+     "mode": "effort",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "persistent"
+     ],
+     "effortMap": {
+      "persistent": "disabled"
+     },
+     "prefixBinding": true
+    },
+    "identity": {
+     "family": "gpt"
+    },
+    "cost": {
+     "input": 8,
+     "output": 40,
+     "cacheRead": 0.4,
+     "cacheWrite": 0
+    }
+   },
+   {
+    "id": "gpt-image-2",
+    "name": "gpt-image-2",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "reasoning": false,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 10000,
+    "maxTokens": null,
+    "identity": {
+     "family": "gpt-image"
+    },
+    "kind": "image",
+    "cost": {
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "input": 0,
+     "output": 0
+    }
+   }
+  ]
+ },
+ {
+  "provider": "anthropic",
+  "version": 15,
+  "updated": 1797750381937,
+  "authoritative": 1,
+  "models": [
+   {
+    "id": "claude-haiku-4-5-20251001",
+    "name": "claude-haiku-4-5-20251001",
+    "provider": "anthropic",
+    "api": "anthropic-messages",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 200000,
+    "maxTokens": 64000,
+    "thinking": {
+     "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "mode": "budget"
+    },
+    "identity": {
+     "family": "haiku"
+    },
+    "cost": {
+     "cacheRead": 0.1,
+     "cacheWrite": 1.25,
+     "input": 1,
+     "output": 5
+    }
+   },
+   {
+    "id": "claude-opus-5-5",
+    "name": "claude-opus-5-5",
+    "provider": "anthropic",
+    "api": "anthropic-messages",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 1000000,
+    "maxTokens": 128000,
+    "thinking": {
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "mode": "anthropic-adaptive",
+     "prefixBinding": true,
+     "supportsDisplay": true
+    },
+    "identity": {
+     "family": "opus"
+    },
+    "cost": {
+     "cacheRead": 0.2,
+     "cacheWrite": 5,
+     "input": 4,
+     "output": 20
+    }
+   },
+   {
+    "id": "claude-sonnet-4-6",
+    "name": "claude-sonnet-4-6",
+    "provider": "anthropic",
+    "api": "anthropic-messages",
+    "reasoning": true,
+    "input": [
+     "text",
+     "image"
+    ],
+    "contextWindow": 1000000,
+    "maxTokens": 128000,
+    "thinking": {
+     "efforts": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "mode": "anthropic-adaptive"
+    },
+    "identity": {
+     "family": "sonnet"
+    },
+    "cost": {
+     "cacheRead": 0.3,
+     "cacheWrite": 3.75,
+     "input": 3,
+     "output": 15
+    }
+   }
+  ]
+ }
+]
