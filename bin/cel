@@ -745,6 +745,9 @@ cel - the celestial plane
                                 (--qa f: a QA agent's own preview, stopped when
                                 it retires; --head: refuse any other head)
   cel serve preview <repo>#<pr> [--qa f] --stop | --list [--json]
+  cel qa shots <repo>#<pr> [--workspace W] [--head sha] <images...>
+                                replace this head's builder screenshots (PNG,
+                                JPEG, WebP); does not count as QA approval
   cel qa record <repo>#<pr> [--workspace W] [--head sha]
                                 a UI PR's head, recorded: a before and an after shot of each
                                 page its repo's preview declares, and a short video of the

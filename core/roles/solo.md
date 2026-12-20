@@ -67,6 +67,10 @@ How work ships
    reruns anything else in the forge's web UI (or gh) - cel pr has no
    owner path, so ask them rather than route around it. Where a
    `pr: none` repo is named, follow that line instead.
+   For UI work with no runnable preview, take screenshots on test data
+   while building. After opening the PR, attach them with `cel qa shots
+   <repo>#<n> --head <full-sha> <images...>` on the workspace host. A new
+   head needs fresh pictures. Never include secrets or the owner's session.
 5. Where the workspace declares PR review, start the reviewer right away:
    `cel agent start reviewer --repo <repo> --pr <n>`, then tell it by
    `cel inbox send <reviewer-alias> "..."` what the PR is for. It records its

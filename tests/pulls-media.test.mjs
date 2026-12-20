@@ -189,6 +189,39 @@ test('a git picture is served only when a diffmedia record names it at that head
   assert.equal((await get(s.base, git('docs/shot.png', 'abc'))).status, 400);
 });
 
+test('builder shots belong to one repo, PR and full head on both cards; a current recording leads', async (t) => {
+  const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
+  const pr = { ws: 'plane', repo: 'widget', product: 'widget', number: 7, branch: 'feat-x', head: f.head };
+  const home = { prs: [pr], unavailable: [], loading: [] };
+  const m = pulls(f.workspace, { homeOf: async () => home });
+  const s = await serve(m.media); t.after(s.close);
+  const dir = join(f.ws, '.cel/reviews/pr-7');
+  const builder = join(dir, 'qa-builder-widget.shots');
+  await mkdir(builder);
+  const name = `01-${f.head}.png`;
+  await writeFile(join(builder, name), 'builder');
+  const cards = async () => (await m.feed([f.workspace])).prs[0].visuals;
+  const [v] = await cards();
+  assert.equal(v.source, 'builder');
+  const token = v.src.split('src=')[1];
+  assert.equal(await (await get(s.base, token)).text(), 'builder');
+  const other = `${f.head.slice(0, 12)}${'0'.repeat(28)}`;
+  const [risk, moved, repo, num] = await m.visualsAt([pr, { ...pr, head: other }, { ...pr, repo: 'widget-ui' }, { ...pr, number: 8 }]);
+  assert.deepEqual(risk[0], v);
+  for (const list of [moved, repo, num]) assert.ok(!list.some((x) => x.source === 'builder'));
+  const qa = join(dir, 'qa-auto-widget.shots');
+  await mkdir(qa);
+  const after = `home-after-${f.head.slice(0, 12)}.png`;
+  await writeFile(join(qa, after), 'recorded');
+  assert.equal((await cards())[0].name, after);
+  const [oldCall] = await m.visualsAt([{ ...pr, currentHead: 'f'.repeat(40) }]);
+  assert.ok(!oldCall.some((x) => x.source === 'builder' || x.source === 'recording'));
+  assert.equal((await get(s.base, token)).status, 404);
+  pr.head = 'f'.repeat(40);
+  assert.ok(!(await cards()).some((x) => x.source === 'builder' || x.name === after));
+  assert.equal((await get(s.base, token)).status, 404);
+});
+
 test('a visual the feed hands out is served, and one the feed did not hand out is not', async (t) => {
   const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
   const home = { prs: [{ ws: 'plane', repo: 'widget', number: 7, title: 'Seven', url: 'x', branch: 'feat-x', head: f.head,

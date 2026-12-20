@@ -1042,7 +1042,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
         const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
         const pr = ckArr(hm?.prs).find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
-        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.branch), head: call?.head ?? null } });
+        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.branch), head: call?.head ?? null, currentHead: pr?.head } });
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));

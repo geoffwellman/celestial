@@ -164,6 +164,70 @@ test_qa_record_waits_for_dashboard_data_or_reports_timeout() {
   node --test "$CEL_ROOT/tests/qa-record-loaded.test.mjs"
 }
 
+_shots_setup() {
+  _qa_setup
+  trap _qa_down EXIT
+  _qa_write_ws none
+  printf 'products:\n  - {name: shop, repos: [widget]}\n' >> "$T/ws/workspace.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  printf 'workspaces:\n  alpha: {path: "%s"}\n' "$T/ws" > "$CEL_REGISTRY"
+  source "$CEL_ROOT/tests/lib/launch-mirror.sh"
+  launch_mirror_at "$T/proc"
+  launch_mirror_wrap cmd_qa
+  printf '%s' iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII= | base64 -d > "$T/screen.png"
+  dest="$T/ws/.cel/reviews/pr-7/qa-builder-widget.shots"
+  cd "$T/ws" || return 1
+}
+
+_shots_refused() {
+  local msg
+  if msg="$(cmd_qa shots "$@" 2>&1)"; then echo "unexpectedly accepted $*: $msg"; return 1; fi
+  assert_contains "$msg" 'cel qa shots:'
+}
+
+test_builder_shots_refuse_another_product_workspace_or_role() {
+  _shots_setup
+  export CEL_ROLE=solo CEL_PRODUCT=shop CEL_INBOX_WS=alpha CEL_INBOX_ME=shop-dash
+  CEL_PRODUCT=other _shots_refused widget#7 "$T/screen.png" || return 1
+  CEL_INBOX_WS=beta _shots_refused widget#7 "$T/screen.png" || return 1
+  CEL_ROLE=reviewer _shots_refused widget#7 "$T/screen.png" || return 1
+  CEL_ROLE=member CEL_TEAM_ROLE=qa _shots_refused widget#7 "$T/screen.png" || return 1
+  _shots_refused unknown#7 "$T/screen.png" || return 1
+  _shots_refused widget#7 --head "$QA_HEAD8" "$T/screen.png" || return 1
+  # Neither an edited product nor dropping the role can turn a reviewer into a builder/owner.
+  CEL_ROLE=reviewer _launch_mirror_write
+  if ( _launch_unmirrored_cmd_qa shots widget#7 "$T/screen.png" ); then return 1; fi
+  if ( unset CEL_ROLE; _launch_unmirrored_cmd_qa shots widget#7 "$T/screen.png" ); then return 1; fi
+  [ ! -e "$dest" ] || return 1
+  (cmd_qa shots widget#7 --head "$QA_HEAD" "$T/screen.png") || return 1
+  (CEL_ROLE=member CEL_TEAM_ROLE=builder CEL_TEAM=login CEL_TEAM_MEMBER=shop-login-builder CEL_INBOX_ME=shop-login-builder cmd_qa shots widget#7 "$T/screen.png") || return 1
+  cmp "$dest/01-$QA_HEAD.png" "$T/screen.png"
+}
+
+test_builder_shots_reject_links_in_the_destination_and_a_missing_pr() {
+  _shots_setup
+  _shots_refused widget#99 "$T/screen.png" || return 1
+  mkdir -p "$T/ws/.cel/reviews" "$T/elsewhere"
+  ln -s "$T/elsewhere" "$T/ws/.cel/reviews/pr-7"
+  _shots_refused widget#7 "$T/screen.png" || return 1
+  [ ! -e "$T/elsewhere/qa-builder-widget.shots" ]
+}
+
+test_builder_shots_bind_the_open_head_and_never_count_as_a_recording() {
+  _shots_setup
+  "$CEL_ROOT/bin/cel" qa shots widget#7 "$T/screen.png" "$T/screen.png" || return 1
+  cmp "$dest/02-$QA_HEAD.png" "$T/screen.png" || return 1
+  printf 'not a screenshot' > "$T/fake.png"
+  ln -s "$T/screen.png" "$T/link.png"
+  _shots_refused widget#7 "$T/screen.png" "$T/fake.png" || return 1
+  _shots_refused widget#7 "$T/link.png" || return 1
+  cmp "$dest/02-$QA_HEAD.png" "$T/screen.png" || return 1
+  printf '%s' "$QA_HEAD8" > "$T/heads/7"
+  (cmd_qa shots widget#7 "$T/screen.png") || return 1
+  cmp "$dest/01-$QA_HEAD8.png" "$T/screen.png" || return 1
+  [ ! -e "$dest/02-$QA_HEAD.png" ] && [ ! -e "$(_qa_status7)" ] && [ ! -e "$(_qa_shots7)" ]
+}
+
 test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
   _qa_setup
