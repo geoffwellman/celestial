@@ -662,6 +662,28 @@ test_ro_w_refuses_a_push_through_a_remote_the_line_points_at_the_read_only_repo(
   rm -rf "$T"
 }
 
+test_ro_git_alias_pushes_follow_config_without_running_aliases() {
+  _ro_guard_fixture
+  local c failed=0
+  export GIT_CONFIG_GLOBAL="$T/global"
+  git -C "$OK_DIR" remote add ci git@github.com:alpha-org/client-infra.git
+  git -C "$OK_DIR" config alias.p push
+  git -C "$OK_DIR" config alias.ship '!git push ci'
+  git -C "$OK_DIR" config alias.look 'log -1'
+  git config --global alias.publish 'p ci'
+  git config --global alias.send '!git push "$@"'
+  git -C "$OK_DIR" config alias.inspect "!touch $T/ran"
+  for c in 'git p ci main' 'git ship main' 'git publish main' 'git send ci main' \
+    'git -c alias.upload=push upload ci main' "git -c 'alias.upload=!git push ci' upload main" \
+    "git -C $OK_DIR p ci main"; do
+    _ro_guard_expect deny "$OK_DIR" "$c" || failed=1
+  done
+  _ro_guard_all allow "$OK_DIR" 'git look' 'git inspect' 'git p origin main' 'git send origin main' 'git -c alias.ship=status ship' || failed=1
+  [ ! -e "$T/ran" ] || failed=1
+  rm -rf "$T"
+  return "$failed"
+}
+
 # A remote already in the checkout's config, as git resolves it there: its url or pushurl, url.<base>.insteadOf and
 # pushInsteadOf (for a url given in a remote's place too), a remote whose name has a slash, a push that names its remote
 # after -o or by --repo, and one that names none (remote.pushDefault)

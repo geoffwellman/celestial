@@ -2550,7 +2550,7 @@ _guard_read_only_reach_fresh() { # <dir> <command> <segment> -> _GRR: the name, 
 # assignment makes, which no value changes, and is refused here.
 _guard_read_only_write() { # <the line as written> <its commands> -> 0 and _GUARD_RO_REPO when a write reaches one by name, memoised per guard call
   local text="${2-$1}" key rc caps
-  [[ "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
+  [[ "$text" == *git* || "$text" == *push* || "$text" == *gh* || "$text" == *tea* || "$text" == *curl* ]] || return 1
   key="write"$'\x1f'"${_GRO_DEPTH:-0}"$'\x1f'"$text"
   if [ -n "${_GRO_MEMO[$key]+x}" ]; then rc="${_GRO_MEMO[$key]%%$'\x1f'*}"; _GUARD_RO_REPO="${_GRO_MEMO[$key]#*$'\x1f'}"; return "$rc"; fi
   caps="${_GRO_CAPS:-0}"
@@ -2594,16 +2594,64 @@ _guard_read_only_final_now() { # <commands> -> the judgement itself (see _guard_
   _guard_lines_memo "$sp"; _guard_ro_scan "$_GLN" || return 1
   _GUARD_RO_REPO="$_GRO"; return 0
 }
+# Read alias data, never run it. Git resolves the alias in the checkout
+# selected by -C, with command config taking precedence. Keep those options
+# and the caller's arguments when handing the push to the usual remote check.
+_guard_ro_alias_push() { # <git command> <base directory>
+  local line="$1" dir="$2" value key cfg arg depth base
+  local -a opts
+  for ((depth=0; depth<16; depth++)); do
+    base="$dir"
+    _guard_git_cmd "$line" "$base" || return 0
+    dir="$_GGD"
+    case "$_GGV" in
+      push) if ((depth)); then _GRP_SEG+=("$line"); _GRP_DIRS+=("$base"); fi; return 0 ;;
+      status|log|diff|show|config|remote|add|checkout|fetch|commit|branch|rev-parse) return 0 ;;
+    esac
+    [[ "$_GGV" =~ ^[[:alnum:]_.-]+$ ]] || return 0
+    opts=(); cfg=''
+    for arg in "${_GGC[@]}"; do opts+=("${arg//$'\x1c'/ }"); cfg+=" $arg"; done
+    key="alias"$'\x1f'"$dir"$'\x1f'"$cfg"$'\x1f'"$_GGV"
+    if [ -z "${_GRO_MEMO[$key]+x}" ]; then
+      _GRO_MEMO[$key]="$(git -C "$dir" "${opts[@]}" config --get "alias.$_GGV" 2>/dev/null || :)"
+    fi
+    value="${_GRO_MEMO[$key]}"
+    [ -n "$value" ] || return 0
+    if [[ "$value" == '!'* ]]; then
+      value="${value#!}"
+      value="${value% \"\$@\"}"; value="${value% \$@}"
+      # For compound shell aliases do not guess which directory the push uses.
+      if [[ "$value" == *push* && ( "$value" != git\ * || "$value" == *[';&|']* || "$value" == *$'\n'* ) ]]; then
+        _GRP_SEG+=('git push'); _GRP_DIRS+=('?'); return 0
+      fi
+      [[ "$value" == git\ * ]] || return 0
+      value="${value#git }"
+    fi
+    value="${value//\'/}"; value="${value//\"/}"
+    line="git$cfg $value ${_GGA[*]}"
+  done
+}
+
 # The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
 # walk's pieces, then each command a find runs with -exec or -ok (in the directories the find runs in), and with -execdir or
 # -okdir (in a directory that cannot be told).
 _guard_ro_pieces() { # <commands>
-  local i k p dirs
-  local -a t
-  _guard_walk "$1"
+  local i k p dirs d cmd="$1" match re="(alias\\.[[:alnum:]_.-]+=)(['\"])([^'\"]*)\\2|(['\"])(alias\\.[[:alnum:]_.-]+=[^'\"]*)\\4"
+  local -a t bases
+  # The walk removes quotes. Keep a quoted -c alias value one word through it.
+  while [[ "$cmd" =~ $re ]]; do
+    match="${BASH_REMATCH[0]}"; p="${BASH_REMATCH[1]}${BASH_REMATCH[3]}${BASH_REMATCH[5]}"
+    cmd="${cmd%%"$match"*}${p// /$'\x1c'}${cmd#*"$match"}"
+  done
+  _guard_walk "$cmd"
   _GRP_SEG=(); _GRP_DIRS=()
   for i in "${!_GW_SEG[@]}"; do
     _GRP_SEG+=("${_GW_SEG[i]}"); _GRP_DIRS+=("${_GW_DIRS[i]}")
+    p="$(_guard_ro_strip "${_GW_SEG[i]}")"
+    if [[ "$p" == git\ * ]]; then
+      IFS=$'\t' read -r -a bases <<< "${_GW_DIRS[i]}"
+      for d in "${bases[@]}"; do _guard_ro_alias_push "$p" "$d"; done
+    fi
     read -r -a t <<< "${_GW_SEG[i]}"
     [ "${t[0]-}" = find ] || continue
     for ((k = 1; k < ${#t[@]}; k++)); do
@@ -2656,7 +2704,7 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   local cmd="$1" i seg bare d hit named unk=0 static=0 lvar="" over route=0 rc gvar="" rwhy="" why="" pdir withov="" fresh t k away
   local -a ds ovl=() tg=() cho=() chd=() same cds o
   _GRO=""; _GRO_STATIC=0
-  [[ "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
+  [[ "$cmd" == *git* || "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
   _guard_ro_pieces "$cmd"
   # GIT_DIR and its kin (GIT_DIR=x git push) move git out of the directory it runs in, and HOME and XDG_CONFIG_HOME move the
   # config its remotes are read from, whatever their value: a git push that one is set for - by the leading assignments of a
