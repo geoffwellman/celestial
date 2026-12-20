@@ -92,8 +92,8 @@ test("a card with every new field reads as the mock: what happened, the choice, 
     expect(within(c).getByRole("button", { name })).toBeEnabled()
   }
   // the routine notice is in its own tab, never among the asks
-  expect(screen.getByRole("tab", { name: "Notices 1" })).toBeInTheDocument()
-  expect(screen.getByRole("tab", { name: "Asks 3" })).toHaveAttribute("aria-selected", "true")
+  expect(screen.getByRole("button", { name: "Notices 1" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Asks 3" })).toHaveAttribute("aria-pressed", "true")
 })
 
 test("an older record falls back: context for what happened, the title for the choice, tradeoffs for effects", async () => {
@@ -144,10 +144,11 @@ test("asks from two askers, or a question and a notice, on one key stay apart", 
   feed = decisionsFeed({ items: [ask("3001", "widget-orch"), ask("3002", "gadget-orch"), ask("3003", "cel-sandbox", true)] })
   await open()
   expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
-  await user.click(screen.getByRole("tab", { name: "Notices 1" }))
+  await user.click(screen.getByRole("button", { name: "Notices 1" }))
+  await user.click(screen.getByRole("button", { name: "Show notices here" }))
   const notices = within(screen.getByRole("listbox", { name: "Routine notices" })).getAllByRole("option")
   expect(notices.map((o) => o.querySelector(".title")!.textContent)).toEqual(["cel-sandbox notice 3003"])
-  await user.click(screen.getByRole("tab", { name: "Asks 2" }))
+  await user.click(screen.getByRole("button", { name: "Asks 2" }))
   expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
 })
 
@@ -182,7 +183,7 @@ test.each([
   await open()
   expect(entries()).toEqual(["ask 2001"])
   // the tab counts what it lists: a group is one ask until it is split
-  expect(screen.getByRole("tab", { name: "Asks 1" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Asks 1" })).toBeInTheDocument()
   expect(card()).toHaveTextContent(reason)
   const choose = within(card()).getByRole("button", { name: "Choose this" })
   expect(choose).toBeDisabled()
@@ -191,7 +192,7 @@ test.each([
 
   await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
   expect(entries()).toEqual(members.map((m) => `ask ${m.id}`))
-  expect(screen.getByRole("tab", { name: `Asks ${members.length}` })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: `Asks ${members.length}` })).toBeInTheDocument()
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("ask 2001")
   expect(card()).not.toHaveTextContent("Also asks the same")
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
@@ -291,6 +292,29 @@ test("the server refusing a moved option is shown, not success", async () => {
   expect(screen.queryByText(/^Answered:/)).toBeNull()
 })
 
+test.each(["light", "dark"])("Inbox chips combine with product and sort, survive reload and switch by keyboard (%s)", async (scheme) => {
+  localStorage.setItem("cel-dash-scheme", scheme)
+  const user = userEvent.setup()
+  await open()
+  const asks = screen.getByRole("button", { name: "Asks 3" })
+  expect(asks).toHaveAttribute("aria-pressed", "true")
+  asks.focus()
+  await user.keyboard("{ArrowRight}{Enter}")
+  expect(new URLSearchParams(location.search).get("tab")).toBe("todos")
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "widget" }))
+  await user.click(screen.getByRole("combobox", { name: "Sort" }))
+  await user.click(await screen.findByRole("option", { name: "Oldest first" }))
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toMatchObject({ tab: "todos", product: "widget", sort: "oldest" })
+  cleanup()
+  render(<App />)
+  expect(await screen.findByRole("button", { name: /^To-dos \d/ })).toHaveAttribute("aria-pressed", "true")
+  expect(screen.getByRole("combobox", { name: "Sort" })).toHaveTextContent("Oldest first")
+  expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget")
+  await user.click(screen.getByRole("button", { name: "Asks 3" }))
+  expect(entries()).toHaveLength(2)
+})
+
 test("the age filter keeps the cards older than 7 or 14 days, and the product filter one product's", async () => {
   const user = userEvent.setup()
   const items = decisionList()
@@ -300,11 +324,15 @@ test("the age filter keeps the cards older than 7 or 14 days, and the product fi
   history.replaceState(null, "", "/inbox")
   render(<App />)
   await screen.findByRole("listbox", { name: "Waiting on you" })
-  await user.click(screen.getByRole("radio", { name: "Over 7 days" }))
+  await user.click(screen.getByRole("combobox", { name: "Age" }))
+  await user.click(screen.getByRole("option", { name: "Over 7 days" }))
+  expect(location.search).toContain("age=7")
   expect(entries()).toEqual(["widget: react 20 upgrade", "Pick a release name"])
-  await user.click(screen.getByRole("radio", { name: "Over 14 days" }))
+  await user.click(screen.getByRole("combobox", { name: "Age" }))
+  await user.click(screen.getByRole("option", { name: "Over 14 days" }))
   expect(entries()).toEqual(["Pick a release name"])
-  await user.click(screen.getByRole("radio", { name: "Any age" }))
+  await user.click(screen.getByRole("combobox", { name: "Age" }))
+  await user.click(screen.getByRole("option", { name: "Any age" }))
   expect(entries()).toHaveLength(3)
   await user.click(screen.getByRole("combobox", { name: "Product" }))
   await user.click(await screen.findByRole("option", { name: "widget" }))
@@ -316,10 +344,13 @@ test("routine notices stay out of the asks and the Asks count; the Notices tab l
   await open()
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
   expect(screen.getByRole("heading", { name: /Waiting on you/ })).toHaveTextContent("3")
-  await user.click(screen.getByRole("tab", { name: "Notices 1" }))
+  await user.click(screen.getByRole("button", { name: "Notices 1" }))
+  expect(screen.getByRole("link", { name: "Open Activity" })).toHaveAttribute("href", "/activity")
+  expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "Show notices here" }))
   const routine = screen.getByRole("listbox", { name: "Routine notices" })
   expect(within(routine).getByRole("option")).toHaveTextContent("widget#30 landed")
-  await user.click(screen.getByRole("tab", { name: "Asks 3" }))
+  await user.click(screen.getByRole("button", { name: "Asks 3" }))
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
 })
 
@@ -332,7 +363,8 @@ test("a lead's answer to a voice talk is a routine notice that reads as a talk a
     ],
   })
   await open()
-  await user.click(screen.getByRole("tab", { name: "Notices 2" }))
+  await user.click(screen.getByRole("button", { name: "Notices 2" }))
+  await user.click(screen.getByRole("button", { name: "Show notices here" }))
   expect(screen.getByText(/1 landed, 1 talk answered/)).toBeInTheDocument()
   const talk = within(screen.getByRole("listbox", { name: "Routine notices" })).getByRole("option", { name: /Talk 0a1b2c3d/ })
   expect(talk).toHaveTextContent("talk answered")
@@ -342,7 +374,7 @@ test("with no routine notices it says so", async () => {
   const user = userEvent.setup()
   feed = decisionsFeed({ items: decisionList().filter((d) => !d.routine) })
   await open()
-  await user.click(screen.getByRole("tab", { name: "Notices 0" }))
+  await user.click(screen.getByRole("button", { name: "Notices 0" }))
   expect(screen.getByText("No routine notices.")).toBeInTheDocument()
 })
 
@@ -409,7 +441,7 @@ test("an owner to-do reads as its own kind and is answered not for me or done", 
   await open()
   // to-dos are not asks: they have a tab of their own
   expect(entries()).toEqual(["Pick a release name"])
-  await user.click(screen.getByRole("tab", { name: "To-dos 3" }))
+  await user.click(screen.getByRole("button", { name: "To-dos 3" }))
   const list = screen.getByRole("listbox", { name: "To-dos waiting on you" })
   const first = within(list).getAllByRole("option")[0]
   expect(first).toHaveTextContent("Do the three dashboard steps")
@@ -653,6 +685,7 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
   // the title's ? is the first stop after the heading, then the page's controls as before
   await user.tab()
   expect(screen.getByRole("button", { name: "About the Inbox" })).toHaveFocus()
+  await user.tab()
   await user.tab()
   await user.tab()
   await user.tab()
@@ -930,7 +963,7 @@ test("the Deferred tab says what was put off and when it comes back; it is answe
   })
   await open()
   expect(entries()).toEqual(["widget#31: migration renames a column"])
-  await user.click(screen.getByRole("tab", { name: "Deferred 2" }))
+  await user.click(screen.getByRole("button", { name: "Deferred 2" }))
   const list = screen.getByRole("listbox", { name: "Put off until later" })
   const rows = within(list).getAllByRole("option")
   expect(rows[0]).toHaveTextContent("Pick a release name")
@@ -954,8 +987,8 @@ test("the Asks tab opened by ?tab= and a link to a deferred card open where the 
   history.replaceState(null, "", "/inbox?card=1002")
   render(<App />)
   // the tab exists as soon as the feed does; the link moves to it once it finds the card there
-  const deferred = await screen.findByRole("tab", { name: "Deferred 1" })
-  await waitFor(() => expect(deferred).toHaveAttribute("aria-selected", "true"))
+  const deferred = await screen.findByRole("button", { name: "Deferred 1" })
+  await waitFor(() => expect(deferred).toHaveAttribute("aria-pressed", "true"))
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Pick a release name")
 })
 

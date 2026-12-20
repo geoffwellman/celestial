@@ -166,7 +166,7 @@ const main = async () => {
     dec.card = await cardTitle();
     dec.position = await ev(`document.querySelector('.card-head .pos').textContent`);
     dec.checked = await ev(`(() => { const l = document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').cloneNode(true); for (const h of l.querySelectorAll('[aria-hidden=true]')) h.remove(); return l.textContent.trim(); })()`);
-    dec.tabs = await ev(`[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent)`);
+    dec.tabs = await ev(`[...document.querySelectorAll('[aria-label="Inbox views"] button')].map((t) => t.textContent)`);
     await schemes('decisions');
     await ev(`document.querySelector('h1').focus()`);
     await key('j');
@@ -178,7 +178,10 @@ const main = async () => {
     await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'In my own words').click()`);
     await until(`document.querySelector('.card textarea')`);
     await shot('app-decisions-own-words.png');
-    await ev(`[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.startsWith('Notices')).click()`);
+    await ev(`[...document.querySelectorAll('[aria-label="Inbox views"] button')].find((t) => t.textContent.startsWith('Notices')).click()`);
+    await until(`document.querySelector('.decisions a[href^="/activity"]')`);
+    await schemes('inbox-notices');
+    await ev(`[...document.querySelectorAll('.decisions button')].find((t) => t.textContent === 'Show notices here').click()`);
     await until(`document.querySelector('[role=listbox][aria-labelledby=notices-h] [role=option]')`);
     dec.notices = await ev(`document.querySelectorAll('[role=listbox][aria-labelledby=notices-h] [role=option]').length`);
     await schemes('decisions-notices');
