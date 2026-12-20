@@ -1142,6 +1142,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return p;
     };
     const read = () => {
+      c.queued = false;
       c.tried = Date.now();
       const probe = stampOf(productFilesOf(ws));  // before the read: what it saw, or a change made as it ran, shows as a difference
       c.probe = probe;
@@ -1165,19 +1166,26 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       });
     };
     const refresh = () => c.p || track(read());
-    // a change has just landed (backlogAct): its read starts after the read in flight, which answered before the change
-    if (changed) return track(c.p ? c.p.then(read) : read());
+    // After a write or a moved stamp, never join a read begun before the
+    // change. Polls arriving before the queued read starts can all share it:
+    // read() takes the stamp only when it actually starts.
+    const afterChange = () => {
+      if (!c.p) return track(read());
+      if (c.queued) return c.p;
+      c.queued = true;
+      return track(c.p.then(read, read));
+    };
+    if (changed) return afterChange();
     // the product files' mtimes say when the list may have changed (read again then), a minute otherwise; a workspace with none is read on BL_TTL
     const files = productFilesOf(ws);
-    const moved = c.tried > 0 && stampOf(files) !== c.probe && Date.now() - c.tried >= REREAD_FLOOR();
+    const moved = c.tried > 0 && stampOf(files) !== c.probe && (c.p || Date.now() - c.tried >= REREAD_FLOOR());
+    if (moved) return afterChange().then(() => c, () => c);
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
-    const due = moved || c.failed || Date.now() - c.tried >= blTtl(ws, files);
+    const due = c.failed || Date.now() - c.tried >= blTtl(ws, files);
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
-    // a file moved since the last read began: the answer is the read made now (a change is never shown stale)
-    if (moved) return refresh().then(() => c, () => c);
     if (due) refresh().catch(() => {});
     return Promise.resolve(c);
   };

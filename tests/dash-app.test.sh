@@ -576,6 +576,37 @@ print("%.3f" % best)' python3 "$CEL_ROOT/tools/checkpoint/gate.py" page "$f")" |
   _da_down
 }
 
+# The first list is good. Its refresh has already committed to failing when
+# we replace a watched file. That next ask must wait for a *new* read.
+test_dash_app_backlog_moved_during_a_failing_refresh() {
+  export CEL_DASH_SNAPSHOT_FAST_MS=20000 CEL_DASH_BACKLOG_TTL_MS=1 CEL_DASH_BACKLOG_STALE_MS=1 CEL_DASH_REREAD_FLOOR_MS=1
+  _da_boot
+  local url="http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha" i
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = 'backlog list' ] && [ -f "${0%/*}/fail" ]; then
+  # Only the working list signals: an archive failure alone is not a
+  # failed backlog, and the three child processes can start in any order.
+  case " $* " in *' --done '*|*' --archived '*) printf '[]'; exit 0 ;; esac
+  touch "${0%/*}/reading"
+  sleep 5
+  exit 1
+fi
+printf '[]'
+SH
+  assert_eq "$(curl -fsS -m 20 "$url" | jq -c '[.products[].state]')" '["read","read"]' || return 1
+  touch "$T/bin/fail"
+  curl -fsS -m 20 "$url" >/dev/null
+  for i in {1..100}; do [ ! -f "$T/bin/reading" ] || break; sleep 0.02; done
+  [ -f "$T/bin/reading" ] || { echo 'no refresh in flight'; return 1; }
+  rm "$T/bin/fail"
+  cp "$T/alpha/workspace.yaml" "$T/next"; printf '\n' >> "$T/next"
+  mv "$T/next" "$T/alpha/workspace.yaml"
+  assert_eq "$(curl -fsS -m 20 "$url" | jq -c '[.products[].state]')" '["read","read"]' || return 1
+  _da_down
+}
+
 # The backlog's feed: each workspace's `cel backlog list --all --json` in rank
 # order per product, each linked PR with its plain review and each extra
 # slot's from .cel/solo-reviews.json. A backlog that does not read, or a
