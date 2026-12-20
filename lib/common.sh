@@ -650,13 +650,17 @@ _worktree_record_drop() { # <repodir> <folder>: clears the record of the linked 
   return 0
 }
 # A checkout whose .git names a record git no longer has: its folder is there and its entry is lost. A relative gitdir
-# (worktree.useRelativePaths) is relative to the folder its .git file is in, never to the caller's directory.
-_reviewer_entry_lost() { # <folder> -> 0 when its entry is lost
-  local gd
+# (worktree.useRelativePaths) is relative to the folder its .git file is in, never to the caller's directory. Only the
+# .git file is read - no git, no other program, no subshell - so a sweep can ask it of every folder it looks at.
+_worktree_entry_lost() { # <folder> [<variable>] -> 0 when its entry is lost, setting <variable> to the record its .git names
+  local line gd=""
   [ -n "${1:-}" ] && [ -f "$1/.git" ] || return 1
-  gd="$(sed -n 's/^gitdir: //p' -- "$1/.git")"
+  { while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in 'gitdir: '*) gd="${line#gitdir: }"; break ;; esac
+    done < "$1/.git"; } 2>/dev/null
   case "$gd" in ''|/*) ;; *) gd="$1/$gd" ;; esac
-  [ -n "$gd" ] && [ ! -d "$gd" ]
+  [ -n "$gd" ] && [ ! -d "$gd" ] || return 1
+  [ -z "${2:-}" ] || printf -v "$2" '%s' "$gd"
 }
 # STRICT, for Claude's guard (lib/link.sh): the `cel` on PATH, and only when
 # it is not a linked git worktree (a solo or review checkout put first on

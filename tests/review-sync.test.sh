@@ -158,8 +158,8 @@ test_review_sync_reads_a_relative_entry_against_its_checkout_from_any_directory(
   case "$(sed -n 's/^gitdir: //p' "$mine/.git")" in
     /*) echo "the entry is absolute: this case did not write a relative one"; rm -rf "$T"; return 1 ;;
   esac
-  ( cd / && _reviewer_entry_lost "$mine" ) && { echo "a healthy relative entry was called lost from /"; rm -rf "$T"; return 1; }
+  ( cd / && _worktree_entry_lost "$mine" ) && { echo "a healthy relative entry was called lost from /"; rm -rf "$T"; return 1; }
   rm -rf "$T/ws/repos/widget/.git/worktrees/widget-pr-14"
-  ( cd / && _reviewer_entry_lost "$mine" ) || { echo "a relative entry that is gone was not called lost from /"; rm -rf "$T"; return 1; }
+  ( cd / && _worktree_entry_lost "$mine" ) || { echo "a relative entry that is gone was not called lost from /"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
