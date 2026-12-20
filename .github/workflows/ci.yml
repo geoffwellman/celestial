@@ -16,8 +16,10 @@ permissions:
 # One run per ref at a time, a newer push cancelling the older run - but the
 # nightly every-ref scan has a group of its own: it runs on main, often hours
 # after its cron, and a land on main cancelled it every day it ran.
+# Release verification also runs on main. A called workflow inherits the
+# caller's event (workflow_dispatch for release.yml), so cover both names.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && 'release' || github.event_name == 'workflow_call' && 'release' || github.ref }}
   cancel-in-progress: true
 
 # THE REQUIRED CHECK IS "Tests and publication hygiene" (branch protection
