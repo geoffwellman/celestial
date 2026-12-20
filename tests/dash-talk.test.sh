@@ -10,6 +10,28 @@ source "$CEL_ROOT/lib/talk.sh"
 source "$CEL_ROOT/tests/lib/launch-mirror.sh"
 launch_mirror_wrap cmd_talk
 
+# The transcript, drafts and replies all come from session; only the
+# transcript requests lines. Both workspaces have a product called widget.
+_tk_scoped_read() {
+  TK_TWIN=1 _tk_boot
+  local id url unknown query
+  id="$(_tk_grant)"
+  _tk_tool "$id" draft_item '{"title":"Export the list to CSV","why":"sharing"}' >/dev/null
+  _tk_post end "{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Export it.\"}]}" >/dev/null
+  (cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$id" --text 'Added it.' --product widget) || return 1
+  url="http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id${3:-}"
+  assert_eq "$(curl -fsS "$url&ws=alpha" | jq -r "$1")" "$2" || return 1
+  unknown="$(curl -sS -w ':%{http_code}' "${url/$id/ffffffff}&ws=beta")"
+  assert_eq "${unknown##*:}" 404 || return 1
+  for query in '&ws=beta' '&ws=all' '' '&ws=alpha&ws=beta'; do
+    assert_eq "$(curl -sS -w ':%{http_code}' "$url$query")" "$unknown" || return 1
+  done
+}
+
+test_talk_workspace_scope_session() { _tk_scoped_read '.lines[0].text' 'Export it.' '&lines=1'; }
+test_talk_workspace_scope_drafts() { _tk_scoped_read '.drafts[0].title' 'Export the list to CSV'; }
+test_talk_workspace_scope_replies() { _tk_scoped_read '.reply.text' 'Added it.'; }
+
 # Only the owner's own browser on the dashboard reaches the lead. A script,
 # curl, a headless or driven browser, a page that was never clicked, a grant
 # missing the page's hints, or a talk asked for as a test is a TEST talk: its
@@ -235,8 +257,8 @@ test_talk_ending_mails_the_lead_once_and_keeps_the_transcript() {
   local file; file="$(jq -r .file "$T/out")"
   assert_contains "$file" "$W/.cel/products/widget/lead/talks/"
   # a past talk opened on the page: its transcript as lines, only when asked for
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id&lines=1" | jq -c '.lines')" '[{"who":"owner","text":"Can we drop passwords?"},{"who":"model","text":"I have drafted a magic link item."}]'
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -r 'has("lines")')" "false"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$id&lines=1" | jq -c '.lines')" '[{"who":"owner","text":"Can we drop passwords?"},{"who":"model","text":"I have drafted a magic link item."}]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$id" | jq -r 'has("lines")')" "false"
   assert_contains "$(cat "$file")" "Owner: Can we drop passwords?"
   assert_contains "$(cat "$file")" "1. Magic link"
   # a second end (a retry, another tab) sends nothing more
@@ -271,7 +293,7 @@ test_talk_two_ends_at_once_mail_the_lead_once() {
   assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" | grep -c .)" "1"
   # and a draft that arrives once the talk has ended is not kept
   assert_eq "$(_tk_post tool "{\"session\":\"$id\",\"calls\":[]}")" "410"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '.drafts | map(.title)')" '["Magic link sign-in"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$id" | jq -c '.drafts | map(.title)')" '["Magic link sign-in"]'
   _tk_down
 }
 
@@ -325,7 +347,7 @@ const call = async (method, url, body) => {
 const grant = async () => (await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true })).body;
 const end = (id, lines) => call('POST', '/api/talk/end', { session: id, transcript: lines });
 const beat = (id, lines) => call('POST', '/api/talk/alive', { session: id, transcript: lines });
-const session = async (id) => (await call('GET', '/api/talk/session?id=' + id)).body;
+const session = async (id) => (await call('GET', '/api/talk/session?ws=alpha&id=' + id)).body;
 const mailsOf = (id) => mails.filter((m) => m.startsWith('TALK ' + id + ':')).length;
 const used = async () => (await call('GET', '/api/talk/status')).body.budget.used;
 const config = (yaml) => writeFileSync('$T/config.yaml', 'talk:\\n  provider: fake\\n' + yaml);
@@ -520,7 +542,7 @@ test_talk_reply_shows_on_its_own_talk_and_files_a_routine_notice() {
   for id in "$a" "$b"; do
     _tk_post end "{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Talk $id\"}]}" >/dev/null
   done
-  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   assert_eq "$(curl -sf "$session$a" | jq -r .reply)" "null"
   printf 'Added b3 Magic link at rank 1.\nLeft out the export idea: b2 covers it.\n' > "$T/answer.md"
   ( cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$a" --file "$T/answer.md" --product widget ) 2>"$T/err" || { cat "$T/err"; return 1; }
@@ -643,7 +665,7 @@ const call = async (method, url, body) => {
 };
 const owner = { ws: 'alpha', product: 'widget', webdriver: false, activated: true };
 const used = async () => (await call('GET', '/api/talk/status')).body.budget.used;
-const session = async (id) => (await call('GET', '/api/talk/session?id=' + id)).body;
+const session = async (id) => (await call('GET', '/api/talk/session?ws=alpha&id=' + id)).body;
 const draft = (id, title) => call('POST', '/api/talk/tool', { session: id, calls: [{ id: 'c', name: 'draft_item', args: { title, why: 'w' } }] });
 const out = {};
 // an End 5 s after the grant: nothing back until the token's start window is past
@@ -991,7 +1013,7 @@ test_talk_to_core_reaches_core_once_and_only_core_answers_it() {
   assert_contains "$msg" "$file"
   assert_eq "$(jq -c 'select(.to == "widget-lead" or .to == "widget-orch")' "$T/inbox/alpha.jsonl")" ""
   # only core answers it
-  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   if out="$( (cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$id" --text "from a shell" --product widget) 2>&1)"; then _tk_fail "a person's shell answered core's talk"; fi
   assert_contains "$out" "talk $id was with core, so only core answers it"
   if out="$(_tk_reply_as lead widget widget-lead "$id" --text "from the lead" --workspace alpha --product widget)"; then _tk_fail "the lead answered core's talk"; fi
@@ -1036,7 +1058,7 @@ test_talk_to_core_reaches_core_once_and_only_core_answers_it() {
 # is not in it twice. A script's talk hands nothing to anybody.
 test_talk_live_request_reaches_core_and_its_answer_comes_back_into_the_talk() {
   _tk_boot
-  local id out back mail msg session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local id out back mail msg session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   id="$(_tk_grant_core)"
   out="$(_tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}')"
   back="$(jq -r .read_back <<<"$out")"
@@ -1161,7 +1183,7 @@ test_talk_with_the_orchestrator_starts_a_run_of_its_pipeline_on_his_yes() {
   # the same yes starts nothing more: it is read back again
   assert_eq "$(_tk_said "$id" start_run "$ask" "$(_tk_lines model "$back" owner "Yes, start it.")" 6 | jq -r .read_back)" "$back"
   assert_eq "$(ls "$R" | grep -c .)" "1"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '[.runs[] | [.id, .at, .ask]]')" "[[\"$run\",\"intake\",\"Export the audit log as CSV\"]]"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$id" | jq -c '[.runs[] | [.id, .at, .ask]]')" "[[\"$run\",\"intake\",\"Export the audit log as CSV\"]]"
   # widget's pipeline no longer names owner: cel refuses, and the voice is given its words
   sed -i 's/^start: \[owner\]$/start: [a2a]/' "$W/.cel/pipelines/widget.yaml"
   back="$(_tk_said "$id" start_run '{"ask":"Add a dark mode to the settings"}' '[]' 6 | jq -r .read_back)"
@@ -1217,7 +1239,7 @@ _tk_end_meanwhile() { # <session>
 # marked as perhaps a repeat. The talk is handed over once each time.
 test_talk_end_during_a_hand_off_on_its_way_loses_no_request_and_repeats_none() {
   TK_MAIL=1 _tk_boot
-  local id back back2 mail msg f yes session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local id back back2 mail msg f yes session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   local one='{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}'
   # the message fails: nothing reached core during the talk, so the end carries the request whole
   id="$(_tk_grant_core)"
@@ -1316,7 +1338,7 @@ Perhaps already with you: on its way to you as its own message when the talk end
 # either.
 test_talk_what_the_agent_says_into_a_talk_is_never_the_owners_yes() {
   _tk_boot
-  local id d r tok rb back back2 say read session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local id d r tok rb back back2 say read session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   # core's talk: request 1 went on his yes, and core answers it with a yes of its own
   id="$(_tk_grant_core)"
   back="$(_tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}' | jq -r .read_back)"
@@ -1558,7 +1580,7 @@ test_talk_to_orchestrator_reaches_it_once_and_only_it_answers() {
   assert_contains "$msg" "$file"
   assert_eq "$(jq -c 'select(.to == "gadget-orch" or .to == "plain-orch" or .to == "widget-lead" or .to == "root")' "$T/inbox/alpha.jsonl")" ""
   # only widget-orch answers it
-  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   if out="$( (cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$id" --text "from a shell" --product widget) 2>&1)"; then _tk_fail "a person's shell answered the orchestrator's talk"; fi
   assert_contains "$out" "talk $id was with widget-orch, so only widget-orch answers it"
   if out="$(_tk_reply_as lead widget widget-lead "$id" --text "from the lead" --workspace alpha --product widget)"; then _tk_fail "the lead answered the orchestrator's talk"; fi
@@ -1676,7 +1698,7 @@ Sent to widget-lead. Its reply: Added b2 Magic link at rank 1."
   done
   # a transcript file that has gone drops what he said in that talk: the
   # talk is still recalled, and the next one still starts
-  rm -f "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$lead" | jq -r .file)"
+  rm -f "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$lead" | jq -r .file)"
   assert_eq "$(_tk_post grant "$TK_OWNER")" "200"
   assert_eq "$(_tk_recap | sed -n '/, with widget-lead:$/,$p')" "$day, with widget-lead:
 Drafts (1): 1. Magic link sign-in (why: passwords get lost)
@@ -1695,7 +1717,7 @@ test_talk_recap_never_holds_another_products_talks_nor_a_test_open_or_empty_one(
   local gadget='{"ws":"alpha","product":"gadget","webdriver":false,"activated":true}' twin='{"ws":"beta","product":"widget","webdriver":false,"activated":true}'
   g="$(_tk_past "$gadget" "Offside words about gadget." draft_item "Offside gadget draft" "offside gadget why")"
   _tk_lead_reply "$g" "Offside gadget reply." gadget
-  gfile="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$g" | jq -r .file)"
+  gfile="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=$g" | jq -r .file)"
   _tk_past "$twin" "Offside words in beta." draft_item "Offside beta draft" "offside beta why" >/dev/null
   # widget's own, but not for recalling: a test talk, one still open, one in which nothing was said
   TK_SCRIPT=1 _tk_past "$TK_OWNER" "Offside words in a test." draft_item "Offside test draft" "offside test why" >/dev/null
@@ -1900,7 +1922,7 @@ test_talk_recap_leaves_out_a_record_that_does_not_say_who_started_it() {
 # and, of the answers given after its end, the latest.
 test_talk_recap_leaves_out_an_open_talk_that_handed_a_request_off_and_recalls_it_once_ended() {
   _tk_boot
-  local a b f r day back session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  local a b f r day back session="http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id="
   a="$(_tk_grant_orch)"
   back="$(_tk_tool "$a" draft_request '{"title":"Rebase the sign-in PR","why":"it is behind main"}' | jq -r .read_back)"
   assert_eq "$(_tk_said "$a" hand_off '{"draft":1}' "$(jq -nc --arg b "$back" '[{who: "model", text: $b}, {who: "owner", text: "Yes, go ahead."}]')" 2 | jq -r .sent)" "widget-orch"

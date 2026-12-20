@@ -161,11 +161,14 @@ beforeEach(() => {
           return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", reply: null, drafts: [{ title: "Magic link" }], line: null })
         throw new Error(`unexpected POST ${url}`)
       }
-      // beta builds no product on this box
-      if (url.startsWith("/api/talk/status")) return Response.json(url.endsWith("ws=beta") ? talkStatus({ products: [] }) : status)
+      if (url.startsWith("/api/talk/status")) {
+        const ws = new URL(url, location.href).searchParams.get("ws")
+        return Response.json({ ...status, products: status.products.filter((p) => ws === "all" || p.ws === ws) })
+      }
       if (url.startsWith("/api/talk/session")) {
         reads++
-        return session ? Response.json(session) : Response.json({ line: "No such talk." }, { status: 404 })
+        const q = new URL(url, location.href).searchParams
+        return session && session.ws === q.get("ws") && session.id === q.get("id") ? Response.json(session) : Response.json({ line: "No such talk." }, { status: 404 })
       }
       if (url.startsWith("/api/v2/runs")) return Response.json(runsFeed())
       if (url === "/api/v2/shared") return Response.json(sharedFeed())
@@ -662,6 +665,27 @@ test("the answers an agent gave into a talk all show beside it, and a talk it ha
   expect(shown[2]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
 })
 
+test.each(["alpha", "all"])("earlier talks in %s open with their own workspace, even for same-named products", async (ws) => {
+  const user = userEvent.setup()
+  const [alpha] = talkStatus().products
+  const beta = { ...alpha, ws: "beta", talks: [{ ...alpha.talks[0], ws: "beta", id: "b0000001" }] }
+  status = talkStatus({ products: [alpha, beta] })
+  history.replaceState(null, "", `/talk?ws=${ws}`)
+  render(<App />)
+  const region = within(await screen.findByRole("region", { name: "Earlier talks" }))
+  const headings = region.getAllByRole("heading", { level: 3 })
+  expect(headings.map((h) => h.textContent)).toEqual(ws === "all" ? ["widget (alpha)", "widget (beta)"] : ["widget"])
+  for (const [i, product] of (ws === "all" ? [alpha, beta] : [alpha]).entries()) {
+    const group = within(headings[i].parentElement!)
+    for (const talk of product.talks) {
+      const text = `From ${product.ws}: ${talk.id}`
+      session = { ...talk, lines: [{ who: "owner", text }] } as unknown as TalkRecord
+      await user.click(group.getByRole("button", { name: `Open talk ${talk.id}` }))
+      expect(await group.findByRole("list", { name: `Transcript of talk ${talk.id}` })).toHaveTextContent(text)
+    }
+  }
+})
+
 test("an earlier talk opens by keyboard to its transcript, its drafts with where each went, and the agent's answers", async () => {
   const user = userEvent.setup()
   const talks = talkStatus().products[0].talks
@@ -673,7 +697,7 @@ test("an earlier talk opens by keyboard to its transcript, its drafts with where
   await open()
   const region = await screen.findByRole("region", { name: "Earlier talks" })
   // by product, the one on the screen first; a product with no talk has no heading
-  expect(within(region).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["widget", "plain"])
+  expect(within(region).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["widget (alpha)", "plain (alpha)"])
   expect(within(region).getByRole("button", { name: "Open talk 0bc4e570" })).toBeVisible()
   // how long each ran, start to end, not the ten minutes it was granted
   const row = within(region).getAllByRole("listitem")[0]

@@ -188,8 +188,8 @@ function createSession(publish: (view: View) => void) {
   const listen = async () => {
     const g = grant
     // nothing comes back before something was handed off
-    if (!g || !view.drafts.some((d) => d.sent)) return
-    const t = await readTalk(g.session)
+    if (!g || !view.talk || !view.drafts.some((d) => d.sent)) return
+    const t = await readTalk(view.talk.ws, g.session)
     if (!t || grant !== g) return
     if (t.news.map((n) => n.key).join() !== view.news.map((n) => n.key).join()) set({ news: t.news })
     if (view.phase !== "live" || !live) return

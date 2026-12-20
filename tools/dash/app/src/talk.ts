@@ -183,7 +183,7 @@ export function useTalkStatus(ws: string): TalkState {
         if (alive) setState({ data, error: null, ws })
       } catch (error) {
         if (!alive || controller.signal.aborted) return
-        setState((s) => ({ ...s, ws, error: error instanceof Error ? error.message : String(error) }))
+        setState((s) => ({ data: s.ws === ws ? s.data : null, ws, error: error instanceof Error ? error.message : String(error) }))
       }
       if (alive) timer = setTimeout(tick, REFRESH_MS)
     }
@@ -222,13 +222,15 @@ export async function post<T>(name: string, body: unknown, keepalive = false): P
 
 export const usd = (n: number) => `USD ${n.toFixed(2)}`
 
+const sessionUrl = (ws: string, id: string) => `/api/talk/session?${new URLSearchParams({ ws, id })}`
+
 // One talk as the server has it now; null when it could not be read.
-export async function readTalk(id: string): Promise<TalkRecord | null> {
+export async function readTalk(ws: string, id: string): Promise<TalkRecord | null> {
   try {
-    const response = await fetch(`/api/talk/session?id=${encodeURIComponent(id)}`, { headers: { accept: "application/json" } })
+    const response = await fetch(sessionUrl(ws, id), { headers: { accept: "application/json" } })
     if (!response.ok) return null
     const value = (await response.json()) as TalkRecord
-    return value && value.id === id && Array.isArray(value.news) ? value : null
+    return value && value.ws === ws && value.id === id && Array.isArray(value.news) ? value : null
   } catch {
     return null
   }
@@ -236,12 +238,12 @@ export async function readTalk(id: string): Promise<TalkRecord | null> {
 
 // A past talk's transcript, kept by the server beside the talk; null when it
 // could not be read.
-export async function readTranscript(id: string): Promise<Line[] | null> {
+export async function readTranscript(ws: string, id: string): Promise<Line[] | null> {
   try {
-    const response = await fetch(`/api/talk/session?id=${encodeURIComponent(id)}&lines=1`, { headers: { accept: "application/json" } })
+    const response = await fetch(`${sessionUrl(ws, id)}&lines=1`, { headers: { accept: "application/json" } })
     if (!response.ok) return null
-    const value = (await response.json()) as { id?: string; lines?: Line[] }
-    return value && value.id === id && Array.isArray(value.lines) ? value.lines : null
+    const value = (await response.json()) as { ws?: string; id?: string; lines?: Line[] }
+    return value && value.ws === ws && value.id === id && Array.isArray(value.lines) ? value.lines : null
   } catch {
     return null
   }

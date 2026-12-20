@@ -357,7 +357,11 @@ and each `cel talk reply <id> --working "<one line>"` adds one line to
 `<date>-<id>.replies.jsonl` beside that file. `--working` is one line of at
 most 300 characters; it is no answer and files no notice.
 
-`GET /api/talk/session?id=<id>` gives the talk with its `news`: each of
+`GET /api/talk/session?ws=<workspace>&id=<id>` takes one named workspace,
+even when opening a talk from All workspaces. A different workspace, `all`
+or a missing scope answers like an unknown talk (404). The same check covers
+its drafts, replies and the transcript requested with `&lines=1`.
+The response gives the talk with its `news`: each of
 those lines that is this talk's own, from the seat of the agent it is with
 (a line from any other seat, talk or product is left out), and one holding
 line for each request the agent said nothing about within a minute of its

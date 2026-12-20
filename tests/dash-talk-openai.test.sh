@@ -96,7 +96,7 @@ const g = await grant({ provider: "openai" });
 const id = g.body.session;
 const d = await call("POST", "/api/talk/tool", { session: id, calls: [{ id: "c1", name: "draft_item", args: { title: "Export the list to CSV", why: "sharing the list" } }] });
 const e = await call("POST", "/api/talk/end", { session: id, transcript: [{ who: "owner", text: "Please add export to CSV." }] });
-const s = await call("GET", "/api/talk/session?id=" + id);
+const s = await call("GET", "/api/talk/session?ws=alpha&id=" + id);
 out.dcode = [d.code, d.text];
 out.drafted = d.body.drafts.length;
 out.end = [e.code, g.body.provider, e.body.test];
@@ -115,7 +115,7 @@ test_talk_the_openai_key_never_reaches_the_browser() {
 const g = await grant({ provider: "openai" });
 const id = g.body.session;
 await call("POST", "/api/talk/tool", { session: id, calls: [{ id: "c1", name: "list_backlog", args: {} }] });
-const everything = [g.text, (await call("GET", "/api/talk/status")).text, (await call("GET", "/api/talk/session?id=" + id)).text,
+const everything = [g.text, (await call("GET", "/api/talk/status")).text, (await call("GET", "/api/talk/session?ws=alpha&id=" + id)).text,
   (await call("POST", "/api/talk/end", { session: id, transcript: [] })).text];
 out.leaked = everything.some((x) => x.includes(process.env.TO_ENV));
 out.grantKeys = Object.keys(g.body.connect).sort();

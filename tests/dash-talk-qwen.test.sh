@@ -148,7 +148,7 @@ dash.say({ type: "response.done", response: {} });
 await wait(() => b.got.some((m) => m.type === "response.done"));
 out.heard = b.got.filter((m) => m.type === "response.audio_transcript.delta").map((m) => m.delta);
 // the key is on the way to Alibaba, in a header, and nowhere the browser can see
-const everything = [g.text, (await call("GET", "/api/talk/status")).text, (await call("GET", "/api/talk/session?id=" + id)).text, JSON.stringify(b.got)];
+const everything = [g.text, (await call("GET", "/api/talk/status")).text, (await call("GET", "/api/talk/session?ws=alpha&id=" + id)).text, JSON.stringify(b.got)];
 out.leaked = everything.some((x) => x.includes(process.env.TQ_ENV));
 // one ticket, one connection
 const again = open(c.token);
