@@ -526,3 +526,42 @@ test_ro_w_judges_a_push_four_substitutions_deep_inside_the_time_limit() {
   [ "$ms" -lt 10000 ] || { echo "took $ms ms (the guard's limit is 10 s)"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# <n> <command> <prefix>: the command nested n substitutions deep, each level `<prefix> $(...)`, or with b as the fourth
+# argument a backquote, escaped as bash reads a backquote inside another
+_ro_nest() {
+  local s="$2" i
+  for ((i = 0; i < $1; i++)); do
+    if [ "${4-}" = b ]; then s="${s//\\/\\\\}"; s="${s//\`/\\\`}"; s="$3 \`$s\`"; else s="$3 \$($s)"; fi
+  done
+  printf '%s' "$s"
+}
+
+# A read nested six deep is never refused, whatever words it holds: high, teams, instead and pushd are words, not a gh, a tea
+# or a push, in a $(...) or a backquote, and a gh in a path is a path
+test_ro_r_allows_a_read_nested_six_deep_whatever_words_it_holds() {
+  _ro_guard_fixture
+  local w read="git -C $RO_DIR log --oneline -1 --grep high"
+  for w in high teams instead pushd; do
+    _ro_guard_all allow "$OK_DIR" "$(_ro_nest 6 "echo $w" echo)" "x=\$($(_ro_nest 5 "$read" "echo $w"))" || { rm -rf "$T"; return 1; }
+  done
+  _ro_guard_all allow "$OK_DIR" \
+    'echo "$(echo $(echo $(echo $(echo $(echo high)))))"' \
+    'v=$(echo $(echo $(echo $(echo $(echo $(cat ~/.config/gh/hosts.yml))))))' \
+    "$(_ro_nest 6 "$read" 'echo high teams instead pushd')" \
+    "$(_ro_nest 6 "$read" 'echo high teams instead pushd' b)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A write nested six deep is refused, even into the writable repo, since the guard does not follow it: a git push, a gh write, a gh
+# api write, a tea write and a curl write to a forge API, in a $(...) or a backquote, with a read on every level around it
+test_ro_w_refuses_every_write_nested_six_deep() {
+  _ro_guard_fixture
+  local c
+  for c in "git -C \$(realpath $OK_DIR) push origin main" 'gh issue comment 3 -R alpha-org/widget --body hi' \
+    'gh api -X POST repos/alpha-org/widget/issues -f title=x' 'tea issues close 3 -r alpha-org/widget' \
+    'curl -X POST https://api.github.com/repos/alpha-org/widget/issues -d x'; do
+    _ro_guard_reason "$OK_DIR" "cannot tell which repo" "x=\$($(_ro_nest 5 "$c" 'echo high'))" "$(_ro_nest 6 "$c" echo b)" || { rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}

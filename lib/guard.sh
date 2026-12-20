@@ -2316,8 +2316,10 @@ _guard_ro_in_subst_now() { # <text> -> the judgement itself (see _guard_ro_in_su
     if [ "${_GSE_K[k]}" = b ]; then _guard_bq_unescape "$b"; b="$_GBQ"; fi
     bodies+=("$b")
   done
-  # a line nested over _GRO_NEST_CAP substitutions with a write in it is one the guard does not follow: refused where the workspace has a read-only repo
-  if [ "${#bodies[@]}" -gt 0 ] && [ "$(( ${_GRO_DEPTH:-0} + 1 ))" -gt "$_GRO_NEST_CAP" ] && [[ "$1" == *push* || "$1" == *gh* || "$1" == *tea* || "$1" == *curl* ]]; then
+  # a line nested over _GRO_NEST_CAP substitutions that writes is one the guard does not follow: refused where the workspace has a
+  # read-only repo. One that only reads is not refused, at any depth: a read has nothing to judge
+  if [ "${#bodies[@]}" -gt 0 ] && [ "$(( ${_GRO_DEPTH:-0} + 1 ))" -gt "$_GRO_NEST_CAP" ]; then
+    _guard_ro_deep_writes "$1" || return 1
     _GRO_CAPS=$(( ${_GRO_CAPS:-0} + 1 ))
     _guard_read_only_reach '?' "$1" || return 1
     _GUARD_RO_REPO="$_GRR"; return 0
@@ -2335,6 +2337,26 @@ _guard_ro_in_subst() { # <text> -> 0 and _GUARD_RO_REPO when a write in a substi
   _guard_ro_in_subst_now "$1"; rc=$?
   [ "${_GRO_CAPS:-0}" = "$caps" ] && _GRO_MEMO[$key]="$rc"$'\x1f'"${_GUARD_RO_REPO:-}"
   return "$rc"
+}
+# Does a command in the text write, at any depth, by the rule's own test (_guard_ro_line_writes)? Each level is read with its
+# substitutions put in as x, so `git -C $(...) push` is still a push, and each substitution's body (a backquote's unescaped)
+# the same way. A text the scan cannot read (an open quote or substitution: _GSE_NAIVE) or with a ${ cmd; } in it counts as a
+# write: the cap fails closed.
+_guard_ro_deep_writes() { # <text> -> 0 when a command in it writes, or it cannot be read
+  local k b
+  local -a bodies=()
+  [[ "$1" =~ \$\{[[:space:]\|] ]] && return 0
+  _guard_subst_replace "$1" x 1
+  [ "$_GSE_NAIVE" = 0 ] || return 0
+  for k in "${!_GSE_K[@]}"; do
+    [ "${_GSE_UP[k]}" -lt 0 ] || continue
+    b="${_GSE_BODY[k]}"
+    if [ "${_GSE_K[k]}" = b ]; then _guard_bq_unescape "$b"; b="$_GBQ"; fi
+    bodies+=("$b")
+  done
+  _guard_ro_line_writes "$_GSR" && return 0
+  for b in "${bodies[@]}"; do _guard_ro_deep_writes "$b" && return 0; done
+  return 1
 }
 # A backquote's body as bash reads it: \\, \` and \$ are unescaped, any other backslash is kept (_GBQ).
 _guard_bq_unescape() { # <body> -> _GBQ
@@ -3155,13 +3177,15 @@ _guard_spell_now() { # <command> -> _GSP (see _guard_spell)
 # _GSE_BQD is 1 when a backquote holds a $(...), which _guard_subst_put does not number (it returns 1 there).
 # A text that leaves a quote, a $(...) or a backquote open, or holds a \` inside a backquote (a nested substitution), has no
 # reading here, so it is read by the plain rules instead (_guard_subst_scan_naive): each $(...) by its own parentheses, the
-# backquotes paired in order, nothing else. _GSE_PLAIN=1 asks for the plain reading outright (_guard_folder_prep); <esc> 1
+# backquotes paired in order, nothing else (_GSE_NAIVE is then 1). _GSE_PLAIN=1 asks for the plain reading outright (_guard_folder_prep); <esc> 1
 # is the read-only rule's reading of a backquote's body, unescaped (_guard_ro_in_subst).
 _guard_subst_scan() { # <text> [esc] -> _GSE_*: the text's substitutions; a repeat of the last text and mode is read from that scan
   local esc="${2-}"
   [ "${_GSE_SET:-}" = 1 ] && [ "$_GSE_KEY" = "${_GSE_PLAIN:-}|$esc|$1" ] && return 0
   _GSE_KEY="${_GSE_PLAIN:-}|$esc|$1"; _GSE_SET=1
-  if [ -n "${_GSE_PLAIN:-}" ]; then _guard_subst_scan_naive "$1" "$esc"; else _guard_subst_scan_quoted "$1" "$esc" || _guard_subst_scan_naive "$1" "$esc"; fi
+  if [ -n "${_GSE_PLAIN:-}" ]; then _guard_subst_scan_naive "$1" "$esc"; _GSE_NAIVE=1
+  elif _guard_subst_scan_quoted "$1" "$esc"; then _GSE_NAIVE=0
+  else _guard_subst_scan_naive "$1" "$esc"; _GSE_NAIVE=1; fi
   local k dn=0 m=0
   _GSE_NUM=()
   for k in "${!_GSE_K[@]}"; do [ "${_GSE_K[k]}" = '$' ] || continue; _GSE_NUM[k]=$dn; dn=$((dn + 1)); done
@@ -3323,10 +3347,10 @@ _guard_subst_candidates() { # <commands> -> _GSC
     done
   done
 }
-# The commands with each outermost substitution (one no other holds) replaced by the path (_GSR).
-_guard_subst_replace() { # <commands> <path> -> _GSR
+# The commands with each outermost substitution (one no other holds) replaced by the path (_GSR). [esc] as _guard_subst_scan's.
+_guard_subst_replace() { # <commands> <path> [esc] -> _GSR
   local t="$1" p="$2" k out="" pos=0
-  _guard_subst_scan "$1"
+  _guard_subst_scan "$1" "${3-}"
   for k in "${!_GSE_K[@]}"; do
     [ "${_GSE_UP[k]}" -lt 0 ] || continue
     out+="${t:pos:_GSE_S[k] - pos}$p"; pos=${_GSE_E[k]}
