@@ -395,6 +395,37 @@ _rx_stale() {
   touch -d '61 minutes ago' "$marker"
 }
 
+test_steward_stale_launch_retries_after_failed_send() {
+  local marker mb
+  _rx_stale || { sp_teardown; return 1; }
+  mb="$CEL_INBOX_DIR/beta.jsonl"
+  mkdir -p "$mb"
+  _rx rex_sweep_notice || { sp_teardown; return 1; }
+  [ ! -e "$marker.warned" ] || { echo 'stamped a warning that never arrived'; sp_teardown; return 1; }
+  rmdir "$mb"
+  _rx rex_sweep_notice && [ -s "$marker.warned" ] && _rx rex_sweep_notice &&
+    assert_eq "$(grep -c widget-lead "$mb")" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_steward_stale_launch_unresolved_for_an_hour_releases_other_notices() {
+  local marker mb
+  _rx_stale || { sp_teardown; return 1; }
+  mb="$CEL_INBOX_DIR/alpha.jsonl"
+  rm "$SP_FX/beta/workspace.yaml"
+  _rex_sweep_note alpha gadget S1
+  _rx rex_sweep_notice || { sp_teardown; return 1; }
+  printf '%s\n' 2000003599 > "$SP_FX/now"
+  _rx rex_sweep_notice && [ -s "$(_rex_state)/.sweep-closed" ] && [ ! -e "$marker.warned" ] || { sp_teardown; return 1; }
+  printf '%s\n' 2000003600 > "$SP_FX/now"
+  _rx rex_sweep_notice && _rx rex_sweep_notice && [ -s "$marker.warned" ] &&
+    jq -es --arg m "$marker" '([.[] | select(.to == "root" and .kind == "blocked" and
+      (.message | contains($m) and contains("workspace") and contains("remove") and contains("launch widget-lead again")))] | length == 1)
+      and ([.[] | select(.notice == "session" and (.happened | contains("S1")))] | length == 1)' "$mb" >/dev/null \
+    || { echo 'the root escalation and the closed-session notice must each arrive once'; sp_teardown; return 1; }
+  sp_teardown
+}
+
 test_steward_stale_launch_mails_second_workspace() {
   local marker
   _rx_stale || { sp_teardown; return 1; }

@@ -1055,12 +1055,20 @@ _rex_sweep_has_idle() {
   done <<<"$products"
   return 1
 }
+# Acknowledge only a queued warning, never a newer launch under the same name.
+rex_sweep_notice_sent() { # <marker basename> <generation>
+  [[ "$1" == *.pending && "$1" != */* ]] || return 1
+  local marker="$(_rex_state)/$1"
+  [ "$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" = "$2" ] || return 0
+  printf '%s\n' "$2" > "$marker.warned" || return 1
+  rm -f -- "$marker.unresolved"
+}
 rex_sweep_notice_tick() {
-  local f taken marker stamp name now dir ws i extra=''
-  local -a markers=() stamps=() spaces=()
+  local f taken marker stamp name now dir ws i extra='' first failed clock hold=0 explanation
+  local -a markers=() stamps=() spaces=() reasons=()
   f="$(_rex_state)/.sweep-closed"
-  for marker in "${f%/*}"/*.pending.warned; do
-    [ -f "$marker" ] && [ ! -e "${marker%.warned}" ] && rm -f -- "$marker"
+  for marker in "${f%/*}"/*.pending.warned "${f%/*}"/*.pending.unresolved; do
+    [ -f "$marker" ] && [ ! -e "${marker%.*}" ] && rm -f -- "$marker"
   done
   # Never expire a launch on age alone. Remember the file generation, so a
   # later failed attempt for the same agent can be reported in its own right.
@@ -1078,21 +1086,39 @@ rex_sweep_notice_tick() {
     else
       ws="$(registry_names)" || ws=''
     fi
+    explanation=''
     if [[ -z "$ws" || "$ws" == *$'\n'* || "$ws" == *$'\t'* ]]; then
-      printf 'lookup-failed\t%s\n' "${marker##*/}"
-      return 0
+      # Count from the first failed lookup, not from launch. Start every
+      # marker's clock in this pass so failures do not queue hour by hour.
+      clock="$(_rex_now)"; first=''; failed=''
+      IFS=$'\t' read -r first failed 2>/dev/null < "$marker.unresolved" || :
+      if [[ "$failed" != "$stamp" || ! "$first" =~ ^[0-9]+$ ]]; then
+        first="$clock"; printf '%s\t%s\n' "$first" "$stamp" > "$marker.unresolved" || return 1
+      fi
+      if (( clock - first < 3600 )); then
+        printf 'lookup-failed\t%s\n' "${marker##*/}"
+        hold=1; continue
+      fi
+      # A box-level escalation goes to root like a server failure. With
+      # no registry, use a known closed-session mailbox if available.
+      ws="$(registry_names 2>/dev/null)" || ws=''; ws="${ws%%$'\n'*}"
+      if [ -z "$ws" ] && [ -s "$f" ]; then ws="$(awk -F'\t' 'NF==3 && $1!="" {print $1; exit}' "$f")"; fi
+      explanation="Rex could not resolve the workspace for $marker for an hour. Check the workspace registry. "
+    else
+      rm -f -- "$marker.unresolved"
     fi
-    markers+=("$marker"); stamps+=("$stamp"); spaces+=("$ws")
+    markers+=("$marker"); stamps+=("$stamp"); spaces+=("$ws"); reasons+=("$explanation")
   done
+  [ "$hold" = 0 ] || return 0
   if (( ${#markers[@]} )) && _rex_sweep_has_idle; then
     extra=' The sweep found empty sessions.'
   fi
   for i in "${!markers[@]}"; do
     marker="${markers[i]}"; stamp="${stamps[i]}"
     [ "$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" = "$stamp" ] || continue
-    printf '%s\n' "$stamp" > "$marker.warned" || continue
-    name="${marker##*/}"; name="${name%.json.pending}"
-    printf 'pending\t%s\t%s\tA Rex launch pending for over an hour holds the sweep and the next launch of %s.%s Check rex ls. If the launch failed, remove %s and launch %s again.\n' "${spaces[i]}" "$name" "$name" "$extra" "$marker" "$name"
+    name="${marker##*/}"
+    printf 'pending\t%s\t%s\t%s\t%sA Rex launch pending for over an hour holds the sweep and the next launch of %s.%s Check rex ls. If the launch failed, remove %s and launch %s again.\n' \
+      "${spaces[i]}" "$name" "$stamp" "${reasons[i]}" "${name%.json.pending}" "$extra" "$marker" "${name%.json.pending}"
   done
   [ -s "$f" ] || return 0
   taken="$f.taken.$$"

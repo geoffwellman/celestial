@@ -707,6 +707,9 @@ test_steward_names_stale_pending_once_and_sweeps_when_cleared() {
   touch -d '61 minutes ago' "$marker"
   note="$(rex_sweep_notice_tick)"
   [[ "$note" == *"remove $marker"*'launch widget-lead again'* ]] || { echo "missing stale launch warning: $note"; _sg_down; return 1; }
+  local pending stamp
+  IFS=$'\t' read -r _ _ pending stamp _ <<<"$note"
+  rex_sweep_notice_sent "$pending" "$stamp" || { _sg_down; return 1; }
   assert_eq "$(rex_sweep_notice_tick)" '' && assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
   [[ "$note" == *'holds the sweep and the next launch of widget-lead'*'empty sessions'* ]] || { echo "$note"; _sg_down; return 1; }
   rm "$marker"
@@ -716,6 +719,8 @@ test_steward_names_stale_pending_once_and_sweeps_when_cleared() {
   [ ! -e "$marker.warned" ] || { echo 'warned marker survived'; _sg_down; return 1; }
   printf 'script\n%s\n' "$WS" > "$marker"
   touch -d '61 minutes ago' "$marker"
+  rex_sweep_notice_sent "$pending" "$stamp" || { _sg_down; return 1; }
+  [ ! -e "$marker.warned" ] || { echo 'old acknowledgement stamped a new launch'; _sg_down; return 1; }
   note="$(rex_sweep_notice_tick)"
   [[ "$note" == *'holds the sweep and the next launch of widget-lead'* && "$note" != *'empty sessions'* ]] || { echo "$note"; _sg_down; return 1; }
   _sg_down
