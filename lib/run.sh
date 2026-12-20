@@ -1199,7 +1199,7 @@ _run_focus_pack() { awk 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "--
 _run_qa_brief() { # <wsdir> <repo> <pr> <focus> <head>
   local wsdir="$1" repo="$2" pr="$3" focus="$4" head="$5" me plain shots preview
   me="$(review_alias "$repo" "$pr" "$focus" qa)"; plain="$(review_alias "$repo" "$pr")"
-  shots="$wsdir/.cel/reviews/pr-$pr/qa-$focus.shots"
+  shots="$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$focus.shots"
   preview="$(ws_repo_preview "$wsdir" "$repo" cmd 2>/dev/null || true)"
   cat <<EOF
 
@@ -4362,7 +4362,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         # A QA agent's evidence goes where the PR's QA evidence goes, private.
         if [ "$review_kind" = qa ]; then
           _run_review_evidence_dir "$wsdir" "$pr"
-          (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-$review_focus.shots")
+          (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$review_focus.shots")
         fi
       fi
       ;;
@@ -4501,7 +4501,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         # private whatever the umask: retire.mjs refuses a reviewer whose
         # evidence a group could write.
         _run_review_evidence_dir "$wsdir" "$pr"
-        [ "$review_kind" != qa ] || (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-$review_focus.shots")
+        [ "$review_kind" != qa ] || (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$review_focus.shots")
       fi
       ;;
     member)

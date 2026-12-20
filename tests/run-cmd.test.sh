@@ -2072,7 +2072,7 @@ test_reviewer_evidence_is_private_under_a_group_writable_umask() {
   assert_eq "$(stat -c %a "$T/.cel/reviews/pr-12")" 700 || { rm -rf "$T"; return 1; }
   assert_eq "$(stat -c %a "$T/.cel/reviews/pr-12/role-reviewer.md")" 600 || { rm -rf "$T"; return 1; }
   assert_eq "$(stat -c %a "$T/.cel/reviews/pr-12/qa-browser.role-reviewer.md")" 600 || { rm -rf "$T"; return 1; }
-  assert_eq "$(stat -c %a "$T/.cel/reviews/pr-12/qa-browser.shots")" 700 || { rm -rf "$T"; return 1; }
+  assert_eq "$(stat -c %a "$T/.cel/reviews/pr-12/qa-review-6-widget-browser.shots")" 700 || { rm -rf "$T"; return 1; }
   # what the runtime creates (Pi's session, its task metadata, screenshots)
   assert_eq "$(cat "$T/runtime-umask")" 0077 || { echo "the reviewer runtime does not start under umask 077"; rm -rf "$T"; return 1; }
   reviewer_checkout_release widget 12; reviewer_checkout_release widget 12 "" browser qa

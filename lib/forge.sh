@@ -12,7 +12,7 @@
 #        author, draft, mergeable: clean|conflicting|behind|unknown,
 #        created_at, updated_at, merged_at, closed_at, url, labels: [name, ...]}
 #       (closed_at: when it closed, merged or not; null while open)
-#   forge_pr_list   <wsdir> <repo> <open|closed|merged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N] [--since YYYY-MM-DD]
+#   forge_pr_list   <wsdir> <repo> <open|closed|merged|unmerged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N] [--since YYYY-MM-DD]
 #       [<the forge_pr_view object>, ...]
 #       --since keeps the PRs merged (for merged) or updated (otherwise) on or
 #       after that day, and stops reading pages once they are older.
@@ -438,7 +438,7 @@ _forge_github_pr_view() { # <wsdir> <slug> <number>
 # _FL_AUTHOR, _FL_HEAD, _FL_LIMIT (default 30) and _FL_SINCE.
 _forge_list_args() { # <state> [--author L] [--head B] [--limit N] [--since YYYY-MM-DD]
   _FL_STATE="${1:-}" _FL_AUTHOR="" _FL_HEAD="" _FL_LIMIT=30 _FL_SINCE=""
-  case "$_FL_STATE" in open|closed|merged|all) ;; *) printf "forge pr_list: state must be open, closed, merged or all (got: '%s')\n" "$_FL_STATE" >&2; return 1 ;; esac
+  case "$_FL_STATE" in open|closed|merged|unmerged|all) ;; *) printf "forge pr_list: state must be open, closed, merged, unmerged or all (got: '%s')\n" "$_FL_STATE" >&2; return 1 ;; esac
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -457,10 +457,12 @@ _forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--li
   local wsdir="$1" slug="$2" out _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT _FL_SINCE
   shift 2
   _forge_list_args "$@" || return 1
-  local -a args=(pr list --repo "$slug" --state "$_FL_STATE")
+  local -a args=(pr list --repo "$slug" --state "${_FL_STATE/unmerged/closed}")
   [ -z "$_FL_AUTHOR" ] || args+=(--author "$_FL_AUTHOR")
   [ -z "$_FL_HEAD" ] || args+=(--head "$_FL_HEAD")
-  if [ -n "$_FL_SINCE" ]; then
+  if [ "$_FL_STATE" = unmerged ]; then
+    args+=(--search "is:unmerged${_FL_SINCE:+ closed:>=$_FL_SINCE}")
+  elif [ -n "$_FL_SINCE" ]; then
     if [ "$_FL_STATE" = merged ]; then args+=(--search "merged:>=$_FL_SINCE"); else args+=(--search "updated:>=$_FL_SINCE"); fi
   fi
   out="$(_forge_gh "$wsdir" "${args[@]}" --limit "$_FL_LIMIT" --json "$_FORGE_GH_PR_FIELDS")" || return 1
@@ -966,7 +968,7 @@ _forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--l
   local wsdir="$1" desc="$2" q pulls me max count=length _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT _FL_SINCE
   shift 2
   _forge_list_args "$@" || return 1
-  case "$_FL_STATE" in merged) q="state=closed" ;; *) q="state=$_FL_STATE" ;; esac
+  case "$_FL_STATE" in merged|unmerged) q="state=closed" ;; *) q="state=$_FL_STATE" ;; esac
   if [ "$_FL_AUTHOR" = @me ]; then
     me="$(_forge_forgejo_whoami "$wsdir" "$desc")" || return 1
     _FL_AUTHOR="$(printf '%s' "$me" | jq -r .login)"
@@ -976,11 +978,17 @@ _forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--l
   # merged is a filter over closed: the limit counts merged ones only
   max="$_FL_LIMIT"
   [ "$_FL_STATE" != merged ] || count='[.[] | select(.merged == true)] | length'
+  if [ "$_FL_STATE" = unmerged ]; then
+    count='[.[] | select(.merged != true)] | length'
+    # A recent update can belong to a much older closure. Page to the date boundary.
+    [ -z "$_FL_SINCE" ] || max=0
+  fi
   [ -z "$_FL_HEAD" ] || max=0
   pulls="$(_forge_fj_pages pr_list "$(_forge_fj_host "$desc")" "$(_forge_fj_api "$desc")/pulls?$q" . "$max" "$_FL_SINCE" "$count")" || return 1
   printf '%s' "$pulls" | jq -c --arg s "$_FL_STATE" --arg a "$_FL_AUTHOR" --arg h "$_FL_HEAD" --arg d "$_FL_SINCE" --argjson n "$_FL_LIMIT" "$_FORGE_JQ_FJ"'
     [.[] | select($s != "merged" or .merged == true)
-         | select($d == "" or ((if $s == "merged" then .merged_at else .updated_at end) // "") >= $d)
+         | select($s != "unmerged" or .merged != true)
+         | select($d == "" or ((if $s == "merged" then .merged_at elif $s == "unmerged" then .closed_at else .updated_at end) // "") >= $d)
          | select($a == "" or .user.login == $a)
          | select($h == "" or .head.ref == $h)]
     | unique_by(.number) | sort_by(-.number) | .[:$n] | map(fj_pr)'
@@ -1349,7 +1357,7 @@ _forge_forgejo_queued_jobs() { # <wsdir> <desc> [--older-than SECS]
 #   cel repo info   <repo>                          the descriptor (JSON)
 #   cel repo whoami <repo> [--json]
 #   cel pr view|checks|reviews <repo>#<n> [--json]
-#   cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] [--since YYYY-MM-DD] [--json]
+#   cel pr list <repo> [open|closed|merged|unmerged|all] [--author L|@me] [--head B] [--limit N] [--since YYYY-MM-DD] [--json]
 #   cel pr open <repo> --head <branch> --base <branch> --title <t> --body-file <f> [--json]
 #   cel pr close <repo>#<n> [--comment-file <f>] [--json]
 #   cel pr ready <repo>#<n> [--json]
@@ -1458,7 +1466,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
   local noun="$1" usage verb
   shift
   case "$noun" in
-    pr) usage='usage: cel pr view|checks|reviews|ready <repo>#<n> | cel pr close <repo>#<n> [--comment-file f] | cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] | cel pr open <repo> --head <branch> --base <branch> --title <title> --body-file <file>   (each: [--json] [--workspace NAME]) | cel pr review|land|approvals <repo>#<n> ...' ;;
+    pr) usage='usage: cel pr view|checks|reviews|ready <repo>#<n> | cel pr close <repo>#<n> [--comment-file f] | cel pr list <repo> [open|closed|merged|unmerged|all] [--author L|@me] [--head B] [--limit N] | cel pr open <repo> --head <branch> --base <branch> --title <title> --body-file <file>   (each: [--json] [--workspace NAME]) | cel pr review|land|approvals <repo>#<n> ...' ;;
     ci) usage='usage: cel ci list <repo> [--branch B] [--sha <head>] [--limit N] | cel ci view <repo> <run-id|url> | cel ci logs <repo> <job-id|url> [--tail N] [--raw] | cel ci rerun <repo> <job-id|url> | cel ci runners <repo>   (each: [--json] [--workspace NAME])' ;;
     repo) usage='usage: cel repo info|whoami <repo>   (each: [--json] [--workspace NAME])' ;;
   esac

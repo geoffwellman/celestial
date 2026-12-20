@@ -616,6 +616,7 @@ test_forgejo_pr_list_reads_every_page_and_filters_like_github() {
   _pl() { forge_pr_list "$T" widget "$@" | jq -r 'map("\(.number):\(.state):\(.mergeable):\(.draft):\(.author)") | join(" ")'; }
   assert_eq "$(_pl open)" "31:open:clean:false:geoff 30:open:unknown:true:geoff 29:open:behind:false:helper-bot" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl merged)" "27:merged:unknown:false:geoff" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_pl unmerged --limit 1)" "26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   assert_eq "$(_pl closed)" "27:merged:unknown:false:geoff 26:closed:unknown:false:geoff" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
   assert_eq "$(_pl all | wc -w)" 5 || { rm -rf "$T"; return 1; }
