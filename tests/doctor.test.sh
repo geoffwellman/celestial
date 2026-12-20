@@ -15,6 +15,32 @@ _doctor_setup() {
 }
 _doctor_teardown() { rm -rf "$T"; unset CEL_SERVICES_D CEL_CONFIG_FILE; }
 
+test_doctor_compares_runtime_versions_with_the_manifest() {
+  _doctor_setup
+  local PATH="$T:$PATH" a pin out form fix
+  for a in pi omp claude; do
+    pin="$(agent_get "$a" version)"
+    case "$a" in
+      pi) form='%s'; fix="tools/pi/install.sh install $pin" ;;
+      omp) form='omp v%s'; fix='install_pinned_binary agents omp' ;;
+      claude) form='%s (Claude Code)'; fix="claude install $pin" ;;
+    esac
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" 0.0.1)" > "$T/$a"
+    chmod +x "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    { assert_contains "$out" "$a (0.0.1)" && assert_contains "$out" "older than agents.yaml's $pin" && assert_contains "$out" "$fix"; } \
+      || { _doctor_teardown; return 1; }
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" "$pin")" > "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    [[ "$out" == *"$pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; _doctor_teardown; return 1; }
+    # cel update goes past the pin: named, never offered a downgrade
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" 999.0.0)" > "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    [[ "$out" == *"999.0.0"*"newer than agents.yaml's $pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; _doctor_teardown; return 1; }
+  done
+  _doctor_teardown
+}
+
 # One line: how many the box declares and how many are actually answering.
 test_doctor_counts_box_services() {
   _doctor_setup

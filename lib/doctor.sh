@@ -1144,6 +1144,30 @@ doctor_agent_bin_line() { # <agent>
     c_err "$a: $vcmd exits non-zero ($(printf '%s\n' "$out" | head -1 | cut -c1-80)). Fix: cel setup --agents $a"
     return 1
   fi
+  # Setup retains working binaries, and `cel update` takes each runtime past its
+  # pin on purpose, so only a runtime OLDER than agents.yaml is drift to fix;
+  # a newer one is named, with no downgrade offered.
+  case "$a" in
+    omp|claude|pi)
+      local pin installed fix
+      pin="$(agent_get "$a" version)"
+      if [[ -n "$pin" && "$out" =~ ([0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)?) ]]; then
+        installed="${BASH_REMATCH[1]}"
+        if [ "$installed" != "$pin" ]; then
+          if [ "$(printf '%s\n%s\n' "$installed" "$pin" | sort -V | tail -1)" = "$installed" ]; then
+            c_ok "$a ($installed): newer than agents.yaml's $pin (cel update went past it; bump the pin to keep them in step)"
+            return 0
+          fi
+          case "$a" in
+            pi) printf -v fix '%q install %q' "$CEL_ROOT/tools/pi/install.sh" "$pin" ;;
+            claude) printf -v fix 'claude install %q' "$pin" ;;
+            omp) printf -v fix "/bin/bash -c '. \"\$1\" && install_pinned_binary agents omp' _ %q" "$CEL_ROOT/lib/install.sh" ;;
+          esac
+          c_warn "$a ($installed): older than agents.yaml's $pin. Fix: $fix"
+          return 0
+        fi
+      fi ;;
+  esac
   c_ok "$a ($(printf '%s\n' "$out" | head -1 | cut -c1-30))"
 }
 
