@@ -127,6 +127,7 @@ SH
 case "$1 $2" in
   'pr view') n="${3#*#}"; [ -f "$REXT_SRV/pr-$n" ] || exit 1; cat "$REXT_SRV/pr-$n"; exit 0 ;;
   'inbox send') printf '%s\n' "$*" >> "$REXT_SRV/briefs"; [ ! -e "$REXT_SRV/inbox-fails" ] || { echo 'cel inbox: mailbox unavailable' >&2; exit 1; }; exit 0 ;;
+  'sandbox status') cat "$XDG_DATA_HOME/cel/sandbox/receipts/$3.json"; exit $? ;;
   'gc retire-target') exec "$CEL_SUITE_RT_BIN" "$@" ;;
 esac
 printf '%s|%s\n' "${REX_AUTOSTART:-}" "$*" >> "$REXT_LOG"
@@ -765,6 +766,23 @@ _rg_apt() { # installed candidate [origin]
   }
   # `rex server stop` ends everything; the saved sessions come back as shells.
   _rex_server_stop() { echo stop >> "$REXT_CALLS"; _rg_server_restart ""; }
+}
+
+test_rex_upgrade_waits_for_an_idle_stops_save_and_does_not_resume_it() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  _rg_agent alpha-orch solo unknown "$(_rg_line alpha)"
+  export XDG_DATA_HOME="$RT/data"
+  local dir="$XDG_DATA_HOME/cel/sandbox/receipts" f="$CEL_REX_STATE/alpha-orch.json" out
+  mkdir -p "$dir"
+  jq '.sandbox="lane"' "$f" > "$RT/new" && mv "$RT/new" "$f"
+  printf '%s\n' '{"id":"lane","purpose":"agent","agent":"alpha-orch","state":"stopped","life":{"stopped_by":"host"},"note":"stopped while idle (by cel)"}' > "$dir/lane.json"
+  out="$(CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  [[ "$out" == waiting*alpha-orch*save*busy ]] && [ ! -e "$REXT_CALLS" ] || { echo "$out"; _rg_down; return 1; }
+  jq '.life.saved.complete=true' "$dir/lane.json" > "$RT/new" && mv "$RT/new" "$dir/lane.json"
+  out="$(CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  [[ "$out" == upgraded*alpha-orch*'sandbox lane is stopped'* ]] && [ ! -s "$REXT_LOG" ] || { echo "$out"; _rg_down; return 1; }
+  _rg_down
 }
 
 test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once() {
