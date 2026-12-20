@@ -383,6 +383,73 @@ test_regroup_with_both_product_sessions_leaves_one_named_for_the_product() {
   _rg_down
 }
 
+# AN UNDO RUN AGAIN JOINS THE SESSION ITS FIRST RUN REOPENED. The regroup closes
+# widget-orch, which held the orchestrator, the lead and a lane. The first undo skips the
+# lead (its launch holds its receipt), reopens widget-orch for the other two, and stays
+# open. The rerun puts the lead beside them: one reopened session, one widget-orch in Rex.
+test_regroup_undo_run_again_after_a_skip_joins_the_session_the_first_run_reopened() {
+  _rg_setup
+  local S_P S_O out rc=0 rec S_N hold p_o p_l p_d
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  p_o="$(_rg_field widget-orch .pid)"; p_l="$(_rg_field widget-lead .pid)"; p_d="$(_rg_field widget-docs .pid)"
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  _rg_has_session "$S_O" && { echo 'fixture: the regroup kept widget-orch'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  exec {hold}>"$CEL_REX_STATE/widget-lead.json.lock"; flock "$hold"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  exec {hold}>&-
+  [ "$rc" != 0 ] || { echo "an undo that skipped an agent said it was done: $out"; _rg_down; return 1; }
+  assert_contains "$out" "skipped widget-lead" || { _rg_down; return 1; }
+  S_N="$(_rg_field widget-orch .rex_session)"
+  [ "$S_N" != "$S_O" ] && [ "$S_N" != "$S_P" ] || { echo 'fixture: the first undo reopened no session'; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-docs .rex_session) $(_rg_field widget-lead .rex_session)" "$S_N $S_P" || { _rg_down; return 1; }
+
+  rc=0; out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo run again failed: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-lead .rex_session)" "$S_N" || { echo "the lead was put in another session: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_labels "$S_N" | sort | tr '\n' '|')" "widget lead|widget solo|widget/docs solo|" || { echo "reopened: $(_rg_labels "$S_N" | tr '\n' '|')"; _rg_down; return 1; }
+  assert_eq "$(jq '[.sessions[] | select(.label == "widget-orch")] | length' "$FAKE_REX_DIR/state.json")" 1 \
+    || { echo "widget-orch sessions: $(jq -c '[.sessions[] | [.session_id, .label]]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+  assert_contains "$out" "moved widget-lead back into session $S_N (widget-orch), beside the others that left $S_O" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)" "$p_o $p_l $p_d" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# THE SESSION THE FIRST RUN REOPENED IS GONE BY THE RERUN: it is not joined, one new
+# widget-orch is opened for the agents still to come back, and the record names it, so a
+# third run (after a second skip) puts the last agent there too, opening nothing.
+test_regroup_undo_run_again_opens_one_session_when_the_reopened_one_is_gone() {
+  _rg_setup
+  local S_P S_O out rc=0 rec R1 R2 h1 h2 n
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  exec {h1}>"$CEL_REX_STATE/widget-lead.json.lock"; flock "$h1"
+  exec {h2}>"$CEL_REX_STATE/widget-docs.json.lock"; flock "$h2"
+  ( cmd_regroup --undo "$rec" ) >/dev/null 2>&1 && { echo 'an undo that skipped two agents said it was done'; exec {h1}>&- {h2}>&-; _rg_down; return 1; }
+  exec {h1}>&-
+  R1="$(_rg_field widget-orch .rex_session)"
+  assert_eq "$(_rg_session_label "$R1")" widget-orch || { echo 'fixture: the first undo reopened no widget-orch'; exec {h2}>&-; _rg_down; return 1; }
+  "$CEL_REX_BIN" kill "$R1" >/dev/null || { echo 'fixture: the reopened session could not be closed'; exec {h2}>&-; _rg_down; return 1; }
+
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" && { echo "an undo that skipped widget-docs said it was done: $out"; exec {h2}>&-; _rg_down; return 1; }
+  exec {h2}>&-
+  R2="$(_rg_field widget-lead .rex_session)"
+  [ "$R2" != "$R1" ] && [ "$R2" != "$S_P" ] && [ "$R2" != "$S_O" ] || { echo "the lead is not in a new session: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_session_label "$R2")" widget-orch || { _rg_down; return 1; }
+  assert_contains "$out" "moved widget-lead back into session $R2, reopened as widget-orch" || { _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-docs .rex_session)" "$S_P" || { echo 'the skipped lane moved'; _rg_down; return 1; }
+
+  rc=0; out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "the third undo run failed: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_field widget-docs .rex_session)" "$R2" || { echo "the lane was not put beside the lead: $out"; _rg_down; return 1; }
+  assert_eq "$(_rg_calls_from "$n" | grep -c '^new ')" 1 || { echo "sessions opened: $(_rg_calls_from "$n" | grep '^new ')"; _rg_down; return 1; }
+  assert_eq "$(jq '[.sessions[] | select(.label == "widget-orch")] | length' "$FAKE_REX_DIR/state.json")" 1 \
+    || { echo "widget-orch sessions: $(jq -c '[.sessions[] | [.session_id, .label]]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+  _rg_down
+}
+
 # AN AGENT WHOSE WINDOW ALSO HOLDS AN OWNER'S PANE STAYS, AND SO DOES ITS SESSION. The
 # owner split a pane into the lead's window in widget-orch: a window move would carry it,
 # so the lead is skipped with a warning that names widget-orch as staying, and the dry run

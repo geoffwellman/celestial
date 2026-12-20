@@ -1054,6 +1054,74 @@ test_rex_sweep_keeps_a_product_session_whose_windows_it_cannot_read() {
   _sg_down
 }
 
+# A SESSION CLOSE LOCKS EVERY RECEIPT THAT NAMES ONE OF ITS BLOCKS, past a layer with no
+# blocks. The session's one window has an empty layer beside the layer holding a dead
+# agent's restored idle shell; that agent's receipt still names the session it was in
+# before, so only its block ties it to this one. While a launch holds that receipt the
+# session is kept; once the launch is done, the same idle session closes.
+test_rex_sweep_keeps_a_session_while_a_launch_holds_a_receipt_for_a_block_past_an_empty_layer() {
+  _sg_setup
+  local S="session:held" B="block:held" kills="$RT/kills" f="$CEL_REX_STATE/widget-orch.json" shell dead hold
+  rex_product_session_write alpha widget "$S" widget created
+  sleep 300 & shell=$!
+  sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
+  jq -n --arg b "$B" --argjson p "$dead" '{name: "widget-orch", pid: $p, pid_start: "1", rex_block: $b, rex_session: "session:before"}' > "$f"
+  : > "$kills"
+  export CEL_REX_LOGIN_SHELL=sleep
+  _rex_cli() {
+    case "$*" in
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"}]}' "$S" ;;
+      *"session inspect $S --json") printf '{"session_id":"%s","windows":[{"window_id":"window:1","layers":[{"layer_id":"layer:float"},{"layer_id":"layer:1","blocks":[{"block_id":"%s"}]}]}]}' "$S" "$B" ;;
+      *"block call process"*) printf '{"child":{"pid":%s,"name":"sleep"},"foreground":{"pid":%s,"name":"sleep"}}' "$shell" "$shell" ;;
+      *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
+      *) return 1 ;;
+    esac
+  }
+  exec {hold}>"$f.lock"; flock "$hold"
+  _rex_sweep_sessions >/dev/null 2>&1 || true
+  exec {hold}>&-
+  [ ! -s "$kills" ] || { echo "the sweep closed a session while a launch held a receipt naming its block: $(cat "$kills")"; unset CEL_REX_LOGIN_SHELL; kill "$shell"; _sg_down; return 1; }
+  [ -e "$CEL_REX_STATE/product-sessions/alpha__widget.json" ] || { echo 'the product record went with a kept session'; unset CEL_REX_LOGIN_SHELL; kill "$shell"; _sg_down; return 1; }
+  _rex_sweep_sessions >/dev/null 2>&1 || true
+  unset CEL_REX_LOGIN_SHELL; kill "$shell"
+  assert_eq "$(sort -u "$kills")" "--autostart=false kill $S" || { echo 'an idle session with an empty layer was kept once the launch was done'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A SESSION CLOSE NEVER CLOSES A SESSION WHOSE WINDOWS IT CANNOT READ. One session has a
+# window with no layers, the other a block that is not a block (a jq error), each beside
+# a dead agent's restored idle shell. Asked to close each, it closes neither, and every
+# product record and receipt is as it was.
+test_rex_session_close_keeps_a_session_whose_windows_it_cannot_read() {
+  _sg_setup
+  local S1="session:no-layers" S2="session:bad-block" kills="$RT/kills" shell dead snap
+  rex_product_session_write alpha widget "$S1" widget created
+  rex_product_session_write alpha gadget "$S2" gadget created
+  sleep 300 & shell=$!
+  sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
+  jq -n --argjson p "$dead" '{name: "widget-orch", pid: $p, pid_start: "1", rex_block: "block:1", rex_session: "session:no-layers"}' > "$CEL_REX_STATE/widget-orch.json"
+  jq -n --argjson p "$dead" '{name: "gadget-orch", pid: $p, pid_start: "1", rex_block: "block:2", rex_session: "session:bad-block"}' > "$CEL_REX_STATE/gadget-orch.json"
+  snap="$(cat "$CEL_REX_STATE"/*.json "$CEL_REX_STATE"/product-sessions/*.json | sha256sum)"
+  : > "$kills"
+  export CEL_REX_LOGIN_SHELL=sleep
+  _rex_cli() {
+    case "$*" in
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"},{"session_id":"%s"}]}' "$S1" "$S2" ;;
+      *"session inspect $S1 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:0"},{"window_id":"window:1","layers":[{"layer_id":"layer:1","blocks":[{"block_id":"block:1"}]}]}]}' "$S1" ;;
+      *"session inspect $S2 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:2","layers":[{"layer_id":"layer:2","blocks":[{"block_id":"block:2"},"broken"]}]}]}' "$S2" ;;
+      *"block call process"*) printf '{"child":{"pid":%s,"name":"sleep"},"foreground":{"pid":%s,"name":"sleep"}}' "$shell" "$shell" ;;
+      *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
+      *) return 1 ;;
+    esac
+  }
+  _rex_session_close "$S1" >/dev/null 2>&1 || true
+  _rex_session_close "$S2" >/dev/null 2>&1 || true
+  unset CEL_REX_LOGIN_SHELL; kill "$shell"
+  [ ! -s "$kills" ] || { echo "a session whose windows could not be read was closed: $(cat "$kills")"; _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE"/*.json "$CEL_REX_STATE"/product-sessions/*.json | sha256sum)" "$snap" || { echo 'a record or a receipt changed'; _sg_down; return 1; }
+  _sg_down
+}
+
 # THE SWEEP CLOSES AN EMPTY SESSION A CLIENT IS ATTACHED TO, AND TELLS THE OWNER ONCE.
 # The owner's Rex app is a client of every session, so a client keeps none. Each
 # session the sweep closes is noted; the steward's next tick takes the notes, and a

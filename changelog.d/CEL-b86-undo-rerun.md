@@ -1,0 +1,3 @@
+### Fixed
+- `cel agent regroup --undo` run again, after a first run skipped an agent or stopped part-way, no longer opens a second session under the same label. The record now names the session each agent was put back in, so the rest of the agents that left the same closed session join it; only when that session is gone too is one new session opened, and the record names that one (b86).
+- The steward no longer closes a product's Rex session while a launch holds the record of an agent whose terminal is in it behind a layer with no terminals. It used to stop reading the session's terminals at such a layer, so that agent's record went unlocked. A session whose windows it cannot read at all is kept (b86).
