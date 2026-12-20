@@ -1,0 +1,36 @@
+{
+  "id": "housekeeper",
+  "error": null,
+  "runs": [
+    {
+      "at": "2026-12-21T09:00:00.000Z",
+      "ended": "2026-12-21T09:00:04.000Z",
+      "trigger": "heartbeat",
+      "outcome": "reported",
+      "spent": 0.12,
+      "said": "one finding",
+      "findings": 1
+    },
+    {
+      "at": "2026-12-21T08:00:00.000Z",
+      "ended": "2026-12-21T08:00:03.000Z",
+      "trigger": "heartbeat",
+      "outcome": "unchanged",
+      "spent": 0.03,
+      "said": null,
+      "findings": 1
+    }
+  ],
+  "reports": [
+    {
+      "name": "2026-12-21T09-00-00-000Z.md",
+      "at": "2026-12-21T09:00:00.000Z",
+      "text": "PRs with no change for two days:\n- widget#4\n- gadget#2\n"
+    },
+    {
+      "name": "2026-12-20T09-00-00-000Z.md",
+      "at": "2026-12-20T09:00:00.000Z",
+      "text": "Nothing to report.\n"
+    }
+  ]
+}

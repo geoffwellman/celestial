@@ -128,3 +128,13 @@ refused before anything is read or written. Each checks the bot first and names 
 field; nothing is written for an invalid bot. `add` puts a copy in the bots folder, off, and
 refuses one that is already there. `disable` also sets the owner's stop, which holds against
 every way of running, a `run` by hand included; `enable` lifts it. (`cel bots` works too.)
+
+## The Bots page
+
+The dashboard shows every declared bot under Settings > Agents & models > Bots: its scope, how it runs and when it next
+runs (or the event it waits for), what it may do, its state (on, off, stopped by the owner, at its daily cap, or not
+valid), its last run and outcome, today's spend against its daily cap, and its latest report. A bot's own recent runs and
+report texts open beneath the table. The page only reads: `cel bot list --json` for the declarations, and each bot's
+folder as it stands (its state and reports), without writing anything. Its Enable, Disable and Run now are the owner's
+`cel bot enable|disable|run`, through the dashboard's control: a dashboard an agent started refuses each of them, and
+nothing is changed.

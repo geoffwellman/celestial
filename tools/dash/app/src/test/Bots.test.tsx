@@ -1,0 +1,157 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, expect, test, vi } from "vitest"
+import { App } from "../App"
+import type { BotDetail, BotsFeed } from "../bots"
+import { home, shellFeed } from "./fixture"
+
+const feedOf = (): BotsFeed => ({
+  at: "2026-12-21T10:00:00.000Z",
+  error: null,
+  bots: [
+    {
+      id: "housekeeper",
+      file: "housekeeper.yaml",
+      valid: true,
+      about: "Reads every repo",
+      enabled: true,
+      stopped: false,
+      state: "on",
+      scope: { kind: "box", workspace: "alpha" },
+      run: { mode: "heartbeat", every_minutes: 60 },
+      next: { at: "2026-12-21T10:30:00.000Z", waits_for: null },
+      may: "read",
+      outside: [],
+      cap: { per_run_usd: 0.05, per_day_usd: 0.5 },
+      spent_today: 0.12,
+      day: "2026-12-21",
+      last_run: { at: "2026-12-21T09:00:00.000Z", ended: "2026-12-21T09:00:04.000Z", trigger: "heartbeat", outcome: "reported", spent: 0.12, said: "one finding" },
+      latest_report: { name: "2026-12-21T09-00-00-000Z.md", at: "2026-12-21T09:00:00.000Z", head: "PRs with no change for two days: widget#4" },
+      reports_count: 1,
+      error: null,
+    },
+    {
+      id: "docs",
+      file: "docs.yaml",
+      valid: true,
+      about: "Docs for merged PRs",
+      enabled: false,
+      stopped: false,
+      state: "off",
+      scope: { kind: "product", workspace: "alpha", product: "widget" },
+      run: { mode: "triggered", on: ["pr_merged"] },
+      next: { at: null, waits_for: null },
+      may: "pr",
+      outside: ["forge:open-pr"],
+      cap: { per_run_usd: 0.1, per_day_usd: 1 },
+      spent_today: 0,
+      day: "2026-12-21",
+      last_run: null,
+      latest_report: null,
+      reports_count: 0,
+      error: null,
+    },
+  ],
+})
+
+const detailOf = (id: string): BotDetail =>
+  id === "housekeeper"
+    ? {
+        id,
+        error: null,
+        runs: [{ at: "2026-12-21T09:00:00.000Z", ended: "2026-12-21T09:00:04.000Z", trigger: "heartbeat", outcome: "reported", spent: 0.12, said: "one finding" }],
+        reports: [{ name: "2026-12-21T09-00-00-000Z.md", at: "2026-12-21T09:00:00.000Z", text: "PRs with no change for two days: widget#4\n" }],
+      }
+    : { id, error: null, runs: [], reports: [] }
+
+let feed: BotsFeed = feedOf()
+let reply: { status: number; text: string } | null = null
+const posted: { url: string; body: { id: string }; csrf: string | null }[] = []
+
+beforeEach(() => {
+  feed = feedOf()
+  reply = null
+  posted.length = 0
+  const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
+  token.setAttribute("content", "test-token")
+  document.head.append(token)
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
+      if (init?.method === "POST") {
+        posted.push({ url, body: JSON.parse(String(init.body)) as { id: string }, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (reply) return new Response(reply.text, { status: reply.status })
+        return new Response(`${JSON.parse(String(init.body)).id} is on`, { status: 200 })
+      }
+      if (url === "/api/v2/settings") return Response.json({ keys: [], workspaces: [], unused: [], box_config: null, error: null })
+      if (url === "/api/v2/bots") return Response.json(feed)
+      if (url.startsWith("/api/v2/bots/detail")) return Response.json(detailOf(new URL(url, "http://x").searchParams.get("id") ?? ""))
+      return Response.json(home())
+    }),
+  )
+})
+
+const open = async (path = "/settings?page=Bots") => {
+  history.replaceState(null, "", path)
+  render(<App />)
+  await screen.findByRole("heading", { level: 1, name: "Bots" })
+  return screen.findByRole("table", { name: "Bots" })
+}
+const row = (table: HTMLElement, id: string) => within(table).getByText(id, { selector: ".bots-name" }).closest("tr") as HTMLElement
+
+test("the Bots page lists every bot with its scope, how it runs, what it may do, its state, last run, spend and latest report", async () => {
+  const table = await open()
+  const hk = within(row(table, "housekeeper"))
+  expect(hk.getByText("Reads every repo")).toBeInTheDocument()
+  expect(hk.getByText("box · alpha")).toBeInTheDocument()
+  expect(hk.getByText(/every 60 min/)).toBeInTheDocument()
+  expect(hk.getByText(/next/)).toBeInTheDocument()
+  expect(hk.getByText("read")).toBeInTheDocument()
+  expect(hk.getByText("On")).toBeInTheDocument()
+  expect(hk.getByText(/reported/)).toBeInTheDocument()
+  expect(hk.getByText("$0.12 of $0.50 today")).toBeInTheDocument()
+  expect(hk.getByText("PRs with no change for two days: widget#4")).toBeInTheDocument()
+
+  const docs = within(row(table, "docs"))
+  expect(docs.getByText("product · widget")).toBeInTheDocument()
+  expect(docs.getByText(/triggered on pr_merged/)).toBeInTheDocument()
+  expect(docs.getByText("forge:open-pr")).toBeInTheDocument()
+  expect(docs.getByText("Off")).toBeInTheDocument()
+  expect(docs.getByText("$0.00 of $1.00 today")).toBeInTheDocument()
+  expect(docs.getByText("no report yet")).toBeInTheDocument()
+})
+
+test("a bot's detail shows its recent runs and its reports", async () => {
+  const table = await open()
+  await userEvent.click(within(row(table, "housekeeper")).getByRole("link", { name: "Details for housekeeper" }))
+  const detail = await screen.findByRole("region", { name: "housekeeper: recent runs and reports" })
+  expect(within(detail).getByRole("table", { name: "housekeeper runs" })).toHaveTextContent("reported")
+  expect(within(detail).getByRole("table", { name: "housekeeper runs" })).toHaveTextContent("one finding")
+  await userEvent.click(within(detail).getByText("2026-12-21T09-00-00-000Z.md"))
+  expect(within(detail).getByText(/widget#4/)).toBeInTheDocument()
+})
+
+test("the switch enables and disables through cel's verb, with the page's token", async () => {
+  const table = await open()
+  await userEvent.click(within(row(table, "docs")).getByRole("switch", { name: "Enable docs" }))
+  await waitFor(() => expect(posted).toEqual([{ url: "/api/v2/bots/enable", body: { id: "docs" }, csrf: "test-token" }]))
+  await userEvent.click(within(row(table, "housekeeper")).getByRole("switch", { name: "Enable housekeeper" }))
+  await waitFor(() => expect(posted.at(-1)).toEqual({ url: "/api/v2/bots/disable", body: { id: "housekeeper" }, csrf: "test-token" }))
+})
+
+test("Run now posts to cel's run verb and says cel's words", async () => {
+  const table = await open()
+  await userEvent.click(within(row(table, "housekeeper")).getByRole("button", { name: "Run now housekeeper" }))
+  await waitFor(() => expect(posted.at(-1)).toEqual({ url: "/api/v2/bots/run", body: { id: "housekeeper" }, csrf: "test-token" }))
+  expect(await screen.findByRole("status")).toHaveTextContent("housekeeper is on")
+})
+
+test("a refusal is shown in cel's words and the switch stays where it was", async () => {
+  reply = { status: 403, text: "this dashboard is an agent's (CEL_ROLE=solo): its writes are the owner's, nothing changed" }
+  const table = await open()
+  const sw = within(row(table, "docs")).getByRole("switch", { name: "Enable docs" })
+  await userEvent.click(sw)
+  expect(await screen.findByRole("alert")).toHaveTextContent("this dashboard is an agent's (CEL_ROLE=solo)")
+  expect(sw).not.toBeChecked()
+})

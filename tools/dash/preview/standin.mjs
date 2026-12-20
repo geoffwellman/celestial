@@ -59,6 +59,8 @@ const cel = () => {
     process.exit(1);
   }
   if (a === 'shared' && b === 'list') out(A.shared);
+  if (a === 'bot' && b === 'list') out(A.bots);
+  if (a === 'settings' && b === 'list') out(A.settings);
   if (a === 'pr' && b === 'list') {
     const got = A.prs[`${opt('--workspace')}/${args[2]}`];
     out((got && got[args[3]]) || []);

@@ -30,6 +30,7 @@ import { pathToFileURL } from 'node:url';
 import { validateBot } from './config.mjs';
 import { emit, since } from './events.mjs';
 import { watchedRepos, liveDeps } from './readers.mjs';
+import { botsDir, stateDir } from './dirs.mjs';
 
 export const PR_EVENTS = ['pr_opened', 'pr_updated', 'pr_merged'];
 const LOOKBACK_DAYS = 2;
@@ -153,8 +154,8 @@ export const watchPrs = async ({ root, bots, deps }) => {
 // `node tools/bots/prwatch.mjs`: one look, for the bots declared on this box
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
-  const state = env.CEL_BOTS_STATE_DIR || join(env.XDG_STATE_HOME || join(env.HOME || '', '.local/state'), 'cel', 'bots');
-  const dir = env.CEL_BOTS_DIR || join(env.XDG_DATA_HOME || join(env.HOME || '', '.local/share'), 'cel', 'bots');
+  const state = stateDir(env);
+  const dir = botsDir(env);
   const out = await watchPrs({ root: state, bots: loadBots(dir), deps: liveDeps() });
   if (out.busy) process.stdout.write('prwatch: busy - another look is running\n');
   for (const e of out.events) process.stdout.write(`prwatch: ${e.event} ${e.workspace}/${e.repo}#${e.pr}\n`);

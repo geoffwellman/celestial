@@ -274,10 +274,30 @@ put(join(world, 'root', 'bin', 'cel'), wrapper('cel'));
 chmodSync(join(world, 'root', 'bin', 'cel'), 0o755);
 for (const d of ['lib', 'tools', 'docs', 'VERSION']) symlinkSync(join(ROOT, d), join(world, 'root', d));
 
+// ---- the bots: `cel bot list --json` answers the declared rows; each bot's folder sits where the dashboard reads it (under
+// HOME, the default). A bot's state, runs and reports come from the fixture, its times moved to now. Nothing runs: the
+// stand-in refuses every bot verb.
+const botFeed = fixture('bots.json');
+const botDetail = fixture(join('bots', 'detail.json'), botFeed.at);
+const botState = join(world, 'home', '.local/state/cel/bots');
+const today = iso(NOW).slice(0, 10);
+const botRows = botFeed.bots.map((b) => (b.valid
+  ? { file: b.file, id: b.id, about: b.about, enabled: b.enabled, scope: b.scope, run: b.run, may: b.may, outside: b.outside, cap: b.cap, valid: true }
+  : { file: b.file, id: null, valid: false }));
+for (const b of botFeed.bots.filter((x) => x.valid)) {
+  const dir = join(botState, b.id);
+  const runs = b.id === 'housekeeper' ? [...botDetail.runs].reverse() : b.last_run ? [b.last_run] : [];
+  putJson(join(dir, 'state.json'), { stopped: b.stopped, days: { [today]: { spent: b.spent_today ?? 0 } }, fingerprint: null, runs });
+  const reports = b.id === 'housekeeper' ? botDetail.reports : b.latest_report ? [{ name: b.latest_report.name, text: `${b.latest_report.head}\n` }] : [];
+  for (const r of reports) put(join(dir, 'reports', r.name), r.text);
+}
+
 putJson(join(world, 'answers.json'), {
   workspaces: Object.fromEntries(WORKSPACES.map((ws) => [ws, wsDir(ws)])),
   roster, fleet, prs, approvals, quota, gateway: accounts, decisions, backlog, pipelines, runs, shows, shared, terminal, sandboxList,
   receipt: raw(join('drive', 'receipt.json')),
+  bots: botRows,
+  settings: raw('settings.json'),
 });
 
 const repos = (ws) => [...new Set(PRODUCTS.filter((p) => p.ws === ws).flatMap((p) => p.repos))].map((r) => ({ name: r, slug: `${ws}/${r}` }));

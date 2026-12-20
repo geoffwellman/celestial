@@ -21,6 +21,9 @@ import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { liveTtl } from './livetalk.mjs';
+import { botsDir, stateDir } from '../bots/dirs.mjs';
+import { dayOf, readStore } from '../bots/store.mjs';
+import { nextOf } from '../bots/schedule.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -2988,6 +2991,130 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return [502, { ok: false, message: String(r.err || '').trim().split('\n').pop() || 'cel subagents did not answer; nothing written' }];
   };
 
+  // ---- bots (tools/dash/app's Bots page, under Settings > Agents & models) ----
+  // The declared bots as `cel bot list --json` gives them, and each bot's own folder read by tools/bots/store.mjs's
+  // readStore, which writes nothing. One read answers both and is kept while nothing it reads moves (the declarations
+  // folder, the state folder, and each bot's state and reports: stat only, see slow). The next run and today's spend are
+  // worked out per ask from what that read holds, so the page is right at the hour without re-reading. A change is cel's
+  // own verb - enable, disable, run - the owner's, after the same mark check as every write here, and the read is made
+  // again at once after one.
+  const BOT_ID = /^[a-z][a-z0-9-]{0,39}$/;
+  const BOT_REPORT = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.md$/;
+  const BOT_RUN_MS = 900000;
+  const BOT_TEXT_MAX = 20000;
+  const botCel = (args, timeout = 60000) => new Promise((done) => {
+    execFile(CEL(), ['bot', ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+  });
+  const botLastLine = (text) => String(text || '').trim().split('\n').filter(Boolean).pop() || '';
+  // a report's file name is its time, as the store writes it (2026-12-21T09-00-00-000Z.md)
+  const reportAt = (name) => {
+    const m = BOT_REPORT.exec(name);
+    return m ? `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z` : null;
+  };
+  const botsTtl = () => keyedTtl([botsDir(), stateDir()], 15000, 'CEL_DASH_BOTS_TTL_MS');
+  // what the read depends on, as of its last answer: the declarations folder and its files, the state folder, and each
+  // bot's state file and reports folder (an added, changed or run bot moves one of them)
+  const botsStamp = () => {
+    const dir = botsDir();
+    const root = stateDir();
+    const raw = flights['bots:read']?.v;
+    const ids = raw ? raw.rows.map((r) => r.id).filter((id) => typeof id === 'string') : [];
+    return stampOf([dir, root, ...listOf(dir, /\.ya?ml$/), ...ids.flatMap((id) => [join(root, id, 'state.json'), join(root, id, 'reports')])]);
+  };
+  // one read: the declared rows, and each bot's folder (its state, its report names, and the newest report's text). null when
+  // cel did not answer, which is never kept in place of the last good answer
+  const botsRaw = async () => {
+    const r = await botCel(['list', '--json']);
+    let rows = null;
+    try { const v = JSON.parse(r.out); if (Array.isArray(v)) rows = v.filter(isObj); } catch { /* not answered */ }
+    if (rows === null) return null;
+    const root = stateDir();
+    const stores = {};
+    for (const row of rows) {
+      if (typeof row.id !== 'string' || !BOT_ID.test(row.id)) continue;
+      try {
+        const got = readStore(root, row.id);
+        const reports = got ? got.reports : [];
+        const latest = reports.length ? readFileSync(join(root, row.id, 'reports', reports[0]), 'utf8') : null;
+        stores[row.id] = { state: got ? got.state : { stopped: false, days: {}, runs: [] }, reports, latest, error: null };
+      } catch (e) {
+        stores[row.id] = { state: null, reports: [], latest: null, error: String(e.message || e) };
+      }
+    }
+    return { rows, stores };
+  };
+  const botsRead = () => slow('bots:read', botsTtl(), botsRaw, botsStamp);
+  const runRow = (r) => ({ at: r.at ?? null, ended: r.ended ?? null, trigger: r.trigger ?? null, outcome: r.outcome ?? null,
+    spent: Number(r.spent) || 0, said: r.said ?? null, findings: Number.isFinite(r.findings) ? r.findings : null });
+  const reportHead = (name, text) => ({ name, at: reportAt(name),
+    head: String(text ?? '').split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 200) ?? '' });
+  const NO_NEXT = { at: null, waits_for: null };
+  const botRow = (row, stores, now) => {
+    const id = typeof row.id === 'string' ? row.id : null;
+    const file = typeof row.file === 'string' ? row.file : null;
+    const day = dayOf(now);
+    if (row.valid !== true || id === null) {
+      return { id, file, valid: false, state: 'invalid', error: `not valid: cel bot validate ${file ?? ''} names the field`.trim(), about: null,
+        enabled: false, stopped: false, scope: null, run: null, next: NO_NEXT, may: null, outside: [], cap: null, spent_today: null, day,
+        last_run: null, latest_report: null, reports_count: 0 };
+    }
+    const base = { id, file, valid: true, about: typeof row.about === 'string' ? row.about : null, enabled: row.enabled === true,
+      scope: row.scope, run: row.run, may: row.may, outside: Array.isArray(row.outside) ? row.outside : [], cap: row.cap, day };
+    const st = stores[id];
+    if (!st || !st.state) {
+      return { ...base, stopped: false, state: 'unreadable', error: st?.error ?? 'its folder was not read', spent_today: null, last_run: null,
+        latest_report: null, next: NO_NEXT, reports_count: 0 };
+    }
+    const runs = Array.isArray(st.state.runs) ? st.state.runs : [];
+    const stopped = st.state.stopped === true;
+    const spent = Number(st.state.days?.[day]?.spent) || 0;
+    const word = !base.enabled ? 'off' : stopped ? 'stopped' : spent >= Number(row.cap?.per_day_usd) ? 'daily cap' : 'on';
+    let next = NO_NEXT;
+    if (word === 'on') {
+      const n = nextOf({ bot: { run: row.run }, state: { runs }, now });
+      next = { at: n.at ? new Date(n.at).toISOString() : null, waits_for: n.waitsFor ?? null };
+    }
+    const last = runs.length ? runs[runs.length - 1] : null;
+    return { ...base, stopped, state: word, error: null, spent_today: spent, last_run: last ? runRow(last) : null,
+      latest_report: st.reports.length ? reportHead(st.reports[0], st.latest) : null, next, reports_count: st.reports.length };
+  };
+  const botsFeed = async () => {
+    const now = Date.now();
+    const raw = await botsRead();
+    if (!raw) return { at: new Date(now).toISOString(), bots: [], error: 'cel bot list did not answer' };
+    return { at: new Date(now).toISOString(), bots: raw.rows.map((row) => botRow(row, raw.stores, now)), error: null };
+  };
+  // one bot's recent runs (newest first) and its newest reports with their text; a bot cel does not declare is not read
+  const botDetail = async (id) => {
+    const raw = await botsRead();
+    if (!raw) return [502, 'cel bot list did not answer'];
+    if (!raw.rows.some((r) => r.id === id)) return [404, `no bot '${id}' is declared here`];
+    const root = stateDir();
+    let got = null;
+    try { got = readStore(root, id); } catch (e) { return [200, { id, error: String(e.message || e), runs: [], reports: [] }]; }
+    const runs = got && Array.isArray(got.state.runs) ? got.state.runs.slice(-20).reverse().map(runRow) : [];
+    const reports = (got ? got.reports : []).slice(0, 5).map((name) => {
+      let text = null;
+      try { text = readFileSync(join(root, id, 'reports', name), 'utf8').slice(0, BOT_TEXT_MAX); } catch { /* unreadable: no text */ }
+      return { name, at: reportAt(name), text };
+    });
+    return [200, { id, error: null, runs, reports }];
+  };
+  // the owner's enable, disable or run of one declared bot: cel's own verb, its words passed on
+  const botAct = async (verb, body) => {
+    const id = isObj(body) ? body.id : undefined;
+    if (typeof id !== 'string' || !BOT_ID.test(id)) return [400, 'a bot is named by its id (lower case, letters, digits and dashes); nothing changed'];
+    const raw = await botsRead();
+    if (!raw) return [502, 'cel bot list did not answer; nothing changed'];
+    if (!raw.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid bot '${id}' is declared here; nothing changed`];
+    const r = await botCel([verb, id], verb === 'run' ? BOT_RUN_MS : 60000);
+    delete flights['bots:read'];
+    if (r.code === 0) return [200, botLastLine(r.out) || `${id}: ${verb} done`];
+    if (r.code === null) return [502, `cel bot ${verb} did not answer: ${botLastLine(r.err) || 'no answer in time'}`];
+    return [409, botLastLine(r.out) || botLastLine(r.err) || `cel bot ${verb} refused it`];
+  };
+
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
   // The box's skills and sets as `cel skills list --json` and `cel skills sets
   // --json` give them, one skill's text and files as `cel skills show <name>
@@ -3457,6 +3584,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
+      // the owner's enable, disable and run of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
+      if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run') {
+        const mark = agentMarkOf(process.env);
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a bot is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        let body;
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await botAct(name.slice('bots/'.length), body);
+        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
       // a change to one setting, or the check of it (the Settings screen): one cel verb, the owner's
       if (name === 'settings/check' || name === 'settings/save') {
         if (name === 'settings/save') {
@@ -3526,6 +3663,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await skillOf(url.searchParams.get('name') || '', path);
       if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
       json(res, 200, r.v); return true;
+    }
+    // the declared bots and each one's state, last run, spend and latest report (the Bots page): box-wide, whatever ?ws=
+    if (name === 'bots') { json(res, 200, await botsFeed()); return true; }
+    // one bot's recent runs and report texts (the Bots page's detail)
+    if (name === 'bots/detail') {
+      const id = url.searchParams.get('id') || '';
+      if (!BOT_ID.test(id)) { res.writeHead(400).end('a bot is named by its id'); return true; }
+      const [code, v] = await botDetail(id);
+      if (code !== 200) { res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(v); return true; }
+      json(res, 200, v); return true;
     }
     // the box's gateway accounts and pools (the Accounts screen): box-wide
     if (name === 'accounts') { json(res, 200, await accountsFeed()); return true; }

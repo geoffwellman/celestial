@@ -94,10 +94,10 @@ test("the screen is the tree of the IA mock, and what has no feature yet is left
   await open()
   const tree = screen.getByRole("navigation", { name: "Settings pages" })
   for (const g of ["You", "Accounts & spend", "Agents & models", "Workspaces", "Products", "This box", "Advanced"]) expect(within(tree).getByRole("group", { name: g })).toBeInTheDocument()
-  for (const p of ["Shortcuts", "Appearance", "Accounts & pools", "Budgets & caps", "Models & roles", "Skills", "Shared agents", "alpha", "widget", "Memory & safety", "Gateway", "Updates", "Voice (Talk)", "Core agent", "All settings", "Unused settings"])
+  for (const p of ["Shortcuts", "Appearance", "Accounts & pools", "Budgets & caps", "Models & roles", "Skills", "Shared agents", "Bots", "alpha", "widget", "Memory & safety", "Gateway", "Updates", "Voice (Talk)", "Core agent", "All settings", "Unused settings"])
     expect(within(tree).getByRole("button", { name: new RegExp(`^${p.replace(/[()]/g, "\\$&")}`) })).toBeInTheDocument()
   // only the pages whose feature is not built are left out
-  for (const gone of ["Bots", "Notifications", "Subagent models"]) expect(within(tree).queryByText(gone)).toBeNull()
+  for (const gone of ["Notifications", "Subagent models"]) expect(within(tree).queryByText(gone)).toBeNull()
 })
 
 test("each setting shows its source, default, when it takes effect, its key, what reads it and how it is changed", async () => {

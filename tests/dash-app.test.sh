@@ -126,6 +126,26 @@ test_dash_app_agents_screens_pass_contrast_in_light_and_dark() {
   _da_down
 }
 
+# The Bots page under Settings > Agents & models, and one bot's detail, in light and dark: the same measure as the full
+# pass, on its own so its views stay inside the suite's wall limit. The measure reads focus in keyboard mode too.
+test_dash_app_bots_screens_pass_contrast_in_light_and_dark() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=bots,bots-detail CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/b.json"
+  assert_eq "$(jq -c .errors "$T/b.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in bots bots-detail; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/b.json")"
+      [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
+      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s: $(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s) | .fails' "$T/b.json")"; _da_down; return 1; }
+      [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
 # A key that never reaches the page leaves no script focus in keyboard-focus mode, and each focus read
 # would then fail for that reason alone. The walk presses Tab again until a script focus in the view
 # matches :focus-visible, so the focus reads that follow are the keyboard user's, with no false failures.
