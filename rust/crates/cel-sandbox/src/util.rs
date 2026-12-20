@@ -72,6 +72,17 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// The real clock in milliseconds since the epoch, never the test clock. Where a
+/// provider's listing stands against a receipt's change is the order of real
+/// events (`life.state_at`, reaper::changed_after), so it is read from the real
+/// clock whatever a test has set.
+pub fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// The test clock: `CEL_SANDBOX_NOW` (seconds since the epoch), so expiry,
 /// idleness and the proxy's rate windows can be proven without sleeping.
 /// Honoured only under this checkout's own test suite

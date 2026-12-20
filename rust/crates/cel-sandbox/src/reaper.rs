@@ -182,7 +182,7 @@ pub async fn pass(opts: &Opts) -> Report {
                 continue;
             }
         };
-        let listed_at = agentlife::now_ms();
+        let listed_at = util::wall_ms();
         let listing: Vec<Info> = match p.list().await {
             Ok(l) => l,
             Err(e) => {
@@ -1784,7 +1784,7 @@ pub(crate) mod tests {
     /// written after this returns is after `t`: the ordering is the clock's, not
     /// a sleep's.
     fn past(t: u64) {
-        while agentlife::now_ms() <= t {
+        while util::wall_ms() <= t {
             std::hint::spin_loop();
         }
     }
@@ -1808,7 +1808,7 @@ pub(crate) mod tests {
             let snapshot = receipt::load(&r.id).unwrap();
             let claim = rt.block_on(agentlife::claim_start(&r.id, "save")).unwrap();
             rt.block_on(p.resume(&pid)).unwrap();
-            let listed_at = agentlife::now_ms();
+            let listed_at = util::wall_ms();
             let listing = rt.block_on(p.list()).unwrap();
             assert_eq!(
                 listing
@@ -1867,7 +1867,7 @@ pub(crate) mod tests {
                 &saved_now(),
             ))
             .unwrap();
-            let listed_at = agentlife::now_ms();
+            let listed_at = util::wall_ms();
             let listing = rt.block_on(p.list()).unwrap();
             past(listed_at);
             rt.block_on(agentlife::resume(&p, &r, &pid, "mail", false))
@@ -1905,7 +1905,7 @@ pub(crate) mod tests {
                 &saved_now(),
             ))
             .unwrap();
-            let listed_at = agentlife::now_ms();
+            let listed_at = util::wall_ms();
             let listing = rt.block_on(p.list()).unwrap();
             past(listed_at);
             rt.block_on(agentlife::resume(&p, &r, &pid, "mail", false))
@@ -1927,7 +1927,7 @@ pub(crate) mod tests {
         with_fake(|_, rt| {
             let (p, pid, r) = fake_agent(rt, "sbx-l4", false);
             let snapshot = receipt::load(&r.id).unwrap();
-            let listed_at = agentlife::now_ms();
+            let listed_at = util::wall_ms();
             past(listed_at);
             rt.block_on(agentlife::stop_saved(
                 &p,
@@ -1963,7 +1963,7 @@ pub(crate) mod tests {
             let (p, pid, r) = fake_agent(rt, "sbx-l5", false);
             let snapshot = receipt::load(&r.id).unwrap();
             rt.block_on(p.stop(&pid)).unwrap();
-            let listed_at = agentlife::now_ms();
+            let listed_at = util::wall_ms();
             let listing = rt.block_on(p.list()).unwrap();
             let mut rep = Report::default();
             rt.block_on(judge(

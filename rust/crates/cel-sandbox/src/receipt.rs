@@ -671,7 +671,7 @@ where
     f(&mut r)?;
     r.updated_at = util::now();
     if Judged::of(&r) != judged {
-        r.life.state_at = crate::agentlife::now_ms();
+        r.life.state_at = util::wall_ms();
     }
     // Each change of state is kept, with when: the receipt's runs.
     if r.state != was {
@@ -1032,7 +1032,7 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(load("sbx-t").unwrap().life.state_at, running);
-        while crate::agentlife::now_ms() <= running {
+        while util::wall_ms() <= running {
             std::hint::spin_loop();
         }
         update("sbx-t", |r| {
