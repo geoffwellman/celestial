@@ -4437,6 +4437,9 @@ main a:not([data-slot]) {
 
 .pr-badge {
   left: 6px;
+  max-width: calc(100% - 12px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .pr-play {
@@ -4631,6 +4634,11 @@ main a:not([data-slot]) {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.visual-strip li > .meta {
+  display: block;
+  max-width: 12rem;
+  overflow-wrap: anywhere;
 }
 .visual-tile,
 .visual-large {

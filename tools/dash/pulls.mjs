@@ -4,7 +4,7 @@
 //   - the explanation cel wrote for the head (an "explanation" line) and the images and video the PR adds at its head
 //     (a "diffmedia" line), both kept in .cel/checkpoint/<product>.jsonl;
 //   - the screenshots and QA video kept beside the work: .cel/solo/<product>/<branch>.shots/<repo>/ (a solo lane's) and
-//     .cel/reviews/pr-<n>/qa-review-<length>-<repo>-<focus>.shots (its reviewer's QA pass);
+//     .cel/reviews/pr-<n>/qa-review-<length>-<repo>-<focus>.shots/<full head> (its reviewer's QA pass);
 //   - the backlog item that lists the PR, with its acceptance criteria and their evidence;
 //   - the PR's summary: cel's explanation for its head, else the first sentence of its body.
 // Each visual is a token the feed hands out and GET /api/v2/pr-media reads back. The token is NOT signed: it names a
@@ -29,7 +29,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,200}$/;
 const SAFE_PATH = /^[A-Za-z0-9._/-]{1,400}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // the shots folder a visual may come from, and nothing else under .cel
-const SHOTS_REL = /^\.cel\/(?:solo\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120})?|reviews\/pr-[0-9]{1,9}\/qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,200})$/;
+const SHOTS_REL = /^\.cel\/(?:solo\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,120})?|reviews\/pr-[0-9]{1,9}\/qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots(?:\/[0-9a-f]{40})?)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,200})$/;
 // a PR's file at its head, as the forge's own page for it names it: GitHub's blob or Forgejo's src at a commit
 const BLOB = /\/(?:blob|src\/commit)\/([0-9a-f]{40})\/(.+)$/;
 const TYPE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', webm: 'video/webm', mp4: 'video/mp4', mov: 'video/quicktime' };
@@ -250,7 +250,22 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         for (const d of dirs) {
           if (!d.isDirectory() || !/^qa-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}\.shots$/.test(d.name)) continue;
           const files = () => filesIn(ws, `${reviews}/${d.name}`);
-          if (d.name.startsWith(`qa-review-${repo.length}-${repo}-`)) out.push(...files());
+          if (d.name.startsWith(`qa-review-${repo.length}-${repo}-`)) {
+            // A flat file predates per-head launches. Don't infer provenance
+            // from its name, the latest verdict, or the PR's current head.
+            const dir = `${reviews}/${d.name}`;
+            if (!plain(ws, dir)) continue;
+            for (const shot of files()) out.push({ ...shot, source: 'reviewer', head: null, headStatus: 'unknown' });
+            let rounds;
+            try { rounds = readdirSync(join(ws.path, dir), { withFileTypes: true }); } catch { continue; }
+            for (const round of rounds) {
+              if (!round.isDirectory() || !SHA.test(round.name)) continue;
+              const headStatus = round.name === head ? 'current' : 'older';
+              for (const shot of filesIn(ws, `${dir}/${round.name}`)) {
+                out.push({ ...shot, source: 'reviewer', head: round.name, headStatus });
+              }
+            }
+          }
           if (!SHA.test(head)) continue;
           if (d.name === `qa-auto-${repo}.shots`) {
             const suffix = `-${head.slice(0, 12)}`;
@@ -289,7 +304,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     return size;
   };
 
-  // Lead with this head's recording, then builder shots, then diff and legacy images.
+  // Current recording, reviewer, builder and other visuals precede history.
   // Keep the same order for risk calls and PR cards, before applying the strip limit.
   const visualsOf = async (ws, pr, dm, endedAt = null) => {
     const key = keyOf(ws.name, pr.repo, pr.number);
@@ -311,13 +326,23 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     const shotHead = pr.head === current ? current : null;
     for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo, shotHead)) {
       if (cut !== null && s.mtimeMs > cut) continue;
-      out.push({ name: s.name, source: s.source, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
-        src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number })) });
+      // A superseded risk call can show its own (marked older) round, not
+      // a different round from a later push.
+      if (s.head && pr.head !== current && s.head !== pr.head) continue;
+      const review = s.source === 'reviewer' ? { head: s.head, headStatus: s.headStatus } : {};
+      out.push({ name: s.name, source: s.source, ...review, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
+        src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number, headStatus: s.headStatus })) });
     }
-    const rank = (v) => v.source === 'recording' ? 0 : v.source === 'builder' ? 1 : 2;
+    const rank = (v) => {
+      if (v.headStatus === 'unknown') return 5;
+      if (v.headStatus === 'older') return 4;
+      return { recording: 0, reviewer: 1, builder: 2 }[v.source] ?? 3;
+    };
     return out.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_VISUALS);
   };
-  const visualsKind = (visuals) => {
+  const visualsKind = (all) => {
+    // An old after-image must not complete a current before/after pair.
+    const visuals = all.filter((v) => v.source !== 'reviewer' || v.headStatus === 'current');
     if (!visuals.length) return null;
     if (visuals.some((v) => v.role === 'before') && visuals.some((v) => v.role === 'after')) return 'before/after';
     if (visuals.some((v) => v.kind === 'image')) return 'screenshot';
@@ -445,7 +470,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       if (product !== null && typeof product !== 'string') return no(400, 'not a visual of a pull request');
       // the file must be one of this PR's shots as they stand now, not any shot in the workspace
       const head = shownHeads.get(keyOf(o.ws, o.repo, o.number));
-      if (!shotsOf(ws, product, branch, o.number, o.repo, head).some((s) => s.rel === o.rel)) return no(404, 'no such visual');
+      if (!shotsOf(ws, product, branch, o.number, o.repo, head).some((s) => s.rel === o.rel && (!s.head || s.headStatus === o.headStatus))) return no(404, 'no such visual');
       const got = openShot(ws, o.rel);
       if (!got) return no(404, 'no such visual');
       return { ok: true, type: got.type, size: got.size, fd: got.fd };

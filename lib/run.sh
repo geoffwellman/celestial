@@ -1196,10 +1196,23 @@ _run_focus_pack() { awk 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "--
 # of its own), whether the repo declares a preview at all, where its
 # screenshots go and how they are named, and its qa focus pack
 # (core/roles/focus/qa/<focus>.md).
+# Never stamp a shared folder in place: a new launch must not relabel
+# the previous round's files. Flat files predate the head directories.
+_run_qa_shots() { # <wsdir> <repo> <pr> <focus> <head>
+  printf '%s/.cel/reviews/pr-%s/qa-review-%s-%s-%s.shots/%s' "$1" "$3" "${#2}" "$2" "$4" "$5"
+}
+_run_qa_shots_dir() {
+  local shots
+  [[ "$5" =~ ^[a-f0-9]{40}$ ]] || die 'cel agent start reviewer: QA evidence needs a full head SHA'
+  shots="$(_run_qa_shots "$@")"
+  [ ! -L "${shots%/*}" ] && [ ! -L "$shots" ] && (umask 077 && mkdir -p -- "$shots") \
+    || die "cel agent start reviewer: cannot create a private QA evidence directory at $shots"
+}
+
 _run_qa_brief() { # <wsdir> <repo> <pr> <focus> <head>
   local wsdir="$1" repo="$2" pr="$3" focus="$4" head="$5" me plain shots preview
   me="$(review_alias "$repo" "$pr" "$focus" qa)"; plain="$(review_alias "$repo" "$pr")"
-  shots="$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$focus.shots"
+  shots="$(_run_qa_shots "$wsdir" "$repo" "$pr" "$focus" "$head")"
   preview="$(ws_repo_preview "$wsdir" "$repo" cmd 2>/dev/null || true)"
   cat <<EOF
 
@@ -4362,7 +4375,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         # A QA agent's evidence goes where the PR's QA evidence goes, private.
         if [ "$review_kind" = qa ]; then
           _run_review_evidence_dir "$wsdir" "$pr"
-          (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$review_focus.shots")
+          _run_qa_shots_dir "$wsdir" "$repo" "$pr" "$review_focus" "$review_head"
         fi
       fi
       ;;
@@ -4501,7 +4514,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         # private whatever the umask: retire.mjs refuses a reviewer whose
         # evidence a group could write.
         _run_review_evidence_dir "$wsdir" "$pr"
-        [ "$review_kind" != qa ] || (umask 077 && mkdir -p -- "$wsdir/.cel/reviews/pr-$pr/qa-review-${#repo}-$repo-$review_focus.shots")
+        [ "$review_kind" != qa ] || _run_qa_shots_dir "$wsdir" "$repo" "$pr" "$review_focus" "$review_head"
       fi
       ;;
     member)

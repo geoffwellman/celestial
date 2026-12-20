@@ -3,7 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, REVIEW, endedLabel, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, type PullCard, type Risk } from "../prs"
+import { CI, REVIEW, endedLabel, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
 // THE PR PAGE: one PR as the Pull requests screen opened it, open or merged or closed (the list's state and period are in
@@ -175,19 +175,31 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
     )
   }
   // a visual over the cap is not drawn: it is named with its size, below the ones that fit
-  const fits = card.visuals.filter((v) => !v.too_large)
-  const large = card.visuals.filter((v) => v.too_large)
-  const videos = fits.filter((v) => v.kind === "video")
-  const before = fits.find((v) => v.role === "before" && v.kind === "image")
-  const after = fits.find((v) => v.role === "after" && v.kind === "image")
-  const others = fits.filter((v) => v.kind === "image" && v !== before && v !== after)
+  // Pair and promote videos only within one evidence tier. A past
+  // reviewer's after.png must never become “After (this PR)”.
+  const tiers = [...new Set(card.visuals.map(visualRank))].sort((a, b) => a - b)
   return (
     <section className="card" aria-labelledby="pr-visuals-h">
       <h2 id="pr-visuals-h">What it looks like</h2>
+      {tiers.map((rank) => <VisualTier key={rank} visuals={card.visuals.filter((v) => visualRank(v) === rank)} />)}
+    </section>
+  )
+}
+
+function VisualTier({ visuals }: { visuals: Visual[] }) {
+  const fits = visuals.filter((v) => !v.too_large)
+  const large = visuals.filter((v) => v.too_large)
+  const videos = fits.filter((v) => v.kind === "video")
+  const before = fits.find((v) => v.source !== "reviewer" && v.role === "before" && v.kind === "image")
+  const after = fits.find((v) => v.source !== "reviewer" && v.role === "after" && v.kind === "image")
+  const others = fits.filter((v) => v.kind === "image" && (!(before && after) || (v !== before && v !== after)))
+  const caption = (v: Visual) => [visualLabel(v), v.name].filter(Boolean).join(" · ")
+  return (
+    <>
       {videos.map((v) => (
         <figure key={v.src} className="pr-video">
           <video controls preload="metadata" src={v.src} aria-label={`Video: ${v.name}`} />
-          <figcaption className="meta">{v.name}</figcaption>
+          <figcaption className="meta" title={v.head ?? undefined}>{caption(v)}</figcaption>
         </figure>
       ))}
       {before && after && (
@@ -202,22 +214,22 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
           </figure>
         </div>
       )}
-      {(others.length > 0 || (!before && !after && fits.some((v) => v.kind === "image"))) && (
+      {others.length > 0 && (
         <div className="pr-shots">
-          {(before && after ? others : fits.filter((v) => v.kind === "image")).map((v) => (
+          {others.map((v) => (
             <figure key={v.src}>
               <img src={v.src} alt={v.name} loading="lazy" />
-              <figcaption className="meta">{v.source === "builder" && "Builder screenshot · "}{v.name}</figcaption>
+              <figcaption className="meta" title={v.head ?? undefined}>{caption(v)}</figcaption>
             </figure>
           ))}
         </div>
       )}
       {large.map((v) => (
         <p key={v.src} className="meta pr-toolarge">
-          {tooLargeNote(v)}: {v.name}
+          {tooLargeNote(v)}: {caption(v)}
         </p>
       ))}
-    </section>
+    </>
   )
 }
 

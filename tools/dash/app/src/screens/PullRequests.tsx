@@ -4,7 +4,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, type Group, type PullCard, type PullState } from "../prs"
+import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
 import { Link, PR_PATH, hrefFor, navigate, useLocation } from "../router"
 
 // THE PULL REQUESTS SCREEN. Open (the default): every open PR across the products the filters show, grouped by what each one
@@ -342,9 +342,10 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
   const fits = card.visuals.filter((v) => !v.too_large)
   const large = card.visuals.find((v) => v.too_large)
   const cover = coverOf(fits)
+  const badge = (cover && visualLabel(cover)) || card.visualsKind
   const href = prHref(card, ws, days)
   const id = `pr-${prKey(card).replace(/[^A-Za-z0-9_-]/g, "-")}`
-  const hasVideo = fits.some((v) => v.kind === "video")
+  const hasVideo = fits.some((v) => v.kind === "video" && (v.source !== "reviewer" || v.headStatus === "current"))
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
@@ -353,7 +354,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             {cover?.kind === "image" && <img src={cover.src} alt={cover.name} loading="lazy" />}
             {cover?.kind === "video" && <video src={cover.src} muted preload="metadata" aria-label={cover.name} />}
             {!cover && large && <div className="pr-none">{tooLargeNote(large)}</div>}
-            {(cover?.source === "builder" || card.visualsKind) && <span className="pr-badge">{cover?.source === "builder" ? "Builder screenshot" : card.visualsKind}</span>}
+            {badge && <span className="pr-badge" title={cover?.head ?? undefined}>{badge}</span>}
             {hasVideo && <span className="pr-play">▶ video</span>}
           </div>
         )}
