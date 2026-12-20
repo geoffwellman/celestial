@@ -240,7 +240,7 @@ sp_snapshot() { # <out dir>
       jq -c '.ts |= type | .load |= type | .mem_pct |= type | .swap_pct |= type' "$f" >> "$o/state"; continue ;;
     esac
     awk -v now="$(date +%s)" '{
-      for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]{10}$/ && $i > now - 86400 && $i <= now + 60) $i = "<clock>"
+      for (i = 1; i <= NF; i++) if (length($i) == 10 && $i ~ /^[0-9]+$/ && $i > now - 86400 && $i <= now + 60) $i = "<clock>"
       print
     }' "$f" >> "$o/state"
   done
