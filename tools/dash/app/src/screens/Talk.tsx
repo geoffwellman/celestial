@@ -77,13 +77,13 @@ function TalkDetail({ talk, agent, kind }: { talk: TalkRecord; agent: string; ki
   const [lines, setLines] = useState<Line[] | null | undefined>(undefined)
   useEffect(() => {
     let alive = true
-    void readTranscript(talk.id).then((l) => {
+    void readTranscript(talk.ws, talk.id).then((l) => {
       if (alive) setLines(l)
     })
     return () => {
       alive = false
     }
-  }, [talk.id])
+  }, [talk.ws, talk.id])
   const answers = talk.news.filter((n) => n.kind === "reply")
   const said = answers.length ? answers.map((n) => n.text) : talk.reply ? [talk.reply.text] : []
   return (
@@ -169,7 +169,7 @@ function Talks({ product }: { product: TalkProduct }) {
 }
 
 // every product's earlier talks, the one on the screen first
-function Earlier({ products, first }: { products: TalkProduct[]; first: TalkProduct | null }) {
+function Earlier({ products, first, all }: { products: TalkProduct[]; first: TalkProduct | null; all: boolean }) {
   const withTalks = products.filter((p) => p.talks.length)
   const ordered = [...withTalks.filter((p) => p === first), ...withTalks.filter((p) => p !== first)]
   if (!ordered.length) return <p className="empty">No talks yet{first ? ` about ${first.name}` : ""}.</p>
@@ -177,7 +177,7 @@ function Earlier({ products, first }: { products: TalkProduct[]; first: TalkProd
     <>
       {ordered.map((p) => (
         <div key={keyOf(p.ws, p.name)} className="tk-prod">
-          <h3>{p.name}</h3>
+          <h3>{p.name}{all ? ` (${p.ws})` : ""}</h3>
           <Talks product={p} />
         </div>
       ))}
@@ -398,7 +398,7 @@ export function Talk({ ws }: { ws: string }) {
               <h2 id="tk-talks-h">Earlier talks</h2>
               <p>By product, newest first. Open one for its transcript, what it drafted and where that went.</p>
             </header>
-            <Earlier products={products} first={product} />
+            <Earlier products={products} first={product} all={ws === "all"} />
           </section>
           {budget && (
             <section className="panel tk-budget" aria-labelledby="tk-budget-h">

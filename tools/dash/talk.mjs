@@ -1792,8 +1792,12 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return true;
     }
     if (req.method === 'GET' && name === 'session') {
-      const s = load(url.searchParams.get('id'));
-      if (!s) { refuse(res, 404, 'No such talk.'); return true; }
+      const scopes = url.searchParams.getAll('ws');
+      // Status can list all workspaces. Reading one talk (including drafts,
+      // replies and transcript) always takes its one concrete workspace.
+      const ws = scopes.length === 1 && scopes[0] !== 'all' && wsOf(scopes[0]);
+      const s = ws && load(url.searchParams.get('id'));
+      if (!s || s.ws !== ws.name) { refuse(res, 404, 'No such talk.'); return true; }
       const v = await view(s);
       // `lines=1`: the transcript too, for a past talk opened on the page
       json(res, 200, url.searchParams.get('lines') === '1' ? { ...v, lines: linesOfTalk(s) } : v);

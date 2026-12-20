@@ -108,7 +108,7 @@ const grant = async (b) => (await call('POST', '/api/talk/grant', { ws: 'alpha',
 const tool = async (session, name, args, transcript, heard) => (await call('POST', '/api/talk/tool', { session, transcript: transcript || [], ...(heard === undefined ? {} : { heard }), calls: [{ id: 'c', name, args }] })).body.responses[0].response;
 const answers = () => cels.filter((a) => a[0] === 'decide' && a[1] === 'answer');
 const end = async (session, transcript) => (await call('POST', '/api/talk/end', { session, transcript: transcript || [] })).body;
-const seen = async (session) => (await call('GET', '/api/talk/session?id=' + session)).body;
+const seen = async (session) => (await call('GET', '/api/talk/session?ws=alpha&id=' + session)).body;
 const posted = async (session, entry) => appendFileSync((await seen(session)).file.replace(/\.md\$/, '.replies.jsonl'), JSON.stringify(entry) + '\n');
 const mails = () => went;
 const out = {};
