@@ -98,6 +98,22 @@ test("a legacy call's branch is looked up once, kept in the state, and its .shot
   assert.ok(kept.some((v) => v.name === 'after.png'));
 });
 
+test('a merged synthetic ref without a label is final even after the retry interval', async (t) => {
+  const { ws, head } = fixture();
+  const item = { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: 'refs/pull/12/head', head };
+  let lookups = 0;
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false,
+    branchOf: async () => { lookups += 1; return { state: 'merged', head_ref: item.branch }; } });
+  await pulls.visualsAt([item]);
+  await pulls.settle();
+  assert.equal(lookups, 1);
+  const later = Date.now() + 24 * 3600e3;
+  t.mock.method(Date, 'now', () => later);
+  await pulls.visualsAt([item]);
+  await pulls.settle();
+  assert.equal(lookups, 1, 'no branch can be recovered by polling this merged PR again');
+});
+
 // The Merged and Closed states (pulls.mjs feed): the PRs the forge's dated lists give, that ended within the window, with the
 // visuals they had while open - their branch's shots folder and the diffmedia picture at their last head.
 const DAY_MS = 86400e3;

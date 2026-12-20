@@ -8,14 +8,15 @@
 # stdout. Silence is never an answer.
 #
 #   forge_pr_view   <wsdir> <repo> <number>
-#       {number, title, state: open|closed|merged, head_sha, head_ref, base_ref,
+#       {number, title, body, state: open|closed|merged, head_sha, head_ref, base_ref,
 #        author, draft, mergeable: clean|conflicting|behind|unknown,
 #        created_at, updated_at, merged_at, closed_at, url, labels: [name, ...]}
 #       (closed_at: when it closed, merged or not; null while open)
+#       Forgejo also includes head_label when head_ref is a synthetic refs/... name.
 #   forge_pr_list   <wsdir> <repo> <open|closed|merged|unmerged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N] [--since YYYY-MM-DD]
 #       [<the forge_pr_view object>, ...]
-#       --since keeps the PRs merged (for merged) or updated (otherwise) on or
-#       after that day, and stops reading pages once they are older.
+#       --since keeps PRs whose merged_at (merged), closed_at (unmerged),
+#       or updated_at (other states) falls on or after that day.
 #   forge_issue_list <wsdir> <repo> [--limit N]
 #       [{number, title, author, created_at, url}, ...] - the repo's open
 #       issues (never its PRs), newest first, at most N (default 30).

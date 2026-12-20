@@ -68,7 +68,11 @@ test("Home links three of seven risk calls and leaves the missing picture text o
   expect((await risk.findByRole("link", { name: "See all 7 on Risk" })).getAttribute("href")).toBe("/risk")
   expect(risk.getAllByRole("link", { name: /^widget#/ })).toHaveLength(3)
   expect(risk.getByRole("link", { name: "widget#1" }).getAttribute("href")).toBe("/risk?ws=alpha&pr=widget%231")
-  for (const note of risk.getAllByText("Changes a UI - no screenshots or video yet")) expect(note.closest("li")?.classList.contains("two-line")).toBe(true)
+  for (const note of risk.getAllByText("Changes a UI - no screenshots or video yet")) {
+    expect(note.closest("li")?.classList.contains("two-line")).toBe(true)
+    // The row's ellipsis rule clips a direct .meta child, including its descendants.
+    expect(note.closest("li > .meta")).toBeNull()
+  }
 })
 
 const card = (name: string) => screen.getByRole("region", { name })

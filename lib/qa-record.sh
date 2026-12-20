@@ -10,7 +10,7 @@
 #   host state ${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/ (_qa_status_file): the status (head, base, pages, status
 #   ok|failed, why, commented), which the risk checkpoint reads; no agent may write it
 #
-# (the dashboard reads every qa-<focus>.shots folder of a PR, so the repo in the name keeps two repos' PRs apart.)
+# The dashboard matches the PR number and repo in qa-auto-<repo>.shots or qa-review-<length>-<repo>-<focus>.shots.
 #
 # The before is the PR's merge base with its base branch, the after its head: each served by a cel serve preview of its
 # own (lib/preview.sh _preview_serve_at), so the PR's own preview is not touched. A recording that fails - a page that
