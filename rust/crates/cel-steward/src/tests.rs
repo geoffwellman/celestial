@@ -14,6 +14,7 @@ fn steps_run_in_the_bash_ticks_order() {
         [
             "yaml_warm",
             "rex_generation",
+            "rex_sweep_notice",
             "rex_upgrade",
             "rex_agents_down",
             "lane_duplicates",

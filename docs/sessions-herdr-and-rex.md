@@ -24,10 +24,15 @@ orchestrator, lead, lanes, PR reviewers and team members each open as a window
 named for the agent in that session, so a product's whole team is one session
 group. Core, and root, keep a session of their own. Celestial records each
 product session it opens and joins the one its record names. With no record, a
-product agent joins its orchestrator's session, the one named `<product>-orch`,
-and opens its window there; that session is recorded when `cel agent regroup`
-adopts it. A same-named session that nothing recorded and that is not the
-orchestrator's is never joined. The command prints
+product agent joins its orchestrator's session and opens its window there: the
+session the orchestrator's own receipt names, while Rex lists it, or - when the
+orchestrator has no receipt - the one named `<product>-orch`. A receipt another
+workspace wrote is never followed, nor a label read past it. That session is
+recorded when `cel agent regroup` adopts it. A same-named session that nothing
+recorded and that is not the orchestrator's is never joined. When Rex cannot be
+asked at all (it is not installed, or a test fence refuses it), the refusal says
+so in Rex's own words, and a dry run still prints the launch line it would run,
+with that reason after it. The command prints
 its session (and window) and terminal IDs. Use `rex ls`, `rex window ls -s
 <session>`, `rex capture -s <session> -b <block>` and Rex's native controls,
 not Herdr commands, for those terminals. Retiring an agent closes only its own
@@ -79,22 +84,40 @@ saved session and its model. The product's own session is the one its record nam
 while Rex lists it; otherwise the orchestrator's session is adopted and renamed to the
 product's label (else the lead's, else the oldest lane's). Each moved agent's window is
 renamed to the agent's name, its receipt is rewritten to window scope under the
-receipt's locks, and a reviewer's registry row follows its pane. A product session an
-agent left is closed by the steward's next tick once no agent's terminal is in it. The steward
+receipt's locks, and a reviewer's registry row follows its pane. When both a recorded
+product session and the orchestrator's `<product>-orch` session are there, every agent
+window in `<product>-orch` moves into the recorded one. Each session the moves leave is
+closed by the regroup once no window is left in it, so each product ends with one session,
+named for it. A session still holding a window that is not a moved agent's is kept and
+named: an owner's window, or an agent whose own window also holds an owner's pane - that
+agent is skipped with a warning naming the session that stays, because a window move
+would carry the owner's pane with it.
+
+A product session an agent left is also closed by the steward's next tick once no agent's
+terminal is in it, and the owner gets one routine notice per tick that closed any, naming
+each session (`cel decide notice` kind `session`). A tick that closes nothing tells him
+nothing. A connected Rex client does not keep a session open: the owner's Rex app is a
+client of every session, and Rex keeps no per-session focus, so a client says nothing
+about any one session. The steward
 closes nothing else: a session no product record names is left alone whatever its windows. It
 takes no session at all while a restart or a launch is in progress, and closes one only while
 holding its product record's lock, which a launch takes to open its window. A session holding
-an owner's window, or a launch in progress, is kept.
+an owner's window, or a launch in progress, is kept; so is one whose windows Rex does not
+show in full.
 Each steward tick also makes every agent's receipt follow its block: a window Rex moved
 by hand keeps its block, and the receipt names the session and pane that hold it now.
 A block in no session is left as recorded and named once in the steward's log, and it is not
 searched for again while the session its receipt names is gone from Rex.
 
 The plan is recorded first (`regroup/<time>.json` in the Rex state folder). A dry run
-prints the plan and writes nothing. An agent whose launch is still running is skipped
-and named. The first surprise stops the run and prints the undo line. `--undo <record>`
-puts each moved agent into a session of its own again under its old label, with new ids.
-Core and the owner run it; a product agent may only dry-run it.
+prints the plan and writes nothing: each move, and for each session the moves leave,
+whether it would close (every window in it moves) or be kept (and how many windows stay).
+An agent whose launch is still running is skipped and named. The first surprise stops the
+run and prints the undo line. `--undo <record>` puts each moved agent's window back into the
+session it left while Rex still lists it. A session the regroup closed cannot come back
+under its old id, so the undo reopens it once, under its old label, puts every agent that
+left it back there, and says the id is new. Each receipt goes back to the scope and host
+it had. Core and the owner run it; a product agent may only dry-run it.
 
 ## Restarting a Rex agent
 
@@ -103,8 +126,10 @@ A product's Rex session holds all of its agents' windows, so `cel agent start ..
 old terminal (`rex split`), and the old terminal closes only once the new one
 has started and before the new runtime runs, so the window is never empty and
 two runtimes never share one native session. The session keeps its id and
-label, the window keeps its id and label, and every other window is left
-alone, so an attached Rex client sees the agent come back where it was. The
+label, the window keeps its id, and every other window is left alone, so an
+attached Rex client sees the agent come back where it was. A product agent's
+window is named for the agent: one opened before windows were (`widget solo`)
+takes the agent's name as it comes back. The
 receipt records the same session and window and the new terminal. A relaunch
 of an agent whose runtime has exited comes back into its session the same way;
 if its old terminal is gone, it opens a new window in its product's session. An

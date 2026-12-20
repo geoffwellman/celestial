@@ -518,11 +518,14 @@ open as a window labelled with the agent's name, never focused (`rex window new
 Core and root keep a session of their own (`rex_scope: "session"`). The product's
 session is found through its record, `product-sessions/<workspace>__<product>.json`,
 under the record's lock: a launch joins the session the record names while Rex
-still lists it; with no such record it joins the orchestrator's session, named
-`<product>-orch`, while Rex lists that; otherwise it opens a new one and records
-it. A joined orchestrator session stays unrecorded until `cel agent regroup`
-adopts it. A session no record names and that is not the orchestrator's is never
-joined. Two first launches of one product therefore share one session.
+still lists it; with no such record it joins the orchestrator's session - the one
+the orchestrator's receipt names while Rex lists it (a receipt this workspace
+wrote), or, only when the orchestrator has no receipt, the one labelled
+`<product>-orch`; otherwise it opens a new one and records it. A joined
+orchestrator session stays unrecorded until `cel agent regroup` adopts it. A
+session no record names and that is not the orchestrator's is never joined. Two
+first launches of one product therefore share one session. A relaunch in place
+renames a product agent's window to the agent's name.
 Retirement closes only the agent's own container: a window-scoped
 reviewer's (`tools/reviewers/retire.mjs`) or member's (`rex_agent_close`) proof is
 its window holding exactly its one block, queried window-scoped (`rex window

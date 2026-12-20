@@ -4555,6 +4555,11 @@ _skv_products() { # the products workspace in $T, its skills and their views
   _skv_skill "$T/.cel/products/lone/skills/lone-only" lone-only
   _skv_skill "$T/skills/ws-shared" ws-shared
   ws_link_vendored_skills "$T" >/dev/null 2>&1
+  # A product's launch asks Rex where its window goes: a Rex with no session, as a box
+  # with no product session has. Without it the launch reaches the suite's fence.
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 1 ;; esac\n' "'{\"sessions\":[]}'" > "$T/bin/rex"
+  chmod +x "$T/bin/rex"; export CEL_REX_BIN="$T/bin/rex"
 }
 _skv_fixture() { _reviewer_gateway_fixture; _skv_products; }
 _skv_solo() { # bundle in solo mode: its solo agent, its lanes, and its direct panes

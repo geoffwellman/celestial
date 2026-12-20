@@ -38,6 +38,19 @@ _rex_cli() (
 )
 _rex_now_ms() { local t="${EPOCHREALTIME//[!0-9]/}"; printf '%s' "$((10#$t / 1000))"; }
 _rex_file() { printf '%s/%s.json' "$(_rex_state)" "$1"; }
+# A REX CALL THAT FAILS KEEPS ITS REASON. The answer goes to _REX_ANS. A failed call
+# sets _REX_WHY to the first line it wrote to stderr - Rex's own words, a suite
+# fence's refusal, a missing binary's "not found" - so a caller that cannot go on
+# says why, rather than "Rex did not answer". rc: the call's.
+_rex_call() { # <rex args...>
+  local e rc=0
+  _REX_ANS="" _REX_WHY=""
+  e="$(mktemp)" || { _REX_WHY="no temporary file"; return 1; }
+  _REX_ANS="$(_rex_cli "$@" 2>"$e")" || rc=$?
+  _REX_WHY="$(head -n 1 -- "$e")"
+  rm -f -- "$e"
+  return "$rc"
+}
 # An agent's omp subagent overlay sits beside its receipt: <name>.subagents.yml
 # in the same state dir (lib/run.sh _run_subagent_overlay_args writes it on each
 # launch; the receipt's restore line names it). It goes with the receipt.
@@ -319,17 +332,31 @@ _rex_product_label() { # <workspace> <product> -> label
 # sessions existed and whose windows are the product's agents too. Sets
 # _REX_PJ_SESSION and _REX_PJ_LABEL, empty when neither is listed. Read only.
 _rex_product_join() { # <workspace> <product> <ls json>
-  local rec psess
+  local rec psess orch="$2-orch" orf osess
   rec="$(_rex_product_dir)/$1__$2.json"
   psess="$(jq -r '.session_id // empty' "$rec" 2>/dev/null || true)"
   _REX_PJ_SESSION="" _REX_PJ_LABEL=""
   if [ -n "$psess" ] && jq -e --arg s "$psess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$3" >/dev/null 2>&1; then
     _REX_PJ_SESSION="$psess"
     _REX_PJ_LABEL="$(jq -r '.label // empty' "$rec" 2>/dev/null || true)"
-  else
-    _REX_PJ_SESSION="$(jq -r --arg o "$2-orch" 'first((.sessions? // .)[]? | select(.label == $o) | .session_id) // empty' <<<"$3")"
-    [ -z "$_REX_PJ_SESSION" ] || _REX_PJ_LABEL="$2-orch"
+    return 0
   fi
+  # THE ORCHESTRATOR'S OWN SESSION: the one its receipt names while Rex lists it. A
+  # label proves nothing - after a Rex restart Rex can list one label twice, the
+  # first an empty restored shell - so the label is read only when no receipt exists.
+  # A receipt is keyed by the agent's name alone: one another workspace wrote is that
+  # workspace's orchestrator, and its session (whatever its label) is never joined.
+  orf="$(_rex_file "$orch")"
+  if [ -e "$orf" ]; then
+    [ "$(ws_name "$(jq -r '.workspace // empty' "$orf" 2>/dev/null)" 2>/dev/null)" = "$1" ] || return 0
+    osess="$(jq -r '.rex_session // empty' "$orf" 2>/dev/null || true)"
+    if [ -n "$osess" ] && jq -e --arg s "$osess" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$3" >/dev/null 2>&1; then
+      _REX_PJ_SESSION="$osess"; _REX_PJ_LABEL="$orch"
+    fi
+    return 0
+  fi
+  _REX_PJ_SESSION="$(jq -r --arg o "$orch" 'first((.sessions? // .)[]? | select(.label == $o) | .session_id) // empty' <<<"$3")"
+  [ -z "$_REX_PJ_SESSION" ] || _REX_PJ_LABEL="$orch"
   return 0
 }
 # A PRODUCT AGENT'S WINDOW OPENS IN ITS PRODUCT'S SESSION. Under the product's
@@ -344,13 +371,14 @@ _rex_product_join() { # <workspace> <product> <ls json>
 _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words...]
   local ws="$1" product="$2" name="$3" cwd="$4" script="$5" key rec j resp lk rc=0
   shift 5
-  _REX_PO_SESSION="" _REX_PO_LABEL="" _REX_PO_WINDOW="" _REX_PO_BLOCK=""
+  _REX_PO_SESSION="" _REX_PO_LABEL="" _REX_PO_WINDOW="" _REX_PO_BLOCK="" _REX_PO_WHY=""
   key="${ws}__${product}"; rec="$(_rex_product_dir)/$key.json"
   mkdir -p "$(_rex_product_dir)"; chmod 700 "$(_rex_product_dir)"
   exec {lk}>"$(_rex_product_dir)/$key.lock" || return 2
   flock -w 60 "$lk" || { exec {lk}>&-; return 2; }
   _REX_PRODUCT_FD="$lk"
-  j="$(_rex_cli ls --json 2>/dev/null)" || rc=2
+  _rex_call ls --json || { rc=2; _REX_PO_WHY="$_REX_WHY"; }
+  j="$_REX_ANS"
   if [ "$rc" = 0 ]; then _rex_product_join "$ws" "$product" "$j"; fi
   if [ "$rc" = 0 ] && [ -n "$_REX_PJ_SESSION" ]; then
     _REX_PO_SESSION="$_REX_PJ_SESSION"; _REX_PO_LABEL="$_REX_PJ_LABEL"
@@ -371,12 +399,17 @@ _rex_product_open() { # <workspace> <product> <name> <cwd> <script> [scope words
 # WHAT A PRODUCT AGENT'S WINDOW WOULD DO, for a dry run: the door _rex_product_open
 # takes, read from the record and from Rex without changing either.
 _rex_product_plan() { # <name> <workspace> <product> <cwd> <script-line>
-  local name="$1" ws="$2" product="$3" cwd="$4" what="$5" j
-  if ! j="$(_rex_cli --autostart=false ls --json 2>/dev/null)"; then
-    printf '(Rex did not answer whether the %s product session is there: the launch asks again, and refuses rather than open a second one)\n' "$product"
+  local name="$1" ws="$2" product="$3" cwd="$4" what="$5"
+  # THE DRY RUN STILL SHOWS ITS LAUNCH LINE when Rex does not answer: the join cannot
+  # be known without Rex, so the line is the new-session one, and the note says why.
+  if ! _rex_call --autostart=false ls --json; then
+    printf 'rex new %s --window %s --cwd %s --shell=none --keep-open -- <private launch script: %s>\n' \
+      "$(_rex_product_label "$ws" "$product")" "$name" "$cwd" "$what"
+    printf '(Rex did not answer whether the %s product session is there - %s. The launch asks again and refuses rather than open a second one)\n' \
+      "$product" "${_REX_WHY:-no answer}"
     return 0
   fi
-  _rex_product_join "$ws" "$product" "$j"
+  _rex_product_join "$ws" "$product" "$_REX_ANS"
   if [ -n "$_REX_PJ_SESSION" ]; then
     printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$_REX_PJ_SESSION" "$name" "$cwd" "$what"
     printf '(%s joins the %s product session, which keeps its id and other windows)\n' "$name" "$_REX_PJ_LABEL"
@@ -747,11 +780,13 @@ _rex_prev_session() { # <receipt> <name> -> session<TAB>block<TAB>host, when it 
 # would start is started), unless <no-autostart> (a dry run starts none).
 _rex_place() { # <session> <old-block> [--autostart=false]
   local s="$1" j
-  _REX_PT_W=""; _REX_PT_B=""
-  j="$(_rex_cli ${3:+"$3"} ls --json 2>/dev/null)" || return 2
+  _REX_PT_W=""; _REX_PT_B=""; _REX_PT_WHY=""
+  _rex_call ${3:+"$3"} ls --json || { _REX_PT_WHY="$_REX_WHY"; return 2; }
+  j="$_REX_ANS"
   jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1 || return 1
-  j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
+  _rex_call --autostart=false session inspect "$s" --json || { _REX_PT_WHY="$_REX_WHY"; return 2; }
+  j="$_REX_ANS"
   jq -e '(.windows // []) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   _REX_PT_W="$(jq -r --arg b "$2" 'first((.windows // [])[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
   [ -z "$_REX_PT_W" ] || _REX_PT_B="$2"
@@ -871,6 +906,7 @@ _rex_listed_sessions() {
 _rex_session_unlisted() { # <session>
   local j
   j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
+  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -e --arg s "$1" '[(.sessions? // .)[]? | .session_id] | index($s) == null' <<<"$j" >/dev/null 2>&1
 }
 # THE STEWARD CLOSES A PRODUCT'S SESSION NO AGENT IS IN. Only a session a product
@@ -884,6 +920,10 @@ _rex_session_unlisted() { # <session>
 # session while a restart or a launch is in progress (_rex_sweep_held), and each
 # session it judges idle is judged again under its locks (_rex_session_close).
 # Steady state only: a restart's restore resumes into those shells, so the sweep never runs in a tick that restored.
+# A CONNECTED CLIENT DOES NOT KEEP A SESSION. The owner's Rex app is a client of
+# every session (rex client inspect lists each session under it, and Rex 1.0.1 has no
+# per-session focus field), so a client's presence says nothing about one session.
+# An empty product session closes, and the owner is told once (rex_sweep_notice_tick).
 _rex_sweep_sessions() {
   local s insp rows products listed
   local -a ids=() mine=()
@@ -922,11 +962,19 @@ _rex_receipt_rows() {
 # agent; 1 anything else - an owner's terminal, a live agent's, a program, an
 # unknown answer. <receipt rows>: _rex_receipt_rows.
 _rex_session_idle() { # <session> <session inspect json> <receipt rows>
-  local s="$1" insp="$2" rows="$3" p w b row name pid live rc
-  local -a pairs=()
-  mapfile -t pairs < <(jq -r '(.windows // [])[] | .window_id as $w | .layers[].blocks[] | [$w, .block_id] | @tsv' <<<"$insp")
-  for p in ${pairs[@]+"${pairs[@]}"}; do
+  local s="$1" insp="$2" rows="$3" out p w b row name pid live rc
+  local -a lines=()
+  # THE PAIRS, ONE WINDOW AND BLOCK A LINE, read whole or not at all. A window with
+  # no layers or blocks names an empty block, which the loop refuses; a jq error
+  # anywhere leaves no answer, and no answer is never idle.
+  out="$(jq -r '(.windows // [])[] | (.window_id // "") as $w
+    | ([(.layers // [])[] | (.blocks // [])[] | (.block_id // "")]) as $bs
+    | if ($bs | length) == 0 then [$w, ""] else ($bs[] as $b | [$w, $b]) end | @tsv' <<<"$insp")" || return 1
+  [ -n "$out" ] || return 0
+  mapfile -t lines <<<"$out"
+  for p in "${lines[@]}"; do
     IFS=$'\t' read -r w b <<<"$p"
+    [ -n "$w" ] && [ -n "$b" ] || return 1
     row="$(awk -F'\t' -v b="$b" '$2 == b { print; exit }' <<<"$rows")"
     [ -n "$row" ] || return 1
     IFS=$'\t' read -r name _ _ pid live <<<"$row"
@@ -945,7 +993,7 @@ _rex_session_idle() { # <session> <session inspect json> <receipt rows>
 # its receipt aside instead, which the sweep waits out (_rex_sweep_held). The record
 # is settled under the lock this already holds: _rex_product_settle would block on it.
 _rex_session_close() { # <session>
-  local s="$1" insp rows blocks name blk sess rec
+  local s="$1" insp rows blocks name blk sess rec wsp prd
   local -a files=()
   insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 0
   blocks="$(jq -r '(.windows // [])[].layers[].blocks[].block_id' <<<"$insp" 2>/dev/null)"
@@ -955,6 +1003,7 @@ _rex_session_close() { # <session>
     if [ "$sess" = "$s" ] || grep -qxF -- "$blk" <<<"$blocks"; then files+=("$(_rex_file "$name")"); fi
   done <<<"$rows"
   rec="$(_rex_product_record_of "$s")" || return 0
+  wsp="$(jq -r '.workspace // empty' "$rec" 2>/dev/null)"; prd="$(jq -r '.product // empty' "$rec" 2>/dev/null)"
   (
     local f fd pfd
     for f in ${files[@]+"${files[@]}"}; do exec {fd}>"$f.lock" && flock -n "$fd" || exit 1; done
@@ -965,8 +1014,24 @@ _rex_session_close() { # <session>
     _rex_session_idle "$s" "$insp" "$(_rex_receipt_rows)" || exit 1
     _rex_cli --autostart=false kill "$s" >/dev/null 2>&1 || exit 1
     _rex_product_settle_locked "$rec" "$s"
-  ) && c_ok "closed Rex session $s: no agent is in it" >&2
+  ) && { c_ok "closed Rex session $s: no agent is in it" >&2; _rex_sweep_note "$wsp" "$prd" "$s"; }
   return 0
+}
+# THE OWNER IS TOLD OF A CLOSED SESSION, ONCE. The sweep notes each session it
+# closes (<workspace> TAB <product> TAB <session>, in the state dir); the steward's
+# notice step takes the notes at its next tick (rex_sweep_notice_tick) and files one
+# routine notice per workspace. A tick that closed nothing leaves no note: none is filed.
+_rex_sweep_note() { # <workspace> <product> <session>
+  mkdir -p "$(_rex_state)" && printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$(_rex_state)/.sweep-closed"
+}
+rex_sweep_notice_tick() {
+  local f taken
+  f="$(_rex_state)/.sweep-closed"
+  [ -s "$f" ] || return 0
+  taken="$f.taken.$$"
+  mv -f -- "$f" "$taken" 2>/dev/null || return 0
+  cat -- "$taken"
+  rm -f -- "$taken"
 }
 # Rex omits child and foreground once the program has exited.
 _REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
@@ -1121,6 +1186,13 @@ rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
     rc=0; _rex_place "$ps" "$pb" --autostart=false || rc=$?
   fi
   if [ "$rc" = 0 ] && [ -n "$_REX_PT_B" ]; then
+    if [ -n "${_REX_PRODUCT:-}" ]; then
+      # a product agent's window is named for it, also when it comes back in place
+      printf 'rex split -s %s -b %s --cwd %s --shell=none --focus=false -- <private launch script: %s>; rex block close -s %s -w %s %s; rex window rename %s %s -s %s\n' \
+        "$ps" "$_REX_PT_B" "$cwd" "$what" "$ps" "$_REX_PT_W" "$_REX_PT_B" "$_REX_PT_W" "$name" "$ps"
+      printf '(in place: %s comes back in its window %s of Rex session %s, which keeps its id and other windows; the window is named %s)\n' "$name" "$_REX_PT_W" "$ps" "$name"
+      return 0
+    fi
     printf 'rex split -s %s -b %s --cwd %s --shell=none --focus=false -- <private launch script: %s>; rex block close -s %s -w %s %s\n' \
       "$ps" "$_REX_PT_B" "$cwd" "$what" "$ps" "$_REX_PT_W" "$_REX_PT_B"
     printf '(in place: %s comes back in its window %s of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$_REX_PT_W" "$ps"
@@ -1128,7 +1200,7 @@ rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
   fi
   case "$rc" in
     1) printf '(Rex session %s of %s is gone: it opens in a new session)\n' "$ps" "$name" ;;
-    2) [ -n "${_REX_PRODUCT:-}" ] || printf '(Rex did not answer whether session %s of %s is still there: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" ;;
+    2) [ -n "${_REX_PRODUCT:-}" ] || printf '(Rex did not answer whether session %s of %s is still there%s: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" "${_REX_PT_WHY:+ - $_REX_PT_WHY}" ;;
   esac
   if [ -n "${_REX_PRODUCT:-}" ]; then
     [ -z "$replace" ] || printf '(the agent it replaces stops first: rex block close <owned terminal>)\n'
@@ -1185,7 +1257,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     place=0; _rex_place "$ps" "$pb" || place=$?
     case "$place" in
       1) c_warn "Rex: session $ps of $name is gone - $name opens in a new session" ;;
-      2) die "cel agent start: Rex did not say whether session $ps of $name is still there; refusing to open a second session for it$still" ;;
+      2) die "cel agent start: Rex did not say whether session $ps of $name is still there${_REX_PT_WHY:+ - $_REX_PT_WHY}; refusing to open a second session for it$still" ;;
     esac
   fi
   # The replaced receipt steps aside, so the new script cannot mistake it for
@@ -1241,7 +1313,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
       2) # Rex did not answer before anything was opened: no terminal to find, so
          # the pending marker goes and a retry is safe.
          rm -f -- "$file.pending" "$file.pid" "$script"
-         die "cel agent start: Rex did not say whether $product's session is there; refusing to open a second one for $name. Nothing was opened - retry once Rex answers (rex ls)" ;;
+         die "cel agent start: Rex did not say whether $product's session is there${_REX_PO_WHY:+ - $_REX_PO_WHY}; refusing to open a second one for $name. Nothing was opened - retry once Rex answers (rex ls)" ;;
       3) die "cel agent start: $name opened in $product's Rex session, but its record could not be written; inspect rex ls before retrying ($name)" ;;
       *) die "cel agent start: Rex launch was not acknowledged; inspect rex ls before retrying ($name)" ;;
     esac
@@ -1323,6 +1395,13 @@ _rex_launch() { # name runtime cwd label envprefix args...
       3) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session was left open: $_REX_KEPT_WHY" ;;
       *) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session could not be closed - close it (rex block close -s $session $_REX_PT_B)" ;;
     esac
+    # A PRODUCT AGENT'S WINDOW IS NAMED FOR IT, also when it comes back in place:
+    # a window opened before windows were named for their agents (`<product> solo`)
+    # takes the agent's name now. A refusal is said; the agent runs either way.
+    if [ -n "$product" ]; then
+      _rex_cli --autostart=false window rename "$window" "$name" -s "$session" >/dev/null 2>&1 \
+        || c_warn "Rex: window $window of session $session was not named $name (rex window rename $window $name -s $session)"
+    fi
   elif [ -n "$old" ]; then
     # Its old terminal was already gone from the session: so is its runtime's.
     if ! _rex_stop_receipt "$old"; then
@@ -3341,28 +3420,42 @@ _regroup_plan_group() { # <workspace name> <product>
       [ -n "$_RG_W" ] || { c_err "cel agent regroup: $name's terminal is not in its session $sess - nothing changed"; return 1; }
     fi
     nb="$(jq -r --arg w "$_RG_W" '[(.windows // [])[] | select(.window_id == $w) | .layers[]?.blocks[]?.block_id] | length' <<<"$insp")"
-    [ "$nb" = 1 ] || { c_warn "skipped $name: its window holds another block as well (an owner's pane), and a window move would carry it - move $name by hand, then run regroup again"; continue; }
+    sl="$(jq -r '.label // ""' <<<"$insp")"
+    if [ "$nb" != 1 ]; then
+      if [ "$sess" = "$S" ]; then
+        c_warn "skipped $name: its window holds another block as well (an owner's pane) - rename its window by hand"
+      else
+        c_warn "skipped $name: its window holds another block as well (an owner's pane), and a window move would carry it, so session $sess ($sl) stays - move $name by hand, then run regroup again"
+      fi
+      continue
+    fi
     if [ "$sess" = "$S" ]; then
       # already in the product session: nothing to move, unless its receipt still names a gone session
       if [ "$(jq -r '.rex_scope // "session"' <<<"$m")" != session ] && [ "$rsess" = "$sess" ]; then continue; fi
       action=in_place
-    else action=move; fi
-    sl="$(jq -r '.label // ""' <<<"$insp")"
+    else
+      action=move
+      # each session a move leaves, with every window in it: the plan says which it empties
+      _RG_FROM="$(jq -c --arg s "$sess" --arg l "$sl" --argjson w "$(jq -c '[(.windows // [])[].window_id]' <<<"$insp")" \
+        '.[$s] = {label: $l, windows: $w}' <<<"$_RG_FROM")"
+    fi
     mv="$(jq -cn --arg name "$name" --arg f "$(_rex_file "$name")" --arg action "$action" --arg prod "$prod" \
       --arg wsn "$wsn" --arg wsd "$wsd" --arg role "$(jq -r '.role // ""' <<<"$m")" --arg blk "$blk" \
       --argjson pid "$(jq '.pid' <<<"$m")" --arg start "$(jq -r .pid_start <<<"$m")" \
       --arg fs "$sess" --arg fl "$sl" --arg fw "$_RG_W" --arg fwl "$_RG_WL" --arg rs "$rsess" \
+      --arg fsc "$(jq -r '.rex_scope // "session"' <<<"$m")" \
       --arg fh "$(jq -r '.rex_host // ""' <<<"$m")" --argjson fp "$(jq -c '.product // null' <<<"$m")" \
       --arg fpane "$(jq -r .pane_id <<<"$m")" --arg ts "$S" --arg tl "$label" \
       '{name: $name, receipt: $f, action: $action, product: $prod, workspace: $wsn, wsdir: $wsd, role: $role,
         block: $blk, pid: $pid, pid_start: $start, done: false, receipt_session: $rs,
-        from: {session: $fs, label: $fl, window: $fw, window_label: $fwl, scope: "session",
+        from: {session: $fs, label: $fl, window: $fw, window_label: $fwl, scope: $fsc,
                host: (if $fh == "" then null else $fh end), product: $fp, pane: $fpane},
         to: {session: $ts, label: $tl, window: null, window_label: $name}}')"
     moves_g="$(jq -c --argjson x "$mv" '. + [$x]' <<<"$moves_g")"
   done < <(jq -c '.[]' <<<"$mem")
   [ "$(jq length <<<"$moves_g")" != 0 ] || return 0
-  sl="$(jq -r --arg a "$adopter" '([.[] | select(.name == $a) | .from.label] + [""])[0]' <<<"$moves_g")"
+  # the adopted session's label before: Rex's own, also when its adopter was skipped
+  sl="$(jq -r --arg s "$S" 'first(.[] | select(.session_id == $s) | .label) // ""' <<<"$_RG_LS")"
   g="$(jq -cn --arg w "$wsn" --arg d "$wsd" --arg p "$prod" --arg s "$S" --arg l "$label" --arg how "$how" \
     --arg a "$adopter" --arg sl "$sl" --arg rf "$recf" \
     '{workspace: $w, workspace_dir: $d, product: $p, session: $s, label: $l, how: $how,
@@ -3379,13 +3472,16 @@ _regroup_receipt() { # <receipt> <session> <window> <host label> <product>
       | .rex_window = $w | .rex_host = $h | .product = $p' "$f" > "$tmp" && mv -f -- "$tmp" "$f" \
     || { rm -f -- "$tmp"; return 1; }
 }
-# Puts a receipt back to a session of its own, in <session>, its product as it was.
-_regroup_unreceipt() { # <receipt> <session> <product|"">
+# Puts a receipt back as it was before the regroup: in <session>, its scope, host
+# and product as they were (a window's receipt names <window>).
+_regroup_unreceipt() { # <receipt> <session> <product|""> <scope> <host> <window>
   local f="$1" tmp
   tmp="$(mktemp "$(dirname "$f")/.regroup.XXXXXX")" || return 1; chmod 600 "$tmp"
-  jq --arg s "$2" --arg p "$3" \
-    '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block) | .rex_scope = "session"
-      | del(.rex_window, .rex_host) | (if $p == "" then del(.product) else .product = $p end)' "$f" > "$tmp" \
+  jq --arg s "$2" --arg p "$3" --arg sc "$4" --arg h "$5" --arg w "$6" \
+    '.rex_session = $s | .pane_id = ("rex/" + $s + "/" + .rex_block)
+      | (if $sc == "window" then .rex_scope = "window" | .rex_host = $h | .rex_window = $w
+         else .rex_scope = "session" | del(.rex_window, .rex_host) end)
+      | (if $p == "" then del(.product) else .product = $p end)' "$f" > "$tmp" \
     && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
 }
 # A reviewer's registry row names its pane: it follows the window.
@@ -3439,23 +3535,31 @@ _regroup_act_in() { # <index>
   printf '%s' "$NW" >&3
 }
 # Settles a session an agent left: closed when it holds no window at all, kept
-# (and said) when an owner's or a dead agent's window is still in it.
-_regroup_settle() { # <session>
-  local O="$1" ls insp
-  ls="$(_regroup_ls)" || return 0
-  _regroup_listed "$O" "$ls" || return 0
+# (and said) when an owner's or a dead agent's window is still in it. rc 0 only
+# when this closed it.
+_regroup_settle() { # <session> <its label>
+  local O="$1" L="$2" ls insp
+  ls="$(_regroup_ls)" || return 1
+  _regroup_listed "$O" "$ls" || return 1
   if insp="$(_rex_cli --autostart=false session inspect "$O" --json 2>/dev/null)" \
      && jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1; then
     if jq -e '(.windows // []) | length == 0' <<<"$insp" >/dev/null 2>&1; then
-      _rex_cli --autostart=false kill "$O" >/dev/null 2>&1 || { c_warn "left empty session $O: Rex refused to close it"; return 0; }
+      _rex_cli --autostart=false kill "$O" >/dev/null 2>&1 || { c_warn "left empty session $O ($L): Rex refused to close it"; return 1; }
       _rex_product_settle "$O"
-      c_ok "closed session $O, which no window was left in"
-    else
-      c_ok "kept session $O: it still holds $(jq '(.windows // []) | length' <<<"$insp") window(s) that are not moved agents' (an owner's, or a finished agent's)"
+      c_ok "closed session $O ($L), which no window was left in"
+      return 0
     fi
+    c_ok "kept session $O ($L): it still holds $(jq '(.windows // []) | length' <<<"$insp") window(s) no move took (an owner's, a skipped agent's or a finished agent's)"
   else
-    c_warn "kept session $O: Rex did not say what it holds"
+    c_warn "kept session $O ($L): Rex did not say what it holds"
   fi
+  return 1
+}
+# A session this regroup closed goes in its record: its undo reopens it.
+_regroup_closed() { # <session> <label>
+  _RG_REC="$(cat -- "$_RG_RECFILE")" || return 1
+  _RG_REC="$(jq -c --arg s "$1" --arg l "$2" '.closed = ((.closed // []) + [{session: $s, label: $l}])' <<<"$_RG_REC")"
+  _regroup_save "$_RG_RECFILE" "$_RG_REC"
 }
 # The product record, written under its lock (the one _rex_product_open takes).
 _regroup_product_record() { # <workspace name> <product> <session> <label>
@@ -3491,7 +3595,7 @@ _regroup_stop() { # <why> -> 1, with what is done and the way back
   return 1
 }
 _regroup_print_plan() {
-  local g m
+  local g m s l n k
   while IFS= read -r g; do
     [ "$(jq -r .how <<<"$g")" = adopted ] && printf 'would rename session %s to %s and record it as the %s product session\n' \
       "$(jq -r .session <<<"$g")" "$(jq -r .label <<<"$g")" "$(jq -r .product <<<"$g")"
@@ -3505,7 +3609,17 @@ _regroup_print_plan() {
         "$(jq -r .to.label <<<"$m")" "$(jq -r .pid <<<"$m")"
     fi
   done < <(jq -c '.[]' <<<"$_RG_MOVES")
-  printf 'would close each session those moves leave empty; a session holding anything else is kept\n'
+  # each session the moves leave: closed when every window in it moves, else kept
+  while IFS=$'\x1f' read -r s l n k; do
+    [ -n "$s" ] || continue
+    if [ "$k" = 0 ]; then
+      printf 'would close session %s (%s): each of its %s window(s) moves\n' "$s" "$l" "$n"
+    else
+      printf 'would keep session %s (%s): %s window(s) in it do not move (an owner'"'"'s, a skipped agent'"'"'s or a finished agent'"'"'s)\n' "$s" "$l" "$k"
+    fi
+  done < <(jq -r --argjson m "$_RG_MOVES" 'to_entries[] | .key as $s
+      | ([$m[] | select(.action == "move" and .from.session == $s) | .from.window]) as $mv
+      | [$s, .value.label, ($mv | length | tostring), ((.value.windows - $mv) | length | tostring)] | join("\u001f")' <<<"$_RG_FROM")
 }
 _regroup_execute() {
   local g m i n rc NW O
@@ -3527,10 +3641,12 @@ _regroup_execute() {
       *) _regroup_stop "a Rex step for $(jq -r ".moves[$i].name" <<<"$_RG_REC") failed (said above)"; return 1 ;;
     esac
   done
-  while IFS= read -r O; do
+  while IFS=$'\x1f' read -r O L; do
     [ -n "$O" ] || continue
-    _regroup_settle "$O"
-  done < <(jq -r '[.moves[] | select(.done == true and .action == "move") | .from.session] | unique[]' <<<"$_RG_REC")
+    if _regroup_settle "$O" "$L"; then
+      _regroup_closed "$O" "$L" || { _regroup_stop "session $O was closed, but the record could not say so"; return 1; }
+    fi
+  done < <(jq -r '[.moves[] | select(.done == true and .action == "move") | {s: .from.session, l: .from.label}] | unique_by(.s)[] | [.s, .l] | join("\u001f")' <<<"$_RG_REC")
   return 0
 }
 # cel agent regroup [--dry-run] | --undo <record>
@@ -3563,7 +3679,7 @@ cmd_regroup() {
 }
 _regroup_run() { # <dry 0|1>
   local dry="$1" wsn prod
-  _RG_AGENTS='[]'; _RG_PRODUCTS='[]'; _RG_MOVES='[]'
+  _RG_AGENTS='[]'; _RG_PRODUCTS='[]'; _RG_MOVES='[]'; _RG_FROM='{}'
   _RG_LS="$(_regroup_ls)" || { c_err 'cel agent regroup: Rex did not answer (rex ls) - nothing changed'; return 1; }
   _regroup_gather || { c_err 'cel agent regroup: a Rex receipt cannot be read - nothing changed'; return 1; }
   while IFS=$'\x1f' read -r wsn prod; do
@@ -3582,12 +3698,18 @@ _regroup_run() { # <dry 0|1>
   printf 'undo: cel agent regroup --undo %s\n' "$_RG_RECFILE"
 }
 # Undoes one recorded regroup: each adopted session back to its label, each moved
-# agent into a session of its own again (a new session: the old id cannot come
-# back), receipts and registry rows to the new ids, the product records it made dropped.
-_regroup_undo_act() { # <index>; prints the new session id, rc 0 done, 2 skipped, 1 stopped
-  local i="$1" name f pid blk action to_s from_l from_wl from_p from_pane to_pane cwd resp newS W0 W NW rc=0
-  IFS=$'\x1f' read -r name f pid blk action to_s from_l from_wl from_p from_pane < <(jq -r --argjson i "$i" \
-    '.moves[$i] | [.name, .receipt, (.pid | tostring), .block, .action, .to.session, .from.label, .from.window_label, (.from.product // ""), (.from.pane // "")] | join("\u001f")' <<<"$_RG_REC")
+# agent's window back into the session it left - that very session while Rex
+# still lists it, else one session reopened under its label for every agent that
+# left it (a new id: Rex cannot bring an id back, and the undo says so) - each
+# receipt and registry row to where it is now, the product records it made dropped.
+# Prints "<session><0x1f><how>" on fd 3, how: in_place, back, reopened or joined
+# (into <into>, the session reopened for an earlier agent that left the same one).
+_regroup_undo_act() { # <index> [into]; rc 0 done, 2 skipped, 1 stopped
+  local i="$1" into="${2:-}" name f pid blk action to_s from_s from_l from_wl from_p from_pane from_sc from_h
+  local to_pane cwd resp newS W0="" W NW how rc=0
+  IFS=$'\x1f' read -r name f pid blk action to_s from_s from_l from_wl from_p from_pane from_sc from_h < <(jq -r --argjson i "$i" \
+    '.moves[$i] | [.name, .receipt, (.pid | tostring), .block, .action, .to.session, .from.session, .from.label, .from.window_label,
+      (.from.product // ""), (.from.pane // ""), (.from.scope // "session"), (.from.host // "")] | join("\u001f")' <<<"$_RG_REC")
   to_pane="rex/$to_s/$blk"
   _regroup_hold "$f" || rc=$?
   case "$rc" in 0) ;; 2) c_warn "skipped $name: its launch is still running - undo it by hand"; return 2 ;; *) return 1 ;; esac
@@ -3600,29 +3722,37 @@ _regroup_undo_act() { # <index>; prints the new session id, rc 0 done, 2 skipped
   if [ "$action" = in_place ]; then
     _rex_cli --autostart=false window rename "$W" "$from_wl" -s "$to_s" >/dev/null 2>&1 \
       || { c_err "cel agent regroup --undo: Rex refused to rename $name's window"; return 1; }
-    _regroup_unreceipt "$f" "$to_s" "$from_p" || { c_err "cel agent regroup --undo: $name's receipt could not be written"; return 1; }
-    printf '%s' "$to_s" >&3; return 0
+    _regroup_unreceipt "$f" "$to_s" "$from_p" "$from_sc" "$from_h" "$W" || { c_err "cel agent regroup --undo: $name's receipt could not be written"; return 1; }
+    printf '%s\x1fin_place' "$to_s" >&3; return 0
   fi
-  cwd="$(jq -r '.cwd // ""' "$f")"
-  resp="$(_rex_cli --autostart=false new "$from_l" --cwd "$cwd" --window placeholder --shell=none --keep-open --json -- /bin/true)" \
-    && newS="$(jq -er '.session_id' <<<"$resp")" && W0="$(jq -er '.initial_windows[0].window_id' <<<"$resp")" \
-    || { c_err "cel agent regroup --undo: Rex did not open a session for $name"; return 1; }
+  if [ -n "$into" ]; then newS="$into"; how=joined
+  elif _regroup_listed "$from_s" "$_RG_LS"; then newS="$from_s"; how=back
+  else
+    cwd="$(jq -r '.cwd // ""' "$f")"
+    resp="$(_rex_cli --autostart=false new "$from_l" --cwd "$cwd" --window placeholder --shell=none --keep-open --json -- /bin/true)" \
+      && newS="$(jq -er '.session_id' <<<"$resp")" && W0="$(jq -er '.initial_windows[0].window_id' <<<"$resp")" \
+      || { c_err "cel agent regroup --undo: Rex did not open a session for $name"; return 1; }
+    how=reopened
+  fi
   _rex_cli --autostart=false window move "$W" -s "$to_s" --to "$newS" >/dev/null 2>&1 \
     || { c_err "cel agent regroup --undo: Rex refused to move $name's window"; return 1; }
   _rex_place "$newS" "$blk" --autostart=false; NW="$_REX_PT_W"
-  [ -n "$NW" ] || { c_err "cel agent regroup --undo: $name's terminal is not in its new session"; return 1; }
+  [ -n "$NW" ] || { c_err "cel agent regroup --undo: $name's terminal is not in session $newS"; return 1; }
   _rex_block_runs "$newS" "$NW" "$blk" "$pid" \
     || { c_err "cel agent regroup --undo: Rex does not report $name's pid $pid as its terminal's child"; return 1; }
-  _rex_cli --autostart=false window close -s "$newS" "$W0" >/dev/null 2>&1 \
-    || { c_err "cel agent regroup --undo: Rex refused to close the placeholder window of $newS"; return 1; }
+  if [ -n "$W0" ]; then
+    _rex_cli --autostart=false window close -s "$newS" "$W0" >/dev/null 2>&1 \
+      || { c_err "cel agent regroup --undo: Rex refused to close the placeholder window of $newS"; return 1; }
+  fi
   _rex_cli --autostart=false window rename "$NW" "$from_wl" -s "$newS" >/dev/null 2>&1 \
     || { c_err "cel agent regroup --undo: Rex refused to rename $name's window"; return 1; }
-  _regroup_unreceipt "$f" "$newS" "$from_p" || { c_err "cel agent regroup --undo: $name's receipt could not be written"; return 1; }
+  _regroup_unreceipt "$f" "$newS" "$from_p" "$from_sc" "$from_h" "$NW" || { c_err "cel agent regroup --undo: $name's receipt could not be written"; return 1; }
   _regroup_registry "$to_pane" "rex/$newS/$blk" || { c_err "cel agent regroup --undo: the reviewer registry could not be updated for $name"; return 1; }
-  printf '%s' "$newS" >&3
+  printf '%s\x1f%s' "$newS" "$how" >&3
 }
 _regroup_undo() { # <record>
-  local rec n i rc g S sl wsn prod out skipped=0
+  local rec n i rc g S sl wsn prod out skipped=0 name fs fl to how why
+  local -A reopened=()
   case "$1" in */*) rec="$1" ;; *) rec="$(_regroup_dir)/$1" ;; esac
   rec="$(realpath -m -- "$rec")"
   case "$rec" in "$(_regroup_dir)"/*) ;; *) c_err "cel agent regroup --undo: $1 is not in the regroup folder $(_regroup_dir) - nothing changed"; return 1 ;; esac
@@ -3644,12 +3774,23 @@ _regroup_undo() { # <record>
   for ((i = 0; i < n; i++)); do
     # a moved agent is undone whether or not its move finished (moved, or done)
     jq -e --argjson i "$i" '(.moves[$i].done == true or .moves[$i].moved == true) and (.moves[$i].undone // false) == false' >/dev/null <<<"$_RG_REC" || continue
-    rc=0; out="$(_regroup_undo_act "$i" 3>&1 >&2)" || rc=$?
+    IFS=$'\x1f' read -r name fs fl < <(jq -r --argjson i "$i" '.moves[$i] | [.name, .from.session, .from.label] | join("\u001f")' <<<"$_RG_REC")
+    rc=0; out="$(_regroup_undo_act "$i" "${fs:+${reopened[$fs]:-}}" 3>&1 >&2)" || rc=$?
     case "$rc" in
       0) _regroup_mark "$i" "" undone
-         c_ok "moved $(jq -r ".moves[$i].name" <<<"$_RG_REC") back to a session of its own: $out" ;;
+         IFS=$'\x1f' read -r to how <<<"$out"
+         case "$how" in
+           in_place) c_ok "gave $name its window back as it was, in session $to" ;;
+           back) c_ok "moved $name back into its session $to ($fl)" ;;
+           joined) c_ok "moved $name back into session $to ($fl), beside the others that left $fs" ;;
+           reopened)
+             reopened[$fs]="$to"
+             why="its session $fs is gone"
+             jq -e --arg s "$fs" 'any(.closed[]?; .session == $s)' >/dev/null 2>&1 <<<"$_RG_REC" && why="this regroup closed its session $fs"
+             c_ok "moved $name back into session $to, reopened as $fl: $why, and Rex cannot bring a session id back" ;;
+         esac ;;
       2) skipped=1 ;;
-      *) _regroup_stop "an undo step for $(jq -r ".moves[$i].name" <<<"$_RG_REC") failed (said above)"; return 1 ;;
+      *) _regroup_stop "an undo step for $name failed (said above)"; return 1 ;;
     esac
   done
   if [ "$skipped" = 1 ]; then

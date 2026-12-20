@@ -114,6 +114,7 @@ pub enum Native {
     InboxHooks,
     UnledgeredReport,
     RexGeneration,
+    RexSweepNotice,
     RexUpgrade,
     RexAgentsDown,
     OrchPool,
@@ -239,6 +240,9 @@ pub const STEPS: &[Step] = {
         // sweep below would read their absence as the truth. Then, at most every
         // 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
         n("rex_generation", Native::RexGeneration).uses(&[Config], &[Shell, Rex, Agents, Mail]),
+        // The owner hears, once, of each empty product session its sweep closed.
+        n("rex_sweep_notice", Native::RexSweepNotice)
+            .uses(&[Config, Agents], &[Shell, Agents, Mail]),
         gated(
             n("rex_upgrade", Native::RexUpgrade),
             Gate::Due("1800", "rex-upgrade"),
@@ -939,6 +943,7 @@ impl Tick {
             Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
             Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),
             Kind::Native(Native::RexGeneration) => steps::rex::generation(self),
+            Kind::Native(Native::RexSweepNotice) => steps::rex::sweep_notices(self),
             Kind::Native(Native::RexUpgrade) => steps::rex::upgrade(self),
             Kind::Native(Native::RexAgentsDown) => steps::rex::agents_down(self),
             Kind::Native(Native::OrchPool) => steps::orch::pool(self),
