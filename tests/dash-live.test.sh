@@ -37,10 +37,54 @@ _live_open() {
   curl -fsSN -m 30 "$base/live?$1" > "$T/events" & stream_pid=$!
   _live_wait 'event: hello'
 }
-_live_skills() { curl -fsS -m 5 "$base/skills" | jq -er 'select(.loading == []) | [.skills[].name] | join(",")'; }
+# Wait only for unfinished reads. A fully loaded old answer is a failure
+# immediately, even if a later request would return the new skill.
+_live_skills() {
+  local want="${1:-}" start="${2:-$(date +%s%3N)}" left body
+  while (( (left = 5000 - $(date +%s%3N) + start) > 0 )); do
+    body=$(curl -fsS -m "$(printf '%d.%03d' "$((left/1000))" "$((left%1000))")" "$base/skills") || { echo 'Skills GET failed or exceeded the five-second budget' >&2; return 1; }
+    if jq -e '.loading == []' <<<"$body" >/dev/null; then
+      if [ -n "$want" ] && ! jq -e --arg name "$want" 'any(.skills[]; .name == $name)' <<<"$body" >/dev/null; then
+        echo "Stale loaded skills: missing $want; got $(jq -c '[.skills[].name]' <<<"$body")" >&2
+        return 1
+      fi
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "Skills still loading after five seconds: $(jq -c '.loading' <<<"$body")" >&2
+  return 1
+}
 _live_add() {
   printf -- '---\nname: gadget-notes\ndescription: Notes on a gadget.\n---\nfresh body\n' > "$T/fresh.md"
   CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" skills add --file "$T/fresh.md" --scope box
+}
+
+test_live_failed_probes_log_once_and_the_feed_recovers() {
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
+const { createLive } = await import(join(process.env.CEL_ROOT, 'tools/dash/live.mjs'));
+let calls = 0, warnings = 0;
+console.warn = () => warnings++;
+const live = createLive({ interval: 10, snapshot() {
+  calls++;
+  if (calls === 2 || calls === 3) throw new Error('temporary read failure');
+  return { skills: calls };
+} });
+const res = new EventEmitter();
+res.writeHead = () => res;
+await new Promise((resolve, reject) => {
+  const timeout = setTimeout(() => reject(new Error('feed never resumed')), 2000);
+  res.write = (data) => {
+    if (data.includes('event: changed')) { clearTimeout(timeout); res.emit('close'); resolve(); }
+  };
+  live.attach({}, res, new URL('http://localhost/api/v2/live?w=/api/v2/skills'));
+});
+assert.equal(warnings, 1);
+assert.equal(calls, 4);
+JS
 }
 
 test_live_command_line_skill_reaches_an_open_page_within_five_seconds() {
@@ -51,15 +95,14 @@ test_live_command_line_skill_reaches_an_open_page_within_five_seconds() {
   _live_add
   local start; start=$(date +%s%3N)
   _live_wait '"url":"/api/v2/skills"'
-  assert_contains "$(_live_skills)" gadget-notes
-  [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+  _live_skills gadget-notes "$start"
 }
 
 test_live_opening_skills_after_cli_write_never_returns_old_list() {
   _live_boot
   _live_skills >/dev/null
   _live_add
-  assert_contains "$(_live_skills)" gadget-notes
+  _live_skills gadget-notes
 }
 
 test_live_pushes_inbox_backlog_and_run_record_changes() {

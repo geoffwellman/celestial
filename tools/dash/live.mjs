@@ -1,11 +1,24 @@
 // One SSE connection per page. Only emit invalidations, never fetch an arbitrary URL
 // on a subscriber's behalf. Share the source probes (including the roster) across tabs.
-export function createLive({ snapshot, interval = 200 }) {
+export function createLive({ snapshot, interval = 1000 }) {
+  let warned = false;
+  function probe() {
+    try {
+      const keys = snapshot();
+      warned = false;
+      return keys;
+    } catch (error) {
+      if (!warned) console.warn('Dashboard live snapshot failed; retrying:', error?.message ?? String(error));
+      warned = true;
+      return null;
+    }
+  }
   const clients = new Map();
   let timer;
   const send = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   function tick() {
-    const keys = snapshot();
+    const keys = probe();
+    if (!keys) return;
     for (const [res, page] of clients) {
       for (const [url, entry] of page) {
         const next = keys[entry.name];
@@ -14,7 +27,7 @@ export function createLive({ snapshot, interval = 200 }) {
           send(res, 'changed', { url });
           // A write just after a read can be inside b167's 3s re-read floor.
           // Coalesce bursts, but always check again once the floor has passed.
-          if (!entry.retry && ['home', 'runs', 'decisions', 'pipelines', 'checkpoint', 'backlog'].includes(entry.name)) entry.retry = Date.now() + 3100;
+          if (!entry.retry && ['home', 'runs', 'decisions', 'pipelines', 'checkpoint', 'backlog'].includes(entry.name)) entry.retry = Date.now() + 3000;
         } else if (entry.retry && Date.now() >= entry.retry) {
           entry.retry = 0;
           send(res, 'changed', { url });
@@ -23,7 +36,8 @@ export function createLive({ snapshot, interval = 200 }) {
     }
   }
   function attach(req, res, url) {
-    const keys = snapshot();
+    const keys = probe();
+    if (!keys) { res.writeHead(503).end('Live updates unavailable'); return; }
     const page = new Map();
     for (const path of url.searchParams.getAll('w').slice(0, 24)) {
       const name = /^\/api\/v2\/([a-z-]+)(?:\?.*)?$/.exec(path)?.[1];
