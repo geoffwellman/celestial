@@ -671,11 +671,12 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const expired = (s, t = now()) => t > Date.parse(s.expires) + GRACE_MS;
   const linesOf = (v) => (Array.isArray(v) ? v : []).slice(0, 4000)
     .map((l) => ({ who: l && l.who === 'owner' ? 'owner' : 'model', text: oneLine((l && l.text) || '').slice(0, 4000) })).filter((l) => l.text);
+  const sessionFiles = () => {
+    try { return readdirSync(SESSIONS).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { return []; }
+  };
   // a product's talks in one workspace, newest first
   const talksOf = (ws, product) => {
-    let names = [];
-    try { names = readdirSync(SESSIONS).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { return []; }
-    return names.map((f) => load(f.slice(0, 8))).filter((s) => s && s.ws === ws && s.product === product)
+    return sessionFiles().map((f) => load(f.slice(0, 8))).filter((s) => s && s.ws === ws && s.product === product)
       .sort((a, b) => b.at.localeCompare(a.at));
   };
 
@@ -688,7 +689,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const products = async (w) => {
     try {
       const list = JSON.parse(await yqOf(join(w.wsdir, 'workspace.yaml'), productExpr, 8000) || '[]');
-      return Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string' && PRODUCT.test(p.name)) : [];
+      // Keep the first match, as grant does. A declared product with no
+      // repos can also turn up as an implicit product of the same name.
+      const byName = new Map();
+      for (const p of Array.isArray(list) ? list : []) {
+        if (p && typeof p.name === 'string' && PRODUCT.test(p.name) && !byName.has(p.name)) byName.set(p.name, p);
+      }
+      return [...byName.values()];
     } catch { return []; }
   };
   const wsOf = (name) => workspaces().find((w) => w.name === name) || null;
@@ -1711,9 +1718,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   //    what it has heard with each beat) is handed to the lead once, marked
   //    as ended without End.
   const sweep = async () => {
-    let names = [];
-    try { names = readdirSync(SESSIONS).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { return; }
-    for (const f of names) {
+    for (const f of sessionFiles()) {
       const peek = load(f.slice(0, 8));
       if (!peek || peek.settled || (peek.ended && peek.settleUsed === undefined)) continue;
       if (peek.ended ? now() < Date.parse(peek.startBy) : !expired(peek)) continue;
@@ -1768,9 +1773,25 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           !timingSafeEqual(createHash('sha256').update(token).digest(), Buffer.from(digest, 'hex'))) {
         refuse(res, 403, 'A Focus Flow peer is required.'); return true;
       }
-      if (req.method !== 'POST' || !['grant', 'alive', 'tool', 'resume', 'end'].includes(name)) {
+      if (req.method !== 'POST' || !['products', 'grant', 'alive', 'tool', 'resume', 'end'].includes(name)) {
         refuse(res, 404, 'No such Focus Flow action.'); return true;
       }
+    }
+    if (focus && name === 'products') {
+      // Use grant's products(w) and lead rule. Scan sessions just once and
+      // never sweep here: settling an expired talk can send a handoff.
+      const groups = await Promise.all(workspaces().map(async (w) => ({ ws: w.name, ps: await products(w) })));
+      const key = (ws, product) => JSON.stringify([ws, product]);
+      const open = new Set();
+      const t = now();
+      for (const f of sessionFiles()) {
+        const s = load(f.slice(0, 8));
+        if (s && !s.ended && !expired(s, t)) open.add(key(s.ws, s.product));
+      }
+      json(res, 200, groups.flatMap(({ ws, ps }) => ps.map((p) => ({
+        ws, product: p.name, lead: RECIPIENTS.lead.open(p), open: open.has(key(ws, p.name)),
+      }))));
+      return true;
     }
     // An id alone cannot move a talk between the dashboard and the daemon.
     const visible = (s) => s && focus === (s.source === 'focus_flow');
