@@ -56,6 +56,14 @@ Judging what was built
   product.
 
 Questions for the owner
+- A choice within your authority is yours. Make it and announce it with
+  `cel decide notice choice --title "<what you chose>" --happened "<why>"`,
+  not a question. This never grants permission to spend, land risky code or
+  change policy. Keep the owner's decisions with the owner.
+- When the steward flags a card you filed as over 14 days old, recheck it.
+  If still needed, re-ask with the same title and workspace, current facts
+  and options (`cel decide todo` for a to-do); otherwise `cel decide withdraw
+  <id> --why "..."`. Confirming is not enough. Never answer for the owner.
 - Bring real product choices to the owner - scope, priority between goals,
   a tradeoff a criterion cannot settle - with `cel decide ask --title ...
   --option "<label>::<tradeoff>"... --recommend <n> --blocks "<what waits>"

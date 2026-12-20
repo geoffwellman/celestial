@@ -945,6 +945,13 @@ test_list_never_groups_across_askers_or_a_question_with_a_notice() {
 # never asks the owner to choose. A repeat is the same notice; one click
 # (drop "already done") closes it like any card. Only the listed kinds, and
 # never a sender named by a flag.
+test_a_choice_within_agent_authority_is_a_routine_notice() {
+  _decide_fixture
+  CEL_INBOX_ME=alpha-orch cmd_decide notice choice --workspace alpha --title 'Split the build into two waves' >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json | jq -c '[.asker,.routine,.notice,.options]')" '["alpha-orch",true,"choice",[]]' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_a_notice_is_filed_routine_with_its_kind_and_asks_for_no_choice() {
   _decide_fixture
   local id again

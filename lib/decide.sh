@@ -574,9 +574,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       is open updates it, and a question or notice open under that title
       refuses it (withdraw that first). --pr, --urgent, --topic and
       --group-key are as for ask.
-  cel decide notice <landed|rebased|restart|session|spend|talk> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+  cel decide notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       tell the owner something he need not decide - a ROUTINE NOTICE, one
-      of those six kinds (anything that needs a person is a question). It
+      of those kinds. Use choice for a decision already made within your
+      authority, never for something needing the owner's approval. It
       is a card with no options, kept apart from the questions (the
       dashboard hides it behind its routine toggle) and never counted as
       needing him, nor mirrored into Focus Flow; he closes it with drop
@@ -664,7 +665,9 @@ cel decide - the owner's one queue of decisions, across every workspace
       Who you are is derived (cel inbox whoami); nobody else may withdraw it.
   cel decide confirm <id>... [--why <text>]
       the asker (or an orchestrator) says the question still needs the owner;
-      the steward's stale reminder skips it for 7 days unless it changes.
+      the steward's stale reminder skips it for 7 days unless it changes
+      or passes 14 days since the last ask or return. Then re-ask it with
+      current facts under the same title, or withdraw it.
   cel decide migrate [--apply]
       resolve open steward REMINDER items (never real decisions). A dry run
       unless --apply is given.
@@ -1619,7 +1622,7 @@ _decide_withdraw_locked() { # <ws> <id> <asker> <why>
 }
 
 # "STILL NEEDED" IS REMEMBERED. A `confirm` record names the decision; the
-# stale sweep skips it for a week unless the question changes after it.
+# stale sweep skips it for a week unless it changes or needs a fresh ask.
 _decide_confirm() {
   local ids=() why=""
   while [ $# -gt 0 ]; do
