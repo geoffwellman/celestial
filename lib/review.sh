@@ -49,7 +49,7 @@ review_sync() {
   local own here top rdir
   own="$(cd -- "$CEL_REVIEW_CHECKOUT" 2>/dev/null && pwd -P)" \
     || die "cel review sync: your checkout $CEL_REVIEW_CHECKOUT is gone - nothing moved"
-  _reviewer_entry_lost "$own" \
+  _worktree_entry_lost "$own" \
     && die "cel review sync: $own lost its git worktree entry - the record its .git names is gone. Its folder and files are kept and nothing moved; a lost entry is reported, not rebuilt"
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && here="$(cd -- "$top" 2>/dev/null && pwd -P)" \
     || die "cel review sync: $PWD is not in a checkout - run it in your own, $own; nothing moved"

@@ -918,6 +918,20 @@ doctor_gc_lines() { # -> gc's lines, or one warning why there are none
   c_warn "gc: no gc lines - ${err:-the runtime is not built for this checkout}"
 }
 
+# WORKTREES WHOSE GIT ENTRY IS LOST (worktree_entries_lost, lib/workspace.sh), in every place cel keeps worktrees:
+# each folder named once, with the command that re-attaches it in place. A warning, not a failure: its files are all
+# there, and nothing here moves or removes them. Read from the folders now rather than from gc's last sweep: it runs
+# no git and takes no lock.
+doctor_lost_entry_lines() { # -> a warning per folder whose entry is lost, or one line saying none is
+  local d line n=0
+  while IFS=$'\t' read -r d line; do
+    [ -n "$d" ] || continue
+    c_warn "$line"
+    n=$((n + 1))
+  done < <(worktree_entries_lost)
+  [ "$n" -gt 0 ] || c_ok "worktrees: none in the places cel keeps them has lost its git entry"
+}
+
 doctor_stale_orchestrator_lines() {
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
@@ -1578,6 +1592,7 @@ cmd_doctor() {
   if dbline="$(decide_bridge_doctor_line)"; then c_ok "$dbline"; else c_warn "$dbline"; fi
 
   doctor_gc_lines
+  doctor_lost_entry_lines
 
   # Exec load is always one line, a failure over its bound. The suite lock is
   # one line only when the box-wide lock is held by something that is not

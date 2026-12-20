@@ -830,6 +830,78 @@ ws_solo_worktrees() { # <wsdir> <product> -> one path per line
   return 0
 }
 
+# WORKTREES WHOSE GIT ENTRY IS LOST, wherever cel keeps worktrees: herdr's (~/.herdr/worktrees/<repo>/<name>), the
+# review checkouts (_run_review_dir), and in every registered workspace a solo agent's own (.cel/solo/<product>/<name>),
+# its lanes' and pipeline steps' (.cel/solo/<product>/lane-<lane>/<name>), the previews (.cel/previews/<name>), the team
+# builders' (.cel/teams/<feature>/wt/<name>) and the shared agents' job checkouts
+# (.cel/shared/<agent>/<product>/<seq>/job/<name>). A folder there whose .git names a record git no longer has is
+# lost: its files are all there, but git no longer knows it is a checkout. One line per folder, each once:
+# "<folder>\t<what to say, with the command that re-attaches it in place>". The command puts a fresh record behind the
+# folder's own files and keeps every one of them, changed, untracked and ignored alike. Its branch is the one named
+# like the folder, as cel names its worktrees, or the one branch named like it but for case (herdr's worktree folders
+# are its branches' names in lower case); where none is, the commit the lost record held is not known, and the
+# command says where it goes. Nothing is changed here and no git runs: each folder's .git is read and its record
+# tested, and a repo's branches are read from its files, so `cel doctor` and every gc sweep can afford it.
+worktree_entries_lost() { # -> "<folder>\t<line>" per folder whose record is gone
+  local ws p d f rec common repo name br tmp add cmd how ref ng=0
+  local -a wsdirs=() dirs=() like=()
+  local -A seen=() read_refs=() branch=() lower=()
+  while IFS= read -r ws; do
+    [ -n "$ws" ] && p="$(registry_path "$ws")" && [ -n "$p" ] && wsdirs+=("$p")
+  done < <(registry_names 2>/dev/null)
+  shopt -q nullglob && ng=1
+  shopt -s nullglob
+  dirs=("$HOME"/.herdr/worktrees/*/* "$(_run_review_dir)"/*)
+  for p in "${wsdirs[@]}"; do
+    dirs+=("$p"/.cel/solo/*/* "$p"/.cel/solo/*/lane-*/* "$p"/.cel/previews/* "$p"/.cel/teams/*/wt/* "$p"/.cel/shared/*/*/*/job/*)
+  done
+  for d in "${dirs[@]}"; do
+    [ -f "$d/.git" ] && [ -z "${seen[$d]:-}" ] || continue
+    seen[$d]=1
+    _worktree_entry_lost "$d" rec || continue
+    common="${rec%/worktrees/*}" name="${d##*/}"
+    if [ ! -d "$common" ]; then
+      printf '%s\t%s lost its git worktree entry: %s is gone, and its repository %s with it. Its files are kept; there is no repository to re-attach it to\n' \
+        "$d" "$d" "$rec" "$common"
+      continue
+    fi
+    repo="$common"; [ "${common##*/}" != .git ] || repo="${common%/.git}"
+    if [ -z "${read_refs[$common]:-}" ]; then
+      read_refs[$common]=1
+      while read -r ref; do
+        [ -z "${branch[$common/$ref]:-}" ] || continue
+        branch["$common/$ref"]=1; lower["${common,,}/${ref,,}"]+=" $ref"
+      done < <(
+        [ ! -f "$common/packed-refs" ] || while read -r _ ref; do
+          case "$ref" in refs/heads/*) printf '%s\n' "${ref#refs/heads/}" ;; esac
+        done < "$common/packed-refs"
+        for f in "$common"/refs/heads/*; do [ ! -f "$f" ] || printf '%s\n' "${f##*/}"; done
+      )
+    fi
+    br=""
+    if [ -n "${branch[$common/$name]:-}" ] || [ -f "$common/refs/heads/$name" ]; then
+      br="$name"
+    else
+      read -r -a like <<<"${lower[${common,,}/${name,,}]:-}"
+      [ "${#like[@]}" != 1 ] || br="${like[0]}"
+    fi
+    printf -v tmp '%q' "$d.reattach"
+    if [ -n "$br" ]; then
+      printf -v add '%s %q' "$tmp" "$br"
+      how="re-attach it in place, on its branch $br (if $br moved since, its files show as changes against the new tip - check git diff before committing)"
+    else
+      add="--detach $tmp <commit>"
+      how="re-attach it in place at the commit it was on (the lost entry held that, and no branch is named $name; if <commit> is not the one its files came from, they show as changes against it - check git diff before committing)"
+    fi
+    printf -v cmd 'git -C %q worktree add --no-checkout %s && mv %s/.git %q/.git && rmdir %s && git -C %q worktree repair %q && git -C %q reset -q' \
+      "$repo" "$add" "$tmp" "$d" "$tmp" "$repo" "$d" "$d"
+    printf '%s\t%s lost its git worktree entry: %s is gone, so git no longer knows it is a checkout. Its files are kept; %s: %s\n' \
+      "$d" "$d" "$rec" "$how" "$cmd"
+  done
+  [ "$ng" = 1 ] || shopt -u nullglob
+  return 0
+}
+
 # Where that product's orchestrator stands. A declared product has no checkout
 # of its own - it is the directory ABOVE its repos' worktrees - so it gets a
 # products/ dir; an implicit one keeps standing in its repo, unchanged.

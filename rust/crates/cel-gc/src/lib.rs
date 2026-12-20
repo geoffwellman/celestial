@@ -615,6 +615,7 @@ impl Gc {
         cache::save(&self.cache_file(), &self.cache_new);
         let pruned = self.repo_prune();
         let repos_json = self.repo_report();
+        let lost = self.lost_entries()?;
         let mut reaped = 0u64;
         if let Some(h) = self.o.reap.clone() {
             let (agents, names, home) =
@@ -664,8 +665,13 @@ impl Gc {
                 if self.o.dry { "would be " } else { "" }
             )
         };
+        let lost = if lost == 0 {
+            String::new()
+        } else {
+            format!(", {lost} worktrees whose git entry is lost (cel doctor names them)")
+        };
         out(&format!(
-            "gc: {} worktrees removed, {} reviewers closed{}, {} agents reaped, {} kept{}{}{}{}{}\n",
+            "gc: {} worktrees removed, {} reviewers closed{}, {} agents reaped, {} kept{}{}{}{}{}{}\n",
             self.removed,
             swept.closed,
             swept.protected,
@@ -673,6 +679,7 @@ impl Gc {
             self.kept,
             kept_line(&self.counts),
             stale,
+            lost,
             rc_fragment,
             box_line,
             self.dry_suffix()
@@ -1537,6 +1544,52 @@ impl Gc {
             ));
         }
         Value::Arr(objs)
+    }
+
+    /// WORKTREES WHOSE GIT ENTRY IS LOST (`worktree_entries_lost`,
+    /// lib/workspace.sh): a folder in a place cel keeps worktrees whose
+    /// `.git` names a record git no longer has. Its files are all there, and
+    /// nothing here touches them. A sweep names each one, with the command
+    /// that re-attaches it in place, the first time it finds it, and after
+    /// that only counts it (`gc-lost-entries.json`, CEL_GC_LOST_STATE, keeps
+    /// which it has named); `cel doctor` names them all whenever it runs. A
+    /// folder whose entry is back is forgotten, so a later loss is named
+    /// afresh. A dry run names every one and writes nothing. The count.
+    fn lost_entries(&mut self) -> R<u64> {
+        let r = self.b.call_quiet(&["worktree_entries_lost"])?;
+        if !r.ok() {
+            warn("cannot look for worktrees whose git entry is lost - none named this sweep");
+            return Ok(0);
+        }
+        let file = self.env_path("CEL_GC_LOST_STATE", "gc-lost-entries.json");
+        let named: HashSet<String> = match std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| json::parse(&t).ok())
+        {
+            Some(Value::Arr(a)) => a
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::Str(s) => Some(s),
+                    _ => None,
+                })
+                .collect(),
+            _ => HashSet::new(),
+        };
+        let mut lost = Vec::new();
+        for l in lines(&r.out) {
+            let Some((d, say)) = l.split_once('\t') else {
+                continue;
+            };
+            if self.o.dry || !named.contains(d) {
+                warn(say);
+            }
+            lost.push(d.to_string());
+        }
+        if !self.o.dry && lost.iter().cloned().collect::<HashSet<_>>() != named {
+            let list = Value::Arr(lost.iter().map(|d| Value::str(d.clone())).collect());
+            state::write(&file, &(list.pretty() + "\n"));
+        }
+        Ok(lost.len() as u64)
     }
 
     /// cel doctor reports the LAST sweep's blindness rather than running its
