@@ -67,24 +67,49 @@ const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
   live.child = child;
 });
 
-// The document can be complete well before React's first feeds. Only apply
-// Celestial's placeholder vocabulary to our dashboard, not other previews.
-// innerText excludes hidden tabs. Never copy page contents into the PR error.
+// The document can be complete well before React's first feeds. Only apply Celestial's placeholder vocabulary to our
+// dashboard, not other previews. Never copy page contents into the PR error.
+//
+// A placeholder is the dashboard's own loading line, never text it shows from people or agents: an ask's body, a PR
+// title or an agent's terminal can start "Reading ..." and be loaded. So a line counts only when the whole text of
+// the element holding it is a loading sentence AND that element is one of the slots the app writes those lines into
+// (tools/dash/app/src):
+//   [role="status"] and its lines         status lines and the notices (Decisions, Home, Activity, Runs, Backlog,
+//                                          Accounts, Skills; PullRequests.tsx:162, Product.tsx:160, Settings.tsx:407)
+//   p.empty                                a screen's empty or loading state (Decisions.tsx:796, Home.tsx:329, ...)
+//   .rail-products > p.meta                rail.tsx:266
+//   .screen.hosts section > p              Hosts.tsx:44, 305, 345, 397 and Services.tsx:60; .hosts-accounts dd :353
+//   .screen.product .card > p.meta         Product.tsx:65, 83, 103
+//   .sk-pane > p.meta                      Skills.tsx:776
+//   .term > .d                             Runs.tsx:460 (the agent's own terminal text is the .term's, never a .d)
+//   a .rail button reading exactly "Away mode: unknown"   rail.tsx:134
+// p.meta elsewhere is no slot: it also holds step and skill descriptions and an ask's recommendation reasons.
+// innerText and checkVisibility leave out hidden tabs.
 const dashboardPending = () => {
   if (!document.querySelector('meta[name="cel-build"]')) return false;
-  const text = document.body?.innerText.trim();
-  if (!text || /(?:^|\s)(?:Reading\s|Still reading\s|Away mode:\s*unknown\b)/.test(text)) return true;
-  if (!text.includes('?')) return false;
-  // The Inbox's permanent About button is itself a visible '?'. Look at
-  // the owning element rather than treating that affordance as a count.
+  if (!document.body?.innerText.trim()) return true;
+  const slots = '[role="status"], [role="status"] > p, p.empty, .rail-products > p.meta, .screen.hosts section > p, '
+    + '.hosts-accounts dd, .screen.product .card > p.meta, .sk-pane > p.meta, .term > .d';
   const nodes = document.createTreeWalker(document.body, 4 /* SHOW_TEXT */);
   for (let node; (node = nodes.nextNode());) {
-    if (!/(?:^|\s)\?(?=\s|$)/.test(node.data)) continue;
     const el = node.parentElement;
+    if (!el) continue;
+    if (/[Rr]eading |Away mode/.test(node.data)) {
+      const line = el.textContent.replace(/\s+/g, ' ').trim();
+      const placeholder = el.matches(slots)
+        ? /^(?:Still reading|Reading) .*[.…]$/.test(line)
+        : line === 'Away mode: unknown' && el.matches('.rail button');
+      if (placeholder && el.checkVisibility({ visibilityProperty: true })) return true;
+    }
+    if (!/(?:^|\s)\?(?=\s|$)/.test(node.data)) continue;
+    // The Inbox's permanent About button is itself a visible '?'. Look at
+    // the owning element rather than treating that affordance as a count.
     // Don't exempt all buttons: Inbox tabs can carry real pending counts.
-    if (!el || el.closest('button.page-help, button[aria-label^="About "]')) continue;
-    // The before checkout can predate the monitor fixture. Missing disk
-    // observations are final, unlike the separately fetched Agents count.
+    if (el.closest('button.page-help, button[aria-label^="About "]')) continue;
+    // A final '?' on Hosts is exempt ONLY in the box facts' disk-monitor and Docker-only fields (Hosts.tsx:218, 251):
+    // a missing disk observation is final there, and the before checkout can predate the monitor fixture. Every
+    // other '?' - on Hosts too (memory, swap, the OpenRouter balance, this month's sandbox spend), final or not -
+    // still holds the shot until the deadline, like the separately fetched Agents count.
     const field = el.closest('.hosts-facts dd');
     if (field && /disk monitor|Docker only:/.test(field.innerText)) continue;
     if (el.checkVisibility({ visibilityProperty: true })) return true;
