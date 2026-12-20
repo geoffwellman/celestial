@@ -1258,7 +1258,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
-    const retry = c.v?.archiveFailed ? Math.min(blTtl(ws, files), 60000) : blTtl(ws, files);
+    const retry = c.v?.archiveFailed ? Math.min(blTtl(ws), 60000) : blTtl(ws);
     const due = !c.tried || c.failed || Date.now() - c.tried >= retry;
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
