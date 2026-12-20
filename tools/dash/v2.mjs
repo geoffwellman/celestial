@@ -107,7 +107,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     value.then((v) => { if (v === null && parsedYaml.get(file)?.value === value) parsedYaml.delete(file); });
     return value;
   };
-  const registryRows = () => yaml(REGISTRY(), '[.workspaces // {} | to_entries[] | {name: .key, path: (.value.path // .value)}]');
+  const registryRows = async () => {
+    const rows = await yaml(REGISTRY(), '[.workspaces // {} | to_entries[] | {name: .key, path: (.value.path // .value)}]');
+    // A non-list is no registry. Still include the configured workspace.
+    return Array.isArray(rows) ? rows : [];
+  };
   const workspaceRow = async (name, path) => {
     const row = await yaml(join(path, 'workspace.yaml'), `{repos: (${slugExpr}), products: (${productExpr}), readOnly: (${readOnlyExpr})}`);
     return { name, path, repos: name === cfg.name ? cfg.repos || [] : row?.repos || [],
@@ -129,7 +133,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     const list = await registryRows();
     const out = [];
-    for (const w of list || []) {
+    for (const w of list) {
       const path = w.name === cfg.name ? cfg.wsdir : String(w.path || '').replace(/^~(?=\/|$)/, homedir());
       out.push(await workspaceRow(w.name, path));
     }
@@ -153,7 +157,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return out;
   // re-read at once when the registry or a workspace's own file moved (stat only); 30 s otherwise
-  }, () => stampOf(wsFiles()));
+  }, () => stampOf(wsFiles())).then((rows) => rows ?? []); // slow returns null on a failed cold read
   // ?ws=<name>|all; unknown is an error, not an empty card that reads as calm
   const filterOf = (url) => url.searchParams.get('ws') || cfg.name;
   const pick = (all, want) => {
