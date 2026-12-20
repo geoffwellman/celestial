@@ -21,11 +21,14 @@
 //!   told once ([`record_provider_stop`]; the relay and the model link find
 //!   it sooner, [`check_stopped`]);
 //! * a sandbox the receipt says is stopped that its provider says is
-//!   running, with no resume of ours under way, was started by someone
-//!   else: by its provider's audit log, the owner at its dashboard (a user,
-//!   no API key) - his resume, recorded, and an agent's runtime started
-//!   again - or anyone else, recorded running with its agent not started,
-//!   root told once ([`provider_start`]);
+//!   running, with no resume of ours under way: a save of ours that ended
+//!   after it started the sandbox and before its own stop was recorded (its
+//!   mark, `life.save_start`, fresh, and the start not one from before it) -
+//!   stopped again as this host's stop ([`save_cut_off`]); otherwise started
+//!   by someone else: by its provider's audit log, the owner at its dashboard
+//!   (a user, no API key) - his resume, recorded, and an agent's runtime
+//!   started again - or anyone else, recorded running with its agent not
+//!   started, root told once ([`provider_start`]);
 //! * a running agent sandbox in use is said to be to its provider, whose
 //!   own idle stop then does not stop it mid-work;
 //! * a provider's own end of life for a sandbox (Daytona's TTL) is kept 10
@@ -50,7 +53,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 use crate::agentlife::{self, Go};
-use crate::provider::{deadline, no_answer, Any, Destroyed, Info, END_MARGIN};
+use crate::provider::{deadline, no_answer, Any, Destroyed, Info, Start, END_MARGIN};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
 
@@ -723,9 +726,11 @@ pub fn host_stop_window() -> u64 {
 /// (record_provider_stop leaves it alone). The provider is asked; then the
 /// receipt says what this host did: Stopped, when, `note` (why and who asked),
 /// `stopped_by` `host`, and `saved`, the save this host made, where it made
-/// one. The owner's stop from before this one stays his, its note too. A stop
-/// the provider refuses withdraws its mark. One that did not answer keeps it
-/// until its window ends: the provider may have stopped it.
+/// one. The owner's stop from before this one stays his, its note too. A save's
+/// start mark (`life.save_start`) goes with the stop recorded: the save's start
+/// is over. A stop the provider refuses withdraws its stop mark and leaves the
+/// save's. One that did not answer keeps its stop mark until its window ends:
+/// the provider may have stopped it.
 pub async fn host_stop(
     p: &Any,
     r: &Receipt,
@@ -777,6 +782,7 @@ pub async fn host_stop(
             None => {}
         }
         x.life.host_stop = None;
+        x.life.save_start = 0;
         x.state = State::Stopped;
         Ok(())
     })
@@ -938,12 +944,52 @@ fn saved_refs(r: &Receipt) -> Vec<String> {
 /// (seconds): the provider's clock and this host's may differ.
 const START_SLACK: u64 = 60;
 
+/// How long a save's mark (`life.save_start`) stands for a save that may have
+/// started its sandbox (seconds). A save of a stopped sandbox is a chain of
+/// provider calls, each within the provider deadline: its start, the look at
+/// its refs, three a checkout (snapshot, bundle, fetch) and its own stop with
+/// the one re-ask (host_stop_window) - seven deadlines and a minute for one
+/// checkout, 15 minutes at the 120 s default. The reaper looks every 5 minutes
+/// and a pass may run 15. Twelve deadlines, never under an hour, covers a save
+/// of a few checkouts and a pass or two after it; a mark older than that was
+/// left by a save that never got to start its sandbox, and says nothing of a
+/// start made since.
+pub fn save_mark_max() -> u64 {
+    (12 * deadline().as_secs()).max(3600)
+}
+
+/// Is sandbox `x`, found running at its provider while its receipt says
+/// stopped and no save holds its claim, one a save of ours started and ended
+/// before its own stop was recorded: cut off, or its stop failed? Only while
+/// its mark is fresh ([`save_mark_max`]); when the audit log names the newest
+/// start, only one at or after the mark (a start before it was not the save's)
+/// and never the owner's at the dashboard; when the log names none or cannot
+/// be read, the fresh mark alone decides. Never a sandbox the owner stopped:
+/// a save of it is his own.
+fn save_cut_off(x: &Receipt, found: &Result<Option<Start>>, now: u64) -> bool {
+    let mark = x.life.save_start;
+    if mark == 0 || x.state != State::Stopped || agentlife::owner_stopped(x) {
+        return false;
+    }
+    if now.saturating_sub(mark) > save_mark_max() {
+        return false;
+    }
+    match found {
+        Ok(Some(s)) => !s.by_dashboard() && s.at.saturating_add(START_SLACK) >= mark,
+        Ok(None) | Err(_) => true,
+    }
+}
+
 /// A start at the provider this host did not make: sandbox `r` runs there
 /// while its receipt says stopped and no resume of ours is under way (one
 /// holds `life.resuming` from before its call until the receipt says
 /// running), or it was recorded so before (`life.provider_start`). The
 /// provider's audit log says who made the newest start since the stop
 /// (Provider::last_start):
+/// * a save of ours, ended after it started it and before its own stop was
+///   recorded ([`save_cut_off`]): stopped again as this host's stop
+///   ([`host_stop`], whose record takes the save's mark off; a stop that
+///   fails leaves it for the next pass);
 /// * the owner at its dashboard - a user, with no API key and no partner
 ///   application (agents hold the API key, never the owner's login): his
 ///   resume. His stop is cleared (`stopped_by`, `provider_stop`),
@@ -954,7 +1000,8 @@ const START_SLACK: u64 = 60;
 ///   it, and so would an agent's), none in the log, a log that cannot be
 ///   read: not the owner's. Recorded running with `life.provider_start`,
 ///   its agent NOT started, root told once; later passes look at the log
-///   again, and a stop clears it.
+///   again, and a stop clears it. A save's mark left on the receipt says
+///   nothing of such a start, and goes.
 async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Report) -> Result<()> {
     let since = agentlife::stopped_since(r).saturating_sub(START_SLACK);
     let found = p.last_start(pid, since).await;
@@ -988,6 +1035,7 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
     };
     let mut owner = false;
     let mut fresh = false;
+    let mut cut_off = false;
     let x = receipt::update(&r.id, |x| {
         // A resume of ours under way, or it changed meanwhile.
         if x.life.resuming.as_ref().is_some_and(agentlife::alive) {
@@ -996,6 +1044,15 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
         if x.state != State::Stopped && x.life.provider_start.is_none() {
             return Ok(());
         }
+        // A save of ours that ended after it started the sandbox and before its
+        // own stop was recorded: cel's to stop again. The mark goes with the
+        // stop host_stop records, so a stop that fails leaves it for the next pass.
+        if save_cut_off(x, &found, now) {
+            cut_off = true;
+            return Ok(());
+        }
+        // Any other start is no save's: a mark left from one says nothing of it.
+        x.life.save_start = 0;
         if let Some(s) = &dashboard {
             owner = true;
             x.state = State::Running;
@@ -1027,6 +1084,16 @@ async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Rep
         }
         Ok(())
     })?;
+    if cut_off {
+        let note = "stopped again: the save that started it ended before its own stop (by cel)";
+        host_stop(p, &x, pid, note, None).await?;
+        eprintln!(
+            "cel sandbox: {}: a save of it ended after starting it and before its own stop: stopped again, by cel",
+            x.id
+        );
+        rep.stopped.push(x.id.clone());
+        return Ok(());
+    }
     if owner {
         eprintln!("cel sandbox: {}: {why}: recorded as his resume", x.id);
         rep.owner_resumed.push(x.id.clone());
@@ -1607,5 +1674,52 @@ pub(crate) mod tests {
             reap(rt, "sbx-person");
             assert_eq!(receipt::load("sbx-person").unwrap().state, State::Running);
         });
+    }
+
+    /// A save's mark takes a start for the save's only while it is fresh and,
+    /// where the audit log names the start, only one at or after the mark and
+    /// not the owner's at the dashboard.
+    #[test]
+    fn a_saves_mark_takes_only_a_start_the_save_can_have_made() {
+        let now = 1_800_000_000;
+        let start = |at: u64, api_key: bool| -> Result<Option<Start>> {
+            Ok(Some(Start {
+                at,
+                user: "owner@example.invalid".into(),
+                api_key,
+                partner: false,
+                user_agent: String::new(),
+            }))
+        };
+        let unknown: Result<Option<Start>> = Ok(None);
+        let unread: Result<Option<Start>> = Err(crate::Error("closed to this key".into()));
+        let mut x = crate::receipt::tests::sample("sbx-mark");
+        x.state = State::Stopped;
+        x.life.stopped_by = HOST_STOP.into();
+        x.life.save_start = now - 120;
+
+        // Fresh: an unknown start, or one with the key since the mark, is the save's.
+        assert!(save_cut_off(&x, &unknown, now));
+        assert!(save_cut_off(&x, &unread, now));
+        assert!(save_cut_off(&x, &start(now - 110, true), now));
+        // A start from before the mark was not the save's; the owner's at the
+        // dashboard is his.
+        assert!(!save_cut_off(
+            &x,
+            &start(now - 120 - START_SLACK - 1, true),
+            now
+        ));
+        assert!(!save_cut_off(&x, &start(now - 110, false), now));
+
+        // Stale: whatever the log says, the mark says nothing of the start.
+        x.life.save_start = now - save_mark_max() - 1;
+        assert!(!save_cut_off(&x, &unknown, now));
+        assert!(!save_cut_off(&x, &unread, now));
+        assert!(!save_cut_off(&x, &start(now - 10, true), now));
+
+        // The owner's stop stays his.
+        x.life.save_start = now - 120;
+        x.life.stopped_by = "owner".into();
+        assert!(!save_cut_off(&x, &unknown, now));
     }
 }
