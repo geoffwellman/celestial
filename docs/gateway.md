@@ -370,10 +370,13 @@ pool's `default_overflow`. Overflow counts (`served work's overflow 2 times
 today`, `overflowed to personal 2 times today`) are read from `overflow.jsonl`
 in the gateway's state directory, which only the pool door writes: a row
 counts when its `reason` is `model_cooldown` or `unusable` and its `at` is
-today. With no such file nothing is said about overflow. The agents marked
-*not in a pool* run Claude Code (`runtime: claude`) on the box's own Claude
-login, which cel never routes through the gateway (an agent in a sandbox is
-not among them); a roster that cannot be read says `unknown`. Until `cel
+today. With no such file nothing is said about overflow. Claude Code agents
+launched through the gateway by Rex are grouped by the requested pool in
+their live launch receipt, not today's profile or the pool that served an
+overflow request. A bare gateway model is shown without a pool. The
+*not in a pool* line lists host Claude Code agents with no recorded gateway
+route; older launches must restart to publish one. Sandboxes are excluded;
+a roster that cannot be read says `unknown`. Until `cel
 gateway pools --apply` has run, the gateway still serves every account to
 every agent, so the POOL section is a preview and says, in one line under
 the pools, that they are set but not applied.
@@ -383,8 +386,9 @@ the pools, that they are set but not applied.
 `resets_at`, `tightest`, `cooling`, `cooling_unknown`, `unusable`, `out`,
 `accounts` (account ids, never emails), and `overflow_today` (`served` and
 `sent`, by pool) only when `overflow.jsonl` exists - plus
-`pools_applied`, `agents_not_in_a_pool` (`null` when the roster cannot be
-read), and each vault row in `subscriptions` carries `pool`. Once pools are
+`pools_applied`, `gateway_claude_agents` (name, model and pool, `null` pool
+for a bare gateway model), `agents_not_in_a_pool` (both lists `null` when
+the roster cannot be read), and each vault row in `subscriptions` carries `pool`. Once pools are
 applied, the steward's `subscriptions` step raises one `blocked` item per
 full pool to root (`pool-<name>`), naming the accounts that are out and the
 reset, and clears it when an account in the pool is free again; before that

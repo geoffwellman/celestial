@@ -4266,6 +4266,23 @@ test_claude_gateway_launch_names_the_pool_model_and_the_gateway_env() {
   _pools_clean
 }
 
+# Quota reads the actual launch, not a profile that might change afterwards.
+test_claude_gateway_launch_hands_rex_the_resolved_model_for_quota() {
+  _claude_gw_ws; _pools_apply
+  _rex_preflight() { :; }
+  _rex_launch() {
+    printf '%s\n' "${_REX_CLAUDE_GATEWAY_MODEL:-none}" > "$T/receipt-model"
+    printf '%s\n' "${*:6}" > "$T/args"
+    _REX_PANE=rex/s1/b1
+  }
+  local out
+  out="$(cd "$T" && _cmd_run_in_subshell orchestrator --repo widget --profile gcl --session-backend rex 2>&1)" \
+    || { echo "$out"; _pools_clean; return 1; }
+  assert_eq "$(cat "$T/receipt-model")" work/claude-opus-5-5 &&
+    assert_contains "$(cat "$T/args")" '--model work/claude-opus-5-5' || { _pools_clean; return 1; }
+  _pools_clean
+}
+
 # Before apply the bare id is what the gateway serves, exactly as today.
 test_claude_gateway_launch_before_apply_keeps_the_bare_model() {
   _claude_gw_ws

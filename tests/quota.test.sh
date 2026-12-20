@@ -1647,8 +1647,8 @@ test_quota_counts_overflow_only_from_the_overflow_log() {
   _pool_teardown
 }
 
-# NOT IN A POOL: Claude Code runs on the box's own Claude login and never
-# through the gateway, so no pool holds it - and only it is marked. An agent
+# NOT IN A POOL: a host Claude Code launch without a gateway route
+# is marked, even alongside other runtimes. An agent
 # in a sandbox is not on this box's login. A roster that cannot be read is
 # unknown, never "none".
 test_quota_marks_claude_code_agents_as_not_in_a_pool() {
@@ -1672,6 +1672,23 @@ test_quota_marks_claude_code_agents_as_not_in_a_pool() {
   out="$(COLUMNS=120 cmd_quota --refresh 2>/dev/null; cmd_quota --refresh --json 2>/dev/null)"
   case "$out" in *'not in a pool'*|*agents_not_in_a_pool*) echo "agents were marked with no pools set"; _pool_teardown; return 1 ;; esac
   [ ! -e "$T/herdr.log" ] || { echo "the roster was read with no pools set"; _pool_teardown; return 1; }
+  _pool_teardown
+}
+
+test_quota_groups_claude_code_by_the_launched_gateway_model() {
+  _pool_box || { _pool_teardown; return 1; }
+  printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  jq -nc '{result: {agents: [
+    {name:"widget-lead", agent:"claude", gateway_model:"personal/claude-opus-5-5"},
+    {name:"gadget-orch", agent:"claude", gateway_model:"work/claude-sonnet-5-5"}]}}' > "$T/roster.json"
+  local out js
+  js="$(cmd_quota --refresh --json 2>/dev/null)"
+  assert_eq "$(jq -c '.agents_not_in_a_pool' <<<"$js")" '[]' &&
+    assert_eq "$(jq -c '[.gateway_claude_agents[] | [.name,.pool]]' <<<"$js")" '[["gadget-orch","work"],["widget-lead","personal"]]' || { _pool_teardown; return 1; }
+  out="$(COLUMNS=120 cmd_quota 2>/dev/null)"
+  assert_contains "$out" 'Claude Code (personal): widget-lead' &&
+    assert_contains "$out" 'Claude Code (work): gadget-orch' &&
+    assert_contains "$out" 'not in a pool: no agent' || { echo "$out"; _pool_teardown; return 1; }
   _pool_teardown
 }
 

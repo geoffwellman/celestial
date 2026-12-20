@@ -5010,10 +5010,12 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   _run_profile_gateway_setup "$runtime" "$agent_name" "$((1 - dry_run))" "$((1 - dry_run))" "$affinity"
   # A claude gateway route: its one --settings carries the route env, and
   # a sandbox cannot run it yet - refused before anything starts.
+  local _REX_CLAUDE_GATEWAY_MODEL=""
   if [ "$runtime" = claude ]; then
     [ "${PROFILE_VIA:-}" != gateway ] || [ -z "$sandbox" ] \
       || die "cel agent start: a claude gateway route cannot run in a sandbox yet - give its profile no via: gateway"
     _run_claude_settings "$model" "$([ "${PROFILE_VIA:-}" = gateway ] && echo 1 || echo 0)"
+    [ "${PROFILE_VIA:-}" != gateway ] || _REX_CLAUDE_GATEWAY_MODEL="$launch_model"
   fi
   if [ "${#GATEWAY_ENV[@]}" -gt 0 ]; then
     prefix_required=1
