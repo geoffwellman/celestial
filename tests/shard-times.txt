@@ -42,7 +42,6 @@
 32	dash-talk-voice.test.sh
 168	dash-talk.test.sh
 15	dash-unit.test.sh
-65	dash-v2-page.test.sh
 428	dash-v2.test.sh
 13	dash.test.sh
 52	decide-bridge.test.sh

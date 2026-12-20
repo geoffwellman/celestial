@@ -100,26 +100,23 @@ test("home shows only the cards that have something in them, each with its rows"
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("3")
   expect(screen.getByRole("link", { name: /^Home/ })).toHaveAttribute("aria-current", "page")
   await userEvent.click(screen.getByRole("button", { name: "This device" }))
-  expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
+  expect(screen.queryByRole("link", { name: "Classic dashboard" })).toBeNull()
   expect(screen.getByRole("status")).toBeEmptyDOMElement()
 })
 
-// The second top row is gone: the workspace picker is in the rail above Products, and the colour scheme, Classic and the build are in its Settings group.
-test("the workspace picker, colour scheme and Classic live in the rail, not in a second top row", async () => {
+test("the workspace picker and colour scheme live in the rail, not in a second top row", async () => {
   await ready()
   const rail = document.querySelector("aside.rail") as HTMLElement
   const top = document.querySelector("header.top") as HTMLElement
   const picker = within(rail).getByRole("combobox", { name: "Workspace" })
   expect(within(top).queryByRole("combobox", { name: "Workspace" })).toBeNull()
   expect(within(top).queryByRole("radio")).toBeNull()
-  expect(within(top).queryByRole("link", { name: "Classic dashboard" })).toBeNull()
   // above Products
   const products = within(rail).getByRole("heading", { name: "Products" })
   expect(picker.compareDocumentPosition(products) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  // closed until it is opened: the colour scheme, Classic and the version sit under the Settings line
+  // closed until it is opened: the colour scheme and the version sit under the Settings line
   expect(within(rail).queryByRole("radio", { name: "Dark" })).toBeNull()
   await userEvent.click(within(rail).getByRole("button", { name: "This device" }))
-  expect(within(rail).getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
   expect(within(rail).getByRole("radio", { name: "Dark" })).toBeInTheDocument()
   expect(within(rail).getByRole("radio", { name: "Light" })).toBeInTheDocument()
 })
@@ -303,7 +300,7 @@ test("an agent can find every control by name and use them", async () => {
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Workspace", "Screens", "Home", "Talk", "Classic dashboard", "Land all 1", "Mark as seen"]) {
+  for (const label of ["Workspace", "Screens", "Home", "Talk", "Land all 1", "Mark as seen"]) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   // Rail links with a count carry it in their name ("Runs 2")

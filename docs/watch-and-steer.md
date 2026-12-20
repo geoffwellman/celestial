@@ -10,12 +10,13 @@
   numbers and a `box` block. The steward raises one blocker under 10% naming
   the largest trees (cleared at 15%) — it never kills anything.
 - **`cel dash`** — one dashboard for the whole box. Its front door is the
-  factory home: every product with its product agent, the other agents
-  running for it (long- and short-lived), its open PRs and worktrees, what
-  needs you, and the subscription windows, filtered by workspace. The
-  pipelines, runs, decisions and risk checkpoint screens are placeholders
-  for now. The classic page - attention queue, decisions board, composer,
-  rooms - stays at `/classic` for one release; answer decisions there.
+  factory home. Answer questions and see notices in **Inbox**. Use **Give
+  work** on any screen to send an ask to core or start a product pipeline.
+  Open a product to see its agents and work, **Pull requests** to review
+  changes, **Activity** for recent events and **Accounts** for usage.
+  Old `/classic` bookmarks open Home with the same workspace selected.
+  For a live transcript, use `cel agent tail <orch> --follow`. To write
+  directly to that agent, use `cel agent send <orch> "message"`.
 - **`cel publish <file>`** — self-hosted pages server (tailnet-private by
   default, per-document promotion to a public tier). Published pages carry a
   feedback widget that routes straight back to the agent that published them —

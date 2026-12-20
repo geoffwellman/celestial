@@ -9,8 +9,7 @@ import { productsOf, startRun, usePipelines, type Started } from "./pipelines"
 import { Link, hrefFor } from "./router"
 
 // Give work: one box on every screen. Its destination is core, which routes an ask
-// to the right place (the same `message` to root the Classic composer sent to its
-// orchestrator), or a product's pipeline (the same run Pipelines' Start run made).
+// to the right place (a `message` to root), or a product's pipeline.
 const CORE = "core"
 
 export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInputElement | null> }) {

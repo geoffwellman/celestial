@@ -76,7 +76,7 @@ const LAND_ALL_OPEN = `(async () => { const wait = (f) => new Promise((r) => { c
 // path, what shows it is drawn, what to do first, what to measure
 const VIEWS = [
   { view: 'home', path: '/', ready: `document.querySelector('section[aria-labelledby=home-needs-h] li') && document.querySelector('section[aria-labelledby=home-since-h] li')` },
-  // the rail's Settings line is closed until it is opened: the colour scheme and Classic are measured with it open
+  // Open the rail's Settings line to measure the colour scheme controls.
   { view: 'settings', path: '/', ready: `document.querySelector('.rail-settings-line')`,
     open: `document.querySelector('.rail-settings-line').click()`, opened: `document.querySelector('#rail-settings-panel:not([hidden])')`, scope: '.rail' },
   { view: 'activity', path: '/activity', ready: `document.querySelector('.act-list .act-row')` },
