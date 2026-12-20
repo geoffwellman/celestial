@@ -1198,6 +1198,56 @@ test_catalog_tick_notices_a_newly_published_id_without_data_once() {
   _gw_caps_teardown
 }
 
+# A pool's id (<pool>/<claude id>, once pools are applied) is its base id served
+# by that pool: it carries the base id's data in both files, and it is never
+# reported as an id of its own with no data.
+test_refresh_gives_a_pooled_id_its_base_ids_capabilities() {
+  _gw_caps_setup || { _gw_caps_teardown; return 1; }
+  _gw_seats_fixture "$(gateway_auth_dir)"; _gw_two_pools
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED"
+  GW_MODELS="$(jq -c '.data += [{"id":"work/claude-opus-5-5"},{"id":"personal/claude-haiku-4-5-20251001"}]' <<<"$GW_MODELS")"
+  GATEWAY_PI_WRITE=refresh gateway_pi_models_write "$T/pi/models.json" || { echo "pi refresh failed: $GATEWAY_PI_MISSING"; _gw_caps_teardown; return 1; }
+  GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$T/omp/models.yml" || { echo "omp refresh failed: $GATEWAY_OMP_MISSING"; _gw_caps_teardown; return 1; }
+  local q='[.contextWindow, .maxTokens, .reasoning, .thinking.efforts]' pool want
+  for pool in work/claude-opus-5-5 personal/claude-haiku-4-5-20251001; do
+    want="$(jq -c --arg b "${pool#*/}" ".[] | select(.provider == \"anthropic\") | .models[] | select(.id == \$b) | $q" "$GW_CAPS/model-cache-rows.json")"
+    assert_contains "$want" '[' || { _gw_caps_teardown; return 1; }
+    assert_eq "$(yq -c ".providers.celgw.models[] | select(.id == \"$pool\") | $q" "$T/omp/models.yml")" "$want" || { _gw_caps_teardown; return 1; }
+  done
+  q='[.contextWindow, .maxTokens, .reasoning, .thinkingLevelMap]'
+  assert_eq "$(jq -c ".providers[\"ompgw-claude\"].models[] | select(.id == \"work/claude-opus-5-5\") | $q" "$T/pi/models.json")" \
+    "$(jq -c ".providers[\"ompgw-claude\"].models[] | select(.id == \"claude-opus-5-5\") | $q" "$T/pi/models.json")" || { _gw_caps_teardown; return 1; }
+  assert_eq "$GATEWAY_PI_MISSING$GATEWAY_OMP_MISSING" '[][]' || { _gw_caps_teardown; return 1; }
+  _gw_caps_teardown
+}
+
+# An id that LOSES its data (the cache no longer describes it, or cannot be
+# read) keeps the entry an earlier refresh wrote, byte for byte, and is named.
+# A launch on it still starts: its entry is still there.
+test_an_id_that_loses_its_data_keeps_its_entry_and_is_named() {
+  _gw_caps_setup || { _gw_caps_teardown; return 1; }
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED"
+  GATEWAY_PI_WRITE=refresh gateway_pi_models_write "$T/pi/models.json" || { _gw_caps_teardown; return 1; }
+  GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$T/omp/models.yml" || { _gw_caps_teardown; return 1; }
+  cp "$T/pi/models.json" "$T/pi.before"; cp "$T/omp/models.yml" "$T/omp.before"
+  # the cache loses everything it said
+  rm -f "$T/omp/models.db"; printf '[]' >"$CEL_PI_CODEX_CATALOG_FILE"
+  local out rc=0
+  out="$(gateway_omp_models_write "$T/omp/models.yml" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "a launch's omp write failed: $out"; _gw_caps_teardown; return 1; }
+  assert_contains "$out" 'gpt-6.3-astra' || { _gw_caps_teardown; return 1; }
+  gateway_omp_registered celgw-codex/gpt-6.3-astra "$T/omp/models.yml" || { echo "astra's entry is gone"; _gw_caps_teardown; return 1; }
+  gateway_pi_models_write "$T/pi/models.json" || { echo "a launch's pi write failed"; _gw_caps_teardown; return 1; }
+  cmp -s "$T/pi/models.json" "$T/pi.before" && cmp -s "$T/omp/models.yml" "$T/omp.before" \
+    || { echo "a launch wrote over an entry"; _gw_caps_teardown; return 1; }
+  rc=0; out="$(gateway_refresh 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_caps_teardown; return 1; }
+  assert_eq "$(grep -c 'no capability data for .*claude-opus-5-5.*gpt-6.3-astra.* - not registered, existing entries kept' <<<"$out")" 1 || { echo "$out"; _gw_caps_teardown; return 1; }
+  cmp -s "$T/pi/models.json" "$T/pi.before" && cmp -s "$T/omp/models.yml" "$T/omp.before" \
+    || { echo "the refresh wrote over an entry"; _gw_caps_teardown; return 1; }
+  _gw_caps_teardown
+}
+
 # --- the omp provider -----------------------------------------------------
 
 # A vault with a PERSONAL claude account the omp orchestrator must never use,

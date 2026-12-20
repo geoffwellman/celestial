@@ -1092,10 +1092,10 @@ modelRoles:
   advisor: openai-codex/gpt-5.6-sol
 YAML
   cat >"$GWT/catalog.json" <<'JSON'
-[{"id":"claude-opus-5-5","name":"Opus 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000},
-{"id":"claude-sonnet-5-5","name":"Sonnet 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000},
+[{"id":"claude-opus-5-5","name":"Opus 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000,"thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high"]}},
+{"id":"claude-sonnet-5-5","name":"Sonnet 5.5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000,"thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high"]}},
 {"id":"claude-haiku-5-5","name":"Haiku 5.5","reasoning":false,"input":["text","image"],"contextWindow":200000,"maxTokens":8192},
-{"id":"claude-fable-5","name":"Fable 5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000}]
+{"id":"claude-fable-5","name":"Fable 5","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":64000,"thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high"]}}]
 JSON
   export CEL_OMP_AGENT_DIR="$GWT/omp" CEL_REX_STATE="$GWT/rex" CEL_OMP_CATALOG_FILE="$GWT/catalog.json"
   _subagent_gateway

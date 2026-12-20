@@ -1267,8 +1267,11 @@ gateway_omp_models_audit_json() { # [catalog json file] [codex catalog json file
 # An id with no entry is not registered (see "capability data" above); the
 # gateway's /v1/models states nothing to fall back on. apiKey and the session
 # header are ENV NAMES, resolved by omp in the pane. A block with no models is
-# not written; the call fails only when NOTHING could be registered, so a
-# gateway that has Codex and no Claude pool yet still registers Codex. A
+# not written, so a gateway that has Codex and no Claude pool yet still
+# registers Codex. Published ids NONE of which has data (the cache lost them,
+# or cannot be read) leave the file exactly as it is: entries an earlier
+# refresh wrote stay, so a launch on one still starts, and the ids are
+# reported. The call fails only when the gateway publishes nothing for omp. A
 # refresh that leaves published ids without data returns 3.
 gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog json file]
   local f="${1:-$(gateway_omp_dir)/models.yml}" blocks cause claude_block codex_block n_claude n_codex
@@ -1280,6 +1283,11 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
   n_claude="$(jq '.models | length' <<<"$claude_block")"
   n_codex="$(jq '.models | length' <<<"$codex_block")"
   if [ "$n_claude" -eq 0 ] && [ "$n_codex" -eq 0 ]; then
+    if [ "$(jq '.missing + .unregistered | length' <<<"$blocks")" -gt 0 ]; then
+      [ "${GATEWAY_PI_WRITE:-launch}" != launch ] || [ "$GATEWAY_OMP_MISSING" = '[]' ] \
+        || c_warn "omp: $(gateway_models_missing_line "$GATEWAY_OMP_MISSING")"
+      _gateway_missing_rc "$GATEWAY_OMP_MISSING"; return
+    fi
     if [ -n "$cause" ]; then
       c_err "omp's model cache could not be read: $cause"
     elif [ "$(jq .anthropic_entries <<<"$blocks")" -eq 0 ]; then
