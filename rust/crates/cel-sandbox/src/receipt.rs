@@ -337,11 +337,16 @@ pub struct Life {
     /// waits for it and joins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resuming: Option<Hold>,
-    /// When a save of this stopped sandbox began its start at the provider
-    /// (agentlife's cli `save`, unix seconds), cleared when that save's own stop
-    /// is recorded. Found set with no save running, the save was cut off after
-    /// starting it: the reaper stops it again as cel's (reaper::provider_start),
-    /// rather than taking the start for someone else's.
+    /// When a save of this stopped sandbox claimed its start at the provider
+    /// (agentlife::claim_start, for cli `save`; unix seconds). Cleared by this
+    /// host's stop of it (reaper::host_stop), by a resume of it by this host
+    /// or the owner, by a start the reaper records as anyone else's, and by
+    /// the save itself when its provider refused the start. Found set and
+    /// fresh (reaper::save_mark_max) on a sandbox running with no save under
+    /// way, and its start not from before the mark, the save ended after
+    /// starting it and before its own stop: the reaper stops it again as
+    /// cel's (reaper::provider_start), rather than taking the start for
+    /// someone else's.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub save_start: u64,
     /// The last time the provider stopped it on its own while this receipt

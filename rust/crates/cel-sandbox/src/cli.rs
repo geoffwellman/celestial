@@ -1400,29 +1400,29 @@ async fn save(a: &Args) -> Out {
                 );
             }
             crate::spend::admit(&p, "resume")?;
-            // Claimed as a resume is: the reaper takes this start for ours. The
-            // mark says a save started it, so a save cut off before its own stop
-            // leaves it cel's to stop again (reaper::provider_start).
+            // Claimed as a resume is, and marked a save's start (life.save_start):
+            // the reaper takes this start for ours, and a save that ends after it
+            // and before its own stop is recorded - cut off, or its stop failed -
+            // leaves it cel's to stop again (reaper::save_cut_off).
             let _claim = crate::agentlife::claim_start(id, "save").await?;
-            receipt::update(id, |x| {
-                x.life.save_start = util::now().max(1);
-                Ok(())
-            })?;
-            let done: Result<receipt::Saved> = async {
-                p.resume(&pid).await?;
-                // Started for its save only: no host checkout is inferred.
-                let s = crate::agentlife::save(&p, &r, &pid, false).await;
-                let note = format!("stopped again after its save (by {})", util::caller());
-                crate::reaper::host_stop(&p, &r, &pid, &note, Some(&s)).await?;
-                Ok(s)
+            if let Err(e) = p.resume(&pid).await {
+                // Refused, it never started: the mark goes. A call that did not
+                // answer may have started it: the mark stays, for the reaper.
+                if !crate::provider::no_answer(&e) {
+                    if let Err(w) = receipt::update(id, |x| {
+                        x.life.save_start = 0;
+                        Ok(())
+                    }) {
+                        eprintln!("cel sandbox save: {id}: its start mark was not withdrawn: {w}");
+                    }
+                }
+                return Err(e);
             }
-            .await;
-            let cleared = receipt::update(id, |x| {
-                x.life.save_start = 0;
-                Ok(())
-            });
-            let s = done?;
-            cleared?;
+            // Started for its save only: no host checkout is inferred.
+            let s = crate::agentlife::save(&p, &r, &pid, false).await;
+            let note = format!("stopped again after its save (by {})", util::caller());
+            // The stop's record takes the mark off; a stop that fails keeps it.
+            crate::reaper::host_stop(&p, &r, &pid, &note, Some(&s)).await?;
             s
         }
         st => bail!("sandbox {id} is {}", st.as_str()),

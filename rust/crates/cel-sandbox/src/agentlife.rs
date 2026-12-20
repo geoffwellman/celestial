@@ -1291,7 +1291,8 @@ pub fn mark_owner_stop(id: &str) -> Result<Receipt> {
 }
 
 /// Clears the owner's stop for his own resume, `how` (`owner (dashboard)`,
-/// `owner (shell)`), at `at`.
+/// `owner (shell)`), at `at`. His resume is no save's start: a save's mark
+/// left on the receipt (`life.save_start`) goes with his stop.
 pub fn clear_owner_stop(x: &mut Receipt, how: &str, at: u64) {
     if owner_stopped(x) || x.life.provider_start.is_some() {
         x.life.resumed_by = how.into();
@@ -1301,6 +1302,7 @@ pub fn clear_owner_stop(x: &mut Receipt, how: &str, at: u64) {
     x.life.provider_start = None;
     x.life.stopped_by.clear();
     x.life.stopped_at = 0;
+    x.life.save_start = 0;
 }
 
 fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
@@ -1398,12 +1400,21 @@ async fn claim(id: &str, kind: &str) -> Result<std::result::Result<Claim, Receip
 
 /// A start of stopped sandbox `id` by this host for a moment (a save of a
 /// stopped one), claimed as a resume is: the reaper takes no start it finds
-/// under a claim for one it did not make. Dropped, the claim goes.
+/// under a claim for one it did not make. Claimed, the start is marked a
+/// save's (`life.save_start`, now, over any mark an earlier save left): a save
+/// that ends after its start and before its own stop is recorded leaves the
+/// sandbox cel's to stop again (reaper::save_cut_off). Dropped, the claim
+/// goes; the mark goes with the save's own stop (reaper::host_stop).
 pub async fn claim_start(id: &str, kind: &str) -> Result<impl Drop> {
-    match claim(id, kind).await? {
-        Ok(c) => Ok(c),
+    let c = match claim(id, kind).await? {
+        Ok(c) => c,
         Err(x) => bail!("sandbox {id} is {}", x.state.as_str()),
-    }
+    };
+    receipt::update(id, |x| {
+        x.life.save_start = util::now().max(1);
+        Ok(())
+    })?;
+    Ok(c)
 }
 
 /// The provider's resume, timed: the receipt says running, its last save
@@ -1442,6 +1453,8 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str, owner: bool) 
         x.life.wake_failures = 0;
         x.life.wake_failed_at = 0;
         x.life.wake_told = false;
+        // Resumed by this host: a save's mark left from before is no start's.
+        x.life.save_start = 0;
         if by == "resume" {
             x.life.destroy_pending_at = 0;
         }

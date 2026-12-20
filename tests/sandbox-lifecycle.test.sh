@@ -1386,3 +1386,84 @@ test_sandbox_life_a_save_of_an_owner_stop_keeps_it_the_owners() {
   assert_eq "$(_field "$id" state)" stopped || { echo "mail woke an owner's stop after its save"; _lc_down; return 1; }
   _lc_down
 }
+
+# A save of an idle-stopped sandbox whose own stop fails (the provider refuses
+# it here) leaves the sandbox running at the provider with its receipt stopped.
+# The save's mark stays, and the next reaper pass stops it again as cel's: it is
+# never taken for someone else's start.
+test_sandbox_life_a_save_whose_stop_fails_keeps_its_mark_and_the_reaper_stops_it_as_cels() {
+  _lc || return 1
+  local id n rc
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _in "$id" "git init -q work" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  rc=0; CEL_SANDBOX_FAKE_FAIL=stop _cel sandbox save "$id" </dev/null >"$T/save.out" 2>"$T/save.err" || rc=$?
+  [ "$rc" != 0 ] || { echo "a save whose stop failed said it was done"; _lc_down; return 1; }
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" running || { cat "$T/save.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  [ "$(_field "$id" life.save_start)" -gt 0 ] 2>/dev/null || { echo "the save's mark went with its failed stop"; _cel sandbox status "$id"; _lc_down; return 1; }
+  _reap "$n"
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" stopped || { echo "the reaper left the save's start running"; cat "$T/reap.err"; _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { echo "cel's stop was not recorded as cel's"; _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_start)" null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.save_start)" null || { echo "the save's mark outlived cel's stop"; _lc_down; return 1; }
+  _lc_down
+}
+
+_provider_starts() { # <id> - started at the provider, not by cel: the owner at its dashboard, say
+  local m="$T/fake/fake-$1/meta.json"
+  jq '.state = "running"' "$m" >"$m.t" && mv "$m.t" "$m"
+}
+
+# A save killed after its mark and before it started the sandbox leaves the mark
+# on a stopped sandbox. A resume by cel takes it off, so a start made later by
+# someone else (the owner at the provider, say) is not taken for that save's:
+# the reaper records it as a start not by cel, and does not stop it.
+test_sandbox_life_a_resume_takes_a_saves_mark_off_and_a_later_start_is_not_stopped_for_it() {
+  _lc || return 1
+  local id n mark
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _rset "$id" '.life.save_start = $t' --argjson t "$(date +%s)"
+  _cel sandbox resume "$id" </dev/null >/dev/null 2>"$T/r.err" || { cat "$T/r.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  mark="$(_field "$id" life.save_start)"
+  _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  _provider_starts "$id"
+  _reap "$n"
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" running || { echo "the reaper stopped a later start for a save's"; cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_start.by)" fake || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$mark" null || { echo "a resume left the save's mark"; _lc_down; return 1; }
+  _lc_down
+}
+
+# A mark older than any save runs, left on a stopped sandbox by a save killed
+# before it started it, says nothing of a start made since: the owner's at the
+# provider, whose audit log this host cannot read (the fake keeps none) is not
+# stopped for that save's. The reaper records it as a start not by cel.
+test_sandbox_life_a_stale_save_mark_does_not_stop_a_later_start() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" life.stopped_by)" host || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _rset "$id" '.life.save_start = $t' --argjson t "$(( $(date +%s) - 7200 ))"
+  _provider_starts "$id"
+  _reap "$n"
+  assert_eq "$(jq -r .state "$T/fake/fake-$id/meta.json")" running || { echo "the reaper stopped a later start for a stale save's"; cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_start.by)" fake || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.save_start)" null || { echo "the stale mark stayed"; _lc_down; return 1; }
+  _lc_down
+}
