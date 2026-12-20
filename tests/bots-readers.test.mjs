@@ -155,39 +155,103 @@ test('r5 host.sh workspaces and products: the registry and workspace.yaml, as ce
 });
 
 // ---- PR events, once per transition ------------------------------------------------------------------------------
+// the forge dates a PR's opening and merge; `now`-relative, as the looks below are
+const fresh = ago(0.001);
+const strip = (after) => Object.fromEntries(Object.entries(after).map(([n, o]) => [n, { state: o.state, head: o.head }]));
+
 test('e1 transitions: a first look seeds silently; then opened, updated, merged, each once', () => {
-  const pr = (number, state, head) => ({ number, state, head_sha: head });
-  const t0 = transitions({ seeded: false, before: {}, listed: [pr(1, 'open', 'a'), pr(2, 'merged', 'b')] });
+  const pr = (number, state, head, x = {}) => ({ number, state, head_sha: head, created_at: fresh, ...(state === 'merged' ? { merged_at: fresh } : {}), ...x });
+  const go = (seeded, before, listed) => transitions({ seeded, before, listed, last: NOW - 60000, now: NOW });
+  const t0 = go(false, {}, [pr(1, 'open', 'a'), pr(2, 'merged', 'b')]);
   assert.deepEqual(t0.events, []);
-  assert.deepEqual(t0.after, { 1: { state: 'open', head: 'a' }, 2: { state: 'merged', head: 'b' } });
-  const t1 = transitions({ seeded: true, before: t0.after, listed: [pr(1, 'open', 'a'), pr(3, 'open', 'c')] });
+  assert.deepEqual(strip(t0.after), { 1: { state: 'open', head: 'a' }, 2: { state: 'merged', head: 'b' } });
+  const t1 = go(true, t0.after, [pr(1, 'open', 'a'), pr(3, 'open', 'c')]);
   assert.deepEqual(t1.events, [{ event: 'pr_opened', pr: '3' }]);
-  const t2 = transitions({ seeded: true, before: t1.after, listed: [pr(1, 'open', 'a2'), pr(3, 'open', 'c')] });
+  const t2 = go(true, t1.after, [pr(1, 'open', 'a2'), pr(3, 'open', 'c')]);
   assert.deepEqual(t2.events, [{ event: 'pr_updated', pr: '1' }]);
-  const t3 = transitions({ seeded: true, before: t2.after, listed: [pr(1, 'merged', 'a2'), pr(3, 'closed', 'c')] });
+  const t3 = go(true, t2.after, [pr(1, 'merged', 'a2'), pr(3, 'closed', 'c')]);
   assert.deepEqual(t3.events, [{ event: 'pr_merged', pr: '1' }]);
-  assert.deepEqual(transitions({ seeded: true, before: t3.after, listed: [pr(1, 'merged', 'a2'), pr(3, 'closed', 'c')] }).events, [], 'the same state again is no transition');
-  assert.deepEqual(transitions({ seeded: true, before: t3.after, listed: [pr(3, 'open', 'c')] }).events, [{ event: 'pr_opened', pr: '3' }], 'reopened');
-  assert.deepEqual(transitions({ seeded: true, before: {}, listed: [pr(4, 'merged', 'd')] }).events, [{ event: 'pr_opened', pr: '4' }, { event: 'pr_merged', pr: '4' }], 'opened and merged between two looks');
-  assert.deepEqual(transitions({ seeded: true, before: {}, listed: [pr(5, 'closed', 'e')] }).events, []);
-  // an open PR the listing no longer shows (untouched for days) is kept; a closed one is let go
-  const kept = transitions({ seeded: true, before: { 1: { state: 'open', head: 'a' }, 2: { state: 'merged', head: 'b' } }, listed: [] }).after;
-  assert.deepEqual(kept, { 1: { state: 'open', head: 'a' } });
+  assert.deepEqual(go(true, t3.after, [pr(1, 'merged', 'a2'), pr(3, 'closed', 'c')]).events, [], 'the same state again is no transition');
+  assert.deepEqual(go(true, t3.after, [pr(3, 'open', 'c')]).events, [{ event: 'pr_opened', pr: '3' }], 'reopened');
+  assert.deepEqual(go(true, {}, [pr(4, 'merged', 'd')]).events, [{ event: 'pr_opened', pr: '4' }, { event: 'pr_merged', pr: '4' }], 'opened and merged between two looks');
+  assert.deepEqual(go(true, {}, [pr(5, 'closed', 'e')]).events, []);
+  // an open PR the listing no longer shows (untouched for days) is kept, and so are closed and merged ones (e8)
+  const kept = go(true, { 1: { state: 'open', head: 'a' }, 2: { state: 'merged', head: 'b', seen: ago(1) } }, []).after;
+  assert.deepEqual(strip(kept), { 1: { state: 'open', head: 'a' }, 2: { state: 'merged', head: 'b' } });
+});
+
+test('e8 a merged PR is remembered: untouched for days, then listed again by a comment, it is no transition', () => {
+  const merged = { number: 5, state: 'merged', head_sha: 'a', created_at: ago(1), merged_at: ago(0.5) };
+  const go = (before, listed, at) => transitions({ seeded: true, before, listed, last: at - 60000, now: at });
+  let t = go({ 5: { state: 'open', head: 'a', seen: ago(1) } }, [merged], NOW);
+  assert.deepEqual(t.events, [{ event: 'pr_merged', pr: '5' }]);
+  t = go(t.after, [], NOW + 3 * DAY);
+  assert.ok('5' in t.after, 'a merged PR the listing no longer shows is kept');
+  t = go(t.after, [merged], NOW + 10 * DAY);
+  assert.deepEqual(t.events, [], 'listed again, merged as before: nothing');
+  const closed = go({ 6: { state: 'closed', head: 'b', seen: ago(3) } }, [{ number: 6, state: 'closed', head_sha: 'b', created_at: ago(9) }], NOW);
+  assert.deepEqual(closed.events, []);
+  // unlisted for 30 days it is let go; a touch after that is still no news - its opening and merge are long past
+  t = go(t.after, [], NOW + 45 * DAY);
+  assert.equal('5' in t.after, false);
+  t = go(t.after, [merged], NOW + 50 * DAY);
+  assert.deepEqual(t.events, []);
+});
+
+test('e9 a PR first seen after the fact is no news: only an opening or merge dated after the last look is noted', () => {
+  const go = (listed) => transitions({ seeded: true, before: {}, listed, last: NOW - 60000, now: NOW }).events;
+  assert.deepEqual(go([{ number: 7, state: 'merged', head_sha: 'a', created_at: ago(40), merged_at: ago(35) }]), [], 'merged long ago, touched now');
+  assert.deepEqual(go([{ number: 8, state: 'closed', head_sha: 'b', created_at: ago(40) }]), []);
+  assert.deepEqual(go([{ number: 9, state: 'open', head_sha: 'c', created_at: ago(20) }]), [], 'open for weeks, never touched in the window before');
+  assert.deepEqual(go([{ number: 10, state: 'merged', head_sha: 'd', created_at: ago(3), merged_at: fresh }]), [{ event: 'pr_merged', pr: '10' }], 'opened long ago, merged just now');
+  assert.deepEqual(go([{ number: 11, state: 'open', head_sha: 'e', created_at: fresh }]), [{ event: 'pr_opened', pr: '11' }]);
+  assert.deepEqual(go([{ number: 12, state: 'open', head_sha: 'f' }]), [], 'no date from the forge: not guessed');
+  // with no last look on record (a ledger from before), the listing's own window is the line
+  assert.deepEqual(transitions({ seeded: true, before: {}, listed: [{ number: 13, state: 'open', head_sha: 'g', created_at: ago(1) }], now: NOW }).events, [{ event: 'pr_opened', pr: '13' }]);
 });
 
 const trig = { id: 'reviewer', enabled: true, scope: { kind: 'product', workspace: 'alpha', product: 'widget' }, watches: { repos: ['widget'] }, run: { mode: 'triggered', on: ['pr_opened', 'pr_merged', 'pr_updated'] }, may: 'read', cap: { per_run_usd: 0.05, per_day_usd: 0.5 }, results: { to: 'report' }, instructions: 'look' };
-// a forge whose PR list for widget is the next of a script on each look
-const forgeOf = (lists) => {
-  const looks = [];
-  const { cel } = celOf({ 'pr list widget': (args) => { looks.push(args); return JSON.stringify(lists.shift() || []); }, 'pr list gizmo': () => { looks.push(['gizmo']); return '[]'; } });
-  return { cel, looks };
+// a forge whose window listing for widget is the next of a script on each look; its open listing (a repo's first
+// look) answers `open`
+const forgeOf = (lists, open = []) => {
+  const looks = []; const opens = [];
+  const { cel } = celOf({
+    'pr list widget': (args) => { if (args[3] === 'open') { opens.push(args); return JSON.stringify(open); } looks.push(args); return JSON.stringify(lists.shift() || []); },
+    'pr list gizmo': () => { looks.push(['gizmo']); return '[]'; },
+  });
+  return { cel, looks, opens };
 };
 const recs = (r) => since(r, 0).events.map(({ at, n, ...e }) => { assert.match(at, /^\d{4}-\d\d-\d\dT.*Z$/); return e; });
+
+test('e10 a busy repo: the look reads its whole two-day window; past what one listing holds, it says so', async () => {
+  const r = tmp();
+  const { host } = hostOf();
+  const many = Array.from({ length: 1000 }, (_, i) => ({ number: i + 1, state: 'open', head_sha: 'x', created_at: fresh }));
+  const { cel, looks } = forgeOf([[], many]);
+  const deps = { host, cel, now: () => NOW };
+  await watchPrs({ root: r, bots: [trig], deps });
+  const out = await watchPrs({ root: r, bots: [trig], deps });
+  assert.equal(looks[1][looks[1].indexOf('--limit') + 1], '1000');
+  assert.equal(recs(r).length, 1000);
+  assert.deepEqual(out.errors, ['alpha/widget: 1000 PRs changed since 2026-12-18, all one listing holds - a transition past them may not be noted']);
+});
+
+test('e11 a repo\'s first look records every open PR, however long untouched: a later push to one is its pr_updated', async () => {
+  const r = tmp();
+  const { host } = hostOf();
+  const old = { number: 3, state: 'open', head_sha: 'a', created_at: ago(60) };
+  const { cel, opens } = forgeOf([[], [{ ...old, head_sha: 'b' }], []], [old]);
+  const deps = { host, cel, now: () => NOW };
+  for (let i = 0; i < 3; i++) await watchPrs({ root: r, bots: [trig], deps });
+  assert.equal(opens.length, 1, 'the open listing is read on the first look only');
+  assert.deepEqual(recs(r).map((e) => [e.event, e.pr]), [['pr_updated', '3']]);
+  assert.deepEqual(JSON.parse(readFileSync(join(r, 'prs.json'), 'utf8')).repos['alpha/widget'].prs['3'].state, 'open', 'an open PR is kept while unlisted');
+});
 
 test('e2 the box notes each PR transition once, with workspace, repo, pr and product, and nothing on a look that finds none', async () => {
   const r = tmp();
   const { host } = hostOf();
-  const open = { number: 12, state: 'open', head_sha: 'aaa' };
+  const open = { number: 12, state: 'open', head_sha: 'aaa', created_at: fresh };
   const { cel, looks } = forgeOf([[], [open], [open], [{ ...open, head_sha: 'bbb' }], [{ ...open, head_sha: 'bbb', state: 'merged' }], [{ ...open, head_sha: 'bbb', state: 'merged' }]]);
   const deps = { host, cel, now: () => NOW };
   for (let i = 0; i < 6; i++) await watchPrs({ root: r, bots: [trig], deps });
@@ -221,7 +285,7 @@ test('e3 no bot waits for PR events: the forge is not asked at all', async () =>
 test('e4 a transition already noted is not noted again: after a look cut off before it saved, or another producer\'s record', async () => {
   const r = tmp();
   const { host } = hostOf();
-  const open = { number: 5, state: 'open', head_sha: 'a' };
+  const open = { number: 5, state: 'open', head_sha: 'a', created_at: fresh };
   const { cel } = forgeOf([[], [open], [open], [{ ...open, state: 'merged' }]]);
   const deps = { host, cel, now: () => NOW };
   await watchPrs({ root: r, bots: [trig], deps });

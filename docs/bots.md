@@ -47,6 +47,18 @@ an action and cannot grant write access without the broker's product lookup.
 - No bot lands, merges, approves, ranks or edits a backlog.
 - Nothing outside the box unless the owner listed that exact `verb:target` in `outside`.
 
+**Whose name a bot's work is under.** A bot has no forge account of its own, by design: its commit
+is pushed with the box's own git, and its PR is opened with `cel pr open` as the workspace's own
+forge identity - so the PR's author is the owner's account (the commit's author says `bot <id>`, and
+the PR's title and body name the bot). That is why a bot's PR goes through the same review as any
+other and never lands itself.
+
+**The paths a bot may not write.** `.git` (anywhere in a path), `.github/`, `.forgejo/`, `.gitea/`,
+`.gitmodules` and `.gitattributes` are refused by name, matched as ASCII without regard to case.
+A Unicode, HFS+ or NTFS lookalike of `.git` (a zero-width character inside it, a trailing dot or
+space, `git~1`) is not in that list: git itself refuses it, because the broker makes every commit
+in a scratch repository with `core.protectHFS` and `core.protectNTFS` on.
+
 ## A round
 
 A fresh session each time, with the bot's own `MEMORY.md`, billing its
@@ -88,9 +100,14 @@ so a long round never holds a tick back. Three failed passes in a row file one n
   naming their product. Each bot sees its own batch of matching events.
   `pr_opened`, `pr_updated` and `pr_merged` are noted by
   the box itself, before each pass (`tools/bots/prwatch.mjs`): for the repos an enabled bot
-  waiting for them watches, it asks the forge which PRs changed (`cel pr list`) and notes
-  each transition once - a PR opened (or reopened), its head moved, or merged. A repo's
-  first look notes nothing; with no bot waiting, the forge is not asked.
+  waiting for them watches, it asks the forge which PRs changed in the last two days (`cel pr
+  list`) and notes each transition once - a PR opened (or reopened), its head moved, or merged.
+  A repo's first look notes nothing (it records every open PR, so a later push to one is noted);
+  with no bot waiting, the forge is not asked. A merged or closed PR is remembered for 30 days
+  after it was last listed, so a comment on it later notes nothing; a PR first seen after the
+  fact (merged weeks ago and touched today) notes nothing either. A look reads up to 1000 PRs
+  changed in its window; a repo with more says so, and a transition past them may not be noted.
+  A PR reopened more than 30 days after it was last seen closed is not noted as opened.
 
 The round reserves the lower of the per-run cap and remaining daily budget
 before starting a fresh session, then accounts for the gateway's measured

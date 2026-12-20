@@ -395,6 +395,28 @@ test('b4 a forged scope, repo, branch, base or permission is refused and leaves 
   }
 });
 
+test('b4 a kind named like an object\'s own machinery is refused in words, as any unknown request', async () => {
+  const { b, ws, fg, store } = brokerOf(prBot);
+  const before = snapshot(ws, store);
+  for (const kind of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    const r = await b.submit({ kind });
+    assert.equal(r.ok, false, kind);
+    assert.equal(typeof r.why, 'string', kind);
+    assert.match(r.why, new RegExp(`unknown action '${kind}'`), kind);
+  }
+  untouched(ws, fg, store, before);
+});
+
+test('b4 a path a Mac or Windows filesystem would read as .git is refused by git itself, and nothing is pushed', async () => {
+  const { b, ws, fg, store } = brokerOf(prBot);
+  const before = snapshot(ws, store);
+  for (const path of ['.git\u200c/config', 'sub/.g\u200dit/hooks/pre-commit', 'GIT~1/config', '.git./config', '.git /config']) {
+    const r = await b.submit({ kind: 'repo.write', repo: 'widget', branch: 'bot/tidy/fix', files: [{ path, content: 'x' }], message: 'm' });
+    assert.equal(r.ok, false, JSON.stringify(path));
+    untouched(ws, fg, store, before);
+  }
+});
+
 test('b4 a model cannot name its own kind, or a tool it was not given', async () => {
   const { ws } = workspace();
   const widget = ws.repos[0];

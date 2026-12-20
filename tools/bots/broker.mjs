@@ -47,7 +47,9 @@ const NOT_HERE = {
   'card.ask': 'the round files the card from what finish returns',
   outside: 'this session is given no action outside the box',
 };
-// a bot's own paths never reach git's machinery or the repo's CI
+// a bot's own paths never reach git's machinery or the repo's CI. These names are matched as ASCII; a Unicode, HFS+ or
+// NTFS lookalike of .git (".g\u200dit", ".git.", "git~1") is refused by git itself, with core.protectHFS and
+// core.protectNTFS on in the scratch repo every write is made in
 const FORBIDDEN = [/(^|\/)\.git(\/|$)/i, /^\.github(\/|$)/i, /^\.gitmodules$/i, /^\.gitattributes$/i, /^\.forgejo(\/|$)/i, /^\.gitea(\/|$)/i];
 
 const no = (why) => ({ ok: false, why });
@@ -150,11 +152,11 @@ export const makeBroker = ({ bot, ws, guard, store, host, signal, sessionId }) =
     used.writes++;
 
     // the commit is made in a scratch repo of the broker's, from git objects alone: nothing is checked out, no hook
-    // runs, and the workspace's checkout is only read
+    // runs, the workspace's checkout is only read, and git refuses a path any filesystem would read as .git
     const tmp = mkdtempSync(join(tmpdir(), `bot-${bot.id}-write-`));
     const index = join(tmp, 'index');
     const env = { GIT_INDEX_FILE: index };
-    const g2 = (args, opts = {}) => git(['-c', 'core.hooksPath=/dev/null', ...args], { cwd: tmp, ...opts });
+    const g2 = (args, opts = {}) => git(['-c', 'core.hooksPath=/dev/null', '-c', 'core.protectHFS=true', '-c', 'core.protectNTFS=true', ...args], { cwd: tmp, ...opts });
     try {
       await git(['-c', 'init.templateDir=', 'init', '-q', '--bare', tmp]);
       await g2(['fetch', '-q', '--no-tags', r.dir, `+refs/remotes/origin/${r.default_branch}:refs/base`]);
@@ -230,8 +232,8 @@ export const makeBroker = ({ bot, ws, guard, store, host, signal, sessionId }) =
     if (!req || typeof req !== 'object' || Array.isArray(req) || !isStr(req.kind)) return no('a request is {kind, ...fields}');
     if (signal && signal.aborted) return no('the session was stopped');
     const k = req.kind;
-    if (NOT_HERE[k]) return no(NOT_HERE[k]);
-    if (!ACT[k]) {
+    if (Object.hasOwn(NOT_HERE, k)) return no(NOT_HERE[k]);
+    if (!Object.hasOwn(ACT, k)) {
       // landing, merging, approving and the backlog are refused by the guard in its own words; anything else is unknown
       let g = null;
       try { g = guard({ kind: k }, [...productRepos]); } catch { /* refused below */ }
