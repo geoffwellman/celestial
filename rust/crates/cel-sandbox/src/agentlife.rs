@@ -1305,6 +1305,60 @@ pub fn clear_owner_stop(x: &mut Receipt, how: &str, at: u64) {
     x.life.save_start = 0;
 }
 
+/// `cel sandbox correct-stop`: a stop of cel's that the reaper took for the
+/// owner's, put back as cel's. The reaper records a provider's stop of a sandbox
+/// its receipt said was running as the owner's (reaper::record_provider_stop); a
+/// record made so by a pass that read an older listing is the one this puts
+/// back, since the reaper no longer judges on such a listing. The receipt says:
+/// `stopped_by` `host`, so mail wakes the sandbox again as it does for cel's own
+/// stops; the provider's stop comes off; the note says what was done, by whom and
+/// when; and `saved` says that what was saved is not known, the provider's stop
+/// having written over the save's own record. Only a stop the provider made and
+/// the record took as the owner's qualifies: a stop from the owner's own shell, a
+/// stop cel made, a lifetime stop and a sandbox still running are refused. The
+/// record keeps no trace of a cel stop that came before the provider's (a stop
+/// made while the state already said stopped changes none), so the note says
+/// whose word stands behind the correction. Returns the receipt as it was and as
+/// it is now.
+pub fn put_back_cels_stop(id: &str, who: &str, now: u64) -> Result<(Receipt, Receipt)> {
+    let mut was = None;
+    let is = receipt::update(id, |x| {
+        was = Some(x.clone());
+        if x.state != State::Stopped {
+            bail!(
+                "sandbox {id} is {}: only a stopped sandbox's stop is put back",
+                x.state.as_str()
+            );
+        }
+        if x.life.stopped_by == crate::reaper::HOST_STOP {
+            bail!("sandbox {id}'s stop is already cel's (stopped_by host): nothing to put back");
+        }
+        let Some(ps) = x.life.provider_stop.clone() else {
+            match x.life.stopped_by.as_str() {
+                "owner" => bail!("sandbox {id} was stopped from the owner's own shell, not by its provider: that stop is his, and stays his"),
+                crate::reaper::LIFETIME_STOP => bail!("sandbox {id} was stopped at its provider's own lifetime timeout, not by the owner: there is no owner's stop to put back"),
+                _ => bail!("sandbox {id} has no stop of its provider's on record: nothing to put back"),
+            }
+        };
+        let at = x.life.saved.as_ref().map_or(ps.at, |s| s.at);
+        x.life.stopped_by = crate::reaper::HOST_STOP.into();
+        x.life.provider_stop = None;
+        x.life.saved = Some(Saved {
+            at,
+            error: Some("its save was written over when its provider's stop was taken as the owner's, so whether all its work is saved is not known".into()),
+            ..Saved::default()
+        });
+        x.note = Some(format!(
+            "stopped by cel: put back as cel's own stop by {who} at {when}, from the record of {by}'s stop at {stop_at}, which had been taken as the owner's; no record keeps cel's own stop before it, so {who} stands by the correction",
+            when = util::rfc3339_of(now),
+            by = ps.by,
+            stop_at = util::rfc3339_of(ps.at),
+        ));
+        Ok(())
+    })?;
+    Ok((was.expect("the update's closure ran"), is))
+}
+
 fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
     tell("root", ws, msg, fp)
 }
@@ -2627,5 +2681,86 @@ mod tests {
             |h| h.pid != 0,
         );
         assert!(u.idle, "{u:?}");
+    }
+
+    /// `correct-stop` takes only a stop the provider made and the record took as
+    /// the owner's. The owner's own stop, cel's, a lifetime stop and a running
+    /// sandbox are refused and left as they were. A misread stop comes back as
+    /// cel's: the note says what was done and by whom, what was saved is not
+    /// claimed, and mail wakes the sandbox again.
+    #[test]
+    fn put_back_cels_stop_takes_only_a_provider_stop_the_record_took_as_the_owners() {
+        use crate::reaper::tests::saved_now;
+        use crate::receipt::tests::{fake_agent, with_fake};
+        with_fake(|_, rt| {
+            let refused = |got: Result<(Receipt, Receipt)>| got.unwrap_err().0;
+            let now = util::now();
+
+            let (_, _, running) = fake_agent(rt, "sbx-c1", true);
+            let e = refused(put_back_cels_stop(&running.id, "the owner", now));
+            assert!(e.contains("only a stopped sandbox"), "{e}");
+
+            let (p, pid, r) = fake_agent(rt, "sbx-c2", true);
+            rt.block_on(stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped by cel sandbox stop (by test)",
+                &saved_now(),
+            ))
+            .unwrap();
+            let e = refused(put_back_cels_stop(&r.id, "the owner", now));
+            assert!(e.contains("already cel's"), "{e}");
+
+            let (p, pid, r) = fake_agent(rt, "sbx-c3", true);
+            rt.block_on(stop_saved(
+                &p,
+                &r,
+                &pid,
+                "stopped by cel sandbox stop (by test)",
+                &saved_now(),
+            ))
+            .unwrap();
+            mark_owner_stop(&r.id).unwrap();
+            let e = refused(put_back_cels_stop(&r.id, "the owner", now));
+            assert!(e.contains("owner's own shell"), "{e}");
+
+            let (_, _, lifetime) = fake_agent(rt, "sbx-c4", true);
+            receipt::update(&lifetime.id, |x| {
+                x.state = State::Stopped;
+                x.life.stopped_by = crate::reaper::LIFETIME_STOP.into();
+                Ok(())
+            })
+            .unwrap();
+            let e = refused(put_back_cels_stop(&lifetime.id, "the owner", now));
+            assert!(e.contains("lifetime timeout"), "{e}");
+
+            let (p, pid, r) = fake_agent(rt, "sbx-c5", true);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = rt.block_on(p.status(&pid)).unwrap();
+            crate::reaper::record_provider_stop(&r.id, "fake", &i, now, false)
+                .unwrap()
+                .expect("the provider's stop is recorded");
+            let (was, is) = put_back_cels_stop(&r.id, "the owner", util::now()).unwrap();
+            assert_eq!(was.life.stopped_by, "owner", "{was:?}");
+            assert!(was.life.provider_stop.is_some(), "{was:?}");
+            assert_eq!(is.state, State::Stopped, "{is:?}");
+            assert_eq!(is.life.stopped_by, crate::reaper::HOST_STOP, "{is:?}");
+            assert!(is.life.provider_stop.is_none(), "{is:?}");
+            assert!(!owner_stopped(&is), "{is:?}");
+            let note = is.note.as_deref().unwrap_or_default();
+            assert!(
+                note.starts_with("stopped by cel: put back as cel's own stop by the owner at "),
+                "{note}"
+            );
+            let saved = is.life.saved.as_ref().expect("what was saved is said");
+            assert!(!saved.complete && saved.error.is_some(), "{saved:?}");
+            assert!(not_resumable(&is, util::now()).is_none(), "{is:?}");
+            let e = refused(put_back_cels_stop(&r.id, "the owner", util::now()));
+            assert!(e.contains("already cel's"), "{e}");
+            rt.block_on(wake(&r.id, "mail"))
+                .expect("mail wakes what cel put back");
+            assert_eq!(receipt::load(&r.id).unwrap().state, State::Running);
+        });
     }
 }

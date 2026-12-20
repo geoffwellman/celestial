@@ -29,6 +29,9 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   resume   <id> [--owner]       (a sandbox the owner stopped - cel sandbox stop from his shell, or its
            provider on its own - resumes only by his start at the provider's dashboard, or --owner:
            the owner himself from his own terminal, a best effort that agents are refused)
+  correct-stop <id>             (a stop of cel's that the reaper took for the owner's - its provider's stop of a
+           sandbox its receipt said was running - put back as cel's: stopped_by host, mail wakes it again;
+           the owner from his own terminal, or core; prints the record before and after and what it changed)
   caps     <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN]
            [--max-usd N] [--only-raise]
            (a live sandbox's caps, under its receipt's lock: the token is not changed; --token-ttl
@@ -188,6 +191,7 @@ pub fn main(args: &[String]) -> i32 {
             "get" => get(&a).await,
             "stop" => stop_resume(&a, true).await,
             "resume" => stop_resume(&a, false).await,
+            "correct-stop" => correct_stop(&a).await,
             "destroy" => destroy(&a).await,
             "save" => save(&a).await,
             "set" => set(&a).await,
@@ -1462,6 +1466,61 @@ async fn set(a: &Args) -> Out {
         "id": r.id,
         "host_repo": r.life.host_repo,
         "host_repo_from": r.life.host_repo_from,
+    }))
+}
+
+/// The fields of a receipt that say whose stop it is: `correct-stop` prints them
+/// as the record was and as it is.
+const STOP_FIELDS: [&str; 8] = [
+    "state",
+    "stopped_by",
+    "stopped_at",
+    "note",
+    "provider_stop",
+    "saved",
+    "owner_stop",
+    "resume_refused",
+];
+
+fn stop_view(r: &Receipt, now: u64) -> Value {
+    json!({
+        "state": r.state.as_str(),
+        "stopped_by": r.life.stopped_by,
+        "stopped_at": r.life.stopped_at,
+        "note": r.note,
+        "provider_stop": r.life.provider_stop,
+        "saved": r.life.saved,
+        "owner_stop": crate::agentlife::owner_stopped(r).then(|| crate::agentlife::owner_stop_text(r)),
+        "resume_refused": crate::agentlife::not_resumable(r, now),
+    })
+}
+
+/// `correct-stop <id>`: a stop of cel's that the reaper took for the owner's is
+/// put back as cel's (agentlife::put_back_cels_stop). The owner from his own
+/// terminal, or core (its launch's CEL_ROLE mark). An agent is refused, and
+/// lib/guard.sh refuses the spelling to every role but core. The output is the
+/// record before and after, and the fields that changed.
+async fn correct_stop(a: &Args) -> Out {
+    a.only(&[])?;
+    let id = a.id()?;
+    if !util::human_shell() && !util::is_core() {
+        bail!("correct-stop is the owner's, from his own terminal, or core's: no agent puts a sandbox's stop back as cel's (tell root, which tells the owner)");
+    }
+    let who = util::caller();
+    let now = util::now();
+    let (before, after) = crate::agentlife::put_back_cels_stop(id, &who, now)?;
+    let (was, is) = (stop_view(&before, now), stop_view(&after, now));
+    let changed: Vec<&str> = STOP_FIELDS
+        .into_iter()
+        .filter(|f| was[*f] != is[*f])
+        .collect();
+    ok(json!({
+        "id": id,
+        "corrected_by": who,
+        "changed": changed,
+        "asserted": format!("the record keeps no trace of cel's own stop before the provider's: this correction is {who}'s assertion, not read from it"),
+        "before": was,
+        "after": is,
     }))
 }
 
