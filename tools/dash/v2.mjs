@@ -298,16 +298,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const feedDrop = () => { feeds.clear(); for (const k of Object.keys(flights)) if (k.startsWith('feed:')) delete flights[k]; };
   const wsKey = (wss) => wss.map((w) => w.name).join(',');
 
-  // the roster (server.mjs `agents`: Herdr and Rex, one row shape), served
-  // warm: past 8 s a refresh runs behind the last answer
-  // (the roster is not a file: 15 s, or CEL_DASH_AGENTS_TTL_MS)
-  const AGENTS_TTL = () => Number(process.env.CEL_DASH_AGENTS_TTL_MS) || 15000;
-  const agents = async () => (await slow('agents', AGENTS_TTL(), agentsCold)) || [];
+  // One cache for all roster consumers. A second stale-while-revalidate layer
+  // here could keep the pre-change list after the server's read had finished.
+  const agents = () => agentsCold().catch(() => cache.agents?.v || []);
   // A write acts on what is true NOW, never on a warm answer: an act forgets
-  // the reads it checks against (the roster - here and server.mjs's
-  // `cached` beneath it - the workspaces and the drive list), so they are
+  // the reads it checks against (the roster, the workspaces and the drive list), so they are
   // read fresh; a restart forgets the roster again once it has run.
-  const forgetAgents = () => { delete flights.agents; delete cache.agents; };
+  const forgetAgents = () => { delete cache.agents; };
   const forgetForWrite = () => { forgetAgents(); delete flights.v2ws; delete flights['drive:list']; };
   // Each repo is read the way cel reads it (forge.mjs): GitHub as the
   // workspace's own account, Forgejo through `cel pr list`. How a repo is
@@ -2523,7 +2520,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a failure, so the count and its age come from that cache's own record: none yet is no count (never zero), and
   // a failing roster keeps the old time rather than looking fresh.
   const agentCount = createAgentCount({ read: async () => {
-    await slow('agents', AGENTS_TTL(), agentsCold);
+    await agents();
     const e = cache && cache.agents;
     if (!e || e.v === undefined || !e.good) return null;
     const id = await identities(await workspaces());
@@ -3470,9 +3467,32 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return next;
   }
-  // The roster isn't file backed. Reuse the server's single flight and compare
-  // the completed answer, not the time it was read. No page means no timer.
-  let roster = '';
+  // Match lib/rex.sh: a managed turn changes its launch receipt, or its
+  // sandbox receipt. Only watch sandboxes named by launches. A process can
+  // exit without rewriting its receipt. Herdr changes come via the steward's
+  // latest pane sample, not its timestamp or the box's fluctuating load.
+  const rexDir = process.env.CEL_REX_STATE || (process.env.CEL_TESTING ? join(tmpdir(), 'cel-rex') : join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'cel/rex'));
+  const receipts = join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/sandbox/receipts');
+  let launches, pids = [], sandboxes = [];
+  function rosterStamp() {
+    const files = listOf(rexDir, /\.json$/).sort();
+    const current = stampOf(files);
+    if (current !== launches) {
+      launches = current;
+      pids = [];
+      sandboxes = [];
+      for (const f of files) {
+        try {
+          const { pid, sandbox } = JSON.parse(readFileSync(f, 'utf8'));
+          if (Number.isInteger(pid) && pid > 0) pids.push(`/proc/${pid}`);
+          if (typeof sandbox === 'string' && /^[A-Za-z0-9_-]+$/.test(sandbox)) sandboxes.push(join(receipts, `${sandbox}.json`));
+        } catch { /* the roster reader decides whether a receipt is usable */ }
+      }
+    }
+    const panes = readJsonl(SAMPLES()).at(-1)?.panes || [];
+    return `${current}|${pids.map((p) => existsSync(p) ? 1 : 0).join('')}|${stampOf(sandboxes)}|${JSON.stringify(panes)}`;
+  }
+  let roster;
   function liveSnapshot() {
     const wss = flights.v2ws?.v || [];
     const pr = checkPrs();
@@ -3480,19 +3500,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const backlog = stampOf(productBacklogFiles(wss));
     const pipelines = stampOf(pipelineFilesOf(wss));
     const runs = stampOf(runEventFiles(wss)) + pipelines;
+    // Stat only on a quiet tick. The notified page's GET does the actual
+    // keyed read. Don't notify inside the cache's re-read floor.
+    const next = rosterStamp();
     const e = cache.agents;
-    // At most 14 roster reads per minute, leaving six for shared, quota and fleet.
-    if (e && !e.bad) e.hold = Math.min(e.hold, 4300);
-    agentsCold().catch(() => {});
-    const next = JSON.stringify(e?.v || []);
-    if (next !== roster) {
+    roster ??= e?.probe ?? next;
+    if (next !== roster && (!e || e.probe === next || Date.now() - e.t >= REREAD_FLOOR())) {
       roster = next;
-      delete flights.agents;
       for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
     }
     const home = `${pr}|${inbox}|${roster}|${stampOf([join(afkDir(), 'state.json')])}`;
     return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
       runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
   }
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot };
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, rosterStamp };
 };

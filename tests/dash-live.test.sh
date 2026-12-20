@@ -13,6 +13,7 @@ _live_boot() {
   trap _live_down EXIT
   mkdir -p "$T"/{bin,alpha,state,home,inbox,xdg/cel}
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" XDG_STATE_HOME="$T/xdg"
+  export CEL_REX_STATE="$T/rex" CEL_SAMPLES_FILE="$T/state/samples.jsonl"
   export CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$CEL_ROOT/bin/cel" PRS_FILE="$T/state/prs.json"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
   printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/alpha/workspace.yaml"
@@ -81,9 +82,31 @@ test_live_agent_state_change_reaches_home() {
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   local start; start=$(date +%s%3N)
   printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  # Herdr has no per-agent receipt. The steward's pane sample signals the change.
+  printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   _live_wait '"url":"/api/v2/home?ws=alpha"'
   curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
   [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+}
+
+test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
+  _live_boot
+  mkdir -p "$CEL_REX_STATE"
+  local start before
+  start=$(source "$CEL_ROOT/lib/rex.sh"; _rex_pid_start "$$")
+  jq -n --argjson pid "$$" --arg ps "$start" --arg cwd "$T/alpha" \
+    '{name:"widget-orch",agent:"pi",agent_status:"idle",cwd:$cwd,workspace:$cwd,role:"orchestrator",backend:"rex",rex_session:"session:widget",rex_block:"block:1",pane_id:"rex/session:widget/block:1",pid:$pid,pid_start:$ps}' > "$CEL_REX_STATE/widget.json"
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="idle")'
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  before=$(grep -c 'agent list' "$CEL_SPAWN_LOG")
+  sleep 5
+  assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$before"
+  jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next"
+  mv "$T/next" "$CEL_REX_STATE/widget.json"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
+  assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$((before+1))"
 }
 
 test_live_landed_pr_invalidates_home_before_its_ttl() {
