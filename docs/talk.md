@@ -624,10 +624,10 @@ A test talk sends nothing.
 
 ## Who started a talk
 
-Only a talk the owner starts on the dashboard reaches the lead. The server
+A talk the owner starts on the dashboard or through the [Focus Flow daemon](#focus-flow-web-android-and-mac) reaches the lead. The server
 decides this once, when it grants the talk, from the grant request itself,
-never from anything the page or the model says later. A talk counts as the
-owner's only when all of these hold:
+never from anything the page or the model says later. On the dashboard's
+`/api/talk/grant` route a talk counts as the owner's only when all of these hold:
 
 - the request carries the page's control token (the CSRF check every
   dashboard write passes);
@@ -660,6 +660,71 @@ control token from `/api/session`, send any header and user agent, and put
 the automation flags hidden. The dashboard is a single-user control surface,
 and same-user processes are trusted the same way everywhere else on the box
 (see the control-surface note in [what-lives-where.md](what-lives-where.md)).
+
+## Focus Flow: web, Android and Mac
+
+**Contract for focus-flow-orch.** The three apps use the same split. The
+owner presses Start in Focus Flow. Its tunnel daemon authenticates the owner,
+checks that he can use the chosen workspace and product, and makes the HTTP
+calls below. The app itself opens the voice socket. No browser headers, cookies,
+DOM or WebView are needed. Do not put daemon credentials in any app.
+
+This route is **off by default**. Enabling it trusts the daemon to speak for
+the owner, including sending transcripts and confirmations to the lead's usual
+tools. Only the owner should enable it. Use a dedicated random 32-byte secret
+encoded as 64 lowercase hex characters, not the A2A token or a provider key.
+Keep that string in the daemon's secret store. Set `CEL_TALK_FOCUS_SHA256` in
+the dashboard service to the lowercase SHA-256 hex digest of that **string**
+(no newline) and restart the dashboard. Unset it and restart to revoke access.
+Use a private encrypted tunnel or HTTPS to the trusted dashboard, never a
+public dashboard. Expose only these actions to the signed-in owner, never a
+proxy to arbitrary dashboard routes. Bind follow-up calls to that owner's
+session. Do not log tokens, voice socket URLs or transcripts.
+
+The daemon gets `csrfToken` from `GET /api/session`. For each action below,
+POST JSON to `/api/talk/focus/<action>` with `Content-Type: application/json`,
+`X-Cel-CSRF: <csrfToken>` and `Authorization: Bearer <secret>`. Send no Origin.
+Refresh the control token after a dashboard restart. The bearer is required on
+every call. These actions accept only sessions granted through this route.
+
+1. **grant** `{"ws":"alpha","product":"widget"}`. Only a lead and Gemini
+   Live are supported here. The reply includes `session`, `expires_at`,
+   `minutes`, `budget` and `connect: {url, token, model, calls}`. Give the app
+   the session, deadline and connection details. The single-use voice token
+   must be used within a minute; the provider key stays on the box. The grant
+   reserves against the dashboard's same monthly cap (USD 20 by default).
+   `402` means stop for budget, `403` means authentication failed, `404`
+   means unknown product or talk, `409` can mean no lead, and `410` means
+   ended. Show the returned `line` on errors. Do not retry a grant blindly.
+2. Open `connect.url` with `?access_token=` plus the URL-encoded token. Send
+   `{"setup":{"model":"models/<connect.model>"}}` and wait for `setupComplete`.
+   Send mono PCM16 little-endian microphone audio as
+   `{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":"<base64>"}}}`.
+   Decode text or binary JSON. Play `serverContent.modelTurn.parts[].inlineData`
+   at its indicated rate (default 24 kHz); clear playback on `interrupted`.
+   Keep `serverContent.inputTranscription.text` as `owner` lines and
+   `outputTranscription.text` as `model` lines in order.
+3. **tool** sends `{session, calls, transcript, heard}`. Forward the voice's
+   `toolCall.functionCalls` unchanged as `calls`, the last eight lines as
+   `transcript` and the total line count as `heard`. A line is
+   `{"who":"owner","text":"Can we drop passwords?"}` or its `model` counterpart.
+   Return `responses` to the socket as `toolResponse.functionResponses`;
+   for `connect.calls: "async"` batch until turn completion as in
+   `tools/dash/app/src/voice.ts`. Show `drafts` from the reply. Tools, not
+   client-supplied draft lists, record the drafts.
+4. **alive** every 30 seconds with `{session, transcript}` (the full transcript).
+   On a drop, **resume** with `{session, handle}` using the latest resumable
+   `sessionResumptionUpdate.newHandle`. Open the returned `connect` as above;
+   the deadline and reservation do not change.
+5. Close the socket and **end** with `{session, transcript}`. An End retry is
+   safe. Celestial sends the transcript and drafts to the product's lead once;
+   the app must not also send an A2A message. A lost app leaves the server's
+   normal sweep to finish the talk. For tests, grant with `"test":true`:
+   no lead mail, but real provider use still costs money. `CEL_TALK_TEST=1`
+   also wins over peer authentication.
+
+`tests/dash-talk-focus.test.sh` runs a non-browser client against a local
+voice stand-in, with no paid calls.
 
 ## The key
 

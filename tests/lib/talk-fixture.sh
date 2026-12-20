@@ -119,6 +119,7 @@ EOS
     chmod +x "$T/bin/talk-cel"
     export CEL_DASH_CEL="$T/bin/talk-cel"
   fi
+  [ -z "${TK_FOCUS_SHA256:-}" ] || export CEL_TALK_FOCUS_SHA256="$TK_FOCUS_SHA256"
   _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH" || return 1
   unset GEMINI_API_KEY DASHSCOPE_API_KEY CEL_TALK_GEMINI_BASE CEL_TALK_QWEN_BASE CEL_DASH_CEL
   PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"

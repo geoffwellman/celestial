@@ -60,7 +60,7 @@
 // this process can run between them either; nothing awaits under a lock.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { checksOf } from './forge.mjs';
 import { markTalkLive } from './livetalk.mjs';
 import { store } from './store.mjs';
@@ -1550,8 +1550,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const systemOf = (s) => [RECIPIENTS[toOf(s)].system(s.ws, s.product, s.startRun === true), ...(typeof s.recap === 'string' ? [s.recap] : [])].join('\n\n');
 
   // WHO STARTED A TALK, decided by the server at grant time and never by
-  // anything the model or the page says later. The owner's talk is a
-  // browser's request from the dashboard page: the control token (CSRF,
+  // anything the model or the page says later. Outside the opt-in Focus
+  // Flow daemon route, the owner's talk is a browser's request from the
+  // dashboard page: the control token (CSRF,
   // checked before this runs), the Sec-Fetch-* headers a browser sets on its
   // own fetch, a browser that is not headless, and the page's own word, sent
   // with the grant, that navigator.webdriver is false and that the page had
@@ -1563,8 +1564,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // same user can still forge all of it (it can read the token, set any
   // header and send any hint): this keeps honest automation out of the
   // lead's inbox, it does not stop a hostile one (docs/talk.md).
-  const whoStarted = (req, b) => {
+  const whoStarted = (req, b, focus) => {
     if (b.test === true || process.env.CEL_TALK_TEST === '1') return 'test';
+    // Only the authenticated daemon route can attest to the owner outside a browser.
+    if (focus) return 'owner';
     if (b.webdriver !== false || b.activated !== true) return 'test';
     const h = req.headers || {};
     const ua = String(h['user-agent'] || '');
@@ -1734,7 +1737,23 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url || '/', 'http://localhost');
     if (!url.pathname.startsWith('/api/talk/')) return false;
-    const name = url.pathname.slice('/api/talk/'.length);
+    const focus = url.pathname.startsWith('/api/talk/focus/');
+    const name = url.pathname.slice((focus ? '/api/talk/focus/' : '/api/talk/').length);
+    if (focus) {
+      // Opt-in daemon credential, in addition to the server's Host and CSRF checks.
+      // Never trust browser hints or a body field to select this authority.
+      const digest = process.env.CEL_TALK_FOCUS_SHA256 || '';
+      const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '')?.[1];
+      if (req.headers.origin || !token || !/^[0-9a-f]{64}$/.test(digest) ||
+          !timingSafeEqual(createHash('sha256').update(token).digest(), Buffer.from(digest, 'hex'))) {
+        refuse(res, 403, 'A Focus Flow peer is required.'); return true;
+      }
+      if (req.method !== 'POST' || !['grant', 'alive', 'tool', 'resume', 'end'].includes(name)) {
+        refuse(res, 404, 'No such Focus Flow action.'); return true;
+      }
+    }
+    // An id alone cannot move a talk between the dashboard and the daemon.
+    const visible = (s) => s && focus === (s.source === 'focus-flow');
     const body = async (max) => { try { return (await readBody(req, max)) || {}; } catch { return null; } };
     if (req.method === 'GET' && name === 'status') {
       await sweep();
@@ -1764,6 +1783,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     if (name === 'grant') {
       const b = await body(2000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
+      if (focus) {
+        if (typeof b !== 'object' || Array.isArray(b) || (b.to !== undefined && b.to !== 'lead') ||
+            (b.provider !== undefined && b.provider !== 'gemini')) {
+          refuse(res, 400, 'Focus Flow talks use Gemini and a product lead.'); return true;
+        }
+        b.provider = 'gemini';
+      }
       // the voice for THIS talk: one the server has, else the box's own
       if (b.provider !== undefined && b.provider !== null) {
         if (typeof b.provider !== 'string' || !Object.hasOwn(providers, b.provider)) { refuse(res, 400, `There is no voice ${String(JSON.stringify(b.provider)).slice(0, 60)}.`); return true; }
@@ -1785,7 +1811,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       // start_run is given, for good in this talk, when its agent's talk may
       // have it and the product's saved pipeline is the owner's to start
       const startRun = r.runs && await pipelines.owners(found.w.name, found.p.name);
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [], startRun };
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b, focus), ...(focus ? { source: 'focus-flow' } : {}), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [], startRun };
       // the talk is counted BEFORE the provider is asked, under the ledger's
       // lock, and refunded if no session comes of it
       const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: c.minutes });
@@ -1820,7 +1846,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const handle = typeof b.handle === 'string' ? b.handle : '';
       if (!handle || handle.length > 4096) { refuse(res, 400, 'A talk is picked up with the handle its voice session gave.'); return true; }
       const claim = update(b.session, (x) => {
-        if (!x) return { code: 404, line: 'No such talk.' };
+        if (!visible(x)) return { code: 404, line: 'No such talk.' };
         if (x.ended || now() >= Date.parse(x.expires)) return { code: 410, line: 'This talk has ended.' };
         const sp = providers[x.provider];
         if (!sp.resume) return { code: 409, line: `${sp.label} cannot pick a dropped talk up again.` };
@@ -1854,7 +1880,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const b = await body(32000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const s = load(b.session);
-      if (!s) { refuse(res, 404, 'No such talk.'); return true; }
+      if (!visible(s)) { refuse(res, 404, 'No such talk.'); return true; }
       if (s.ended || expired(s)) { refuse(res, 410, 'This talk has ended.'); return true; }
       const calls = Array.isArray(b.calls) ? b.calls.slice(0, 20) : [];
       const lines = (Array.isArray(b.transcript) ? b.transcript : []).slice(-TAIL_LINES)
@@ -1880,7 +1906,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const lines = linesOf(b.transcript);
       const ok = update(b.session, (x) => {
-        if (!x) return null;
+        if (!visible(x)) return null;
         if (x.ended || expired(x)) return false;
         x.seen = iso(now());
         x.transcript = lines;
@@ -1898,12 +1924,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const close = b.close && typeof b.close === 'object' ? { code: Number(b.close.code) || null, reason: String(b.close.reason || '').slice(0, 300) } : null;
       // said in the words of the voice the talk was granted with, not the box's default
       const was = load(b.session);
-      const line = close ? ((was && providers[was.provider]) || p).explainClose(close.code, close.reason) : null;
+      if (!visible(was)) { refuse(res, 404, 'No such talk.'); return true; }
+      const line = close ? (providers[was.provider] || p).explainClose(close.code, close.reason) : null;
       const sent = linesOf(b.transcript);
       // ended and saved under the talk's lock BEFORE the handoff: a second
       // End finds it ended and hands nothing over
       const first = update(b.session, (x) => {
-        if (!x) return null;
+        if (!visible(x)) return null;
         if (x.ended) return { s: x, again: true };
         const lines = sent.length ? sent : x.transcript || [];
         x.ended = iso(now());
@@ -1921,7 +1948,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       });
       if (!first) { refuse(res, 404, 'No such talk.'); return true; }
       const s = !first.again && first.s.handoff === 'pending' ? await handOver(first.s, first.lines) : first.s;
-      json(res, 200, { ...(await view(s)), line });
+      json(res, 200, focus ? { session: s.id, ended: s.ended, line } : { ...(await view(s)), line });
       return true;
     }
     if (name === 'check') {
