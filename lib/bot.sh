@@ -21,7 +21,7 @@ cmd_bot() {
       command -v node >/dev/null 2>&1 || die "cel bot: node is not installed"
       command -v yq >/dev/null 2>&1 || die "cel bot: yq is not installed"
       exec node "$CEL_ROOT/tools/bots/cli.mjs" "$@" ;;
-    enable|disable|run|add)
+    enable|disable|run|add|tick|event)
       # THE OWNER'S ALONE: an agent - this process, or a launch above it, carries a role mark
       # (cel_agent_marked) - is refused before anything is read or written.
       local mark; mark="$(cel_agent_marked)" || mark=""
@@ -29,7 +29,7 @@ cmd_bot() {
       command -v node >/dev/null 2>&1 || die "cel bot: node is not installed"
       command -v yq >/dev/null 2>&1 || die "cel bot: yq is not installed"
       exec node "$CEL_ROOT/tools/bots/cli.mjs" "$@" ;;
-    tick|event|guard)
+    guard)
       command -v node >/dev/null 2>&1 || die "cel bot: node is not installed"
       command -v yq >/dev/null 2>&1 || die "cel bot: yq is not installed"
       exec node "$CEL_ROOT/tools/bots/cli.mjs" "$@" ;;

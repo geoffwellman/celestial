@@ -63,7 +63,15 @@ export const dueNow = ({ bot, state, events = [], now }) => {
     const end = lastEnd(state);
     return end == null || now >= end + r.every_minutes * MIN ? { trigger: 'heartbeat' } : null;
   }
-  const mine = events.filter((e) => r.on.includes(e.event));
+  const { scope, watches } = bot;
+  const watchesName = (names, name) => names?.includes('all') || names?.includes(name);
+  const mine = events.filter(e => {
+    if (!r.on.includes(e.event)) return false;
+    if (scope.kind !== 'box' && scope.workspace !== e.workspace) return false;
+    if (scope.kind === 'product' && scope.product !== e.product) return false;
+    if (!e.repo && !e.product) return !e.event.startsWith('pr_');
+    return (e.repo && watchesName(watches.repos, e.repo)) || (e.product && watchesName(watches.products, e.product));
+  });
   return mine.length ? { trigger: `event:${[...new Set(mine.map((e) => e.event))].join(',')}`, events: mine } : null;
 };
 

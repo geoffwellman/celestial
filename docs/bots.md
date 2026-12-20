@@ -5,13 +5,9 @@ watches repos, products or an app's address, and does small, capped work for
 the owner. (A pipeline's [recurring jobs](pipelines.md#recurring-jobs) stay as
 they are: per product, inside its pipeline file.)
 
-**Status.** Built: the config check, the permission guard, a round of a bot
-(caps, memory, stop, change-only reporting), the schedule, heartbeat and event
-timing, one pass over the bots (`cel bot tick`), the owner's verbs, the
-housekeeper's check and the templates. Not built yet: the box's session launcher
-(`CEL_BOT_SESSION_CMD`), the housekeeper's live readers, the steward calling
-`cel bot tick` and `cel bot event`, and the Bots screen on the dashboard. Until
-those are in, no template is on.
+**Status.** All templates ship off. The owner enables individual declarations;
+installation and the steward never enable one. Set `scope.workspace` to the
+actual workspace to bill before enabling a copied template.
 
 ## Declaring a bot
 
@@ -40,7 +36,9 @@ Any bot can also be run once by hand, whatever its way of running.
 
 ## What a bot may do
 
-Enforced by `tools/bots/guard.mjs`, which is all a session is handed:
+The session requests actions from a broker that checks `tools/bots/guard.mjs`.
+`cel bot guard <id>` checks a JSON action for diagnosis only. It never performs
+an action and cannot grant write access without the broker's product lookup.
 
 - `read`: read the repos it watches; write its own report page or one card.
 - `propose`: also add **proposed** backlog items, to its own product, through the lead's route.
@@ -73,24 +71,24 @@ commit for more than 14 days, main CI red, and owner cards older than 2 days.
 ## Running
 
 `cel bot tick` is one pass: for each bot that is on and not stopped, is a round
-due? It runs the ones that are, one at a time, and two passes never overlap. The
-box's steward is to call it every minute.
+due? It runs the ones that are, one at a time, and two passes never overlap.
+Manual runs and the steward share a lock per bot, released even on exit.
 
 - **Scheduled**: at the minute its cron names, in the box's local time. A minute
   missed while the box was down is run once, up to a day late. A bot just turned on
   does not run for a minute long past.
 - **Heartbeat**: `every_minutes` after the last round *ended*, never while one runs.
 - **Triggered**: once for the events it waits for that have come since it last looked.
-  Events are noted with `cel bot event <name> [--repo r] [--pr n]` (names as in `on:`);
-  each bot sees each event once.
+  For example, `cel bot event pr_updated --workspace alpha --repo widget --pr 4 --product bundle`.
+  PR events require a workspace, repo and number. Product bots match only events
+  naming their product. Each bot sees its own batch of matching events.
 
-A session is started by the command in `CEL_BOT_SESSION_CMD`, fresh each round. It gets
-`$CEL_BOT_SPEC` (the round's spec as a JSON file), `$CEL_BOT_POOL` (the workspace
-account pool it bills), `$CEL_BOT_MEMORY` (its memory file) and `$CEL_BOT_SPENT_FILE` (it
-appends what it has spent, in USD, a number a line). It reaches past its own folder only
-through `cel bot guard <id>` (an action as JSON on stdin; exit 1 and the reason when
-refused). It prints `{"report": "...", "findings": [{"id", "text"}]}` last. Past its
-per-run cap it is stopped (SIGTERM, then SIGKILL after 10 seconds).
+The round reserves the lower of the per-run cap and remaining daily budget
+before starting a fresh session, then accounts for the gateway's measured
+spend even if reporting fails. A crash or an unreadable final meter leaves
+the reservation charged rather than making that money available twice. A
+missing gateway adapter fails the round; there is no shell-command fallback.
+See the [round and broker contract](bots-contract.md) for the integration.
 
 Results go where the bot declares: a report page in its folder
 (`~/.local/state/cel/bots/<id>/reports/`, or `$CEL_BOTS_STATE_DIR`), proposed items mailed

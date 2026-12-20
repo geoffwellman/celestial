@@ -3,7 +3,7 @@
 // session is handed. Stand-in names throughout.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { validateBot } from '../tools/bots/config.mjs';
 import { openStore } from '../tools/bots/store.mjs';
 import { cronMatches, cronLatest, cronNext, dueNow } from '../tools/bots/schedule.mjs';
 import { emit } from '../tools/bots/events.mjs';
+import { runBot } from '../tools/bots/run.mjs';
 import { tick } from '../tools/bots/tick.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,7 +20,7 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'botsrun-'));
 const MIN = 60000;
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime();
 const base = {
-  id: 'widget-watch', about: 'a stand-in', enabled: true, scope: { kind: 'box' }, watches: { repos: ['all'] },
+  id: 'widget-watch', about: 'a stand-in', enabled: true, scope: { kind: 'box', workspace: 'alpha' }, watches: { repos: ['all'] },
   run: { mode: 'heartbeat', every_minutes: 30 }, may: 'read', cap: { per_run_usd: 0.1, per_day_usd: 0.3 },
   results: { to: 'report' }, instructions: 'look',
 };
@@ -133,10 +134,71 @@ test('a tick never overlaps another pass', async () => {
 const world = () => {
   const bots = tmp(); const state = tmp();
   const env = { ...process.env, CEL_ROOT: root, CEL_BOTS_DIR: bots, CEL_BOTS_STATE_DIR: state, CEL_ROLE: '', CEL_ROLE_FILE: '' };
-  delete env.CEL_BOT_SESSION_CMD;
   const cel = (args, extra = {}, input) => spawnSync(join(root, 'bin/cel'), ['bot', ...args], { encoding: 'utf8', env: { ...env, ...extra }, input });
   return { bots, state, cel };
 };
+test('a2 only events from the watched repo and workspace reach the session', async () => {
+  const r = rig();
+  const bot = { ...base, scope: { kind: 'workspace', workspace: 'alpha' }, watches: { repos: ['widget'] }, run: { mode: 'triggered', on: ['pr_updated'] } };
+  for (const [workspace, repo] of [['beta', 'widget'], ['alpha', 'other'], ['alpha', 'widget']]) {
+    emit(r.stateDir, { event: 'pr_updated', workspace, repo, pr: '4' });
+  }
+  await r.run([bot], Date.now());
+  assert.deepEqual(r.specs[0].events.map(e => [e.workspace, e.repo, e.pr]), [['alpha', 'widget', '4']]);
+});
+
+test('a1 manual and scheduled rounds share a process-safe lock and reserve spend', async () => {
+  const w = world();
+  const store = openStore(w.state, base.id);
+  writeFileSync(join(w.bots, `${base.id}.yaml`), JSON.stringify(base));
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
+  const active = runBot({ bot: base, store, runtime: { start: async () => ({ id: 's', done }) },
+    gateway: { spent: async () => 0.02 }, sinks: { report: async () => 'page' }, pollMs: 2 });
+  try {
+    assert.equal(store.spentOn(new Date().toISOString().slice(0, 10)), base.cap.per_run_usd);
+    const other = w.cel(['run', base.id]);
+    assert.match(other.stdout, /busy/);
+    assert.equal(store.state().runs.length, 0);
+  } finally { finish({ report: 'something changed' }); }
+  assert.equal((await active).spent, 0.02);
+  assert.equal(store.spentOn(new Date().toISOString().slice(0, 10)), 0.02);
+});
+
+test('a1 a failed meter stops the session and does not restore unknown spend', async () => {
+  const store = openStore(tmp(), base.id);
+  let reason; let finish;
+  const done = new Promise(resolve => { finish = resolve; });
+  const runtime = { start: async () => ({ id: 's', done, stop: async why => { reason = why; finish({}); } }) };
+  const row = await runBot({ bot: base, store, runtime, gateway: { spent: async () => NaN }, pollMs: 1 });
+  assert.equal(reason, 'error'); assert.equal(row.outcome, 'failed');
+  assert.equal(row.spent, base.cap.per_run_usd);
+});
+
+test('a4 report-only changes are delivered, a failed sink still bills and retries', async () => {
+  const store = openStore(tmp(), base.id); let report = 'one'; let fail = true;
+  const runtime = { start: async () => ({ id: 's', done: Promise.resolve({ report }) }) };
+  const args = { bot: base, store, runtime, gateway: { spent: async () => 0.01 }, sleep: async () => {},
+    sinks: { report: async () => { if (fail) throw Error('offline'); return 'page'; } } };
+  assert.equal((await runBot(args)).outcome, 'failed');
+  assert.equal(store.state().runs[0].spent, 0.01);
+  fail = false;
+  assert.equal((await runBot(args)).outcome, 'reported');
+  assert.equal((await runBot(args)).outcome, 'unchanged');
+  report = 'two';
+  assert.equal((await runBot(args)).outcome, 'reported');
+});
+
+test('a5 invalid add writes nothing and inline YAML can be toggled', () => {
+  const w = world();
+  assert.notEqual(w.cel(['add', 'docs', '--id', 'Not-valid']).status, 0);
+  assert.notEqual(w.cel(['add', 'docs', '--id']).status, 0);
+  assert.deepEqual(readdirSync(w.state), []); assert.deepEqual(readdirSync(w.bots), []);
+  const file = join(w.bots, `${base.id}.yaml`); writeFileSync(file, JSON.stringify(base));
+  assert.equal(w.cel(['disable', base.id]).status, 0);
+  assert.equal(JSON.parse(w.cel(['list', '--json']).stdout)[0].enabled, false);
+});
+
 test('a5 add copies a template in, off; refuses one that exists, one that is not valid, and one that is not there', () => {
   const w = world();
   const ok = w.cel(['add', 'housekeeper']);
@@ -177,34 +239,52 @@ test('a5 an agent is refused every owner verb, before anything is read or writte
   const w = world();
   assert.equal(w.cel(['add', 'housekeeper']).status, 0);
   const f = join(w.bots, 'housekeeper.yaml'); const before = readFileSync(f, 'utf8');
-  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs']]) {
+  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs'], ['tick'], ['event', 'release']]) {
     const r = w.cel(verb, { CEL_ROLE: 'solo' });
     assert.equal(r.status, 1, verb.join(' ')); assert.match(r.stdout + r.stderr, /only the owner/, verb.join(' '));
   }
+  const direct = spawnSync(process.execPath, [join(root, 'tools/bots/cli.mjs'), 'disable', 'housekeeper'], {
+    encoding: 'utf8', env: { ...process.env, CEL_ROLE: 'solo', CEL_BOTS_DIR: w.bots, CEL_BOTS_STATE_DIR: w.state },
+  });
+  assert.equal(direct.status, 1); assert.match(direct.stderr, /only the owner/);
   assert.equal(readFileSync(f, 'utf8'), before);
   assert.ok(!existsSync(join(w.bots, 'docs.yaml')));
   assert.equal(openStore(w.state, 'housekeeper').state().stopped, false);
 });
-test('a5 run once now: a session command runs a round, its page and spend are kept, and the owner\'s stop holds', () => {
+test('a5 run once now checks spend and the owner stop before loading a session', () => {
   const w = world();
-  const script = join(tmp(), 'session.sh');
-  writeFileSync(script, '#!/bin/sh\nprintf "0.02\\n" >> "$CEL_BOT_SPENT_FILE"\nprintf \'{"report":"all is well at %s","findings":[{"id":"a","text":"one"}]}\\n\' "$CEL_BOT_POOL"\n'); chmodSync(script, 0o755);
   const file = join(w.bots, 'widget-watch.yaml');
-  writeFileSync(file, JSON.stringify({ ...base, enabled: false, scope: { kind: 'workspace', workspace: 'alpha' } }));
-  const noCmd = w.cel(['run', 'widget-watch']);
-  assert.equal(noCmd.status, 1); assert.match(noCmd.stdout, /no session command/);
-  const r = w.cel(['run', 'widget-watch'], { CEL_BOT_SESSION_CMD: script });
-  assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /reported/);
-  const dir = join(w.state, 'widget-watch', 'reports');
-  assert.match(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'), /all is well at alpha/); // billed to its workspace's pool
-  assert.ok(openStore(w.state, 'widget-watch').spentOn(new Date().toISOString().slice(0, 10)) > 0);
-  openStore(w.state, 'widget-watch').stop(true);
-  const stopped = w.cel(['run', 'widget-watch'], { CEL_BOT_SESSION_CMD: script });
+  writeFileSync(file, JSON.stringify({ ...base, enabled: false }));
+  const store = openStore(w.state, base.id);
+  store.update(s => { s.days[new Date().toISOString().slice(0, 10)] = { spent: base.cap.per_day_usd }; });
+  const r = w.cel(['run', base.id]);
+  assert.equal(r.status, 1); assert.match(r.stdout, /daily-cap/);
+  assert.equal(store.reports().length, 1);
+  store.stop(true);
+  const stopped = w.cel(['run', base.id]);
   assert.equal(stopped.status, 1); assert.match(stopped.stdout, /stopped/);
 });
+test('a2 enabling skips events from the disabled interval and accepts new ones', async () => {
+  const w = world();
+  const bot = { ...base, enabled: false, run: { mode: 'triggered', on: ['pr_merged'] } };
+  writeFileSync(join(w.bots, `${base.id}.yml`), JSON.stringify(bot));
+  const merge = pr => emit(w.state, { workspace: 'alpha', repo: 'widget', event: 'pr_merged', pr });
+  merge('1');
+  assert.equal(w.cel(['enable', base.id]).status, 0);
+  merge('2');
+  const store = openStore(w.state, base.id);
+  assert.equal(store.state().eventsSeen, 1);
+  assert.equal(w.cel(['enable', base.id]).status, 0);
+  assert.equal(store.state().eventsSeen, 1);
+  assert.equal(w.cel(['disable', base.id]).status, 0);
+  merge('3');
+  assert.equal(w.cel(['enable', base.id]).status, 0);
+  assert.equal(store.state().eventsSeen, 3);
+});
+
 test('a2 cel bot event notes an event, and refuses a name that is not one', () => {
   const w = world();
-  assert.equal(w.cel(['event', 'pr_opened', '--repo', 'widget', '--pr', '3']).status, 0);
+  assert.equal(w.cel(['event', 'pr_opened', '--repo', 'widget', '--pr', '3', '--workspace', 'alpha']).status, 0);
   assert.match(readFileSync(join(w.state, 'events.jsonl'), 'utf8'), /"event":"pr_opened","repo":"widget","pr":"3"/);
   assert.equal(w.cel(['event', 'lunch']).status, 1);
 });
@@ -224,7 +304,14 @@ test('a3 the guard a session calls refuses what the bot may not do, with its rea
   assert.equal(ask('proposer', { kind: 'backlog.propose', product: 'bundle', route: 'lead', status: 'proposed' }).status, 0);
   assert.match(ask('proposer', { kind: 'backlog.propose', product: 'bundle', route: 'lead', status: 'ready' }).stderr, /only proposed items/);
   assert.match(ask('proposer', { kind: 'pr.open', repo: 'widget', branch: 'b', base: 'main' }).stderr, /cannot open a PR/);
-  assert.equal(ask('builder', { kind: 'pr.open', repo: 'widget', branch: 'bot/tidy', base: 'main' }).status, 0);
-  assert.match(ask('builder', { kind: 'repo.write', repo: 'widget', branch: 'main', default_branch: 'main' }).stderr, /never to the default branch/);
-  assert.match(ask('builder', { kind: 'pr.merge' }).stderr, /never does this/);
+  // A diagnostic without trusted product resolution must fail closed. The
+  // broker can supply the product's real repos, never a field from the tool.
+  assert.match(ask('builder', { kind: 'pr.open', repo: 'widget', branch: 'bot/tidy', base: 'main', product_repos: ['widget'] }).stderr, /product's repos/);
+  const harness = rig();
+  return harness.run([{ ...base, may: 'pr', scope: { kind: 'product', workspace: 'alpha', product: 'bundle' } }], Date.now()).then(() => {
+    const { guard } = harness.specs[0];
+    assert.equal(guard({ kind: 'pr.open', repo: 'widget', branch: 'bot/tidy', base: 'main' }, ['widget']).allow, true);
+    assert.match(guard({ kind: 'repo.write', repo: 'widget', branch: 'main', default_branch: 'main' }, ['widget']).why, /never to the default branch/);
+    assert.match(ask('builder', { kind: 'pr.merge' }).stderr, /never does this/);
+  });
 });
