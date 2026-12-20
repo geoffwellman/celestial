@@ -701,16 +701,23 @@ test_steward_names_stale_pending_once_and_sweeps_when_cleared() {
   _sg_host || { _sg_down; return 1; }
   local marker="$CEL_REX_STATE/widget-lead.json.pending" note
   "$CEL_REX_BIN" block close -s "$(_sg_field widget-orch .rex_session)" -w "$(_sg_field widget-orch .rex_window)" "$(_sg_field widget-orch .rex_block)" >/dev/null || { _sg_down; return 1; }
-  touch "$marker"
+  printf 'script\n%s\n' "$WS" > "$marker"
   rex_generation_tick >/dev/null 2>&1
   assert_eq "$(rex_sweep_notice_tick)" '' || { _sg_down; return 1; }
   touch -d '61 minutes ago' "$marker"
   note="$(rex_sweep_notice_tick)"
   [[ "$note" == *"remove $marker"*'launch widget-lead again'* ]] || { echo "missing stale launch warning: $note"; _sg_down; return 1; }
   assert_eq "$(rex_sweep_notice_tick)" '' && assert_eq "$(_sg_sessions)" 1 || { _sg_down; return 1; }
+  [[ "$note" == *'holds the sweep and the next launch of widget-lead'*'empty sessions'* ]] || { echo "$note"; _sg_down; return 1; }
   rm "$marker"
   rex_generation_tick >/dev/null 2>&1
   assert_eq "$(_sg_sessions)" 0 || { _sg_down; return 1; }
+  rex_sweep_notice_tick >/dev/null
+  [ ! -e "$marker.warned" ] || { echo 'warned marker survived'; _sg_down; return 1; }
+  printf 'script\n%s\n' "$WS" > "$marker"
+  touch -d '61 minutes ago' "$marker"
+  note="$(rex_sweep_notice_tick)"
+  [[ "$note" == *'holds the sweep and the next launch of widget-lead'* && "$note" != *'empty sessions'* ]] || { echo "$note"; _sg_down; return 1; }
   _sg_down
 }
 

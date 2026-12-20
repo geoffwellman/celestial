@@ -1040,9 +1040,28 @@ _rex_session_close() { # <session>
 _rex_sweep_note() { # <workspace> <product> <session>
   mkdir -p "$(_rex_state)" && printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$(_rex_state)/.sweep-closed"
 }
+# Check for an idle product session without closing it while launches are held.
+_rex_sweep_has_idle() {
+  local products listed rows s insp
+  products="$(rex_product_session_ids)"
+  [ -n "$products" ] || return 1
+  listed="$(_rex_listed_sessions)" || return 1
+  rows="$(_rex_receipt_rows)"
+  while IFS= read -r s; do
+    grep -qxF -- "$s" <<<"$listed" || continue
+    insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
+    jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
+    _rex_session_idle "$s" "$insp" "$rows" && return 0
+  done <<<"$products"
+  return 1
+}
 rex_sweep_notice_tick() {
-  local f taken marker stamp name now
+  local f taken marker stamp name now dir ws i extra=''
+  local -a markers=() stamps=() spaces=()
   f="$(_rex_state)/.sweep-closed"
+  for marker in "${f%/*}"/*.pending.warned; do
+    [ -f "$marker" ] && [ ! -e "${marker%.warned}" ] && rm -f -- "$marker"
+  done
   # Never expire a launch on age alone. Remember the file generation, so a
   # later failed attempt for the same agent can be reported in its own right.
   now="$(date +%s)"
@@ -1051,9 +1070,29 @@ rex_sweep_notice_tick() {
     stamp="$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" || continue
     (( now - ${stamp%%:*} > 3600 )) || continue
     [ "$(cat -- "$marker.warned" 2>/dev/null || :)" != "$stamp" ] || continue
+    # Resolve the whole batch before acknowledging any warning or taking the
+    # closed sessions. Old markers lack line two: never guess among workspaces.
+    dir="$(awk 'NR == 2 {print; exit}' "$marker")" || dir=''
+    if [ -n "$dir" ]; then
+      ws="$(ws_name "$dir")" || ws=''
+    else
+      ws="$(registry_names)" || ws=''
+    fi
+    if [[ -z "$ws" || "$ws" == *$'\n'* || "$ws" == *$'\t'* ]]; then
+      printf 'lookup-failed\t%s\n' "${marker##*/}"
+      return 0
+    fi
+    markers+=("$marker"); stamps+=("$stamp"); spaces+=("$ws")
+  done
+  if (( ${#markers[@]} )) && _rex_sweep_has_idle; then
+    extra=' The sweep found empty sessions.'
+  fi
+  for i in "${!markers[@]}"; do
+    marker="${markers[i]}"; stamp="${stamps[i]}"
+    [ "$(stat -c '%Y:%i:%z' -- "$marker" 2>/dev/null)" = "$stamp" ] || continue
     printf '%s\n' "$stamp" > "$marker.warned" || continue
     name="${marker##*/}"; name="${name%.json.pending}"
-    printf 'pending\tRex has kept empty sessions for over an hour waiting for %s. Check rex ls. If the launch failed, remove %s and launch %s again.\n' "$name" "$marker" "$name"
+    printf 'pending\t%s\t%s\tA Rex launch pending for over an hour holds the sweep and the next launch of %s.%s Check rex ls. If the launch failed, remove %s and launch %s again.\n' "${spaces[i]}" "$name" "$name" "$extra" "$marker" "$name"
   done
   [ -s "$f" ] || return 0
   taken="$f.taken.$$"
@@ -1310,7 +1349,9 @@ _rex_launch() { # name runtime cwd label envprefix args...
       _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
     fi
   } > "$script"
-  printf '%s\n' "$script" > "$file.pending"; chmod 600 "$file.pending"
+  # Pipeline cleanup reads the script on line one. Keep the workspace even
+  # when the script has already unlinked itself and no receipt was published.
+  printf '%s\n%s\n' "$script" "${wsdir:-$cwd}" > "$file.pending"; chmod 600 "$file.pending"
   _rex_agent_scope "$name"
   if [ "$place" = 0 ] && [ -n "$_REX_PT_B" ]; then
     # In place: the new terminal splits beside the old one, in the window (or

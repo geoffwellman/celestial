@@ -385,6 +385,37 @@ test_steward_tick_over_one_product_session_raises_no_duplicate_or_dead_alert() {
   sp_teardown
 }
 
+# A launch can stall before its receipt exists. The marker still names beta.
+_rx_stale() {
+  _rx_box || return 1
+  source "$CEL_ROOT/lib/run.sh"
+  mkdir -p "$(_rex_state)"
+  marker="$(_rex_state)/widget-lead.json.pending"
+  printf 'script\n%s\n' "$SP_FX/beta" > "$marker"
+  touch -d '61 minutes ago' "$marker"
+}
+
+test_steward_stale_launch_mails_second_workspace() {
+  local marker
+  _rx_stale || { sp_teardown; return 1; }
+  _rx rex_sweep_notice || { sp_teardown; return 1; }
+  grep -q 'widget-lead' "$CEL_INBOX_DIR/beta.jsonl" && ! grep -q widget-lead "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null \
+    || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_steward_stale_launch_retries_both_notices_after_lookup_failure() {
+  local marker out
+  _rx_stale || { sp_teardown; return 1; }
+  _rex_sweep_note alpha gadget S1
+  mv "$SP_FX/beta/workspace.yaml" "$SP_FX/saved"
+  out="$(_rx rex_sweep_notice 2>&1)"
+  [[ "$out" == *'workspace'*widget-lead* && -s "$(_rex_state)/.sweep-closed" && ! -e "$marker.warned" ]] || { echo "$out"; sp_teardown; return 1; }
+  mv "$SP_FX/saved" "$SP_FX/beta/workspace.yaml"
+  _rx rex_sweep_notice && grep -q 'widget-lead' "$CEL_INBOX_DIR/beta.jsonl" && grep -q S1 "$CEL_INBOX_DIR/alpha.jsonl" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # THE OWNER IS TOLD ONCE OF EACH EMPTY PRODUCT SESSION A TICK CLOSED, though his Rex app
 # is connected to every session. The sweep closes alpha's empty widget session (a record
 # names it, no window is in it) and keeps gadget's, which holds a terminal no receipt
