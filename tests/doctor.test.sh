@@ -15,6 +15,27 @@ _doctor_setup() {
 }
 _doctor_teardown() { rm -rf "$T"; unset CEL_SERVICES_D CEL_CONFIG_FILE; }
 
+test_doctor_compares_runtime_versions_with_the_manifest() {
+  _doctor_setup
+  local PATH="$T:$PATH" a pin out form fix
+  for a in pi omp claude; do
+    pin="$(agent_get "$a" version)"
+    case "$a" in
+      pi) form='%s'; fix="tools/pi/install.sh install $pin" ;;
+      omp) form='omp v%s'; fix='install_pinned_binary agents omp' ;;
+      claude) form='%s (Claude Code)'; fix="claude install $pin" ;;
+    esac
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" 0.0.1)" > "$T/$a"
+    chmod +x "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    assert_contains "$out" "$a (0.0.1)" && assert_contains "$out" "agents.yaml specifies $pin" && assert_contains "$out" "$fix" || return 1
+    printf '#!/bin/sh\necho "%s"\n' "$(printf "$form" "$pin")" > "$T/$a"
+    out="$(doctor_agent_bin_line "$a" 2>&1)"
+    [[ "$out" == *"$pin"* && "$out" != *'Fix:'* ]] || { echo "$out"; return 1; }
+  done
+  _doctor_teardown
+}
+
 # One line: how many the box declares and how many are actually answering.
 test_doctor_counts_box_services() {
   _doctor_setup

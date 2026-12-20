@@ -1144,6 +1144,25 @@ doctor_agent_bin_line() { # <agent>
     c_err "$a: $vcmd exits non-zero ($(printf '%s\n' "$out" | head -1 | cut -c1-80)). Fix: cel setup --agents $a"
     return 1
   fi
+  # Setup retains working binaries and update can go past the manifest. Report
+  # drift in either direction without treating a working runtime as missing.
+  case "$a" in
+    omp|claude|pi)
+      local pin installed fix
+      pin="$(agent_get "$a" version)"
+      if [[ -n "$pin" && "$out" =~ ([0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)?) ]]; then
+        installed="${BASH_REMATCH[1]}"
+        if [ "$installed" != "$pin" ]; then
+          case "$a" in
+            pi) printf -v fix '%q install %q' "$CEL_ROOT/tools/pi/install.sh" "$pin" ;;
+            claude) printf -v fix 'claude install %q' "$pin" ;;
+            omp) printf -v fix "/bin/bash -c '. \"\$1\" && install_pinned_binary agents omp' _ %q" "$CEL_ROOT/lib/install.sh" ;;
+          esac
+          c_warn "$a ($installed): agents.yaml specifies $pin. Fix: $fix"
+          return 0
+        fi
+      fi ;;
+  esac
   c_ok "$a ($(printf '%s\n' "$out" | head -1 | cut -c1-30))"
 }
 
