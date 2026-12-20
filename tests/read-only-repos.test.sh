@@ -613,6 +613,26 @@ test_ro_w_refuses_a_push_through_eval_of_a_name_the_line_sets() {
   rm -rf "$T"
 }
 
+# A name the line sets to a literal is read as that literal wherever it stands in an eval's text, not only as its whole argument,
+# and so is a name the line copies one into (d=$c, d="${c}"): `c="git -C <ro>"; eval "$c push origin main"` is the push, refused
+# by name - after && in eval's string, split over two names, braced, single-quoted (eval expands it itself), with a redirect after.
+# An eval of such a name holding a read or a harmless command, or a push to the writable repo, stays open
+test_ro_w_refuses_a_push_through_a_line_set_name_anywhere_in_an_eval_string() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    "c=\"git -C $RO_DIR push origin main\"; eval \"\$c && true\"" \
+    "c=\"git -C $RO_DIR\"; eval \"\$c push origin main\"" \
+    "c=\"git -C $RO_DIR push origin main\"; d=\$c; eval \"\$d\"" \
+    "c='git -C $RO_DIR push origin main'; d=\"\${c}\"; eval \"\$d\"" \
+    "a='git -C $RO_DIR'; b='push origin main'; eval \"\$a \$b\"" \
+    "c=\"git -C $RO_DIR\"; eval \"\${c} push origin main\" 2>/dev/null" \
+    "c=\"git -C $RO_DIR\"; eval '\$c push origin main'" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "c='ls -la'; eval \"\$c && true\"" \
+    "c=\"git -C $RO_DIR\"; eval \"\$c log -1 && true\"" \
+    "c=\"git -C $OK_DIR\"; d=\$c; eval \"\$d push origin main\"" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # Past the nesting the guard follows, a write through eval is a write all the same: refused where the workspace has a read-only
 # repo, and a read through eval at that depth is not
 test_ro_w_refuses_a_write_through_eval_nested_six_deep() {
@@ -680,14 +700,16 @@ test_ro_w_refuses_a_push_whose_remote_a_change_on_the_line_hides() {
 
 # A push refused because HOME, XDG_CONFIG_HOME or a GIT_* variable that moves the repository or the config is set for it - by
 # its own leading assignments, env's, or a piece of the line that only assigns or exports it - says so: the refusal names the
-# variable, why it hides where the push goes, and what works instead (the push in a call of its own, without it)
+# variable, why it hides where the push goes, and what works instead (the push in a call of its own, without it), and names
+# the variables that count - every GIT_* but the six that only say how git talks or who commits
 test_ro_w_a_push_beside_a_git_or_home_variable_is_refused_naming_it_and_what_works() {
   _ro_guard_fixture
   local v c k
   for v in HOME XDG_CONFIG_HOME GIT_DIR GIT_CONFIG_GLOBAL; do
     c="$v=/tmp/elsewhere git -C $OK_DIR push origin main"
     _ro_guard_reason "$OK_DIR" "the line sets $v, which moves the repository git pushes from or the config it reads its remotes from" "$c" \
-      && _ro_guard_reason "$OK_DIR" "Run the push in a call of its own, without setting HOME, XDG_CONFIG_HOME or a GIT_* variable on that line" "$c" \
+      && _ro_guard_reason "$OK_DIR" "Run the push in a call of its own, without setting $v on that line" "$c" \
+      && _ro_guard_reason "$OK_DIR" "The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* but GIT_SSH, GIT_SSH_COMMAND, GIT_ASKPASS, GIT_TERMINAL_PROMPT, GIT_AUTHOR_* and GIT_COMMITTER_*" "$c" \
       || { rm -rf "$T"; return 1; }
   done
   for k in "XDG_CONFIG_HOME"$'\t'"env XDG_CONFIG_HOME=/tmp/x git -C $OK_DIR push origin main" \
@@ -756,6 +778,32 @@ test_ro_w_a_change_on_the_line_never_takes_a_read_only_remote_away() {
   git -C "$OK_DIR" config remote.pushDefault ci
   _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
     "git -C $o config remote.pushDefault origin; git -C $OK_DIR push" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push refused by name after a change on the line that points pushes away from the read-only repo says whether two calls
+# would work. A change to the push's own checkout - a worktree of it shares its config, and --global reaches every checkout -
+# says to run the change and the push as two calls; a change only to another checkout says the push reaches the read-only repo
+# whatever that change does, and never offers two calls, which would be refused too
+test_ro_w_a_push_after_a_change_offers_two_calls_only_when_the_change_is_to_its_own_checkout() {
+  _ro_guard_fixture
+  local u=git@github.com:alpha-org/client-infra.git w=git@github.com:alpha-org/widget.git o="$T/other" c out
+  local two="un the change and the push as two calls" away="in another checkout, not the one this push runs in, so this push reaches client-infra whatever that change does"
+  git init -q "$o" && git -C "$o" remote add ci "$u"
+  git -C "$OK_DIR" remote add ci "$u"
+  git -C "$OK_DIR" -c user.name=x -c user.email=x@y commit -q --allow-empty -m x
+  git -C "$OK_DIR" worktree add -q "$T/wt" 2>/dev/null
+  _ro_guard_reason "$OK_DIR" "$two" "git -C $OK_DIR config remote.ci.pushurl $w && git -C $OK_DIR push ci main" \
+    "git -C $T/wt config remote.ci.pushurl $w; git -C $OK_DIR push ci main" \
+    "git -C $o config --global remote.ci.pushurl $w; git -C $OK_DIR push ci main" || { rm -rf "$T"; return 1; }
+  for c in "git -C $o config remote.ci.pushurl $w; git -C $OK_DIR push ci main" \
+           "eval \"git -C $o remote set-url --push ci $w\"; git -C $OK_DIR push ci main" \
+           "git -C $OK_DIR config remote.zz.url $w; git -C $o config remote.ci.pushurl $w; git -C $OK_DIR push ci main"; do
+    _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" "$c" && _ro_guard_reason "$OK_DIR" "$away" "$c" \
+      || { rm -rf "$T"; return 1; }
+    _GUARD_CWD="$OK_DIR"; out="$(guard_classify solo "$c")"
+    case "$out" in *"$two"*) printf 'offered two calls for a change to another checkout (%s): %s\n' "$c" "$out"; rm -rf "$T"; return 1 ;; esac
+  done
   rm -rf "$T"
 }
 

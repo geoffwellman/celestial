@@ -494,33 +494,127 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
   s="${s//\$\{[[:space:]|]/$'\n'}"
   printf '%s' "${s//[;&|()\`]/$'\n'}"
 }
-# EVAL OF A NAME THE LINE SETS: `c="git push ..."; eval "$c"` runs the text the line gave c, in plain sight, so the reader is
-# handed that text in eval's place, quoted - eval's string is code to it. eval's whole argument must be the name ($c, "$c",
-# ${c} or "${c}"), and every literal the line gives the name counts, a line each. A value with a quote or a backslash in it, or
-# one the line works out, stays as written: a string built at run time is the guard's limit.
+# EVAL OF A NAME THE LINE SETS: `c="git push ..."; eval "$c && true"` runs the text the line gave c, in plain sight, so the reader
+# is handed eval's text with each $c and ${c} in it - wherever it stands, quoted or not, and in single quotes too (eval expands
+# that itself) - given that literal, in eval's place, quoted: eval's string is code to it. Every literal the line gives a name
+# counts, a text each (64 at most), and a name the line copies one into, whole or in part (`d=$c`, `d="${c} x"`), has the
+# copies' literals: one hop. A value the line works out at run time, or one that would need a quote the text holds, stays as
+# written, and so does an eval whose arguments hold a backquote or a backslash outside double quotes: a string built at run time
+# is the guard's limit.
 _guard_eval_vars() { # <command> -> _GEV: it, with each eval of a name the line sets to a literal given that literal
-  local s="$1" rest out n v re nl=$'\n' sq="'"
-  local -A val=()
+  # in bytes: the scan's offset (_GEAN) is awk's, in the C locale, and so is every slice here
+  local s="$1" rest out n v t re us=$'\x1f' sq="'" LC_ALL=C
+  local -A val=() lit=()
   _GEV="$s"
-  re='(^|[[:space:];&|(])([A-Za-z_][A-Za-z0-9_]*)=("([^"\\]*)"|'"$sq"'([^'"$sq"']*)'"$sq"'|([^][:space:];&|()<>"'"$sq"'\\`$[]+))'
+  # the literals: "...", '...', a plain word, or a name's value whole ($c, ${c}) - a copy
+  re='(^|[[:space:];&|(])([A-Za-z_][A-Za-z0-9_]*)=("([^"\\]*)"|'"$sq"'([^'"$sq"']*)'"$sq"'|([^][:space:];&|()<>"'"$sq"'\\`$[]+)|(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})($|[[:space:];&|)]))'
   rest="$s"
   while [[ "$rest" =~ $re ]]; do
-    n="${BASH_REMATCH[2]}"; v="${BASH_REMATCH[4]}${BASH_REMATCH[5]}${BASH_REMATCH[6]}"
-    rest="${rest#*"${BASH_REMATCH[0]}"}"
-    val[$n]="${val[$n]+${val[$n]}$nl}$v"
+    n="${BASH_REMATCH[2]}"; v="${BASH_REMATCH[4]}${BASH_REMATCH[5]}${BASH_REMATCH[6]}${BASH_REMATCH[7]}"
+    rest="${BASH_REMATCH[8]}${rest#*"${BASH_REMATCH[0]}"}"
+    lit[$n]="${lit[$n]+${lit[$n]}$us}$v"
   done
-  for n in "${!val[@]}"; do
-    v="${val[$n]}"
-    [[ "$v" != *"$sq"* ]] || continue
-    re='(^|[[:space:];&|(`])eval[[:space:]]+(--[[:space:]]+)?("\$'"$n"'"|"\$\{'"$n"'\}"|\$'"$n"'|\$\{'"$n"'\})([[:space:]]*($|[;&|)'"$nl"']))'
-    rest="$s"; out=""
-    while [[ "$rest" =~ $re ]]; do
-      out+="${rest%%"${BASH_REMATCH[0]}"*}${BASH_REMATCH[1]}eval ${BASH_REMATCH[2]}$sq$v$sq${BASH_REMATCH[4]}"
-      rest="${rest#*"${BASH_REMATCH[0]}"}"
+  [ "${#lit[@]}" -gt 0 ] || return 0
+  # one hop: a value naming another name the line sets has that name's literals put in
+  for n in "${!lit[@]}"; do
+    out=""; rest="${lit[$n]}$us"
+    while [ -n "$rest" ]; do
+      v="${rest%%"$us"*}"; rest="${rest#*"$us"}"
+      if [[ "$v" == *'$'* ]] && _guard_eval_expand "$v" lit; then v="${_GEX//$'\n'/$us}"; fi
+      out+="${out:+$us}$v"
     done
-    s="$out$rest"
+    val[$n]="$out"
   done
-  _GEV="$s"
+  re='(^|[[:space:];&|(`])eval[[:space:]]+(--[[:space:]]+)?'
+  rest="$s"; out=""
+  while [[ "$rest" =~ $re ]]; do
+    out+="${rest%%"${BASH_REMATCH[0]}"*}${BASH_REMATCH[0]}"; rest="${rest#*"${BASH_REMATCH[0]}"}"
+    _guard_eval_args "$rest" || continue
+    _guard_eval_expand "$_GEA" val || continue
+    t="$_GEX"
+    case "$t" in
+      *[\"\$\`\\]*) [[ "$t" != *"$sq"* ]] || continue; t="$sq$t$sq" ;;
+      *) t="\"$t\"" ;;
+    esac
+    out+="$t"; rest="${rest:_GEAN}"; [ -z "$rest" ] || out+=" "
+  done
+  _GEV="$out$rest"
+}
+# The text eval runs: its arguments up to the end of their command (an unquoted ;, &, |, ), newline or #, or a redirect),
+# with quotes taken off as bash takes them and joined by a space; a $(...) or ${...} is kept as written. _GEAN is how many
+# bytes of <text> those arguments take. 1 when they hold what the guard does not follow: a backquote, a backslash outside
+# double quotes, an unquoted ( or {, or a quote or a $( left open. One awk pass, so a long string costs its length.
+read -r -d '' _GUARD_EVAL_ARGS_AWK <<'AWK' || :
+{ s = NR > 1 ? s "\n" $0 : $0 }
+END {
+  n = length(s); q = ""; w = ""; out = ""; na = 0; inw = 0; ws = 1; dig = 1
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q == "\047") { if (c == "\047") q = ""; else w = w c; continue }
+    y = substr(s, i + 1, 1)
+    if (c == "$" && (y == "(" || y == "{")) {
+      x = y == "{" ? "}" : ")"; d = 0
+      for (j = i + 1; j <= n; j++) { z = substr(s, j, 1); if (z == y) d++; else if (z == x && --d <= 0) break }
+      if (j > n) exit 1
+      w = w substr(s, i, j - i + 1); i = j; inw = 1; dig = 0; continue
+    }
+    if (q == "\"") {
+      if (c == "\"") q = ""
+      else if (c == "`") exit 1
+      else if (c == "\\") { if (y == "$" || y == "`" || y == "\"" || y == "\\") { w = w y; i++ } else if (y == "\n") i++; else w = w c }
+      else w = w c
+      continue
+    }
+    if (c == " " || c == "\t") { if (inw) { out = out (na++ ? " " : "") w; w = ""; inw = 0 }; continue }
+    if (c == ";" || c == "&" || c == "|" || c == ")" || c == "\n") break
+    if (c == "<" || c == ">") { if (inw && dig) { i = ws; w = ""; inw = 0 }; break }
+    if (c == "#" && !inw) break
+    if (c == "\047" || c == "\"") { q = c; dig = 0 }
+    else if (c == "`" || c == "\\" || c == "(" || c == "{") exit 1
+    else { if (!inw) dig = 1; if (c !~ /[0-9]/) dig = 0; w = w c }
+    if (!inw) ws = i
+    inw = 1
+  }
+  if (q != "") exit 1
+  if (inw) out = out (na ? " " : "") w
+  printf "%d\037%s", i - 1, out
+}
+AWK
+_guard_eval_args() { # <the text after eval> -> _GEA, _GEAN
+  local r
+  r="$(printf '%s' "$1" | LC_ALL=C awk "$_GUARD_EVAL_ARGS_AWK" 2>/dev/null)" || return 1
+  _GEAN="${r%%$'\x1f'*}"; _GEA="${r#*$'\x1f'}"
+}
+# <text> with each $name and ${name} the line gives literals put in, a text for each of them (the texts multiply): _GEX, one a
+# line. The literals go in as they are, with no name in them put in again. 1 when no name was put in, or over 64 texts.
+_guard_eval_expand() { # <text> <the name of an associative array: name -> its literals, \x1f between>
+  local -n _gex_val="$2"
+  local re='^(\{([A-Za-z_][A-Za-z0-9_]*)\}|[A-Za-z_][A-Za-z0-9_]*)' p m n v vs us=$'\x1f' hit=0 i k
+  local -a parts res nx
+  # the text split once at each $: every piece after the first starts where a $ stood
+  IFS='$' read -r -d '' -a parts <<< "$1" || :
+  parts[-1]="${parts[-1]%$'\n'}"
+  res=("${parts[0]}")
+  for ((k = 1; k < ${#parts[@]}; k++)); do
+    p="${parts[k]}"; m=""; n=""
+    if [[ "${p:0:256}" =~ $re ]]; then m="${BASH_REMATCH[0]}"; n="${BASH_REMATCH[2]:-$m}"; fi
+    if [ -n "$n" ] && [ -n "${_gex_val[$n]+x}" ]; then
+      p="${p:${#m}}"; nx=()
+      for i in "${!res[@]}"; do
+        vs="${_gex_val[$n]}$us"
+        while [ -n "$vs" ]; do
+          v="${vs%%"$us"*}"; vs="${vs#*"$us"}"
+          nx+=("${res[i]}$v$p")
+          [ "${#nx[@]}" -le 64 ] || return 1
+        done
+      done
+      res=("${nx[@]}"); hit=1
+    else
+      for i in "${!res[@]}"; do res[i]+="\$$p"; done
+    fi
+  done
+  [ "$hit" = 1 ] || return 1
+  printf -v _GEX '%s\n' "${res[@]}"; _GEX="${_GEX%$'\n'}"
 }
 
 # A CEL MESSAGE IS DATA, NOT A COMMAND. The text of `cel inbox send <to>
@@ -2090,12 +2184,14 @@ _guard_retire_write() {
 # directory that cannot be told is refused too: the guard cannot rule it out. Every agent role is refused.
 _GUARD_READ_ONLY_DENY='deny %s is read_only in workspace.yaml - this workspace only reads it, so no agent writes to it (no push, PR, comment, review, merge, close, release or forge API write)'
 # Why a push's repo cannot be told, and what works instead (the reason rides in the unknown mark, ?<reason>, _guard_ro_scan_now)
-_GUARD_RO_ENV_WHY='the guard cannot tell which repo this push goes to: the line sets %s, which moves the repository git pushes from or the config it reads its remotes from, so the push could go anywhere, and this workspace has a repo it only reads - nothing ran. Run the push in a call of its own, without setting HOME, XDG_CONFIG_HOME or a GIT_* variable on that line'
+_GUARD_RO_ENV_WHY='the guard cannot tell which repo this push goes to: the line sets %s, which moves the repository git pushes from or the config it reads its remotes from, so the push could go anywhere, and this workspace has a repo it only reads - nothing ran. Run the push in a call of its own, without setting %s on that line. The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* but GIT_SSH, GIT_SSH_COMMAND, GIT_ASKPASS, GIT_TERMINAL_PROMPT, GIT_AUTHOR_* and GIT_COMMITTER_*, which only say how git talks or who commits'
 _GUARD_RO_ROUTE_WHY='the guard cannot tell which repo this push goes to: a command before it on the line %s, a change to where the push goes that the guard does not follow, and this workspace has a repo it only reads - nothing ran. Run the change and the push as two calls: the guard then reads the remote as git will'
 # A push refused by name on a line that also changes where pushes go: a change the guard follows only adds to where the push may
-# go (it cannot tell which checkout the change is to, or whether it runs), so the checkout's own url still counts; one it does not
-# follow leaves only the checkout's url
-_GUARD_RO_REPOINT_NOTE='; a command before it on the line changes where pushes go, and the guard judges the push by its checkout'"'"'s config as it is as well as with that change, since it cannot tell which checkout the change is to or whether it runs - if the change points the push away from %s, run the change and the push as two calls'
+# go (it cannot tell whether the change runs), so the checkout's own url still counts; one it does not follow leaves only the
+# checkout's url. Two calls work only for a change to the push's own checkout (its config): one that points pushes away only in
+# another checkout leaves this push where it was
+_GUARD_RO_REPOINT_NOTE='; a command before it on the line changes where pushes go, and the guard judges the push by its checkout'"'"'s config as it is as well as with that change, since it cannot tell whether the change runs - if the change points the push away from %s, run the change and the push as two calls'
+_GUARD_RO_ELSEWHERE_NOTE='; a command before it on the line points pushes away from %s, but in another checkout, not the one this push runs in, so this push reaches %s whatever that change does - it is refused, and would be refused as two calls too'
 _GUARD_RO_ROUTE_NOTE='; a command before it on the line %s, which the guard does not follow, so the push is judged by the url its checkout has now - if that change points it away from %s, run the change and the push as two calls'
 _GUARD_RO_NEW_WHY='the guard cannot tell which repo this push goes to: it runs in %s, a checkout the line makes or moves (git worktree add, git clone, cp, mv) or one that does not exist yet, so the guard cannot read its remotes, and this workspace has a repo it only reads - nothing ran. Push from that checkout in a call of its own'
 # gh's read verbs. A gh write is judged by its verb, not by a list of write verbs: a verb that is not a read is a write, so a verb
@@ -2544,7 +2640,8 @@ _guard_ro_line_writes() { # <commands> -> 0 when one does
 # The read-only repo a write piece of the commands reaches: _GRO is its name, or ? where a write's directory or remote cannot be
 # told - followed by the reason when the guard knows it (a GIT_*, HOME or XDG_CONFIG_HOME assignment, a change to a remote it
 # does not follow). A name may carry a note for the refusal: \x1d and the change when the line also made one to the remote that
-# the guard does not follow, \x1e when the line pointed the remote elsewhere. 0 when either, 1 when none. A git push is judged
+# the guard does not follow, \x1e when the line pointed the remote elsewhere in this push's checkout, \x1c when only in another
+# checkout. 0 when either, 1 when none. A git push is judged
 # by its own directory (git -C moves it) and by where git sends it from
 # there, after what the line itself changed of that earlier (_guard_git_route). A forge write is judged by the words of the
 # whole line (its repo may be set by GH_REPO).
@@ -2556,8 +2653,8 @@ _guard_ro_scan() { # <commands> -> 0 when a write reaches a read-only repo, or o
   return "$rc"
 }
 _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
-  local cmd="$1" i seg bare d hit named unk=0 static=0 lvar="" over route=0 rc gvar="" rwhy="" why="" pdir withov="" fresh t
-  local -a ds ovl=() tg=()
+  local cmd="$1" i seg bare d hit named unk=0 static=0 lvar="" over route=0 rc gvar="" rwhy="" why="" pdir withov="" fresh t k away
+  local -a ds ovl=() tg=() cho=() chd=() same cds o
   _GRO=""; _GRO_STATIC=0
   [[ "$cmd" == *push* || "$cmd" == *gh* || "$cmd" == *tea* || "$cmd" == *curl* ]] || return 1
   _guard_ro_pieces "$cmd"
@@ -2589,7 +2686,11 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
       # judged with its checkout's config as it is and again with the change as the push's own -c option, refused if either
       # reaches a read-only repo
       _guard_git_route "$bare"; rc=$?
-      if [ "$rc" = 0 ]; then ovl+=("${_GGO[@]}"); continue; fi
+      if [ "$rc" = 0 ]; then
+        ovl+=("${_GGO[@]}"); cho+=("${_GGO[*]}")
+        _guard_ro_change_dirs "$bare" "${ds[@]}"; chd+=("$_GCD")
+        continue
+      fi
       if [ "$rc" = 2 ]; then route=1; [ -n "$rwhy" ] || rwhy="$_GGW"; continue; fi
       _guard_git_push_dir "$bare" / >/dev/null || continue
       withov=""
@@ -2609,7 +2710,7 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
         if [ -n "$withov" ] && { [ -z "$hit" ] || [ "$hit" = '?' ]; } && _guard_read_only_reach "$pdir" "$withov" "$named"; then
           [ -n "$hit" ] && [ "$_GRR" = '?' ] || hit="$_GRR"
         fi
-        if [ "$hit" = '?' ] && [ "$over" = 1 ] && [ -z "$why" ]; then printf -v why "$_GUARD_RO_ENV_WHY" "$gvar"; fi
+        if [ "$hit" = '?' ] && [ "$over" = 1 ] && [ -z "$why" ]; then printf -v why "$_GUARD_RO_ENV_WHY" "$gvar" "$gvar"; fi
         # a change earlier on the line that the guard cannot follow may send the push anywhere
         if [ -z "$hit" ] && [ "$route" = 1 ]; then
           _guard_read_only_reach '?' "$bare" "$named"; hit="$_GRR"
@@ -2631,12 +2732,28 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
         fi
         # refused by name on a line that changes this push's remote: a change the guard does not follow leaves the checkout's url
         # (the refusal names the change, after a \x1d marker); one it does follow but whose urls reach no read-only repo means the
-        # name came from the checkout's own url, which the change may point away from (a \x1e marker)
+        # name came from the checkout's own url, which the change may point away from - when the change is to this checkout's
+        # config, or one the guard cannot tell (a \x1e marker), not when only a change to another checkout's does (\x1c)
         if [ -n "$hit" ] && [ "$hit" != '?' ] && [ "$route" = 1 ]; then
           hit+=$'\x1d'"$rwhy"
         elif [ -n "$hit" ] && [ "$hit" != '?' ] && [ -n "$withov" ]; then
           _guard_push_remote_urls / "$withov"
-          if [ -n "$_GPU" ] && [ "$_GPU" != '?' ] && ! _guard_read_only_reach "$pdir" - "${_GPU//$'\n'/ }"; then hit+=$'\x1e'; fi
+          if [ -n "$_GPU" ] && [ "$_GPU" != '?' ] && ! _guard_read_only_reach "$pdir" - "${_GPU//$'\n'/ }"; then
+            same=()
+            for k in "${!cho[@]}"; do
+              IFS=$'\t' read -r -a cds <<< "${chd[k]}"
+              for t in "${cds[@]}"; do
+                _guard_ro_same_config "$t" "$pdir" || continue
+                read -r -a o <<< "${cho[k]}"; same+=("${o[@]}"); break
+              done
+            done
+            away=0
+            if [ "${#same[@]}" -gt 0 ]; then
+              _guard_push_remote_urls / "git ${same[*]} ${bare#git }"
+              [ -n "$_GPU" ] && [ "$_GPU" != '?' ] && ! _guard_read_only_reach "$pdir" - "${_GPU//$'\n'/ }" && away=1
+            fi
+            if [ "$away" = 1 ]; then hit+=$'\x1e'; else hit+=$'\x1c'; fi
+          fi
         fi
       else
         _guard_read_only_reach "$d" "$bare" "$named"; hit="$_GRR"
@@ -2650,6 +2767,36 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   done
   [ "$unk" = 1 ] || return 1
   _GRO='?'"$why"; _GRO_STATIC="$static"
+}
+# The checkouts whose config a change to where pushes go writes (_guard_git_route): the one it runs in (-C moves it), a clone's
+# new one, and any one (?) for git config --global or --system. _GCD: them, a tab between.
+_guard_ro_change_dirs() { # <the change> <the directories it may run in...>
+  local c="$1" d w
+  shift
+  _GCD=""
+  for d in "$@"; do
+    _guard_git_cmd "$c" "$d" || continue
+    w="$_GGD"
+    case "$_GGV" in
+      config) case " ${_GGA[*]} " in *' --global '*|*' --system '*) w='?' ;; esac ;;
+      clone) _guard_ro_new_target "$c" "$d" && w="$_GNT" ;;
+    esac
+    _GCD+="${_GCD:+$'\t'}$w"
+  done
+}
+# Do two checkouts read one git config - the same repository (a worktree's is its repository's)? An unknown one (?) may be
+# either, so yes; a directory that is no checkout has no config a change could write, so no.
+_guard_ro_same_config() { # <dir> <dir>
+  local a
+  { [ "$1" = '?' ] || [ "$2" = '?' ] || [ "$1" = "$2" ]; } && return 0
+  _guard_git_common "$1"; a="$_GGCD"
+  _guard_git_common "$2"
+  [ -n "$a" ] && [ "$a" = "$_GGCD" ]
+}
+_guard_git_common() { # <dir> -> _GGCD: its repository's git dir, absolute; empty when it is no checkout. Memoised per guard call
+  local key="common"$'\x1f'"$1"
+  if [ -z "${_GRO_MEMO[$key]+x}" ]; then _GRO_MEMO[$key]="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; fi
+  _GGCD="${_GRO_MEMO[$key]}"
 }
 # A substitution whose text names a read-only repo, on a line that writes: _GRS is that repo's name (its value need not be worked out,
 # so the text alone refuses the line). 1 when no substitution's text names one, or the line does not write.
@@ -4980,6 +5127,7 @@ guard_classify() { # <role> <command>
       '?'*) printf 'deny %s' "${_GUARD_RO_REPO#?}" ;;
       *$'\x1d'*) printf "$_GUARD_READ_ONLY_DENY" "${_GUARD_RO_REPO%%$'\x1d'*}"; printf "$_GUARD_RO_ROUTE_NOTE" "${_GUARD_RO_REPO#*$'\x1d'}" "${_GUARD_RO_REPO%%$'\x1d'*}" ;;
       *$'\x1e') printf "$_GUARD_READ_ONLY_DENY" "${_GUARD_RO_REPO%$'\x1e'}"; printf "$_GUARD_RO_REPOINT_NOTE" "${_GUARD_RO_REPO%$'\x1e'}" ;;
+      *$'\x1c') printf "$_GUARD_READ_ONLY_DENY" "${_GUARD_RO_REPO%$'\x1c'}"; printf "$_GUARD_RO_ELSEWHERE_NOTE" "${_GUARD_RO_REPO%$'\x1c'}" "${_GUARD_RO_REPO%$'\x1c'}" ;;
       *) printf "$_GUARD_READ_ONLY_DENY" "$_GUARD_RO_REPO" ;;
     esac
     return 0

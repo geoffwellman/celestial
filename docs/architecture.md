@@ -878,8 +878,9 @@ its arguments spell, as bash runs it: `eval` comes off the front as
 `bash -c` does, its arguments' quotes go, and its string's own `;`, `&`,
 `|`, `(` and `)` end commands, so every rule judges `eval "cd x; git push"`
 as `cd x` and `git push` - quoted or not, at the top level, in a `$(...)`
-or in a `bash -c` string. An eval whose whole argument is a name the line
-sets to a literal (`c="git push ..."; eval "$c"`) is read as that literal;
+or in a `bash -c` string. A `$name` or `${name}` anywhere in eval's text
+that the line sets to a literal, or copies one into (`d=$c`, one hop), is
+read as that literal (`c="git -C x"; eval "$c push && true"`);
 a wrapper before eval (`command`, `env`, `sudo`, `FOO=1`) hides it from no
 rule. Arithmetic (`$((..))`, `((..))`,
 `$[..]`, a `[..]` subscript) opens no heredoc. A line it cannot be sure of (an
@@ -1151,15 +1152,21 @@ see it as they see any repo. What it refuses is writing:
   names (by a word, after `-o`, or by `--repo`) - or, naming none, the one git pushes to (the branch's pushRemote,
   `remote.pushDefault`, the branch's remote, else origin) - is followed to the url git pushes to in the push's own checkout or
   clone: its pushurl over its url, `url.<base>.insteadOf` and `pushInsteadOf` applied, a url given in a remote's place rewritten the
-  same way. A change to that earlier on the same line only adds to where the push goes, since the guard cannot tell which checkout
-  it is to or whether it runs: a remote added (`git -C <checkout> remote add`), re-pointed (`set-url`), given a url, pushurl,
+  same way. A change to that earlier on the same line only adds to where the push goes, since the guard cannot tell whether it
+  runs: a remote added (`git -C <checkout> remote add`), re-pointed (`set-url`), given a url, pushurl,
   `insteadOf` or `pushDefault` by `git config`, or made by a clone is judged as the push's own `-c` as well as the checkout's
-  config as it is, refused if either reaches a read-only repo - so a change pointing a push away from one is refused too, and
-  the refusal says to run the change and the push as two calls. A name no remote has is not refused: git fails that push itself.
+  config as it is, refused if either reaches a read-only repo - so a change pointing a push away from one is refused too. When
+  the change is to the push's own checkout's config (the checkout, a worktree of it, or `--global`), the refusal says to run the
+  change and the push as two calls; when it is to another checkout, it says the push reaches the read-only repo whatever that
+  change does (a change after a `cd` may still run where the line started, since the `cd` may fail, so it gets the first
+  answer). A name no remote has is not refused: git fails that push itself.
   A remote is read with one git call (two for a push naming none), memoised per guard call. The guard reads the line as the shell will run
   it: a variable the line sets stands for its value (`r=owner/name; gh -R "$r" pr create`, `export GH_REPO="owner/name"`,
   `d=<checkout>; git -C "$d" push`); an `eval` is the command its arguments spell (`eval "git -C <checkout> push"`, its directory
-  from a substitution or not, inside a substitution too, and past four deep a write through eval is still a write); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
+  from a substitution or not, inside a substitution too, and past four deep a write through eval is still a write), and a
+  `$name` or `${name}` anywhere in eval's text that the line sets to a literal - or copies one into, one hop (`d=$c`) - is read as
+  that literal (`c="git -C <checkout>"; eval "$c push"`, every literal the line gives it, up to 64 texts; a value with a quote
+  the text cannot hold, or a backquote or backslash outside double quotes in eval's arguments, stays as written); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
   guard cannot tell; and a `$(...)` or backquoted command whose text names the repo (owner and name, a URL, or the name as a path's last
   part) refuses the line, and a write inside a substitution is judged as the write it is, to four substitutions deep, its directory spelt out as a bare command's is; a line nested over four that writes (a command in it, at any depth, is one of the writes below, or the guard cannot read it) is refused where the workspace has a read-only repo, and a nested read is never refused, at any depth. The writes are a `git push`;
   `gh` writes, judged by their verb (any verb that is not a read, with gh's flags before the verb skipped); `gh api` writes (a request
@@ -1176,8 +1183,8 @@ see it as they see any repo. What it refuses is writing:
   `GIT_COMMITTER_*`); a push from a checkout the line makes or moves (`git worktree add`, `git clone`, `cp`, `mv`) or one that
   does not exist; a change on the line to where a push goes that the guard cannot follow (a remote renamed, a url deleted, a key
   unset, a section renamed or removed, an include, an edit, a config file of its own); and a graphql mutation (its target is a
-  node id the guard cannot read to a repo). Each refusal says why, and what works instead: the push in a call of its own, or
-  the change and the push as two calls.
+  node id the guard cannot read to a repo). Each refusal says why, and what works instead: the push in a call of its own (the
+  `HOME`/`GIT_*` refusal names the variables that count), or the change and the push as two calls.
 - The dashboard lists none of its PRs, risk calls, cards, backlog links, verdict heads or evidence, or counts, and Land all refuses one
   (`lib/dash.sh`, `tools/dash/v2.mjs`). A card is withheld when its structured PR refs name such a repo; its free text is not read. The
   Risk checkpoint page's counts leave its records out (`gate.py page --exclude-repo`).
