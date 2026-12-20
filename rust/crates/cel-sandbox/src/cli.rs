@@ -31,7 +31,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            the owner himself from his own terminal, a best effort that agents are refused)
   correct-stop <id>             (a stop of cel's that the reaper took for the owner's - its provider's stop of a
            sandbox its receipt said was running - put back as cel's: stopped_by host, mail wakes it again;
-           the owner from his own terminal, or core; prints the record before and after and what it changed)
+           the owner from his own terminal, alone (no agent, core included); prints the record before and after and what it changed)
   caps     <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN]
            [--max-usd N] [--only-raise]
            (a live sandbox's caps, under its receipt's lock: the token is not changed; --token-ttl
@@ -1497,14 +1497,14 @@ fn stop_view(r: &Receipt, now: u64) -> Value {
 
 /// `correct-stop <id>`: a stop of cel's that the reaper took for the owner's is
 /// put back as cel's (agentlife::put_back_cels_stop). The owner from his own
-/// terminal, or core (its launch's CEL_ROLE mark). An agent is refused, and
-/// lib/guard.sh refuses the spelling to every role but core. The output is the
-/// record before and after, and the fields that changed.
+/// terminal, and only him: no agent, core included, runs it. lib/guard.sh refuses
+/// the spelling to every role. The output is the record before and after, and the
+/// fields that changed.
 async fn correct_stop(a: &Args) -> Out {
     a.only(&[])?;
     let id = a.id()?;
-    if !util::human_shell() && !util::is_core() {
-        bail!("correct-stop is the owner's, from his own terminal, or core's: no agent puts a sandbox's stop back as cel's (tell root, which tells the owner)");
+    if !util::human_shell() {
+        bail!("correct-stop is the owner's, from his own terminal: no agent or core puts a sandbox's stop back as cel's (tell root, which tells the owner)");
     }
     let who = util::caller();
     let now = util::now();

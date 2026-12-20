@@ -24,6 +24,7 @@ Your tools are yours
 - A search, find, copy or archive rooted at the home folder or the whole cel
   data folder (`rg x ~`, `grep -r x ~/.local/share/cel`) is refused by the
   guard: name the folder you need (a repo, `logs/`, `inbox/`).
+- `cel sandbox correct-stop <id>` is the owner's alone, from his own terminal: no agent, core included, runs it, and the guard refuses it to every role.
 - The owner may run more than one solo agent on this product - lanes, each on
   its own goal (`cel agent start solo --product <p> --lane <name>`). If your role
   carries a "You are a lane" section, follow it; either way, the others are

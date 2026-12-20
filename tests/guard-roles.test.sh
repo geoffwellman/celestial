@@ -596,21 +596,17 @@ test_cel_sandbox_owner_commands_are_refused_to_agents() {
     case "$(guard_classify solo "$c")" in "deny cel sandbox"*) echo "refused: $c"; return 1;; esac
   done
 }
-# `cel sandbox correct-stop` puts a stop of cel's back as cel's: the owner at his
-# own terminal, or core, and no other role however the line is wrapped. A line
-# that only names it in a message is no run of it.
-test_cel_sandbox_correct_stop_is_refused_to_every_role_but_core() {
+# `cel sandbox correct-stop` puts a stop of cel's back as cel's, and only the owner
+# may run it, at his own terminal: no agent, core included, however the line is
+# wrapped. A line that only names it in a message is no run of it.
+test_cel_sandbox_correct_stop_is_refused_to_every_role_core_included() {
   local role c
-  for role in orchestrator root solo other member; do
+  for role in orchestrator root core solo other member; do
     for c in 'cel sandbox correct-stop sbx-1' '/home/u/celestial/bin/cel sandbox correct-stop sbx-1' \
              'cel --workspace plane sandbox correct-stop sbx-1' "bash -c 'cel sandbox correct-stop sbx-1'" \
              'cd /tmp && cel sandbox correct-stop sbx-1' 'env -u CEL_ROLE cel sandbox correct-stop sbx-1'; do
       case "$(guard_classify "$role" "$c")" in "deny cel sandbox correct-stop"*) ;; *) echo "$role allowed: $c"; return 1;; esac
     done
-  done
-  for c in 'cel sandbox correct-stop sbx-1' '/home/u/celestial/bin/cel sandbox correct-stop sbx-1' \
-           "bash -c 'cel sandbox correct-stop sbx-1'"; do
-    case "$(guard_classify core "$c")" in deny*) echo "core refused: $c"; return 1;; esac
   done
   for c in "cel inbox send root 'sbx-1 was stopped by the owner; cel sandbox correct-stop sbx-1 puts the cel stop back, from his own terminal'" \
            'cel sandbox status sbx-1 | jq .life' 'cel sandbox resume sbx-1'; do

@@ -40,13 +40,6 @@ pub fn human_shell() -> bool {
             .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
 }
 
-/// Core's own shell, as its launch marks it (`CEL_ROLE=core`; lib/guard.sh
-/// guard_role_of reads the same mark). The owner's shell has no such mark, and
-/// an agent's is refused by the guard, which reads it too.
-pub fn is_core() -> bool {
-    std::env::var("CEL_ROLE").as_deref() == Ok("core")
-}
-
 /// Who asks for a stop, as a receipt's note names it: the owner from his own
 /// shell ([`human_shell`]), else the agent its launch named (`CEL_INBOX_ME`,
 /// the identity cel_inbox sends mail as), else root for core (`CEL_ROLE` core,
@@ -62,7 +55,7 @@ pub fn caller() -> String {
             return name;
         }
     }
-    if is_core() {
+    if std::env::var("CEL_ROLE").as_deref() == Ok("core") {
         return "root".into();
     }
     "cel".into()
