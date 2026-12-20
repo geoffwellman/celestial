@@ -165,6 +165,16 @@ test('a1 manual and scheduled rounds share a process-safe lock and reserve spend
   assert.equal(store.spentOn(new Date().toISOString().slice(0, 10)), 0.02);
 });
 
+test('a1 gateway refuses a request that cannot fit: capped, with only actual spend billed', async () => {
+  const store = openStore(tmp(), base.id);
+  const runtime = { start: async () => ({ id: 's', done: Promise.reject(Object.assign(new Error('next request exceeds budget'), { code: 'cap' })) }) };
+  const row = await runBot({ bot: base, store, runtime, gateway: { spent: async () => 0.03 }, pollMs: 1 });
+  assert.equal(row.outcome, 'capped');
+  assert.equal(row.spent, 0.03);
+  assert.equal(store.spentOn(row.at.slice(0, 10)), 0.03);
+  assert.deepEqual(store.reports(), []);
+});
+
 test('a1 a failed meter stops the session and does not restore unknown spend', async () => {
   const store = openStore(tmp(), base.id);
   let reason; let finish;

@@ -621,6 +621,7 @@ claude-idle.test.py    run by claude-idle.test.sh
 claude-idle-native.py  opt-in, by hand: a real installed Claude (see its header)
 http-server.test.mjs   run by http-server.test.sh, and by the CI dashboard job
 pulls-media.test.mjs   run by pulls-media.test.sh (the Pull requests visuals and checks)
+bots-run.test.mjs      run by bots-run.test.sh
 bots.test.mjs          run by bots.test.sh
 qa-record-loaded.test.mjs  run by qa-record.test.sh (the QA recorder waiting for a loaded dashboard page)
 bots-session.test.mjs  run by bots-session.test.sh

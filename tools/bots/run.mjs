@@ -118,7 +118,8 @@ const round = async ({ bot, store, runtime, gateway, sinks = {}, checks = {}, tr
     try { await meter(); } catch (e) { spent = Math.max(spent, reserved); throw e; }
     if (meterError) throw meterError;
     if (store.state().stopped) why = 'stopped';
-    if (!why && spent >= runCap) why = 'capped';
+    // The broker can refuse the next request before the meter hits the cap.
+    if (!why && (err?.code === 'cap' || spent >= runCap)) why = 'capped';
 
     if (why === 'stopped') return rec({ outcome: 'stopped', spent, said: 'the owner stopped it mid-round' });
     if (why === 'capped') return rec({ outcome: 'capped', spent, said: `stopped at its cap for a round (${money(runCap)})` });
