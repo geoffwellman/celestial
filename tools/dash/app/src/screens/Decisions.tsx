@@ -4,13 +4,8 @@ import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field"
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/react/radio"
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control"
-import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Input } from "@ui-sdk/react/input"
 import { Fragment, useEffect, useRef, useState } from "react"
@@ -39,7 +34,7 @@ import {
 } from "../decisions"
 import { age, clock } from "../format"
 import { Linked } from "../linked"
-import { Link, hrefFor, useLocation } from "../router"
+import { Link, hrefFor, navigate, useLocation } from "../router"
 import { VisualStrip, isRiskCard } from "../visuals"
 
 // The Inbox's tabs: what needs a choice, what only the owner can do, what he put off, and the routine notices.
@@ -531,12 +526,24 @@ const ALL = "all"
 export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const names = (useHome(ws).data?.products ?? []).map((p) => p.name)
   const where = useLocation()
-  const [tab, setTab] = useState<Tab>(() => {
-    const t = where.query.get("tab")
-    return TABS.some((x) => x.value === t) ? (t as Tab) : "asks"
-  })
-  const [older, setOlder] = useState<Older>("any")
-  const [product, setProduct] = useState(ALL)
+  const tab = TABS.find((t) => t.value === where.query.get("tab"))?.value ?? "asks"
+  const ageParam = where.query.get("age")
+  const older: Older = ageParam === "7" || ageParam === "14" ? ageParam : "any"
+  const product = where.query.get("product") || ALL
+  const order = where.query.get("sort")
+  const sort = order === "oldest" || order === "newest" ? order : "priority"
+  const change = (patch: Record<string, string>) => {
+    setSelected(null)
+    setPicking(false)
+    setMarked(new Set())
+    const query = new URLSearchParams(where.query)
+    for (const key of ["card", "shown", "notices"]) query.delete(key)
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) query.set(key, value)
+      else query.delete(key)
+    }
+    navigate(hrefFor("/inbox", ws, Object.fromEntries(query)))
+  }
   const [selected, setSelected] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   // closed from this page: gone at once, never "closed elsewhere"
@@ -571,6 +578,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const all = Object.fromEntries(TABS.map((t) => [t.value, entriesOf(sets[t.value], apart, t.value !== "deferred")])) as Record<Tab, Entry[]>
   const counts = Object.fromEntries(TABS.map((t) => [t.value, all[t.value].length])) as Record<Tab, number>
   const visible = lists[tab]
+  if (sort !== "priority") visible.sort((a, b) => ((b.lead.age_secs ?? 0) - (a.lead.age_secs ?? 0)) * (sort === "oldest" ? 1 : -1))
   const every = TABS.flatMap((t) => all[t.value])
   const liveKeys = new Set(every.map((e) => e.key))
   const kept = selected && !liveKeys.has(selected) ? known.current.get(selected) : undefined
@@ -664,11 +672,15 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const linkedTab = TABS.find((t) => sets[t.value].some((d) => d.id === asked))?.value
   const linked = asked ? every.find((e) => e.members.some((m) => m.id === asked)) : undefined
   useEffect(() => {
-    if (!asked || opened.current === showing || !items || !linked || !linkedTab) return
+    if (!asked) { opened.current = null; return }
+    if (opened.current === showing || !items || !linked || !linkedTab) return
     opened.current = showing
-    setTab(linkedTab)
-    setProduct(ALL)
-    setOlder("any")
+    const query = new URLSearchParams(where.query)
+    if (linkedTab === "asks") query.delete("tab")
+    else query.set("tab", linkedTab)
+    query.delete("product")
+    query.delete("age")
+    navigate(hrefFor("/inbox", ws, Object.fromEntries(query)), true)
     setSelected(linked.key)
   }, [asked, items, linked, linkedTab, showing])
 
@@ -788,6 +800,16 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
           {feed.data.loading.length ? "Reading decisions." : "Decisions could not be read, so what waits on you is unknown."}
         </p>
       )
+    if (t.value === "notices" && !asked && where.query.get("notices") !== "show") return (
+      <section className="card">
+        <h2>Notices in Activity</h2>
+        <p>{notices.length ? "Routine news does not need an answer." : empty.notices}</p>
+        <div className="actions">
+          <Link href={hrefFor("/activity", ws)}>Open Activity</Link>
+          {!!notices.length && <Button onClick={() => change({ notices: "show" })}>Show notices here</Button>}
+        </div>
+      </section>
+    )
     const entries = lists[t.value]
     return (
       <div className="inbox">
@@ -913,14 +935,22 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
           Showing only the {GROUP_LABELS[group] ?? group}. <Link href={hrefFor("/inbox", ws)}>Show everything in the Inbox</Link>
         </p>
       )}
-      <div className="toolbar">
+      <div className="toolbar runs-chips" role="toolbar" aria-label="Inbox filters">
+        <ToggleGroup<Tab> aria-label="Inbox views" className="runs-chips" value={[tab]} onValueChange={([next]) => {
+          if (next) change({ tab: next === "asks" ? "" : next })
+        }}>
+          {TABS.map((t) => (
+            <Toggle key={t.value} value={t.value}>
+              {t.label} {feed.data && items ? counts[t.value] : "?"}
+            </Toggle>
+          ))}
+        </ToggleGroup>
         <Select
-          items={[{ value: ALL, label: "All products" }, ...products.map((p) => ({ value: p, label: p }))]}
+          items={[{ value: ALL, label: "Product: any" }, ...products.map((p) => ({ value: p, label: `Product: ${p}` }))]}
           value={product}
-          onValueChange={(value) => setProduct(value ?? ALL)}
+          onValueChange={(value) => change({ product: value === ALL ? "" : value ?? "" })}
         >
-          <SelectLabel>Product</SelectLabel>
-          <SelectTrigger>
+          <SelectTrigger aria-label="Product">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -932,14 +962,17 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
             ))}
           </SelectContent>
         </Select>
-        <SegmentedControl aria-label="Age" value={older} onValueChange={(v) => setOlder((v as Older) ?? "any")}>
-          <SegmentedControlIndicator />
-          {(Object.keys(OLDER) as Older[]).map((k) => (
-            <SegmentedControlItem key={k} value={k}>
-              {OLDER[k].label}
-            </SegmentedControlItem>
-          ))}
-        </SegmentedControl>
+        {[
+          { label: "Sort", key: "sort", value: sort, items: [{ value: "priority", label: tab === "deferred" ? "Back soonest" : "Urgent first" }, { value: "oldest", label: "Oldest first" }, { value: "newest", label: "Newest first" }] },
+          { label: "Age", key: "age", value: older, items: (["any", "7", "14"] as const).map((value) => ({ value, label: OLDER[value].label })) },
+        ].map((menu) => (
+          <Select key={menu.key} items={menu.items} value={menu.value} onValueChange={(v) => change({ [menu.key]: v === menu.items[0].value ? "" : v ?? "" })}>
+            <SelectTrigger aria-label={menu.label}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {menu.items.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        ))}
         {picksTab && (
           <Button
             onClick={() => {
@@ -957,29 +990,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
         ))}
         {said && <p>{said}</p>}
       </div>
-      <Tabs
-        value={tab}
-        onValueChange={(next) => {
-          if (!next) return
-          setTab(next as Tab)
-          setSelected(null)
-          setPicking(false)
-          setMarked(new Set())
-        }}
-      >
-        <TabsList aria-label="Inbox views">
-          {TABS.map((t) => (
-            <TabsTab key={t.value} value={t.value}>
-              {t.label} <span className="n">{feed.data && items ? counts[t.value] : "?"}</span>
-            </TabsTab>
-          ))}
-        </TabsList>
-        {TABS.map((t) => (
-          <TabsPanel key={t.value} value={t.value}>
-            {tab === t.value && body(t)}
-          </TabsPanel>
-        ))}
-      </Tabs>
+      {body(TABS.find((t) => t.value === tab)!)}
     </div>
   )
 }

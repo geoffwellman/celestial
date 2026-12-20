@@ -34,7 +34,10 @@ printf '%s\n' "\$*" >> "$T/cel.log"
 if [ "\$1 \$2" = "agent start" ]; then printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0; fi
 if [ "\$1" = serve ]; then
   case "\$2 \$3" in
-    "list --json") printf '[{"name":"widget-preview","owner":"alpha-orch","workspace":"alpha","port":5173,"memory_mb":81,"age_seconds":120,"managed":true,"permanent":false},{"name":"shop-server","owner":"shop-orch","workspace":"alpha","port":8090,"memory_mb":117,"age_seconds":99999,"managed":true,"permanent":true,"working_directory":"/srv/shop","command":"/opt/shop/run"}]'; exit 0;;
+    "stop shop-server") exit 0;;
+    "preview --list") printf '[{"name":"widget-preview","repo":"widget","pr":42,"urls":["http://dev:5173"]}]'; exit 0;;
+    "preview widget#42") [ "\$4" = --stop ]; exit \$?;;
+    "list --json") printf '[{}, {"name":" "},{"name":"widget-preview","last_request_at":1700000000,"owner":"alpha-orch","workspace":"alpha","port":5173,"memory_mb":81,"age_seconds":120,"managed":true,"permanent":false},{"name":"shop-server","owner":"shop-orch","workspace":"alpha","port":8090,"memory_mb":117,"age_seconds":99999,"managed":true,"permanent":true,"working_directory":"/srv/shop","command":"/opt/shop/run"}]'; exit 0;;
     "adopt --json") printf '[{"unit":"vite-old","pid":21,"memory_mb":240,"age_seconds":4000,"worktree":"/tmp/demo","managed":false}]'; exit 0;;
   esac
 fi
@@ -72,6 +75,7 @@ EOF
   # plus exactly what the test records
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_REVIEW_DIR="$T/reviews" CEL_REX_STATE="$T/rex"
   if [ -n "${_V2_FAIL_GH:-}" ]; then cp "$T/bin/gh" "$T/bin/gh.ok"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"; fi
+  export CEL_AFK_STATE="$T/afk"
   export CEL_DASH_ACTIVITY_KEEP=5
   export CEL_SAMPLES_FILE="$T/state/samples.jsonl" CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$T/bin/cel"
   trap '_v2_down' EXIT
@@ -103,6 +107,48 @@ _v2_act() { # <body> [extra curl args...]
     -d "$b" "$(_v2_url act)"
 }
 
+test_v2_away_owner_and_terminal_change() {
+  _v2_boot
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on and (.away.since != null)')" true
+  "$CEL_ROOT/bin/cel" afk off >/dev/null
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  printf '%s\n' '{"on":true,"until_epoch":1}' > "$CEL_AFK_STATE/state.json"
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" true
+  assert_eq "$(_v2_act '{"action":"afk.off"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  _v2_down
+}
+
+test_v2_away_refuses_agent_dashboard() {
+  CEL_ROLE=lead _v2_boot
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 403
+  assert_eq "$(_v2_act '{"action":"afk.off"}' -H "x-cel-csrf: $TOKEN")" 403
+  _v2_down
+}
+
+test_v2_services_owner_stop() {
+  _v2_boot
+  assert_eq "$(_v2_act '{"action":"serve.stop","target":"shop-server"}' -H "x-cel-csrf: $TOKEN")" 400
+  assert_contains "$(<"$T/act.out")" 'This server changed'
+  assert_eq "$(_v2_act '{"action":"serve.stop","target":"shop-server","args":{"permanent":true}}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_act '{"action":"serve.stop","target":"widget-preview"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_act '{"action":"serve.stop","target":"vite-old"}' -H "x-cel-csrf: $TOKEN")" 400
+  assert_contains "$(<"$T/act.out")" 'Not a registered server'
+  assert_contains "$(cat "$T/cel.log")" 'serve stop shop-server'
+  assert_contains "$(cat "$T/cel.log")" 'serve preview widget#42 --stop'
+  _v2_down
+}
+
+test_v2_services_agent_cannot_stop() {
+  CEL_ROLE=lead _v2_boot
+  assert_eq "$(_v2_act '{"action":"serve.stop","target":"shop-server"}' -H "x-cel-csrf: $TOKEN")" 403
+  if grep -q 'serve stop' "$T/cel.log"; then return 1; fi
+  _v2_down
+}
+
 test_v2_services_feed_includes_ledgered_and_unledgered_preview_memory() {
   _v2_boot
   local rows
@@ -110,6 +156,8 @@ test_v2_services_feed_includes_ledgered_and_unledgered_preview_memory() {
   assert_eq "$(printf '%s' "$rows" | jq -r '.items[] | select(.name=="widget-preview") | [.kind,.memory_mb,.owner,.permanent] | @tsv')" "$(printf 'preview\t81\talpha-orch\tfalse')"
   assert_eq "$(printf '%s' "$rows" | jq -r '.items[] | select(.name=="shop-server") | [.kind,.memory_mb,.owner,.port,.permanent,.dir,.command] | @tsv')" "$(printf 'preview\t117\tshop-orch\t8090\ttrue\t/srv/shop\t/opt/shop/run')"
   assert_eq "$(printf '%s' "$rows" | jq -r '.items[] | select(.name=="vite-old") | [.kind,.memory_mb,.state] | @tsv')" "$(printf 'unledgered\t240\tunledgered')"
+  assert_eq "$(printf '%s' "$rows" | jq -r '.items[] | select(.name=="widget-preview") | [.ref,.url,.last_request_at] | @tsv')" "$(printf 'widget#42\thttp://dev:5173\t1700000000')"
+  assert_eq "$(printf '%s' "$rows" | jq '[.items[] | select(.kind=="preview")] | length')" 2
   assert_contains "$(cat "$T/cel.log")" "serve list --json"
   assert_contains "$(cat "$T/cel.log")" "serve adopt --json"
   _v2_down

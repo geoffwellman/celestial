@@ -82,6 +82,14 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string) => {
       asked.push(String(url))
+      if (url === "/api/v2/act") return new Response("Stopped")
+      if (url === "/api/v2/services?ws=all") return Response.json({ items: [
+        { name: "pages", ws: "box", state: "up", age_seconds: 7200, memory_mb: 34 },
+        { kind: "preview", product: "shop", name: "shop-demo", ref: "shop#12", url: "http://dev:5173", owner: "shop-orch", last_request_at: 1700000000, started_at: 123 },
+        { name: "unit", ws: "box", state: "up", age_seconds: null, memory_mb: null },
+        { kind: "preview", name: "persistent", permanent: true, started_at: 456 },
+        { kind: "unledgered", name: "vite", port: 5678 },
+      ] })
       if (String(url).startsWith("/api/v2/hosts")) return Response.json(hosts)
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
       return new Response("not in this test", { status: 503 })
@@ -92,6 +100,46 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+})
+
+test.each(["dark", "light"])("services and a keyboard stop in %s mode", async (scheme) => {
+  document.documentElement.dataset.scheme = scheme
+  try {
+    render(<Hosts ws="all" home={homeWith([])} />)
+    const services = await screen.findByRole("table", { name: "Services" })
+    expect(services).toHaveTextContent(/pagesup2 h.*34 MB/)
+    const servers = screen.getByRole("table", { name: "Previews and dev servers" })
+    expect(servers).toHaveTextContent("shop#12")
+    expect(servers).toHaveTextContent(new Date(1700000000000).toLocaleString())
+    expect(servers).toHaveTextContent("shop-orch")
+    expect(within(servers).getAllByRole("button")).toHaveLength(2)
+    expect(within(services).getByTitle("Service did not report uptime")).toHaveTextContent("—")
+    expect(within(services).getByTitle("Service did not report memory usage")).toHaveTextContent("—")
+    expect(screen.getByRole("button", { name: "Stop shop-demo" })).toHaveAttribute("data-agent-confirm")
+    const link = screen.getByRole("link", { name: "http://dev:5173" })
+    expect(link).toHaveAttribute("href", "http://dev:5173")
+    link.focus()
+    await userEvent.tab()
+    expect(screen.getByRole("button", { name: "Stop shop-demo" })).toHaveFocus()
+    await userEvent.keyboard("{Enter}")
+    expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "serve.stop", target: "shop-demo", args: { started_at: 123 } }) }))
+    expect(await screen.findByText("Stopped")).toBeDisabled()
+  } finally {
+    delete document.documentElement.dataset.scheme
+  }
+})
+
+test("a permanent server needs confirmation before Stop", async () => {
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+  vi.stubGlobal("confirm", confirm)
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const stop = await screen.findByRole("button", { name: "Stop persistent" })
+  expect(stop).toHaveAttribute("data-agent-confirm", "Stops permanent server persistent")
+  await userEvent.click(stop)
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("permanent server persistent"))
+  expect(asked).not.toContain("/api/v2/act")
+  await userEvent.click(stop)
+  expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "serve.stop", target: "persistent", args: { started_at: 456, permanent: true } }) }))
 })
 
 const card = (name: string) => screen.getByRole("region", { name })

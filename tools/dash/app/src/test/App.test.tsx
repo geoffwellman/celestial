@@ -47,6 +47,17 @@ const ready = async () => {
   render(<App />)
   return screen.findByRole("region", { name: "Needs you" })
 }
+test("the rail shows when away mode started and switches it off", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  expect(screen.getByText(/Since /i, { selector: "time" })).toHaveAttribute("datetime", "2026-12-19T12:00:00Z")
+  const toggle = screen.getByRole("button", { name: "Away mode: on" })
+  expect(toggle).toHaveAttribute("data-agent-confirm", "Turns away mode off")
+  await userEvent.click(toggle)
+  expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "afk.off" }) }))
+  expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+})
+
 const card = (name: string) => screen.getByRole("region", { name })
 
 test("home shows only the cards that have something in them, each with its rows", async () => {
@@ -462,7 +473,7 @@ test("the page is dark until Light is chosen in the top bar; the choice is kept 
 test("the Inbox is at /inbox; /decisions opens it with its query, replacing that entry", async () => {
   history.replaceState(null, "", "/inbox?card=1001")
   const first = render(<App />)
-  expect(await screen.findByRole("tablist", { name: "Inbox views" })).toBeInTheDocument()
+  expect(await screen.findByRole("toolbar", { name: "Inbox filters" })).toBeInTheDocument()
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Inbox")
   expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveAttribute("href", "/inbox")
   expect(location.pathname + location.search).toBe("/inbox?card=1001")
@@ -473,7 +484,7 @@ test("the Inbox is at /inbox; /decisions opens it with its query, replacing that
   render(<App />)
   await waitFor(() => expect(location.pathname + location.search).toBe("/inbox?card=1002"))
   expect(history.length).toBe(before)
-  expect(await screen.findByRole("tablist", { name: "Inbox views" })).toBeInTheDocument()
+  expect(await screen.findByRole("toolbar", { name: "Inbox filters" })).toBeInTheDocument()
 })
 
 test("the rail's Inbox count is the entries the Inbox lists: a group counts once, each to-do once", async () => {
@@ -484,8 +495,8 @@ test("the rail's Inbox count is the entries the Inbox lists: a group counts once
   history.replaceState(null, "", "/inbox")
   render(<App />)
   await waitFor(() => expect(screen.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("Inbox 3"))
-  expect(await screen.findByRole("tab", { name: /^Asks/ })).toHaveTextContent("Asks 1")
-  expect(screen.getByRole("tab", { name: /^To-dos/ })).toHaveTextContent("To-dos 2")
+  expect(await screen.findByRole("button", { name: /^Asks/ })).toHaveTextContent("Asks 1")
+  expect(screen.getByRole("button", { name: /^To-dos/ })).toHaveTextContent("To-dos 2")
 })
 
 test("Activity's rail count is the count this browser last read, with its age, until the news feed answers; never ?", async () => {

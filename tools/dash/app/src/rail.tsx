@@ -4,7 +4,7 @@ import { NavigationMenu, NavigationMenuItem, NavigationMenuLink, NavigationMenuL
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useEffect, useState } from "react"
-import { meta, type Home, type Product } from "./api"
+import { meta, sendControl, type Home, type Product } from "./api"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
@@ -109,6 +109,36 @@ export function HostCard({ ws, box }: { ws: string; box: ShellData["box"] | null
 // health dot and their workspace, and this box. Below the phone width the
 // pages, products and box fold into a menu the page's title opens. A count
 // the screen could not read is unknown ("?"), never zero.
+function AwayMode({ status }: { status: Home["away"] }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState("")
+  const [changed, setChanged] = useState<boolean | null>(null)
+  useEffect(() => setChanged(null), [status])
+  const on = changed ?? status?.on
+  async function toggle() {
+    setPending(true)
+    setError("")
+    try {
+      const result = await sendControl("/api/v2/act", JSON.stringify({ action: on ? "afk.off" : "afk.on" }))
+      if (result.ok) setChanged(!on)
+      else setError(result.text || "Could not change away mode.")
+    } catch {
+      setError("Could not reach the dashboard.")
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div>
+      <Button className="navlink" disabled={pending || !status} aria-pressed={on} data-agent-confirm={`Turns away mode ${on ? "off" : "on"}`} onClick={toggle}>
+        Away mode: {on === undefined ? "unknown" : on ? "on" : "off"}
+      </Button>
+      {on && status?.on && status.since && <time className="meta" dateTime={status.since}>Since {new Date(status.since).toLocaleString()}</time>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}
+
 export function Rail({
   ws,
   path,
@@ -236,6 +266,7 @@ export function Rail({
               <p className="meta">{home ? "No products yet." : "Reading the products."}</p>
             )}
           </section>
+          <AwayMode status={home?.away} />
           <section className="rail-settings">
             <Pages label="Settings" pages={settings} done={done} />
             <button
