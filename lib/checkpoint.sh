@@ -835,8 +835,8 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 # thirty more times.
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
-  local seen outf item f call prior out at left now recheck retry mark rc=0 ok=0 checked='{}' cid ids
-  local -a items=()
+  local seen outf item f call prior out at left now recheck retry rc=0 ok=0 checked='{}' cid
+  local -a items=() all=()
   _CK_LATE=""
   _CK_PR=() _CK_REVIEWS=() _CK_REVERT=() _CK_HOT=()
   seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
@@ -861,8 +861,8 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   # A known outcome whose re-check is not due is dropped here, in one pass, not one call at a time in the loop below. Every open
   # call's mark is kept at the end, due or not.
   if [ "${#all[@]}" -gt 0 ]; then
-    mapfile -t items < <(printf '%s\n' "${all[@]}" | jq -c --argjson ck "$checked" --argjson now "$now" --argjson recheck "$recheck" '
-      select(.prior == null or $ck[.call.id] == null or ($now - $ck[.call.id] >= $recheck))')
+    mapfile -t items < <(printf '%s\n' "${all[@]}" | jq -c --slurpfile ck <(printf '%s\n' "$checked") --argjson now "$now" --argjson recheck "$recheck" '
+      $ck[0] as $ck | select(.prior == null or $ck[.call.id] == null or ($now - $ck[.call.id] >= $recheck))')
   fi
   for item in "${items[@]}"; do
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
@@ -900,8 +900,9 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   rm -f -- "$outf"
   # The marks are kept for the calls still open in the window only: a final call's mark is never read again.
   if [ "${#all[@]}" -gt 0 ]; then
-    ids="$(printf '%s\n' "${all[@]}" | jq -sc '[.[].call.id]')"
-    checked="$(jq -c --argjson open "$ids" 'with_entries(select(.key as $k | $open | any(. == $k)))' <<<"$checked")"
+    checked="$(printf '%s\n' "${all[@]}" | jq -nc --slurpfile ck <(printf '%s\n' "$checked") '
+      (reduce inputs.call.id as $id ({}; .[$id] = true)) as $open
+      | $ck[0] | with_entries(select($open[.key]))')"
   fi
   _ck_keep_seen "$seen" "$checked" || rc=1
   return "$rc"

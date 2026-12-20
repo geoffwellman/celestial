@@ -270,7 +270,9 @@ steward_timer_upgrade() {
   { [ "$gnew" = 0 ] && [ -z "$gold" ] && steward_timer_rearms "$g" \
     && grep -qx 'SuccessExitStatus=75' "$gs" \
     && [ "$(steward_timer_interval "$g")" = "$mins" ]; } || gc=1
-  secs="$(steward_labels_secs)"
+  # Only an explicit install sets the cadence. Upgrades keep the box's timer.
+  secs="$(steward_labels_timer_secs "$l" || true)"
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=3600
   [ -e "$l" ] && [ -e "$ls" ] && [ -e "$lfs" ] || lnew=1
   lold="$(cel_unit_foreign_cels "$ls"; cel_unit_foreign_cels "$lfs")"; lold="${lold%%$'\n'*}"
   { [ "$lnew" = 0 ] && [ -z "$lold" ] && steward_timer_rearms "$l" \
@@ -471,17 +473,31 @@ _steward_timer_epoch() {
 # tick older than three intervals, or a timer with no next trigger at all.
 # Prints nothing when no timer is installed. A `show` that fails or names no
 # LastTriggerUSec is UNKNOWN (2): "never ticked" needs systemd to say so.
-steward_timer_health() { # [gc]
+steward_timer_health() { # [gc|labels]
   local unit="$STEWARD_TIMER_UNIT" who=steward ev=tick evd=ticked
   [ "${1:-}" != gc ] || unit="$STEWARD_GC_UNIT" who="steward gc" ev=run evd=run
   local d f; d="$(steward_timer_dir)" || return 0
+  [ "${1:-}" != labels ] || unit="$STEWARD_LABELS_UNIT" who="steward labels" ev=run evd=run
   f="$d/$unit.timer"
-  [ -e "$f" ] || return 0
+  if [ ! -e "$f" ]; then
+    [ "${1:-}" = labels ] && [ -e "$d/$STEWARD_TIMER_UNIT.timer" ] || return 0
+    printf '%s.timer missing - repair: cel steward --install && systemctl --user restart %s.timer' "$unit" "$unit"
+    return 1
+  fi
   have systemctl || return 0
-  local mins out last next mono now le ne age repair src=0
+  local mins out last next mono now le ne age repair src=0 secs interval
   mins="$(steward_timer_interval "$f")"
+  secs=$((mins * 60)) interval="${mins}m"
+  if [ "${1:-}" = labels ]; then
+    secs="$(steward_labels_timer_secs "$f")"
+    [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=3600
+    interval="${secs}s"
+  fi
   repair="systemctl --user start $unit.service && systemctl --user restart $unit.timer"
   out="$(systemctl --user show "$unit.timer" -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic -p SubState 2>/dev/null)" || src=$?
+  if grep -Eq '^SubState=(failed|dead)$' <<<"$out"; then
+    printf '%s timer stopped or failed - repair: %s' "$who" "$repair"; return 1
+  fi
   if [ "$src" -ne 0 ] || ! grep -q '^LastTriggerUSec=' <<<"$out"; then
     printf '%s timer state unknown - systemctl --user show %s.timer gave no answer' "$who" "$unit"
     return 2
@@ -509,9 +525,9 @@ steward_timer_health() { # [gc]
     printf '%s has never %s in this systemd manager - repair: %s' "$who" "$evd" "$repair"; return 1
   fi
   age=$(( now - le ))
-  if [ "$age" -gt $(( 3 * mins * 60 )) ]; then
-    printf '%s last %s %sm ago (interval %sm) - the timer is not firing. Repair: %s' \
-      "$who" "$ev" "$((age / 60))" "$mins" "$repair"
+  if [ "$age" -gt $(( 3 * secs )) ]; then
+    printf '%s last %s %sm ago (interval %s) - the timer is not firing. Repair: %s' \
+      "$who" "$ev" "$((age / 60))" "$interval" "$repair"
     return 1
   fi
   if [ -z "$ne" ] && [ -z "$mono" ]; then

@@ -174,6 +174,16 @@ test_outcomes_each_one_is_kept_as_it_is_read() {
 # A KNOWN OUTCOME WHOSE RE-CHECK IS NOT DUE IS PASSED BY IN THE RUN'S SORT, NOT ONE CALL AT A TIME: 320 such calls, each tried a
 # minute ago, take no read and well under two seconds (a run's share is about 20 s, and skipping them one by one took a third of
 # it). Their marks are kept, due or not.
+test_outcomes_large_marks() {
+  local T F seen
+  T="$(mktemp -d)"; mkdir -p "$T/.cel/checkpoint"; F="$T/.cel/checkpoint/widget.jsonl"; seen="${F%/*}/.labels-checked.json"
+  jq -nc --arg at "$(_ck_iso)" 'range(5000) | "widget#\(.)@0123456789012345678901234567890123456789" as $id | {kind:"call",id:$id,at:$at}, {kind:"outcome",id:$id,final:false,at:$at}' > "$F"
+  jq -sc --argjson now "$EPOCHSECONDS" 'reduce .[] as $c ({obsolete:1}; .[$c.id]=$now)' "$F" > "$seen"
+  checkpoint_outcome() { touch "$T/read"; return 2; }
+  _checkpoint_outcomes "$T" "$((EPOCHSECONDS + 60))" "$F" && [ ! -e "$T/read" ] && jq -e 'length == 5000 and .obsolete == null' "$seen" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_outcomes_a_known_outcome_not_due_for_a_recheck_is_passed_by_without_work() {
   T="$(mktemp -d)"; mkdir -p "$T/.cel/checkpoint"; F="$T/.cel/checkpoint/widget.jsonl"
   local now="$EPOCHSECONDS" at t0 ms
