@@ -1492,9 +1492,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     runWhy.delete(ws.name);
     return parsed.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id));
   };
+  // settle() counts wall time for running steps even between events. Keep
+  // the five-minute net there, without a second TTL on the composed feed.
+  const runningRound = (ws) => flights[`runs:${ws.name}`]?.v?.some((r) => Array.isArray(r.steps) && r.steps.includes('running'));
   const runsOf = async (ws) => {
+    const ttl = fileTtl('CEL_DASH_RUNS_TTL_MS');
     const [runs, files] = await Promise.all([
-      slow(`runs:${ws.name}`, fileTtl('CEL_DASH_RUNS_TTL_MS'), () => runList(ws), () => stampOf(runEventFiles([ws]))),
+      slow(`runs:${ws.name}`, runningRound(ws) ? Math.min(ttl, 300000) : ttl, () => runList(ws), () => stampOf(runEventFiles([ws]))),
       filesRead(ws),
     ]);
     return runs && files ? { runs, files } : null;
@@ -2740,7 +2744,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // the open PRs as cards (pulls.mjs): each head's review, checks and merge state, its risk call, explanation and visuals, and its backlog item
       case 'pulls': return feed(key, () => pullCards.feed(wss, { state: q.get('state'), days: Number(q.get('days')) || 30 }), peek);
       // Runs include pipeline metadata; each inner read has its own probe.
-      case 'runs': return { v: await sharedOf('runs', wss, 10000, runsFiles, () => runsFeed(wss), { env: 'CEL_DASH_RUNS_TTL_MS', fresh: runsFresh }), at: Date.now() };
+      case 'runs': return { v: await sharedOf('runs', wss, 10000, runsFiles, () => runsFeed(wss), { env: 'CEL_DASH_RUNS_TTL_MS', fresh: runsFresh, keyed: (ws) => !ws.some(runningRound) }), at: Date.now() };
       // The same pipeline validation is shared by both screens.
       case 'pipelines': return { v: await sharedOf('pipelines', wss, 15000, pipelineFilesOf, () => pipelinesFeed(wss), { fresh: pipelinesFresh }), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
@@ -3144,8 +3148,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const decisionFiles = (wss) => [...inboxFiles(wss), ...filesUnder(wss, 'checkpoint', /\.jsonl$/)];
   // the decisions answer's net for what no file shows (a risk card's PR rows and pictures): 30 s, CEL_DASH_DECISIONS_KEPT_MS for tests
   const DECISIONS_KEPT = () => Number(process.env.CEL_DASH_DECISIONS_KEPT_MS) || 30000;
-  // the pipeline files of each workspace: the one pipeline read of a workspace (pfiles) is judged by these
-  const pipelineFilesOf = (wss) => filesUnder(wss, 'pipelines', /\.ya?ml$/);
+  // validate also checks workspace product names and shared::declared(),
+  // which validates the box's agents against the available QA focus packs.
+  const sharedAgents = join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/shared/agents.yaml');
+  const pipelineFilesOf = (wss) => [
+    ...filesUnder(wss, 'pipelines', /\.ya?ml$/),
+    ...wss.filter((ws) => ws.path).map((ws) => join(ws.path, 'workspace.yaml')),
+    sharedAgents, ...listOf(join(CEL_ROOT, 'core/roles/focus/qa'), /\.md$/),
+  ];
   // A feed still reading, or with a source it could not read, is served but not kept: the next ask reads again.
   // A composed answer is also kept only while every inner read it composes from is current for its files (`fresh`, asked
   // before the compose and after it). It is kept under the files' stamp taken before the compose, so an inner read that is

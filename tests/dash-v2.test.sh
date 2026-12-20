@@ -1980,7 +1980,7 @@ _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the serv
     # A fast empty or failed feed must not pass this gate. News has already
     # populated the backlog cache; inspect it once outside the timed window.
     _v2_get "$(_v2_url 'backlog?ws=all')" | jq -e '(.items | length) == 12 and ([.products[] | select(.done == 1 and .archived == 1)] | length) == 4' >/dev/null || _v2_fail 'expected open, done and archived items in four products'
-    _v2_get "$(_v2_url 'runs?ws=all')" | jq -e '(.runs | length) == 4 and ([.products[] | select(.pipeline == "valid")] | length) == 4' >/dev/null || _v2_fail 'expected four pipelines with runs'
+    _v2_get "$(_v2_url 'runs?ws=all')" | jq -e '(.runs | length) == 4 and all(.runs[]; .steps | index("running") == null) and ([.products[] | select(.pipeline == "valid")] | length) == 4' >/dev/null || _v2_fail 'expected four pipelines with runs'
   fi
   sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
   local before cpu ticks; before="$(wc -l < "$CEL_SPAWN_LOG")"
@@ -2278,6 +2278,47 @@ test_v2_home_cost_runs_and_pipeline_metadata_refresh_independently() {
   assert_eq "$(_v2_run_status)" halted
   assert_eq "$(_v2_spawned 'pipeline run')" "$((r + 1))"
   assert_eq "$(_v2_spawned 'pipeline validate')" "$((v + 1))"
+  _v2_down
+}
+
+test_v2_home_cost_validate_follows_workspace_and_shared_agents() {
+  export CEL_DASH_REREAD_FLOOR_MS=100
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/pipelines"
+  printf 'pipeline: widget\n' > "$T/alpha/.cel/pipelines/widget.yaml"
+  _v2_runs_settled || _v2_fail 'runs did not settle'
+  assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.products[] | select(.name == "widget") | .pipeline')" invalid
+  local v; v=$(grep -c '^pipeline validate ' "$T/cel.log")
+  sleep 0.2; printf '\nproducts: [{name: added}]\n' >> "$T/alpha/workspace.yaml"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
+  assert_eq "$(grep -c '^pipeline validate ' "$T/cel.log")" "$((v + 1))"
+  sleep 0.2; mkdir -p "$XDG_DATA_HOME/cel/shared"; printf 'agents: []\n' > "$XDG_DATA_HOME/cel/shared/agents.yaml"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
+  assert_eq "$(grep -c '^pipeline validate ' "$T/cel.log")" "$((v + 2))"
+  _v2_down
+}
+
+test_v2_home_cost_running_round_ages_without_events() {
+  local clock i active; clock=$(mktemp -d)
+  # Advance the dashboard and CLI clocks together, leaving all run files alone.
+  printf 'const now = Date.now; Date.now = () => now() + (require("node:fs").existsSync(__dirname + "/later") ? 301000 : 0);\n' > "$clock/clock.cjs"
+  export NODE_OPTIONS="--require=$clock/clock.cjs"
+  _v2_boot || return 1
+  cat > "$T/runlist" <<EOF
+#!/usr/bin/env bash
+secs=1; [ ! -f "$clock/later" ] || secs=302
+printf '[{"product":"widget","id":"261208-090000-a1b2","status":"running","steps":["running"],"active_secs":%s}]\n' "\$secs"
+EOF
+  chmod +x "$T/runlist"
+  _v2_runs_settled || _v2_fail 'runs did not settle'
+  assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[0].active_secs')" 1
+  : > "$clock/later"
+  for i in {1..20}; do
+    active=$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[0].active_secs')
+    [ "$active" != 302 ] || break
+    sleep 0.1
+  done
+  assert_eq "$active" 302
   _v2_down
 }
 
