@@ -92,6 +92,45 @@ test_the_move_answer_moves_each_skill_on_the_card_to_trash_once_and_a_late_read_
   assert_not_contains "$(jq -r '.notes | join(" ")' <<< "$(_audit --apply --json)")" "moved" || return 1
 }
 
+test_card_partial_move_and_retry() {
+  _card_fixture
+  _audit --ask --ws alpha --json >/dev/null
+  _answer "$(jq -r .id <<< "$(_card)")" "$_SKILLS_CARD_MOVE"
+  mv() {
+    case "$3" in */trash/*) [ ! -e "$T/first" ] || return 1; touch "$T/first" ;; esac
+    command mv "$@"
+  }
+  local a; a="$(_audit --apply --json)"
+  unset -f mv
+  assert_contains "$a" 'moved 1' && assert_contains "$a" '1 not moved' && assert_contains "$a" 'could not move it' || return 1
+  assert_eq "$(jq .card.moved <<< "$(_audit --apply --json)")" 2
+}
+
+test_keep_large_card() {
+  _card_fixture
+  _audit --ask --ws alpha --json >/dev/null
+  _answer "$(jq -r .id <<< "$(_card)")" "$_SKILLS_CARD_KEEP"
+  _skills_state_put '.card.names = [range(5000) | "long-learned-skill-name-number-\(.)"]'
+  _audit --apply --json >/dev/null
+  assert_eq "$(jq '.kept | length' "$(_skills_state_file)")" 5000
+}
+
+test_tick_and_answer_share_the_write_lock() {
+  _card_fixture
+  _audit --ask --ws alpha --json >/dev/null
+  _answer "$(jq -r .id <<< "$(_card)")" "$_SKILLS_CARD_KEEP"
+  (
+    flock 9
+    _audit --tick --ws alpha --json >"$T/tick" 9>&- & local t=$!
+    _audit --apply --json >"$T/apply" 9>&- & local a=$!
+    sleep 1
+    local before; before="$(jq -r '.card.applied // false' "$(_skills_state_file)")"
+    flock -u 9
+    wait "$t" "$a"
+    assert_eq "$before" false && assert_eq "$(jq -r .card.state "$(_skills_state_file)")" kept
+  ) 9>>"$(_skills_home)/.lock"
+}
+
 test_the_keep_answer_moves_nothing_and_does_not_ask_about_them_for_sixty_days() {
   _card_fixture
   _audit --ask --ws alpha >/dev/null
