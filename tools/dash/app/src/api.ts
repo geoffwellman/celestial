@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { useLive } from "./live"
 
 // What the server spliced into the page: the control token, the build line,
 // the update note. A placeholder left in a dev build reads as nothing.
@@ -177,6 +178,7 @@ export interface Feed {
 // One poll per workspace filter. While the server is still reading a source
 // it says so in `loading`, and the next ask comes sooner.
 export function useHome(ws: string): Feed {
+  const pushed = useLive(`/api/v2/home?ws=${encodeURIComponent(ws)}`)
   const [state, setState] = useState<Feed & { ws: string }>({ data: null, error: null, ws })
   useEffect(() => {
     let alive = true
@@ -205,6 +207,6 @@ export function useHome(ws: string): Feed {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws])
+  }, [ws, pushed])
   return state.ws === ws ? state : { data: null, error: null }
 }

@@ -9,8 +9,17 @@
 // card says "no account with access" rather than a bare failure; any other
 // failure is null - a blip, retried, never cached.
 import { execFile } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+
+// THE PR CHANGE MARKER (lib/forge.sh forge_pr_mark_changed touches it once cel has
+// opened, landed or closed a PR): the mtime in ms, 0 when there is none. A PR list read
+// before it is stale. Its mtime is the only thing it carries.
+export const prChangedAt = () => {
+  try { return statSync(join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'cel', 'pr-changed')).mtimeMs; }
+  catch { return 0; }
+};
 
 const exec = (cmd, args, timeout, env) => new Promise((resolve) => {
   execFile(cmd, args, { timeout, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) }, (err, out, errOut) =>

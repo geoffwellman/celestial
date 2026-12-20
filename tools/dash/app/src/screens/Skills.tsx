@@ -114,7 +114,7 @@ function movedWords(verb: "trash" | "scope", moved: string[], refused: string[],
 }
 
 export function Skills() {
-  const { feed, error, refresh } = useSkills()
+  const { feed, error, refresh, pushed } = useSkills()
   const [query, setQuery] = useState("")
   const [kind, setKind] = useState<KindChoice>(storedKind)
   const [where, setWhere] = useState<Where>("all")
@@ -218,7 +218,7 @@ export function Skills() {
       },
     )
     return () => controller.abort()
-  }, [opened, reread])
+  }, [opened, reread, pushed])
 
   const open = useCallback((s: Skill) => {
     setOpened({ name: s.name, path: s.path })
@@ -487,7 +487,7 @@ export function Skills() {
               </Button>
             )}
           </div>
-          {feed && skills.length === 0 && !feed.error && <p className="empty">No skills on this box.</p>}
+          {feed && !feed.loading.length && skills.length === 0 && !feed.error && <p className="empty">No skills on this box.</p>}
           {feed && skills.length > 0 && matched.length === 0 && learnedHits > 0 && (
             <p className="empty">No installed skill matches. Choose Learned to see the {plural(learnedHits, "learned skill")} that do.</p>
           )}
@@ -538,8 +538,8 @@ export function Skills() {
       <section className="sk-sets" aria-labelledby="sk-sets-h">
         <h2 id="sk-sets-h">Sets</h2>
         <p className="meta">A set is a group of vendored skills, turned on per workspace. Changes take effect at each agent's next start.</p>
-        {feed && sets.length === 0 && <p className="empty">No sets on this box.</p>}
-        {feed && places.length === 0 && sets.length > 0 && <p className="empty">No workspaces to turn a set on in.</p>}
+        {feed && !feed.loading.length && !feed.error && sets.length === 0 && <p className="empty">No sets on this box.</p>}
+        {feed && !feed.loading.length && places.length === 0 && sets.length > 0 && <p className="empty">No workspaces to turn a set on in.</p>}
         {sets.map((s) => (
           <article key={s.set} className="sk-set" aria-label={`Set ${s.set}`}>
             <h3>{s.set}</h3>

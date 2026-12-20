@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
+import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
 import { createShell } from './shell.mjs';
 import { createActions } from './actions.mjs';
@@ -134,13 +135,13 @@ const agentRow = (a) => {
     error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
   };
 };
-const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || 15000, async () => {
+const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || KEYED_TTL(), async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
     return Array.isArray(list) ? list.filter((a) => a && typeof a === 'object').map(agentRow) : undefined;
   } catch { return undefined; }
-}, []);
+}, [], () => v2.rosterStamp());
 
 const wsLabels = () => cached('wslabels', 30000, async () => {
   const out = await run('herdr', ['workspace', 'list']);
@@ -840,6 +841,7 @@ setInterval(() => {
   }
 }, STATE_TTL()).unref();
 
+const live = createLive({ snapshot: v2.liveSnapshot });
 const server = createServer(async (req, res) => {
   if (req.method === 'POST') states.clear();
   res.on('finish', () => logReq(req, res.statusCode));
@@ -886,6 +888,10 @@ const server = createServer(async (req, res) => {
         });
       upstream.on('error', () => { if (!res.headersSent) res.writeHead(502).end('service did not answer'); else res.destroy(); });
       req.pipe(upstream);
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/api/v2/live?')) {
+      live.attach(req, res, new URL(req.url, 'http://localhost'));
       return;
     }
     if (await shell.handle(req, res)) return;

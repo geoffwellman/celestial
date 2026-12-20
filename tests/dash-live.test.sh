@@ -1,0 +1,169 @@
+# shellcheck shell=bash
+# A real CLI writing in the fixture HOME, and an open page following its SSE invalidations.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
+
+_live_down() {
+  if [ -n "${stream_pid:-}" ]; then kill "$stream_pid" 2>/dev/null || true; fi
+  _dash_stop_group "${DASH_PID:-}"
+  rm -rf -- "$T"
+}
+_live_boot() {
+  T=$(mktemp -d)
+  trap _live_down EXIT
+  mkdir -p "$T"/{bin,alpha,state,home,inbox,xdg/cel}
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" XDG_STATE_HOME="$T/xdg"
+  export CEL_REX_STATE="$T/rex" CEL_SAMPLES_FILE="$T/state/samples.jsonl"
+  export CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$CEL_ROOT/bin/cel" PRS_FILE="$T/state/prs.json"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/alpha/workspace.yaml"
+  printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"demo","headRefOid":"abc123","reviewDecision":"","updatedAt":"2026-12-17T00:00:00Z","isDraft":false,"statusCheckRollup":[],"author":{"login":"widget-bot"}}]' > "$PRS_FILE"
+  cat > "$T/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *--state\ open*) cat "$PRS_FILE" ;; *) printf '[]' ;; esac
+STUB
+  printf '#!/bin/sh\necho '\''{"result":{"agents":[],"workspaces":[],"panes":[]}}'\''\n' > "$T/bin/herdr"
+  chmod +x "$T/bin/gh" "$T/bin/herdr"
+  _dash_launch "$T/dash.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"acme/widget\"}],\"services\":[]}" "$T/bin:$PATH"
+  base="http://127.0.0.1:$DASH_PORT/api/v2"
+}
+_live_wait() {
+  local i
+  for i in {1..50}; do grep -Fq "$1" "$T/events" && return 0; sleep 0.1; done
+  printf 'Missing %s in live feed\n' "$1" >&2
+  return 1
+}
+_live_open() {
+  curl -fsSN -m 30 "$base/live?$1" > "$T/events" & stream_pid=$!
+  _live_wait 'event: hello'
+}
+# Wait only for unfinished reads. A fully loaded old answer is a failure
+# immediately, even if a later request would return the new skill.
+# The budget (ms, default 5000) is the a1 speed criterion; a correctness-only
+# check passes a wider one, since a fresh skills read runs cel and is slow on a loaded box.
+_live_skills() {
+  local want="${1:-}" start="${2:-$(date +%s%3N)}" budget="${3:-5000}" left body
+  while (( (left = budget - $(date +%s%3N) + start) > 0 )); do
+    body=$(curl -fsS -m "$(printf '%d.%03d' "$((left/1000))" "$((left%1000))")" "$base/skills") || { echo "Skills GET failed or exceeded the ${budget} ms budget" >&2; return 1; }
+    if jq -e '.loading == []' <<<"$body" >/dev/null; then
+      if [ -n "$want" ] && ! jq -e --arg name "$want" 'any(.skills[]; .name == $name)' <<<"$body" >/dev/null; then
+        echo "Stale loaded skills: missing $want; got $(jq -c '[.skills[].name]' <<<"$body")" >&2
+        return 1
+      fi
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "Skills still loading after ${budget} ms: $(jq -c '.loading' <<<"$body")" >&2
+  return 1
+}
+_live_add() {
+  printf -- '---\nname: gadget-notes\ndescription: Notes on a gadget.\n---\nfresh body\n' > "$T/fresh.md"
+  CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" skills add --file "$T/fresh.md" --scope box
+}
+
+test_live_failed_probes_log_once_and_the_feed_recovers() {
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
+const { createLive } = await import(join(process.env.CEL_ROOT, 'tools/dash/live.mjs'));
+let calls = 0, warnings = 0;
+console.warn = () => warnings++;
+const live = createLive({ interval: 10, snapshot() {
+  calls++;
+  if (calls === 2 || calls === 3) throw new Error('temporary read failure');
+  return { skills: calls };
+} });
+const res = new EventEmitter();
+res.writeHead = () => res;
+await new Promise((resolve, reject) => {
+  const timeout = setTimeout(() => reject(new Error('feed never resumed')), 2000);
+  res.write = (data) => {
+    if (data.includes('event: changed')) { clearTimeout(timeout); res.emit('close'); resolve(); }
+  };
+  live.attach({}, res, new URL('http://localhost/api/v2/live?w=/api/v2/skills'));
+});
+assert.equal(warnings, 1);
+assert.equal(calls, 4);
+JS
+}
+
+test_live_command_line_skill_reaches_an_open_page_within_five_seconds() {
+  _live_boot
+  _live_skills >/dev/null
+  _live_open 'w=/api/v2/skills&w=/etc/passwd&w=/api/v2/../x'
+  assert_contains "$(<"$T/events")" '"watching":1'
+  _live_add
+  local start; start=$(date +%s%3N)
+  _live_wait '"url":"/api/v2/skills"'
+  _live_skills gadget-notes "$start"
+}
+
+# No speed criterion here (a3 is about never answering with the old list), so
+# the fresh read gets 30 s: on a loaded box a cold skills read alone can take over 5 s.
+test_live_opening_skills_after_cli_write_never_returns_old_list() {
+  _live_boot
+  _live_skills "" "" 30000 >/dev/null
+  _live_add
+  _live_skills gadget-notes "" 30000
+}
+
+test_live_pushes_inbox_backlog_and_run_record_changes() {
+  _live_boot
+  local records="$T/alpha/.cel"
+  mkdir -p "$records/products/widget" "$records/runs/widget/261208-090000-a1b2"
+  curl -fsS "$base/home?ws=alpha" >/dev/null
+  _live_open 'w=/api/v2/decisions&w=/api/v2/backlog&w=/api/v2/runs'
+  printf '{"kind":"decision","title":"Pick a colour"}\n' >> "$T/inbox/alpha.jsonl"
+  printf 'items: []\n' > "$records/products/widget/backlog.yaml"
+  printf '{"step":"review"}\n' >> "$records/runs/widget/261208-090000-a1b2/events.jsonl"
+  _live_wait '"url":"/api/v2/decisions"'
+  _live_wait '"url":"/api/v2/backlog"'
+  _live_wait '"url":"/api/v2/runs"'
+}
+
+test_live_agent_state_change_reaches_home() {
+  _live_boot
+  curl -fsS "$base/home?ws=alpha" >/dev/null
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  local start; start=$(date +%s%3N)
+  printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  # Herdr has no per-agent receipt. The steward's pane sample signals the change.
+  printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
+  [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+}
+
+test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
+  _live_boot
+  mkdir -p "$CEL_REX_STATE"
+  local start before
+  start=$(source "$CEL_ROOT/lib/rex.sh"; _rex_pid_start "$$")
+  jq -n --argjson pid "$$" --arg ps "$start" --arg cwd "$T/alpha" \
+    '{name:"widget-orch",agent:"pi",agent_status:"idle",cwd:$cwd,workspace:$cwd,role:"orchestrator",backend:"rex",rex_session:"session:widget",rex_block:"block:1",pane_id:"rex/session:widget/block:1",pid:$pid,pid_start:$ps}' > "$CEL_REX_STATE/widget.json"
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="idle")'
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  before=$(grep -c 'agent list' "$CEL_SPAWN_LOG")
+  sleep 5
+  assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$before"
+  jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next"
+  mv "$T/next" "$CEL_REX_STATE/widget.json"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
+  assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$((before+1))"
+}
+
+test_live_landed_pr_invalidates_home_before_its_ttl() {
+  _live_boot
+  local i
+  for i in {1..25}; do curl -fsS "$base/home?ws=alpha" | jq -e '.prs[0].number == 9' && break; sleep 0.2; done
+  curl -fsS "$base/home?ws=alpha" | jq -e '.prs[0].number == 9'
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  printf '[]' > "$PRS_FILE"
+  touch "$XDG_STATE_HOME/cel/pr-changed"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e '.prs == []'
+}

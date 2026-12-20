@@ -4186,6 +4186,35 @@ main a:not([data-slot]) {
   max-height: none;
 }
 
+/* the live dot in the top bar (liveDot.tsx): the words say it, the colour backs them */
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--ui-muted-foreground);
+  white-space: nowrap;
+}
+
+.live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ui-muted-foreground);
+}
+
+.live[data-state="live"] i {
+  background: var(--ok);
+}
+
+.live[data-state="down"] {
+  color: var(--warn);
+}
+
+.live[data-state="down"] i {
+  background: var(--warn);
+}
+
 /* THE PULL REQUESTS SCREEN AND THE PR PAGE (b99): cards grouped by what each PR needs, each with its picture, its state
    tags and its one action; one PR's visuals beside its checks and risk call. Colours are the theme's tokens, so both
    schemes keep the same contrast the rest of the app has. */

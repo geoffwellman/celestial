@@ -403,6 +403,14 @@ test("each set's switch turns it on or off in one workspace through set-on or se
   expect(await screen.findByText("tidy-set is off in alpha. Agents pick this up at their next start.")).toBeInTheDocument()
 })
 
+test("a loading feed is not an empty list of skills or sets", async () => {
+  feed = skillsFeed({ skills: [], sets: [], loading: ["skills"] })
+  history.replaceState(null, "", "/skills")
+  render(<App />)
+  expect(await screen.findByText(/Reading the skills from cel/)).toBeInTheDocument()
+  expect(screen.queryByText(/No (skills|sets) on this box/)).toBeNull()
+})
+
 test("a feed that cannot be read is said to be unknown, never drawn as no skills", async () => {
   feed = new Error("502 cel skills list exited 1 with no answer")
   history.replaceState(null, "", "/skills")

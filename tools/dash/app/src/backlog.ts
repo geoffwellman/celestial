@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl } from "./api"
+import { useLive } from "./live"
 
 export const STATUSES = ["proposed", "ready", "building", "built", "accepted", "rejected", "landed", "dropped"] as const
 export type Status = (typeof STATUSES)[number]
@@ -85,6 +86,7 @@ export interface BacklogState {
 export function useBacklog(ws: string): BacklogState {
   const [state, setState] = useState<Pick<BacklogState, "data" | "error"> & { ws: string }>({ data: null, error: null, ws })
   const [ask, setAsk] = useState(0)
+  const pushed = useLive(`/api/v2/backlog?ws=${encodeURIComponent(ws)}`)
   useEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -118,7 +120,7 @@ export function useBacklog(ws: string): BacklogState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws, ask])
+  }, [ws, ask, pushed])
   const refresh = useCallback(() => setAsk((n) => n + 1), [])
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }

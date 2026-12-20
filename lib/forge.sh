@@ -161,6 +161,16 @@ forge_run_view()   { _forge_call run_view "$@"; }
 forge_run_logs()   { _forge_call run_logs "$@"; }
 forge_run_rerun()  { _forge_call run_rerun "$@"; }
 forge_run_resolve() { _forge_call run_resolve "$@"; }
+
+# THE PR CHANGE MARKER. Once the forge has taken a PR's change (cel pr open, cel pr land,
+# cel pr close), this touches ${XDG_STATE_HOME:-$HOME/.local/state}/cel/pr-changed. Only its mtime
+# means anything: the dashboard's PR lists read before it are stale (tools/dash/forge.mjs prChangedAt),
+# so an open page shows the change within seconds. Best effort: the change is already on the forge, so
+# a marker that cannot be written never fails it - the lists then age out on their own TTL.
+forge_pr_mark_changed() {
+  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/cel"
+  mkdir -p "$dir" 2>/dev/null && touch "$dir/pr-changed" 2>/dev/null || true
+}
 forge_runners()    { _forge_call runners "$@"; }
 forge_queued_jobs() { _forge_call queued_jobs "$@"; }
 
@@ -1548,6 +1558,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
       [ -n "$head" ] && [ -n "$base" ] && [ -n "$title" ] && [ -n "$bodyf" ] \
         || die "cel pr open: --head, --base, --title and --body-file are all required - $usage"
       out="$(forge_pr_create "$wsdir" "$repo" "$head" "$base" "$title" "$bodyf")" || exit 1
+      forge_pr_mark_changed
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '.url // "#\(.number)"'; fi ;;
     "pr close")
       [ -z "$commentf" ] || { [ -f "$commentf" ] && [ -r "$commentf" ]; } \
@@ -1555,6 +1566,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
       ws_repo_read_only_refuse "pr close" "$wsdir" "$repo" || exit 1
       _forge_cli_authorise "$wsdir" "$repo" "pr close" "$num"
       out="$(forge_pr_close "$wsdir" "$repo" "$num" ${commentf:+"$commentf"})" || exit 1
+      forge_pr_mark_changed
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)  \(.url // "")"'; fi ;;
     "pr ready")
       ws_repo_read_only_refuse "pr ready" "$wsdir" "$repo" || exit 1

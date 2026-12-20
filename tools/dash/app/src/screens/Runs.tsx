@@ -897,7 +897,7 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
     const empty = !scoped.length
     return (
       <>
-        {empty && read.length > 0 && (
+        {empty && read.length > 0 && !data.loading.length && (
           <p className="empty">
             No runs yet. A run is one change going through its product's pipeline: give it its ask in Give work above, or with{" "}
             <code>cel pipeline run start</code>, and the steward's run engine (<code>cel pipeline tick</code>) moves it.

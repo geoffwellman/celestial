@@ -6,6 +6,22 @@ const [port, secs] = [process.argv[2], Number(process.argv[3] || 60)];
 const feeds = [
   ['shell?ws=all', 30], ['home?ws=all', 8], ['decisions?ws=all', 8], ['news?ws=all', 4], ['runs?ws=all', 8], ['shared', 8], ['backlog?ws=all', 8],
 ];
+// Open the same live stream as the app, including the follow-up GETs it prompts.
+const stream = new AbortController();
+const params = new URLSearchParams();
+for (const [path] of feeds) params.append('w', `/api/v2/${path}`);
+async function listen() {
+  const r = await fetch(`http://127.0.0.1:${port}/api/v2/live?${params}`, { signal: stream.signal });
+  if (!r.ok) throw new Error(`live: ${r.status}`);
+  let pending = '';
+  for await (const chunk of r.body.pipeThrough(new TextDecoderStream())) {
+    const events = (pending + chunk).split('\n\n');
+    pending = events.pop();
+    for (const event of events) if (event.startsWith('event: changed\n')) void ask(JSON.parse(event.split('data: ')[1]).url.slice(8));
+  }
+  if (!stream.signal.aborted) bad++;
+}
+const listening = listen().catch(() => { if (!stream.signal.aborted) bad++; });
 let asked = 0, bad = 0;
 const ask = async (path) => {
   asked++;
@@ -18,5 +34,7 @@ const ask = async (path) => {
 const end = Date.now() + secs * 1000;
 const timers = feeds.map(([path, every]) => { void ask(path); return setInterval(() => void ask(path), every * 1000); });
 await new Promise((r) => setTimeout(r, Math.max(0, end - Date.now())));
+stream.abort();
+await listening;
 timers.forEach(clearInterval);
 console.log(`${asked} ${bad}`);
