@@ -2365,8 +2365,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const NAME = /^[A-Za-z0-9._:-]{1,80}$/;
   const REF = /^[A-Za-z0-9._-]{1,80}\/[A-Za-z0-9._\/-]{1,160}$/;
   // Read the atomic snapshot afresh after either a terminal or dashboard write.
+  const afkDir = () => process.env.CEL_AFK_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/afk');
   const awayStatus = () => {
-    const dir = process.env.CEL_AFK_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/afk');
+    const dir = afkDir();
     try {
       const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
       // Match afk_state_json even when the deadline passes without a write.
@@ -3081,7 +3082,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   let skillVersion = skillStamp();
   const checkSkills = () => {
     const next = skillStamp();
-    if (next !== skillVersion) { skillVersion = next; skillsGen++; }
+    if (next !== skillVersion) {
+      skillVersion = next;
+      skillsGen++;
+      dropSkillKept();
+    }
     return next;
   };
   const seeded = loadSkillsCopy();
@@ -3135,6 +3140,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILL_SHOW_TTL = () => Number(process.env.CEL_DASH_SKILL_SHOW_TTL_MS) || 60000;
   const skillFail = new Map();
   const skillOf = async (name, path) => {
+    checkSkills();
     if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME.test(name)) return { code: 400, error: 'a skill is named by its folder name' };
     const key = `skill:${name}\n${path === null ? '' : path}`;
     const k = kept(key, {
@@ -3484,7 +3490,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       delete flights.agents;
       for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
     }
-    const home = `${pr}|${inbox}|${roster}`;
+    const home = `${pr}|${inbox}|${roster}|${stampOf([join(afkDir(), 'state.json')])}`;
     return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
       runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
   }

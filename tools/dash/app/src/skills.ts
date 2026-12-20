@@ -201,7 +201,7 @@ export function useSkills() {
     }
   }, [again, pushed])
   const refresh = useCallback(() => setAgain((n) => n + 1), [])
-  return { feed: state.feed, error: state.error, refresh }
+  return { feed: state.feed, error: state.error, refresh, pushed }
 }
 
 // One skill's text, read on opening it, at the folder the row names; rejects

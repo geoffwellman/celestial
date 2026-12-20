@@ -114,7 +114,7 @@ function movedWords(verb: "trash" | "scope", moved: string[], refused: string[],
 }
 
 export function Skills() {
-  const { feed, error, refresh } = useSkills()
+  const { feed, error, refresh, pushed } = useSkills()
   const [query, setQuery] = useState("")
   const [kind, setKind] = useState<KindChoice>(storedKind)
   const [where, setWhere] = useState<Where>("all")
@@ -218,7 +218,7 @@ export function Skills() {
       },
     )
     return () => controller.abort()
-  }, [opened, reread])
+  }, [opened, reread, pushed])
 
   const open = useCallback((s: Skill) => {
     setOpened({ name: s.name, path: s.path })

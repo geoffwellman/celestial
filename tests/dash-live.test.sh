@@ -61,6 +61,31 @@ test_live_opening_skills_after_cli_write_never_returns_old_list() {
   assert_contains "$(_live_skills)" gadget-notes
 }
 
+test_live_pushes_inbox_backlog_and_run_record_changes() {
+  _live_boot
+  local records="$T/alpha/.cel"
+  mkdir -p "$records/products/widget" "$records/runs/widget/261208-090000-a1b2"
+  curl -fsS "$base/home?ws=alpha" >/dev/null
+  _live_open 'w=/api/v2/decisions&w=/api/v2/backlog&w=/api/v2/runs'
+  printf '{"kind":"decision","title":"Pick a colour"}\n' >> "$T/inbox/alpha.jsonl"
+  printf 'items: []\n' > "$records/products/widget/backlog.yaml"
+  printf '{"step":"review"}\n' >> "$records/runs/widget/261208-090000-a1b2/events.jsonl"
+  _live_wait '"url":"/api/v2/decisions"'
+  _live_wait '"url":"/api/v2/backlog"'
+  _live_wait '"url":"/api/v2/runs"'
+}
+
+test_live_agent_state_change_reaches_home() {
+  _live_boot
+  curl -fsS "$base/home?ws=alpha" >/dev/null
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  local start; start=$(date +%s%3N)
+  printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  _live_wait '"url":"/api/v2/home?ws=alpha"'
+  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
+  [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+}
+
 test_live_landed_pr_invalidates_home_before_its_ttl() {
   _live_boot
   local i
