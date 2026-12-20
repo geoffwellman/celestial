@@ -2040,6 +2040,44 @@ _guard_pipelines_write() { # <command> -> 0 when a piece writes to the pipelines
 # record; reading stays open to everyone (cel pipeline run show|list is the
 # way). Only the WORKSPACE's folder.
 _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
+
+# Rex's evidence and the cache trusted by gc are one write-protected tree.
+_GUARD_RETIRE_DENY='deny only cel may write retirement evidence and its index (cel/rex/retirements/)'
+_guard_retire_path() {
+  local root="${XDG_STATE_HOME:-$HOME/.local/state}/cel/rex/retirements" custom="${CEL_REX_STATE:-}/retirements"
+  [[ "$1/" == "$root/"* || ( -n "${CEL_REX_STATE:-}" && "$1/" == "$custom/"* ) ]]
+}
+_guard_retire_target() { # <word> <possible working directories>
+  local d w="$1"
+  local -a dirs
+  case "$w" in
+    '$CEL_REX_STATE'/retirements*|'${CEL_REX_STATE}'/retirements*|\
+    '$XDG_STATE_HOME'/cel/rex/retirements*|'${XDG_STATE_HOME}'/cel/rex/retirements*) return 0 ;;
+  esac
+  IFS=$'\t' read -r -a dirs <<< "$2"
+  for d in "${dirs[@]}"; do
+    if [[ "$w" == *[*?[]* || "$w" == *$'\005'* ]]; then
+      # Check both a glob inside the folder and one matching the folder itself.
+      # Keep the glob walk local: the enclosing writer walk may have more commands.
+      local _GUARD_CWD="$d" head
+      local -a _GW_DIRS _GW_SEG
+      _guard_glob_prefix "$w"; head="${_GGP%/*}"
+      if [[ "$_GGP" == */* ]] && _guard_norm "$d" "${head:-/}"; then
+        _guard_retire_path "$_GN" && return 0
+      fi
+      _guard_glob_reaches "${XDG_STATE_HOME:-$HOME/.local/state}/cel/rex/retirements" "$w" && return 0
+      [ -z "${CEL_REX_STATE:-}" ] || ! _guard_glob_reaches "$CEL_REX_STATE/retirements" "$w" || return 0
+      continue
+    fi
+    _guard_norm "$d" "$w" || continue
+    _guard_retire_path "$_GN" && return 0
+    _guard_retire_path "$(_guard_resolve "$_GN")" && return 0
+  done
+  return 1
+}
+_guard_retire_write() {
+  _guard_shell_writes_to _guard_retire_target "$1"
+}
 # A READ-ONLY REPO IS WRITTEN BY NO AGENT (workspace.yaml repos[].read_only, lib/workspace.sh): a client repo the workspace
 # only reads. A write reaches one by its checkout - the directory it runs in, its own or a worktree's, or one a cd before it
 # named, git -C / --git-dir / --work-tree moving it - or by a word naming the repo: its owner/name in a URL or remote, gh's
@@ -4934,6 +4972,7 @@ guard_classify() { # <role> <command>
   if _guard_folder _guard_ws_local_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_folder _guard_checkpoint_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_folder _guard_pipelines_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_folder _guard_retire_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RETIRE_DENY"; return 0; fi
   if _guard_folder _guard_runs_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   if _guard_folder _guard_read_only_write _guard_none "$raw" "$code" || _guard_read_only_final "$code"; then
     case "$_GUARD_RO_REPO" in
@@ -5158,6 +5197,7 @@ _guard_classify_write() { # <role> <file_path>, one spelling
   if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_path_reaches _guard_checkpoint_path "$path"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_path_reaches _guard_pipelines_path "$path"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_path_reaches _guard_retire_path "$path"; then printf '%s' "$_GUARD_RETIRE_DENY"; return 0; fi
   if _guard_path_reaches _guard_runs_path "$path"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   if _guard_path_reaches _guard_shared_path "$path"; then printf '%s' "$_GUARD_SHARED_DENY"; return 0; fi
   if _guard_shared_job_own && _guard_path_reaches _guard_shared_job_path "$path"; then printf '%s' "$_GUARD_SHARED_JOB_DENY"; return 0; fi
