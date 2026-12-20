@@ -214,9 +214,12 @@ sp_snapshot() { # <out dir>
   for f in "$CEL_INBOX_DIR"/*.jsonl; do
     [ -f "$f" ] || continue
     printf '== %s\n' "${f##*/}" >> "$o/mail"
-    awk '{
+    # Older mawk treats {19} literally. Build the same 19-digit pattern
+    # portably so only IDs (not the steward's words) are normalized.
+    awk 'BEGIN { for (i = 0; i < 19; i++) digits = digits "[0-9]" }
+    {
       line = $0; out = ""
-      while (match(line, /[0-9]{19}/)) {
+      while (match(line, digits)) {
         id = substr(line, RSTART, RLENGTH)
         if (!(id in n)) n[id] = ++k
         out = out substr(line, 1, RSTART - 1) "<id" n[id] ">"
