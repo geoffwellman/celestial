@@ -896,7 +896,8 @@ def fj_pr:
                   else "clean" end),
       created_at: (.created_at | _s), updated_at: (.updated_at | _s),
       merged_at: (.merged_at | _s), closed_at: (.closed_at | _s), url: (.html_url | _s),
-      labels: [(.labels // [])[]? | .name? | strings] };
+      labels: [(.labels // [])[]? | .name? | strings] }
+    + (if ((.head.ref // "") | startswith("refs/")) then {head_label: (.head.label | _s)} else {} end);
 def fj_latest: group_by(.context // "") | map(max_by(.id // 0));
 def fj_check($web):
   ((.status // .state) | _s) as $st

@@ -19,7 +19,7 @@ import { checksOf, createForge } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
-import { createPulls, sendMedia, summaryOf, uiOf } from './pulls.mjs';
+import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { liveTtl } from './livetalk.mjs';
 
 const DAY = 86400e3;
@@ -976,7 +976,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
         const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
         const pr = ckArr(hm?.prs).find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
-        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: call?.branch || pr?.branch || '', head: call?.head ?? null } });
+        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.branch), head: call?.head ?? null } });
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
@@ -2538,8 +2538,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     backlogOf: (wss) => backlogFeed(wss),
     listedOf: (kind, wss, days) => listedInfo(kind, wss, days),
     withheldPr,
-    // a legacy call's PR branch: `cel pr view`'s head ref (pulls.mjs keeps it in the dashboard's state, looked up once)
-    branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => { const b = JSON.parse(out || '{}').head_ref || ''; return /^refs\//.test(b) ? '' : b; }),
+    // A legacy call can need the original head label as well as the forge's ref.
+    branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => JSON.parse(out || '{}')),
     stateFile: join(STATE_DIR, 'dash-pr-branches.json'),
   });
 

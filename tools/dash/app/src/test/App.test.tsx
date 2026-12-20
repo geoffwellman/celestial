@@ -58,6 +58,19 @@ test("the rail shows when away mode started and switches it off", async () => {
   expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
 })
 
+test("Home links three of seven risk calls and leaves the missing picture text on a second line", async () => {
+  decisions = decisionsFeed({ items: Array.from({ length: 7 }, (_, i) => ({
+    ...decisionList()[0], id: String(i), asker: "checkpoint", group_key: "checkpoint-labels:widget",
+    prs: [{ ref: `widget#${i + 1}`, url: "", visuals: [], ui: true }],
+  })) })
+  render(<App />)
+  const risk = within(await screen.findByRole("region", { name: "At risk" }))
+  expect((await risk.findByRole("link", { name: "See all 7 on Risk" })).getAttribute("href")).toBe("/risk")
+  expect(risk.getAllByRole("link", { name: /^widget#/ })).toHaveLength(3)
+  expect(risk.getByRole("link", { name: "widget#1" }).getAttribute("href")).toBe("/risk?ws=alpha&pr=widget%231")
+  for (const note of risk.getAllByText("Changes a UI - no screenshots or video yet")) expect(note.closest("li")?.classList.contains("two-line")).toBe(true)
+})
+
 const card = (name: string) => screen.getByRole("region", { name })
 
 test("home shows only the cards that have something in them, each with its rows", async () => {

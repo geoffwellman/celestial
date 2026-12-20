@@ -709,7 +709,7 @@ _ck_stub() { # <head>
 echo "\$@" >> "$GH_LOG"
 case "\$1 \$2" in
   "api user") echo fleetbot;;
-  "pr view")  echo '{"number":7,"author":{"login":"fleetbot"},"reviewDecision":"","reviews":'"\${STUB_REVIEWS:-[]}"',"isDraft":false,"mergeable":"MERGEABLE","state":"'"\${STUB_STATE:-OPEN}"'","mergedAt":"'"\${STUB_MERGED_AT:-}"'","headRefOid":"'"\$STUB_HEAD"'","headRefName":"feature","baseRefName":"main","statusCheckRollup":[{"name":"suite","conclusion":"SUCCESS"}]}';;
+  "pr view")  echo '{"number":7,"author":{"login":"fleetbot"},"reviewDecision":"","reviews":'"\${STUB_REVIEWS:-[]}"',"isDraft":false,"mergeable":"MERGEABLE","state":"'"\${STUB_STATE:-OPEN}"'","mergedAt":"'"\${STUB_MERGED_AT:-}"'","headRefOid":"'"\$STUB_HEAD"'","headRefName":"'"\${STUB_BRANCH:-feature}"'","baseRefName":"main","statusCheckRollup":[{"name":"suite","conclusion":"SUCCESS"}]}';;
   "pr merge") echo merged >> "$T/merged";;
   "pr comment") echo "https://github.com/someone/widget/pull/7#issuecomment-1";;
   "run list") echo '[]';;
@@ -4229,6 +4229,12 @@ test_risk_a_path_several_signals_trip_on_is_one_touch_of_its_strongest_kind() {
   assert_eq "$(jq -c '[.touches[] | "\(.kind): \(.what)"]' <<<"$out")" '["money: server/src/ledger.ts (bulk data changes; invoices and receipts)"]' || { echo "$out"; return 1; }
 }
 # The call names the PR's branch (the forge's head ref), so the dashboard finds the PR's .shots folder of a merged PR too.
+test_checkpoint_record_names_the_pr_branch_not_a_pull_ref() {
+  _ck_git_ws "tests/app.test.ts=it(\"app\", () => {});"
+  ( cd "$T" && export STUB_BRANCH=refs/pull/7/head && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r .branch)" null || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_checkpoint_record_names_the_pr_branch() {
   _ck_git_ws "tests/app.test.ts=it(\"app\", () => {});"
   ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }

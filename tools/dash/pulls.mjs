@@ -130,6 +130,9 @@ export const sendMedia = (req, res, got) => {
   body(0, size - 1);
 };
 
+// Forgejo can replace a merged PR's branch with refs/pull/N/head. The label retains its name.
+export const realBranch = (...names) => names.find((s) => typeof s === 'string' && s && !s.startsWith('refs/')) || '';
+
 export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withheldPr, listedOf = null, branchOf = null, stateFile = null }) => {
   // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
   // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
@@ -158,14 +161,17 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
   const branchOfPr = (ws, repo, number, budget) => {
     const k = keyOf(ws.name, repo, number);
     const hit = loadKnown().get(k);
-    if (hit && (hit.branch || Date.now() - hit.at < BRANCH_RETRY_MS)) return hit.branch || '';
+    if (hit && (hit.branch || hit.final || Date.now() - hit.at < BRANCH_RETRY_MS)) return realBranch(hit.branch);
     if (!branchOf || pending.has(k) || budget.left <= 0) return '';
     budget.left -= 1;
     const p = Promise.resolve()
       .then(() => branchOf(ws, repo, number))
       .catch(() => '')
-      .then((branch) => {
-        known.set(k, { branch: typeof branch === 'string' ? branch : '', at: Date.now() });
+      .then((pr) => {
+        const branch = realBranch(pr?.head_ref, pr?.head_label, pr);
+        // A successful merged-PR read with only a synthetic ref is not a transient lookup failure.
+        const final = pr?.state === 'merged' && /^refs\//.test(pr.head_ref);
+        known.set(k, { branch, final, at: Date.now() });
         persistKnown();
       })
       .finally(() => pending.delete(k));
@@ -457,7 +463,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       const ws = byName.get(it.ws);
       if (!ws || !it.head || recordsOf(ws).failed) return null;
       const dm = recordsOf(ws).media.get(`${it.repo}#${it.number}@${it.head}`) || null;
-      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: it.branch || branchOfPr(ws, it.repo, it.number, budget) }, dm);
+      return await visualsOf(ws, { repo: it.repo, number: it.number, product: it.product ?? null, branch: realBranch(it.branch) || branchOfPr(ws, it.repo, it.number, budget) }, dm);
     }));
   };
   return { feed, media, visualsAt, settle };
