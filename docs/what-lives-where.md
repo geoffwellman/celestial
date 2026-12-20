@@ -150,8 +150,8 @@ All of it is asked again right before the remove, under the lock `cel agent star
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
 (default 30) are asked of the forge per pass, oldest first. A checkout whose git
 entry is lost (its folder and files are there, the record its `.git` names is gone)
-is not rebuilt: `cel review sync` names the loss and moves nothing, and the folder
-is kept until someone removes it.
+is not rebuilt: `cel review sync` names the loss and moves nothing, the folder is
+kept until someone removes it, and `cel doctor` and the sweep name it (below).
 A retirement packet of a finished review (its retirement completed and its PR
 ended) stops citing its checkout once gc has copied the task files the packet
 lists beside it and written a `.settled.json` record; where the checkout or the
@@ -170,6 +170,31 @@ Each sweep prints one line per registered repo with worktrees: total,
 removed, stale records pruned, left to the review-checkout pass, and kept by
 reason. `cel doctor` repeats them from the last sweep (`last gc sweep Nm
 ago`), read from `~/.local/state/cel/gc-kept.json`.
+
+**Worktrees whose git entry is lost.** A folder whose `.git` names a record git
+no longer has keeps all its files, but git no longer knows it is a checkout:
+every git command in it fails with "not a git repository", and the sweep keeps it
+(as `unlanded`, since it is not a linked worktree it can judge). `cel doctor` and
+each sweep look for such folders in every place cel keeps worktrees: herdr's
+(`~/.herdr/worktrees/<repo>/<name>`), the review checkouts, and in each registered
+workspace the solo worktrees (`.cel/solo/<product>/<name>`), lanes and pipeline
+steps (`.cel/solo/<product>/lane-<lane>/<name>`), previews (`.cel/previews/<name>`),
+team builders (`.cel/teams/<feature>/wt/<name>`) and shared agents' jobs
+(`.cel/shared/<agent>/<product>/<seq>/job/<name>`). Only each folder's `.git` is
+read and its record tested; no git runs per folder. Each is named once, with the
+command that re-attaches it in place: a fresh record is added beside the folder
+(`git worktree add --no-checkout <folder>.reattach <branch>`), its `.git` moved
+into the folder, `git worktree repair` and `git reset` rebuild the record and the
+index, and every file of the folder stays as it is, changed, untracked or ignored.
+The branch is the one named like the folder, or the one branch named like it but
+for case (herdr's folders are their branches in lower case); where there is none,
+the commit the lost record held is not known and the command says `<commit>`.
+Nothing is moved or removed. `cel doctor` names every one each time it runs; a
+sweep names a folder the first time it finds it, and after that only counts it in
+its summary (`N worktrees whose git entry is lost`), remembering which it has named
+in `~/.local/state/cel/gc-lost-entries.json`. A folder whose entry is back is
+forgotten, so a later loss is named again; `--dry-run` names every one and writes
+nothing.
 
 A worktree kept as open-pr, no-pr or unlanded is not asked about again while
 nothing it was judged on has changed: `~/.local/state/cel/gc-cache.json`
