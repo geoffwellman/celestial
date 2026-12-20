@@ -65,7 +65,7 @@ async function find(name) {
   const all = await list(true);
   if (!all) die("the agent inventory (cel agent list) did not answer - unknown, not empty", 3);
   const o = all.find((x) => x.name === name);
-  if (!o) die(`no orchestrator named '${name}' (cel agent list --orchestrators)`, 2);
+  if (!o) die(`no agent named '${name}' (cel agent list --all)`, 2);
   return o;
 }
 

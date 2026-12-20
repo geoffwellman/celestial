@@ -362,6 +362,28 @@ SH
   _rext_down
 }
 
+# A SANDBOXED AGENT'S MEMORY IS NOT REPORTED: its box-side shells are not its memory, so its row says null even where
+# a process of its folder is found. A folder under 1 MB reports 1, never 0: a sum of real memory is never shown as none.
+test_rex_agent_list_json_nulls_a_sandboxed_agents_memory_and_rounds_a_small_sum_up() {
+  _rext_setup
+  local W="$RT/ws" out
+  mkdir -p "$RT/proc/201" "$RT/proc/202" "$W/repos/tiny"
+  ln -s "$W/repos/widget" "$RT/proc/201/cwd"
+  ln -s "$W/repos/tiny" "$RT/proc/202/cwd"
+  printf 'Pss:          204800 kB\n' > "$RT/proc/201/smaps_rollup"
+  printf 'Pss:          512 kB\n' > "$RT/proc/202/smaps_rollup"
+  cat > "$RT/bin/herdr" <<SH
+#!/bin/bash
+[ "\$*" = 'agent list' ] || exit 1
+jq -cn '{result: {agents: [
+  {name: "widget-boxed", cwd: "$W/repos/widget", pane_id: "w1:p2", agent: "omp", agent_status: "idle", sandbox: "sbx-7"},
+  {name: "widget-tiny", cwd: "$W/repos/tiny", pane_id: "w1:p3", agent: "omp", agent_status: "idle"}]}}'
+SH
+  out="$(cd "$W" && CEL_PROC="$RT/proc" "$CEL_ROOT/bin/cel" agent list --json --resources 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | [.name, .memory_mb]]' <<<"$out")" '[["widget-boxed",null],["widget-tiny",1]]' || { echo "$out"; _rext_down; return 1; }
+  _rext_down
+}
+
 
 # THE ROSTER LISTS EVERY AGENT OF ONE SHARED SESSION. A product's agents are
 # windows of one Rex session; each receipt is read on its own, by its own window
@@ -917,9 +939,25 @@ test_rex_agent_list_json_says_each_agents_model() {
     '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:i",rex_block:"block:i",
       rex_scope:"session",pane_id:"rex/session:i/block:i",pid:$pid,pid_start:$start,agent_status:"idle"}' \
     > "$CEL_REX_STATE/widget-idle.json"
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"
+  jq -n --arg n widget-sbx --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" \
+    --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:s",rex_block:"block:s",
+      rex_scope:"session",pane_id:"rex/session:s/block:s",pid:$pid,pid_start:$start,agent_status:"idle",sandbox:"sbx-1",
+      relaunch:["agent","start","solo","--sandbox","sbx-1","--sandbox-models","celgw/omp/claude-haiku-5-5,celgw/omp/gpt-x"]}' \
+    > "$CEL_REX_STATE/widget-sbx.json"
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"
+  jq -n --arg n widget-prof --arg cwd "$RT/ws/repos/widget" --arg ws "$RT/ws" \
+    --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$cwd,role:"solo",workspace:$ws,backend:"rex",rex_session:"session:p",rex_block:"block:p",
+      rex_scope:"session",pane_id:"rex/session:p/block:p",pid:$pid,pid_start:$start,agent_status:"idle",
+      relaunch:["agent","start","solo","--profile","astra"]}' \
+    > "$CEL_REX_STATE/widget-prof.json"
+  printf 'profiles:\n  astra: {runtime: omp, model: "celgw/omp/gpt-6-astra"}\n' >> "$RT/ws/workspace.yaml"
   out="$(cd "$RT/ws" && "$CEL_ROOT/bin/cel" agent list --json --resources 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  # every row shows the bare id: the gateway prefix a launch names is not part of it
   assert_eq "$(jq -c '[.result.agents[] | [.name, .model]] | sort' <<<"$out")" \
-    '[["widget-idle",null],["widget-lane","celgw/omp/claude-sonnet-5-5"],["widget-orch","claude-opus-5-5"]]' \
+    '[["widget-idle",null],["widget-lane","claude-sonnet-5-5"],["widget-orch","claude-opus-5-5"],["widget-prof","gpt-6-astra"],["widget-sbx","claude-haiku-5-5"]]' \
     || { echo "$out"; _rext_down; return 1; }
   _rext_down
 }

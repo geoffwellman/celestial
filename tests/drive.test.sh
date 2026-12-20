@@ -256,6 +256,16 @@ test_drive_send_refuses_an_unknown_orchestrator() {
   rm -rf "$T"
 }
 
+# A tail of an agent the inventory does not hold says so, and names the command that lists every agent.
+test_drive_tail_names_a_missing_agent_as_cel_agent_list_all() {
+  command -v node >/dev/null || return 0
+  _drive_fixture
+  local out
+  out="$(_cel agent tail nobody-lead 2>&1)" && { echo "tail found a stranger"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no agent named 'nobody-lead' (cel agent list --all)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A Rex orchestrator is a room like a Herdr one: listed from the one inventory
 # (`cel agent list --json`), its conversation read from the session its receipt
 # records, and owner mail to it accepted - never a keystroke into either.

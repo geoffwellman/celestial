@@ -1,3 +1,4 @@
+import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog"
 import { Button } from "@ui-sdk/react/button"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
@@ -121,6 +122,8 @@ function Detail({ a }: { a: Agent }) {
   const [note, setNote] = useState<string | null>(null)
   const [messaging, setMessaging] = useState(false)
   const [text, setText] = useState("")
+  // the act the owner is asked to confirm first (core's restart, and a Stop): its title, words, button and what it sends
+  const [ask, setAsk] = useState<{ title: string; text: string; confirm: string; body: Record<string, unknown>; done: string } | null>(null)
   // what the box's own record of each role allows: a restart for an orchestrator (a product's or the workspace's), lane,
   // lead or core, Talk for the three that talk, Stop for a reviewer (cel's own retirement), and a conversation read for
   // orchestrators, leads and lanes
@@ -140,6 +143,8 @@ function Detail({ a }: { a: Agent }) {
   }
   const act = (body: Record<string, unknown>, done: string) => answer(sendControl("/api/v2/act", JSON.stringify(body)), done)
   const talkTo = a.role === "lead" ? "lead" : a.role === "core" ? "core" : "orchestrator"
+  const restartBody = { action: "orch.restart", target: a.name, args: scopeOf(a) }
+  const stopBody = { action: "agent.stop", target: a.name, args: scopeOf(a) }
 
   return (
     <>
@@ -169,7 +174,7 @@ function Detail({ a }: { a: Agent }) {
         <dt>Bills</dt>
         <dd>{billsOf(a)}</dd>
         <dt>Memory</dt>
-        <dd>{a.memory_mb == null ? "not reported" : `${a.memory_mb} MB`}</dd>
+        <dd>{a.memory_mb != null ? `${a.memory_mb} MB` : a.host === "sandbox" ? "in its sandbox" : "not reported"}</dd>
         <dt>Running</dt>
         <dd>{a.since ? `${ago(a.since)}` : "start not reported"}</dd>
         <dt>Cost</dt>
@@ -206,12 +211,24 @@ function Detail({ a }: { a: Agent }) {
           Message
         </Button>
         {restart && (
-          <Button disabled={busy} onClick={() => void act({ action: "orch.restart", target: a.name, args: scopeOf(a) }, "Restarted in its saved session.")}>
+          <Button
+            disabled={busy}
+            data-agent-confirm={`Restarts ${a.name} in its saved session`}
+            onClick={() =>
+              a.role === "core"
+                ? setAsk({ title: "Restart core?", text: "Restarts core in its saved session with cel agent restart core.", confirm: "Restart core", body: restartBody, done: "Restarted in its saved session." })
+                : void act(restartBody, "Restarted in its saved session.")
+            }
+          >
             Restart
           </Button>
         )}
         {stop && (
-          <Button disabled={busy} onClick={() => void act({ action: "agent.stop", target: a.name, args: scopeOf(a) }, "Stopped its reviewer.")}>
+          <Button
+            disabled={busy}
+            data-agent-confirm={`Stops ${a.name}, a PR's reviewer`}
+            onClick={() => setAsk({ title: `Stop ${a.name}?`, text: "Stops this PR's reviewer with cel agent stop reviewer.", confirm: "Stop reviewer", body: stopBody, done: "Stopped its reviewer." })}
+          >
             Stop
           </Button>
         )}
@@ -227,11 +244,33 @@ function Detail({ a }: { a: Agent }) {
           }}
         >
           <Textarea aria-label={`Message to ${a.name}`} rows={2} autoResize value={text} onValueChange={(value) => setText(value)} />
-          <Button type="submit" disabled={busy || !text.trim()}>
+          <Button type="submit" disabled={busy || !text.trim()} data-agent-confirm={`Sends your message to ${a.name}'s inbox`}>
             Send
           </Button>
         </form>
       )}
+      <AlertDialog open={ask !== null} onOpenChange={(open) => !open && setAsk(null)}>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <div data-slot="stack">
+            <AlertDialogTitle>{ask?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{ask?.text}</AlertDialogDescription>
+          </div>
+          <div data-slot="row">
+            <AlertDialogClose>Cancel</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="solid"
+              onClick={() => {
+                const pending = ask
+                setAsk(null)
+                if (pending) void act(pending.body, pending.done)
+              }}
+            >
+              {ask?.confirm}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
       <p role="status" className="meta ag-note">
         {note ?? ""}
       </p>

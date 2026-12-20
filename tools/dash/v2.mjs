@@ -2413,8 +2413,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!core) core = await import('../drive/transcript.mjs');
     let r = rooms.get(name);
     let reset = false;
-    // no session file: cel has no conversation to read for it (the page says so, not that it is quiet)
-    if (!o.session) return null;
+    // no session file: an orchestrator keeps the room's reset shape, which the classic page reads its status from; any
+    // other agent has no conversation for cel to read, so it answers no room (the page says so, not that it is quiet)
+    if (!o.session) {
+      const orchs = (await driveList()) || [];
+      if (!orchs.some((x) => x.name === name)) return null;
+      return { orch: name, status: o.status, runtime: o.runtime, workspace: o.workspace, model: null, events: [], last: null, reset: true };
+    }
     if (!r || r.session !== o.session) { r = roomOpen(o); rooms.set(name, r); reset = true; }
     else {
       const lines = r.tailer.poll();

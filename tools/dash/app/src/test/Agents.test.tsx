@@ -99,11 +99,16 @@ test("Restart is offered for the workspace's orchestrator, a lead and core, each
   const user = userEvent.setup()
   feed = { ...withLeadAndCore(), agents: [...withLeadAndCore().agents, { name: "alpha-orch", ws: "alpha", product: null, role: "workspace agent", status: "idle", runtime: "omp", backend: "rex", model: null, since: null, unread: 0 }] }
   await openAgents()
-  for (const name of ["alpha-orch", "widget-lead", "core"]) {
+  for (const name of ["alpha-orch", "widget-lead"]) {
     await user.click(screen.getByRole("option", { name: new RegExp(`^${name}`) }))
     await user.click(within(screen.getByRole("group", { name: `Actions for ${name}` })).getByRole("button", { name: "Restart" }))
     await waitFor(() => expect(noteOf(name)).toHaveTextContent("Restarted in its saved session."))
   }
+  // core's restart is asked first, and goes through once confirmed
+  await user.click(screen.getByRole("option", { name: /^core/ }))
+  await user.click(within(screen.getByRole("group", { name: "Actions for core" })).getByRole("button", { name: "Restart" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Restart core" }))
+  await waitFor(() => expect(noteOf("core")).toHaveTextContent("Restarted in its saved session."))
   expect(posts.map((p) => p.body)).toEqual([
     { action: "orch.restart", target: "alpha-orch", args: { ws: "alpha" } },
     { action: "orch.restart", target: "widget-lead", args: { ws: "alpha" } },
@@ -111,15 +116,42 @@ test("Restart is offered for the workspace's orchestrator, a lead and core, each
   ])
 })
 
-test("a reviewer can be stopped, and its detail offers no Restart", async () => {
+test("a reviewer's Stop is asked first: a declined Stop or core restart sends nothing, and a confirmed Stop goes through", async () => {
   const user = userEvent.setup()
   await openAgents()
   await user.click(screen.getByRole("option", { name: /^widget-pr-8-review/ }))
   const actions = screen.getByRole("group", { name: "Actions for widget-pr-8-review" })
   expect(within(actions).queryByRole("button", { name: "Restart" })).toBeNull()
   await user.click(within(actions).getByRole("button", { name: "Stop" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }))
+  expect(posts).toEqual([])
+  await user.click(within(actions).getByRole("button", { name: "Stop" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Stop reviewer" }))
   await waitFor(() => expect(noteOf("widget-pr-8-review")).toHaveTextContent("Stopped its reviewer."))
   expect(posts).toEqual([{ url: "/api/v2/act", body: { action: "agent.stop", target: "widget-pr-8-review", args: { ws: "alpha" } } }])
+  await user.click(screen.getByRole("option", { name: /^core/ }))
+  await user.click(within(screen.getByRole("group", { name: "Actions for core" })).getByRole("button", { name: "Restart" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }))
+  expect(posts).toHaveLength(1)
+})
+
+test("Restart, Stop and the Message Send carry data-agent-confirm, so the in-page agent cannot press them", async () => {
+  const user = userEvent.setup()
+  await openAgents()
+  expect(screen.getByRole("button", { name: "Restart" })).toHaveAttribute("data-agent-confirm", "Restarts widget-orch in its saved session")
+  await user.click(screen.getByRole("button", { name: "Message" }))
+  await user.type(screen.getByRole("textbox", { name: "Message to widget-orch" }), "hi")
+  expect(within(screen.getByRole("region", { name: "widget-orch, detail" })).getByRole("button", { name: "Send" })).toHaveAttribute("data-agent-confirm", "Sends your message to widget-orch's inbox")
+  await user.click(screen.getByRole("option", { name: /^widget-pr-8-review/ }))
+  expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute("data-agent-confirm", "Stops widget-pr-8-review, a PR's reviewer")
+  expect(posts).toEqual([])
+})
+
+test("the page renders with no lead in the box: no lead row, and the orchestrator still lists", async () => {
+  feed = { ...home(), agents: home().agents.filter((x) => x.role !== "lead") }
+  const list = await openAgents()
+  expect(within(list).queryByRole("option", { name: /^widget-lead/ })).toBeNull()
+  expect(within(list).getByRole("option", { name: /^widget-orch/ })).toBeInTheDocument()
 })
 
 test("Message sends the owner's text to that agent's inbox, and a refused act says cel's words", async () => {

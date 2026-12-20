@@ -3314,8 +3314,9 @@ cel_agent_classed() { # <jq filter over the roster, agent_class defined>
 }
 
 # The roster as `cel agent list --json --resources` gives it: the same rows as the plain list, each with what it
-# costs the box and bills. memory_mb is its folder's whole process tree (PSS, RSS fallback), null when no process
-# of its folder was found; started is when its process began, in unix seconds; pool is the gateway pool its
+# costs the box and bills. memory_mb is its folder's whole process tree (PSS, RSS fallback), in whole megabytes and at
+# least 1 when any memory is found; null when no process of its folder was found, and always null for a sandboxed
+# agent (its box-side shells are not its memory); started is when its process began, in unix seconds; pool is the gateway pool its
 # workspace bills (gateway.workspace_pools), null when none; pool_applied says whether that pool refuses anyone
 # yet (cel gateway pools --apply). The plain list does none of these reads: every screen polls it.
 # THE MODEL AN AGENT RUNS: the model named by the newest assistant message of its session file (the conversation it is
@@ -3324,16 +3325,23 @@ _rex_session_model() { # session file -> its newest assistant message's model
   [ -f "$1" ] || return 0
   { tail -c 262144 "$1" 2>/dev/null | grep '"role":"assistant"' | grep -o '"model":"[^"]*"' | tail -1 | sed 's/^"model":"//; s/"$//'; } || true
 }
+# The model id without the gateway prefix a launch names it by (celgw/omp/, celgw/, omp/, gw/): every row shows the same bare id.
+_rex_bare_model() { # <model> -> the bare id
+  local m="$1"
+  m="${m#celgw/omp/}"; m="${m#celgw/}"; m="${m#omp/}"; m="${m#gw/}"
+  printf '%s' "$m"
+}
 
 cel_agent_enriched() {
   local roster pids names models wp st mem applied
   roster="$(cel_agent_list)" || return 1
   . "$CEL_ROOT/lib/memory.sh"
   . "$CEL_ROOT/lib/gateway.sh"
+  . "$CEL_ROOT/lib/profiles.sh"
   mem_tree_snapshot
   mem="$(jq -r '[.result.agents[] | .cwd // empty] | unique[]' <<<"$roster" | while IFS= read -r d; do
     d="${d%/}"
-    kb="$(printf '%s\n' "$MEM_SNAPSHOT" | awk -F'\t' -v d="$d" '$2 == d || index($2, d "/") == 1 { kb += $1; n++ } END { if (n) printf "%d", kb / 1024 }')"
+    kb="$(printf '%s\n' "$MEM_SNAPSHOT" | awk -F'\t' -v d="$d" '$2 == d || index($2, d "/") == 1 { kb += $1; n++ } END { if (n) printf "%d", (kb > 0 && kb < 1024) ? 1 : kb / 1024 }')"
     if [ -n "$kb" ]; then jq -cn --arg d "$d" --argjson m "$kb" '{($d): $m}'; fi
   done | jq -cs 'add // {}')"
   mem_tree_snapshot_clear
@@ -3343,13 +3351,20 @@ cel_agent_enriched() {
   names="$({ registry_names 2>/dev/null || true; } | while IFS= read -r n; do
     jq -cn --arg n "$n" --arg p "$(registry_path "$n")" '{($p): $n}'
   done | jq -cs 'add // {}')"
-  models="$(jq -r '.result.agents[] | [.name, ((.agent_session | if type == "object" then .value else . end) // "-"),
-      ((.relaunch // []) as $a | ($a | index("--model")) as $i | if $i == null then "-" else ($a[$i + 1] // "-") end)] | @tsv' <<<"$roster" \
-    | while IFS=$'\t' read -r n sess launched; do
-      if [ "$sess" = - ]; then sess=""; fi
-      if [ "$launched" = - ]; then launched=""; fi
+  # The model is the bare id: a gateway prefix a launch names (celgw/omp/, celgw/, omp/, gw/) is not part of it. Its source,
+  # first that answers: the session's newest assistant message, the launch's --model, the first --sandbox-models id of a
+  # sandboxed launch, then the model of the profile the launch named (a profile with no model of its own gives none).
+  models="$(jq -r 'def arg($f): (.relaunch // []) as $a | ($a | index($f)) as $i | (if $i == null then "" else ($a[$i + 1] // "") end) | if . == "" then "-" else . end;
+      .result.agents[] | [.name, ((.agent_session | if type == "object" then .value else . end) // "" | if . == "" then "-" else . end),
+      (.workspace // "" | if . == "" then "-" else . end), arg("--model"), arg("--profile"), arg("--sandbox-models")] | @tsv' <<<"$roster" \
+    | while IFS=$'\t' read -r n sess ws launched profile sbx; do
+      [ "$sess" = - ] && sess=""
+      [ "$launched" = - ] && launched=""
       m="$(_rex_session_model "$sess")"
       [ -n "$m" ] || m="$launched"
+      if [ -z "$m" ] && [ "$sbx" != - ]; then m="${sbx%%,*}"; m="${m//[[:space:]]/}"; fi
+      if [ -z "$m" ] && [ "$profile" != - ] && [ "$ws" != - ]; then m="$(profile_get "$ws" "$profile" model 2>/dev/null || true)"; fi
+      m="$(_rex_bare_model "$m")"
       if [ -n "$m" ]; then jq -cn --arg n "$n" --arg m "$m" '{($n): $m}'; fi
     done | jq -cs 'add // {}')"
   wp="$(cel_config_get_json gateway workspace_pools)"
@@ -3359,7 +3374,7 @@ cel_agent_enriched() {
     --argjson mem "$mem" --argjson st "$st" --argjson names "$names" --argjson wp "$wp" --argjson applied "$applied" \
     --argjson models "$models" \
     "$_CEL_AGENT_CLASS_JQ"'.result.agents |= map(. + {class: agent_class,
-      memory_mb: ($mem[.cwd // ""] // null),
+      memory_mb: (if (.sandbox // "") != "" then null else ($mem[.cwd // ""] // null) end),
       started: (if (.pid | type) == "number" then ($st[(.pid | tostring)] // null) else null end),
       pool: (($names[.workspace // ""] // null) as $w | if $w == null then null else ($wp[$w] // null) end),
       pool_applied: $applied,

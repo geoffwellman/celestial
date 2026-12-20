@@ -90,6 +90,9 @@ const agentDir = (a) => {
   if (a.role === 'lane') return join(wsDir(a.ws), '.cel', 'solo', a.product, `lane-${a.lane}`);
   if (a.role === 'reviewer') return join(world, 'reviews', `${a.repo}-pr-${a.pr}`);
   if (a.role === 'QA') return join(world, 'reviews', `${a.repo}-pr-${a.pr}-qa-${a.focus || 'browser'}`);
+  // a lead is stood where cel stands it: its product's folder (lib/workspace.sh ws_lead_dir)
+  if (a.role === 'lead') return join(wsDir(a.ws), '.cel', 'products', a.product, 'lead');
+  if (a.role === 'core') return join(world, 'root');
   return a.branch ? join(wsDir(a.ws), 'repos', a.repo) : wsDir(a.ws);
 };
 const roster = home.agents.map((a, i) => {
@@ -97,8 +100,10 @@ const roster = home.agents.map((a, i) => {
   mkdirSync(cwd, { recursive: true });
   if (a.branch && a.role !== 'reviewer' && a.role !== 'QA') put(join(cwd, '.git', 'HEAD'), `ref: refs/heads/${a.branch}\n`);
   const rex = a.backend !== 'herdr';
+  // cel's roster names a standing agent by role (a lead with its product); the others it places by their folders
+  const standing = a.role === 'lead' ? { role: 'lead', product: a.product } : a.role === 'core' ? { role: 'core' } : {};
   return { name: a.name, agent: a.runtime, agent_status: a.status, cwd, backend: rex ? 'rex' : 'herdr',
-    pane_id: rex ? `rex/${a.name}/1` : `w${i + 1}:p1`, ...(rex ? { workspace: wsDir(a.ws) } : { workspace_id: `w${i + 1}` }) };
+    pane_id: rex ? `rex/${a.name}/1` : `w${i + 1}:p1`, ...(rex ? { workspace: wsDir(a.ws) } : { workspace_id: `w${i + 1}` }), ...standing };
 });
 
 // ---- the plane's documents: cel fleet, cel pr list and approvals ----------
