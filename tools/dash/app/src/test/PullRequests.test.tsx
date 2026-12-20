@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { PullsFeed } from "../prs"
 import { PullRequests } from "../screens/PullRequests"
 import { PICTURE, card, pulls } from "./pulls-fixture"
+import { home } from "./fixture"
 
 let feed: PullsFeed
 const posts: { url: string; body: Record<string, unknown> }[] = []
@@ -328,4 +329,32 @@ test("while the first read is on its way the page has one status region, not one
   expect(await screen.findByText("Reading the pull requests.")).toBeInTheDocument()
   expect(screen.getAllByRole("status")).toHaveLength(1)
   gate.resolve()
+})
+
+test("a product with some repos unread shows no count and no None on its groups, and the PRs it did read still show", async () => {
+  const product = { ...home().products[0], repos: ["celestial", "gizmo"] }
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })], {
+    unavailable: ["prs:gizmo"],
+    reasons: { "prs:gizmo": "the read failed" },
+  })
+  render(<PullRequests ws="all" scope={product} />)
+  expect(await screen.findByRole("button", { name: "1 repo not read: some reads failed" })).toBeInTheDocument()
+  expect(await cardOf("celestial#582")).toBeInTheDocument()
+  for (const g of ["Ready to land", "Needs review", "Waiting on agent", "Conflicting"]) {
+    const region = await group(new RegExp(`^${g}`))
+    expect(region).not.toHaveTextContent(new RegExp(`^${g} \\d`))
+    expect(region).not.toHaveTextContent("None.")
+  }
+  expect(within(await group(/^Needs review/)).getByText("-")).toBeInTheDocument()
+})
+
+test("a product with some repos unread shows its merged list with no count and no None either", async () => {
+  history.replaceState(null, "", "/pulls?state=merged")
+  const product = { ...home().products[0], repos: ["celestial", "gizmo"] }
+  feed = pulls([], { state: "merged", unavailable: ["prs:gizmo"], reasons: { "prs:gizmo": "the read failed" } })
+  render(<PullRequests ws="all" scope={product} />)
+  const ended = await group(/^Merged/)
+  expect(ended).not.toHaveTextContent(/^Merged \d/)
+  expect(ended).not.toHaveTextContent("None.")
+  expect(within(ended).getByText("-")).toBeInTheDocument()
 })

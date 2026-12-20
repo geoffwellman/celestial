@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { BacklogFeed, SearchFeed } from "../backlog"
-import { backlogFeed, home, shellFeed } from "./fixture"
+import { backlogFeed, backlogItems, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
@@ -449,4 +449,12 @@ test("the voice showing an item clears the search box as well as the search", as
   history.pushState(null, "", "/backlog?item=alpha%2Fwidget%2Fb3&shown=1")
   window.dispatchEvent(new PopStateEvent("popstate"))
   await waitFor(() => expect(screen.getByPlaceholderText("Search by id or words")).toHaveValue(""))
+})
+
+test("a product's Backlog tab opened on another product's item keeps its own status filter", async () => {
+  const gadget = backlogItems().find((i) => i.product === "gadget")!
+  feed = backlogFeed({ items: [...backlogItems(), { ...gadget, id: "b2", title: "Gadget export", rank: 2, status: "accepted" }] })
+  await open("/product?product=alpha%2Fwidget&tab=backlog&item=beta%2Fgadget%2Fb2")
+  expect(screen.getByRole("radio", { name: "Open 2" })).toBeChecked()
+  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page"])
 })

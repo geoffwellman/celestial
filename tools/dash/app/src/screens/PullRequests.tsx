@@ -81,6 +81,9 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
     unreadByReason.set(reason, [...(unreadByReason.get(reason) ?? []), u.slice(4)])
   }
   const unreadCount = [...unreadByReason.values()].reduce((n, repos) => n + repos.length, 0)
+  // a product's counts are known only when every one of its repos was read: while one is not, a group's count or "None." would
+  // claim a complete list, so the heading has no count (as for a failed first read) and an empty group says "-"
+  const countsUnknown = (!!feed.error && !feed.data) || (unavailable.includes("prs") && !matching.length) || (!!scope && unreadCount > 0)
   const unreadAllNoLogin = [...unreadByReason.keys()].every((reason) => reason.startsWith("no account with access"))
   const unreadSummary = `${unreadCount} ${unreadCount === 1 ? "repo" : "repos"} not read: ${unreadAllNoLogin ? `no GitHub login for ${unreadCount === 1 ? "it" : "them"}` : "some reads failed"}`
   const unreadLines = [...unreadByReason].map(([reason, repos]) => `${repos.join(", ")} - ${reason}`)
@@ -206,17 +209,18 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
       {bare && <p className="meta pulls-none">{noPicturesLine(inView)}</p>}
       {state === "open" &&
         GROUPS.map((g) => (
-          <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={reading && !feed.error && !matching.length} failed={(!!feed.error && !feed.data) || (unavailable.includes("prs") && !matching.length)} view={view} {...handlers} />
+          <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={reading && !feed.error && !matching.length} unknown={countsUnknown} view={view} {...handlers} />
         ))}
       {state !== "open" && feed.data && (
         <section aria-labelledby="pulls-ended-h" className="pulls-group">
           <h2 id="pulls-ended-h">
-            {state === "merged" ? "Merged" : "Closed"} <span className="count">{shown.length}</span>
+            {state === "merged" ? "Merged" : "Closed"}
+            {!countsUnknown && <> <span className="count">{shown.length}</span></>}
           </h2>
           <p className="meta">
             {state === "merged" ? "Merged" : "Closed without merging"} in the last {periodName}.
           </p>
-          <Members members={shown} view={view} {...handlers} />
+          <Members members={shown} view={view} unknown={countsUnknown} {...handlers} />
         </section>
       )}
       <LandAll
@@ -233,7 +237,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
 
 type Handlers = { ws: string; days: number; asking: string | null; bare: boolean; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
-function Group({ group, members, reading, failed, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; failed: boolean; view: View } & Handlers) {
+function Group({ group, members, reading, unknown, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; unknown: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
   // until the first read answers, a group is loading: it shows no count and no "None", since none is not known yet
   if (reading) {
@@ -244,28 +248,21 @@ function Group({ group, members, reading, failed, view, ...handlers }: { group: 
       </section>
     )
   }
-  // a first read that failed knows nothing: no count and no "None", the alert above says why
-  if (failed) {
-    return (
-      <section aria-labelledby={id} className="pulls-group">
-        <h2 id={id}>{group}</h2>
-        <p className="meta">-</p>
-      </section>
-    )
-  }
+  // a count is known only when every PR of the group was read (see countsUnknown): until then the heading has none, and an empty group says "-"
   return (
     <section aria-labelledby={id} className="pulls-group">
       <h2 id={id}>
-        {group} <span className="count">{members.length}</span>
+        {group}
+        {!unknown && <> <span className="count">{members.length}</span></>}
       </h2>
-      <Members members={members} view={view} {...handlers} />
+      <Members members={members} view={view} unknown={unknown} {...handlers} />
     </section>
   )
 }
 
-// the PRs of one list in the view asked for: cards or compact rows, or "None." when there are none
-function Members({ members, view, ...handlers }: { members: PullCard[]; view: View } & Handlers) {
-  if (members.length === 0) return <p className="meta">None.</p>
+// the PRs of one list in the view asked for: cards or compact rows; with none, "None." or "-" while the list is not known to be complete
+function Members({ members, view, unknown = false, ...handlers }: { members: PullCard[]; view: View; unknown?: boolean } & Handlers) {
+  if (members.length === 0) return <p className="meta">{unknown ? "-" : "None."}</p>
   if (view === "cards") {
     // the cards with a picture in one grid, the compact cards in a second below it: in one grid a row holding both
     // would stretch each compact card to the picture cards' height

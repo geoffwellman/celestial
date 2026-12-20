@@ -164,9 +164,16 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
   const named = home && key && !key.includes("/") ? home.products.filter((p) => p.name === key) : []
   const only = named.length === 1 ? productKey(named[0]) : null
   const tabParam = query.get("tab")
+  // the redirect keeps every option the address carries (the tab, and a tab's filters: state, days, show) and names the product
+  const search = query.toString()
   useEffect(() => {
-    if (only) navigate(hrefFor(PRODUCT_PATH, ws, { product: only, ...(tabParam ? { tab: tabParam } : {}) }), true)
-  }, [only, ws, tabParam])
+    if (!only) return
+    const next = new URLSearchParams({ product: only })
+    new URLSearchParams(search).forEach((value, name) => {
+      if (name !== "product") next.append(name, value)
+    })
+    navigate(`${PRODUCT_PATH}?${next}`, true)
+  }, [only, search])
   if (!home) return <div className="screen product"><p className="empty">Reading the product.</p></div>
   const row = home.products.find((p) => productKey(p) === key) ?? null
   if (!row) {

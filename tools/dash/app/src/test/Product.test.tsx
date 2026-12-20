@@ -455,3 +455,10 @@ test("every tab is in the address: opening it by link, or reloading, shows the s
     view.unmount()
   }
 })
+
+test("a bare product link keeps the tab and the pull request filters it carries, as it opens the product's page", async () => {
+  history.replaceState(null, "", "/product/widget?tab=pulls&state=merged&days=90&visuals=1")
+  render(<App />)
+  await waitFor(() => expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({ product: "alpha/widget", tab: "pulls", state: "merged", days: "90", visuals: "1" }))
+  expect(location.pathname).toBe("/product")
+})

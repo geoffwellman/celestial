@@ -272,8 +272,9 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const current = list.find((i) => itemKey(i) === (picked ?? asked)) ?? list[0] ?? null
 
   // A link to one item (the voice showing it, a run's banner) opens that item, whichever filters were
-  // on and whatever he had picked: it picks the item, and moves the filters to where the item is.
-  const linked = asked ? (data?.items ?? []).find((i) => itemKey(i) === asked) : undefined
+  // on and whatever he had picked: it picks the item, and moves the filters to where the item is. On a
+  // product's own tab an item of another product is not on that page, so it opens and moves nothing.
+  const linked = asked ? (data?.items ?? []).find((i) => itemKey(i) === asked && (!onlyProduct || productKey(i) === onlyProduct)) : undefined
   const opened = useRef<string | null>(null)
   const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
   useEffect(() => {
