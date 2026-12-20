@@ -98,6 +98,8 @@ const cel = () => {
     out(mail(ws, args[2], args[3], opt('--from') || 'owner', opt('--kind') || 'status'));
   }
   if (a === 'inbox' && b === 'receipt') out(A.receipt);
+  if (a === 'sandbox' && b === 'list') out(A.sandboxList);
+  if (a === 'serve' && b === 'preview' && args[2] === '--list') out([]);
   if (a === 'services' || (a === 'serve' && (b === 'list' || b === 'adopt'))) out([]);
   if (a === 'pipeline') {
     const ws = here();

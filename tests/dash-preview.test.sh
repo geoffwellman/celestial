@@ -93,6 +93,15 @@ _dp_check_feeds() { # <world>
   assert_eq "$(jq -c '[.registry, [.agents[].name], [.prs[].number], .unavailable]' <<<"$out")" \
     "$(jq -c '[.registry, [.agents[] | select(.ws == "alpha") | .name], [.prs[] | select(.ws == "alpha") | .number], []]' "$_DP_FX/home.json")" || return 1
   assert_eq "$(jq -c '.products[] | select(.name == "widget") | [.agent.name, .agent.status, .prs.open, .prs.conflicting]' <<<"$out")" '["widget-orch","working",2,1]' || return 1
+  # Inbox and Hosts must finish in the fixture world even on a recorder
+  # with no swap, sandbox provider, or disk-monitor receipts of its own.
+  jq -e '.away.on == false and (.products | length > 0)' <<<"$out" >/dev/null || return 1
+  out="$(_dp_feed '/api/v2/shell?ws=all')"
+  jq -e '(.counts | all(. != null)) and .box.sandboxes == 2 and .box.spend_usd == 4.1' <<<"$out" >/dev/null || return 1
+  out="$(_dp_feed '/api/v2/hosts')"
+  jq -e '.box.swap.total > 0 and .box.monitor.last_pass.age_s != null and .box.monitor.fall.gib_per_h != null and .box.monitor.writers != null and .sandboxes.kept == 2 and .sandboxes.month_usd == 4.1' <<<"$out" >/dev/null || return 1
+  out="$(_dp_feed '/api/v2/services?ws=all')"
+  jq -e '.incomplete == false' <<<"$out" >/dev/null || return 1
   out="$(_dp_feed '/api/v2/runs?ws=alpha')"
   assert_eq "$(jq -c '[.runs[].id] | sort' <<<"$out")" "$(jq -c '[.runs[].id] | sort' "$_DP_FX/runs.json")" || return 1
   out="$(curl -sf -m 20 "http://127.0.0.1:$DP_PORT/api/v2/run?ws=alpha&product=widget&id=$(jq -r .id "$_DP_FX/run.json")")"

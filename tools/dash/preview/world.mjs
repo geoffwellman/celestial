@@ -47,6 +47,18 @@ const putJson = (file, v) => put(file, `${JSON.stringify(v, null, 1)}\n`);
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : '');
 const without = (o, ...keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
 
+// The preview's box has swap and a disk-monitor history even when the
+// recorder's host has neither. The rail and Hosts read the same receipts.
+const { box: previewBox, sandboxes } = fixture('hosts.json');
+const sandboxDir = join(world, 'home', '.local/share/cel/sandbox');
+const sandboxList = sandboxes.running.map(({ since_s, ...row }) => ({
+  ...row, state: 'running', life: { history: [{ state: 'running', at: Math.floor(NOW / 1000) - 900 }] },
+}));
+while (sandboxList.length < sandboxes.kept) sandboxList.push({ id: `kept-${sandboxList.length}`, state: 'stopped' });
+for (const row of sandboxList) putJson(join(sandboxDir, 'receipts', `${row.id}.json`), row);
+put(join(sandboxDir, 'spend.jsonl'), jsonl([{ ts: Math.floor(NOW / 1000), month: iso(NOW).slice(0, 7), usd: sandboxes.month_usd,
+  run: { where: 'sandbox', why: sandboxes.offloads_today.why } }]));
+
 const home = fixture('home.json');
 const wsDir = (ws) => join(world, ws);
 const WORKSPACES = home.workspaces;
@@ -259,10 +271,10 @@ for (const d of ['lib', 'tools', 'docs', 'VERSION']) symlinkSync(join(ROOT, d), 
 
 putJson(join(world, 'answers.json'), {
   workspaces: Object.fromEntries(WORKSPACES.map((ws) => [ws, wsDir(ws)])),
-  roster, fleet, prs, approvals, quota, gateway: accounts, decisions, backlog, pipelines, runs, shows, shared, terminal,
+  roster, fleet, prs, approvals, quota, gateway: accounts, decisions, backlog, pipelines, runs, shows, shared, terminal, sandboxList,
   receipt: raw(join('drive', 'receipt.json')),
 });
 
 const repos = (ws) => [...new Set(PRODUCTS.filter((p) => p.ws === ws).flatMap((p) => p.repos))].map((r) => ({ name: r, slug: `${ws}/${r}` }));
 const list = WORKSPACES.map((ws) => ({ name: ws, wsdir: wsDir(ws), repos: repos(ws), services: [] }));
-process.stdout.write(JSON.stringify({ ...list[0], host, port: Number(port), build, commit, workspaces: list }));
+process.stdout.write(JSON.stringify({ ...list[0], host, port: Number(port), build, commit, workspaces: list, previewBox }));

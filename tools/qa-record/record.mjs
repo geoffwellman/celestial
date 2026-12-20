@@ -73,7 +73,23 @@ const exec = (cmd, args, timeout) => new Promise((resolve, reject) => {
 const dashboardPending = () => {
   if (!document.querySelector('meta[name="cel-build"]')) return false;
   const text = document.body?.innerText.trim();
-  return !text || /(?:^|\s)(?:Reading\s|Still reading\s|Away mode:\s*unknown\b|\?(?=\s|$))/.test(text);
+  if (!text || /(?:^|\s)(?:Reading\s|Still reading\s|Away mode:\s*unknown\b)/.test(text)) return true;
+  if (!text.includes('?')) return false;
+  // The Inbox's permanent About button is itself a visible '?'. Look at
+  // the owning element rather than treating that affordance as a count.
+  const nodes = document.createTreeWalker(document.body, 4 /* SHOW_TEXT */);
+  for (let node; (node = nodes.nextNode());) {
+    if (!/(?:^|\s)\?(?=\s|$)/.test(node.data)) continue;
+    const el = node.parentElement;
+    // Don't exempt all buttons: Inbox tabs can carry real pending counts.
+    if (!el || el.closest('button.page-help, button[aria-label^="About "]')) continue;
+    // The before checkout can predate the monitor fixture. Missing disk
+    // observations are final, unlike the separately fetched Agents count.
+    const field = el.closest('.hosts-facts dd');
+    if (field && /disk monitor|Docker only:/.test(field.innerText)) continue;
+    if (el.checkVisibility({ visibilityProperty: true })) return true;
+  }
+  return false;
 };
 
 // Open a URL and wait for it to finish loading. A document that answered with an error status, or nothing, is the

@@ -13,7 +13,17 @@ function page(t, frames, dashboard = true) {
   const document = {
     readyState: 'complete',
     querySelector: (s) => dashboard && s === 'meta[name="cel-build"]' ? {} : null,
-    body: { get innerText() { return frames(now); } },
+    body: { get innerText() { return `Inbox\n?\n${frames(now)}`; } },
+    createTreeWalker(body, mask) {
+      assert.equal(mask, 4);
+      const nodes = [
+        { data: '?', parentElement: { closest: (s) => s.includes('button.page-help'), checkVisibility: () => true } },
+        { data: '?', parentElement: { closest: (s) => s === '.hosts-facts dd' && { innerText: '? · the disk monitor last ran ?' }, checkVisibility: () => true } },
+        { data: '?', parentElement: { closest: () => null, checkVisibility: () => false } },
+        { data: frames(now), parentElement: { closest: () => null, checkVisibility: () => true } },
+      ];
+      return { nextNode: () => nodes.shift() };
+    },
   };
   const cdp = { async send(method, params) {
     if (method === 'Page.navigate') { state.status = 200; return {}; }
@@ -40,7 +50,7 @@ test('a question-mark count alone prevents capture through the deadline', async 
   assert.ok(Date.now() >= 30000 && Date.now() < 30500);
 });
 
-test('ordinary questions and non-dashboard content are not placeholders', async (t) => {
+test('Inbox help, hidden counts, ordinary questions and non-dashboard content are not placeholders', async (t) => {
   await page(t, () => 'Inbox\nWhich option?\nReady 3').load();
   await page(t, () => 'Reading list\n?', false).load();
 });
