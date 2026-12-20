@@ -565,3 +565,48 @@ test_ro_w_refuses_every_write_nested_six_deep() {
   done
   rm -rf "$T"
 }
+
+# EVAL RUNS ITS ARGUMENTS AS A COMMAND, and the guard reads them as that command: a write through eval to the read-only repo
+# is refused by name - quoted or not, its directory spelt out or from a substitution, a cd inside eval's string moving it, at
+# the top level, inside a substitution and inside a `bash -c` string
+test_ro_w_refuses_a_write_through_eval() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'eval "git -C '"$RO_DIR"' push origin main"' \
+    'eval git -C $(printf %s '"$RO_DIR"') push origin main' \
+    "eval 'git -C $RO_DIR push origin main'" \
+    "eval git -C $RO_DIR push origin main" \
+    "eval 'git -C \$(printf %s $RO_DIR) push origin main'" \
+    'eval "cd '"$RO_DIR"'; git push origin main"' \
+    'builtin eval -- "git -C '"$RO_DIR"' push origin main"' \
+    'x=$(eval "git -C '"$RO_DIR"' push origin main")' \
+    'x=$(eval git -C $(printf %s '"$RO_DIR"') push origin main)' \
+    "bash -c 'eval \"git -C $RO_DIR push origin main\"'" \
+    'eval "gh pr comment 3 -R alpha-org/client-infra --body hi"' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# An eval of a harmless command, and an eval that names the read-only repo only to read it, stay open; so does a push through
+# eval to the writable repo
+test_ro_r_allows_an_eval_that_reads_the_read_only_repo_or_writes_the_writable_one() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" 'eval "echo hi"' \
+    'eval "git -C '"$RO_DIR"' fetch origin"' \
+    "eval 'git -C $RO_DIR log --oneline -3'" \
+    'eval git -C $(printf %s '"$RO_DIR"') status' \
+    'x=$(eval "git -C '"$RO_DIR"' fetch origin")' \
+    'eval "gh pr view 3 -R alpha-org/client-infra"' \
+    'eval "git -C '"$OK_DIR"' push origin main"' \
+    'x=$(eval git -C $(realpath '"$OK_DIR"') push origin main)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Past the nesting the guard follows, a write through eval is a write all the same: refused where the workspace has a read-only
+# repo, and a read through eval at that depth is not
+test_ro_w_refuses_a_write_through_eval_nested_six_deep() {
+  _ro_guard_fixture
+  local c="eval \"git -C \$(realpath $OK_DIR) push origin main\""
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" "x=\$($(_ro_nest 5 "$c" 'echo high'))" "$(_ro_nest 6 "$c" echo b)" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "$(_ro_nest 6 "eval \"git -C $RO_DIR log -1\"" echo)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

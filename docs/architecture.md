@@ -734,7 +734,8 @@ role may source `lib/forge.sh` or call its `_forge_*`/`forge_*` functions
 holding the name), which carry the token without `cel pr`'s checks; no role
 may source `lib/qa-record.sh` or call its `_qa_*`/`qa_record_*` functions
 either (they write the QA recording's status). No role may write or read a protected folder by naming it: its path in
-the line, a variable the line sets, `~` or `$HOME`, or a `$(...)` or backquoted value. The protected folders are the QA
+the line, a variable the line sets, `~` or `$HOME`, or a `$(...)` or backquoted value - through eval too, which is read
+as the command its arguments spell (a `cd` in them moves what follows). The protected folders are the QA
 status (`~/.local/state/cel/qa-record/`), the sandbox keys, the decide bridge's, the A2A and step-key folders, the box's
 shared agents and a shared agent's job, a workspace's checkpoint, pipelines, runs and products, `workspace.local.yaml`,
 `~/.hermes` and the forge token. One check, `_guard_folder` in `lib/guard.sh`, judges every such rule: the line as
@@ -872,7 +873,12 @@ cat, tee, `cel`, read, jq, echo, grep and their like, `git commit -F -` or
 command, or through chmod, a shell, source, an interpreter). Any other reader
 - a shell, python, node, perl, `$SHELL`, a loop running `$l` - makes the body
 commands, and so does a string that is code for a shell (`bash -c`, `sh -c`,
-`$'...\n...'` given to either, eval, ssh). Arithmetic (`$((..))`, `((..))`,
+`$'...\n...'` given to either, eval, ssh). An `eval` is read as the command
+its arguments spell, as bash runs it: `eval` comes off the front as
+`bash -c` does, its arguments' quotes go, and its string's own `;`, `&`,
+`|`, `(` and `)` end commands, so every rule judges `eval "cd x; git push"`
+as `cd x` and `git push` - quoted or not, at the top level, in a `$(...)`
+or in a `bash -c` string. Arithmetic (`$((..))`, `((..))`,
 `$[..]`, a `[..]` subscript) opens no heredoc. A line it cannot be sure of (an
 open quote or heredoc, a delimiter with `$`, `[` or `]`, a `<<` inside a
 subscript) is read the cautious way, every newline a separator. The
@@ -1141,7 +1147,8 @@ see it as they see any repo. What it refuses is writing:
   (`owner/name` in a URL or an API path, `--repo`, `-R`, `-r`, `GH_REPO=`); or by a remote: a `git push` to a remote whose url, in the
   push's own checkout or clone, names the repo, or to a remote added on the same line. The guard reads the line as the shell will run
   it: a variable the line sets stands for its value (`r=owner/name; gh -R "$r" pr create`, `export GH_REPO="owner/name"`,
-  `d=<checkout>; git -C "$d" push`); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
+  `d=<checkout>; git -C "$d" push`); an `eval` is the command its arguments spell (`eval "git -C <checkout> push"`, its directory
+  from a substitution or not, inside a substitution too, and past four deep a write through eval is still a write); a `find -exec` command runs in the directory `find` runs in, and a `-execdir` one in a directory the
   guard cannot tell; and a `$(...)` or backquoted command whose text names the repo (owner and name, a URL, or the name as a path's last
   part) refuses the line, and a write inside a substitution is judged as the write it is, to four substitutions deep, its directory spelt out as a bare command's is; a line nested over four that writes (a command in it, at any depth, is one of the writes below, or the guard cannot read it) is refused where the workspace has a read-only repo, and a nested read is never refused, at any depth. The writes are a `git push`;
   `gh` writes, judged by their verb (any verb that is not a read, with gh's flags before the verb skipped); `gh api` writes (a request

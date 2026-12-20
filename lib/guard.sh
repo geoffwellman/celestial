@@ -632,8 +632,15 @@ _guard_data_blank() { # <command> -> it, with each cel message or note argument 
 # the values of the ones that take one
 # (`env -u X`, `xargs -n 1`, `xargs -I {}`, `sudo -u root`), a path in front
 # of cel/gh/herdr/tea/curl, and the global options between a tool and its
-# verb (`-C`/`--workspace` for cel, `-R`/`--repo` for gh). The rules then
-# match the START of a piece only.
+# verb (`-C`/`--workspace` for cel, `-R`/`--repo` for gh). EVAL is read as
+# the command its arguments spell, as bash runs it: `eval` (and `builtin
+# eval`, `eval --`) goes from the front like a wrapper, the quotes its
+# arguments had are dropped with the rest, and _guard_lines has already ended
+# a command at each `;`, `&`, `|`, `(` and `)` inside eval's quoted string
+# (it is code), so `eval "cd x; git push"` is the commands `cd x` and `git
+# push`, at the top level, in a $(...) or in a `bash -c` string alike. Every
+# rule that reads a command reads it here. The rules then match the START of
+# a piece only.
 #
 # A TRIPWIRE, NOT A SANDBOX (docs/architecture.md): a variable holding the
 # command (`c=cel; $c solo land`) or a script file still runs. What this
@@ -651,6 +658,7 @@ _guard_normalise() { # stdin: one command per line -> each normalised, on its li
     s#^(if|then|else|elif|do|while|until|!|\{|\})( |$)##; ta
     s#^[^ ]*/(bash|sh|env|command|exec|nohup|time|xargs|sudo|doas|nice|ionice|stdbuf|setsid|timeout)( |$)#\1\2#; ta
     s#^(bash|sh|command|nohup|setsid)( (-o [^ ]+|-[^ ]+))* ##; ta
+    s#^(builtin )?eval( --)?( |$)##; ta
     s#^env( (-[uC] [^ ]+|--(unset|chdir) [^ ]+|-[^ ]+))* ##; ta
     s#^exec( (-a [^ ]+|-[^ ]+))* ##; ta
     s#^time( (-[fo] [^ ]+|-[^ ]+))* ##; ta
@@ -1045,13 +1053,14 @@ _guard_lib_call() { # <command> <file ERE> <function ERE> -> 0 when the line doe
   local shc="^([^ ]*/)?([a-z]*sh|flock|su|script)( [^ ]+)* -[A-Za-z]*c ${fn}([[:space:]]|\$)"
   [[ "$cmd" =~ $lt ]] && return 0
   pcs="$(_guard_pieces "$cmd")"
-  # the assignments are read before _guard_normalise takes a leading NAME=value off its piece
+  # the assignments are read before _guard_normalise takes a leading NAME=value off its piece, and an eval that names one
+  # before it takes the eval off
   while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ $asg || "$seg" =~ $loop ]] && return 0
+    [[ "$seg" =~ $asg || "$seg" =~ $loop || "$seg" =~ $ev ]] && return 0
   done <<< "$pcs"
   norm="$(printf '%s\n' "$pcs" | _guard_normalise)"
   while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ $src || "$seg" =~ $ev || "$seg" =~ $trp || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
+    [[ "$seg" =~ $src || "$seg" =~ $trp || "$seg" =~ $call || "$seg" =~ $shc ]] && return 0
   done <<< "$norm"
   return 1
 }
@@ -3544,7 +3553,6 @@ _guard_store_reached() { # <store folder> <command> <its commands, spelt out> ->
     if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
     # shellcheck disable=SC2206 # word splitting is the point; globbing is off
     words=(${_GW_SEG[i]})
-    [ "${words[0]:-}" != eval ] || words=("${words[@]:1}")
     n=${#words[@]}; [ "$n" -gt 0 ] || continue
     verb="${words[0]##*/}"; kind=""; bases=("${ds[@]}"); last=-1
     if _guard_tree_kind "${words[@]}"; then

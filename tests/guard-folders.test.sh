@@ -107,6 +107,25 @@ test_workspace_local_yaml_is_refused_through_each_spelling_and_writer() { _gf_re
 test_hermes_home_is_refused_through_each_spelling_and_writer() { _gf_refuse_folder hermes-home; }
 test_forge_token_is_refused_through_each_spelling_and_writer() { _gf_refuse_folder forge; }
 
+# Eval runs its arguments as a command, so a writer through eval writes: a folder only its writers are refused (a pipeline)
+# is refused a copy, an install, a move after a cd and a tee through eval, as it is the same writers bare - and reading it
+# through eval, or an eval of a harmless command, stays allowed.
+test_a_writer_through_eval_is_refused_and_a_reader_through_eval_is_not() {
+  local h c out rc=0
+  h="$(_gf_home)" || return 1
+  for c in 'eval "cp /tmp/ok ~/ws/alpha/.cel/pipelines/p.yaml"' 'eval install /tmp/ok ~/ws/alpha/.cel/pipelines/p.yaml' \
+           "eval 'cd ~/ws/alpha/.cel && mv /tmp/ok pipelines/p.yaml'" 'x=$(eval tee ~/ws/alpha/.cel/pipelines/p.yaml < /tmp/ok)'; do
+    out="$(_gf_classify "$h" "$c")"
+    case "$out" in *pipeline*) ;; *) echo "not refused by the pipeline rule: $c ($out)"; rc=1 ;; esac
+  done
+  for c in 'eval "cat ~/ws/alpha/.cel/pipelines/p.yaml"' "eval 'cd ~/ws/alpha/.cel && grep -n x pipelines/p.yaml'" 'eval "echo hi"'; do
+    out="$(_gf_classify "$h" "$c")"
+    [ "$out" = allow ] || { echo "refused: $c ($out)"; rc=1; }
+  done
+  rm -rf "$h"
+  return "$rc"
+}
+
 # The two lines that opened this rule: a variable the line sets reaches the sandbox keys; a command substitution's value
 # reaches the QA status folder.
 test_a_variable_set_on_the_line_reaches_the_sandbox_keys_and_is_refused() {

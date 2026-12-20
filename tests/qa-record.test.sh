@@ -391,3 +391,25 @@ LINES
   rm -rf "$h"
   return "$rc"
 }
+
+# A WRITE THROUGH EVAL is the command eval's arguments spell: a cd in them moves the commands after it, so a write that names
+# the status folder only from there is refused - quoted or not, the directory from a substitution, inside a substitution. An
+# eval of a harmless command, and one that lists the folder's parent, stay allowed.
+test_the_guard_refuses_a_qa_status_write_through_eval() {
+  local c out rc=0
+  local -a lines=(
+    "eval \"cd $XDG_STATE_HOME/cel && echo '{}' > qa-record/abc/widget-pr-7.json\""
+    "eval cd $XDG_STATE_HOME/cel && echo '{}' > qa-record/abc/widget-pr-7.json"
+    "eval cd \$(printf %s $XDG_STATE_HOME/cel) && cp /tmp/ok.json qa-record/abc/widget-pr-7.json"
+    "x=\$(eval \"cd $XDG_STATE_HOME/cel; tee qa-record/abc/widget-pr-7.json < /tmp/ok.json\")"
+  )
+  for c in "${lines[@]}"; do
+    out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "$c")"
+    case "$out" in *"the QA recording's status"*) ;; *) echo "allowed: $c"; rc=1 ;; esac
+  done
+  for c in 'eval "echo hi"' "eval \"cd $XDG_STATE_HOME/cel && ls\""; do
+    out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "$c")"
+    [ "$out" = allow ] || { echo "refused: $c ($out)"; rc=1; }
+  done
+  return "$rc"
+}

@@ -1,0 +1,2 @@
+### Fixed
+- The guard reads an `eval` as the command its arguments spell, as bash runs it, for every rule: a push, forge write or protected-folder write through eval - quoted or not, its directory from a substitution or a `cd` inside eval, at the top level, inside a substitution, past the nesting depth the guard follows, or inside a `bash -c` string - is refused as the same command bare would be, while an eval of a harmless command, or one that only reads, stays allowed (b196).
