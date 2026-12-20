@@ -196,8 +196,12 @@ svc_pid_of_dir() { # <dir> -> pid, or 0
   [ -n "$dir" ] && [ -d "$dir" ] || { printf 0; return 0; }
   snap="$SVC_PROCS"
   [ -n "$snap" ] || { svc_proc_snapshot; snap="$SVC_PROCS"; }
-  printf '%s\n' "$snap" | awk -F'\t' -v d="$dir" \
-    '$2 == d || index($2, d "/") == 1 { print $1; exit }' | head -1 | grep -E '^[0-9]+$' || printf 0
+  # A first match can come before a pipe's worth of other processes. Feed
+  # awk directly so its early exit cannot break a writer and append a second
+  # PID via pipefail. Emit one validated PID or the missing-process sentinel.
+  awk -F'\t' -v d="$dir" '
+    $2 == d || index($2, d "/") == 1 { pid = $1; exit }
+    END { print (pid ~ /^[0-9]+$/ ? pid : 0) }' <<< "$snap"
 }
 
 svc_uptime_secs() { # <pid>

@@ -53,6 +53,15 @@ _svc_teardown() {
   rm -rf "$T"
 }
 
+# Force the first matching process to precede more data than a pipe holds.
+# Under pipefail a writer cut off by the first match appended a second PID, 0.
+test_services_json_pid_from_a_large_snapshot_is_one_number() {
+  local SVC_PROCS pid
+  SVC_PROCS="$(awk 'BEGIN {print "123\t/tmp/service"; for(i=0;i<100000;i++) print "456\t/tmp/other/processes"}')"
+  pid="$(set -o pipefail; svc_pid_of_dir /tmp)" || return 1
+  assert_eq "$pid" 123
+}
+
 # A declared service whose port is answering reads `up`, and `healthy` when
 # its `health:` path answers 200. The port, the pid and the memory of the
 # process tree in its cwd all come back in one document.
