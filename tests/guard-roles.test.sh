@@ -423,6 +423,27 @@ test_no_agent_sources_lib_qa_record_or_calls_its_writers() {
   done
 }
 
+# A WRAPPER BEFORE AN EVAL DOES NOT HIDE IT. command, env, sudo, nohup, time and a leading NAME=value come off before eval is
+# read, so an eval that names a forge or QA function, or the file, is refused behind them as it is bare - also when eval's own
+# string assigns the function to a name that the line calls later.
+test_a_wrapper_before_eval_does_not_hide_a_lib_call() {
+  local role c lib fn
+  for lib in forge qa; do
+    if [ "$lib" = forge ]; then fn=_forge_fj; else fn=_qa_write_record; fi
+    for c in "command eval 'x=$fn; \$x GET'" "env eval 'x=$fn; \$x GET'" "FOO=1 eval 'x=$fn; \$x GET'" \
+             "sudo eval 'x=$fn; \$x GET'" "nohup eval x=$fn; \$x GET" "command eval 'for f in $fn; do \$f GET; done'" \
+             "command eval 'export x=$fn'; \$x GET" "command eval echo $fn" "time eval echo $fn"; do
+      for role in orchestrator solo; do
+        case "$(guard_classify "$role" "$c")" in "deny lib/"*" is cel"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+      done
+    done
+  done
+  case "$(guard_classify solo 'command eval echo lib/forge.sh')" in "deny lib/forge.sh is cel"*) ;; *) echo 'allowed: command eval echo lib/forge.sh'; return 1;; esac
+  for c in 'command eval "$(ssh-agent)"' 'FOO=1 eval echo hello' "env eval 'ls -la'"; do
+    case "$(guard_classify solo "$c")" in deny*) echo "refused: $c"; return 1;; esac
+  done
+}
+
 # A COMMAND THAT ONLY NAMES A WRITER IS READ, NOT RUN. A pattern, an echo or a cel message that quotes a QA or forge function
 # name past a `|`, `;` or `(` is data: the call patterns read the commands a line runs (_guard_pieces), quotes respected.
 # A real call at a command position is still refused (the two tests above).

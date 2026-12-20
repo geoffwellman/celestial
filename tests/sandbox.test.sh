@@ -486,6 +486,23 @@ test_sandbox_guard_refuses_agent_writes_to_sandbox_state() {
   assert_eq "$out" allow || return 1
 }
 
+# A write through eval is the command eval's arguments spell: a cd in them moves the commands after it, so a key file named
+# only from there is refused - quoted or not, the directory from a substitution, inside a substitution. An eval that lists the
+# data folder beside the keys stays allowed.
+test_sandbox_guard_refuses_a_key_write_through_eval() {
+  local c out rc=0
+  for c in "eval \"cd $XDG_DATA_HOME/cel && cp /tmp/k sandbox/keys/proxy.env\"" \
+           "eval cd $XDG_DATA_HOME/cel && touch sandbox/keys/proxy.env" \
+           "eval cd \$(printf %s $XDG_DATA_HOME/cel) && echo k > sandbox/keys/proxy.env" \
+           "x=\$(eval \"cd $XDG_DATA_HOME/cel; mv /tmp/k sandbox/keys/proxy.env\")"; do
+    out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "$c")"
+    case "$out" in "deny sandbox receipts"*) ;; *) echo "allowed: $c ($out)"; rc=1 ;; esac
+  done
+  out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "eval \"cd $XDG_DATA_HOME/cel && ls inbox\"")"
+  assert_eq "$out" allow || rc=1
+  return "$rc"
+}
+
 test_sandbox_a_create_that_fails_late_leaves_no_unaccounted_sandbox() {
   _sbx || return 1
   local rc=0 f
