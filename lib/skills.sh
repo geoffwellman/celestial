@@ -782,9 +782,15 @@ _skills_rm_locked() { # <name>...
 
 # THE MOVE: each row of _SKILLS_MOVE (one place as JSON, a line each) goes to trash by its own folder.
 # The caller picked the rows; nothing here looks a name up, so a name held in another place cannot refuse it.
-_skills_move_locked() {
+_skills_move_locked() (
   local row n folder scope ep at trash
   local -a moved=() refresh=() rows=()
+  # Relink once per affected workspace, even on a refusal or an interrupted
+  # batch. This subshell owns the trap and still holds the caller's lock.
+  trap 'if [ "${#refresh[@]}" -gt 0 ]; then
+    mapfile -t refresh < <(printf "%s\n" "${refresh[@]}" | sort -u)
+    _skills_refresh "${refresh[@]}"
+  fi' EXIT
   mapfile -t rows <<< "$_SKILLS_MOVE"
   _skills_prune_trash
   trash="$(_skills_home)/trash"
@@ -806,17 +812,12 @@ _skills_move_locked() {
       _skills_die "$n" "cel skills rm $n: could not move it - $(IFS=', '; echo "${moved[*]}") went to trash before it (cel skills restore <name> puts each back); $n and the rest are untouched"
     fi
     moved+=("$n")
+    refresh+=("$(_skills_scope_ws "$scope")")
     _skills_stop_at moved
     _skills_audit rm "$n" "$scope" trash
-    refresh+=("$(_skills_scope_ws "$scope")")
     _skills_done "$n" "$scope" "$trash/$n.$ep" "moved $n to trash; cel skills restore $n puts it back (trash is pruned after 30 days)"
   done
-  # a move relinks each workspace it touched once, after the last name
-  if [ "${#refresh[@]}" -gt 0 ]; then
-    mapfile -t refresh < <(printf '%s\n' "${refresh[@]}" | sort -u)
-    _skills_refresh "${refresh[@]}"
-  fi
-}
+)
 
 _skills_restore() {
   local name="" json=0
@@ -1231,6 +1232,12 @@ _skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is
   fi
   # moving is the owner's: a timer that is no person leaves the answer for the dashboard's own pass
   if ! ( _skills_person "audit --apply" ) >/dev/null 2>&1 7>/dev/null; then
+    # An attempted move already recorded what happened. A timer that cannot
+    # retry it has no new information and must not replace that explanation.
+    if jq -e 'has("moved") and .reason != null' <<< "$now" >/dev/null; then
+      jq -r .reason <<< "$now"
+      return 0
+    fi
     why="waiting for the dashboard or his shell to do it"
     _skills_card_waits "$why"
     printf 'the owner answered; %s (cel skills audit --apply)' "$why"

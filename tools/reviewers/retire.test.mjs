@@ -1144,7 +1144,7 @@ function counting(fn) {
   fs.readFileSync = (...args) => { const out = real(...args); seen.files++; seen.bytes += out.length; return out; };
   try { return { result: fn(), ...seen }; } finally { fs.readFileSync = real; }
 }
-test('a save clears abandoned index writes even after pid reuse', () => {
+test('a save removes unfinished index files named for a dead process or its own pid', () => {
   const f = bigPacketFolder(2, 1);
   try {
     const file = path.join(f.directory, '.cite-index');

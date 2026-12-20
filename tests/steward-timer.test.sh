@@ -271,9 +271,27 @@ test_upgrade_writes_gc_units_beside_a_tick_that_has_none() {
   _st_teardown
 }
 
-# doctor reads gc's timer as it reads the tick's: a last run three intervals
-# old is a failure carrying the repair; a recent one is fine; none installed
-# says nothing.
+# Exercise the command's timer loop, not just its health helper. Other checks
+# can also fail on a test box, so require the labels diagnostic itself.
+test_doctor_reports_a_failed_labels_timer() {
+  _st_setup
+  local out rc=0
+  steward_labels_timer_unit 300 > "$CEL_SYSTEMD_DIR/cel-steward-labels.timer"
+  printf 'SubState=failed\n' > "$ST_SHOW"
+  printf 'agents: {}\n' > "$T/agents.yaml"
+  printf 'workspaces: {}\n' > "$T/registry.yaml"
+  # No remote version check or login checks against a real account.
+  local tool
+  ln -s /bin/true "$T/bin/git"
+  for tool in gh claude herdr; do
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/$tool"
+    chmod +x "$T/bin/$tool"
+  done
+  out="$(CEL_MANIFEST="$T/agents.yaml" CEL_REGISTRY="$T/registry.yaml" SHELL=/bin/bash "$CEL_ROOT/bin/cel" doctor 2>&1)" || rc=$?
+  _st_teardown
+  [ "$rc" != 0 ] && assert_contains "$out" 'steward labels timer stopped or failed' && assert_contains "$out" 'restart cel-steward-labels.timer'
+}
+
 test_doctor_labels_health() {
   _st_setup
   local state out rc
@@ -288,6 +306,7 @@ test_doctor_labels_health() {
   _st_teardown
 }
 
+# A stale gc run fails with a repair command. No timer says nothing.
 test_doctor_judges_gc_timer_by_its_last_run() {
   _st_setup
   local out rc=0

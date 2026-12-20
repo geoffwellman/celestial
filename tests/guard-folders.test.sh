@@ -93,6 +93,15 @@ _gf_refuse_folder() { # <folder name>
   rm -rf "$h"
   [ -z "$fails" ] || { printf '%s\n' "$fails"; return 1; }
 }
+test_retirement_evidence_is_not_writable_by_inline_interpreters() {
+  local h c out; h="$(_gf_home)"
+  for c in "node -e 'require(\"fs\").writeFileSync(process.env.HOME+\"/.local/state/cel/rex/retirements/.cite-index\",\"{}\")'" \
+           "python3 -c 'open(\"$h/.local/state/cel/rex/retirements/packet.json\",\"w\").close()'"; do
+    out="$(_gf_classify "$h" "$c")"
+    assert_contains "$out" 'retirement evidence' || { rm -rf "$h"; return 1; }
+  done
+  rm -rf "$h"
+}
 test_retirement_index_is_refused_through_each_spelling_and_writer() { _gf_refuse_folder retirements; }
 test_retirement_packets_are_also_protected_at_the_configured_root() {
   local CEL_REX_STATE="$HOME/other-rex"

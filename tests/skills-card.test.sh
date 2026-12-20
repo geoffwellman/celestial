@@ -103,7 +103,19 @@ test_card_partial_move_and_retry() {
   local a; a="$(_audit --apply --json)"
   unset -f mv
   assert_contains "$a" 'moved 1' && assert_contains "$a" '1 not moved' && assert_contains "$a" 'could not move it' || return 1
+  local tick; tick="$(CEL_ROLE=solo _audit --tick --ws alpha --json)"
+  assert_eq "$(jq -r .card.reason <<< "$tick")" "$(jq -r .card.reason <<< "$a")" || return 1
   assert_eq "$(jq .card.moved <<< "$(_audit --apply --json)")" 2
+}
+
+test_interrupted_move_refreshes_the_workspace_of_the_first_skill() {
+  _card_fixture
+  _skills_refresh() { printf '%s\n' "$@" > "$T/refreshed"; }
+  local rc=0
+  CEL_SKILLS_STOP_AT=moved cmd_skills rm old-recipe widget-tips >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 99 || return 1
+  [ ! -e "$T/alpha/skills/old-recipe" ] && [ -d "$T/alpha/skills/widget-tips" ] || return 1
+  assert_eq "$(<"$T/refreshed")" alpha
 }
 
 test_keep_large_card() {
