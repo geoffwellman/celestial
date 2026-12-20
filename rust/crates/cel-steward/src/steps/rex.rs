@@ -241,12 +241,15 @@ fn sweep_notices_(t: &mut Tick) -> Step<()> {
     let mut by_ws: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for l in lines(&r.out) {
         let f: Vec<&str> = l.split('\t').collect();
-        if let ["pending", message] = f.as_slice() {
+        if let ["lookup-failed", marker] = f.as_slice() {
+            warn(&format!(
+                "could not resolve workspace for {marker}; keeping Rex notices for the next tick"
+            ));
+            return Ok(());
+        }
+        if let ["pending", ws, _, message] = f.as_slice() {
             warn(message);
-            let ws = rex_ws(t, "")?;
-            if !ws.is_empty() {
-                t.inbox.send(&ws, "root", "blocked", "", message);
-            }
+            t.inbox.send(ws, "root", "blocked", "", message);
             continue;
         }
         if f.len() != 3 || f[0].is_empty() || f[2].is_empty() {
